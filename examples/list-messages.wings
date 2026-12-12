@@ -2,38 +2,55 @@ actor ListMessages {
   struct Boxed { value: int }
   state saved: [int] = []
 
+  fn first(xs: [int]) -> int {
+    match xs {
+      [h, .._] => h,
+      [] => fail("empty list"),
+    }
+  }
+
+  fn rest(xs: [int]) -> [int] {
+    match xs {
+      [_, ..t] => t,
+      [] => fail("empty list"),
+    }
+  }
+
   on start(value: int, fail: bool) -> int {
     let child = spawn ListMessages()
     let message = [value, value + 1]
     child.tell(store(message))
     gc()
-    if fail { 1 / 0 } else { message.head() }
+    if fail { 1 / 0 } else { first(message) }
   }
 
   on self_msg(value: int) -> int {
     let message = [value, value + 1]
     self.tell(store(message))
     gc()
-    message.head()
+    first(message)
   }
 
   on ask(value: int) -> int {
     let child = spawn ListMessages()
     let id = child.ask(compute([value, value + 1]), timeout: 60000, then: completed)
-    if saved.is_empty() { -1 } else { saved.head() }
+    match saved {
+      [h, .._] => h,
+      [] => -1,
+    }
   }
 
   on mixed(value: int) -> int {
     let child = spawn ListMessages()
     let message = [value, value + 1]
-    child.tell(store_mixed(message, true, Boxed(value + 2), message.tail(), []))
+    child.tell(store_mixed(message, true, Boxed(value + 2), rest(message), []))
     value
   }
 
   on fill(count: int, twice: bool) -> int {
     saved = []
-    while if saved.is_empty() { count > 0 } else { saved.head() < count } {
-      saved = [if saved.is_empty() { 1 } else { saved.head() + 1 }, ..saved]
+    while match saved { [h, .._] => h < count, [] => count > 0 } {
+      saved = [match saved { [h, .._] => h + 1, [] => 1 }, ..saved]
     }
     let child = spawn ListMessages()
     if twice { child.tell(store_both(saved, saved)) } else { child.tell(store(saved)) }
@@ -44,32 +61,35 @@ actor ListMessages {
 
   on prepare(count: int) -> int {
     saved = []
-    while if saved.is_empty() { count > 0 } else { saved.head() < count } {
-      saved = [if saved.is_empty() { 1 } else { saved.head() + 1 }, ..saved]
+    while match saved { [h, .._] => h < count, [] => count > 0 } {
+      saved = [match saved { [h, .._] => h + 1, [] => 1 }, ..saved]
     }
     count
   }
 
-  on copy -> int { let child = spawn ListMessages(); child.tell(store(saved)); saved.head() }
+  on copy -> int { let child = spawn ListMessages(); child.tell(store(saved)); first(saved) }
 
   on store(value: [int]) { gc(); saved = value; gc() }
 
-  on store_both(first: [int], second: [int]) {
+  on store_both(first_list: [int], second: [int]) {
     gc()
-    saved = if first.head() == second.head() { second } else { [] }
+    saved = if first(first_list) == first(second) { second } else { [] }
     gc()
   }
 
-  on store_mixed(first: [int], flag: bool, record: Boxed, second: [int], empty: [int]) {
+  on store_mixed(first_list: [int], flag: bool, record: Boxed, second: [int], empty: [int]) {
     gc()
-    saved = [first.head() + second.head() + record.value
+    saved = [first(first_list) + first(second) + record.value
       + if flag { 1 } else { 0 } + if empty.is_empty() { 0 } else { 100 }, ..empty]
     gc()
   }
 
   on compute(value: [int]) -> int {
     gc()
-    value.head() + value.tail().head()
+    match value {
+      [a, b, .._] => a + b,
+      _ => fail("short list"),
+    }
   }
 
   on reply completed(id: req, res: Reply<int>) {
@@ -82,10 +102,12 @@ actor ListMessages {
     }]
   }
 
-  on read -> int { gc(); if saved.is_empty() { -1 } else { saved.head() } }
+  on read -> int { gc(); match saved { [h, .._] => h, [] => -1 } }
   on next -> int {
     gc()
-    let rest = if saved.is_empty() { saved } else { saved.tail() }
-    if rest.is_empty() { -1 } else { rest.head() }
+    match saved {
+      [_, second, .._] => second,
+      _ => -1,
+    }
   }
 }

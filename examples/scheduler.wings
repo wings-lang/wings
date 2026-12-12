@@ -13,13 +13,15 @@ actor SchedulerDemo {
 
   on store(items: [int], record: Boxed) {
     gc()
-    saved = [items.head() + items.tail().head() + record.value]
+    saved = [match items { [a, b, .._] => a + b, _ => fail("short list") } + record.value]
     gc()
   }
 
   on compute(items: [int]) -> int {
     gc()
-    saved.head() + items.head()
+    let a = match saved { [h, .._] => h, [] => fail("empty list") }
+    let b = match items { [h, .._] => h, [] => fail("empty list") }
+    a + b
   }
 
   on reply completed(id: req, res: Reply<int>) {
@@ -32,6 +34,6 @@ actor SchedulerDemo {
     }]
   }
 
-  on read -> int { gc(); if saved.is_empty() { -1 } else { saved.head() } }
+  on read -> int { gc(); match saved { [h, .._] => h, [] => -1 } }
   on fail -> int { saved = [99, ..saved]; 1 / 0 }
 }

@@ -325,42 +325,34 @@ impl Checker {
                     (then_branch, else_branch, ty)
                 }
                 ExprKind::IfLet {
-                    binding,
+                    pattern,
                     value,
                     then_branch,
                     else_branch,
                 } => {
                     let val_ty = self.expression(value, scope);
-                    let unwrapped = match val_ty {
-                        Type::Optional(inner) => *inner,
-                        Type::Null | Type::Unknown | Type::Never => Type::Unknown,
-                        other => {
-                            self.error(
-                                "T005",
-                                format!("'if let' requires an optional type 'T?', found {other}"),
-                                value.span,
-                            );
-                            Type::Unknown
-                        }
-                    };
-                    let mut then_scope = scope.clone();
-                    if binding.text != "_" && !binding.text.is_empty() {
-                        if !is_snake_case(&binding.text) {
-                            self.error(
-                                "T020",
-                                "local variable names must use snake_case",
-                                binding.span,
-                            );
-                        }
-                        then_scope.remove(&binding.text);
-                        self.bind(
-                            binding,
-                            SymbolKind::Local,
-                            unwrapped,
-                            then_branch.span,
-                            &mut then_scope,
+                    if matches!(pattern.as_ref(), MatchPattern::Binding(_))
+                        && !matches!(
+                            val_ty,
+                            Type::Optional(_) | Type::Null | Type::Unknown | Type::Never
+                        )
+                    {
+                        self.error(
+                            "T005",
+                            format!("'if let' requires an optional type 'T?', found {val_ty}"),
+                            value.span,
                         );
                     }
+                    let mut then_scope = scope.clone();
+                    let mut seen_bindings = HashSet::new();
+                    self.check_pattern(
+                        pattern,
+                        &val_ty,
+                        then_branch.span,
+                        true,
+                        &mut seen_bindings,
+                        &mut then_scope,
+                    );
                     let ty = self.block(then_branch, &mut then_scope);
                     (then_branch, else_branch, ty)
                 }

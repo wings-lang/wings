@@ -1,4 +1,104 @@
+use super::assigned::collect_pattern_bindings;
 use super::*;
+
+fn pattern_has_bindings(pattern: &MatchPattern) -> bool {
+    let mut set = BTreeSet::new();
+    collect_pattern_bindings(pattern, &mut set);
+    !set.is_empty()
+}
+
+pub(super) fn expand_or_with_bindings(pattern: &MatchPattern) -> Vec<MatchPattern> {
+    match pattern {
+        MatchPattern::Or { patterns, .. } if pattern_has_bindings(pattern) => {
+            patterns.iter().flat_map(expand_or_with_bindings).collect()
+        }
+        MatchPattern::ConsList { head, tail, span } => {
+            let heads = expand_or_with_bindings(head);
+            let tails = expand_or_with_bindings(tail);
+            if heads.len() == 1 && tails.len() == 1 {
+                return vec![pattern.clone()];
+            }
+            let mut out = Vec::with_capacity(heads.len() * tails.len());
+            for h in &heads {
+                for t in &tails {
+                    out.push(MatchPattern::ConsList {
+                        head: Box::new(h.clone()),
+                        tail: Box::new(t.clone()),
+                        span: *span,
+                    });
+                }
+            }
+            out
+        }
+        MatchPattern::EnumVariant {
+            enum_name,
+            variant,
+            args,
+            span,
+        } => match args {
+            wings_syntax::ast::EnumPatternArgs::Unit => vec![pattern.clone()],
+            wings_syntax::ast::EnumPatternArgs::Tuple(subpats) => {
+                let expanded_subs: Vec<Vec<MatchPattern>> =
+                    subpats.iter().map(expand_or_with_bindings).collect();
+                if expanded_subs.iter().all(|v| v.len() == 1) {
+                    return vec![pattern.clone()];
+                }
+                let mut combos: Vec<Vec<MatchPattern>> = vec![Vec::new()];
+                for sub_alts in expanded_subs {
+                    let mut next = Vec::new();
+                    for prefix in &combos {
+                        for alt in &sub_alts {
+                            let mut row = prefix.clone();
+                            row.push(alt.clone());
+                            next.push(row);
+                        }
+                    }
+                    combos = next;
+                }
+                combos
+                    .into_iter()
+                    .map(|tuple_pats| MatchPattern::EnumVariant {
+                        enum_name: enum_name.clone(),
+                        variant: variant.clone(),
+                        args: wings_syntax::ast::EnumPatternArgs::Tuple(tuple_pats),
+                        span: *span,
+                    })
+                    .collect()
+            }
+            wings_syntax::ast::EnumPatternArgs::Named(fields) => {
+                let expanded_subs: Vec<(&Name, Vec<MatchPattern>)> = fields
+                    .iter()
+                    .map(|(n, p)| (n, expand_or_with_bindings(p)))
+                    .collect();
+                if expanded_subs.iter().all(|(_, v)| v.len() == 1) {
+                    return vec![pattern.clone()];
+                }
+                let mut combos: Vec<Vec<(Name, MatchPattern)>> = vec![Vec::new()];
+                for (name, sub_alts) in expanded_subs {
+                    let mut next = Vec::new();
+                    for prefix in &combos {
+                        for alt in &sub_alts {
+                            let mut row = prefix.clone();
+                            row.push((name.clone(), alt.clone()));
+                            next.push(row);
+                        }
+                    }
+                    combos = next;
+                }
+                combos
+                    .into_iter()
+                    .map(|named_pats| MatchPattern::EnumVariant {
+                        enum_name: enum_name.clone(),
+                        variant: variant.clone(),
+                        args: wings_syntax::ast::EnumPatternArgs::Named(named_pats),
+                        span: *span,
+                    })
+                    .collect()
+            }
+        },
+        _ => vec![pattern.clone()],
+    }
+}
 
 impl Lowerer<'_> {
     pub(super) fn lower_match_arms(
@@ -15,29 +115,73 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|key| self.bindings.contains_key(key))
             .collect();
-        self.lower_match_chain(scrutinee, arms, &mutated_keys, expected_opt)
+        let mut expanded_arms: Vec<(MatchPattern, Option<&Expr>, &Block)> = Vec::new();
+        for arm in arms {
+            for pat in expand_or_with_bindings(&arm.pattern) {
+                expanded_arms.push((pat, arm.guard.as_ref(), &arm.body));
+            }
+        }
+        self.lower_match_chain(scrutinee, &expanded_arms, &mutated_keys, expected_opt)
     }
 
     fn lower_match_chain(
         &mut self,
         scrutinee: Register,
-        arms: &[MatchArm],
+        arms: &[(MatchPattern, Option<&Expr>, &Block)],
         mutated_keys: &[String],
         expected_opt: Option<ValueType>,
     ) -> Result<Register, String> {
-        let [first, rest @ ..] = arms else {
+        let [(pat, guard, body), rest @ ..] = arms else {
             return Err("empty match arms".into());
         };
-        if rest.is_empty() || matches!(first.pattern, MatchPattern::Wildcard(_)) {
-            return self.lower_match_arm_body(scrutinee, first, expected_opt);
+        if guard.is_none() && (rest.is_empty() || matches!(pat, MatchPattern::Wildcard(_))) {
+            return self.lower_match_arm_body(scrutinee, pat, body, expected_opt);
         }
 
-        let cond = self.lower_pattern_test(scrutinee, &first.pattern, true)?;
+        let cond = self.lower_pattern_test(scrutinee, pat, true)?;
 
         self.lower_branch_with(
             cond,
             mutated_keys,
-            |this| this.lower_match_arm_body(scrutinee, first, expected_opt),
+            |this| {
+                if let Some(guard_expr) = guard {
+                    let mut saved: Vec<(String, Option<Register>)> = Vec::new();
+                    this.bind_pattern(scrutinee, pat, true, &mut saved)?;
+                    let guard_cond = this.expression(guard_expr)?;
+                    let res = this.lower_branch_with(
+                        guard_cond,
+                        mutated_keys,
+                        |inner| {
+                            let val = inner.block(body)?;
+                            if let Some(target_ty) = expected_opt {
+                                inner.coerce_value(val, target_ty)
+                            } else {
+                                Ok(val)
+                            }
+                        },
+                        |inner| {
+                            for (name, prev) in saved.iter().rev() {
+                                if let Some(reg) = prev {
+                                    inner.bindings.insert(name.clone(), *reg);
+                                } else {
+                                    inner.bindings.remove(name);
+                                }
+                            }
+                            inner.lower_match_chain(scrutinee, rest, mutated_keys, expected_opt)
+                        },
+                    )?;
+                    for (name, prev) in saved.into_iter().rev() {
+                        if let Some(reg) = prev {
+                            this.bindings.insert(name, reg);
+                        } else {
+                            this.bindings.remove(&name);
+                        }
+                    }
+                    Ok(res)
+                } else {
+                    this.lower_match_arm_body(scrutinee, pat, body, expected_opt)
+                }
+            },
             |this| this.lower_match_chain(scrutinee, rest, mutated_keys, expected_opt),
         )
     }
@@ -99,7 +243,7 @@ impl Lowerer<'_> {
         Ok(out)
     }
 
-    fn lower_pattern_test(
+    pub(super) fn lower_pattern_test(
         &mut self,
         scrutinee: Register,
         pattern: &MatchPattern,
@@ -137,13 +281,83 @@ impl Lowerer<'_> {
             MatchPattern::EmptyList(_) => {
                 self.push(ValueType::Bool, Operation::IsEmptyInts(scrutinee))
             }
-            MatchPattern::ConsList { .. } => {
+            MatchPattern::ConsList { head, tail, span } => {
                 let empty = self.push(ValueType::Bool, Operation::IsEmptyInts(scrutinee))?;
                 let zero = self.push(ValueType::Bool, Operation::Constant(0))?;
-                self.push(
+                let non_empty = self.push(
                     ValueType::Bool,
                     Operation::Compare(Comparison::Equal, empty, zero),
+                )?;
+                let head_refutable = !matches!(
+                    head.as_ref(),
+                    MatchPattern::Wildcard(_) | MatchPattern::Binding(_)
+                );
+                let tail_refutable = !matches!(
+                    tail.as_ref(),
+                    MatchPattern::Wildcard(_) | MatchPattern::Binding(_)
+                );
+                if !head_refutable && !tail_refutable {
+                    return Ok(non_empty);
+                }
+                let elem_vty = self.resolve_list_elem_span(*span)?;
+                let is_ref = elem_vty.is_reference();
+                self.lower_branch_with(
+                    non_empty,
+                    &[],
+                    |this| {
+                        if head_refutable && tail_refutable {
+                            let h = this.push(
+                                elem_vty,
+                                if is_ref {
+                                    Operation::HeadRef(scrutinee)
+                                } else {
+                                    Operation::HeadInt(scrutinee)
+                                },
+                            )?;
+                            let h_ok = this.lower_pattern_test(h, head, false)?;
+                            this.lower_branch_with(
+                                h_ok,
+                                &[],
+                                |inner| {
+                                    let t = inner.push(
+                                        ValueType::ListRef,
+                                        if is_ref {
+                                            Operation::TailRefs(scrutinee)
+                                        } else {
+                                            Operation::TailInts(scrutinee)
+                                        },
+                                    )?;
+                                    inner.lower_pattern_test(t, tail, false)
+                                },
+                                |inner| inner.push(ValueType::Bool, Operation::Constant(0)),
+                            )
+                        } else if head_refutable {
+                            let h = this.push(
+                                elem_vty,
+                                if is_ref {
+                                    Operation::HeadRef(scrutinee)
+                                } else {
+                                    Operation::HeadInt(scrutinee)
+                                },
+                            )?;
+                            this.lower_pattern_test(h, head, false)
+                        } else {
+                            let t = this.push(
+                                ValueType::ListRef,
+                                if is_ref {
+                                    Operation::TailRefs(scrutinee)
+                                } else {
+                                    Operation::TailInts(scrutinee)
+                                },
+                            )?;
+                            this.lower_pattern_test(t, tail, false)
+                        }
+                    },
+                    |this| this.push(ValueType::Bool, Operation::Constant(0)),
                 )
+            }
+            MatchPattern::Or { patterns, .. } => {
+                self.lower_or_pattern_test(scrutinee, patterns, is_top_level)
             }
             MatchPattern::EnumVariant {
                 enum_name,
@@ -199,6 +413,27 @@ impl Lowerer<'_> {
         }
     }
 
+    fn lower_or_pattern_test(
+        &mut self,
+        scrutinee: Register,
+        patterns: &[MatchPattern],
+        is_top_level: bool,
+    ) -> Result<Register, String> {
+        let [first, rest @ ..] = patterns else {
+            return self.push(ValueType::Bool, Operation::Constant(0));
+        };
+        let cond = self.lower_pattern_test(scrutinee, first, is_top_level)?;
+        if rest.is_empty() {
+            return Ok(cond);
+        }
+        self.lower_branch_with(
+            cond,
+            &[],
+            |this| this.push(ValueType::Bool, Operation::Constant(1)),
+            |this| this.lower_or_pattern_test(scrutinee, rest, is_top_level),
+        )
+    }
+
     fn lower_subpattern_chain(
         &mut self,
         parent: Register,
@@ -229,12 +464,13 @@ impl Lowerer<'_> {
     pub(super) fn lower_match_arm_body(
         &mut self,
         scrutinee: Register,
-        arm: &MatchArm,
+        pattern: &MatchPattern,
+        body: &Block,
         expected_opt: Option<ValueType>,
     ) -> Result<Register, String> {
         let mut saved: Vec<(String, Option<Register>)> = Vec::new();
-        self.bind_pattern(scrutinee, &arm.pattern, true, &mut saved)?;
-        let res = self.block(&arm.body)?;
+        self.bind_pattern(scrutinee, pattern, true, &mut saved)?;
+        let res = self.block(body)?;
         for (name, prev) in saved.into_iter().rev() {
             if let Some(reg) = prev {
                 self.bindings.insert(name, reg);
@@ -249,7 +485,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn bind_pattern(
+    pub(super) fn bind_pattern(
         &mut self,
         scrutinee: Register,
         pattern: &MatchPattern,
@@ -278,8 +514,7 @@ impl Lowerer<'_> {
             MatchPattern::ConsList { head, tail, span } => {
                 let elem_vty = self.resolve_list_elem_span(*span)?;
                 let is_ref = elem_vty.is_reference();
-                if head.text != "_" && !head.text.is_empty() {
-                    saved.push((head.text.clone(), self.bindings.get(&head.text).copied()));
+                if pattern_has_bindings(head) {
                     let h = self.push(
                         elem_vty,
                         if is_ref {
@@ -288,10 +523,9 @@ impl Lowerer<'_> {
                             Operation::HeadInt(scrutinee)
                         },
                     )?;
-                    self.bindings.insert(head.text.clone(), h);
+                    self.bind_pattern(h, head, false, saved)?;
                 }
-                if tail.text != "_" && !tail.text.is_empty() {
-                    saved.push((tail.text.clone(), self.bindings.get(&tail.text).copied()));
+                if pattern_has_bindings(tail) {
                     let t = self.push(
                         ValueType::ListRef,
                         if is_ref {
@@ -300,10 +534,11 @@ impl Lowerer<'_> {
                             Operation::TailInts(scrutinee)
                         },
                     )?;
-                    self.bindings.insert(tail.text.clone(), t);
+                    self.bind_pattern(t, tail, false, saved)?;
                 }
                 Ok(())
             }
+            MatchPattern::Or { .. } => Ok(()),
             MatchPattern::EnumVariant {
                 enum_name,
                 variant,

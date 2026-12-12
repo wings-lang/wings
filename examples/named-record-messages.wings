@@ -13,7 +13,8 @@ actor NamedMessages {
   fn score(value: Payload) -> int {
     gc();
     if value.label.enabled {
-      value.label.text.len() + value.values.head() + value.data.at(0) + value.saved.value
+      let first = match value.values { [h, .._] => h, [] => fail("empty list") };
+      value.label.text.len() + first + value.data.at(0) + value.saved.value
     } else { 0 }
   }
 
@@ -58,6 +59,10 @@ actor NamedMessages {
     self.tell(store(make(65536)));
     count
   }
-  on pair(value: Lists) { count = value.first.head() + value.second.head() }
+  on pair(value: Lists) {
+    let a = match value.first { [h, .._] => h, [] => fail("empty list") };
+    let b = match value.second { [h, .._] => h, [] => fail("empty list") };
+    count = a + b
+  }
   on read -> int { gc(); count }
 }

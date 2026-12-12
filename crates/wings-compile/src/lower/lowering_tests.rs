@@ -686,17 +686,11 @@ fn list_methods_lower_to_list_operations() {
         r#"
         actor P {
             state n = 0
-            on head(xs: [int]) -> int { xs.head() }
-            on tail(xs: [int]) -> [int] { xs.tail() }
             on empty(xs: [int]) -> bool { xs.is_empty() }
             on push(xs: [int], v: int) -> [int] { xs.push(v) }
         }
         "#,
     );
-    let head = &handler(&program, "head").function;
-    assert_eq!(count(head, |op| matches!(op, Operation::HeadInt(_))), 1);
-    let tail = &handler(&program, "tail").function;
-    assert_eq!(count(tail, |op| matches!(op, Operation::TailInts(_))), 1);
     let empty = &handler(&program, "empty").function;
     assert_eq!(
         count(empty, |op| matches!(op, Operation::IsEmptyInts(_))),
@@ -1346,7 +1340,8 @@ fn list_match_lowers_emptiness_test_and_head_tail_bindings() {
             on t(xs: [int]) -> int {
                 match xs {
                     [] => 0,
-                    [head, ..rest] => head + rest.head(),
+                    [head, second, .._] => head + second,
+                    [head] => head,
                 }
             }
         }
@@ -1354,12 +1349,8 @@ fn list_match_lowers_emptiness_test_and_head_tail_bindings() {
     );
     let function = &handler(&program, "t").function;
     assert!(count(function, |op| matches!(op, Operation::IsEmptyInts(_))) >= 1);
-    // One head for the pattern binding plus one for rest.head() in the body.
-    assert_eq!(count(function, |op| matches!(op, Operation::HeadInt(_))), 2);
-    assert_eq!(
-        count(function, |op| matches!(op, Operation::TailInts(_))),
-        1
-    );
+    assert!(count(function, |op| matches!(op, Operation::HeadInt(_))) >= 2);
+    assert!(count(function, |op| matches!(op, Operation::TailInts(_))) >= 1);
 }
 
 #[test]
@@ -2058,7 +2049,7 @@ fn handler_arguments_lower_in_parameter_order() {
         actor P {
             state n = 0
             on t(a: int, text: str, flag: bool, xs: [int], raw: bytes) -> int {
-                a + text.len() + xs.head() + raw.len()
+                a + text.len() + match xs { [h, .._] => h, [] => 0 } + raw.len()
             }
         }
         "#,

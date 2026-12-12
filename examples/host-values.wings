@@ -10,8 +10,10 @@ actor HostValues {
 
   fn total(first: bytes, record: Boxed, values: [int], second: bytes, flag: bool) -> int {
     score(first) + score(second) + record.value +
-      if values.is_empty() { 0 } else { values.head() +
-        if values.tail().is_empty() { 0 } else { values.tail().head() }
+      match values {
+        [a, b, .._] => a + b,
+        [a] => a,
+        [] => 0,
       } + if flag { 1 } else { 0 }
   }
 

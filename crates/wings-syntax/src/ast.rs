@@ -197,8 +197,12 @@ pub enum MatchPattern {
     String(String, Span),
     EmptyList(Span),
     ConsList {
-        head: Name,
-        tail: Name,
+        head: Box<MatchPattern>,
+        tail: Box<MatchPattern>,
+        span: Span,
+    },
+    Or {
+        patterns: Vec<MatchPattern>,
         span: Span,
     },
     EnumVariant {
@@ -209,9 +213,27 @@ pub enum MatchPattern {
     },
 }
 
+impl MatchPattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Wildcard(s)
+            | Self::Null(s)
+            | Self::Integer(_, s)
+            | Self::Boolean(_, s)
+            | Self::String(_, s)
+            | Self::EmptyList(s)
+            | Self::ConsList { span: s, .. }
+            | Self::Or { span: s, .. }
+            | Self::EnumVariant { span: s, .. } => *s,
+            Self::Binding(name) => name.span,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MatchArm {
     pub pattern: MatchPattern,
+    pub guard: Option<Expr>,
     pub body: Block,
     pub span: Span,
 }
@@ -300,7 +322,7 @@ pub enum ExprKind {
         else_branch: Option<Block>,
     },
     IfLet {
-        binding: Name,
+        pattern: Box<MatchPattern>,
         value: Box<Expr>,
         then_branch: Block,
         else_branch: Option<Block>,

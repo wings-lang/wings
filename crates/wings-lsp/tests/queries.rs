@@ -318,8 +318,6 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
         // methods
         "len",
         "is_empty",
-        "head",
-        "tail",
         "push",
         "at",
         "slice",

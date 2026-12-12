@@ -10,12 +10,34 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             return MatchPattern::Wildcard(self.bump());
         }
         self.expression_depth += 1;
-        let pattern = self.match_pattern_inner();
+        let first = self.match_pattern_atom();
+        let pattern = if self.at(TokenKind::Pipe) {
+            let start = first.span().start;
+            let mut patterns = vec![first];
+            while self.at(TokenKind::Pipe) {
+                self.bump();
+                patterns.push(self.match_pattern_atom());
+                if patterns.len() >= 64 {
+                    if !self.expression_limit_reported {
+                        self.error("or-pattern exceeds 64 alternatives");
+                        self.expression_limit_reported = true;
+                    }
+                    break;
+                }
+            }
+            let end = patterns.last().map_or(start, |p| p.span().end);
+            MatchPattern::Or {
+                patterns,
+                span: Span::new(start, end),
+            }
+        } else {
+            first
+        };
         self.expression_depth -= 1;
         pattern
     }
 
-    fn match_pattern_inner(&mut self) -> MatchPattern {
+    fn match_pattern_atom(&mut self) -> MatchPattern {
         let start = self.current().span.start;
         match self.current().kind {
             TokenKind::Identifier
@@ -130,20 +152,49 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     let end = self.bump().end;
                     MatchPattern::EmptyList(Span::new(start, end))
                 } else {
-                    let head = self.name();
-                    self.expect(TokenKind::Comma, "expected ',' after list head pattern");
-                    self.expect(TokenKind::DotDot, "expected '..' before list tail pattern");
-                    let tail = self.name();
-                    if self.at(TokenKind::Comma) {
-                        self.bump();
+                    let mut elements = Vec::new();
+                    let mut tail: Option<MatchPattern> = None;
+                    while !self.at(TokenKind::RightBracket) && !self.boundary() {
+                        let prev = self.cursor;
+                        if self.at(TokenKind::DotDot) {
+                            self.bump();
+                            tail = Some(self.match_pattern());
+                            if self.at(TokenKind::Comma) {
+                                self.bump();
+                            }
+                            break;
+                        }
+                        elements.push(self.match_pattern());
+                        if self.at(TokenKind::Comma) {
+                            self.bump();
+                        } else if !self.at(TokenKind::RightBracket) {
+                            if self.cursor == prev {
+                                self.bump();
+                            }
+                            self.error("expected ',' or ']' in list pattern");
+                            break;
+                        }
                     }
                     let end = self
                         .expect(TokenKind::RightBracket, "expected ']' after list pattern")
                         .end;
-                    MatchPattern::ConsList {
-                        head,
-                        tail,
-                        span: Span::new(start, end),
+                    if elements.is_empty() {
+                        if let Some(t) = tail {
+                            t
+                        } else {
+                            MatchPattern::EmptyList(Span::new(start, end))
+                        }
+                    } else {
+                        let mut acc = tail.unwrap_or(MatchPattern::EmptyList(Span::new(end, end)));
+                        for (idx, elem) in elements.into_iter().enumerate().rev() {
+                            let cons_start = if idx == 0 { start } else { elem.span().start };
+                            acc = MatchPattern::ConsList {
+                                head: Box::new(elem),
+                                tail: Box::new(acc),
+                                span: Span::new(cons_start, end),
+                            };
+                        }
+                        acc
                     }
                 }
             }
@@ -168,6 +219,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             let arm_start = self.current().span.start;
             let previous = self.cursor;
             let pattern = self.match_pattern();
+            let guard = if self.at(TokenKind::If) {
+                self.bump();
+                Some(self.expression(0, true, true))
+            } else {
+                None
+            };
             let arrow = if self.at(TokenKind::Arrow) {
                 self.error("expected '=>' after match pattern");
                 self.bump()
@@ -204,6 +261,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             let arm_span = Span::new(arm_start, body.span.end);
             arms.push(MatchArm {
                 pattern,
+                guard,
                 body,
                 span: arm_span,
             });

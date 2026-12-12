@@ -241,24 +241,6 @@ impl Lowerer<'_> {
                     (ValueType::ListRef, "is_empty") => {
                         self.push(ValueType::Bool, Operation::IsEmptyInts(recv))
                     }
-                    (ValueType::ListRef, "head") => {
-                        let elem_vty = self.resolve_list_elem_span(expression.span)?;
-                        let op = if elem_vty.is_reference() {
-                            Operation::HeadRef(recv)
-                        } else {
-                            Operation::HeadInt(recv)
-                        };
-                        self.push(elem_vty, op)
-                    }
-                    (ValueType::ListRef, "tail") => {
-                        let elem_vty = self.resolve_list_elem_span(expression.span)?;
-                        let op = if elem_vty.is_reference() {
-                            Operation::TailRefs(recv)
-                        } else {
-                            Operation::TailInts(recv)
-                        };
-                        self.push(ValueType::ListRef, op)
-                    }
                     (ValueType::ListRef, "push") => {
                         let elem_vty = self.resolve_list_elem_span(expression.span)?;
                         let elem_reg = self.coerce_value(args[0], elem_vty)?;
@@ -458,11 +440,11 @@ impl Lowerer<'_> {
                 )
             }
             ExprKind::IfLet {
-                binding,
+                pattern,
                 value,
                 then_branch,
                 else_branch,
-            } => self.lower_if_let_expr(binding, value, then_branch, else_branch, expression.span),
+            } => self.lower_if_let_expr(pattern, value, then_branch, else_branch, expression.span),
             ExprKind::Match { scrutinee, arms } => {
                 let expected_opt = self.resolve_branch_target_span(expression.span)?;
                 let scrut = self.expression(scrutinee)?;

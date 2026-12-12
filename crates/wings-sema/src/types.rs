@@ -393,7 +393,7 @@ impl Checker {
                     self.error(
                         "T002",
                         format!(
-                            "unknown type '{}'; built-in types are int, bool, (), str, bytes, [int], pid and req",
+                            "unknown type '{}'; built-in types are int, bool, (), str, bytes, [T], pid and req",
                             name.text
                         ),
                         name.span,

@@ -24,8 +24,9 @@ actor Text {
   on mixed(value: str, data: bytes, record: Boxed, values: [int], empty: str) -> int {
     gc();
     text = value;
+    let first = match values { [h, .._] => h, [] => fail("empty list") };
     value.len() * 1000000 + value.bytes().len() * 1000 + data.len() +
-      record.value + values.head() + empty.len()
+      record.value + first + empty.len()
   }
 
   on send_text(length: int) -> int {

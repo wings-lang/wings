@@ -1,3 +1,5 @@
+use super::assigned::collect_pattern_bindings;
+use super::match_ops::expand_or_with_bindings;
 use super::*;
 
 impl Lowerer<'_> {
@@ -434,7 +436,7 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_if_let_expr(
         &mut self,
-        binding: &Name,
+        pattern: &MatchPattern,
         value: &Expr,
         then_branch: &Block,
         else_branch: &Option<Block>,
@@ -442,12 +444,9 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         let expected_opt = self.resolve_branch_target_span(span)?;
         let val_reg = self.expression(value)?;
-        let cond = self.lower_opt_is_present(val_reg)?;
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
-        if binding.text != "_" && !binding.text.is_empty() {
-            shadowed.insert(binding.text.clone());
-        }
+        collect_pattern_bindings(pattern, &mut shadowed);
         collect_assigned_block(then_branch, &mut shadowed, &mut mutated);
         if let Some(else_blk) = else_branch {
             collect_assigned_block(else_blk, &mut BTreeSet::new(), &mut mutated);
@@ -456,20 +455,51 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
+        let expanded = expand_or_with_bindings(pattern);
+        self.lower_if_let_chain(
+            val_reg,
+            &expanded,
+            then_branch,
+            else_branch,
+            &mutated_keys,
+            expected_opt,
+        )
+    }
+
+    fn lower_if_let_chain(
+        &mut self,
+        val_reg: Register,
+        patterns: &[MatchPattern],
+        then_branch: &Block,
+        else_branch: &Option<Block>,
+        mutated_keys: &[String],
+        expected_opt: Option<ValueType>,
+    ) -> Result<Register, String> {
+        let [first, rest @ ..] = patterns else {
+            let res = match else_branch {
+                Some(else_blk) => self.block(else_blk)?,
+                None => self.push(ValueType::Unit, Operation::Constant(0))?,
+            };
+            return if let Some(target_ty) = expected_opt {
+                self.coerce_value(res, target_ty)
+            } else {
+                Ok(res)
+            };
+        };
+        let cond = self.lower_pattern_test(val_reg, first, true)?;
         self.lower_branch_with(
             cond,
-            &mutated_keys,
+            mutated_keys,
             |this| {
-                let unwrapped = this.lower_opt_unwrap(val_reg)?;
-                let saved = this.bindings.get(&binding.text).copied();
-                if binding.text != "_" && !binding.text.is_empty() {
-                    this.bindings.insert(binding.text.clone(), unwrapped);
-                }
+                let mut saved: Vec<(String, Option<Register>)> = Vec::new();
+                this.bind_pattern(val_reg, first, true, &mut saved)?;
                 let res = this.block(then_branch)?;
-                if let Some(prev) = saved {
-                    this.bindings.insert(binding.text.clone(), prev);
-                } else {
-                    this.bindings.remove(&binding.text);
+                for (name, prev) in saved.into_iter().rev() {
+                    if let Some(reg) = prev {
+                        this.bindings.insert(name, reg);
+                    } else {
+                        this.bindings.remove(&name);
+                    }
                 }
                 if let Some(target_ty) = expected_opt {
                     this.coerce_value(res, target_ty)
@@ -478,15 +508,14 @@ impl Lowerer<'_> {
                 }
             },
             |this| {
-                let res = match else_branch {
-                    Some(else_blk) => this.block(else_blk)?,
-                    None => this.push(ValueType::Unit, Operation::Constant(0))?,
-                };
-                if let Some(target_ty) = expected_opt {
-                    this.coerce_value(res, target_ty)
-                } else {
-                    Ok(res)
-                }
+                this.lower_if_let_chain(
+                    val_reg,
+                    rest,
+                    then_branch,
+                    else_branch,
+                    mutated_keys,
+                    expected_opt,
+                )
             },
         )
     }

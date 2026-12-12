@@ -63,10 +63,13 @@ pub(super) fn collect_assigned_block(
 pub(super) fn collect_assigned_arm(arm: &MatchArm, out: &mut BTreeSet<String>) {
     let mut shadowed = BTreeSet::new();
     collect_pattern_bindings(&arm.pattern, &mut shadowed);
+    if let Some(guard) = &arm.guard {
+        collect_assigned_expr(guard, &shadowed, out);
+    }
     collect_assigned_block(&arm.body, &mut shadowed, out);
 }
 
-fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BTreeSet<String>) {
+pub(super) fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BTreeSet<String>) {
     match pattern {
         MatchPattern::Binding(name) => {
             if name.text != "_" && !name.text.is_empty() {
@@ -74,11 +77,12 @@ fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BTreeSet<Stri
             }
         }
         MatchPattern::ConsList { head, tail, .. } => {
-            if head.text != "_" && !head.text.is_empty() {
-                shadowed.insert(head.text.clone());
-            }
-            if tail.text != "_" && !tail.text.is_empty() {
-                shadowed.insert(tail.text.clone());
+            collect_pattern_bindings(head, shadowed);
+            collect_pattern_bindings(tail, shadowed);
+        }
+        MatchPattern::Or { patterns, .. } => {
+            if let Some(first) = patterns.first() {
+                collect_pattern_bindings(first, shadowed);
             }
         }
         MatchPattern::EnumVariant { args, .. } => match args {
@@ -186,16 +190,14 @@ pub(super) fn collect_assigned_expr(
             }
         }
         ExprKind::IfLet {
-            binding,
+            pattern,
             value,
             then_branch,
             else_branch,
         } => {
             collect_assigned_expr(value, shadowed, out);
             let mut inner_shadow = shadowed.clone();
-            if binding.text != "_" && !binding.text.is_empty() {
-                inner_shadow.insert(binding.text.clone());
-            }
+            collect_pattern_bindings(pattern, &mut inner_shadow);
             collect_assigned_block(then_branch, &mut inner_shadow, out);
             if let Some(else_blk) = else_branch {
                 let mut else_shadow = shadowed.clone();
@@ -217,13 +219,9 @@ pub(super) fn collect_assigned_expr(
             collect_assigned_expr(scrutinee, shadowed, out);
             for arm in arms {
                 let mut arm_shadow = shadowed.clone();
-                if let MatchPattern::ConsList { head, tail, .. } = &arm.pattern {
-                    if head.text != "_" && !head.text.is_empty() {
-                        arm_shadow.insert(head.text.clone());
-                    }
-                    if tail.text != "_" && !tail.text.is_empty() {
-                        arm_shadow.insert(tail.text.clone());
-                    }
+                collect_pattern_bindings(&arm.pattern, &mut arm_shadow);
+                if let Some(guard) = &arm.guard {
+                    collect_assigned_expr(guard, &arm_shadow, out);
                 }
                 collect_assigned_block(&arm.body, &mut arm_shadow, out);
             }

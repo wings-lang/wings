@@ -1,4 +1,4 @@
-use wings_syntax::ast::{BinaryOperator, Expr, ExprKind, Statement, TypeKind};
+use wings_syntax::ast::{BinaryOperator, Expr, ExprKind, MatchPattern, Statement, TypeKind};
 use wings_syntax::parse;
 
 fn expression(text: &str) -> Expr {
@@ -77,7 +77,7 @@ fn coalesce_operands_can_be_calls_and_null_literals() {
 fn if_let_parses_binding_value_and_branches() {
     let expr = expression("if let v = maybe { v } else { 0 }");
     let ExprKind::IfLet {
-        binding,
+        pattern,
         value,
         then_branch,
         else_branch,
@@ -85,7 +85,7 @@ fn if_let_parses_binding_value_and_branches() {
     else {
         panic!("expected if let, got {:?}", expr.kind)
     };
-    assert_eq!(binding.text, "v");
+    assert!(matches!(pattern.as_ref(), MatchPattern::Binding(n) if n.text == "v"));
     assert!(matches!(value.kind, ExprKind::Name(ref n) if n.text == "maybe"));
     assert!(then_branch.tail.is_some());
     assert!(else_branch.is_some());
@@ -104,25 +104,25 @@ fn if_let_without_else_has_no_else_branch() {
 fn else_if_let_chains_nest_inside_the_else_branch() {
     let expr = expression("if let a = x { 1 } else if let b = y { 2 } else { 3 }");
     let ExprKind::IfLet {
-        binding,
+        pattern,
         else_branch,
         ..
     } = &expr.kind
     else {
         panic!("expected if let")
     };
-    assert_eq!(binding.text, "a");
+    assert!(matches!(pattern.as_ref(), MatchPattern::Binding(n) if n.text == "a"));
     let else_branch = else_branch.as_ref().expect("else branch");
     let tail = else_branch.tail.as_ref().expect("else tail");
     let ExprKind::IfLet {
-        binding: second,
+        pattern: second,
         else_branch: final_else,
         ..
     } = &tail.kind
     else {
         panic!("expected nested if let, got {:?}", tail.kind)
     };
-    assert_eq!(second.text, "b");
+    assert!(matches!(second.as_ref(), MatchPattern::Binding(n) if n.text == "b"));
     assert!(final_else.is_some());
 }
 
@@ -162,7 +162,7 @@ fn if_let_binding_requires_equals_before_value() {
         parsed
             .diagnostics
             .iter()
-            .any(|d| d.message.contains("expected '=' after 'if let' binding")),
+            .any(|d| d.message.contains("expected '=' after 'if let' pattern")),
         "{:?}",
         parsed.diagnostics
     );

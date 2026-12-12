@@ -6,6 +6,14 @@ impl Checker {
         target: &AssignTarget,
         scope: &HashMap<String, usize>,
     ) -> Type {
+        if self.in_guard {
+            self.error(
+                "T008",
+                "match guards cannot assign bindings or state",
+                target.base.span,
+            );
+            return Type::Unknown;
+        }
         let Some(symbol) = self.resolve(&target.base, scope) else {
             return Type::Unknown;
         };

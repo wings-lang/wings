@@ -1,19 +1,36 @@
 actor ListReplies {
   state values: [int] = []
 
+  fn head_or_fail(xs: [int]) -> int {
+    match xs {
+      [h, .._] => h,
+      [] => fail("empty list"),
+    }
+  }
+
+  fn tail_or_fail(xs: [int]) -> [int] {
+    match xs {
+      [_, ..t] => t,
+      [] => fail("empty list"),
+    }
+  }
+
   on make(seed: int, length: int) -> [int] {
     values = [length]
-    while values.head() > 0 {
-      let next = values.head() - 1
-      values = [next, seed + next, ..values.tail()]
+    while head_or_fail(values) > 0 {
+      let next = head_or_fail(values) - 1
+      values = [next, seed + next, ..tail_or_fail(values)]
     }
     gc()
-    values.tail()
+    tail_or_fail(values)
   }
 
   on current -> [int] {
     gc()
-    if values.is_empty() { values } else { values.tail() }
+    match values {
+      [_, ..t] => t,
+      [] => values,
+    }
   }
 
   on echo(input: [int]) -> [int] {
@@ -24,7 +41,10 @@ actor ListReplies {
   }
 
   on candidate -> [int] {
-    let result = if values.is_empty() { values } else { values.tail() }
+    let result = match values {
+      [_, ..t] => t,
+      [] => values,
+    }
     values = [77]
     gc()
     result
@@ -63,11 +83,11 @@ actor ListReplies {
   }
 
   on mark { values = [999, ..values]; gc() }
-  on completed_status -> int { values.tail().head() }
-  on completed_values -> [int] { values.tail().tail() }
+  on completed_status -> int { match values { [_, status, .._] => status, _ => fail("empty list") } }
+  on completed_values -> [int] { match values { [_, _, ..rest] => rest, _ => fail("empty list") } }
   on clear { values = []; gc() }
   on pulse -> int { 1 }
-  on marker -> int { if values.is_empty() { -1 } else { values.head() } }
+  on marker -> int { match values { [h, .._] => h, [] => -1 } }
 
   on start_import_fail -> int {
     let child = spawn ListReplies()

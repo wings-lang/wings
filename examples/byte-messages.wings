@@ -65,8 +65,9 @@ actor ByteMessages {
 
   on store_mixed(first: bytes, record: Boxed, values: [int], second: bytes, flag: bool, empty: bytes) {
     gc()
+    let pair_sum = match values { [a, b, .._] => a + b, _ => fail("short list") }
     saved = bytes::fill(8, 0).set_i64(0, score(first) + score(second) + record.value
-      + values.head() + values.tail().head() + if flag { 1 } else { 0 } + empty.len())
+      + pair_sum + if flag { 1 } else { 0 } + empty.len())
     gc()
   }
 

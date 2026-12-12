@@ -63,19 +63,35 @@ impl Checker {
         let mut expected_result: Option<Type> = None;
         let mut cases = HashSet::new();
         let mut nested_patterns = HashSet::new();
-        let seen_patterns: Vec<_> = arms.iter().map(|arm| &arm.pattern).collect();
-        let coverage = patterns_coverage(&seen_patterns, &scrutinee_ty, &self.enums);
-        let fully_covered_from = if coverage == PatternCoverage::Exhaustive {
-            unreachable_after_prefix(&seen_patterns, &scrutinee_ty, &self.enums)
+        // Guarded arms do not count toward unconditional coverage.
+        let unguarded_patterns: Vec<(usize, &MatchPattern)> = arms
+            .iter()
+            .enumerate()
+            .filter(|(_, arm)| arm.guard.is_none())
+            .map(|(idx, arm)| (idx, &arm.pattern))
+            .collect();
+        let unguarded_refs: Vec<&MatchPattern> =
+            unguarded_patterns.iter().map(|(_, p)| *p).collect();
+        let coverage = patterns_coverage(&unguarded_refs, &scrutinee_ty, &self.enums);
+        let exhaustive_at_arm = if coverage == PatternCoverage::Exhaustive {
+            unreachable_after_prefix(&unguarded_refs, &scrutinee_ty, &self.enums)
+                .map(|prefix_len| unguarded_patterns[prefix_len - 1].0)
         } else {
             None
         };
 
         for (arm_index, arm) in arms.iter().enumerate() {
-            let already_exhaustive = fully_covered_from.is_some_and(|first| arm_index >= first);
-            let duplicate = match pattern_case(&arm.pattern, &scrutinee_ty) {
-                Some(case) => !cases.insert(case),
-                None => !nested_patterns.insert(pattern_key(&arm.pattern)),
+            let already_exhaustive = exhaustive_at_arm.is_some_and(|last| arm_index > last);
+            let duplicate = if arm.guard.is_none() {
+                match pattern_case(&arm.pattern, &scrutinee_ty) {
+                    Some(case) => !cases.insert(case),
+                    None => !nested_patterns.insert(pattern_key(&arm.pattern)),
+                }
+            } else {
+                match pattern_case(&arm.pattern, &scrutinee_ty) {
+                    Some(case) => cases.contains(&case),
+                    None => nested_patterns.contains(&pattern_key(&arm.pattern)),
+                }
             };
             if already_exhaustive || duplicate {
                 self.error(
@@ -94,6 +110,16 @@ impl Checker {
                 &mut seen_bindings,
                 &mut arm_scope,
             );
+            if let Some(guard) = &arm.guard {
+                let prev_effects = self.effects_allowed;
+                let prev_guard = self.in_guard;
+                self.effects_allowed = false;
+                self.in_guard = true;
+                let guard_ty = self.expression(guard, &arm_scope);
+                self.require(&guard_ty, &Type::Bool, guard.span);
+                self.effects_allowed = prev_effects;
+                self.in_guard = prev_guard;
+            }
             let arm_ty = self.block(&arm.body, &mut arm_scope);
             if let Some(expected) = &mut expected_result {
                 *expected = self.join_branch_types(expected, &arm_ty, arm.body.span);
@@ -102,12 +128,24 @@ impl Checker {
             }
         }
 
-        if scrutinee_ty != Type::Unknown && coverage == PatternCoverage::NonExhaustive {
-            self.error(
-                "T005",
-                "non-exhaustive match; add missing cases or a '_' fallback arm",
-                span,
-            );
+        if scrutinee_ty != Type::Unknown {
+            match coverage {
+                PatternCoverage::NonExhaustive => {
+                    self.error(
+                        "T005",
+                        "non-exhaustive match; add missing cases or a '_' fallback arm",
+                        span,
+                    );
+                }
+                PatternCoverage::Unknown => {
+                    self.error(
+                        "T021",
+                        "match exhaustiveness analysis exceeded complexity limit",
+                        span,
+                    );
+                }
+                PatternCoverage::Exhaustive => {}
+            }
         }
         expected_result.unwrap_or(Type::Unknown)
     }
@@ -172,8 +210,72 @@ impl Checker {
                 span: pat_span,
             } => {
                 let (elem_ty, tail_ty) = self.check_list_cons_pattern(scrutinee_ty, *pat_span);
-                self.bind_pattern_name(head, elem_ty, body_span, seen_bindings, arm_scope);
-                self.bind_pattern_name(tail, tail_ty, body_span, seen_bindings, arm_scope);
+                self.check_pattern(head, &elem_ty, body_span, false, seen_bindings, arm_scope);
+                self.check_pattern(tail, &tail_ty, body_span, false, seen_bindings, arm_scope);
+            }
+            MatchPattern::Or { patterns, .. } => {
+                let Some((first, rest)) = patterns.split_first() else {
+                    return;
+                };
+                let mut first_seen = HashSet::new();
+                let mut first_scope = arm_scope.clone();
+                self.check_pattern(
+                    first,
+                    scrutinee_ty,
+                    body_span,
+                    is_top_level,
+                    &mut first_seen,
+                    &mut first_scope,
+                );
+                let mut expected_bindings: Vec<(String, Type)> = first_seen
+                    .iter()
+                    .filter_map(|name| {
+                        first_scope
+                            .get(name)
+                            .map(|&sym| (name.clone(), self.symbols[sym].ty.clone()))
+                    })
+                    .collect();
+                expected_bindings.sort_by(|a, b| a.0.cmp(&b.0));
+                for alt in rest {
+                    let mut alt_seen = HashSet::new();
+                    let mut alt_scope = arm_scope.clone();
+                    self.check_pattern(
+                        alt,
+                        scrutinee_ty,
+                        body_span,
+                        is_top_level,
+                        &mut alt_seen,
+                        &mut alt_scope,
+                    );
+                    let mut alt_bindings: Vec<(String, Type)> = alt_seen
+                        .iter()
+                        .filter_map(|name| {
+                            alt_scope
+                                .get(name)
+                                .map(|&sym| (name.clone(), self.symbols[sym].ty.clone()))
+                        })
+                        .collect();
+                    alt_bindings.sort_by(|a, b| a.0.cmp(&b.0));
+                    if alt_bindings.len() != expected_bindings.len()
+                        || alt_bindings
+                            .iter()
+                            .zip(&expected_bindings)
+                            .any(|((an, at), (en, et))| an != en || !self.types_compatible(at, et))
+                    {
+                        self.error(
+                            "T005",
+                            "or-pattern alternatives must bind the same names with matching types",
+                            alt.span(),
+                        );
+                    }
+                }
+                for (name, _) in &expected_bindings {
+                    if !seen_bindings.insert(name.clone()) {
+                        self.error("T004", "duplicate pattern binding", first.span());
+                    } else if let Some(&sym) = first_scope.get(name) {
+                        arm_scope.insert(name.clone(), sym);
+                    }
+                }
             }
             MatchPattern::EnumVariant {
                 enum_name,

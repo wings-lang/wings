@@ -377,13 +377,11 @@ fn match_cons_bindings_are_typed_and_scoped() {
           on sum(xs: [int]) -> int {
             match xs {
               [] => 0,
-              [head, ..tail] => head + tail.len(),
+              [head, ..tail] => head + if tail.is_empty() { 0 } else { 1 },
             }
           }
         }
-        "#
-        .replace(".len()", ".head()")
-        .as_str(),
+        "#,
     );
     // head is an int, tail is an [int]
     assert_error(
@@ -393,7 +391,7 @@ fn match_cons_bindings_are_typed_and_scoped() {
     );
     // tail bindings support list methods
     checked(
-        "actor P { on f(xs: [int]) -> int => match xs { [] => 0, [h, ..t] => if t.is_empty() { h } else { h + t.head() } } }",
+        "actor P { on f(xs: [int]) -> int => match xs { [] => 0, [h, ..t] => if t.is_empty() { h } else { match t { [h2, .._] => h + h2, [] => h } } } }",
     );
     // duplicate binding names in one pattern are rejected
     assert_error(
@@ -738,11 +736,12 @@ fn str_methods_are_strictly_typed() {
 #[test]
 fn int_list_methods_are_strictly_typed() {
     checked(&handler(
-        "let xs = [1, 2]; let h = xs.head(); let t = xs.tail(); let e = xs.is_empty(); let p = xs.push(3); h + p.head()",
+        "let xs = [1, 2]; let e = xs.is_empty(); let p = xs.push(3); match p { [h, .._] => h, [] => 0 }",
     ));
     assert_error(&handler("[1].push(\"x\")"), "T005", "expected int");
     assert_error(&handler("[1].push(1, 2)"), "T013", "expects 1 argument");
-    assert_error(&handler("[1].head(1)"), "T013", "expects 0 argument");
+    assert_error(&handler("[1].head()"), "T012", "unknown method 'head'");
+    assert_error(&handler("[1].tail()"), "T012", "unknown method 'tail'");
     assert_error(&handler("[1].len()"), "T012", "unknown method 'len'");
     assert_error(&handler("[1].at(0)"), "T012", "unknown method 'at'");
 }
@@ -797,14 +796,16 @@ fn static_calls_validate_namespace_and_arity() {
 #[test]
 fn list_literals_and_spread_tails_require_ints() {
     checked(&handler(
-        "let xs = [1, 2, 3]; let ys = [0, ..xs]; ys.head()",
+        "let xs = [1, 2, 3]; let ys = [0, ..xs]; match ys { [h, .._] => h, [] => 0 }",
     ));
     checked(&handler(
         "let empty: [int] = []; if empty.is_empty() { 1 } else { 0 }",
     ));
-    checked(&handler("let xs = [1]; let ys = [..xs]; ys.head()"));
     checked(&handler(
-        "let bs = [true, false]; if bs.head() { 1 } else { 0 }",
+        "let xs = [1]; let ys = [..xs]; match ys { [h, .._] => h, [] => 0 }",
+    ));
+    checked(&handler(
+        "let bs = [true, false]; match bs { [true, .._] => 1, _ => 0 }",
     ));
     assert_error(&handler("[1, \"x\"]"), "T005", "expected int");
     assert_error(

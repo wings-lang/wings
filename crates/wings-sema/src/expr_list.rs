@@ -76,16 +76,12 @@ impl Checker {
         arg_types: &[Type],
         span: Span,
     ) -> Option<Type> {
-        if let (Type::List(elem), "is_empty" | "head" | "tail" | "push") =
-            (recv_ty, method.text.as_str())
-        {
+        if let (Type::List(elem), "is_empty" | "push") = (recv_ty, method.text.as_str()) {
             let elem = elem.as_ref().clone();
             self.list_elem_types
                 .insert((span.start, span.end), elem.clone());
             let (expected_args, result_ty): (Vec<Type>, Type) = match method.text.as_str() {
                 "is_empty" => (vec![], Type::Bool),
-                "head" => (vec![], elem),
-                "tail" => (vec![], Type::List(Box::new(elem))),
                 "push" => (vec![elem.clone()], Type::List(Box::new(elem))),
                 _ => unreachable!(),
             };

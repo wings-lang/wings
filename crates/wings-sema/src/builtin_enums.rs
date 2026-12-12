@@ -13,15 +13,20 @@ pub(super) enum PatternCase<'pattern> {
     EnumVariant(&'pattern str),
 }
 
+fn pattern_is_nested_irrefutable(pattern: &MatchPattern) -> bool {
+    matches!(
+        pattern,
+        MatchPattern::Wildcard(_) | MatchPattern::Binding(_)
+    )
+}
+
 fn enum_args_irrefutable(args: &EnumPatternArgs) -> bool {
     match args {
         EnumPatternArgs::Unit => true,
-        EnumPatternArgs::Tuple(pats) => pats
-            .iter()
-            .all(|p| matches!(p, MatchPattern::Wildcard(_) | MatchPattern::Binding(_))),
-        EnumPatternArgs::Named(fields) => fields
-            .iter()
-            .all(|(_, p)| matches!(p, MatchPattern::Wildcard(_) | MatchPattern::Binding(_))),
+        EnumPatternArgs::Tuple(pats) => pats.iter().all(pattern_is_nested_irrefutable),
+        EnumPatternArgs::Named(fields) => {
+            fields.iter().all(|(_, p)| pattern_is_nested_irrefutable(p))
+        }
     }
 }
 
@@ -43,7 +48,14 @@ pub(super) fn pattern_case<'pattern>(
         MatchPattern::Boolean(value, _) => Some(PatternCase::Boolean(*value)),
         MatchPattern::String(value, _) => Some(PatternCase::String(value)),
         MatchPattern::EmptyList(_) => Some(PatternCase::EmptyList),
-        MatchPattern::ConsList { .. } => Some(PatternCase::NonemptyList),
+        MatchPattern::ConsList { head, tail, .. } => {
+            if pattern_is_nested_irrefutable(head) && pattern_is_nested_irrefutable(tail) {
+                Some(PatternCase::NonemptyList)
+            } else {
+                None
+            }
+        }
+        MatchPattern::Or { .. } => None,
         MatchPattern::EnumVariant { variant, args, .. } => {
             if enum_args_irrefutable(args) {
                 Some(PatternCase::EnumVariant(&variant.text))
@@ -55,7 +67,7 @@ pub(super) fn pattern_case<'pattern>(
 }
 
 /// Span- and binding-name-insensitive pattern shape used to detect repeated
-/// nested enum arms that do not have a shallow `PatternCase`.
+/// nested arms that do not have a shallow `PatternCase`.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum PatternKey<'pattern> {
     Wildcard,
@@ -64,7 +76,8 @@ pub(super) enum PatternKey<'pattern> {
     Boolean(bool),
     String(&'pattern str),
     EmptyList,
-    NonemptyList,
+    ConsList(Box<PatternKey<'pattern>>, Box<PatternKey<'pattern>>),
+    Or(Vec<PatternKey<'pattern>>),
     EnumVariant(&'pattern str, &'pattern str, EnumArgsKey<'pattern>),
 }
 
@@ -83,7 +96,12 @@ pub(super) fn pattern_key(pattern: &MatchPattern) -> PatternKey<'_> {
         MatchPattern::Boolean(value, _) => PatternKey::Boolean(*value),
         MatchPattern::String(value, _) => PatternKey::String(value),
         MatchPattern::EmptyList(_) => PatternKey::EmptyList,
-        MatchPattern::ConsList { .. } => PatternKey::NonemptyList,
+        MatchPattern::ConsList { head, tail, .. } => {
+            PatternKey::ConsList(Box::new(pattern_key(head)), Box::new(pattern_key(tail)))
+        }
+        MatchPattern::Or { patterns, .. } => {
+            PatternKey::Or(patterns.iter().map(pattern_key).collect())
+        }
         MatchPattern::EnumVariant {
             enum_name,
             variant,

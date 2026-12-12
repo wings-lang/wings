@@ -305,13 +305,11 @@ fn for_loops_and_match_enforce_types_and_exhaustiveness() {
             for i in 0..=10 { sum += i }
             for x in xs { sum += x }
             let a = match flag { true => 1, false => 0 }
-            let b = match xs { [] => 0, [h, ..t] => h + t.len_or_zero() }
+            let b = match xs { [] => 0, [h, ..t] => h + if t.is_empty() { 0 } else { 1 } }
             a
           }
         }
-        "#
-        .replace(".len_or_zero()", ".head()")
-        .as_str(),
+        "#,
     );
 
     assert_error(
@@ -346,7 +344,7 @@ fn multi_state_allows_zero_to_eight_states_and_rejects_nine() {
           state b = "two"
           state c = true
           state d: [int] = [a]
-          on check_it -> int => a + d.head()
+          on check_it -> int => a + match d { [h, .._] => h, [] => 0 }
         }
         "#,
     );

@@ -45,7 +45,7 @@ fn binding_arms_exhaust_plain_scrutinees_but_not_optional_ones() {
     checked("actor P { on f(s: str) -> int => match s { x => x.len() } }");
     checked("actor P { on f(b: bool) -> int => match b { x => if x { 1 } else { 0 } } }");
     checked(
-        "actor P { on f(xs: [int]) -> int => match xs { ys => if ys.is_empty() { 0 } else { ys.head() } } }",
+        "actor P { on f(xs: [int]) -> int => match xs { ys => if ys.is_empty() { 0 } else { 1 } } }",
     );
     checked(
         "actor W { on ping {} } actor P { on start -> int { let w = spawn W(); match w { x => 0 } } }",
@@ -169,7 +169,7 @@ fn list_payloads_must_cover_empty_and_cons_shapes() {
     );
     // a binding payload covers both list shapes at once
     checked(
-        "enum E { Ls([int]), Z } actor P { on f(e: E) -> int => match e { E::Ls(xs) => if xs.is_empty() { 0 } else { xs.head() }, E::Z => 1 } }",
+        "enum E { Ls([int]), Z } actor P { on f(e: E) -> int => match e { E::Ls(xs) => if xs.is_empty() { 0 } else { 1 }, E::Z => 1 } }",
     );
 }
 
@@ -510,7 +510,7 @@ fn req_values_cannot_enter_list_literals_or_empty_list_pushes() {
 #[test]
 fn empty_list_methods_infer_from_the_pushed_element() {
     checked(&handler(
-        "let xs = [].push(1); xs.head() + if xs.is_empty() { 0 } else { 1 }",
+        "let xs = [].push(1); match xs { [h, .._] => h, [] => 0 } + if xs.is_empty() { 0 } else { 1 }",
     ));
     checked(&handler(
         "let e: [int] = []; if [].is_empty() { 1 } else { 0 }",
@@ -590,5 +590,196 @@ fn pid_scrutinees_require_fallback_coverage() {
         "#,
         "T005",
         "expected pid<X>?, found pid<W>",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Batch 2: unified patterns, general if-let, recursive list patterns, or, guards
+// ---------------------------------------------------------------------------
+
+#[test]
+fn recursive_list_patterns_and_optional_elements() {
+    // [int?] distinguishes [], [null, .._], [first, ..rest] where first stays int?
+    checked(
+        r#"
+        actor P {
+          state xs: [int?] = []
+          on f -> int => match xs {
+            [] => 0,
+            [null, .._] => 1,
+            [first, ..rest] => (first ?? 0) + if rest.is_empty() { 0 } else { 1 },
+          }
+        }
+        "#,
+    );
+    // nested binding on [int?] keeps int? instead of auto-unwrapping
+    assert_error(
+        r#"
+        actor P {
+          state xs: [int?] = []
+          on f -> int => match xs {
+            [] => 0,
+            [null, .._] => 1,
+            [first, .._] => first + 1,
+          }
+        }
+        "#,
+        "T005",
+        "expected int, found int?",
+    );
+    // [0, .._] + [] is non-exhaustive on [int]
+    assert_error(
+        r#"
+        actor P {
+          on f(xs: [int]) -> int => match xs {
+            [] => 0,
+            [0, .._] => 1,
+          }
+        }
+        "#,
+        "T005",
+        "non-exhaustive",
+    );
+    // multi-element list patterns [a, b, ..rest] and exact [a]
+    checked(
+        r#"
+        actor P {
+          on f(xs: [int]) -> int => match xs {
+            [a, b, ..rest] => a + b + if rest.is_empty() { 0 } else { 1 },
+            [a] => a,
+            [] => 0,
+          }
+        }
+        "#,
+    );
+}
+
+#[test]
+fn general_if_let_supports_enums_lists_and_or_patterns() {
+    checked(
+        r#"
+        enum Res { Ok(int), Err(int) }
+        actor P {
+          on f(r: Res, xs: [int]) -> int {
+            let a = if let Res::Ok(x) = r { x } else { 0 }
+            let b = if let [h, .._] = xs { h } else { 0 }
+            a + b
+          }
+        }
+        "#,
+    );
+    // plain binding on non-optional still rejected
+    assert_error(
+        "actor P { on f(n: int) -> int => if let x = n { x } else { 0 } }",
+        "T005",
+        "optional type",
+    );
+}
+
+#[test]
+fn or_patterns_require_matching_bindings_and_participate_in_exhaustiveness() {
+    checked(
+        r#"
+        enum E { A(int), B(int), C }
+        actor P {
+          on f(e: E) -> int => match e {
+            E::A(x) | E::B(x) => x,
+            E::C => 0,
+          }
+        }
+        "#,
+    );
+    assert_error(
+        r#"
+        enum E { A(int), B(int), C }
+        actor P {
+          on f(e: E) -> int => match e {
+            E::A(x) | E::B(y) => 0,
+            E::C => 0,
+          }
+        }
+        "#,
+        "T005",
+        "same names",
+    );
+    assert_error(
+        r#"
+        enum E { A(int), B(str), C }
+        actor P {
+          on f(e: E) -> int => match e {
+            E::A(x) | E::B(x) => 0,
+            E::C => 0,
+          }
+        }
+        "#,
+        "T005",
+        "type",
+    );
+}
+
+#[test]
+fn match_guards_must_be_pure_bool_and_do_not_exhaust() {
+    checked(
+        r#"
+        actor P {
+          on f(n: int) -> int => match n {
+            x if x > 10 => x,
+            _ => 0,
+          }
+        }
+        "#,
+    );
+    // guarded arm alone does not exhaust
+    assert_error(
+        r#"
+        actor P {
+          on f(n: int) -> int => match n {
+            x if x > 0 => x,
+          }
+        }
+        "#,
+        "T005",
+        "non-exhaustive",
+    );
+    // guard must be bool
+    assert_error(
+        r#"
+        actor P {
+          on f(n: int) -> int => match n {
+            x if x => x,
+            _ => 0,
+          }
+        }
+        "#,
+        "T005",
+        "bool",
+    );
+    // guard forbids assignment
+    assert_error(
+        r#"
+        actor P {
+          state c = 0
+          on f(n: int) -> int => match n {
+            x if if true { c = 1; true } else { false } => x,
+            _ => 0,
+          }
+        }
+        "#,
+        "T008",
+        "guard",
+    );
+    // guard forbids side effects
+    assert_error(
+        r#"
+        actor P {
+          on ping {}
+          on f(n: int) -> int => match n {
+            x if if true { self.tell(ping); true } else { false } => x,
+            _ => 0,
+          }
+        }
+        "#,
+        "T018",
+        ".tell",
     );
 }

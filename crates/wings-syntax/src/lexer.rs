@@ -43,6 +43,7 @@ pub enum TokenKind {
     QuestionQuestion,
     AndAnd,
     OrOr,
+    Pipe,
     PipeGreater,
     Less,
     LessEqual,
@@ -318,6 +319,7 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     offset += 1;
                     TokenKind::PipeGreater
                 }
+                '|' => TokenKind::Pipe,
                 '<' if bytes.get(offset) == Some(&b'=') => {
                     offset += 1;
                     TokenKind::LessEqual

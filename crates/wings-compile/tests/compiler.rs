@@ -983,7 +983,7 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
         items = [Item { id, label }, ..items]
         tags = tags.push(Tag::Text(label))
         gc()
-        items.head().label
+        match items { [h, .._] => h.label, [] => "" }
       }
 
       on eval_all -> int {
