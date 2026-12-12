@@ -6,10 +6,16 @@ use super::*;
 
 impl Program {
     pub fn validate(&self) -> Result<(), String> {
-        wings_abi::validate_records(&self.records)?;
-        if self.functions.iter().any(|procedure| std::iter::once(procedure.result)
-            .chain(procedure.parameters.iter().map(|(_, ty)| *ty))
-            .any(|ty| matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len()))) {
+        wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
+        let bad_type = |ty: ValueType| {
+            matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
+                || matches!(ty, ValueType::TypedListRef(index) if usize::from(index) >= self.list_schemas.len())
+        };
+        if self.functions.iter().any(|procedure| {
+            std::iter::once(procedure.result)
+                .chain(procedure.parameters.iter().map(|(_, ty)| *ty))
+                .any(bad_type)
+        }) {
             return Err("invalid named record function signature".into());
         }
         let functions = self
@@ -20,8 +26,7 @@ impl Program {
             .chain(std::iter::once(&self.initializer));
         for function in functions {
             for instruction in &function.instructions {
-                if matches!(instruction.ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
-                {
+                if bad_type(instruction.ty) {
                     return Err("invalid named record type index".into());
                 }
                 match &instruction.operation {
@@ -64,12 +69,20 @@ impl Program {
                 }
             }
         }
-        if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
+        if bad_type(self.state)
+            || self.init_parameters.len() > MAX_PARAMETERS
+            || self.init_parameters.iter().any(|(_, ty)| {
+                matches!(ty, ValueType::RecordRef(_))
+                    || *ty == ValueType::RequestId
+                    || bad_type(*ty)
+            })
             || self.handlers.iter().any(|handler| {
                 handler
                     .parameters
                     .iter()
-                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)))
+                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty))
+                    || handler.reply.is_some_and(bad_type)
+                    || handler.completion.is_some_and(bad_type)
             })
         {
             return Err("named records cannot be message parameters".into());
@@ -108,7 +121,10 @@ impl Program {
             return Err("external actor count exceeds 32".into());
         }
         for ext in &self.external_actors {
-            wings_abi::validate_records(&ext.records)?;
+            wings_abi::validate_records_and_lists(&ext.records, &ext.list_schemas)?;
+            if ext.init_parameters.len() > MAX_PARAMETERS {
+                return Err("external actor init parameters exceed 64".into());
+            }
             if ext.handlers.len() > MAX_HANDLERS {
                 return Err("external actor exceeds 128 handlers".into());
             }
@@ -164,8 +180,13 @@ impl Program {
         if self.handlers.len() > MAX_HANDLERS {
             return Err("too many handlers for the scalar prototype".into());
         }
-        self.initializer
-            .validate(self.state, &[], ValueType::Unit, false, false)?;
+        self.initializer.validate(
+            self.state,
+            &self.init_parameters,
+            ValueType::Unit,
+            false,
+            false,
+        )?;
         self.validate_entry_calls(&self.initializer, &acyclic_paths)?;
         if self
             .initializer
@@ -259,11 +280,49 @@ impl Program {
             )?;
             self.validate_entry_calls(&handler.function, &acyclic_paths)?;
             for instruction in &handler.function.instructions {
-                if matches!(
-                    &instruction.operation,
-                    Operation::SpawnActor(actor) if *actor >= self.external_actors.len()
-                ) {
-                    return Err("invalid external actor spawn index".into());
+                if let Operation::SpawnSelf { arguments } = &instruction.operation {
+                    if self.init_parameters.len() != arguments.len()
+                        || arguments
+                            .iter()
+                            .zip(&self.init_parameters)
+                            .any(|(register, (_, ty))| {
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
+                            })
+                    {
+                        return Err("self-spawn requires matching initializer parameters".into());
+                    }
+                }
+                if let Operation::SpawnActor { actor, arguments } = &instruction.operation {
+                    let ext = self
+                        .external_actors
+                        .get(*actor)
+                        .ok_or("invalid external actor spawn index")?;
+                    if ext.init_parameters.len() != arguments.len()
+                        || arguments
+                            .iter()
+                            .zip(&ext.init_parameters)
+                            .any(|(register, (_, ty))| {
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &ext.records,
+                                    &ext.list_schemas,
+                                    *ty,
+                                )
+                            })
+                    {
+                        return Err(
+                            "external spawn requires matching initializer parameters".into()
+                        );
+                    }
                 }
                 if let Operation::SendActor {
                     actor,
@@ -293,7 +352,14 @@ impl Program {
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &ext.records,
+                                    &ext.list_schemas,
+                                    *ty,
+                                )
                             })
                     {
                         return Err(
@@ -340,9 +406,14 @@ impl Program {
                         .get(*callback)
                         .ok_or("invalid request completion")?;
                     let compatible_reply = match (callback.completion_reply(), target.reply) {
-                        (Some(cb_ty), Some(tgt_ty)) => {
-                            wings_abi::equivalent_types(&self.records, cb_ty, &ext.records, tgt_ty)
-                        }
+                        (Some(cb_ty), Some(tgt_ty)) => wings_abi::equivalent_types_with_lists(
+                            &self.records,
+                            &self.list_schemas,
+                            cb_ty,
+                            &ext.records,
+                            &ext.list_schemas,
+                            tgt_ty,
+                        ),
                         _ => false,
                     };
                     if target.kind != HandlerKind::Request
@@ -356,7 +427,14 @@ impl Program {
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
                             })
                         || callback.context.len() != context.len()
                         || context.iter().zip(&callback.context).any(|(register, ty)| {
@@ -396,7 +474,14 @@ impl Program {
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
                             })
                         || callback.context.len() != context.len()
                         || context.iter().zip(&callback.context).any(|(register, ty)| {
@@ -440,7 +525,14 @@ impl Program {
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
                             })
                     {
                         return Err("self-send requires matching one-way handler parameters".into());

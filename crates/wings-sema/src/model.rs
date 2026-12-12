@@ -193,6 +193,7 @@ pub struct FunctionSignature {
 /// and consumers reject dirty analyses before reading these tables.
 #[derive(Clone, Debug, Default)]
 pub struct ActorTables {
+    pub init_parameters: Vec<(String, Type)>,
     pub structs: Vec<StructSchema>,
     pub enums: Vec<EnumSchema>,
     pub type_order: Vec<TypeDeclKind>,

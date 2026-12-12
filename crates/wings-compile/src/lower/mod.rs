@@ -55,11 +55,6 @@ pub fn lower_app(analysis: &Analysis) -> Result<Vec<Program>, String> {
     Ok(programs)
 }
 
-/// Parameters named `_` never enter scope, but their declared names still
-/// land in handler parameter metadata where duplicates are rejected: several
-/// `_` parameters in one signature would otherwise collide. Source
-/// identifiers cannot start with `$`, so the positional replacement is
-/// collision-proof.
 fn positional_parameter_name(name: &str, index: usize) -> String {
     if name == "_" {
         format!("$arg_{index}")
@@ -76,14 +71,14 @@ fn lower_actor(
     let actor = &analysis.parsed.program.actors[actor_idx];
     let resolved_states = &analysis.actor_states[actor_idx];
     let tables = &analysis.actor_tables[actor_idx];
-    let (mut records, enums, mut opt_schemas) = collect_actor_types(tables)?;
+    let (mut records, mut list_schemas, enums, mut opt_schemas) = collect_actor_types(tables)?;
 
     let state_fields: Vec<(String, ValueType)> = resolved_states
         .iter()
         .map(|(name, ty)| {
             Ok((
                 name.clone(),
-                sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas)?,
+                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)?,
             ))
         })
         .collect::<Result<_, String>>()?;
@@ -115,12 +110,23 @@ fn lower_actor(
         .iter()
         .enumerate()
         .map(|(index, (function, signature))| {
-            let ret =
-                sema_type_to_value_type_mut(&signature.result, &mut records, &mut opt_schemas)?;
+            let ret = sema_type_to_value_type_mut(
+                &signature.result,
+                &mut records,
+                &mut list_schemas,
+                &mut opt_schemas,
+            )?;
             let params = signature
                 .parameters
                 .iter()
-                .map(|(_, ty)| sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas))
+                .map(|(_, ty)| {
+                    sema_type_to_value_type_mut(
+                        ty,
+                        &mut records,
+                        &mut list_schemas,
+                        &mut opt_schemas,
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((function.name.text.as_str(), (index, ret, params)))
         })
@@ -135,15 +141,25 @@ fn lower_actor(
             .map(|(index, (name, ty))| {
                 Ok((
                     positional_parameter_name(name, index),
-                    sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas)?,
+                    sema_type_to_value_type_mut(
+                        ty,
+                        &mut records,
+                        &mut list_schemas,
+                        &mut opt_schemas,
+                    )?,
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let result_ty =
-            sema_type_to_value_type_mut(&signature.result, &mut records, &mut opt_schemas)?;
+        let result_ty = sema_type_to_value_type_mut(
+            &signature.result,
+            &mut records,
+            &mut list_schemas,
+            &mut opt_schemas,
+        )?;
         let mut lowerer = Lowerer {
             functions: functions.clone(),
             records: std::mem::take(&mut records),
+            list_schemas: std::mem::take(&mut list_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
@@ -164,6 +180,7 @@ fn lower_actor(
         let reply = lowerer.block(&function.body)?;
         let reply = lowerer.coerce_value(reply, result_ty)?;
         records = lowerer.records;
+        list_schemas = lowerer.list_schemas;
         opt_schemas = lowerer.opt_schemas;
         procedures.push(Procedure {
             name: function.name.text.clone(),
@@ -184,9 +201,24 @@ fn lower_actor(
         .map(|(index, handler)| (handler.name.text.as_str(), index))
         .collect();
 
+    let init_source_params: Vec<(String, ValueType)> = tables
+        .init_parameters
+        .iter()
+        .enumerate()
+        .map(|(index, (name, ty))| {
+            Ok((
+                positional_parameter_name(name, index),
+                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let init_expanded = init_source_params
+        .iter()
+        .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
     let mut init_lowerer = Lowerer {
         functions: functions.clone(),
         records: std::mem::take(&mut records),
+        list_schemas: std::mem::take(&mut list_schemas),
         opt_schemas: std::mem::take(&mut opt_schemas),
         optional_expr_types: Some(&analysis.optional_expr_types),
         list_elem_types: Some(&analysis.list_elem_types),
@@ -196,6 +228,22 @@ fn lower_actor(
         handlers: handler_ids.clone(),
         ..Lowerer::default()
     };
+    let mut init_parameters = Vec::new();
+    let mut init_nodes = 0usize;
+    for (name, ty) in &init_source_params {
+        let register = init_lowerer.message_parameter(
+            *ty,
+            name,
+            init_expanded,
+            &mut init_parameters,
+            &mut init_nodes,
+        )?;
+        if !name.starts_with('$') {
+            init_lowerer.bindings.insert(name.clone(), register);
+        }
+    }
+    let init_source_parameters =
+        init_expanded.then(|| init_source_params.iter().map(|(_, ty)| *ty).collect());
     let initial_state = match (actor.states.as_slice(), multi_state_schema) {
         ([], None) => init_lowerer.push(ValueType::Unit, Operation::Constant(0))?,
         ([single], None) => {
@@ -226,6 +274,7 @@ fn lower_actor(
     };
     let initial_reply = init_lowerer.push(ValueType::Unit, Operation::Constant(0))?;
     records = init_lowerer.records;
+    list_schemas = init_lowerer.list_schemas;
     opt_schemas = init_lowerer.opt_schemas;
     let initializer = Function {
         instructions: init_lowerer.instructions,
@@ -243,11 +292,18 @@ fn lower_actor(
             context_types,
             reply_bridge,
             monitor_bridge,
-        } = builtin_enums::resolve_handler_params(signature, &mut records, &mut opt_schemas)?;
+        } = builtin_enums::resolve_handler_params(
+            signature,
+            &mut records,
+            &mut list_schemas,
+            &mut opt_schemas,
+        )?;
         let reply_ty = signature
             .reply
             .as_ref()
-            .map(|ty| sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas))
+            .map(|ty| {
+                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)
+            })
             .transpose()?;
         let mut lowerer = Lowerer {
             actor_name: actor.name.text.as_str(),
@@ -259,9 +315,11 @@ fn lower_actor(
             reply_expr_types: Some(&analysis.reply_expr_types),
             functions: functions.clone(),
             records: std::mem::take(&mut records),
+            list_schemas: std::mem::take(&mut list_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             enums: Some(&enums),
             handlers: handler_ids.clone(),
+            init_param_types: init_parameters.iter().map(|(_, ty)| *ty).collect(),
             return_reply_ty: Some(reply_ty.unwrap_or(ValueType::Unit)),
             ..Lowerer::default()
         };
@@ -348,6 +406,7 @@ fn lower_actor(
 
         let final_state = lowerer.build_current_state()?;
         records = lowerer.records;
+        list_schemas = lowerer.list_schemas;
         opt_schemas = lowerer.opt_schemas;
 
         handlers.push(Handler {
@@ -369,9 +428,12 @@ fn lower_actor(
 
     let program = Program {
         records,
+        list_schemas,
         external_actors: external_actors.to_vec(),
         name: actor.name.text.clone(),
         state: state_type,
+        init_parameters,
+        init_source_parameters,
         initializer,
         functions: procedures,
         handlers,
@@ -410,7 +472,9 @@ struct Lowerer<'program> {
     reply_inner_types: Option<&'program HashMap<(usize, usize), Type>>,
     reply_expr_types: Option<&'program HashMap<(usize, usize), Type>>,
     records: Vec<wings_abi::RecordSchema>,
+    list_schemas: Vec<ValueType>,
     opt_schemas: Vec<(ValueType, u16)>,
+    init_param_types: Vec<ValueType>,
     enums: Option<&'program HashMap<String, EnumLayout>>,
     bindings: BTreeMap<String, Register>,
     shadow_scopes: Vec<BTreeMap<String, Option<Register>>>,

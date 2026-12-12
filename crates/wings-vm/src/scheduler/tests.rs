@@ -8,7 +8,7 @@ use wings_artifact::{Handler, Manifest};
 fn test_completion(
     owner_account: ResourceAccount,
     handler: HandlerId,
-    charge: ResourceGuard,
+    charge: Reservation,
 ) -> Option<Completion> {
     Some(Completion {
         owner_account,
@@ -24,10 +24,7 @@ fn wait_for_actor_retirement(handle: &SchedulerHandle, pid: SchedulerPid) {
     while handle.snapshot(pid).is_ok() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(
-        handle.snapshot(pid).is_err(),
-        "actor was not retired: {pid:?}"
-    );
+    assert!(handle.snapshot(pid).is_err(), "not retired: {pid:?}");
 }
 
 #[test]
@@ -508,6 +505,9 @@ pub(super) fn module() -> ScalarModule {
     let store_p = [("record", Int), ("list", ListRef)];
     let manifest = Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
         abi: wings_abi::SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),
@@ -2134,6 +2134,9 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
 
     let manifest = Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
         abi: wings_abi::SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),

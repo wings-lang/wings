@@ -171,11 +171,14 @@ fn compile_actor_into_module(
     program.validate()?;
     let manifest = Manifest {
         records: program.records.clone(),
+        list_schemas: program.list_schemas.clone(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
         process: program.name.clone(),
         state: program.state,
+        init_parameters: program.init_parameters.clone(),
+        init_source_parameters: program.init_source_parameters.clone(),
         handlers: program
             .handlers
             .iter()
@@ -607,9 +610,12 @@ mod frame_feedback_tests {
 
         let program = Program {
             records: Vec::new(),
+            list_schemas: Vec::new(),
             external_actors: Vec::new(),
             name: "FrameFeedback".into(),
             state: ValueType::Int,
+            init_parameters: Vec::new(),
+            init_source_parameters: None,
             functions: Vec::new(),
             initializer: Function {
                 instructions: vec![

@@ -56,6 +56,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     pub(super) fn actor(&mut self) -> Actor {
         let start = self.bump().start;
         let name = self.name();
+        let parameters = self.parameter_list();
         self.expect(TokenKind::LeftBrace, "expected '{' after actor name");
         let mut states = Vec::new();
         let mut structs = Vec::new();
@@ -94,6 +95,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         Actor {
             is_pub: false,
             name,
+            parameters,
             structs,
             enums,
             states,

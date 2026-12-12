@@ -71,13 +71,15 @@ impl EffectSendTarget {
                 let schema = handler.schema();
                 if handler.fast_meta().is_system()
                     || schema.reply.is_some()
-                    || crate::message_values::validate_message_payload(
+                    || crate::message_values::validate_message_payload_with_schemas(
                         &schema.parameters,
                         arguments.as_slice(),
                         false,
                         true,
                         &lists,
                         &bytes,
+                        &reg_mod.manifest().records,
+                        &reg_mod.manifest().list_schemas,
                     )
                     .is_err()
                     || target.is_stopping()
@@ -273,10 +275,12 @@ impl Shared {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         }
         let valid_cb = match (callback.schema().completion_reply(), schema.reply) {
-            (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types(
+            (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types_with_lists(
                 &owner_module.manifest().records,
+                &owner_module.manifest().list_schemas,
                 cb_ty,
                 &target_module.manifest().records,
+                &target_module.manifest().list_schemas,
                 rep_ty,
             ),
             _ => false,
@@ -293,13 +297,15 @@ impl Shared {
         };
         if !valid_cb
             || !valid_ctx
-            || crate::message_values::validate_message_payload(
+            || crate::message_values::validate_message_payload_with_schemas(
                 &schema.parameters,
                 arguments.as_slice(),
                 false,
                 true,
                 &lists,
                 &bytes,
+                &target_module.manifest().records,
+                &target_module.manifest().list_schemas,
             )
             .is_err()
         {
@@ -340,9 +346,9 @@ impl Shared {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         };
         let list_overflow = match callback.schema().completion_reply() {
-            Some(wings_abi::ValueType::ListRef) | Some(wings_abi::ValueType::RecordRef(_)) => {
-                ListPayload::max_overflow_bytes()
-            }
+            Some(wings_abi::ValueType::ListRef)
+            | Some(wings_abi::ValueType::TypedListRef(_))
+            | Some(wings_abi::ValueType::RecordRef(_)) => ListPayload::max_overflow_bytes(),
             _ => 0,
         };
         let Ok(completion_charge) = owner_account.reserve_checked(Resources {

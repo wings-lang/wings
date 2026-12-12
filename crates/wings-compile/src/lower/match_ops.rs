@@ -319,8 +319,9 @@ impl Lowerer<'_> {
                                 h_ok,
                                 &[],
                                 |inner| {
+                                    let list_ty = inner.instructions[scrutinee].ty;
                                     let t = inner.push(
-                                        ValueType::ListRef,
+                                        list_ty,
                                         if is_ref {
                                             Operation::TailRefs(scrutinee)
                                         } else {
@@ -342,8 +343,9 @@ impl Lowerer<'_> {
                             )?;
                             this.lower_pattern_test(h, head, false)
                         } else {
+                            let list_ty = this.instructions[scrutinee].ty;
                             let t = this.push(
-                                ValueType::ListRef,
+                                list_ty,
                                 if is_ref {
                                     Operation::TailRefs(scrutinee)
                                 } else {
@@ -526,8 +528,9 @@ impl Lowerer<'_> {
                     self.bind_pattern(h, head, false, saved)?;
                 }
                 if pattern_has_bindings(tail) {
+                    let list_ty = self.instructions[scrutinee].ty;
                     let t = self.push(
-                        ValueType::ListRef,
+                        list_ty,
                         if is_ref {
                             Operation::TailRefs(scrutinee)
                         } else {

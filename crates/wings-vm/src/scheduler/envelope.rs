@@ -432,13 +432,15 @@ pub(super) fn validate_checked(
             "scheduler handler identity, phase or arguments mismatch",
         ));
     }
-    crate::message_values::validate_message_payload(
+    crate::message_values::validate_message_payload_with_schemas(
         &schema.parameters,
         arguments,
         system,
         true,
         lists,
         bytes,
+        &actor.module().manifest().records,
+        &actor.module().manifest().list_schemas,
     )
     .map_err(crate::VmError::InvalidArguments)
 }

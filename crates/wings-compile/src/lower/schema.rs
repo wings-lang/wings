@@ -19,12 +19,34 @@ pub(super) fn value_type_key(ty: ValueType) -> String {
         ValueType::Bool => "bool".into(),
         ValueType::Unit => "unit".into(),
         ValueType::ListRef => "list".into(),
+        ValueType::TypedListRef(idx) => format!("tlist{idx}"),
         ValueType::BytesRef => "bytes".into(),
         ValueType::StringRef => "str".into(),
         ValueType::Pid => "pid".into(),
         ValueType::RequestId => "req".into(),
         ValueType::RecordRef(idx) => format!("rec{idx}"),
     }
+}
+
+pub(super) fn ensure_list_schema(
+    elem: ValueType,
+    list_schemas: &mut Vec<ValueType>,
+) -> Result<ValueType, String> {
+    if elem == ValueType::Int {
+        return Ok(ValueType::ListRef);
+    }
+    if let Some(pos) = list_schemas.iter().position(|&ty| ty == elem) {
+        return Ok(ValueType::TypedListRef(pos as u16));
+    }
+    if list_schemas.len() >= wings_abi::MAX_LIST_SCHEMAS {
+        return Err(format!(
+            "list schema count exceeds {}",
+            wings_abi::MAX_LIST_SCHEMAS
+        ));
+    }
+    let idx = u16::try_from(list_schemas.len()).map_err(|_| "list schema index overflow")?;
+    list_schemas.push(elem);
+    Ok(ValueType::TypedListRef(idx))
 }
 
 pub(super) fn ensure_exit_reason_record(
@@ -99,6 +121,7 @@ pub(super) fn ensure_opt_record(
 
 pub(super) type CollectedActorTypes = (
     Vec<wings_abi::RecordSchema>,
+    Vec<ValueType>,
     HashMap<String, EnumLayout>,
     Vec<(ValueType, u16)>,
 );
@@ -107,6 +130,7 @@ pub(super) fn collect_actor_types(
     tables: &wings_sema::ActorTables,
 ) -> Result<CollectedActorTypes, String> {
     let mut records = Vec::new();
+    let mut list_schemas = Vec::new();
     let mut enums = HashMap::new();
     let mut opt_schemas = Vec::new();
     for kind in &tables.type_order {
@@ -119,7 +143,12 @@ pub(super) fn collect_actor_types(
                     .map(|(name, ty)| {
                         Ok((
                             name.clone(),
-                            sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas)?,
+                            sema_type_to_value_type_mut(
+                                ty,
+                                &mut records,
+                                &mut list_schemas,
+                                &mut opt_schemas,
+                            )?,
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -146,7 +175,12 @@ pub(super) fn collect_actor_types(
                     };
                     let mut mapped_fields = Vec::with_capacity(source_fields.len());
                     for (opt_name, ty) in source_fields {
-                        let vty = sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas)?;
+                        let vty = sema_type_to_value_type_mut(
+                            ty,
+                            &mut records,
+                            &mut list_schemas,
+                            &mut opt_schemas,
+                        )?;
                         let slot = if let Some(pos) = payload_slots
                             .iter()
                             .enumerate()
@@ -179,7 +213,7 @@ pub(super) fn collect_actor_types(
             }
         }
     }
-    Ok((records, enums, opt_schemas))
+    Ok((records, list_schemas, enums, opt_schemas))
 }
 
 fn expand_external_param(
@@ -222,15 +256,50 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         .iter()
         .zip(&analysis.actor_tables)
     {
-        let (mut records, _, mut opt_schemas) = collect_actor_types(tables)?;
+        let (mut records, mut list_schemas, _, mut opt_schemas) = collect_actor_types(tables)?;
+        let init_source_params: Vec<(String, ValueType)> = tables
+            .init_parameters
+            .iter()
+            .enumerate()
+            .map(|(idx, (name, ty))| {
+                Ok((
+                    positional_parameter_name(name, idx),
+                    sema_type_to_value_type_mut(
+                        ty,
+                        &mut records,
+                        &mut list_schemas,
+                        &mut opt_schemas,
+                    )?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        let init_expanded = init_source_params
+            .iter()
+            .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
+        let mut init_parameters = Vec::new();
+        let mut init_nodes = 0usize;
+        for (name, ty) in &init_source_params {
+            expand_external_param(
+                *ty,
+                name,
+                init_expanded,
+                &records,
+                &mut init_parameters,
+                &mut init_nodes,
+            )?;
+        }
         let mut handlers = Vec::with_capacity(tables.handlers.len());
         for (handler, signature) in actor.handlers.iter().zip(&tables.handlers) {
             let source_params: Vec<(String, ValueType)> = match signature.kind {
                 wings_sema::HandlerKind::Reply if signature.parameters.len() >= 2 => {
                     let last = signature.parameters.len() - 1;
                     if let Type::Reply(inner) = &signature.parameters[last].1 {
-                        let inner_vty =
-                            sema_type_to_value_type_mut(inner, &mut records, &mut opt_schemas)?;
+                        let inner_vty = sema_type_to_value_type_mut(
+                            inner,
+                            &mut records,
+                            &mut list_schemas,
+                            &mut opt_schemas,
+                        )?;
                         let mut params = vec![
                             (signature.parameters[0].0.clone(), ValueType::RequestId),
                             ("$status".to_owned(), ValueType::Int),
@@ -239,7 +308,12 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                         for (name, ty) in &signature.parameters[1..last] {
                             params.push((
                                 name.clone(),
-                                sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas)?,
+                                sema_type_to_value_type_mut(
+                                    ty,
+                                    &mut records,
+                                    &mut list_schemas,
+                                    &mut opt_schemas,
+                                )?,
                             ));
                         }
                         params
@@ -257,7 +331,12 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                     .map(|(name, ty)| {
                         Ok((
                             name.clone(),
-                            sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas)?,
+                            sema_type_to_value_type_mut(
+                                ty,
+                                &mut records,
+                                &mut list_schemas,
+                                &mut opt_schemas,
+                            )?,
                         ))
                     })
                     .collect::<Result<_, String>>()?,
@@ -281,7 +360,14 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
             let reply = signature
                 .reply
                 .as_ref()
-                .map(|ty| sema_type_to_value_type_mut(ty, &mut records, &mut opt_schemas))
+                .map(|ty| {
+                    sema_type_to_value_type_mut(
+                        ty,
+                        &mut records,
+                        &mut list_schemas,
+                        &mut opt_schemas,
+                    )
+                })
                 .transpose()?;
             handlers.push(ExternalHandler {
                 name: handler.name.text.clone(),
@@ -293,6 +379,8 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         out.push(ExternalActor {
             name: actor.name.text.clone(),
             records,
+            list_schemas,
+            init_parameters,
             handlers,
         });
     }
@@ -302,20 +390,30 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
 pub(super) fn sema_type_to_value_type_mut(
     ty: &Type,
     records: &mut Vec<wings_abi::RecordSchema>,
+    list_schemas: &mut Vec<ValueType>,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<ValueType, String> {
     match ty {
         Type::Int => Ok(ValueType::Int),
         Type::Bool => Ok(ValueType::Bool),
         Type::Unit => Ok(ValueType::Unit),
-        Type::List(_) | Type::EmptyList => Ok(ValueType::ListRef),
+        Type::EmptyList => Ok(ValueType::ListRef),
+        Type::List(inner) => {
+            if matches!(inner.as_ref(), Type::Int | Type::Unknown) {
+                Ok(ValueType::ListRef)
+            } else {
+                let elem_vty =
+                    sema_type_to_value_type_mut(inner, records, list_schemas, opt_schemas)?;
+                ensure_list_schema(elem_vty, list_schemas)
+            }
+        }
         Type::Bytes => Ok(ValueType::BytesRef),
         Type::String => Ok(ValueType::StringRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
         Type::RequestId => Ok(ValueType::RequestId),
         Type::ExitReason => Ok(ValueType::RecordRef(ensure_exit_reason_record(records)?)),
         Type::Reply(inner) => {
-            let inner_vty = sema_type_to_value_type_mut(inner, records, opt_schemas)?;
+            let inner_vty = sema_type_to_value_type_mut(inner, records, list_schemas, opt_schemas)?;
             Ok(ValueType::RecordRef(ensure_reply_record(
                 inner_vty, records,
             )?))
@@ -326,7 +424,8 @@ pub(super) fn sema_type_to_value_type_mut(
             } else if matches!(inner.as_ref(), Type::RequestId) {
                 Ok(ValueType::RequestId)
             } else {
-                let inner_vty = sema_type_to_value_type_mut(inner, records, opt_schemas)?;
+                let inner_vty =
+                    sema_type_to_value_type_mut(inner, records, list_schemas, opt_schemas)?;
                 ensure_opt_record(inner_vty, records, opt_schemas)
             }
         }

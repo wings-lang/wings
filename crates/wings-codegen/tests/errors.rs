@@ -62,9 +62,12 @@ fn unit_function() -> Function {
 fn program_named(name: &str) -> Program {
     Program {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: name.into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         functions: Vec::new(),
         initializer: unit_function(),
         handlers: vec![Handler {

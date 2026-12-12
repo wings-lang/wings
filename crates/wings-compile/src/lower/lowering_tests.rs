@@ -1452,9 +1452,12 @@ fn null_self_and_spawn_lower_to_pid_operations() {
     let function = &handler(&program, "t").function;
     assert!(count(function, |op| matches!(op, Operation::NullPid)) >= 2);
     assert_eq!(count(function, |op| matches!(op, Operation::SelfPid)), 1);
-    assert_eq!(count(function, |op| matches!(op, Operation::SpawnSelf)), 2);
     assert_eq!(
-        count(function, |op| matches!(op, Operation::SpawnActor(_))),
+        count(function, |op| matches!(op, Operation::SpawnSelf { .. })),
+        2
+    );
+    assert_eq!(
+        count(function, |op| matches!(op, Operation::SpawnActor { .. })),
         0
     );
     // is_null lowers to an equality compare against a fresh null pid.
@@ -2128,9 +2131,9 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
     let main = &programs[1];
     let boot = &handler(main, "boot").function;
     // Cross-actor spawn uses the actor-table index rather than SpawnSelf.
-    let spawns = positions(boot, |op| matches!(op, Operation::SpawnActor(_)));
+    let spawns = positions(boot, |op| matches!(op, Operation::SpawnActor { .. }));
     assert_eq!(spawns.len(), 1);
-    let Operation::SpawnActor(actor) = op_at(boot, spawns[0]) else {
+    let Operation::SpawnActor { actor, .. } = op_at(boot, spawns[0]) else {
         unreachable!()
     };
     assert_eq!(*actor, 0, "Worker precedes Main in the actor table");
@@ -2193,8 +2196,14 @@ fn lower_app_self_spawn_within_bundle_still_uses_spawn_self() {
     "#;
     let programs = lower_app(&check(source)).unwrap();
     let boot = &handler(&programs[1], "boot").function;
-    assert_eq!(count(boot, |op| matches!(op, Operation::SpawnSelf)), 1);
-    assert_eq!(count(boot, |op| matches!(op, Operation::SpawnActor(_))), 0);
+    assert_eq!(
+        count(boot, |op| matches!(op, Operation::SpawnSelf { .. })),
+        1
+    );
+    assert_eq!(
+        count(boot, |op| matches!(op, Operation::SpawnActor { .. })),
+        0
+    );
 }
 
 #[test]

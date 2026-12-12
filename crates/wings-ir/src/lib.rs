@@ -98,8 +98,13 @@ pub enum Operation {
     NullPid,
     NullRequestId,
     SelfPid,
-    SpawnSelf,
-    SpawnActor(usize),
+    SpawnSelf {
+        arguments: Vec<Register>,
+    },
+    SpawnActor {
+        actor: usize,
+        arguments: Vec<Register>,
+    },
     Send {
         target: Register,
         handler: usize,
@@ -184,8 +189,8 @@ impl Operation {
                 | Self::Monitor { .. }
                 | Self::Hostcall { .. }
                 | Self::SelfPid
-                | Self::SpawnSelf
-                | Self::SpawnActor(_)
+                | Self::SpawnSelf { .. }
+                | Self::SpawnActor { .. }
                 | Self::Request { .. }
                 | Self::RequestActor { .. }
                 | Self::CancelRequest(_)
@@ -256,6 +261,8 @@ pub struct ExternalHandler {
 pub struct ExternalActor {
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,
+    pub list_schemas: Vec<ValueType>,
+    pub init_parameters: Vec<(String, ValueType)>,
     pub handlers: Vec<ExternalHandler>,
 }
 
@@ -263,8 +270,11 @@ pub struct ExternalActor {
 pub struct Program {
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,
+    pub list_schemas: Vec<ValueType>,
     pub external_actors: Vec<ExternalActor>,
     pub state: ValueType,
+    pub init_parameters: Vec<(String, ValueType)>,
+    pub init_source_parameters: Option<Vec<ValueType>>,
     pub initializer: Function,
     pub functions: Vec<Procedure>,
     pub handlers: Vec<Handler>,
@@ -282,6 +292,7 @@ impl Program {
                 .any(|instruction| instruction.ty.is_reference())
         };
         self.state.is_reference()
+            || self.init_parameters.iter().any(|(_, ty)| ty.is_reference())
             || function_uses_heap(&self.initializer)
             || self.handlers.iter().any(|handler| {
                 handler.parameters.iter().any(|(_, ty)| ty.is_reference())

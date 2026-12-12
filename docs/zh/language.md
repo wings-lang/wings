@@ -145,7 +145,7 @@ actor SessionManager {
 | `()` | 单元值 `()` | 单向 handler 和单元表达式的结果类型 |
 | `str` | 不可变 UTF-8 字符串 | 单值 `0..=64 KiB`，支持字面量转义、插值 `f"..."`、`+` 拼接、内容相等比较、按 Unicode 标量值 `.len()` / `.at(i)` / `.slice(start, len)` |
 | `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
-| `[T]` | 不可变持久化泛型链表 | 支持标量、`str`、`bytes`、`struct`、`enum`、`T?` 及嵌套 `[[T]]`，提供 `[a, b, ..tail]`、`.is_empty()`、`.push(v)`、递归列表模式解构（`[]`、`[a, b, ..rest]`）与精确 GC 扫描；跨 Actor 消息/回复边界当前限 `[int]`（最多 64 个元素） |
+| `[T]` | 不可变持久化泛型链表 | 支持标量、`str`、`bytes`、`struct`、`enum`、`T?` 及嵌套 `[[T]]`，提供 `[a, b, ..tail]`、`.is_empty()`、`.push(v)`、递归列表模式解构（`[]`、`[a, b, ..rest]`）与精确 GC 扫描；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（单值上限 1,024 节点、深度 16、64 KiB 字节；`[int]` 走最多 64 元素的标量快路径） |
 | `struct` | 顶层共享或 Actor 内具名不可变记录 | 名义类型等价；每 Actor 最多 32 种 schema、每种最多 8 个字段；支持具名构造与 `Struct { field: v, ..base }` 更新 |
 | `enum` | 代数数据类型（单元、元组、具名变体） | 名义标签联合体，支持精确 GC 根追踪；通过 `Enum::Variant(...)` 构造并用 `match` 穷尽解构 |
 | `T?` | 通用可空类型 | 可包装任意值类型（含 `pid<Actor>?`、`int?`、`str?`、结构体、枚举）；接受 `null`，支持 `if let x = opt`、`match` 与短路 `opt ?? fallback` |
@@ -180,7 +180,7 @@ actor SessionManager {
   - `on msg(args...) { ... }`（无 `->`）仅接收单向投递；
   - `on msg(args...) -> ReplyType { ... }`（含 `-> ()`）接收请求并返回回复，也可通过 `on msg -> T => expr` 简写。
 - **跨 Actor 交互**：
-  - `spawn TargetActor()` 创建子进程并返回 `pid<TargetActor>`；自派生同样写当前 Actor 类型名（`spawn SelfActor()`），`self` 指向当前进程，两者均为 `pid<SelfActor>` 类型化引用，可直接收发消息。
+  - `spawn TargetActor(args...)` 使用 `actor TargetActor(params...)` 声明的不可变构造参数创建子进程并返回 `pid<TargetActor>`。构造参数仅在 `state` 初始表达式作用域内可见；运行时在发布子 PID 前校验参数并预留配额，初始化失败则不发布 PID 且完整退账。自派生同样写当前 Actor 类型名（`spawn SelfActor(args...)`），`self` 指向当前进程，两者均为 `pid<SelfActor>` 类型化引用，可直接收发消息。
   - `target.tell(msg(args...))` 发送异步单向消息。消息目标必须是静态类型化的 `pid<Actor>`：裸 `pid` 不携带 Actor 证据，对其直接使用 `.tell`、`.ask` 或 `.send_after` 会在编译期拒绝，而非隐式按当前 Actor 的 handler 表解析。类型化 pid 可隐式放宽存入裸 `pid` 绑定，但裸 `pid` 不可反向收窄为 `pid<Actor>`。
   - `target.ask(msg(args...), timeout: ms, then: on_done)`（或 `then: on_done(ctx_args...)`）提交非阻塞请求。请求受理后的结果投递给 `on reply on_done(id: req, res: Reply<ReplyType>, ctx_params...)`。上下文参数在调用点求值并随请求生命周期携带，在所有终态（`Ok`、`Timeout`、`Dead`、`Failed`、`Cancelled`）下均原样传给回调。提交被拒绝（例如目标消息配额已用尽）时，调用点触发受管失败，不会投递完成回调。
   - pid 的 `==` / `!=` 判等对称：两个操作数类型须在任一方向上兼容（类型相同、`null` 对任意 `pid?`、类型化 pid 对裸 `pid`）；分属不同 Actor 的 pid 不可比较。
@@ -275,15 +275,8 @@ actor SessionManager {
 
 目标是消除“先 `spawn` 再发 `boot/attach`”的半初始化窗口以及手写 `monitor` 重启样板，并补齐集合类型通用性：
 
-1. **参数化 `spawn`（构造参数）**：
-   - Actor 支持在声明头部定义不可变构造参数，并直接用于 `state` 初始表达式：
-     ```wings
-     actor SessionWorker(owner: pid<SessionManager>) {
-       state parent = owner
-       state turns = 0
-     }
-     ```
-   - 调用侧使用 `spawn(SessionWorker, self)`；先校验构造参数、预留配额并完成初始化，再发布子 Actor 的 PID。初始化失败时不发布 PID，退还预留配额。
+1. **参数化 `spawn`（已落地）**：
+   - Actor 支持在声明头部定义不可变构造参数（`actor SessionWorker(owner: pid<SessionManager>)`）并仅在 `state` 初始表达式中使用；调用侧写 `spawn SessionWorker(self)`，先校验构造参数、预留配额并完成初始化再发布子 PID，初始化失败则不发布 PID 并退还配额。
 2. **声明式 `supervisor` 树**：
    - 以语言级 `supervisor` 声明替代手写 `monitor` 和重启计数。在 `wings-vm` 有界重启引擎上扩展整棵树的重启与失败传播语义，验证后再开放各项策略：
      ```wings
@@ -296,8 +289,8 @@ actor SessionManager {
      }
      ```
    - 支持 `one_for_one` / `one_for_all` 策略与 `permanent` / `transient` / `temporary` 重启属性，重启超限时按树向上传播终止信号。
-3. **泛型不可变列表 `[T]`**：
-   - Actor 内泛型不可变列表 `[T]`（含 `[str]`、`[Struct]`、`[Enum]`、`[T?]`、`[[T]]`）及精确 GC 扫描已落地；非 `[int]` 列表的跨 Actor 消息/回复序列化保留在 Phase 4 推进。
+3. **泛型不可变列表 `[T]`（已落地）**：
+   - Actor 内与跨 Actor 的泛型不可变列表 `[T]`（含 `[str]`、`[Struct]`、`[Enum]`、`[T?]`、`[[T]]`）均已落地，支持精确 GC 扫描与有界跨进程序列化。
 
 ### 目标语法对照示例（重写 `SessionService`）
 

@@ -117,7 +117,6 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
     );
     for operation in [
         wings_abi::EFFECT_SELF_PID,
-        wings_abi::EFFECT_SPAWN_SELF,
         wings_abi::EFFECT_CANCEL_REQUEST,
         u32::MAX,
     ] {

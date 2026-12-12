@@ -52,6 +52,10 @@ pub(in crate::scheduler) fn build_completion_envelope(
                     (0, ListPayload::encode(0, length))
                 }
             }
+            RequestOutcome::ReplyTypedList(value) => {
+                lists.typed = Some(Box::new(value.to_payload(2)));
+                (0, ListPayload::encode(0, 0))
+            }
             RequestOutcome::ReplyBytes(value) => {
                 let length = value.as_slice().len();
                 bytes = BytePayload::completion(Some(value));
@@ -69,18 +73,15 @@ pub(in crate::scheduler) fn build_completion_envelope(
         };
         arguments[..3].copy_from_slice(&[capability, status, value]);
     }
-    if completion.handler.schema().completion_reply() == Some(wings_abi::ValueType::ListRef) {
-        lists.mask = 4;
-    }
-    if completion.handler.schema().completion_reply() == Some(wings_abi::ValueType::BytesRef)
-        && bytes.mask == 0
-    {
-        bytes = BytePayload::completion(None);
-    }
-    if completion.handler.schema().completion_reply() == Some(wings_abi::ValueType::StringRef)
-        && bytes.mask == 0
-    {
-        bytes = BytePayload::string_completion(None);
+    match completion.handler.schema().completion_reply() {
+        Some(ty) if ty.is_list() => lists.mask = 4,
+        Some(wings_abi::ValueType::BytesRef) if bytes.mask == 0 => {
+            bytes = BytePayload::completion(None);
+        }
+        Some(wings_abi::ValueType::StringRef) if bytes.mask == 0 => {
+            bytes = BytePayload::string_completion(None);
+        }
+        _ => {}
     }
     if let Some(ctx) = completion.context {
         let ctx_slice = ctx.arguments.as_slice();

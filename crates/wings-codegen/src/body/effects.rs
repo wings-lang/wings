@@ -55,8 +55,10 @@ pub(super) fn emit_effect_op(
                 (wings_abi::EFFECT_HOSTCALL, 0, arguments, &[])
             }
             Operation::SelfPid => (wings_abi::EFFECT_SELF_PID, 0, &[], &[]),
-            Operation::SpawnSelf => (wings_abi::EFFECT_SPAWN_SELF, 0, &[], &[]),
-            Operation::SpawnActor(actor) => (wings_abi::EFFECT_SPAWN_ACTOR, *actor, &[], &[]),
+            Operation::SpawnSelf { arguments } => (wings_abi::EFFECT_SPAWN_SELF, 0, arguments, &[]),
+            Operation::SpawnActor { actor, arguments } => {
+                (wings_abi::EFFECT_SPAWN_ACTOR, *actor, arguments, &[])
+            }
             Operation::Request {
                 handler,
                 arguments,
@@ -85,8 +87,7 @@ pub(super) fn emit_effect_op(
         .chain(context_args.iter())
         .enumerate()
         .fold(0u64, |mask, (index, register)| {
-            mask | (u64::from(function.instructions[*register].ty == wings_abi::ValueType::ListRef)
-                << index)
+            mask | (u64::from(function.instructions[*register].ty.is_list()) << index)
         });
     let list_mask = builder.ins().iconst(types::I64, list_mask as i64);
     builder.ins().store(

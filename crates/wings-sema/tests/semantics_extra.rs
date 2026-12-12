@@ -818,19 +818,11 @@ fn list_literals_and_spread_tails_require_ints() {
         "T005",
         "expected int, found bool",
     );
-    // generic list states are supported, while cross-actor handler boundaries restrict to [int]
+    // generic lists are supported in state and across actor boundaries
     checked("actor P { state xs: [str] = [] }");
     checked("actor P { state xs: [bool] = [] }");
-    assert_error(
-        "actor P { on echo(xs: [str]) {} }",
-        "T011",
-        "only [int] lists can cross actor message boundaries",
-    );
-    assert_error(
-        "actor P { on items -> [str] => [] }",
-        "T011",
-        "only [int] lists can cross actor message boundaries",
-    );
+    checked("actor P { on echo(xs: [str]) {} }");
+    checked("actor P { on items -> [str] => [] }");
     assert_error(
         "actor P { on f { let xs = [] } }",
         "T002",

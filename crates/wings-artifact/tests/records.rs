@@ -49,11 +49,14 @@ impl Drop for Directory {
 fn manifest() -> Manifest {
     Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         process: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         handlers: vec![Handler {
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,

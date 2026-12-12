@@ -44,6 +44,7 @@ pub struct Program {
 pub struct Actor {
     pub is_pub: bool,
     pub name: Name,
+    pub parameters: Vec<Parameter>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub states: Vec<State>,
@@ -270,6 +271,7 @@ pub enum ExprKind {
     SelfPid,
     Spawn {
         actor: Name,
+        arguments: Vec<Expr>,
     },
     Name(Name),
     List {

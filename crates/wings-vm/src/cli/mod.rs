@@ -83,6 +83,9 @@ impl Adapter {
                 Err("Pid capabilities cannot cross the CLI JSON boundary".into())
             }
             Some(wings_vm::ReplyValue::IntList(v)) => self.write_list_reply(writer, v),
+            Some(wings_vm::ReplyValue::TypedList(_)) => {
+                Err("generic typed list replies cannot cross the CLI JSON boundary".into())
+            }
             Some(wings_vm::ReplyValue::Bytes(v)) => self.write_bytes_reply(writer, v),
             Some(wings_vm::ReplyValue::String(v)) => self.write_string_reply(writer, v),
             Some(wings_vm::ReplyValue::Record(v)) => self.write_record_reply(writer, v),

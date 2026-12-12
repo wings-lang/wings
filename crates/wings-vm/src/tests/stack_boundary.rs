@@ -472,8 +472,15 @@ fn initializer_and_sync_handler_observe_one_control_reservation_inside_trusted_e
     let expected = (pool.stats().usable_bytes_per_stack + pool.stats().guard_bytes_per_stack)
         as u64
         + crate::execution::INVOCATION_OVERHEAD;
-    let (status, output, heap) =
-        crate::execution::initialize(observed_control_account, &bound, None).unwrap();
+    let (status, output, heap) = crate::execution::initialize_with_args(
+        &module,
+        &bound,
+        None,
+        &[],
+        crate::message_values::ListPayload::empty_ref(),
+        &crate::message_values::BytePayload::default(),
+    )
+    .unwrap();
     assert_eq!(status, STATUS_OK);
     assert_eq!(output.reply, expected as i64);
     assert!(heap.is_none());

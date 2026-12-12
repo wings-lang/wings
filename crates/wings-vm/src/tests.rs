@@ -23,6 +23,7 @@ mod primitives;
 mod request_context;
 mod scheduler;
 mod scheduler_scale;
+mod spawn_and_lists;
 mod stack_boundary;
 mod string_replies;
 mod string_values;
@@ -423,6 +424,9 @@ pub(crate) fn module() -> ScalarModule {
     ];
     let manifest = Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),

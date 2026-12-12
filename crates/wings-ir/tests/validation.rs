@@ -5,11 +5,12 @@ use wings_ir::{
 };
 
 fn unit_fn() -> Function {
+    let instructions = vec![
+        instruction(ValueType::Int, Operation::State),
+        instruction(ValueType::Unit, Operation::Constant(0)),
+    ];
     Function {
-        instructions: vec![
-            instruction(ValueType::Int, Operation::State),
-            instruction(ValueType::Unit, Operation::Constant(0)),
-        ],
+        instructions,
         state: 0,
         reply: 1,
     }
@@ -18,14 +19,12 @@ fn unit_fn() -> Function {
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
     Instruction { ty, operation }
 }
-
 fn record_int(value: usize) -> Operation {
     Operation::RecordNew {
         schema: 0,
         arguments: vec![value],
     }
 }
-
 fn read_int(value: usize) -> Operation {
     Operation::RecordField { value, field: 0 }
 }
@@ -34,15 +33,17 @@ fn read_int(value: usize) -> Operation {
 fn string_equality_validates_both_types_and_keeps_last_use_operands_rooted() {
     let mut program = valid_program();
     program.handlers[0].reply = Some(ValueType::Bool);
-    let function = &mut program.handlers[0].function;
-    function.instructions = vec![
-        instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::StringRef, Operation::StringLiteral("中".into())),
-        instruction(ValueType::StringRef, Operation::StringLiteral("中".into())),
-        instruction(ValueType::Bool, Operation::EqualStrings(1, 2)),
-    ];
-    function.state = 0;
-    function.reply = 3;
+    let s = || instruction(ValueType::StringRef, Operation::StringLiteral("中".into()));
+    program.handlers[0].function = Function {
+        instructions: vec![
+            instruction(ValueType::Int, Operation::State),
+            s(),
+            s(),
+            instruction(ValueType::Bool, Operation::EqualStrings(1, 2)),
+        ],
+        state: 0,
+        reply: 3,
+    };
     program.validate().unwrap();
     let roots = program.handlers[0].function.root_plan();
     assert_eq!(roots.at[3], vec![1, 2]);
@@ -367,6 +368,9 @@ fn valid_program() -> Program {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],
         }],
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -678,10 +682,10 @@ fn pid_capabilities_support_state_messages_equality_and_null_while_forging_and_r
         .function
         .instructions
         .push(instruction(ValueType::Pid, Operation::SelfPid));
-    program.handlers[0]
-        .function
-        .instructions
-        .push(instruction(ValueType::Pid, Operation::SpawnSelf));
+    program.handlers[0].function.instructions.push(instruction(
+        ValueType::Pid,
+        Operation::SpawnSelf { arguments: vec![] },
+    ));
     program.handlers[0]
         .function
         .instructions
@@ -1762,21 +1766,24 @@ fn accepts_exact_parameter_limit_and_rejects_one_more() {
     rejects(&program, "too many parameters");
 }
 
+fn pick_fn(p: &mut Program, init: bool) -> &mut Function {
+    if init {
+        &mut p.initializer
+    } else {
+        &mut p.handlers[0].function
+    }
+}
+
 #[test]
 fn accepts_exact_operation_limit_and_rejects_one_more_in_each_entry() {
     let zero = instruction(ValueType::Int, Operation::Constant(0));
     for init in [true, false] {
         let mut p = valid_program();
-        let f = |p: &mut Program| {
-            if init {
-                &mut p.initializer
-            } else {
-                &mut p.handlers[0].function
-            }
-        };
-        f(&mut p).instructions.resize(MAX_OPERATIONS, zero.clone());
+        pick_fn(&mut p, init)
+            .instructions
+            .resize(MAX_OPERATIONS, zero.clone());
         p.validate().unwrap();
-        f(&mut p).instructions.push(zero.clone());
+        pick_fn(&mut p, init).instructions.push(zero.clone());
         rejects(&p, "too many operations");
     }
 }
@@ -1882,92 +1889,79 @@ fn rejects_noninteger_arithmetic_operands_and_results() {
 
 #[test]
 fn rejects_empty_functions_and_missing_output_registers() {
-    for initializer in [true, false] {
-        for output in [0, 1] {
-            let mut program = valid_program();
-            let f = if initializer {
-                &mut program.initializer
-            } else {
-                &mut program.handlers[0].function
-            };
-            *(if output == 0 {
-                &mut f.state
-            } else {
-                &mut f.reply
-            }) = usize::MAX;
-            rejects(&program, "state or reply register");
+    for init in [true, false] {
+        for out in [0, 1] {
+            let mut p = valid_program();
+            let f = pick_fn(&mut p, init);
+            *(if out == 0 { &mut f.state } else { &mut f.reply }) = usize::MAX;
+            rejects(&p, "state or reply register");
         }
-        let mut program = valid_program();
-        let f = if initializer {
-            &mut program.initializer
-        } else {
-            &mut program.handlers[0].function
-        };
-        f.instructions.clear();
-        rejects(&program, "state or reply register");
+        let mut p = valid_program();
+        pick_fn(&mut p, init).instructions.clear();
+        rejects(&p, "state or reply register");
     }
 }
 
 #[test]
 fn rejects_output_registers_of_the_wrong_type() {
-    let mut program = valid_program();
-    program.initializer.state = 1;
-    rejects(&program, "state or reply register");
-    let mut program = valid_program();
-    program.initializer.reply = 0;
-    rejects(&program, "state or reply register");
-    let mut program = valid_program();
-    program.handlers[0].reply = Some(ValueType::Bool);
-    rejects(&program, "state or reply register");
+    for mutate in [
+        |p: &mut Program| p.initializer.state = 1,
+        |p: &mut Program| p.initializer.reply = 0,
+        |p: &mut Program| p.handlers[0].reply = Some(ValueType::Bool),
+    ] {
+        let mut p = valid_program();
+        mutate(&mut p);
+        rejects(&p, "state or reply register");
+    }
 }
 
 #[test]
 fn one_way_and_explicit_unit_handlers_require_unit_reply_registers() {
-    for reply in [None, Some(ValueType::Unit)] {
-        let mut program = valid_program();
-        program.handlers[0].kind = if reply.is_none() {
-            wings_abi::HandlerKind::Message
-        } else {
-            wings_abi::HandlerKind::Request
-        };
-        program.handlers[0].reply = reply;
-        rejects(&program, "state or reply register");
-        program.handlers[0]
-            .function
-            .instructions
+    for (kind, reply) in [
+        (wings_abi::HandlerKind::Message, None),
+        (wings_abi::HandlerKind::Request, Some(ValueType::Unit)),
+    ] {
+        let mut p = valid_program();
+        p.handlers[0].kind = kind;
+        p.handlers[0].reply = reply;
+        rejects(&p, "state or reply register");
+        let f = &mut p.handlers[0].function;
+        f.instructions
             .push(instruction(ValueType::Unit, Operation::Constant(0)));
-        program.handlers[0].function.reply = 3;
-        program.validate().unwrap();
+        f.reply = 3;
+        p.validate().unwrap();
     }
 }
 
 #[test]
 fn arithmetic_faults_are_runtime_errors_not_ir_validation_errors() {
-    let mut program = valid_program();
-    // These are well typed even though native execution must return a managed
-    // arithmetic error. No faulty native code is executed by this test.
-    program.handlers[0].function.instructions = vec![
-        instruction(ValueType::Int, Operation::Constant(i64::MIN)),
-        instruction(ValueType::Int, Operation::Constant(0)),
-        instruction(ValueType::Int, Operation::Negate(0)),
-        instruction(ValueType::Int, Operation::Binary(Operator::Divide, 0, 1)),
-    ];
-    program.handlers[0].function.state = 0;
-    program.handlers[0].function.reply = 3;
-    program.validate().unwrap();
+    let mut p = valid_program();
+    p.handlers[0].function = Function {
+        instructions: vec![
+            instruction(ValueType::Int, Operation::Constant(i64::MIN)),
+            instruction(ValueType::Int, Operation::Constant(0)),
+            instruction(ValueType::Int, Operation::Negate(0)),
+            instruction(ValueType::Int, Operation::Binary(Operator::Divide, 0, 1)),
+        ],
+        state: 0,
+        reply: 3,
+    };
+    p.validate().unwrap();
 }
 
 #[test]
 fn procedure_reference_argument_after_gc_point_is_rejected() {
     let mut program = valid_program();
     let mut procedure = identity_procedure(ValueType::RecordRef(0));
-    procedure.function.instructions = vec![
-        instruction(ValueType::Unit, Operation::Constant(0)),
-        instruction(ValueType::Unit, Operation::Collect),
-        instruction(ValueType::RecordRef(0), Operation::Argument(0)),
-    ];
-    procedure.function.state = 0;
-    procedure.function.reply = 2;
+    procedure.function = Function {
+        instructions: vec![
+            instruction(ValueType::Unit, Operation::Constant(0)),
+            instruction(ValueType::Unit, Operation::Collect),
+            instruction(ValueType::RecordRef(0), Operation::Argument(0)),
+        ],
+        state: 0,
+        reply: 2,
+    };
     program.functions.push(procedure);
     rejects(&program, "invalid scalar IR operand");
 }

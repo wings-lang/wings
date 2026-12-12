@@ -15,7 +15,7 @@ impl Lowerer<'_> {
             ValueType::Bool => self.push(ValueType::Bool, Operation::Constant(0)),
             ValueType::Unit => self.push(ValueType::Unit, Operation::Constant(0)),
             ValueType::Pid => self.push(ValueType::Pid, Operation::NullPid),
-            ValueType::ListRef => self.push(ValueType::ListRef, Operation::EmptyInts),
+            ValueType::ListRef | ValueType::TypedListRef(_) => self.push(ty, Operation::EmptyInts),
             ValueType::StringRef => self.push(
                 ValueType::StringRef,
                 Operation::StringLiteral(String::new()),
@@ -125,6 +125,7 @@ impl Lowerer<'_> {
         Ok(Some(schema::sema_type_to_value_type_mut(
             &ty,
             &mut self.records,
+            &mut self.list_schemas,
             &mut self.opt_schemas,
         )?))
     }
@@ -148,7 +149,13 @@ impl Lowerer<'_> {
         else {
             return Ok(None);
         };
-        Ok(schema::sema_type_to_value_type_mut(&ty, &mut self.records, &mut self.opt_schemas).ok())
+        Ok(schema::sema_type_to_value_type_mut(
+            &ty,
+            &mut self.records,
+            &mut self.list_schemas,
+            &mut self.opt_schemas,
+        )
+        .ok())
     }
 
     pub(super) fn resolve_list_elem_span(
@@ -165,7 +172,12 @@ impl Lowerer<'_> {
         if matches!(ty, Type::Unknown | Type::EmptyList) {
             return Ok(ValueType::Int);
         }
-        schema::sema_type_to_value_type_mut(&ty, &mut self.records, &mut self.opt_schemas)
+        schema::sema_type_to_value_type_mut(
+            &ty,
+            &mut self.records,
+            &mut self.list_schemas,
+            &mut self.opt_schemas,
+        )
     }
 
     /// Inner payload type for `Reply` constructors that cannot infer it from
@@ -190,8 +202,13 @@ impl Lowerer<'_> {
         if matches!(ty, Type::Unknown) {
             return Ok(ValueType::Int);
         }
-        schema::sema_type_to_value_type_mut(&ty, &mut self.records, &mut self.opt_schemas)
-            .or(Ok(ValueType::Int))
+        schema::sema_type_to_value_type_mut(
+            &ty,
+            &mut self.records,
+            &mut self.list_schemas,
+            &mut self.opt_schemas,
+        )
+        .or(Ok(ValueType::Int))
     }
 
     pub(super) fn is_reply_schema(&self, schema: u16) -> bool {
@@ -212,6 +229,12 @@ impl Lowerer<'_> {
         let actual_ty = self.instructions[reg].ty;
         if actual_ty == target_ty {
             return Ok(reg);
+        }
+        if actual_ty == ValueType::ListRef
+            && matches!(target_ty, ValueType::TypedListRef(_))
+            && matches!(self.instructions[reg].operation, Operation::EmptyInts)
+        {
+            return self.push(target_ty, Operation::EmptyInts);
         }
         if let (ValueType::RecordRef(actual_schema), ValueType::RecordRef(target_schema)) =
             (actual_ty, target_ty)

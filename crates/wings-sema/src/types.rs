@@ -279,38 +279,6 @@ impl Checker {
         visit(&self.structs, &self.enums, ty, &mut nodes).then_some(nodes)
     }
 
-    pub(super) fn contains_non_int_list(&self, ty: &Type) -> bool {
-        fn visit(structs: &StructMap, enums: &EnumMap, ty: &Type, depth: usize) -> bool {
-            if depth > 64 {
-                return false;
-            }
-            match ty {
-                Type::List(inner) => !matches!(inner.as_ref(), Type::Int | Type::Unknown),
-                Type::Optional(inner) | Type::Reply(inner) => {
-                    visit(structs, enums, inner, depth + 1)
-                }
-                Type::Struct(name) => structs.get(name).is_some_and(|(_, fields)| {
-                    fields
-                        .iter()
-                        .any(|(_, field_ty)| visit(structs, enums, field_ty, depth + 1))
-                }),
-                Type::Enum(name) => enums.get(name).is_some_and(|entry| {
-                    entry.variants.iter().any(|v| match &v.fields {
-                        EnumVariantFieldsSchema::Unit => false,
-                        EnumVariantFieldsSchema::Tuple(ts) => {
-                            ts.iter().any(|t| visit(structs, enums, t, depth + 1))
-                        }
-                        EnumVariantFieldsSchema::Named(fs) => {
-                            fs.iter().any(|(_, t)| visit(structs, enums, t, depth + 1))
-                        }
-                    })
-                }),
-                _ => false,
-            }
-        }
-        visit(&self.structs, &self.enums, ty, 0)
-    }
-
     pub(super) fn resolve_type(&mut self, ty_expr: &TypeExpr) -> Type {
         self.resolve_type_at(ty_expr, 0)
     }

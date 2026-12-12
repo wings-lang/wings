@@ -485,7 +485,9 @@ impl RecordAnalysis {
                 if reusable_shape
                     && matches!(
                         function.instructions[cand].ty,
-                        wings_abi::ValueType::RecordRef(_) | wings_abi::ValueType::ListRef
+                        wings_abi::ValueType::RecordRef(_)
+                            | wings_abi::ValueType::ListRef
+                            | wings_abi::ValueType::TypedListRef(_)
                     )
                     && !self.elided[cand]
                     && plan.at[index + 1].binary_search(&cand).is_err()

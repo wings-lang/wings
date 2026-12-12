@@ -168,7 +168,7 @@ pub(super) fn emit_inline_arg_check(
             builder.ins().brif(valid, next, &[], slow_block, &[]);
             builder.switch_to_block(next);
         }
-        wings_abi::ValueType::ListRef => {
+        wings_abi::ValueType::ListRef | wings_abi::ValueType::TypedListRef(_) => {
             let (slot_ptr, _) = emit_inline_slot_checked(
                 builder,
                 pointer_type,

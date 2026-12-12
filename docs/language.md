@@ -145,7 +145,7 @@ actor SessionManager {
 | `()` | Unit value `()` | Result type of one-way handlers and unit expressions |
 | `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, and Unicode scalar `.len()` / `.at(i)` / `.slice(start, len)` |
 | `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
-| `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, `.push(v)`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; cross-actor message/reply boundaries currently accept `[int]` (up to 64 elements) |
+| `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, `.push(v)`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
 | `struct` | Top-level shared or actor-local record | Nominal typing; up to 32 schemas per actor and 8 fields per schema; supports named literals and `Struct { field: v, ..base }` functional updates |
 | `enum` | Algebraic data type (unit, tuple, named variants) | Nominal tagged union with exact GC root tracking; constructed via `Enum::Variant(...)` and destructured exhaustively with `match` |
 | `T?` | Nullable optional value | Wraps any value type (including `pid<Actor>?`, `int?`, `str?`, structs, enums); accepts `null` and narrows via `if let x = opt`, `match`, or short-circuit `opt ?? fallback` |
@@ -180,7 +180,7 @@ actor SessionManager {
   - `on msg(args...) { ... }` (without `->`) accepts asynchronous one-way casts;
   - `on msg(args...) -> ReplyType { ... }` (including `-> ()`) handles request-reply calls, with `on msg -> T => expr` shorthand for single-expression handlers.
 - **Cross-Actor Operations**:
-  - `spawn TargetActor()` creates a child actor and returns `pid<TargetActor>`; self-spawning writes the current actor's name (`spawn SelfActor()`), and `self` refers to the current actor, both typed `pid<SelfActor>` so they can always be messaged directly.
+  - `spawn TargetActor(args...)` creates a child actor with immutable constructor parameters declared on `actor TargetActor(params...)` and returns `pid<TargetActor>`. Constructor parameters are scoped strictly to `state` initializers; arguments are validated and quotas reserved before publishing the child PID, and a failing initializer refunds quotas without publishing a PID. Self-spawning writes the current actor's name (`spawn SelfActor(args...)`), and `self` refers to the current actor, both typed `pid<SelfActor>` so they can always be messaged directly.
   - `target.tell(msg(args...))` enqueues a non-blocking one-way message. The target must be a statically typed `pid<Actor>`: a bare `pid` carries no actor evidence, so `.tell`, `.ask` and `.send_after` on it are rejected at compile time rather than silently resolved against the current actor's handler table. Typed pids widen implicitly into bare `pid` bindings, but bare pids never narrow back into `pid<Actor>`.
   - `target.ask(msg(args...), timeout: ms, then: on_done)` (or `then: on_done(ctx_args...)`) submits a non-blocking request. Once accepted, completion is delivered to `on reply on_done(id: req, res: Reply<ReplyType>, ctx_params...)`. Context arguments are evaluated at the call site, carried across the request lifecycle, and delivered on every outcome (`Ok`, `Timeout`, `Dead`, `Failed`, `Cancelled`). Submission rejection (for example, the target's message quota is exhausted) fails at the call site and does not deliver a callback.
   - `==` / `!=` on pid values is symmetric: operands must overlap in either direction (identical types, `null` against any `pid?`, or a typed pid against bare `pid`); pids of two different actors never compare.
@@ -275,15 +275,8 @@ Scales `wings-lang` from single-file programs to modular multi-file applications
 
 Eliminates post-`spawn` half-initialized windows (`boot` / `attach` handshakes), replaces manual `monitor` restart boilerplate, and generalizes list payloads:
 
-1. **Parameterized `spawn` (Actor Constructor Arguments)**:
-   - Actors declare immutable constructor parameters usable directly in `state` initializers:
-     ```wings
-     actor SessionWorker(owner: pid<SessionManager>) {
-       state parent = owner
-       state turns = 0
-     }
-     ```
-   - Callers write `spawn(SessionWorker, self)`. Validate constructor arguments and reserve quotas before publishing the child PID; if initialization fails, publish no PID and refund the reservation.
+1. **Parameterized `spawn` (Implemented)**:
+   - Actors declare immutable constructor parameters usable directly in `state` initializers (`actor SessionWorker(owner: pid<SessionManager>)`), and callers construct them with `spawn SessionWorker(self)`. Arguments are validated and quotas reserved before publishing the child PID; if initialization fails, no PID is published and quotas are refunded.
 2. **Declarative `supervisor` Trees**:
    - Replaces hand-rolled `monitor` + restart counters with declarative supervision specs. Build on `wings-vm`'s bounded restart engine and validate tree-wide restart and escalation semantics before exposing policies:
      ```wings
@@ -296,8 +289,8 @@ Eliminates post-`spawn` half-initialized windows (`boot` / `attach` handshakes),
      }
      ```
    - Supports `one_for_one` / `one_for_all` strategies and `permanent` / `transient` / `temporary` child restart policies, propagating termination upward when restart intensity exceeds the configured window.
-3. **Generic Immutable Lists `[T]`**:
-   - Actor-local generic `[T]` lists (including `[str]`, `[Struct]`, `[Enum]`, `[T?]`, `[[T]]`) are implemented with exact GC traversal; extending cross-actor message/reply serialization beyond `[int]` remains in Phase 4.
+3. **Generic Immutable Lists `[T]` (Implemented)**:
+   - Both actor-local and cross-actor generic `[T]` lists (including `[str]`, `[Struct]`, `[Enum]`, `[T?]`, `[[T]]`) are implemented with exact GC traversal and bounded cross-actor serialization.
 
 ### Before / After Preview (`SessionService` in `0.1` Target Syntax)
 

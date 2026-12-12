@@ -368,8 +368,16 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             arguments: remap_vec(arguments, map),
         },
         Operation::SelfPid => Operation::SelfPid,
-        Operation::SpawnSelf => Operation::SpawnSelf,
-        Operation::SpawnActor(actor) => Operation::SpawnActor(actor),
+        Operation::SpawnSelf { ref arguments } => Operation::SpawnSelf {
+            arguments: remap_vec(arguments, map),
+        },
+        Operation::SpawnActor {
+            actor,
+            ref arguments,
+        } => Operation::SpawnActor {
+            actor,
+            arguments: remap_vec(arguments, map),
+        },
         Operation::Request {
             target,
             timeout,

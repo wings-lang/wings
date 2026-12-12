@@ -71,9 +71,12 @@ fn string_equality_arguments_allocate_heap_callback_scratch_without_local_constr
 fn program() -> Program {
     Program {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         functions: Vec::new(),
         initializer: Function {
             instructions: vec![

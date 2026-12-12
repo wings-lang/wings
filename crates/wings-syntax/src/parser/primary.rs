@@ -269,15 +269,20 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             TokenKind::Spawn => {
                 self.bump();
                 let actor = self.name();
-                self.expect(
-                    TokenKind::LeftParen,
-                    "expected '(' after actor name in 'spawn'",
-                );
-                let end = self
-                    .expect(TokenKind::RightParen, "expected ')' after 'spawn Actor('")
-                    .end;
+                let (arguments, end) = if self.at(TokenKind::LeftParen) {
+                    let (args, arg_span) = self.arguments();
+                    (args, arg_span.end)
+                } else {
+                    let end = self
+                        .expect(
+                            TokenKind::LeftParen,
+                            "expected '(' after actor name in 'spawn'",
+                        )
+                        .end;
+                    (Vec::new(), end)
+                };
                 span = Span::new(start, end);
-                ExprKind::Spawn { actor }
+                ExprKind::Spawn { actor, arguments }
             }
             TokenKind::Integer => {
                 self.bump();

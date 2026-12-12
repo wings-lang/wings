@@ -446,10 +446,11 @@ fn match_arms_accept_block_bodies_and_braceless_expressions() {
 
 #[test]
 fn spawn_parses_actor_constructor_and_rejects_legacy_forms() {
-    let ExprKind::Spawn { actor } = expression("spawn Worker()").kind else {
+    let ExprKind::Spawn { actor, arguments } = expression("spawn Worker()").kind else {
         panic!("expected spawn")
     };
     assert_eq!(actor.text, "Worker");
+    assert!(arguments.is_empty());
 
     for legacy in ["spawn()", "spawn(Worker)"] {
         let parsed = parse(&format!("actor P {{ on go {{ let _ = {legacy} }} }}"));

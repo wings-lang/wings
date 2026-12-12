@@ -326,8 +326,8 @@ pub(super) fn try_compile_inline_body(
             | Operation::Monitor { .. }
             | Operation::Hostcall { .. }
             | Operation::SelfPid
-            | Operation::SpawnSelf
-            | Operation::SpawnActor(_)
+            | Operation::SpawnSelf { .. }
+            | Operation::SpawnActor { .. }
             | Operation::Request { .. }
             | Operation::RequestActor { .. }
             | Operation::CancelRequest(_) => effects::emit_effect_op(

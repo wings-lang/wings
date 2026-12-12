@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 35;
+pub const SCALAR_ABI_VERSION: u32 = 36;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -108,6 +108,7 @@ pub enum ValueType {
     Bool,
     Unit,
     ListRef,
+    TypedListRef(u16),
     BytesRef,
     StringRef,
     RecordRef(u16),
@@ -122,6 +123,7 @@ impl ValueType {
             Self::Bool => matches!(value, 0 | 1),
             Self::Unit => value == 0,
             Self::ListRef
+            | Self::TypedListRef(_)
             | Self::BytesRef
             | Self::StringRef
             | Self::RecordRef(_)
@@ -133,8 +135,16 @@ impl ValueType {
     pub fn is_reference(self) -> bool {
         matches!(
             self,
-            Self::ListRef | Self::BytesRef | Self::StringRef | Self::RecordRef(_)
+            Self::ListRef
+                | Self::TypedListRef(_)
+                | Self::BytesRef
+                | Self::StringRef
+                | Self::RecordRef(_)
         )
+    }
+
+    pub fn is_list(self) -> bool {
+        matches!(self, Self::ListRef | Self::TypedListRef(_))
     }
 
     pub fn is_supported_reply(self) -> bool {
@@ -192,6 +202,7 @@ pub fn completion_reply_with_context(
                 | ValueType::Bool
                 | ValueType::Unit
                 | ValueType::ListRef
+                | ValueType::TypedListRef(_)
                 | ValueType::BytesRef
                 | ValueType::StringRef
                 | ValueType::Pid),
@@ -212,136 +223,8 @@ pub const fn is_supported_context_type(ty: ValueType) -> bool {
     )
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecordSchema {
-    pub name: String,
-    pub fields: Vec<(String, ValueType)>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct RecordExpansion {
-    pub fields: [ValueType; MAX_RECORD_REPLY_NODES],
-    pub count: usize,
-    pub nodes: usize,
-}
-
-pub fn expand_record_schema(
-    records: &[RecordSchema],
-    root: u16,
-) -> Result<RecordExpansion, String> {
-    fn visit(
-        records: &[RecordSchema],
-        schema: u16,
-        expansion: &mut RecordExpansion,
-    ) -> Result<(), String> {
-        expansion.nodes += 1;
-        if expansion.nodes > MAX_RECORD_REPLY_NODES {
-            return Err("record reply expansion exceeds 64 total nodes".into());
-        }
-        let record = records
-            .get(usize::from(schema))
-            .ok_or("record reply references an unknown schema")?;
-        for (_, ty) in &record.fields {
-            if let ValueType::RecordRef(nested) = ty {
-                visit(records, *nested, expansion)?;
-            } else {
-                expansion.nodes += 1;
-                if expansion.nodes > MAX_RECORD_REPLY_NODES
-                    || expansion.count == MAX_RECORD_REPLY_NODES
-                {
-                    return Err("record reply expansion exceeds 64 total nodes".into());
-                }
-                if *ty == ValueType::RequestId {
-                    return Err("record reply cannot contain RequestId capabilities".into());
-                }
-                expansion.fields[expansion.count] = *ty;
-                expansion.count += 1;
-            }
-        }
-        Ok(())
-    }
-
-    let mut expansion = RecordExpansion {
-        fields: [ValueType::Unit; MAX_RECORD_REPLY_NODES],
-        count: 0,
-        nodes: 0,
-    };
-    visit(records, root, &mut expansion)?;
-    Ok(expansion)
-}
-
-pub fn equivalent_types(
-    left_records: &[RecordSchema],
-    left: ValueType,
-    right_records: &[RecordSchema],
-    right: ValueType,
-) -> bool {
-    fn equal(
-        left_records: &[RecordSchema],
-        left: ValueType,
-        right_records: &[RecordSchema],
-        right: ValueType,
-        remaining: &mut usize,
-    ) -> bool {
-        if *remaining == 0 {
-            return false;
-        }
-        *remaining -= 1;
-        match (left, right) {
-            (ValueType::RecordRef(left), ValueType::RecordRef(right)) => {
-                let (Some(left), Some(right)) = (
-                    left_records.get(usize::from(left)),
-                    right_records.get(usize::from(right)),
-                ) else {
-                    return false;
-                };
-                left.name == right.name
-                    && left.fields.len() == right.fields.len()
-                    && left.fields.iter().zip(&right.fields).all(
-                        |((left_name, left_type), (right_name, right_type))| {
-                            left_name == right_name
-                                && equal(
-                                    left_records,
-                                    *left_type,
-                                    right_records,
-                                    *right_type,
-                                    remaining,
-                                )
-                        },
-                    )
-            }
-            (left, right) => left == right,
-        }
-    }
-
-    let mut remaining = MAX_RECORD_REPLY_NODES;
-    equal(left_records, left, right_records, right, &mut remaining)
-}
-
-pub fn validate_records(records: &[RecordSchema]) -> Result<(), String> {
-    if records.len() > 32 {
-        return Err("record schema count exceeds 32".into());
-    }
-    let mut names = std::collections::HashSet::new();
-    for (index, record) in records.iter().enumerate() {
-        if !valid_name(&record.name) || !names.insert(&record.name) || record.fields.len() > 8 {
-            return Err("invalid or duplicate record schema name or field count".into());
-        }
-        let allow_request_id = record.name == "$State";
-        let mut fields = std::collections::HashSet::new();
-        for (name, ty) in &record.fields {
-            if !valid_name(name)
-                || !fields.insert(name)
-                || (*ty == ValueType::RequestId && !allow_request_id)
-                || matches!(ty, ValueType::RecordRef(target) if usize::from(*target) >= index)
-            {
-                return Err("invalid record field name, type or forward reference".into());
-            }
-        }
-    }
-    Ok(())
-}
+mod schema;
+pub use schema::*;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

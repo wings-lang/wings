@@ -38,7 +38,9 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             ([None, None], arguments.as_slice(), &[])
         }
         Operation::StringSlice(ref arguments) => ([None, None], arguments.as_slice(), &[]),
-        Operation::SendSelf { ref arguments, .. } => ([None, None], arguments, &[]),
+        Operation::SendSelf { ref arguments, .. }
+        | Operation::SpawnSelf { ref arguments }
+        | Operation::SpawnActor { ref arguments, .. } => ([None, None], arguments, &[]),
         Operation::SendAfterSelf {
             delay,
             ref arguments,

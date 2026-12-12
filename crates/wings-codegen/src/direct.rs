@@ -726,7 +726,7 @@ mod tests {
     fn unsupported_operations_are_ineligible() {
         for operation in [
             Operation::Loop(vec![0]),
-            Operation::SpawnSelf,
+            Operation::SpawnSelf { arguments: vec![] },
             Operation::Collect,
             Operation::Hostcall {
                 timeout: 0,

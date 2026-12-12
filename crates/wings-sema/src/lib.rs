@@ -14,6 +14,7 @@ mod expr;
 mod expr_effects;
 mod expr_enum;
 mod expr_list;
+mod init;
 pub mod module;
 mod module_support;
 mod pattern;
@@ -130,6 +131,7 @@ fn analyze_parsed_with_context(
         symbols: Vec::new(),
         references: Vec::new(),
         actor_symbols: HashMap::new(),
+        actor_init_params: HashMap::new(),
         actor_handlers: HashMap::new(),
         actor_structs: HashMap::new(),
         actor_enums: HashMap::new(),
@@ -212,6 +214,8 @@ fn analyze_parsed_with_context(
         let local_order =
             checker.register_actor_types(&parsed.program, actor, &global_structs, &global_enums);
 
+        let init_params = checker.check_actor_init_params(actor);
+
         let mut handler_names = HashMap::new();
         let mut handler_types = Vec::new();
         let mut handler_map = HashMap::new();
@@ -267,14 +271,6 @@ fn analyze_parsed_with_context(
                                 ),
                                 *span,
                             );
-                        } else if checker.contains_non_int_list(ty) {
-                            checker.error(
-                                "T011",
-                                format!(
-                                    "{ty} is not supported in message parameters (only [int] lists can cross actor message boundaries)"
-                                ),
-                                *span,
-                            );
                         }
                     }
                     let mut total_nodes = 0usize;
@@ -311,14 +307,6 @@ fn analyze_parsed_with_context(
                     checker.error(
                         "T011",
                         format!("{ty} is not supported as a message reply"),
-                        span,
-                    );
-                } else if checker.contains_non_int_list(ty) {
-                    checker.error(
-                        "T011",
-                        format!(
-                            "{ty} is not supported as a message reply (only [int] lists can cross actor message boundaries)"
-                        ),
                         span,
                     );
                 }
@@ -395,6 +383,7 @@ fn analyze_parsed_with_context(
             })
             .collect();
         actor_tables.push(ActorTables {
+            init_parameters: init_params,
             structs,
             enums,
             type_order,
@@ -446,73 +435,8 @@ fn analyze_parsed_with_context(
         );
         actor_tables[actor_index].functions = actor_fns;
 
-        let mut state_scope = HashMap::new();
-        let mut resolved_states = Vec::with_capacity(actor.states.len());
-        for state in &actor.states {
-            if !state.name.text.is_empty() && !is_snake_case(&state.name.text) {
-                checker.error("T020", "state names must use snake_case", state.name.span);
-            }
-            // The wildcard discards its initializer value but nothing can
-            // ever read the binding back, and several `state _` entries
-            // produce duplicate "_" fields in the synthesized $State record.
-            if state.name.text == "_" {
-                checker.error(
-                    "T004",
-                    "state bindings cannot use the wildcard '_'",
-                    state.name.span,
-                );
-            }
-            // State initializers may read earlier states, but assigning any
-            // state inside one would be silently dropped: the lowering pushes
-            // each initializer's value register into the `$State` record once,
-            // so intermediate mutations never reach it.
-            checker.in_state_initializer = true;
-            let actual = checker.expression(&state.default, &state_scope);
-            checker.in_state_initializer = false;
-            let declared = match &state.ty {
-                Some(ty_expr) => {
-                    let decl = checker.resolve_type(ty_expr);
-                    checker.require(&actual, &decl, state.default.span);
-                    if let Type::List(ref elem) = decl {
-                        checker.list_elem_types.insert(
-                            (state.default.span.start, state.default.span.end),
-                            elem.as_ref().clone(),
-                        );
-                    }
-                    decl
-                }
-                None => {
-                    if matches!(
-                        actual,
-                        Type::Unknown | Type::Null | Type::EmptyList | Type::Never
-                    ) {
-                        checker.error(
-                            "T002",
-                            "cannot infer state type; add an explicit ': type' annotation (e.g. ': pid<Actor>')",
-                            state.name.span,
-                        );
-                        Type::Unknown
-                    } else {
-                        actual
-                    }
-                }
-            };
-            if declared == Type::RequestId {
-                checker.error(
-                    "T018",
-                    "bare 'req' cannot be stored in actor state; use 'req?' initialized to 'null'",
-                    state.ty.as_ref().map_or(state.default.span, |ty| ty.span),
-                );
-            }
-            checker.bind(
-                &state.name,
-                SymbolKind::State,
-                declared.clone(),
-                actor.span,
-                &mut state_scope,
-            );
-            resolved_states.push((state.name.text.clone(), declared));
-        }
+        let (state_scope, resolved_states) =
+            checker.check_actor_states(actor, &actor_tables[actor_index].init_parameters);
         actor_states.push(resolved_states);
 
         checker.check_actor_handlers(actor, handler_types, &state_scope);
@@ -557,6 +481,7 @@ struct Checker {
     symbols: Vec<Symbol>,
     references: Vec<Reference>,
     actor_symbols: HashMap<String, usize>,
+    actor_init_params: HashMap<String, Vec<(String, Type)>>,
     actor_handlers: HashMap<String, HashMap<String, usize>>,
     actor_structs: HashMap<String, StructMap>,
     actor_enums: HashMap<String, EnumMap>,

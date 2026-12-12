@@ -17,10 +17,14 @@ use crate::{
 pub(crate) struct SharedAotLayouts {
     schemas: Arc<[crate::heap::Schema]>,
     named: Arc<[NamedLayout]>,
+    list_schemas: Arc<[wings_abi::ValueType]>,
 }
 
 impl SharedAotLayouts {
-    pub(crate) fn build(records: &[wings_abi::RecordSchema]) -> Result<Arc<Self>, String> {
+    pub(crate) fn build(
+        records: &[wings_abi::RecordSchema],
+        list_schemas: &[wings_abi::ValueType],
+    ) -> Result<Arc<Self>, String> {
         if records.len() > 32 {
             return Err("record schema count exceeds 32".into());
         }
@@ -89,6 +93,7 @@ impl SharedAotLayouts {
         Ok(Arc::new(Self {
             schemas: Arc::from(schemas),
             named: Arc::from(named),
+            list_schemas: Arc::from(list_schemas),
         }))
     }
 }
@@ -122,6 +127,7 @@ pub(crate) struct AotHeap {
     byte_undos: Option<Box<[ByteUndo; MAX_BYTE_UNDOS]>>,
     byte_undo_len: usize,
     named: Arc<[NamedLayout]>,
+    pub(super) list_schemas: Arc<[wings_abi::ValueType]>,
     fault_message: Option<Box<str>>,
     metadata_bytes: u32,
 }
@@ -148,6 +154,7 @@ mod strings;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod typed_transfer;
 
 use collect::{collect_managed, collect_managed_recycling};
 use ops::string_literal;
@@ -155,7 +162,10 @@ pub(crate) use ops::{allocate_host_bytes, heap_call};
 pub(crate) use record_transfer::export_record_reply;
 #[cfg(test)]
 pub(crate) use transfer::export_bytes;
-pub(crate) use transfer::{export_buffers, export_lists, import_arguments};
+#[cfg(test)]
+pub(crate) use transfer::import_arguments;
+pub(crate) use transfer::{export_buffers, export_lists, import_arguments_typed};
+pub(crate) use typed_transfer::export_typed_list_root;
 
 #[derive(Clone, Copy)]
 struct NamedLayout {
@@ -199,7 +209,7 @@ impl AotHeap {
         capacity: usize,
         records: &[wings_abi::RecordSchema],
     ) -> Result<Box<Self>, String> {
-        let shared = SharedAotLayouts::build(records)?;
+        let shared = SharedAotLayouts::build(records, &[])?;
         Self::new_with_shared_layouts(account, capacity, &shared)
     }
 
@@ -239,6 +249,7 @@ impl AotHeap {
                 byte_undos: None,
                 byte_undo_len: 0,
                 named: Arc::clone(&shared.named),
+                list_schemas: Arc::clone(&shared.list_schemas),
                 fault_message: None,
                 metadata_bytes,
             })
@@ -374,7 +385,7 @@ impl AotHeap {
                 }
             }
             Ok(())
-        } else if ty == wings_abi::ValueType::ListRef {
+        } else if ty.is_list() {
             self.commit_list(encoded)
         } else {
             Err("invalid heap state type".into())
@@ -387,7 +398,7 @@ impl AotHeap {
             .import_reference(encoded as u64)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let valid = match ty {
-            wings_abi::ValueType::ListRef => {
+            wings_abi::ValueType::ListRef | wings_abi::ValueType::TypedListRef(_) => {
                 return self
                     .list_reference(encoded as u64)
                     .map_err(|_| STATUS_INVALID_ROOT);

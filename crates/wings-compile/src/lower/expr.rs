@@ -32,9 +32,24 @@ impl Lowerer<'_> {
                 Ok(reg)
             }
             ExprKind::SelfPid => self.push(ValueType::Pid, Operation::SelfPid),
-            ExprKind::Spawn { actor } => {
+            ExprKind::Spawn { actor, arguments } => {
+                let arg_regs: Vec<Register> = arguments
+                    .iter()
+                    .map(|a| self.expression(a))
+                    .collect::<Result<_, _>>()?;
+                let mut flattened = self.message_arguments(arg_regs)?;
                 if actor.text == self.actor_name {
-                    self.push(ValueType::Pid, Operation::SpawnSelf)
+                    for (reg, expected_ty) in
+                        flattened.iter_mut().zip(&self.init_param_types.clone())
+                    {
+                        *reg = self.coerce_value(*reg, *expected_ty)?;
+                    }
+                    self.push(
+                        ValueType::Pid,
+                        Operation::SpawnSelf {
+                            arguments: flattened,
+                        },
+                    )
                 } else {
                     let idx = self
                         .external_actors
@@ -46,25 +61,41 @@ impl Lowerer<'_> {
                                 actor.text
                             )
                         })?;
-                    self.push(ValueType::Pid, Operation::SpawnActor(idx))
+                    self.push(
+                        ValueType::Pid,
+                        Operation::SpawnActor {
+                            actor: idx,
+                            arguments: flattened,
+                        },
+                    )
                 }
             }
             ExprKind::Name(name) => Ok(self.bindings[&name.text]),
             ExprKind::List { elements, tail } => {
-                let elem_vty = if elements.is_empty() {
-                    ValueType::Int
-                } else {
-                    self.resolve_list_elem_span(expression.span)?
-                };
+                let elem_vty = self.resolve_list_elem_span(expression.span)?;
                 let mut elem_regs = Vec::with_capacity(elements.len());
                 for elem in elements {
                     let reg = self.expression(elem)?;
                     elem_regs.push(self.coerce_value(reg, elem_vty)?);
                 }
-                let mut acc = match tail {
-                    Some(tail_expr) => self.expression(tail_expr)?,
-                    None => self.push(ValueType::ListRef, Operation::EmptyInts)?,
+                let list_ty = if let Some(tail_expr) = tail {
+                    let tail_reg = self.expression(tail_expr)?;
+                    let ty = self.instructions[tail_reg].ty;
+                    let mut acc = tail_reg;
+                    let is_ref = elem_vty.is_reference();
+                    for &elem in elem_regs.iter().rev() {
+                        let op = if is_ref {
+                            Operation::PrependRef(elem, acc)
+                        } else {
+                            Operation::PrependInt(elem, acc)
+                        };
+                        acc = self.push(ty, op)?;
+                    }
+                    return Ok(acc);
+                } else {
+                    schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?
                 };
+                let mut acc = self.push(list_ty, Operation::EmptyInts)?;
                 let is_ref = elem_vty.is_reference();
                 for &elem in elem_regs.iter().rev() {
                     let op = if is_ref {
@@ -72,7 +103,7 @@ impl Lowerer<'_> {
                     } else {
                         Operation::PrependInt(elem, acc)
                     };
-                    acc = self.push(ValueType::ListRef, op)?;
+                    acc = self.push(list_ty, op)?;
                 }
                 Ok(acc)
             }
@@ -238,18 +269,20 @@ impl Lowerer<'_> {
                     (ValueType::Bool, "to_str") => {
                         self.push(ValueType::StringRef, Operation::BoolToString(recv))
                     }
-                    (ValueType::ListRef, "is_empty") => {
+                    (ty, "is_empty") if ty.is_list() => {
                         self.push(ValueType::Bool, Operation::IsEmptyInts(recv))
                     }
-                    (ValueType::ListRef, "push") => {
+                    (ty, "push") if ty.is_list() => {
                         let elem_vty = self.resolve_list_elem_span(expression.span)?;
+                        let list_ty = schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?;
+                        let recv_reg = self.coerce_value(recv, list_ty)?;
                         let elem_reg = self.coerce_value(args[0], elem_vty)?;
                         let op = if elem_vty.is_reference() {
-                            Operation::PrependRef(elem_reg, recv)
+                            Operation::PrependRef(elem_reg, recv_reg)
                         } else {
-                            Operation::PrependInt(elem_reg, recv)
+                            Operation::PrependInt(elem_reg, recv_reg)
                         };
-                        self.push(ValueType::ListRef, op)
+                        self.push(list_ty, op)
                     }
                     (ValueType::BytesRef, "len") => {
                         self.push(ValueType::Int, Operation::BytesLen(recv))

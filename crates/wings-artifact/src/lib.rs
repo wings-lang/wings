@@ -9,8 +9,8 @@ pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 
 mod preflight;
 
-pub const FORMAT_VERSION: u32 = 4;
-pub const BUNDLE_FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
+pub const BUNDLE_FORMAT_VERSION: u32 = 5;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -185,9 +185,15 @@ pub struct Manifest {
     pub target: String,
     pub process: String,
     pub state: ValueType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub init_parameters: Vec<(String, ValueType)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_source_parameters: Option<Vec<ValueType>>,
     pub handlers: Vec<Handler>,
     #[serde(default)]
     pub records: Vec<wings_abi::RecordSchema>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_schemas: Vec<ValueType>,
     /// Whether any state, handler signature or instruction of this actor
     /// touches the managed heap. Language `spawn` gives a child a heap only
     /// when its own actor type needs one, instead of copying the parent's.
@@ -230,20 +236,81 @@ pub fn library_name() -> &'static str {
 
 impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
-        wings_abi::validate_records(&self.records)?;
+        wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
+        let bad_list = |ty: ValueType| matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= self.list_schemas.len());
         if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
+            || bad_list(self.state)
+            || self.init_parameters.iter().any(|(_, ty)| {
+                matches!(ty, ValueType::RecordRef(_)) || *ty == ValueType::RequestId || bad_list(*ty)
+            })
             || self.handlers.iter().any(|handler| {
                 handler
                     .parameters
                     .iter()
-                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)))
+                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_list(*ty))
                     || matches!(handler.reply, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
+                    || handler.reply.is_some_and(bad_list)
                     || matches!(handler.completion, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
+                    || handler.completion.is_some_and(bad_list)
             })
         {
             return Err(
                 "invalid named record state or external record signature".into(),
             );
+        }
+        if self.init_parameters.len() > 64 {
+            return Err("invalid initializer parameter count".into());
+        }
+        {
+            let mut init_names = HashSet::new();
+            for (name, _) in &self.init_parameters {
+                if !valid_name(name) || !init_names.insert(name) {
+                    return Err("invalid or duplicate initializer parameter name".into());
+                }
+            }
+        }
+        if let Some(source) = &self.init_source_parameters {
+            let max_nodes = wings_abi::MAX_RECORD_REPLY_NODES;
+            if source.len() > max_nodes
+                || !source
+                    .iter()
+                    .any(|ty| matches!(ty, ValueType::RecordRef(_)))
+            {
+                return Err("invalid initializer source parameter schema".into());
+            }
+            let mut leaves = self.init_parameters.iter().map(|(_, ty)| *ty);
+            let mut nodes = 0;
+            for &ty in source {
+                if let ValueType::RecordRef(schema) = ty {
+                    let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                    nodes += expansion.nodes;
+                    if !expansion.fields[..expansion.count]
+                        .iter()
+                        .all(|ty| leaves.next() == Some(*ty))
+                    {
+                        return Err(
+                            "initializer source parameters do not match flattened ABI types".into(),
+                        );
+                    }
+                } else {
+                    nodes += 1;
+                    if leaves.next() != Some(ty) {
+                        return Err(
+                            "initializer source parameters do not match flattened ABI types".into(),
+                        );
+                    }
+                }
+                if nodes > max_nodes {
+                    return Err(
+                        "initializer source parameter expansion exceeds 64 total nodes".into(),
+                    );
+                }
+            }
+            if leaves.next().is_some() {
+                return Err(
+                    "initializer source parameters do not match flattened ABI types".into(),
+                );
+            }
         }
         if self.format != FORMAT_VERSION || self.abi != SCALAR_ABI_VERSION {
             return Err("unsupported artifact format or scalar ABI version".into());
@@ -502,8 +569,11 @@ mod tests {
             target: target.clone(),
             process: name.into(),
             state: ValueType::Int,
+            init_parameters: vec![],
+            init_source_parameters: None,
             handlers: vec![],
             records: vec![],
+            list_schemas: vec![],
             uses_heap: true,
         };
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {

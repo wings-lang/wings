@@ -18,9 +18,12 @@ fn valid_program() -> Program {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],
         }],
+        list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         functions: Vec::new(),
         initializer: Function {
             instructions: vec![

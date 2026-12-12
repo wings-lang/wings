@@ -168,11 +168,14 @@ impl Drop for Directory {
 fn manifest() -> Manifest {
     Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         process: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         handlers: vec![Handler {
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
@@ -808,7 +811,7 @@ fn reader_preserves_utf8_name_boundaries_and_bounds_short_type_errors() {
 #[test]
 fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
     let directory = Directory::new();
-    let value = json!([FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null},
+    let value = json!([FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
                        [["Add", "Request", [["amount", {"Int": null}]], {"Int": null}]]]);
     let expected: Manifest = serde_json::from_value(value.clone()).unwrap();
     let decoded = directory.read_json(&value).unwrap();

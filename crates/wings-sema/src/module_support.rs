@@ -44,6 +44,9 @@ pub(crate) fn collect_actor_sig_deps(
     origin: &Path,
     queue: &mut Vec<(PathBuf, String)>,
 ) {
+    for param in &actor.parameters {
+        collect_type_expr_deps(&param.ty, origin, queue);
+    }
     for handler in &actor.handlers {
         for param in &handler.parameters {
             collect_type_expr_deps(&param.ty, origin, queue);

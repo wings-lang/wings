@@ -43,11 +43,9 @@ impl Drop for Directory {
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
     Instruction { ty, operation }
 }
-
 fn int(operation: Operation) -> Instruction {
     instruction(ValueType::Int, operation)
 }
-
 fn unit_function() -> Function {
     Function {
         instructions: vec![
@@ -62,6 +60,9 @@ fn unit_function() -> Function {
 fn program() -> Program {
     Program {
         records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -935,7 +936,7 @@ fn builds_spawn_self_and_collect_handler() {
         Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Pid, Operation::SpawnSelf),
+                instruction(ValueType::Pid, Operation::SpawnSelf { arguments: vec![] }),
                 instruction(ValueType::Unit, Operation::Collect),
                 int(Operation::Constant(0)),
             ],

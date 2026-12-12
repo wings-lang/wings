@@ -1,6 +1,87 @@
 use crate::module_image::LoadedCodeImage;
+use wings_artifact::Handler;
 
 const MANAGED_ENTRY_MIN_BYTES: usize = 4;
+const HANDLER_FLAG_COMPLETION: u8 = 1 << 0;
+const HANDLER_FLAG_ALL_PLAIN_INT: u8 = 1 << 1;
+const HANDLER_FLAG_FAST_SCALAR: u8 = 1 << 2;
+const HANDLER_FLAG_SUPPORTED_REPLY: u8 = 1 << 3;
+const HANDLER_FLAG_DOWN: u8 = 1 << 4;
+
+#[derive(Clone, Copy)]
+pub(crate) struct HandlerFastMeta {
+    pub param_count: u8,
+    pub flags: u8,
+    pub reply: Option<wings_abi::ValueType>,
+}
+
+impl HandlerFastMeta {
+    pub(crate) fn from_schema(handler: &Handler) -> Self {
+        let mut flags = 0u8;
+        if handler.is_completion() {
+            flags |= HANDLER_FLAG_COMPLETION;
+        }
+        if handler.is_down() {
+            flags |= HANDLER_FLAG_DOWN;
+        }
+        if handler.parameters.len() <= crate::message_values::MAX_ARGUMENTS
+            && handler
+                .parameters
+                .iter()
+                .all(|(_, ty)| *ty == wings_abi::ValueType::Int)
+        {
+            flags |= HANDLER_FLAG_ALL_PLAIN_INT;
+        }
+        if !matches!(
+            handler.reply,
+            Some(
+                wings_abi::ValueType::ListRef
+                    | wings_abi::ValueType::TypedListRef(_)
+                    | wings_abi::ValueType::BytesRef
+                    | wings_abi::ValueType::StringRef
+                    | wings_abi::ValueType::RecordRef(_)
+            )
+        ) {
+            flags |= HANDLER_FLAG_FAST_SCALAR;
+        }
+        if handler
+            .reply
+            .is_some_and(wings_abi::ValueType::is_supported_reply)
+        {
+            flags |= HANDLER_FLAG_SUPPORTED_REPLY;
+        }
+        Self {
+            param_count: handler.parameters.len().min(usize::from(u8::MAX)) as u8,
+            flags,
+            reply: handler.reply,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_completion(self) -> bool {
+        (self.flags & HANDLER_FLAG_COMPLETION) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_system(self) -> bool {
+        (self.flags & (HANDLER_FLAG_COMPLETION | HANDLER_FLAG_DOWN)) != 0
+    }
+
+    #[inline]
+    pub(crate) fn all_plain_int(self) -> bool {
+        (self.flags & HANDLER_FLAG_ALL_PLAIN_INT) != 0
+    }
+
+    #[inline]
+    pub(crate) fn fast_scalar(self) -> bool {
+        (self.flags & HANDLER_FLAG_FAST_SCALAR) != 0
+    }
+
+    #[inline]
+    pub(crate) fn has_supported_reply(self) -> bool {
+        (self.flags & HANDLER_FLAG_SUPPORTED_REPLY) != 0
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DirectHandlerMeta {

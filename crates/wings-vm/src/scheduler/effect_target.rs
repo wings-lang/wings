@@ -441,13 +441,15 @@ impl EffectSendTarget {
                     let schema = handler.schema();
                     if handler.fast_meta().is_system()
                         || schema.reply.is_some()
-                        || crate::message_values::validate_message_payload(
+                        || crate::message_values::validate_message_payload_with_schemas(
                             &schema.parameters,
                             arguments.as_slice(),
                             false,
                             true,
                             &lists,
                             &bytes,
+                            &target.inner.module.manifest().records,
+                            &target.inner.module.manifest().list_schemas,
                         )
                         .is_err()
                         || target.is_stopping()

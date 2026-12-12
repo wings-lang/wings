@@ -25,9 +25,12 @@ fn valid_program() -> Program {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],
         }],
+        list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         functions: Vec::new(),
         initializer: Function {
             instructions: vec![
@@ -272,7 +275,7 @@ fn spawn_self_and_monitor_validate_pid_targets_and_handler_shape() {
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::Pid, Operation::SpawnSelf),
+        instruction(ValueType::Pid, Operation::SpawnSelf { arguments: vec![] }),
         instruction(
             ValueType::Unit,
             Operation::Monitor {
@@ -321,6 +324,8 @@ fn external_program() -> Program {
     program.external_actors = vec![ExternalActor {
         name: "Store".into(),
         records: vec![],
+        list_schemas: vec![],
+        init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
                 name: "Put".into(),
@@ -364,7 +369,13 @@ fn external_program() -> Program {
         instruction(ValueType::Int, Operation::State),
         instruction(ValueType::Int, Operation::Constant(1)),
         instruction(ValueType::Pid, Operation::NullPid),
-        instruction(ValueType::Pid, Operation::SpawnActor(0)),
+        instruction(
+            ValueType::Pid,
+            Operation::SpawnActor {
+                actor: 0,
+                arguments: vec![],
+            },
+        ),
         instruction(
             ValueType::Unit,
             Operation::SendActor {
@@ -410,7 +421,10 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
 
     // Spawning an unknown external actor index is rejected.
     let mut invalid = program.clone();
-    invalid.handlers[0].function.instructions[3].operation = Operation::SpawnActor(1);
+    invalid.handlers[0].function.instructions[3].operation = Operation::SpawnActor {
+        actor: 1,
+        arguments: vec![],
+    };
     rejects(&invalid, "invalid external actor spawn index");
 
     for index in [4, 5] {
@@ -494,6 +508,8 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     let external = ExternalActor {
         name: "Empty".into(),
         records: vec![],
+        list_schemas: vec![],
+        init_parameters: vec![],
         handlers: vec![],
     };
     program.external_actors = vec![external.clone(); 32];
@@ -511,6 +527,8 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     program.external_actors = vec![ExternalActor {
         name: "Wide".into(),
         records: vec![],
+        list_schemas: vec![],
+        init_parameters: vec![],
         handlers: vec![handler.clone(); MAX_HANDLERS],
     }];
     program.validate().unwrap();
@@ -521,6 +539,8 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     program.external_actors = vec![ExternalActor {
         name: "Deep".into(),
         records: vec![],
+        list_schemas: vec![],
+        init_parameters: vec![],
         handlers: vec![ExternalHandler {
             name: "Wide".into(),
             kind: wings_abi::HandlerKind::Message,
@@ -811,6 +831,8 @@ fn external_record_program() -> Program {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],
         }],
+        list_schemas: vec![],
+        init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
                 name: "Put".into(),
@@ -855,7 +877,13 @@ fn external_record_program() -> Program {
         instruction(ValueType::Int, Operation::State),
         instruction(ValueType::Int, Operation::Constant(1)),
         instruction(ValueType::Pid, Operation::NullPid),
-        instruction(ValueType::Pid, Operation::SpawnActor(0)),
+        instruction(
+            ValueType::Pid,
+            Operation::SpawnActor {
+                actor: 0,
+                arguments: vec![],
+            },
+        ),
         instruction(
             ValueType::RequestId,
             Operation::RequestActor {

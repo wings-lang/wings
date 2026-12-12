@@ -65,35 +65,10 @@ impl Checker {
                 // the typed pid instead of erasing into bare `pid`.
                 Type::ActorPid(self.current_actor.clone())
             }
-            ExprKind::Spawn { actor: actor_name } => {
-                if !self.effects_allowed {
-                    self.error(
-                        "T018",
-                        "'spawn' is only supported in handlers",
-                        expression.span,
-                    );
-                }
-                if actor_name.text.is_empty() {
-                    Type::Unknown
-                } else if let Some(&sym) = self
-                    .actor_symbols
-                    .get(&actor_name.text)
-                    .filter(|_| self.type_name_visible(&actor_name.text))
-                {
-                    self.references.push(Reference {
-                        span: actor_name.span,
-                        symbol: sym,
-                    });
-                    Type::ActorPid(actor_name.text.clone())
-                } else {
-                    self.error(
-                        "T002",
-                        format!("unknown actor '{}'", actor_name.text),
-                        actor_name.span,
-                    );
-                    Type::Unknown
-                }
-            }
+            ExprKind::Spawn {
+                actor: actor_name,
+                arguments,
+            } => self.check_spawn_expr(actor_name, arguments, expression.span, scope),
             ExprKind::Name(name) => self
                 .resolve(name, scope)
                 .map_or(Type::Unknown, |symbol| self.symbols[symbol].ty.clone()),

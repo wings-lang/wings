@@ -398,8 +398,9 @@ impl Lowerer<'_> {
                                     Operation::HeadInt(cur)
                                 },
                             )?;
+                            let cur_ty = this.instructions[cur].ty;
                             let tail = this.push(
-                                ValueType::ListRef,
+                                cur_ty,
                                 if is_ref {
                                     Operation::TailRefs(cur)
                                 } else {

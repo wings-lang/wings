@@ -5,7 +5,7 @@ use std::sync::Arc;
 use wings_abi::ScalarContext;
 use wings_abi::{STATUS_HEAP_EXHAUSTED, STATUS_INVALID_STRING, ValueType};
 
-use crate::message_values::{BytePayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES};
+use crate::message_values::{BytePayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES, TypedListReply};
 use crate::{RecordReply, Reservation, ResourceAccount, ResourceLevel, Resources};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub enum ReplyValue {
     Unit,
     Pid(i64),
     IntList(IntListReply),
+    TypedList(TypedListReply),
     Bytes(BytesReply),
     String(StringReply),
     Record(RecordReply),
@@ -36,6 +37,7 @@ impl ReplyValue {
 pub enum RequestOutcome {
     Reply(i64),
     ReplyList(IntListReply),
+    ReplyTypedList(TypedListReply),
     ReplyBytes(BytesReply),
     ReplyString(StringReply),
     ReplyRecord(RecordReply),
@@ -51,6 +53,9 @@ impl RequestOutcome {
                 ReplyValue::from_scalar(ty, raw).map_err(|_| Self::Failed)
             }
             (Self::ReplyList(v), Some(ValueType::ListRef)) => Ok(ReplyValue::IntList(v)),
+            (Self::ReplyTypedList(v), Some(ValueType::TypedListRef(_))) => {
+                Ok(ReplyValue::TypedList(v))
+            }
             (Self::ReplyBytes(v), Some(ValueType::BytesRef)) => Ok(ReplyValue::Bytes(v)),
             (Self::ReplyString(v), Some(ValueType::StringRef)) => Ok(ReplyValue::String(v)),
             (Self::ReplyRecord(v), Some(ValueType::RecordRef(_))) => Ok(ReplyValue::Record(v)),

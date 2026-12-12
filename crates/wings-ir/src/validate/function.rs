@@ -126,34 +126,33 @@ impl Function {
                 Operation::Fail(message) => {
                     message.is_none_or(|reg| types.get(reg) == Some(&ValueType::StringRef))
                 }
-                Operation::EmptyInts => instruction.ty == ValueType::ListRef,
+                Operation::EmptyInts => instruction.ty.is_list(),
                 Operation::PrependInt(value, tail) => {
-                    instruction.ty == ValueType::ListRef
+                    instruction.ty.is_list()
                         && types
                             .get(value)
                             .is_some_and(|ty| !ty.is_reference() && *ty != ValueType::RequestId)
-                        && types.get(tail) == Some(&ValueType::ListRef)
+                        && types.get(tail).is_some_and(|ty| ty.is_list())
                 }
                 Operation::HeadInt(value) => {
                     !instruction.ty.is_reference()
                         && instruction.ty != ValueType::RequestId
-                        && types.get(value) == Some(&ValueType::ListRef)
+                        && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::PrependRef(value, tail) => {
-                    instruction.ty == ValueType::ListRef
+                    instruction.ty.is_list()
                         && types.get(value).is_some_and(|ty| ty.is_reference())
-                        && types.get(tail) == Some(&ValueType::ListRef)
+                        && types.get(tail).is_some_and(|ty| ty.is_list())
                 }
                 Operation::HeadRef(value) => {
-                    instruction.ty.is_reference() && types.get(value) == Some(&ValueType::ListRef)
+                    instruction.ty.is_reference() && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::TailInts(value) | Operation::TailRefs(value) => {
-                    instruction.ty == ValueType::ListRef
-                        && types.get(value) == Some(&ValueType::ListRef)
+                    instruction.ty.is_list() && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::IsEmptyInts(value) => {
                     instruction.ty == ValueType::Bool
-                        && types.get(value) == Some(&ValueType::ListRef)
+                        && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::FillBytes(length, value) => {
                     instruction.ty == ValueType::BytesRef
@@ -220,6 +219,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
                                         | ValueType::BytesRef
                                         | ValueType::StringRef
                                         | ValueType::Pid
@@ -243,6 +243,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
                                         | ValueType::BytesRef
                                         | ValueType::StringRef
                                         | ValueType::Pid
@@ -250,10 +251,27 @@ impl Function {
                             })
                         })
                 }
-                Operation::NullPid
-                | Operation::SelfPid
-                | Operation::SpawnSelf
-                | Operation::SpawnActor(_) => instruction.ty == ValueType::Pid,
+                Operation::NullPid | Operation::SelfPid => instruction.ty == ValueType::Pid,
+                Operation::SpawnSelf { ref arguments }
+                | Operation::SpawnActor { ref arguments, .. } => {
+                    instruction.ty == ValueType::Pid
+                        && arguments.len() <= MAX_PARAMETERS
+                        && arguments.iter().all(|register| {
+                            types.get(*register).is_some_and(|ty| {
+                                matches!(
+                                    ty,
+                                    ValueType::Int
+                                        | ValueType::Bool
+                                        | ValueType::Unit
+                                        | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
+                                        | ValueType::BytesRef
+                                        | ValueType::StringRef
+                                        | ValueType::Pid
+                                )
+                            })
+                        })
+                }
                 Operation::NullRequestId => instruction.ty == ValueType::RequestId,
                 Operation::Monitor { target, .. } => {
                     instruction.ty == ValueType::Unit && types.get(target) == Some(&ValueType::Pid)
@@ -294,6 +312,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
                                         | ValueType::BytesRef
                                         | ValueType::StringRef
                                         | ValueType::Pid
@@ -332,6 +351,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
                                         | ValueType::BytesRef
                                         | ValueType::StringRef
                                         | ValueType::Pid
@@ -363,6 +383,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
                                         | ValueType::BytesRef
                                         | ValueType::StringRef
                                         | ValueType::Pid

@@ -242,14 +242,6 @@ impl Checker {
                         res_span,
                     );
                 }
-            } else if self.contains_non_int_list(inner) {
-                self.error(
-                    "T011",
-                    format!(
-                        "{inner} is not supported in Reply<T> (only [int] lists can cross actor boundaries)"
-                    ),
-                    res_span,
-                );
             }
             let ctx_len = parameters.len().saturating_sub(2);
             if let Some(nodes) = self.message_nodes(inner) {

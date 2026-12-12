@@ -12,8 +12,7 @@ impl Shared {
         if matches!(
             effect.operation,
             wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR
-        ) && effect.arguments.is_empty()
-        {
+        ) {
             if self.run_queues.closed.load(Ordering::Acquire) {
                 return (wings_abi::STATUS_SPAWN_REJECTED, 0);
             }
@@ -37,7 +36,13 @@ impl Shared {
                 };
                 m
             };
-            return match self.spawn_child(&target_mod, &parent) {
+            return match self.spawn_child_with_args(
+                &target_mod,
+                &parent,
+                effect.arguments.as_slice(),
+                &effect.lists,
+                &effect.bytes,
+            ) {
                 Ok((_, capability)) => (wings_abi::STATUS_OK, capability),
                 Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
             };
@@ -341,13 +346,15 @@ impl Shared {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         }
         let arguments = effect.arguments.as_slice();
-        if crate::message_values::validate_message_payload(
+        if crate::message_values::validate_message_payload_with_schemas(
             &schema.parameters,
             arguments,
             false,
             true,
             &effect.lists,
             &effect.bytes,
+            &sender_module.manifest().records,
+            &sender_module.manifest().list_schemas,
         )
         .is_err()
         {
