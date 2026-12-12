@@ -135,7 +135,28 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 continue;
             } else if self.at(TokenKind::Let) || self.at(TokenKind::Var) {
                 let mutable = self.at(TokenKind::Var);
-                self.bump();
+                let let_start = self.bump().start;
+                if !mutable
+                    && (!self.at(TokenKind::Identifier)
+                        || (!self.next_is(TokenKind::Colon) && !self.next_is(TokenKind::Equal)))
+                {
+                    let pattern = self.match_pattern();
+                    self.expect(TokenKind::Equal, "expected '=' in let-else binding");
+                    let value = self.expression(0, false, true);
+                    self.expect(TokenKind::Else, "expected 'else' in let-else binding");
+                    let else_branch = self.block();
+                    let span = Span::new(let_start, else_branch.span.end);
+                    statements.push(Statement::LetElse {
+                        pattern: Box::new(pattern),
+                        value,
+                        else_branch,
+                        span,
+                    });
+                    if self.at(TokenKind::Semicolon) {
+                        self.bump();
+                    }
+                    continue;
+                }
                 let name = self.name();
                 let ty = if self.at(TokenKind::Colon) {
                     self.bump();
@@ -152,6 +173,21 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     },
                 );
                 let value = self.expression(0, false, true);
+                if !mutable && ty.is_none() && !self.line_break() && self.at(TokenKind::Else) {
+                    self.bump();
+                    let else_branch = self.block();
+                    let span = Span::new(let_start, else_branch.span.end);
+                    statements.push(Statement::LetElse {
+                        pattern: Box::new(MatchPattern::Binding(name)),
+                        value,
+                        else_branch,
+                        span,
+                    });
+                    if self.at(TokenKind::Semicolon) {
+                        self.bump();
+                    }
+                    continue;
+                }
                 statements.push(Statement::Let {
                     mutable,
                     name,

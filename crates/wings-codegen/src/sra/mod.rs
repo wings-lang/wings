@@ -450,6 +450,9 @@ impl RecordAnalysis {
                 Operation::Loop(_)
                     | Operation::While(_, _)
                     | Operation::EndLoop(_)
+                    | Operation::Break(_)
+                    | Operation::Continue(_)
+                    | Operation::Return { .. }
                     | Operation::If(_)
                     | Operation::Else(_)
                     | Operation::EndIf(_)

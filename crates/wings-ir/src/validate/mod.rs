@@ -1,5 +1,6 @@
 mod function;
-pub use function::operands;
+mod operands;
+pub use operands::operands;
 
 use super::*;
 

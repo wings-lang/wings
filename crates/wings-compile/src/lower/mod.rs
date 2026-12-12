@@ -13,6 +13,7 @@ use wings_syntax::ast::{
 
 mod assigned;
 mod builtin_enums;
+mod control;
 mod effects;
 mod enum_ops;
 mod expr;
@@ -149,9 +150,11 @@ fn lower_actor(
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             enums: Some(&enums),
+            return_reply_ty: Some(result_ty),
             ..Lowerer::default()
         };
         let state = lowerer.push(ValueType::Unit, Operation::Constant(0))?;
+        lowerer.state_layout = StateLayout::Fixed(state);
         for (index, (name, ty)) in parameters.iter().enumerate() {
             let register = lowerer.push(*ty, Operation::Argument(index))?;
             if !name.starts_with('$') {
@@ -266,16 +269,20 @@ fn lower_actor(
             opt_schemas: std::mem::take(&mut opt_schemas),
             enums: Some(&enums),
             handlers: handler_ids.clone(),
+            return_reply_ty: Some(reply_ty.unwrap_or(ValueType::Unit)),
             ..Lowerer::default()
         };
         let raw_state = lowerer.push(state_type, Operation::State)?;
         let mut initial_state_regs = Vec::new();
         match (state_fields.as_slice(), multi_state_schema) {
-            ([], None) => {}
+            ([], None) => {
+                lowerer.state_layout = StateLayout::Fixed(raw_state);
+            }
             ([(name, _)], None) => {
                 lowerer.bindings.insert(name.clone(), raw_state);
+                lowerer.state_layout = StateLayout::Single(name.clone());
             }
-            (many, Some(_)) => {
+            (many, Some(schema)) => {
                 for (field_idx, (name, ty)) in many.iter().enumerate() {
                     let field_reg = lowerer.push(
                         *ty,
@@ -287,6 +294,12 @@ fn lower_actor(
                     lowerer.bindings.insert(name.clone(), field_reg);
                     initial_state_regs.push(field_reg);
                 }
+                lowerer.state_layout = StateLayout::Multi {
+                    schema,
+                    fields: many.iter().map(|(n, _)| n.clone()).collect(),
+                    initial_regs: initial_state_regs.clone(),
+                    raw_state,
+                };
             }
             _ => unreachable!(),
         }
@@ -339,28 +352,7 @@ fn lower_actor(
         let reply = lowerer.block(&handler.body)?;
         let reply = lowerer.coerce_value(reply, reply_ty.unwrap_or(ValueType::Unit))?;
 
-        let final_state = match (state_fields.as_slice(), multi_state_schema) {
-            ([], None) => raw_state,
-            ([(name, _)], None) => lowerer.bindings[name],
-            (many, Some(schema)) => {
-                let current_regs: Vec<Register> = many
-                    .iter()
-                    .map(|(name, _)| lowerer.bindings[name])
-                    .collect();
-                if current_regs == initial_state_regs {
-                    raw_state
-                } else {
-                    lowerer.push(
-                        ValueType::RecordRef(schema),
-                        Operation::RecordNew {
-                            schema,
-                            arguments: current_regs,
-                        },
-                    )?
-                }
-            }
-            _ => unreachable!(),
-        };
+        let final_state = lowerer.build_current_state()?;
         records = lowerer.records;
         opt_schemas = lowerer.opt_schemas;
 
@@ -393,6 +385,26 @@ fn lower_actor(
 }
 
 #[derive(Default)]
+enum StateLayout {
+    #[default]
+    None,
+    Fixed(Register),
+    Single(String),
+    Multi {
+        schema: u16,
+        fields: Vec<String>,
+        initial_regs: Vec<Register>,
+        raw_state: Register,
+    },
+}
+
+struct LoopContext {
+    carried_keys: Vec<String>,
+    empty_dummy: Option<Register>,
+    shadow_depth: usize,
+}
+
+#[derive(Default)]
 struct Lowerer<'program> {
     actor_name: &'program str,
     external_actors: &'program [ExternalActor],
@@ -414,6 +426,9 @@ struct Lowerer<'program> {
     diverging: std::collections::HashSet<Register>,
     diverging_branch_inputs: HashMap<Register, (Register, Register)>,
     null_regs: std::collections::HashSet<Register>,
+    return_reply_ty: Option<ValueType>,
+    state_layout: StateLayout,
+    loop_stack: Vec<LoopContext>,
 }
 
 impl Lowerer<'_> {
@@ -509,84 +524,6 @@ impl Lowerer<'_> {
                 }
             }
         }
-    }
-
-    fn block(&mut self, block: &Block) -> Result<Register, String> {
-        self.shadow_scopes.push(BTreeMap::new());
-        let outcome = (|| {
-            self.statements(&block.statements)?;
-            match &block.tail {
-                Some(tail) => self.expression(tail),
-                None => self.push(ValueType::Unit, Operation::Constant(0)),
-            }
-        })();
-        self.pop_shadow_scope();
-        outcome
-    }
-
-    fn unit_block(&mut self, block: &Block) -> Result<(), String> {
-        self.shadow_scopes.push(BTreeMap::new());
-        let outcome = (|| {
-            self.statements(&block.statements)?;
-            if let Some(tail) = &block.tail {
-                self.expression(tail)?;
-            }
-            Ok(())
-        })();
-        self.pop_shadow_scope();
-        outcome
-    }
-
-    fn lower_loop_with<FCond, FBody>(
-        &mut self,
-        carried_keys: &[String],
-        mut emit_cond: FCond,
-        mut emit_body: FBody,
-    ) -> Result<(), String>
-    where
-        FCond: FnMut(&mut Self) -> Result<Register, String>,
-        FBody: FnMut(&mut Self) -> Result<(), String>,
-    {
-        let outer = self.bindings.clone();
-        if carried_keys.is_empty() {
-            let dummy = self.push(ValueType::Unit, Operation::Constant(0))?;
-            let header = self.push(ValueType::Unit, Operation::Loop(vec![dummy]))?;
-            let cond = emit_cond(self)?;
-            self.push(ValueType::Unit, Operation::While(cond, vec![header]))?;
-            emit_body(self)?;
-            self.push(ValueType::Unit, Operation::EndLoop(vec![header]))?;
-            self.bindings = outer;
-            return Ok(());
-        }
-
-        let initials: Vec<Register> = carried_keys.iter().map(|k| self.bindings[k]).collect();
-        let phi_types: Vec<ValueType> = initials
-            .iter()
-            .map(|&reg| self.instructions[reg].ty)
-            .collect();
-        let header = self.push(phi_types[0], Operation::Loop(initials))?;
-        for (idx, &ty) in phi_types.iter().enumerate().skip(1) {
-            self.push(ty, Operation::PhiValue(idx))?;
-        }
-        for (idx, key) in carried_keys.iter().enumerate() {
-            self.bindings.insert(key.clone(), header + idx);
-        }
-
-        let cond = emit_cond(self)?;
-        let exit_vals: Vec<Register> = carried_keys.iter().map(|k| self.bindings[k]).collect();
-        self.push(ValueType::Unit, Operation::While(cond, exit_vals))?;
-        emit_body(self)?;
-
-        let next_vals: Vec<Register> = carried_keys.iter().map(|k| self.bindings[k]).collect();
-        let after = self.push(phi_types[0], Operation::EndLoop(next_vals))?;
-        for (idx, &ty) in phi_types.iter().enumerate().skip(1) {
-            self.push(ty, Operation::PhiValue(idx))?;
-        }
-        self.bindings = outer;
-        for (idx, key) in carried_keys.iter().enumerate() {
-            self.bindings.insert(key.clone(), after + idx);
-        }
-        Ok(())
     }
 }
 

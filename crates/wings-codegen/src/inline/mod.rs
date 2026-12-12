@@ -202,6 +202,9 @@ fn is_inlineable_leaf(function: &Function) -> bool {
                 | Operation::Loop(_)
                 | Operation::While(_, _)
                 | Operation::EndLoop(_)
+                | Operation::Break(_)
+                | Operation::Continue(_)
+                | Operation::Return { .. }
         )
     })
 }
@@ -225,6 +228,12 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::Loop(ref values) => Operation::Loop(remap_vec(values, map)),
         Operation::While(cond, ref values) => Operation::While(map[cond], remap_vec(values, map)),
         Operation::EndLoop(ref values) => Operation::EndLoop(remap_vec(values, map)),
+        Operation::Break(ref values) => Operation::Break(remap_vec(values, map)),
+        Operation::Continue(ref values) => Operation::Continue(remap_vec(values, map)),
+        Operation::Return { state, reply } => Operation::Return {
+            state: map[state],
+            reply: map[reply],
+        },
         Operation::PhiValue(index) => Operation::PhiValue(index),
         Operation::EmptyInts => Operation::EmptyInts,
         Operation::PrependInt(head, tail) => Operation::PrependInt(map[head], map[tail]),

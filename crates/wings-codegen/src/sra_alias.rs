@@ -49,6 +49,7 @@ pub(crate) fn compute_alias_classes(
             header: usize,
             arity: usize,
             exit_values: Option<Vec<usize>>,
+            break_values: Vec<Vec<usize>>,
         },
         Branch {
             else_values: Option<Vec<usize>>,
@@ -64,6 +65,7 @@ pub(crate) fn compute_alias_classes(
                     header: index,
                     arity,
                     exit_values: None,
+                    break_values: Vec::new(),
                 });
             }
             Operation::While(_, ref values) => {
@@ -76,6 +78,7 @@ pub(crate) fn compute_alias_classes(
                     header,
                     arity,
                     exit_values,
+                    break_values,
                 }) = regions.pop()
                 {
                     union_slice(&mut parent, forwarded, header, values, arity);
@@ -87,6 +90,27 @@ pub(crate) fn compute_alias_classes(
                     if let Some(exit_values) = exit_values {
                         union_slice(&mut parent, forwarded, index, &exit_values, arity);
                     }
+                    for bvals in break_values {
+                        union_slice(&mut parent, forwarded, index, &bvals, arity);
+                    }
+                }
+            }
+            Operation::Break(ref values) => {
+                if let Some(Region::Loop { break_values, .. }) = regions
+                    .iter_mut()
+                    .rev()
+                    .find(|r| matches!(r, Region::Loop { .. }))
+                {
+                    break_values.push(values.clone());
+                }
+            }
+            Operation::Continue(ref values) => {
+                if let Some(Region::Loop { header, arity, .. }) = regions
+                    .iter()
+                    .rev()
+                    .find(|r| matches!(r, Region::Loop { .. }))
+                {
+                    union_slice(&mut parent, forwarded, *header, values, *arity);
                 }
             }
             Operation::If(_) => regions.push(Region::Branch { else_values: None }),

@@ -450,6 +450,40 @@ impl Lowerer<'_> {
                 let scrut = self.expression(scrutinee)?;
                 self.lower_match_arms(scrut, arms, expected_opt)
             }
+            ExprKind::Return(value) => {
+                let reply_ty = self
+                    .return_reply_ty
+                    .ok_or("return is only allowed inside a function or handler")?;
+                let reply_reg = match value {
+                    Some(expr) => {
+                        let r = self.expression(expr)?;
+                        self.coerce_value(r, reply_ty)?
+                    }
+                    None => self.push(ValueType::Unit, Operation::Constant(0))?,
+                };
+                let state_reg = self.build_current_state()?;
+                let reg = self.push(
+                    ValueType::Unit,
+                    Operation::Return {
+                        state: state_reg,
+                        reply: reply_reg,
+                    },
+                )?;
+                self.diverging.insert(reg);
+                Ok(reg)
+            }
+            ExprKind::Break => {
+                let values = self.collect_loop_jump_values()?;
+                let reg = self.push(ValueType::Unit, Operation::Break(values))?;
+                self.diverging.insert(reg);
+                Ok(reg)
+            }
+            ExprKind::Continue => {
+                let values = self.collect_loop_jump_values()?;
+                let reg = self.push(ValueType::Unit, Operation::Continue(values))?;
+                self.diverging.insert(reg);
+                Ok(reg)
+            }
             ExprKind::Binary {
                 operator,
                 left,

@@ -146,6 +146,8 @@ fn analyze_parsed_with_context(
         effects_allowed: false,
         in_state_initializer: false,
         in_guard: false,
+        current_return_type: None,
+        loop_depth: 0,
         structs: HashMap::new(),
         enums: HashMap::new(),
         shorthand_spans: HashSet::new(),
@@ -508,26 +510,7 @@ fn analyze_parsed_with_context(
         }
         actor_states.push(resolved_states);
 
-        checker.effects_allowed = true;
-        for (handler, (parameters, reply)) in actor.handlers.iter().zip(handler_types) {
-            let mut scope = state_scope.clone();
-            for (parameter, (_, ty, _)) in handler.parameters.iter().zip(parameters) {
-                checker.bind(
-                    &parameter.name,
-                    SymbolKind::Parameter,
-                    ty,
-                    handler.body.span,
-                    &mut scope,
-                );
-            }
-            let actual = checker.block(&handler.body, &mut scope);
-            let span = handler
-                .body
-                .tail
-                .as_ref()
-                .map_or(handler.body.span, |tail| tail.span);
-            checker.require(&actual, &reply.unwrap_or(Type::Unit), span);
-        }
+        checker.check_actor_handlers(actor, handler_types, &state_scope);
     }
 
     checker
@@ -586,6 +569,8 @@ struct Checker {
     effects_allowed: bool,
     in_state_initializer: bool,
     in_guard: bool,
+    current_return_type: Option<Type>,
+    loop_depth: usize,
     structs: StructMap,
     enums: EnumMap,
     shorthand_spans: HashSet<(usize, usize)>,

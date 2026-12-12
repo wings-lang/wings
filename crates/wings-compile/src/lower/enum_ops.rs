@@ -466,7 +466,7 @@ impl Lowerer<'_> {
         )
     }
 
-    fn lower_if_let_chain(
+    pub(super) fn lower_if_let_chain(
         &mut self,
         val_reg: Register,
         patterns: &[MatchPattern],

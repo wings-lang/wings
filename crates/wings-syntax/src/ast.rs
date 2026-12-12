@@ -148,6 +148,12 @@ pub enum Statement {
         ty: Option<TypeExpr>,
         value: Expr,
     },
+    LetElse {
+        pattern: Box<MatchPattern>,
+        value: Expr,
+        else_branch: Block,
+        span: Span,
+    },
     Assign {
         target: AssignTarget,
         operator: Option<BinaryOperator>,
@@ -331,6 +337,9 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    Return(Option<Box<Expr>>),
+    Break,
+    Continue,
     Negate(Box<Expr>),
     Not(Box<Expr>),
     Binary {

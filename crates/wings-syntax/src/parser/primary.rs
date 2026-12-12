@@ -344,6 +344,33 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
                 ExprKind::Boolean(value)
             }
+            TokenKind::Break => {
+                self.bump();
+                ExprKind::Break
+            }
+            TokenKind::Continue => {
+                self.bump();
+                ExprKind::Continue
+            }
+            TokenKind::Return => {
+                self.bump();
+                let ends_return = self.line_break()
+                    || self.boundary()
+                    || matches!(
+                        self.current().kind,
+                        TokenKind::Semicolon
+                            | TokenKind::Comma
+                            | TokenKind::RightParen
+                            | TokenKind::RightBracket
+                    );
+                if ends_return {
+                    ExprKind::Return(None)
+                } else {
+                    let value = self.expression(0, false, true);
+                    span = Span::new(start, value.span.end);
+                    ExprKind::Return(Some(Box::new(value)))
+                }
+            }
             TokenKind::Identifier => {
                 let callee = self.name();
                 if self.at(TokenKind::ColonColon) && !self.line_break() {

@@ -161,8 +161,13 @@ impl Lowerer<'_> {
         )
     }
 
-    pub(super) fn statements(&mut self, statements: &[Statement]) -> Result<(), String> {
-        for statement in statements {
+    pub(super) fn statements_with_tail(
+        &mut self,
+        statements: &[Statement],
+        tail: Option<&Expr>,
+    ) -> Result<Register, String> {
+        let mut last_diverging: Option<Register> = None;
+        for (idx, statement) in statements.iter().enumerate() {
             match statement {
                 Statement::Let { name, value, .. } => {
                     let register = self.expression(value)?;
@@ -177,6 +182,20 @@ impl Lowerer<'_> {
                             scope.entry(name.text.clone()).or_insert(prev);
                         }
                     }
+                }
+                Statement::LetElse {
+                    pattern,
+                    value,
+                    else_branch,
+                    ..
+                } => {
+                    return self.lower_let_else(
+                        pattern,
+                        value,
+                        else_branch,
+                        &statements[idx + 1..],
+                        tail,
+                    );
                 }
                 Statement::Assign {
                     target,
@@ -195,7 +214,10 @@ impl Lowerer<'_> {
                     self.bindings.insert(target.base.text.clone(), updated);
                 }
                 Statement::Expr(value) => {
-                    self.expression(value)?;
+                    let reg = self.expression(value)?;
+                    if self.is_diverging(reg) {
+                        last_diverging = Some(reg);
+                    }
                 }
                 Statement::While { condition, body } => {
                     let mut mutated = BTreeSet::new();
@@ -258,16 +280,6 @@ impl Lowerer<'_> {
                             },
                             |this| {
                                 let cur = this.bindings[&cur_key];
-                                let saved_outer = this.bindings.get(&binding.text).copied();
-                                if binding.text != "_" && !binding.text.is_empty() {
-                                    this.bindings.insert(binding.text.clone(), cur);
-                                }
-                                this.unit_block(body)?;
-                                if let Some(prev) = saved_outer {
-                                    this.bindings.insert(binding.text.clone(), prev);
-                                } else {
-                                    this.bindings.remove(&binding.text);
-                                }
                                 let at_end = this.push(
                                     ValueType::Bool,
                                     Operation::Compare(Comparison::Equal, cur, end_reg),
@@ -291,6 +303,16 @@ impl Lowerer<'_> {
                                         b.push(ValueType::Unit, Operation::Constant(0))
                                     },
                                 )?;
+                                let saved_outer = this.bindings.get(&binding.text).copied();
+                                if binding.text != "_" && !binding.text.is_empty() {
+                                    this.bindings.insert(binding.text.clone(), cur);
+                                }
+                                this.unit_block(body)?;
+                                if let Some(prev) = saved_outer {
+                                    this.bindings.insert(binding.text.clone(), prev);
+                                } else {
+                                    this.bindings.remove(&binding.text);
+                                }
                                 Ok(())
                             },
                         )?;
@@ -308,6 +330,12 @@ impl Lowerer<'_> {
                             },
                             |this| {
                                 let cur = this.bindings[&cur_key];
+                                let one = this.push(ValueType::Int, Operation::Constant(1))?;
+                                let next = this.push(
+                                    ValueType::Int,
+                                    Operation::Binary(Operator::Add, cur, one),
+                                )?;
+                                this.bindings.insert(cur_key.clone(), next);
                                 let saved_outer = this.bindings.get(&binding.text).copied();
                                 if binding.text != "_" && !binding.text.is_empty() {
                                     this.bindings.insert(binding.text.clone(), cur);
@@ -318,12 +346,6 @@ impl Lowerer<'_> {
                                 } else {
                                     this.bindings.remove(&binding.text);
                                 }
-                                let one = this.push(ValueType::Int, Operation::Constant(1))?;
-                                let next = this.push(
-                                    ValueType::Int,
-                                    Operation::Binary(Operator::Add, cur, one),
-                                )?;
-                                this.bindings.insert(cur_key.clone(), next);
                                 Ok(())
                             },
                         )?;
@@ -402,6 +424,12 @@ impl Lowerer<'_> {
                 }
             }
         }
-        Ok(())
+        match tail {
+            Some(tail_expr) => self.expression(tail_expr),
+            None => match last_diverging {
+                Some(reg) => Ok(reg),
+                None => self.push(ValueType::Unit, Operation::Constant(0)),
+            },
+        }
     }
 }

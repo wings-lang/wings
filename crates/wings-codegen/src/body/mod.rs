@@ -1,4 +1,5 @@
 mod calls;
+mod control;
 mod effects;
 mod frame;
 mod literals;
@@ -110,31 +111,7 @@ pub(super) fn try_compile_inline_body(
     };
     parameters.truncate(visible_parameters);
     if matches!(kind, BodyKind::InlineLeafHandler { .. }) {
-        let limit = builder.ins().load(
-            pointer_type,
-            MemFlags::new(),
-            context_ptr,
-            std::mem::offset_of!(ScalarContext, stack_limit) as i32,
-        );
-        let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
-        fail_if(&mut builder, missing, STATUS_STACK_EXHAUSTED);
-        let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
-        let below_limit = builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
-        fail_if(&mut builder, below_limit, STATUS_STACK_EXHAUSTED);
-        let available = builder.ins().isub(stack_pointer, limit);
-        // The trampoline checks `frame_bytes + ENTRY_STACK_MARGIN` before
-        // calling a leaf body; the inline leaf performs the body in the
-        // entry frame itself, so it reserves its own measured frame plus the
-        // margin required by heap/effect C ABI callbacks below it.
-        let frame_bytes = identifier.frame_hint.unwrap_or(0);
-        let insufficient = builder.ins().icmp_imm(
-            IntCC::UnsignedLessThan,
-            available,
-            i64::from(frame_bytes + ENTRY_STACK_MARGIN),
-        );
-        fail_if(&mut builder, insufficient, STATUS_STACK_EXHAUSTED);
+        frame::emit_inline_stack_probe(&mut builder, pointer_type, context_ptr, identifier);
     }
     let control_ptr = builder.ins().load(
         pointer_type,
@@ -154,8 +131,8 @@ pub(super) fn try_compile_inline_body(
         uses_heap,
     );
     let mut registers = Vec::new();
-    let mut branches: Vec<(Block, Block, bool)> = Vec::new();
-    let mut loops = Vec::new();
+    let mut branches: Vec<(Block, Block, bool, bool)> = Vec::new();
+    let mut loops: Vec<(Block, Block, usize, usize, bool)> = Vec::new();
     let mut block_terminated = false;
     // Straight-line operations that own no internal branch or suspension do
     // not need a safepoint of their own: their step charge folds forward into
@@ -225,54 +202,58 @@ pub(super) fn try_compile_inline_body(
         let instruction = &function.instructions[index];
         let early_count = match instruction.operation {
             Operation::Loop(ref initials) => {
-                // Flush pre-loop deferred steps before entering the loop header
-                // so they are charged once instead of repeating per iteration.
                 if !block_terminated && deferred_steps > 0 {
                     let pre_live =
                         crate::emit::remap_pre_loop_roots(&plan.at[index], index, initials);
                     emit_poll!(&pre_live, deferred_steps as i64);
                     deferred_steps = 0;
                 }
-                let header = builder.create_block();
-                let after = builder.create_block();
-                let arity = initials.len();
-                for _ in 0..arity {
-                    builder.append_block_param(header, types::I64);
-                    builder.append_block_param(after, types::I64);
-                }
-                let args: Vec<Value> = initials.iter().map(|&reg| registers[reg]).collect();
-                builder.ins().jump(header, &args);
-                builder.switch_to_block(header);
-                published_roots = None;
-                loops.push((header, after, index, arity));
-                registers.extend_from_slice(builder.block_params(header));
-                arity
+                control::emit_loop_entry(
+                    &mut builder,
+                    &mut loops,
+                    initials,
+                    index,
+                    &mut registers,
+                    context_ptr,
+                    block_terminated,
+                    &mut published_roots,
+                )
             }
             Operation::EndIf(ref values) => {
-                let (_, merge_block, mut merge_reachable) =
-                    branches.pop().ok_or("missing validated branch")?;
-                if !block_terminated {
-                    if deferred_steps > 0 {
-                        let pre_merge_live =
-                            crate::emit::remap_pre_loop_roots(&plan.at[index], index, values);
-                        emit_poll!(&pre_merge_live, deferred_steps as i64);
-                        deferred_steps = 0;
-                    }
-                    let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
-                    builder.ins().jump(merge_block, &args);
-                    merge_reachable = true;
+                let outer_terminated = branches.last().is_some_and(|b| b.3);
+                if !outer_terminated && !block_terminated && deferred_steps > 0 {
+                    let pre_merge_live =
+                        crate::emit::remap_pre_loop_roots(&plan.at[index], index, values);
+                    emit_poll!(&pre_merge_live, deferred_steps as i64);
+                    deferred_steps = 0;
                 }
-                builder.switch_to_block(merge_block);
-                block_terminated = !merge_reachable;
-                published_roots = None;
-                registers.extend_from_slice(builder.block_params(merge_block));
-                if !merge_reachable {
-                    builder.ins().trap(crate::llvm::TrapCode::unwrap_user(1));
-                }
-                values.len()
+                control::emit_end_if_entry(
+                    &mut builder,
+                    &mut branches,
+                    values,
+                    &mut registers,
+                    context_ptr,
+                    &mut block_terminated,
+                    &mut published_roots,
+                )?
             }
             _ => 0usize,
         };
+        if block_terminated
+            && !matches!(
+                instruction.operation,
+                Operation::Loop(_)
+                    | Operation::While(_, _)
+                    | Operation::EndLoop(_)
+                    | Operation::If(_)
+                    | Operation::Else(_)
+                    | Operation::EndIf(_)
+            )
+        {
+            registers.push(context_ptr);
+            index += 1;
+            continue;
+        }
         let no_op_heap = analysis.is_no_op_heap(index);
         let tail_call = matches!(instruction.operation, Operation::Call { .. })
             && calls::is_tail_call(function, kind, index);
@@ -361,56 +342,80 @@ pub(super) fn try_compile_inline_body(
                 &registers,
                 exit,
             )?,
-            Operation::Loop(_) => builder.ins().iconst(types::I64, 0),
-            Operation::While(condition, ref exit_values) => {
-                let (_, after, _, _) = *loops.last().ok_or("missing validated loop")?;
-                let body = builder.create_block();
-                let exit_args: Vec<Value> = exit_values.iter().map(|&reg| registers[reg]).collect();
-                builder
-                    .ins()
-                    .brif(registers[condition], body, &[], after, &exit_args);
-                builder.switch_to_block(body);
-                builder.ins().iconst(types::I64, 0)
+            Operation::Loop(_) => {
+                if block_terminated {
+                    context_ptr
+                } else {
+                    builder.ins().iconst(types::I64, 0)
+                }
             }
+            Operation::While(condition, ref exit_values) => control::emit_while(
+                &mut builder,
+                &loops,
+                condition,
+                exit_values,
+                &registers,
+                context_ptr,
+                block_terminated,
+            )?,
             Operation::EndLoop(ref values) => {
-                let (header, after, _, _) = loops.pop().ok_or("missing validated loop")?;
-                let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
-                builder.ins().jump(header, &args);
-                builder.switch_to_block(after);
-                published_roots = None;
-                registers.extend_from_slice(builder.block_params(after));
+                control::emit_end_loop(
+                    &mut builder,
+                    &mut loops,
+                    values,
+                    &mut registers,
+                    context_ptr,
+                    &mut block_terminated,
+                    &mut published_roots,
+                )?;
                 index += values.len();
                 continue;
             }
-            Operation::If(condition) => {
-                let then_block = builder.create_block();
-                let else_block = builder.create_block();
-                let merge_block = builder.create_block();
-                builder
-                    .ins()
-                    .brif(registers[condition], then_block, &[], else_block, &[]);
-                builder.switch_to_block(then_block);
-                branches.push((else_block, merge_block, false));
-                builder.ins().iconst(types::I64, 0)
-            }
-            Operation::Else(ref values) => {
-                let (else_block, merge_block, merge_reachable) =
-                    branches.last_mut().ok_or("missing validated branch")?;
-                let else_block = *else_block;
-                let merge_block = *merge_block;
-                for _ in 0..values.len() {
-                    builder.append_block_param(merge_block, types::I64);
-                }
-                if !block_terminated {
-                    let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
-                    builder.ins().jump(merge_block, &args);
-                    *merge_reachable = true;
-                }
-                builder.switch_to_block(else_block);
-                block_terminated = false;
-                published_roots = None;
-                builder.ins().iconst(types::I64, 0)
-            }
+            Operation::Break(ref values) => control::emit_break(
+                &mut builder,
+                &loops,
+                values,
+                &registers,
+                context_ptr,
+                &mut block_terminated,
+            )?,
+            Operation::Continue(ref values) => control::emit_continue(
+                &mut builder,
+                &loops,
+                values,
+                &registers,
+                context_ptr,
+                &mut block_terminated,
+            )?,
+            Operation::Return { state, reply } => control::emit_return(
+                &mut builder,
+                kind,
+                state,
+                reply,
+                &registers,
+                context_ptr,
+                budget,
+                roots,
+                exit,
+                &mut block_terminated,
+            ),
+            Operation::If(condition) => control::emit_if(
+                &mut builder,
+                &mut branches,
+                condition,
+                &registers,
+                context_ptr,
+                block_terminated,
+            ),
+            Operation::Else(ref values) => control::emit_else(
+                &mut builder,
+                &mut branches,
+                values,
+                &registers,
+                context_ptr,
+                &mut block_terminated,
+                &mut published_roots,
+            )?,
             Operation::EndIf(_) => {
                 if block_terminated {
                     context_ptr

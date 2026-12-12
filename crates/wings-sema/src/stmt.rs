@@ -1,6 +1,59 @@
 use super::*;
 
 impl Checker {
+    pub(super) fn check_return_expr(
+        &mut self,
+        value: Option<&Expr>,
+        span: Span,
+        scope: &HashMap<String, usize>,
+    ) -> Type {
+        if self.in_guard || self.in_state_initializer || self.current_return_type.is_none() {
+            self.error(
+                "T008",
+                "'return' is only allowed inside a function or handler body",
+                span,
+            );
+            if let Some(expr) = value {
+                self.expression(expr, scope);
+            }
+        } else {
+            let expected = self.current_return_type.clone().unwrap();
+            match value {
+                Some(expr) => {
+                    let actual = self.expression(expr, scope);
+                    self.require(&actual, &expected, expr.span);
+                    if let Type::List(ref elem) = expected {
+                        self.list_elem_types
+                            .insert((expr.span.start, expr.span.end), elem.as_ref().clone());
+                    }
+                }
+                None => {
+                    if !matches!(expected, Type::Unit | Type::Unknown) {
+                        self.error(
+                            "T005",
+                            format!(
+                                "bare 'return' requires unit return type '()', found {expected}"
+                            ),
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+        Type::Never
+    }
+
+    pub(super) fn check_loop_jump(&mut self, keyword: &str, span: Span) -> Type {
+        if self.in_guard || self.loop_depth == 0 {
+            self.error(
+                "T008",
+                format!("'{keyword}' is only allowed inside a loop"),
+                span,
+            );
+        }
+        Type::Never
+    }
+
     pub(super) fn check_assign_target(
         &mut self,
         target: &AssignTarget,
@@ -71,12 +124,15 @@ impl Checker {
     }
 
     pub(super) fn block(&mut self, block: &Block, scope: &mut HashMap<String, usize>) -> Type {
+        let mut diverged = false;
         for statement in &block.statements {
             match statement {
                 Statement::While { condition, body } => {
                     let condition_type = self.expression(condition, scope);
                     self.require(&condition_type, &Type::Bool, condition.span);
+                    self.loop_depth += 1;
                     let result = self.block(body, &mut scope.clone());
+                    self.loop_depth -= 1;
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::ForRange {
@@ -111,7 +167,9 @@ impl Checker {
                             &mut inner_scope,
                         );
                     }
+                    self.loop_depth += 1;
                     let result = self.block(body, &mut inner_scope);
+                    self.loop_depth -= 1;
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::ForList {
@@ -158,7 +216,9 @@ impl Checker {
                             &mut inner_scope,
                         );
                     }
+                    self.loop_depth += 1;
                     let result = self.block(body, &mut inner_scope);
+                    self.loop_depth -= 1;
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::Assign {
@@ -250,14 +310,57 @@ impl Checker {
                         self.mutable_symbols.insert(before);
                     }
                 }
+                Statement::LetElse {
+                    pattern,
+                    value,
+                    else_branch,
+                    ..
+                } => {
+                    let val_ty = self.expression(value, scope);
+                    if matches!(pattern.as_ref(), MatchPattern::Binding(_))
+                        && !matches!(
+                            val_ty,
+                            Type::Optional(_) | Type::Null | Type::Unknown | Type::Never
+                        )
+                    {
+                        self.error(
+                            "T005",
+                            format!(
+                                "'let ... else' requires an optional type 'T?', found {val_ty}"
+                            ),
+                            value.span,
+                        );
+                    }
+                    let else_ty = self.block(else_branch, &mut scope.clone());
+                    if !matches!(else_ty, Type::Never | Type::Unknown) {
+                        self.error(
+                            "T005",
+                            "'let ... else' branch must diverge (return, break, continue, or fail)",
+                            else_branch.span,
+                        );
+                    }
+                    let mut seen_bindings = HashSet::new();
+                    self.check_pattern(
+                        pattern,
+                        &val_ty,
+                        Span::new(else_branch.span.end, block.span.end),
+                        true,
+                        &mut seen_bindings,
+                        scope,
+                    );
+                }
                 Statement::Expr(value) => {
-                    self.expression(value, scope);
+                    let ty = self.expression(value, scope);
+                    if ty == Type::Never {
+                        diverged = true;
+                    }
                 }
             }
         }
-        block
-            .tail
-            .as_ref()
-            .map_or(Type::Unit, |tail| self.expression(tail, scope))
+        match &block.tail {
+            Some(tail) => self.expression(tail, scope),
+            None if diverged => Type::Never,
+            None => Type::Unit,
+        }
     }
 }

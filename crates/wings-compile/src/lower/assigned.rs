@@ -14,6 +14,16 @@ pub(super) fn collect_assigned_block(
                     local_shadow.insert(name.text.clone());
                 }
             }
+            Statement::LetElse {
+                pattern,
+                value,
+                else_branch,
+                ..
+            } => {
+                collect_assigned_expr(value, &local_shadow, out);
+                collect_assigned_block(else_branch, &mut local_shadow.clone(), out);
+                collect_pattern_bindings(pattern, &mut local_shadow);
+            }
             Statement::Assign { target, value, .. } => {
                 collect_assigned_expr(value, &local_shadow, out);
                 if !local_shadow.contains(&target.base.text) {
@@ -237,6 +247,9 @@ pub(super) fn collect_assigned_expr(
             for right in rhs_stack.into_iter().rev() {
                 collect_assigned_expr(right, shadowed, out);
             }
+        }
+        ExprKind::Return(Some(value)) => {
+            collect_assigned_expr(value, shadowed, out);
         }
         _ => {}
     }

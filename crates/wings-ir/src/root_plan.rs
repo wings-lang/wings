@@ -105,6 +105,7 @@ enum Region {
     Loop {
         header: usize,
         while_node: Option<(usize, Vec<Register>)>,
+        break_edges: Vec<(usize, Vec<Register>)>,
     },
 }
 
@@ -197,6 +198,7 @@ impl<'a> Graph<'a> {
                     regions.push(Region::Loop {
                         header,
                         while_node: None,
+                        break_edges: Vec::new(),
                     });
                 }
                 Operation::While(_, ref exit_values) => {
@@ -215,18 +217,59 @@ impl<'a> Graph<'a> {
                     let mut node = Node::new(self.word_count);
                     node.uses = self.references(operands(operation));
                     self.nodes[index] = node;
+                    let fallthrough_live = current.is_some();
                     self.fallthrough(current, index, &[]);
-                    let Some(Region::Loop { header, while_node }) = regions.pop() else {
+                    let Some(Region::Loop {
+                        header,
+                        while_node,
+                        break_edges,
+                    }) = regions.pop()
+                    else {
                         current = Some(index);
                         continue;
                     };
-                    self.connect(index, header, values);
+                    if fallthrough_live {
+                        self.connect(index, header, values);
+                    }
                     let definitions = self.references(index..index + arity);
                     let after = self.virtual_node(definitions);
                     if let Some((while_node, exit_values)) = while_node {
                         self.connect(while_node, after, &exit_values);
                     }
+                    for (break_node, break_values) in break_edges {
+                        self.connect(break_node, after, &break_values);
+                    }
                     current = Some(after);
+                }
+                Operation::Break(ref values) => {
+                    let point = self.point(index, 1);
+                    self.fallthrough(current, point, &[]);
+                    if let Some(Region::Loop { break_edges, .. }) = regions
+                        .iter_mut()
+                        .rev()
+                        .find(|r| matches!(r, Region::Loop { .. }))
+                    {
+                        break_edges.push((point, values.clone()));
+                    }
+                    current = None;
+                }
+                Operation::Continue(ref values) => {
+                    let point = self.point(index, 1);
+                    self.fallthrough(current, point, &[]);
+                    if let Some(Region::Loop { header, .. }) = regions
+                        .iter()
+                        .rev()
+                        .find(|r| matches!(r, Region::Loop { .. }))
+                    {
+                        let header = *header;
+                        self.connect(point, header, values);
+                    }
+                    current = None;
+                }
+                Operation::Return { .. } => {
+                    let point = self.point(index, 1);
+                    self.fallthrough(current, point, &[]);
+                    current = None;
                 }
                 Operation::If(_) => {
                     let if_node = self.point(index, 1);

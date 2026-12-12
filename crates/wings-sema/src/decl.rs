@@ -388,7 +388,10 @@ impl Checker {
                 );
             }
             self.current_call_targets.clear();
+            self.current_return_type = Some(result.clone());
+            self.loop_depth = 0;
             let actual = self.block(&function.body, &mut scope);
+            self.current_return_type = None;
             self.require(
                 &actual,
                 result,
@@ -416,5 +419,37 @@ impl Checker {
         }
 
         (signatures, call_edges)
+    }
+
+    pub(super) fn check_actor_handlers(
+        &mut self,
+        actor: &wings_syntax::ast::Actor,
+        handler_types: Vec<HandlerTriple>,
+        state_scope: &HashMap<String, usize>,
+    ) {
+        self.effects_allowed = true;
+        for (handler, (parameters, reply)) in actor.handlers.iter().zip(handler_types) {
+            let mut scope = state_scope.clone();
+            for (parameter, (_, ty, _)) in handler.parameters.iter().zip(parameters) {
+                self.bind(
+                    &parameter.name,
+                    SymbolKind::Parameter,
+                    ty,
+                    handler.body.span,
+                    &mut scope,
+                );
+            }
+            let expected_reply = reply.unwrap_or(Type::Unit);
+            self.current_return_type = Some(expected_reply.clone());
+            self.loop_depth = 0;
+            let actual = self.block(&handler.body, &mut scope);
+            self.current_return_type = None;
+            let span = handler
+                .body
+                .tail
+                .as_ref()
+                .map_or(handler.body.span, |tail| tail.span);
+            self.require(&actual, &expected_reply, span);
+        }
     }
 }

@@ -157,6 +157,12 @@ pub enum Operation {
     Loop(Vec<Register>),
     While(Register, Vec<Register>),
     EndLoop(Vec<Register>),
+    Break(Vec<Register>),
+    Continue(Vec<Register>),
+    Return {
+        state: Register,
+        reply: Register,
+    },
     PhiValue(usize),
 }
 

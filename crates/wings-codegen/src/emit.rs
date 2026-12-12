@@ -132,6 +132,9 @@ pub(super) fn is_deferrable_op(operation: &Operation) -> bool {
             operation,
             Operation::Call { .. }
                 | Operation::EndLoop(_)
+                | Operation::Break(_)
+                | Operation::Continue(_)
+                | Operation::Return { .. }
                 | Operation::If(_)
                 | Operation::Else(_)
                 | Operation::EndIf(_)

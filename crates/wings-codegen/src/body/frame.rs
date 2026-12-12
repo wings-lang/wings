@@ -2,6 +2,35 @@ use super::*;
 use crate::emit::{BudgetVars, ShadowRoots, flush_budget};
 use crate::llvm::{Context, FramePolicy};
 
+pub(super) fn emit_inline_stack_probe(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context_ptr: Value,
+    identifier: FuncId,
+) {
+    let limit = builder.ins().load(
+        pointer_type,
+        MemFlags::new(),
+        context_ptr,
+        std::mem::offset_of!(ScalarContext, stack_limit) as i32,
+    );
+    let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
+    fail_if(builder, missing, STATUS_STACK_EXHAUSTED);
+    let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
+    let below_limit = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
+    fail_if(builder, below_limit, STATUS_STACK_EXHAUSTED);
+    let available = builder.ins().isub(stack_pointer, limit);
+    let frame_bytes = identifier.frame_hint.unwrap_or(0);
+    let insufficient = builder.ins().icmp_imm(
+        IntCC::UnsignedLessThan,
+        available,
+        i64::from(frame_bytes + ENTRY_STACK_MARGIN),
+    );
+    fail_if(builder, insufficient, STATUS_STACK_EXHAUSTED);
+}
+
 pub(super) fn import_runtime_signatures(
     module: &ObjectModule,
     builder: &mut FunctionBuilder<'_>,
@@ -183,21 +212,23 @@ pub(super) fn emit_epilogue(
 ) {
     match kind {
         BodyKind::Handler | BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => {
-            let output_offset = std::mem::offset_of!(ScalarContext, output) as i32;
-            builder.ins().store(
-                MemFlags::new(),
-                registers[function.state],
-                context_ptr,
-                output_offset,
-            );
-            builder.ins().store(
-                MemFlags::new(),
-                registers[function.reply],
-                context_ptr,
-                output_offset + 8,
-            );
-            let status = builder.ins().iconst(types::I32, 0);
-            builder.ins().jump(exit, &[status]);
+            if !block_terminated {
+                let output_offset = std::mem::offset_of!(ScalarContext, output) as i32;
+                builder.ins().store(
+                    MemFlags::new(),
+                    registers[function.state],
+                    context_ptr,
+                    output_offset,
+                );
+                builder.ins().store(
+                    MemFlags::new(),
+                    registers[function.reply],
+                    context_ptr,
+                    output_offset + 8,
+                );
+                let status = builder.ins().iconst(types::I32, 0);
+                builder.ins().jump(exit, &[status]);
+            }
             builder.switch_to_block(exit);
             let status = builder.block_params(exit)[0];
             flush_budget(&mut builder, context_ptr, budget);
