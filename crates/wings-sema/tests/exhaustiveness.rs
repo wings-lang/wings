@@ -48,7 +48,7 @@ fn binding_arms_exhaust_plain_scrutinees_but_not_optional_ones() {
         "actor P { on f(xs: [int]) -> int => match xs { ys => if ys.is_empty() { 0 } else { ys.head() } } }",
     );
     checked(
-        "actor W { on ping {} } actor P { on start -> int { let w = spawn(W); match w { x => 0 } } }",
+        "actor W { on ping {} } actor P { on start -> int { let w = spawn W(); match w { x => 0 } } }",
     );
     // on an optional scrutinee the binding only covers the non-null side
     assert_error(

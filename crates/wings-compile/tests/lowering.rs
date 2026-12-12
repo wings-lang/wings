@@ -267,7 +267,7 @@ fn build_compiles_if_let_with_else_and_nullable_matches() {
           p => 1,
         }
         if let p = peer {
-          p ! ping
+          p.tell(ping)
         }
         v = if first < 0 { 7 } else { null }
         first + second + (v ?? 0)

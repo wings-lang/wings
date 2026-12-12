@@ -48,9 +48,9 @@ actor Main {
   state all_even = true
 
   on dispatch(a: int, b: int) -> int {
-    let w1: pid<Worker> = spawn(Worker)
-    let w2 = spawn(Worker)
-    w1 ! add_bonus(5)
+    let w1: pid<Worker> = spawn Worker()
+    let w2 = spawn Worker()
+    w1.tell(add_bonus(5))
     w1.ask(compute(Job { id: 1, input: a }), timeout: 1000, then: on_job_done)
     w2.ask(compute(Job { id: 2, input: b }), timeout: 1000, then: on_job_done)
     2

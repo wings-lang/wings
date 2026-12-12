@@ -32,25 +32,23 @@ impl Lowerer<'_> {
                 Ok(reg)
             }
             ExprKind::SelfPid => self.push(ValueType::Pid, Operation::SelfPid),
-            ExprKind::Spawn(target_actor) => match target_actor {
-                None => self.push(ValueType::Pid, Operation::SpawnSelf),
-                Some(name) if name.text == self.actor_name => {
+            ExprKind::Spawn { actor } => {
+                if actor.text == self.actor_name {
                     self.push(ValueType::Pid, Operation::SpawnSelf)
-                }
-                Some(name) => {
+                } else {
                     let idx = self
                         .external_actors
                         .iter()
-                        .position(|ext| ext.name == name.text)
+                        .position(|ext| ext.name == actor.text)
                         .ok_or_else(|| {
                             format!(
                                 "cross-actor spawn('{}') requires multi-actor build ('wings-compile build-app')",
-                                name.text
+                                actor.text
                             )
                         })?;
                     self.push(ValueType::Pid, Operation::SpawnActor(idx))
                 }
-            },
+            }
             ExprKind::Name(name) => Ok(self.bindings[&name.text]),
             ExprKind::List { elements, tail } => {
                 let elem_vty = if elements.is_empty() {
@@ -320,7 +318,6 @@ impl Lowerer<'_> {
                     (ValueType::StringRef, "bytes") => {
                         self.push(ValueType::BytesRef, Operation::StringBytes(recv))
                     }
-                    (_, "is_null") => self.lower_opt_is_null(recv),
                     (ValueType::RequestId, "cancel") => {
                         self.push(ValueType::Unit, Operation::CancelRequest(recv))
                     }

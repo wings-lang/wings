@@ -2,7 +2,7 @@ actor ScalarCompletions {
   state count = 0
 
   on start(kind: bool, value: bool, timeout: int, cancel: bool, fail: bool, same: bool) -> int {
-    let target = if same { self } else { spawn() }
+    let target = if same { self } else { spawn ScalarCompletions() }
     let pending = if kind {
       target.ask(compute_bool(value, fail), timeout: timeout, then: completed_bool)
     } else {
@@ -32,7 +32,7 @@ actor ScalarCompletions {
       Reply::Failed(_) => 3007,
       Reply::Dead => 4007,
     }
-    self ! add(10000)
+    self.tell(add(10000))
   }
 
   on reply completed_unit(id: req, res: Reply<()>) {
@@ -43,7 +43,7 @@ actor ScalarCompletions {
       Reply::Failed(_) => 3013,
       Reply::Dead => 4013,
     }
-    self ! add(10000)
+    self.tell(add(10000))
   }
 
   on add(value: int) { count = count + value }

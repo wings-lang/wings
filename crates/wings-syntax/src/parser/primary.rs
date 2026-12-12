@@ -268,17 +268,16 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             TokenKind::Spawn => {
                 self.bump();
-                self.expect(TokenKind::LeftParen, "expected '(' after 'spawn'");
-                let target = if !self.at(TokenKind::RightParen) && !self.boundary() {
-                    Some(self.name())
-                } else {
-                    None
-                };
+                let actor = self.name();
+                self.expect(
+                    TokenKind::LeftParen,
+                    "expected '(' after actor name in 'spawn'",
+                );
                 let end = self
-                    .expect(TokenKind::RightParen, "expected ')' after 'spawn('")
+                    .expect(TokenKind::RightParen, "expected ')' after 'spawn Actor('")
                     .end;
                 span = Span::new(start, end);
-                ExprKind::Spawn(target)
+                ExprKind::Spawn { actor }
             }
             TokenKind::Integer => {
                 self.bump();
@@ -411,13 +410,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         }
                     }
                 } else if self.at(TokenKind::LeftParen) && !self.line_break() {
-                    if callee.text == "send_after" {
-                        let self_expr = Expr {
-                            kind: ExprKind::SelfPid,
-                            span: callee.span,
-                        };
-                        return self.send_after_call(self_expr, start);
-                    }
                     let (arguments, close) = self.arguments();
                     span = Span::new(start, close.end);
                     ExprKind::Call { callee, arguments }

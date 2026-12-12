@@ -38,7 +38,7 @@ actor ListReplies {
   }
 
   on start(length: int, timeout: int, cancel: bool, fail: bool, same: bool) -> int {
-    let target = if same { self } else { spawn() }
+    let target = if same { self } else { spawn ListReplies() }
     let pending = if fail {
       target.ask(fail, timeout: timeout, then: done)
     } else {
@@ -59,7 +59,7 @@ actor ListReplies {
       Reply::Dead => [4],
     }
     gc()
-    self ! mark
+    self.tell(mark)
   }
 
   on mark { values = [999, ..values]; gc() }
@@ -70,7 +70,7 @@ actor ListReplies {
   on marker -> int { if values.is_empty() { -1 } else { values.head() } }
 
   on start_import_fail -> int {
-    let child = spawn()
+    let child = spawn ListReplies()
     let pending = child.ask(initial, timeout: 60000, then: done)
     values = [9]
     9

@@ -65,38 +65,33 @@ impl Checker {
                 // the typed pid instead of erasing into bare `pid`.
                 Type::ActorPid(self.current_actor.clone())
             }
-            ExprKind::Spawn(target_actor) => {
+            ExprKind::Spawn { actor: actor_name } => {
                 if !self.effects_allowed {
                     self.error(
                         "T018",
-                        "'spawn()' is only supported in handlers",
+                        "'spawn' is only supported in handlers",
                         expression.span,
                     );
                 }
-                match target_actor {
-                    None => Type::ActorPid(self.current_actor.clone()),
-                    Some(actor_name) => {
-                        if actor_name.text.is_empty() {
-                            Type::Unknown
-                        } else if let Some(&sym) = self
-                            .actor_symbols
-                            .get(&actor_name.text)
-                            .filter(|_| self.type_name_visible(&actor_name.text))
-                        {
-                            self.references.push(Reference {
-                                span: actor_name.span,
-                                symbol: sym,
-                            });
-                            Type::ActorPid(actor_name.text.clone())
-                        } else {
-                            self.error(
-                                "T002",
-                                format!("unknown actor '{}'", actor_name.text),
-                                actor_name.span,
-                            );
-                            Type::Unknown
-                        }
-                    }
+                if actor_name.text.is_empty() {
+                    Type::Unknown
+                } else if let Some(&sym) = self
+                    .actor_symbols
+                    .get(&actor_name.text)
+                    .filter(|_| self.type_name_visible(&actor_name.text))
+                {
+                    self.references.push(Reference {
+                        span: actor_name.span,
+                        symbol: sym,
+                    });
+                    Type::ActorPid(actor_name.text.clone())
+                } else {
+                    self.error(
+                        "T002",
+                        format!("unknown actor '{}'", actor_name.text),
+                        actor_name.span,
+                    );
+                    Type::Unknown
                 }
             }
             ExprKind::Name(name) => self
@@ -238,7 +233,6 @@ impl Checker {
                     (Type::String, "at") => Some((&[Type::Int], Type::Int)),
                     (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
                     (Type::String, "bytes") => Some((&[], Type::Bytes)),
-                    (Type::Optional(_) | Type::Null, "is_null") => Some((&[], Type::Bool)),
                     (Type::RequestId, "cancel") => {
                         if !self.effects_allowed {
                             self.error(

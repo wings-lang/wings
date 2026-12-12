@@ -563,8 +563,8 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! take(Shared::A(1))
+            let w = spawn W()
+            w.tell(take(Shared::A(1)))
           }
         }
         "#,
@@ -579,8 +579,8 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         actor P {
           enum Local { A(int) }
           on start {
-            let w = spawn(W)
-            w ! take(Local::A(1))
+            let w = spawn W()
+            w.tell(take(Local::A(1)))
           }
         }
         "#,
@@ -595,8 +595,8 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         actor P {
           enum Local { A(int, int) }
           on start {
-            let w = spawn(W)
-            w ! take(Local::A(1, 2))
+            let w = spawn W()
+            w.tell(take(Local::A(1, 2)))
           }
         }
         "#,

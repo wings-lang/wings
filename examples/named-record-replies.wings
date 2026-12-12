@@ -48,7 +48,7 @@ actor NamedRecordReplies {
   }
 
   on start(value: int, timeout: int, cancel: bool, fail: bool) -> int {
-    let target = if cancel { self } else { spawn() }
+    let target = if cancel { self } else { spawn NamedRecordReplies() }
     let pending = if fail {
       target.ask(fail, timeout: timeout, then: done)
     } else {

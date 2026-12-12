@@ -163,7 +163,7 @@ fn if_branches_unify_null_with_pid() {
         actor P {
           state w: pid<W>? = null
           on pick(flag: bool) -> int {
-            let both = if flag { spawn(W) } else { self }
+            let both = if flag { spawn W() } else { self }
             0
           }
         }
@@ -181,7 +181,7 @@ fn if_branches_unify_null_with_pid() {
 fn while_loops_require_bool_conditions_and_unit_bodies() {
     checked(&handler("while count < 10 { count += 1 }; count"));
     checked(&handler(
-        "let mut_done = false; while !mut_done { mut_done = true }; count",
+        "var mut_done = false; while !mut_done { mut_done = true }; count",
     ));
     assert_error(
         &handler("while 1 { count += 1 }; count"),
@@ -969,8 +969,8 @@ fn structs_can_be_shared_at_top_level_or_local_to_actors() {
           struct Local { y: int }
           state l = Local { y: 1 }
           on start {
-            let a = spawn(A)
-            a ! take(Shared { x: l.y })
+            let a = spawn A()
+            a.tell(take(Shared { x: l.y }))
           }
         }
         "#,
@@ -1383,18 +1383,18 @@ fn self_pid_is_only_available_in_handlers() {
 fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
     // state initializers cannot run effects
     assert_error(
-        "actor P { state child: pid = spawn(); on ping {} }",
+        "actor P { state child: pid = spawn P(); on ping {} }",
         "T018",
         "only supported in handlers",
     );
     assert_error(
-        "actor P { state x: () = send_after(10, ping); on ping {} }",
+        "actor P { state x: () = self.send_after(10, ping); on ping {} }",
         "T018",
         "only supported in handlers",
     );
     // functions cannot run effects either
     assert_error(
-        "actor P { fn f() { spawn() } on ping {} }",
+        "actor P { fn f() { spawn P() } on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -1413,9 +1413,9 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
         r#"
         actor P {
           on start {
-            let child = spawn()
-            child ! ping
-            send_after(10, ping)
+            let child = spawn P()
+            child.tell(ping)
+            self.send_after(10, ping)
             child.monitor(down)
             let id = self.ask(read, timeout: 100, then: done)
           }
@@ -1476,37 +1476,37 @@ fn send_after_validates_delay_and_handler_shape() {
     checked(
         r#"
         actor P {
-          on start { send_after(10, tick(1)) }
+          on start { self.send_after(10, tick(1)) }
           on tick(n: int) {}
         }
         "#,
     );
     assert_error(
-        "actor P { on start { send_after(\"x\", tick) } on tick {} }",
+        "actor P { on start { self.send_after(\"x\", tick) } on tick {} }",
         "T005",
         "expected int",
     );
     // send_after cannot target a request/reply handler
     assert_error(
-        "actor P { on start { send_after(10, read) } on read -> int => 1 }",
+        "actor P { on start { self.send_after(10, read) } on read -> int => 1 }",
         "T018",
         "one-way",
     );
     // send_after cannot target reply completion handlers
     assert_error(
-        "actor P { on start { send_after(10, done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
+        "actor P { on start { self.send_after(10, done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
         "T018",
         "cannot be scheduled",
     );
     // arity mismatch
     assert_error(
-        "actor P { on start { send_after(10, tick(1, 2)) } on tick(n: int) {} }",
+        "actor P { on start { self.send_after(10, tick(1, 2)) } on tick(n: int) {} }",
         "T013",
         "expects 1 argument(s), found 2",
     );
     // unknown handler
     assert_error(
-        "actor P { on start { send_after(10, missing) } }",
+        "actor P { on start { self.send_after(10, missing) } }",
         "T018",
         "unknown message handler 'missing'",
     );
@@ -1516,7 +1516,7 @@ fn send_after_validates_delay_and_handler_shape() {
         actor W { on tick(n: int) {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             w.send_after(5, tick(2))
           }
         }
@@ -1530,7 +1530,7 @@ fn monitor_validates_target_and_handler_shape() {
         r#"
         actor P {
           on start {
-            let child = spawn()
+            let child = spawn P()
             child.monitor(on_down)
           }
           on on_down(dead: pid, reason: ExitReason) {}
@@ -1582,7 +1582,7 @@ fn monitor_typed_targets_match_handler_first_parameter() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             w.monitor(on_down)
           }
           on on_down(dead: pid<W>, reason: ExitReason) {}
@@ -1596,7 +1596,7 @@ fn monitor_typed_targets_match_handler_first_parameter() {
         actor X { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             w.monitor(on_down)
           }
           on on_down(dead: pid<X>, reason: ExitReason) {}
@@ -1689,7 +1689,7 @@ fn pid_type_assignability_follows_actor_relationships() {
         actor P {
           state generic: pid? = null
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             generic = w
           }
         }
@@ -1714,7 +1714,7 @@ fn pid_type_assignability_follows_actor_relationships() {
         actor P {
           state x: pid<X>? = null
           on start {
-            x = spawn(W)
+            x = spawn W()
           }
         }
         "#,
@@ -1769,25 +1769,17 @@ fn pid_comparisons_allow_null_and_matching_types() {
 }
 
 #[test]
-fn is_null_is_available_on_all_pid_types() {
+fn is_null_method_is_removed_in_favor_of_null_comparison() {
     checked(
-        r#"
-        actor W { on ping {} }
-        actor P {
-          state w: pid<W>? = null
-          state g: pid? = null
-          on probe -> bool => w.is_null() || g.is_null()
-        }
-        "#,
+        "actor W { on ping {} } actor P { state w: pid<W>? = null; state g: pid? = null; on probe -> bool => w == null || g != null }",
     );
-    // is_null is not available on non-pid values
     assert_error(
-        &handler("count.is_null()"),
+        "actor P { state g: pid? = null; on probe -> bool => g.is_null() }",
         "T012",
         "unknown method 'is_null'",
     );
     assert_error(
-        &handler("\"x\".is_null()"),
+        &handler("count.is_null()"),
         "T012",
         "unknown method 'is_null'",
     );
@@ -1801,8 +1793,8 @@ fn typed_pids_route_messages_to_their_actor() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! missing
+            let w = spawn W()
+            w.tell(missing)
           }
         }
         "#,
@@ -1815,8 +1807,8 @@ fn typed_pids_route_messages_to_their_actor() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! start
+            let w = spawn W()
+            w.tell(start)
           }
         }
         "#,
@@ -1829,8 +1821,8 @@ fn typed_pids_route_messages_to_their_actor() {
         actor W { on take(n: int) {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! take("x")
+            let w = spawn W()
+            w.tell(take("x"))
           }
         }
         "#,
@@ -1917,7 +1909,7 @@ fn state_initializers_may_read_but_never_assign_state() {
 
 #[test]
 fn bare_pids_cannot_be_messaged_or_narrowed() {
-    // self and spawn() carry the current actor's typed pid, so sending to
+    // self and spawn P() carry the current actor's typed pid, so sending to
     // them or storing them in `pid<Self>` bindings is accepted
     checked(
         r#"
@@ -1925,9 +1917,9 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
           state me: pid<P>? = null
           on start {
             me = self
-            let child = spawn()
-            child ! ping
-            self ! ping
+            let child = spawn P()
+            child.tell(ping)
+            self.tell(ping)
           }
           on ping {}
         }
@@ -1954,7 +1946,7 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
         actor W { on ping {} }
         actor P {
           on forward(target: pid) {
-            target ! ping
+            target.tell(ping)
           }
           on ping {}
         }
@@ -2071,8 +2063,8 @@ fn identically_shaped_local_structs_can_cross_actors() {
         actor P {
           struct Local { x: int }
           on start {
-            let w = spawn(W)
-            w ! take(Local { x: 1 })
+            let w = spawn W()
+            w.tell(take(Local { x: 1 }))
           }
         }
         "#,
@@ -2089,8 +2081,8 @@ fn identically_shaped_local_structs_can_cross_actors() {
           struct Inner { x: int, y: int }
           struct Local { inner: Inner }
           on start {
-            let w = spawn(W)
-            w ! take(Local { inner: Inner { x: 1, y: 2 } })
+            let w = spawn W()
+            w.tell(take(Local { inner: Inner { x: 1, y: 2 } }))
           }
         }
         "#,
@@ -2226,7 +2218,7 @@ fn pid_type_annotations_resolve_known_actors() {
         actor W { on ping {} }
         actor P {
           state w: pid<W>? = null
-          on start { w = spawn(W) }
+          on start { w = spawn W() }
         }
         "#,
     );
@@ -2278,9 +2270,9 @@ fn target_actors_record_message_destinations() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! ping
-            self ! ping
+            let w = spawn W()
+            w.tell(ping)
+            self.tell(ping)
           }
           on ping {}
         }
@@ -2441,7 +2433,7 @@ fn spawn_references_resolve_to_actor_symbols() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
           }
         }
         "#;
@@ -2451,7 +2443,7 @@ fn spawn_references_resolve_to_actor_symbols() {
         .iter()
         .position(|s| s.name == "W" && s.kind == SymbolKind::Actor)
         .unwrap();
-    let use_site = text.find("spawn(W)").unwrap() + "spawn(".len();
+    let use_site = text.find("spawn W()").unwrap() + "spawn ".len();
     assert!(
         analysis
             .references
@@ -2472,13 +2464,13 @@ fn empty_actors_and_zero_state_programs_are_valid() {
 
 #[test]
 fn self_sends_from_bare_pids_target_the_current_actor() {
-    // bare pids (spawn()) route to the current actor's handlers
+    // bare pids (spawn P()) route to the current actor's handlers
     checked(
         r#"
         actor P {
           on start {
-            let child = spawn()
-            child ! ping
+            let child = spawn P()
+            child.tell(ping)
           }
           on ping {}
         }
@@ -2489,8 +2481,8 @@ fn self_sends_from_bare_pids_target_the_current_actor() {
         r#"
         actor P {
           on start {
-            let child = spawn()
-            child ! missing
+            let child = spawn P()
+            child.tell(missing)
           }
           on ping {}
         }
@@ -2834,7 +2826,7 @@ fn optional_types_if_let_coalesce_and_match_binding() {
             let resolved: int = n ?? 0
             let chained: int = count ?? n ?? fail("missing")
             if let w = worker {
-              w ! ping
+              w.tell(ping)
             }
             let u = User { name: "ada", age: resolved }
             let label = match cached {
@@ -2889,7 +2881,7 @@ fn typed_reply_and_exit_reason_exhaustive_matching() {
           state last = "init"
 
           on go {
-            let w = spawn(Worker)
+            let w = spawn Worker()
             w.monitor(on_down)
             w.ask(work(7), timeout: 100ms, then: on_done);
           }

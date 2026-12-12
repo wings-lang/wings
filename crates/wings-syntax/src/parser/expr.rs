@@ -47,6 +47,28 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn tell_call(&mut self, receiver: Expr, start: usize) -> Expr {
+        self.bump(); // '('
+        let message = self.name();
+        let arguments = if self.at(TokenKind::LeftParen) && !self.line_break() {
+            self.arguments().0
+        } else {
+            Vec::new()
+        };
+        if self.at(TokenKind::Comma) {
+            self.bump();
+        }
+        let close = self.expect(TokenKind::RightParen, "expected ')' after tell arguments");
+        Expr {
+            kind: ExprKind::Send {
+                target: Box::new(receiver),
+                message,
+                arguments,
+            },
+            span: Span::new(start, close.end),
+        }
+    }
+
     fn monitor_call(&mut self, receiver: Expr, start: usize) -> Expr {
         self.bump(); // '('
         let handler = self.name();
@@ -184,6 +206,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 if self.at(TokenKind::LeftParen) && !self.line_break() {
                     if name.text == "ask" {
                         left = self.ask_call(left);
+                    } else if name.text == "tell" {
+                        let start = left.span.start;
+                        left = self.tell_call(left, start);
                     } else if name.text == "send_after" {
                         let start = left.span.start;
                         left = self.send_after_call(left, start);
@@ -252,30 +277,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         }
                     }
                 };
-                continue;
-            }
-            if self.at(TokenKind::Bang) {
-                if 2 < minimum {
-                    break;
-                }
-                self.bump();
-                let message = self.name();
-                let (arguments, end) = if self.at(TokenKind::LeftParen) && !self.line_break() {
-                    let (args, close) = self.arguments();
-                    (args, close.end)
-                } else {
-                    (Vec::new(), message.span.end)
-                };
-                let span = Span::new(left.span.start, end);
-                left = Expr {
-                    kind: ExprKind::Send {
-                        target: Box::new(left),
-                        message,
-                        arguments,
-                    },
-                    span,
-                };
-                self.expression_nodes += 1;
                 continue;
             }
             let (operator, precedence) = match self.current().kind {

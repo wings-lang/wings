@@ -250,9 +250,8 @@ impl Server {
                         let mut labels: HashMap<String, Value> = HashMap::new();
                         for (name, detail) in [
                             ("len", "str/bytes -> int"),
-                            ("is_empty", "[int]/str/bytes -> bool"),
-                            ("is_null", "pid -> bool"),
-                            ("head", "[int] -> int"),
+                            ("is_empty", "[T]/str/bytes -> bool"),
+                            ("head", "[T] -> T"),
                             ("tail", "[int] -> [int]"),
                             ("push", "[int].push(int) -> [int]"),
                             ("at", "str/bytes.at(int) -> int"),
@@ -264,6 +263,7 @@ impl Server {
                             ("to_str", "int/bool/bytes.to_str() -> str"),
                             ("monitor", "pid.monitor(handler) -> ()"),
                             ("tell", "pid.tell(msg) -> ()"),
+                            ("send_after", "pid.send_after(int, msg) -> ()"),
                             ("ask", "pid.ask(msg, timeout: int, then: handler) -> req"),
                             ("cancel", "req.cancel() -> ()"),
                         ] {
@@ -284,8 +284,7 @@ impl Server {
                         for (name, detail) in [
                             ("gc", "() -> ()"),
                             ("fail", "([str]) -> !"),
-                            ("spawn", "([Actor]) -> pid<Actor>"),
-                            ("send_after", "(int, msg) -> ()"),
+                            ("spawn", "Actor() -> pid<Actor>"),
                             ("hostcall", "(str, bytes, int) -> bytes"),
                             ("bytes::fill", "(int, int) -> bytes"),
                         ] {

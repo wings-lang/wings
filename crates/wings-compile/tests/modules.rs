@@ -78,7 +78,7 @@ actor Coordinator {
     state total: int = 0
 
     on start {
-        worker = spawn(Worker)
+        worker = spawn Worker()
     }
 
     on submit(id: int, weight: int) {

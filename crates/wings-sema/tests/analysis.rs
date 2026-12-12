@@ -43,7 +43,7 @@ fn struct_messages_and_replies_preserve_nominal_completion_types() {
           struct A { text: str }
           state n = 0
           on store(value: A) { n = value.text.len() }
-          on start { self ! store(A { text: "中" }) }
+          on start { self.tell(store(A { text: "中" })) }
           on read(value: A) -> int => value.text.len()
           on reply done(id: req, result: Reply<int>) {}
           on ask_it { let _ = self.ask(read(A("😀")), timeout: 1_000, then: done) }
@@ -62,7 +62,7 @@ fn struct_messages_and_replies_preserve_nominal_completion_types() {
         "#,
     );
     for source in [
-        "actor P { struct A {} struct B {} state n = 0; on store(value: A) {} on start { self ! store(B {}) } }",
+        "actor P { struct A {} struct B {} state n = 0; on store(value: A) {} on start { self.tell(store(B {})) } }",
         "actor P { struct A {} struct B {} state n = 0; on read -> A => B {} }",
         "actor P { struct A {} struct B {} state n = 0; on read -> A => A {} on reply done(id: req, result: Reply<B>) {} on ask_it { let _ = self.ask(read, timeout: 1_000, then: done) } }",
     ] {
@@ -137,7 +137,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
     checked(include_str!("../../../examples/local-process-roots.wings"));
     checked(include_str!("../../../examples/request-events.wings"));
 
-    let text = "actor P { state n = 0; on start { self ! add(1, true, ()) } on add(v: int, b: bool, u: ()) { n = v } }";
+    let text = "actor P { state n = 0; on start { self.tell(add(1, true, ())) } on add(v: int, b: bool, u: ()) { n = v } }";
     let analysis = checked(text);
     let target = text.find("add(1").unwrap();
     let reference = analysis
@@ -148,12 +148,12 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
     assert_eq!(analysis.symbols[reference.symbol].kind, SymbolKind::Handler);
 
     for (body, code, fragment) in [
-        ("1 ! add(3)", "T005", "expected pid"),
-        ("self ! missing", "T018", "unknown message"),
-        ("self ! read", "T018", "one-way"),
-        ("self ! done(1, 0, 0)", "T018", "on reply"),
-        ("self ! add", "T013", "expects 1 argument"),
-        ("self ! add(false)", "T005", "expected int"),
+        ("1.tell(add(3))", "T005", "expected pid"),
+        ("self.tell(missing)", "T018", "unknown message"),
+        ("self.tell(read)", "T018", "one-way"),
+        ("self.tell(done(1, 0, 0))", "T018", "on reply"),
+        ("self.tell(add)", "T013", "expects 1 argument"),
+        ("self.tell(add(false))", "T005", "expected int"),
         (
             "1.ask(read, timeout: 10, then: done)",
             "T005",
@@ -183,12 +183,12 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
     }
 
     for src in [
-        "actor P { state n: () = self ! add; on add {} }",
-        "actor P { fn emit() { self ! add } on add {} }",
+        "actor P { state n: () = self.tell(add); on add {} }",
+        "actor P { fn emit() { self.tell(add) } on add {} }",
         "actor P { state me: pid = self; on add {} }",
-        "actor P { fn create() -> pid => spawn() }",
+        "actor P { fn create() -> pid => spawn P() }",
         "actor P { fn cancel_it(id: req) => id.cancel() }",
-        "actor P { fn delay_it() { send_after(10, add) } on add {} }",
+        "actor P { fn delay_it() { self.send_after(10, add) } on add {} }",
         "actor P { fn watch_it(p: pid) { p.monitor(down) } on down(p: pid, r: ExitReason) {} }",
     ] {
         assert_error(src, "T018", "handlers");
@@ -211,8 +211,8 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
             self
           }
           on ping(n: int) {
-            if !parent.is_null() && parent != null {
-              send_after(5, ping(n))
+            if parent != null {
+              self.send_after(5, ping(n))
             }
           }
         }
@@ -220,7 +220,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
           state worker: pid<Worker>? = null
           state info: PeerInfo = PeerInfo { id: 0, peer: null }
           on start {
-            let w = spawn(Worker)
+            let w = spawn Worker()
             worker = w
             w.monitor(on_down)
             w.send_after(10, ping(1))
@@ -248,13 +248,29 @@ fn structs_support_literals_spread_deep_mutation_and_reject_cycles_or_overflow()
           struct Node { leaf: Leaf, ok: bool }
           state node = Node { leaf: Leaf { count: 1, name: "a" }, ok: true }
           on bump(name: str) -> int {
-            let local = Node { ok: false, ..node }
+            var local = Node { ok: false, ..node }
             local.leaf.count += 5
             node.leaf = Leaf { name, ..local.leaf }
             node.leaf.count
           }
         }
         "#,
+    );
+    assert_error(
+        r#"
+        actor P {
+          struct Leaf { count: int }
+          struct Node { leaf: Leaf }
+          state node = Node { leaf: Leaf { count: 1 } }
+          on bump -> int {
+            let local = node
+            local.leaf.count += 1
+            local.leaf.count
+          }
+        }
+        "#,
+        "T008",
+        "cannot assign to immutable binding 'local'",
     );
     assert_error(
         "actor P { struct A { x: int, y: int } on f -> A => A { x: 1 } }",
@@ -420,9 +436,14 @@ fn duplicate_names_scoping_assignments_and_operators_are_checked() {
     assert_error(
         &handler("value = 2; value"),
         "T008",
-        "only 'state' and 'let' bindings",
+        "only 'state' and 'var' bindings",
     );
-    checked(&handler("let x = 1; x += value; count = x; count"));
+    assert_error(
+        &handler("let x = 1; x += value; x"),
+        "T008",
+        "cannot assign to immutable binding 'x'",
+    );
+    checked(&handler("var x = 1; x += value; count = x; count"));
 
     for expression in [
         "true + 1",
@@ -491,8 +512,8 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
           fn helper_passthrough(p: pid<Helper>) -> pid<Helper> => p
 
           on run -> int {
-            let h = helper_passthrough(spawn(Helper))
-            h ! fire(1)
+            let h = helper_passthrough(spawn Helper())
+            h.tell(fire(1))
             h.ask(evaluate(Task { id: 2, label: "ok" }), timeout: 100, then: on_eval)
             acc
           }
@@ -508,12 +529,12 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
     );
 
     assert_error(
-        "actor A { on go { let w = spawn(Missing) } }",
+        "actor A { on go { let w = spawn Missing() } }",
         "T002",
         "unknown actor 'Missing'",
     );
     assert_error(
-        "actor W { on ping {} } actor M { state saved: pid<W> = spawn(W) }",
+        "actor W { on ping {} } actor M { state saved: pid<W> = spawn W() }",
         "T018",
         "handlers",
     );
@@ -526,8 +547,8 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
         actor M {
           struct Local { x: int, y: int }
           on go {
-            let w = spawn(W)
-            w ! take(Local { x: 1, y: 2 })
+            let w = spawn W()
+            w.tell(take(Local { x: 1, y: 2 }))
           }
         }
         "#,

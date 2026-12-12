@@ -42,8 +42,8 @@ actor SessionWorker {
   }
 
   on ping_parent {
-    if !parent.is_null() {
-      send_after(5ms, noop)
+    if parent != null {
+      self.send_after(5ms, noop)
     }
   }
 
@@ -59,12 +59,12 @@ actor SessionManager {
   state last_reply = "idle"
 
   on boot -> bool {
-    if worker.is_null() {
-      let w = spawn(SessionWorker)
+    if worker == null {
+      let w = spawn SessionWorker()
       worker = w
       w.monitor(on_worker_down)
       w.ask(attach(self), timeout: 500ms, then: on_attached);
-      send_after(10ms, heartbeat)
+      self.send_after(10ms, heartbeat)
     }
     true
   }
@@ -79,7 +79,7 @@ actor SessionManager {
         Reply::Ok(who) => {
           if who == w {
             bound_ok = true
-            w ! ping_parent
+            w.tell(ping_parent)
           }
         }
         _ => {}
@@ -94,7 +94,7 @@ actor SessionManager {
           ExitReason::Normal => {}
           _ => {
             restarts += 1
-            let next = spawn(SessionWorker)
+            let next = spawn SessionWorker()
             worker = next
             next.monitor(on_worker_down)
             next.ask(attach(self), timeout: 500ms, then: on_attached);
@@ -127,7 +127,7 @@ actor SessionManager {
   }
 
   on status -> SessionStatus => SessionStatus {
-    alive: !worker.is_null() && bound_ok,
+    alive: worker != null && bound_ok,
     turns,
     restarts,
     ticks,
@@ -155,15 +155,15 @@ actor SessionManager {
 
 ## Reserved Words and Names
 
-- **Hard keywords**: `actor`, `struct`, `enum`, `pub`, `import`, `state`, `on`, `fn`, `let`, `if`, `else`, `while`, `for`, `in`, `match`, `self`, `spawn`, `null`, `true`, `false`. They cannot be identifiers.
+- **Hard keywords**: `actor`, `struct`, `enum`, `pub`, `import`, `state`, `on`, `fn`, `let`, `var`, `if`, `else`, `while`, `for`, `in`, `match`, `self`, `spawn`, `null`, `true`, `false`. They cannot be identifiers.
 - **Contextual syntax**: `reply` is a modifier in `on reply <handler>`, but is otherwise a valid identifier. `timeout:` and `then:` are labels in `.ask`, not global keywords. `_` is a discard or wildcard, not a binding.
-- **Built-in names**: `int`, `bool`, `str`, `bytes`, `pid`, `req`, `Reply`, and `ExitReason` are reserved as type names; `fail`, `gc`, `hostcall`, and `send_after` are reserved as function names. Such names can still be value bindings: `let gc = 0` does not change what `gc()` calls. Methods like `.ask`, `.tell`, `.monitor`, and `.cancel` are not global keywords.
+- **Built-in names**: `int`, `bool`, `str`, `bytes`, `pid`, `req`, `Reply`, and `ExitReason` are reserved as type names; `fail`, `gc`, and `hostcall` are reserved as function names. Such names can still be value bindings: `let gc = 0` does not change what `gc()` calls. Methods like `.ask`, `.tell`, `.send_after`, `.monitor`, and `.cancel` are not global keywords.
 - **Planned declarations**: Keep `supervisor` and its policy fields contextual when declarative supervision lands. Words such as `async` and `await` are not reserved.
 
 ## State, Functions & Control Flow
 
 - **Multiple `state` Bindings**: Each `actor` may declare up to 8 state fields (with type inference from initializers). Assignments during a handler mutate candidate state only; **state updates and replies commit atomically only on normal handler return**, preserving prior committed state on arithmetic faults, quota exhaustion, or budget cancellation.
-- **Statements & Expressions**: Newlines or `;` separate statements. A final expression without `;` supplies the block's value. End it with `;` to discard the result in a `()` block, including a one-way handler, a loop body, or a branch of `if` without a final `else`. Supports `let`, nested struct field updates, `if / else if / else`, `while`, pipe expressions `x |> fn_call(arg)` (pass `x` as the first argument), and compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`).
+- **Statements & Expressions**: Newlines or `;` separate statements. A final expression without `;` supplies the block's value. End it with `;` to discard the result in a `()` block, including a one-way handler, a loop body, or a branch of `if` without a final `else`. Supports immutable `let` and mutable `var` bindings, nested struct field updates on `var` / `state`, `if / else if / else`, `while`, pipe expressions `x |> fn_call(arg)` (pass `x` as the first argument), and compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`).
 - **Managed Functions & Bounded Recursion**: Both top-level `fn` / `pub fn` and actor-local `fn` items operate on parameters, local bindings, and sibling `fn` calls (without implicitly mutating actor `state`), supporting direct and mutual recursion. Every call validates remaining native stack space and execution step budgets while maintaining exact cross-frame GC roots.
 - **Field Shorthand**: `Point { x, y, ..base }` reads the in-scope `x` and `y` bindings and takes other fields from `base`.
 - **Duration Literals**: `10ms`, `2s`, `1m`, and `1h` are checked `int` constants in milliseconds. They can be used wherever an `int` is expected, including timer and request timeouts.
@@ -179,15 +179,15 @@ actor SessionManager {
   - `on msg(args...) { ... }` (without `->`) accepts asynchronous one-way casts;
   - `on msg(args...) -> ReplyType { ... }` (including `-> ()`) handles request-reply calls, with `on msg -> T => expr` shorthand for single-expression handlers.
 - **Cross-Actor Operations**:
-  - `spawn(TargetActor)` creates a child actor and returns `pid<TargetActor>`; bare `spawn()` spawns the current actor type and `self` refers to the current actor, both typed `pid<SelfActor>` so they can always be messaged directly.
-  - `target ! msg(args...)` or `target.tell(msg(args...))` enqueues a non-blocking one-way message. The target must be a statically typed `pid<Actor>`: a bare `pid` carries no actor evidence, so `!`, `.ask` and `send_after` on it are rejected at compile time rather than silently resolved against the current actor's handler table. Typed pids widen implicitly into bare `pid` bindings, but bare pids never narrow back into `pid<Actor>`.
+  - `spawn TargetActor()` creates a child actor and returns `pid<TargetActor>`; self-spawning writes the current actor's name (`spawn SelfActor()`), and `self` refers to the current actor, both typed `pid<SelfActor>` so they can always be messaged directly.
+  - `target.tell(msg(args...))` enqueues a non-blocking one-way message. The target must be a statically typed `pid<Actor>`: a bare `pid` carries no actor evidence, so `.tell`, `.ask` and `.send_after` on it are rejected at compile time rather than silently resolved against the current actor's handler table. Typed pids widen implicitly into bare `pid` bindings, but bare pids never narrow back into `pid<Actor>`.
   - `target.ask(msg(args...), timeout: ms, then: on_done)` submits a non-blocking request. Once accepted, completion is delivered to `on reply on_done(id: req, res: Reply<ReplyType>)`. Submission rejection (for example, the target's message quota is exhausted) fails at the call site and does not deliver a callback.
   - `==` / `!=` on pid values is symmetric: operands must overlap in either direction (identical types, `null` against any `pid?`, or a typed pid against bare `pid`); pids of two different actors never compare.
 - **Timers, Monitors & Hostcalls**:
-  - `target.send_after(delay_ms, msg(args...))` schedules a delayed one-way message. The bare form `send_after(delay_ms, msg(args...))` targets `self`.
+  - `target.send_after(delay_ms, msg(args...))` (or `self.send_after(...)` for self-timers) schedules a delayed one-way message.
   - `target.monitor(on_down_handler)` returns `()`, watches a target actor, and delivers `on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` once if the target has already exited or terminates later.
   - `hostcall(capability, payload, timeout_ms) -> bytes` invokes an explicitly granted host callback inline on the actor worker. The callback must be bounded and nonblocking; its deadline is cooperative and cannot interrupt native code.
-- **Effect Commit Boundary**: `spawn`, `!` / `.tell`, `.ask`, `send_after`, `monitor`, and `hostcall` take effect and charge quotas immediately at the call site; if the handler subsequently faults, already-dispatched messages and spawned children are not rolled back (no cross-process distributed transactions).
+- **Effect Commit Boundary**: `spawn`, `.tell`, `.ask`, `.send_after`, `.monitor`, and `hostcall` take effect and charge quotas immediately at the call site; if the handler subsequently faults, already-dispatched messages and spawned children are not rolled back (no cross-process distributed transactions).
 
 ---
 

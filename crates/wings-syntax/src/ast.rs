@@ -143,6 +143,7 @@ pub struct AssignTarget {
 #[derive(Clone, Debug)]
 pub enum Statement {
     Let {
+        mutable: bool,
         name: Name,
         ty: Option<TypeExpr>,
         value: Expr,
@@ -231,7 +232,9 @@ pub enum ExprKind {
     Unit,
     Null,
     SelfPid,
-    Spawn(Option<Name>),
+    Spawn {
+        actor: Name,
+    },
     Name(Name),
     List {
         elements: Vec<Expr>,

@@ -15,7 +15,7 @@ impl Checker {
                 if !self.effects_allowed {
                     self.error(
                         "T018",
-                        "message send ('!') is only supported in handlers",
+                        "message send ('.tell(...)') is only supported in handlers",
                         expression.span,
                     );
                 }
@@ -76,7 +76,7 @@ impl Checker {
                             } else if reply.is_some() {
                                 self.error(
                                     "T018",
-                                    "'!' requires a one-way handler; use '.ask(...)' for request/reply handlers",
+                                    "'.tell(...)' requires a one-way handler; use '.ask(...)' for request/reply handlers",
                                     message.span,
                                 );
                             }

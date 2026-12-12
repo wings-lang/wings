@@ -4,7 +4,7 @@ actor SelfSendRoots {
   on start -> int {
     let old = n;
     n = Boxed(9);
-    self ! add(3);
+    self.tell(add(3));
     gc();
     old.value + n.value
   }

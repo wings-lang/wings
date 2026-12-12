@@ -337,7 +337,7 @@ fn v2_ergonomic_features_build_cleanly() {
       fn add_scaled(base: int, factor: int) -> int => base + factor * 2
 
       fn sum_list(xs: [int]) -> int {
-        let acc = 0
+        var acc = 0
         for item in xs {
           acc += item
         }
@@ -605,10 +605,10 @@ fn check_accepts_nullable_pid_state_and_messaging_matrix() {
       }
 
       on boot -> int {
-        let child = spawn(Matrix)
+        let child = spawn Matrix()
         peer = child
         child.monitor(on_down)
-        child ! add(1)
+        child.tell(add(1))
         child.send_after(100, add(2))
         let pending = child.ask(twice_it(21), timeout: 1000, then: done)
         pending.cancel()
@@ -658,8 +658,8 @@ fn build_compiles_wide_interpolated_string_and_loop_append() {
       state saved = ""
 
       on wide(a: int, b: bool, c: str) -> str {
-        let s = f"0:{a}|1:{b}|2:{c}|3:{a}|4:{b}|5:{c}|6:{a}|7:{b}|8:{c}|9:{a}"
-        let i = 0
+        var s = f"0:{a}|1:{b}|2:{c}|3:{a}|4:{b}|5:{c}|6:{a}|7:{b}|8:{c}|9:{a}"
+        var i = 0
         while i < 8 {
           s = f"{s}+{i}"
           i += 1
@@ -699,8 +699,8 @@ fn build_compiles_shrink_wrapped_shadow_frames_across_fast_branches_loops_and_re
           hits += 1
           Pair { head: memo, count: hits }
         } else {
-          let cur = walk(memo, rounds)
-          let i = 0
+          var cur = walk(memo, rounds)
+          var i = 0
           while i < rounds {
             cur = f"{cur}!{i}"
             i += 1
@@ -816,7 +816,7 @@ fn optional_types_if_let_and_coalesce_build_cleanly() {
         let v: int? = if flag { 10 } else { null }
         let n = v ?? count ?? 1
         if let p = peer {
-          p ! ping
+          p.tell(ping)
         }
         let s = memo ?? f"n={n}"
         match memo {
@@ -945,7 +945,7 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
     enum Tag { Num(int), Text(str) }
 
     fn count_strs(xs: [str]) -> int {
-      let n = 0
+      var n = 0
       for s in xs {
         n += s.len()
       }
@@ -953,7 +953,7 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
     }
 
     fn sum_matrix(rows: [[int]]) -> int {
-      let total = 0
+      var total = 0
       for row in rows {
         for v in row {
           total += v
@@ -987,15 +987,15 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
       }
 
       on eval_all -> int {
-        let f_count = 0
+        var f_count = 0
         for b in flags {
           if b { f_count += 1 }
         }
-        let opt_sum = 0
+        var opt_sum = 0
         for o in opts {
           opt_sum += o ?? 0
         }
-        let tag_sum = 0
+        var tag_sum = 0
         for t in tags {
           tag_sum += match t {
             Tag::Num(n) => n,

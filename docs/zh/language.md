@@ -42,8 +42,8 @@ actor SessionWorker {
   }
 
   on ping_parent {
-    if !parent.is_null() {
-      send_after(5ms, noop)
+    if parent != null {
+      self.send_after(5ms, noop)
     }
   }
 
@@ -59,12 +59,12 @@ actor SessionManager {
   state last_reply = "idle"
 
   on boot -> bool {
-    if worker.is_null() {
-      let w = spawn(SessionWorker)
+    if worker == null {
+      let w = spawn SessionWorker()
       worker = w
       w.monitor(on_worker_down)
       w.ask(attach(self), timeout: 500ms, then: on_attached);
-      send_after(10ms, heartbeat)
+      self.send_after(10ms, heartbeat)
     }
     true
   }
@@ -79,7 +79,7 @@ actor SessionManager {
         Reply::Ok(who) => {
           if who == w {
             bound_ok = true
-            w ! ping_parent
+            w.tell(ping_parent)
           }
         }
         _ => {}
@@ -94,7 +94,7 @@ actor SessionManager {
           ExitReason::Normal => {}
           _ => {
             restarts += 1
-            let next = spawn(SessionWorker)
+            let next = spawn SessionWorker()
             worker = next
             next.monitor(on_worker_down)
             next.ask(attach(self), timeout: 500ms, then: on_attached);
@@ -127,7 +127,7 @@ actor SessionManager {
   }
 
   on status -> SessionStatus => SessionStatus {
-    alive: !worker.is_null() && bound_ok,
+    alive: worker != null && bound_ok,
     turns,
     restarts,
     ticks,
@@ -155,15 +155,15 @@ actor SessionManager {
 
 ## 保留字与内置名称
 
-- **全局保留字**：`actor`、`struct`、`enum`、`pub`、`import`、`state`、`on`、`fn`、`let`、`if`、`else`、`while`、`for`、`in`、`match`、`self`、`spawn`、`null`、`true`、`false`。这些词不能用作标识符。
+- **全局保留字**：`actor`、`struct`、`enum`、`pub`、`import`、`state`、`on`、`fn`、`let`、`var`、`if`、`else`、`while`、`for`、`in`、`match`、`self`、`spawn`、`null`、`true`、`false`。这些词不能用作标识符。
 - **上下文语法**：`reply` 只在 `on reply <handler>` 中是修饰词，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
-- **内置名称**：`int`、`bool`、`str`、`bytes`、`pid`、`req`、`Reply`、`ExitReason` 只在类型命名空间保留；`fail`、`gc`、`hostcall`、`send_after` 是保留的函数名。这些词仍可作为值名称，例如 `let gc = 0` 不改变 `gc()` 调用的含义。`.ask`、`.tell`、`.monitor`、`.cancel` 等方法名不全局保留。
+- **内置名称**：`int`、`bool`、`str`、`bytes`、`pid`、`req`、`Reply`、`ExitReason` 只在类型命名空间保留；`fail`、`gc`、`hostcall` 是保留的函数名。这些词仍可作为值名称，例如 `let gc = 0` 不改变 `gc()` 调用的含义。`.ask`、`.tell`、`.send_after`、`.monitor`、`.cancel` 等方法名不全局保留。
 - **规划中的声明**：`supervisor` 及策略字段将在声明式监督落地时只在对应语法位置生效。`async`、`await` 等不提前保留。
 
 ## 状态、函数与控制流
 
 - **多 `state` 声明**：每个 `actor` 最多声明 8 个状态字段（支持从初始表达式推导类型）。handler 执行期间对状态变量的赋值只更新候选状态；**只有 handler 正常返回时才原子提交状态与回复**，算术错误、配额耗尽或预算超时均保留旧状态。
-- **表达式与语句**：换行或 `;` 分隔语句；不带 `;` 的末尾表达式提供块的结果。单向 handler、循环体和没有最终 `else` 的 `if` 分支都要求结果为 `()`；要丢弃末尾表达式的值，在末尾写 `;`。支持 `let` 绑定、结构体字段路径更新、`if / else if / else`、`while`、管道 `x |> fn_call(arg)`（将 `x` 作为第一个参数）与复合赋值（`+=`、`-=`、`*=`、`/=`、`%=`）。
+- **表达式与语句**：换行或 `;` 分隔语句；不带 `;` 的末尾表达式提供块的结果。单向 handler、循环体和没有最终 `else` 的 `if` 分支都要求结果为 `()`；要丢弃末尾表达式的值，在末尾写 `;`。支持不可变 `let` 与可变 `var` 绑定、对 `var` / `state` 的结构体字段路径更新、`if / else if / else`、`while`、管道 `x |> fn_call(arg)`（将 `x` 作为第一个参数）与复合赋值（`+=`、`-=`、`*=`、`/=`、`%=`）。
 - **受管函数与有界递归**：支持顶层 `fn` / `pub fn` 与 Actor 内 `fn`，只访问参数、局部绑定与其他 `fn`（不直接读写 `state`），支持直接递归与互递归。每次调用前校验剩余原生栈空间与执行步数预算，并维护跨帧精确 GC 根链。
 - **同名字段简写**：`Point { x, y, ..base }` 读取当前作用域的 `x`、`y` 绑定，其余字段沿用 `base`。
 - **时间字面量**：`10ms`、`2s`、`1m` 和 `1h` 在编译期转换为带溢出检查的毫秒 `int` 常量，可用于定时器、请求超时及其他接受 `int` 的位置。
@@ -179,15 +179,15 @@ actor SessionManager {
   - `on msg(args...) { ... }`（无 `->`）仅接收单向投递；
   - `on msg(args...) -> ReplyType { ... }`（含 `-> ()`）接收请求并返回回复，也可通过 `on msg -> T => expr` 简写。
 - **跨 Actor 交互**：
-  - `spawn(TargetActor)` 创建子进程并返回 `pid<TargetActor>`；无参 `spawn()` 派生当前 Actor 类型，`self` 指向当前进程，两者均为 `pid<SelfActor>` 类型化引用，可直接收发消息。
-  - `target ! msg(args...)` 或 `target.tell(msg(args...))` 发送异步单向消息。消息目标必须是静态类型化的 `pid<Actor>`：裸 `pid` 不携带 Actor 证据，对其直接使用 `!`、`.ask` 或 `send_after` 会在编译期拒绝，而非隐式按当前 Actor 的 handler 表解析。类型化 pid 可隐式放宽存入裸 `pid` 绑定，但裸 `pid` 不可反向收窄为 `pid<Actor>`。
+  - `spawn TargetActor()` 创建子进程并返回 `pid<TargetActor>`；自派生同样写当前 Actor 类型名（`spawn SelfActor()`），`self` 指向当前进程，两者均为 `pid<SelfActor>` 类型化引用，可直接收发消息。
+  - `target.tell(msg(args...))` 发送异步单向消息。消息目标必须是静态类型化的 `pid<Actor>`：裸 `pid` 不携带 Actor 证据，对其直接使用 `.tell`、`.ask` 或 `.send_after` 会在编译期拒绝，而非隐式按当前 Actor 的 handler 表解析。类型化 pid 可隐式放宽存入裸 `pid` 绑定，但裸 `pid` 不可反向收窄为 `pid<Actor>`。
   - `target.ask(msg(args...), timeout: ms, then: on_done)` 提交非阻塞请求。请求受理后的结果投递给 `on reply on_done(id: req, res: Reply<ReplyType>)`。提交被拒绝（例如目标消息配额已用尽）时，调用点触发受管失败，不会投递完成回调。
   - pid 的 `==` / `!=` 判等对称：两个操作数类型须在任一方向上兼容（类型相同、`null` 对任意 `pid?`、类型化 pid 对裸 `pid`）；分属不同 Actor 的 pid 不可比较。
 - **延时消息、监控与 Hostcall**：
-  - `target.send_after(delay_ms, msg(args...))` 调度延时单向消息；省略接收者的 `send_after(delay_ms, msg(args...))` 以 `self` 为目标。
+  - `target.send_after(delay_ms, msg(args...))` 调度延时单向消息；给自己发延时消息显式写 `self.send_after(delay_ms, msg(args...))`。
   - `target.monitor(on_down_handler)` 返回 `()`，监控目标 Actor 生命周期；若目标已退出或后续异常/正常终止，向当前 Actor 投递一次 `on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` 通知。
   - `hostcall(capability, payload, timeout_ms) -> bytes` 在 Actor worker 上直接调用显式授权的宿主回调。回调自身必须有界且不阻塞；超时依赖协作式检查，不能强制打断原生代码。
-- **副作用边界**：`spawn`、`!` / `.tell`、`.ask`、`send_after`、`monitor` 与 `hostcall` 在调用点立即生效并扣费；后续若当前 handler 发生受管失败，已发出的消息或创建的子进程不会撤回（不承诺跨进程事务）。
+- **副作用边界**：`spawn`、`.tell`、`.ask`、`.send_after`、`.monitor` 与 `hostcall` 在调用点立即生效并扣费；后续若当前 handler 发生受管失败，已发出的消息或创建的子进程不会撤回（不承诺跨进程事务）。
 
 ---
 

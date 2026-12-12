@@ -4,7 +4,7 @@ actor RequestRoots {
   on start(value: int, fail: bool) -> int {
     let old = count;
     count = Boxed(9);
-    let child = spawn();
+    let child = spawn RequestRoots();
     let id = child.ask(compute(value), timeout: 60000, then: completed);
     id.cancel();
     gc();

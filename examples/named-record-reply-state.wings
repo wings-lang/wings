@@ -6,7 +6,7 @@ actor NamedRecordReplyState {
   on current -> Payload { gc(); data }
   on read -> int { data.text.len() + data.saved.value }
   on start -> int {
-    let target = spawn()
+    let target = spawn NamedRecordReplyState()
     target.ask(current, timeout: 1000, then: done)
     9
   }

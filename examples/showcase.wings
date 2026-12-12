@@ -10,7 +10,7 @@ actor Showcase {
   fn add_scaled(base: int, factor: int) -> int => base + factor * 2
 
   fn sum_list(xs: [int]) -> int {
-    let acc = 0
+    var acc = 0
     for item in xs {
       acc += item
     }

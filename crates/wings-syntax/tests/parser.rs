@@ -445,24 +445,28 @@ fn match_arms_accept_block_bodies_and_braceless_expressions() {
 }
 
 #[test]
-fn spawn_with_and_without_actor_argument_parse_to_distinct_kinds() {
-    let ExprKind::Spawn(target) = expression("spawn()").kind else {
+fn spawn_parses_actor_constructor_and_rejects_legacy_forms() {
+    let ExprKind::Spawn { actor } = expression("spawn Worker()").kind else {
         panic!("expected spawn")
     };
-    assert!(target.is_none());
-    let ExprKind::Spawn(target) = expression("spawn(Worker)").kind else {
-        panic!("expected spawn")
-    };
-    assert_eq!(target.unwrap().text, "Worker");
+    assert_eq!(actor.text, "Worker");
+
+    for legacy in ["spawn()", "spawn(Worker)"] {
+        let parsed = parse(&format!("actor P {{ on go {{ let _ = {legacy} }} }}"));
+        assert!(
+            !parsed.diagnostics.is_empty(),
+            "legacy form should fail: {legacy}"
+        );
+    }
 }
 
 #[test]
-fn send_variants_cover_bare_arguments_and_self_targets() {
+fn tell_variants_cover_bare_arguments_and_self_targets() {
     let ExprKind::Send {
         message, arguments, ..
-    } = expression("self ! ping").kind
+    } = expression("self.tell(ping)").kind
     else {
-        panic!("expected send")
+        panic!("expected tell send")
     };
     assert_eq!(message.text, "ping");
     assert!(arguments.is_empty());
@@ -471,24 +475,29 @@ fn send_variants_cover_bare_arguments_and_self_targets() {
         target,
         message,
         arguments,
-    } = expression("p ! notify(1, x + 1)").kind
+    } = expression("p.tell(notify(1, x + 1))").kind
     else {
-        panic!("expected send")
+        panic!("expected tell send")
     };
     assert!(matches!(target.kind, ExprKind::Name(_)));
     assert_eq!(message.text, "notify");
     assert_eq!(arguments.len(), 2);
+
+    let legacy = parse("actor P { on go { self ! ping } }");
+    assert!(
+        !legacy.diagnostics.is_empty(),
+        "legacy '!' send should fail"
+    );
 }
 
 #[test]
-fn send_after_self_and_receiver_forms_parse_with_delay_and_arguments() {
-    // Bare `send_after(delay, msg)` implicitly targets `self`.
+fn send_after_receiver_forms_parse_with_delay_and_arguments() {
     let ExprKind::SendAfter {
         target,
         delay,
         message,
         arguments,
-    } = expression("send_after(100, tick(1))").kind
+    } = expression("self.send_after(100, tick(1))").kind
     else {
         panic!("expected send_after")
     };

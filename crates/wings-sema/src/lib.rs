@@ -16,6 +16,7 @@ mod expr_enum;
 mod expr_list;
 pub mod module;
 mod module_support;
+mod pattern;
 mod source_map;
 mod stmt;
 mod types;
@@ -147,6 +148,7 @@ fn analyze_parsed_with_context(
         structs: HashMap::new(),
         enums: HashMap::new(),
         shorthand_spans: HashSet::new(),
+        mutable_symbols: HashSet::new(),
         expr_depth: 0,
         visibility,
         enforce_type_names: false,
@@ -585,6 +587,7 @@ struct Checker {
     structs: StructMap,
     enums: EnumMap,
     shorthand_spans: HashSet<(usize, usize)>,
+    mutable_symbols: HashSet<usize>,
     expr_depth: usize,
     visibility: Option<ModuleVisibility>,
     enforce_type_names: bool,

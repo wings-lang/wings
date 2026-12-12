@@ -18,13 +18,13 @@ actor Parent {
   state spawned = 0
 
   on spawn_record -> int {
-    let child = spawn(RecordChild)
+    let child = spawn RecordChild()
     spawned += 1
     spawned
   }
 
   on spawn_scalar -> int {
-    let child = spawn(ScalarChild)
+    let child = spawn ScalarChild()
     spawned += 1
     spawned
   }

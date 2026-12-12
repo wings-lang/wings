@@ -24,11 +24,11 @@ export function getHomeCopy(locale: Locale) {
     state restarts = 0
 
     on boot -> bool {
-      if worker.is_null() {
-        let child = spawn(Worker)
+      if worker == null {
+        let child = spawn Worker()
         worker = child
         child.monitor(on_down)
-        send_after(1000, tick(1))
+        self.send_after(1000, tick(1))
       }
       true
     }
@@ -42,7 +42,7 @@ export function getHomeCopy(locale: Locale) {
             ExitReason::Normal => {}
             _ => {
               restarts += 1
-              let next = spawn(Worker)
+              let next = spawn Worker()
               worker = next
               next.monitor(on_down)
             }

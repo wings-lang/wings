@@ -1033,7 +1033,7 @@ fn mutations_inside_branches_produce_phi_values_after_endif() {
         actor P {
             state n = 0
             on t(flag: bool) -> int {
-                let x = 0
+                var x = 0
                 if flag {
                     x = 1
                 } else {
@@ -1451,9 +1451,9 @@ fn null_self_and_spawn_lower_to_pid_operations() {
             on t -> int {
                 let absent: pid? = null
                 let mine = self
-                let child = spawn()
-                let named = spawn(P)
-                if absent.is_null() { 1 } else { 2 }
+                let child = spawn P()
+                let named = spawn P()
+                if absent == null { 1 } else { 2 }
             }
         }
         "#,
@@ -1484,9 +1484,9 @@ fn send_to_self_uses_send_self_while_send_to_pid_uses_send() {
             state n = 0
             on add(v: int) { n += v }
             on t {
-                self ! add(1)
-                let child = spawn()
-                child ! add(2)
+                self.tell(add(1))
+                let child = spawn P()
+                child.tell(add(2))
             }
         }
         "#,
@@ -1523,8 +1523,8 @@ fn send_after_to_self_lowers_to_send_after_self_with_delay() {
             state n = 0
             on tick(v: int) { n += v }
             on t {
-                send_after(250, tick(3))
-                let _t = send_after(1, tick(1))
+                self.send_after(250, tick(3))
+                let _t = self.send_after(1, tick(1))
             }
         }
         "#,
@@ -1546,7 +1546,7 @@ fn send_after_to_spawned_pid_lowers_to_send_after() {
             state n = 0
             on tick(v: int) { n += v }
             on t {
-                let child = spawn()
+                let child = spawn P()
                 child.send_after(50, tick(9))
             }
         }
@@ -1577,7 +1577,7 @@ fn ask_lowers_to_request_with_linked_completion_callback() {
                 }
             }
             on t {
-                let child = spawn()
+                let child = spawn P()
                 let pending = child.ask(compute(21), timeout: 1000, then: done)
                 pending.cancel()
             }
@@ -1652,7 +1652,7 @@ fn monitor_lowers_to_monitor_operation_with_handler_index() {
                 }
             }
             on t {
-                let child = spawn()
+                let child = spawn P()
                 child.monitor(down)
             }
         }
@@ -2121,7 +2121,7 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
                 }
             }
             on boot {
-                let worker = spawn(Worker)
+                let worker = spawn Worker()
                 let _pending = worker.ask(compute(21), timeout: 1000, then: finished)
             }
         }
@@ -2167,8 +2167,8 @@ fn lower_app_cross_actor_sends_use_send_actor_and_send_after_actor() {
         actor Source {
             state n = 0
             on boot {
-                let target = spawn(Target)
-                target ! add(1)
+                let target = spawn Target()
+                target.tell(add(1))
                 target.send_after(100, add(2))
             }
         }
@@ -2195,7 +2195,7 @@ fn lower_app_self_spawn_within_bundle_still_uses_spawn_self() {
         actor Main {
             state n = 0
             on boot {
-                let copy = spawn(Main)
+                let copy = spawn Main()
                 let _ = copy
             }
         }
@@ -2322,7 +2322,7 @@ fn block_local_binding_does_not_leak_and_preserves_outer_mutation() {
         r#"
         actor P {
             on f(cond: bool) -> int {
-                let x = 1
+                var x = 1
                 if cond {
                     x = 2
                     let tmp = x + 10
@@ -2342,7 +2342,7 @@ fn while_condition_mutation_flows_into_loop_exit_phis() {
         r#"
         actor P {
             on f() -> int {
-                let x = 0
+                var x = 0
                 while if x < 3 { x = x + 1; true } else { x = 99; false } {
                     let _ = x
                 }

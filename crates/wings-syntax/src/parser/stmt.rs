@@ -133,7 +133,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     self.bump();
                 }
                 continue;
-            } else if self.at(TokenKind::Let) {
+            } else if self.at(TokenKind::Let) || self.at(TokenKind::Var) {
+                let mutable = self.at(TokenKind::Var);
                 self.bump();
                 let name = self.name();
                 let ty = if self.at(TokenKind::Colon) {
@@ -142,9 +143,21 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 } else {
                     None
                 };
-                self.expect(TokenKind::Equal, "expected '=' in let binding");
+                self.expect(
+                    TokenKind::Equal,
+                    if mutable {
+                        "expected '=' in var binding"
+                    } else {
+                        "expected '=' in let binding"
+                    },
+                );
                 let value = self.expression(0, false, true);
-                statements.push(Statement::Let { name, ty, value });
+                statements.push(Statement::Let {
+                    mutable,
+                    name,
+                    ty,
+                    value,
+                });
             } else {
                 let value = self.expression(0, false, true);
                 if !self.line_break()

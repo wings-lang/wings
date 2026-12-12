@@ -3,9 +3,9 @@ actor SchedulerDemo {
   state saved: [int] = []
 
   on begin(value: int) -> int {
-    let child = spawn()
+    let child = spawn SchedulerDemo()
     let items = [value + 1, value + 2]
-    child ! store(items, Boxed(value))
+    child.tell(store(items, Boxed(value)))
     gc()
     let id = child.ask(compute([3]), timeout: 60000, then: completed)
     value
