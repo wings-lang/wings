@@ -87,7 +87,7 @@ actor SessionManager {
     }
   }
 
-  on on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
     if let w = worker {
       if dead == w {
         match reason {
@@ -151,12 +151,12 @@ actor SessionManager {
 | `T?` | 通用可空类型 | 可包装任意值类型（含 `pid<Actor>?`、`int?`、`str?`、结构体、枚举）；接受 `null`，支持 `if let x = opt`、`match` 与短路 `opt ?? fallback` |
 | `pid` / `pid<Actor>` | 非空无类型 / 静态类型化进程引用 | 默认非空（可空句柄显式写 `pid<Actor>?`）；支持 `==` / `!=`；裸 `pid` 可存储、比较与监控，但不可作为消息目标 |
 | `req` | 请求能力句柄 | 由 `.ask` 返回，也作为 `on reply` 回调参数，支持 `.cancel()`。不可发送、比较或存入 Actor 状态和记录字段 |
-| `Reply<T>` / `ExitReason` | 内置请求回复与监控退出枚举 | `on reply` 接收 `Reply::Ok(T) \| Timeout \| Dead \| Failed \| Cancelled`；`monitor` 回调接收 `ExitReason::Normal \| Failed \| Cancelled \| Killed` |
+| `Reply<T>` / `ExitReason` | 内置请求回复与监控退出枚举 | `on reply` 接收 `Reply::Ok(T) \| Timeout \| Dead \| Failed \| Cancelled`；`on down` 回调接收 `ExitReason::Normal \| Failed \| Cancelled \| Killed` |
 
 ## 保留字与内置名称
 
 - **全局保留字**：`actor`、`struct`、`enum`、`pub`、`import`、`state`、`on`、`fn`、`let`、`var`、`if`、`else`、`while`、`for`、`in`、`match`、`return`、`break`、`continue`、`self`、`spawn`、`null`、`true`、`false`。这些词不能用作标识符。
-- **上下文语法**：`reply` 只在 `on reply <handler>` 中是修饰词，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
+- **上下文语法**：`reply` 与 `down` 仅在 `on reply <handler>`、`on down <handler>` 中作为修饰词，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
 - **内置名称**：`int`、`bool`、`str`、`bytes`、`pid`、`req`、`Reply`、`ExitReason` 只在类型命名空间保留；`fail`、`gc`、`hostcall` 是保留的函数名。这些词仍可作为值名称，例如 `let gc = 0` 不改变 `gc()` 调用的含义。`.ask`、`.tell`、`.send_after`、`.monitor`、`.cancel` 等方法名不全局保留。
 - **规划中的声明**：`supervisor` 及策略字段将在声明式监督落地时只在对应语法位置生效。`async`、`await` 等不提前保留。
 
@@ -182,11 +182,11 @@ actor SessionManager {
 - **跨 Actor 交互**：
   - `spawn TargetActor()` 创建子进程并返回 `pid<TargetActor>`；自派生同样写当前 Actor 类型名（`spawn SelfActor()`），`self` 指向当前进程，两者均为 `pid<SelfActor>` 类型化引用，可直接收发消息。
   - `target.tell(msg(args...))` 发送异步单向消息。消息目标必须是静态类型化的 `pid<Actor>`：裸 `pid` 不携带 Actor 证据，对其直接使用 `.tell`、`.ask` 或 `.send_after` 会在编译期拒绝，而非隐式按当前 Actor 的 handler 表解析。类型化 pid 可隐式放宽存入裸 `pid` 绑定，但裸 `pid` 不可反向收窄为 `pid<Actor>`。
-  - `target.ask(msg(args...), timeout: ms, then: on_done)` 提交非阻塞请求。请求受理后的结果投递给 `on reply on_done(id: req, res: Reply<ReplyType>)`。提交被拒绝（例如目标消息配额已用尽）时，调用点触发受管失败，不会投递完成回调。
+  - `target.ask(msg(args...), timeout: ms, then: on_done)`（或 `then: on_done(ctx_args...)`）提交非阻塞请求。请求受理后的结果投递给 `on reply on_done(id: req, res: Reply<ReplyType>, ctx_params...)`。上下文参数在调用点求值并随请求生命周期携带，在所有终态（`Ok`、`Timeout`、`Dead`、`Failed`、`Cancelled`）下均原样传给回调。提交被拒绝（例如目标消息配额已用尽）时，调用点触发受管失败，不会投递完成回调。
   - pid 的 `==` / `!=` 判等对称：两个操作数类型须在任一方向上兼容（类型相同、`null` 对任意 `pid?`、类型化 pid 对裸 `pid`）；分属不同 Actor 的 pid 不可比较。
 - **延时消息、监控与 Hostcall**：
   - `target.send_after(delay_ms, msg(args...))` 调度延时单向消息；给自己发延时消息显式写 `self.send_after(delay_ms, msg(args...))`。
-  - `target.monitor(on_down_handler)` 返回 `()`，监控目标 Actor 生命周期；若目标已退出或后续异常/正常终止，向当前 Actor 投递一次 `on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` 通知。
+  - `target.monitor(on_down_handler)` 返回 `()`，监控目标 Actor 生命周期；若目标已退出或后续异常/正常终止，向当前 Actor 投递一次 `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` 通知。`on reply` 与 `on down` 均属系统回调，不能作为 `.tell`、`.ask`、`.send_after` 或宿主投递的目标。
   - `hostcall(capability, payload, timeout_ms) -> bytes` 在 Actor worker 上直接调用显式授权的宿主回调。回调自身必须有界且不阻塞；超时依赖协作式检查，不能强制打断原生代码。
 - **副作用边界**：`spawn`、`.tell`、`.ask`、`.send_after`、`.monitor` 与 `hostcall` 在调用点立即生效并扣费；后续若当前 handler 发生受管失败，已发出的消息或创建的子进程不会撤回（不承诺跨进程事务）。
 
@@ -373,7 +373,7 @@ pub actor SessionManager {
     }
   }
 
-  on on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
     if let current = worker {
       if current == dead {
         worker = null

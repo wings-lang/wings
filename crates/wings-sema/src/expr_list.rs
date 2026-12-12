@@ -33,7 +33,7 @@ impl Checker {
         let mut elem_ty: Option<Type> = None;
         for elem in elements {
             let ty = self.expression(elem, scope);
-            if matches!(ty, Type::RequestId | Type::Never) {
+            if ty.contains_request_id() || matches!(ty, Type::Never) {
                 self.error(
                     "T002",
                     format!("type '{ty}' cannot be stored in a list"),
@@ -132,7 +132,7 @@ impl Checker {
                         Type::Unknown
                     } else {
                         let elem = arg_types[0].clone();
-                        if matches!(elem, Type::RequestId | Type::Never) {
+                        if elem.contains_request_id() || matches!(elem, Type::Never) {
                             self.error(
                                 "T002",
                                 format!("type '{elem}' cannot be stored in a list"),

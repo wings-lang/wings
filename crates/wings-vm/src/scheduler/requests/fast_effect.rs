@@ -61,7 +61,7 @@ impl EffectSendTarget {
                 let payload_res =
                     unsafe { crate::execution::copy_effect_payload(context, request) };
                 unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
-                let (arguments, lists, mut bytes) = match payload_res {
+                let (arguments, lists, mut bytes, _) = match payload_res {
                     Ok(p) => p,
                     Err(status) => return status,
                 };
@@ -69,7 +69,7 @@ impl EffectSendTarget {
                     return reject();
                 };
                 let schema = handler.schema();
-                if handler.fast_meta().is_completion()
+                if handler.fast_meta().is_system()
                     || schema.reply.is_some()
                     || crate::message_values::validate_message_payload(
                         &schema.parameters,
@@ -167,7 +167,7 @@ impl EffectSendTarget {
         unsafe { crate::aot_heap::AotHeap::sync_from_context_ptr(context) };
         let payload_res = unsafe { crate::execution::copy_effect_payload(context, request) };
         unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
-        let (arguments, lists, bytes) = match payload_res {
+        let (arguments, lists, bytes, completion_ctx) = match payload_res {
             Ok(p) => p,
             Err(status) => return status,
         };
@@ -184,6 +184,7 @@ impl EffectSendTarget {
             arguments,
             lists,
             bytes,
+            completion_ctx,
             budget,
         );
         if status == wings_abi::STATUS_OK {
@@ -240,6 +241,7 @@ impl Shared {
         arguments: MessageArguments,
         mut lists: ListPayload,
         mut bytes: BytePayload,
+        completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
         budget: u64,
     ) -> (u32, i64) {
         if !(0..=86_400_000).contains(&timeout_ms) {
@@ -259,7 +261,7 @@ impl Shared {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         };
         let schema = handler.schema();
-        if handler.fast_meta().is_completion()
+        if handler.fast_meta().is_system()
             || !schema.reply.is_some_and(|ty| ty.is_supported_reply())
         {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
@@ -267,6 +269,9 @@ impl Shared {
         let Ok(callback) = owner_module.handler_by_index(callback_idx) else {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         };
+        if !callback.fast_meta().is_completion() {
+            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+        }
         let valid_cb = match (callback.schema().completion_reply(), schema.reply) {
             (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types(
                 &owner_module.manifest().records,
@@ -276,7 +281,18 @@ impl Shared {
             ),
             _ => false,
         };
+        let valid_ctx = match (&callback.schema().context[..], completion_ctx.as_deref()) {
+            ([], None) => true,
+            (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload(
+                ctx_types,
+                ctx.arguments.as_slice(),
+                &ctx.bytes,
+            )
+            .is_ok(),
+            _ => false,
+        };
         if !valid_cb
+            || !valid_ctx
             || crate::message_values::validate_message_payload(
                 &schema.parameters,
                 arguments.as_slice(),
@@ -356,6 +372,7 @@ impl Shared {
                 handler: callback.clone(),
                 max_steps: budget,
                 charge: completion_charge,
+                context: completion_ctx,
             }),
             _charge: request_charge,
         };
@@ -500,6 +517,7 @@ impl Shared {
                 eff.arguments,
                 eff.lists,
                 eff.bytes,
+                eff.context,
                 budget,
             ));
         }

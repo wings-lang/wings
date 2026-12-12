@@ -153,16 +153,13 @@ impl Program {
                 return Err("managed call path exceeds 64 shadow roots".into());
             }
         }
-        if self.state == ValueType::RequestId
-            || self.handlers.iter().any(|handler| {
-                handler.reply == Some(ValueType::RequestId)
-                    || handler
-                        .parameters
-                        .iter()
-                        .any(|(_, ty)| *ty == ValueType::RequestId && !handler.is_completion())
-            })
-        {
-            return Err("RequestId is only supported as a local value".into());
+        if self.handlers.iter().any(|handler| {
+            handler.reply == Some(ValueType::RequestId)
+                || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
+                    *ty == ValueType::RequestId && !(handler.kind == HandlerKind::Reply && idx == 0)
+                })
+        }) {
+            return Err("RequestId is only supported in state or Reply handler id".into());
         }
         if self.handlers.len() > MAX_HANDLERS {
             return Err("too many handlers for the scalar prototype".into());
@@ -182,21 +179,73 @@ impl Program {
             if handler.parameters.len() > MAX_PARAMETERS {
                 return Err("too many parameters for the scalar prototype".into());
             }
-            if let Some(ValueType::RecordRef(schema)) = handler.completion {
-                let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
-                if handler.reply.is_some()
-                    || handler.parameters.len() != expansion.count + 2
-                    || handler.parameters[0].1 != ValueType::RequestId
-                    || handler.parameters[1].1 != ValueType::Int
-                    || handler.parameters[2..]
-                        .iter()
-                        .zip(&expansion.fields[..expansion.count])
-                        .any(|((_, actual), expected)| actual != expected)
-                {
-                    return Err("invalid named record completion signature".into());
+            match handler.kind {
+                HandlerKind::Message => {
+                    if handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                    {
+                        return Err("invalid Message handler metadata".into());
+                    }
                 }
-            } else if handler.completion.is_some() {
-                return Err("explicit completion metadata is reserved for named records".into());
+                HandlerKind::Request => {
+                    if handler.reply.is_none()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                    {
+                        return Err("invalid Request handler metadata".into());
+                    }
+                }
+                HandlerKind::Down => {
+                    if handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                        || handler.parameters.len() != 2
+                        || handler.parameters[0].1 != ValueType::Pid
+                        || handler.parameters[1].1 != ValueType::Int
+                    {
+                        return Err("invalid Down handler signature".into());
+                    }
+                }
+                HandlerKind::Reply => {
+                    if handler.reply.is_some()
+                        || handler
+                            .context
+                            .iter()
+                            .any(|ty| !wings_abi::is_supported_context_type(*ty))
+                    {
+                        return Err("invalid Reply handler metadata".into());
+                    }
+                    let ctx_len = handler.context.len();
+                    if let Some(ValueType::RecordRef(schema)) = handler.completion {
+                        let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                        if handler.parameters.len() != expansion.count + 2 + ctx_len
+                            || handler.parameters[0].1 != ValueType::RequestId
+                            || handler.parameters[1].1 != ValueType::Int
+                            || handler.parameters[2..2 + expansion.count]
+                                .iter()
+                                .zip(&expansion.fields[..expansion.count])
+                                .any(|((_, actual), expected)| actual != expected)
+                            || handler.parameters[2 + expansion.count..]
+                                .iter()
+                                .zip(&handler.context)
+                                .any(|((_, actual), expected)| actual != expected)
+                        {
+                            return Err("invalid named record completion signature".into());
+                        }
+                    } else if handler.completion.is_some() {
+                        return Err(
+                            "explicit completion metadata is reserved for named records".into()
+                        );
+                    } else if handler.completion_reply().is_none()
+                        || handler.parameters[3..]
+                            .iter()
+                            .zip(&handler.context)
+                            .any(|((_, actual), expected)| actual != expected)
+                    {
+                        return Err("invalid Reply handler signature".into());
+                    }
+                }
             }
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
                 wings_abi::expand_record_schema(&self.records, schema)?;
@@ -237,7 +286,8 @@ impl Program {
                         .handlers
                         .get(*target)
                         .ok_or("invalid external send handler")?;
-                    if target.reply.is_some()
+                    if target.kind != HandlerKind::Message
+                        || target.reply.is_some()
                         || target.parameters.len() != arguments.len()
                         || arguments
                             .iter()
@@ -259,13 +309,13 @@ impl Program {
                         .handlers
                         .get(*target)
                         .ok_or("invalid monitor handler")?;
-                    if target.reply.is_some()
-                        || target.is_completion()
+                    if target.kind != HandlerKind::Down
+                        || target.reply.is_some()
                         || target.parameters.len() != 2
                         || target.parameters[0].1 != ValueType::Pid
                         || target.parameters[1].1 != ValueType::Int
                     {
-                        return Err("monitor requires a one-way (Pid, Int) handler".into());
+                        return Err("monitor requires a Down (Pid, Int) handler".into());
                     }
                 }
                 if let Operation::RequestActor {
@@ -273,6 +323,7 @@ impl Program {
                     handler: target,
                     callback,
                     arguments,
+                    context,
                     ..
                 } = &instruction.operation
                 {
@@ -294,7 +345,9 @@ impl Program {
                         }
                         _ => false,
                     };
-                    if !target.reply.is_some_and(ValueType::is_supported_reply)
+                    if target.kind != HandlerKind::Request
+                        || callback.kind != HandlerKind::Reply
+                        || !target.reply.is_some_and(ValueType::is_supported_reply)
                         || !compatible_reply
                         || matches!(target.reply, Some(ValueType::RecordRef(index))
                             if wings_abi::expand_record_schema(&ext.records, index).is_err())
@@ -305,6 +358,10 @@ impl Program {
                             .any(|(register, (_, ty))| {
                                 handler.function.instructions[*register].ty != *ty
                             })
+                        || callback.context.len() != context.len()
+                        || context.iter().zip(&callback.context).any(|(register, ty)| {
+                            handler.function.instructions[*register].ty != *ty
+                        })
                     {
                         return Err(
                             "external request requires a supported reply, matching completion event and matching parameters"
@@ -316,6 +373,7 @@ impl Program {
                     handler: target,
                     callback,
                     arguments,
+                    context,
                     ..
                 } = &instruction.operation
                 {
@@ -327,7 +385,9 @@ impl Program {
                         .handlers
                         .get(*callback)
                         .ok_or("invalid request completion")?;
-                    if !target.reply.is_some_and(ValueType::is_supported_reply)
+                    if target.kind != HandlerKind::Request
+                        || callback.kind != HandlerKind::Reply
+                        || !target.reply.is_some_and(ValueType::is_supported_reply)
                         || callback.completion_reply() != target.reply
                         || matches!(target.reply, Some(ValueType::RecordRef(index))
                             if wings_abi::expand_record_schema(&self.records, index).is_err())
@@ -338,6 +398,10 @@ impl Program {
                             .any(|(register, (_, ty))| {
                                 handler.function.instructions[*register].ty != *ty
                             })
+                        || callback.context.len() != context.len()
+                        || context.iter().zip(&callback.context).any(|(register, ty)| {
+                            handler.function.instructions[*register].ty != *ty
+                        })
                     {
                         return Err(
                             "request requires a supported reply, matching completion event and matching parameters"
@@ -369,8 +433,8 @@ impl Program {
                         .handlers
                         .get(*target)
                         .ok_or("invalid self-send handler")?;
-                    if target.reply.is_some()
-                        || target.is_completion()
+                    if target.kind != HandlerKind::Message
+                        || target.reply.is_some()
                         || target.parameters.len() != arguments.len()
                         || arguments
                             .iter()

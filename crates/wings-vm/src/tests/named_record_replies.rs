@@ -209,9 +209,11 @@ fn named_reply_rejects_invalid_handles_and_other_layouts_before_state_commit() {
             }];
             data.manifest.handlers = vec![Handler {
                 name: "Get".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![],
                 reply: Some(ValueType::RecordRef(0)),
                 source_parameters: None,
+                context: Vec::new(),
                 completion: None,
             }];
             data.entries = vec![entry].into_boxed_slice();

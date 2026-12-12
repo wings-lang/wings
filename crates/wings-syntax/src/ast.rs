@@ -95,9 +95,17 @@ pub struct Parameter {
     pub ty: TypeExpr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandlerKind {
+    Message,
+    Request,
+    Reply,
+    Down,
+}
+
 #[derive(Clone, Debug)]
 pub struct Handler {
-    pub is_reply: bool,
+    pub kind: HandlerKind,
     pub name: Name,
     pub parameters: Vec<Parameter>,
     pub reply_type: Option<TypeExpr>,
@@ -321,6 +329,7 @@ pub enum ExprKind {
         arguments: Vec<Expr>,
         timeout: Box<Expr>,
         then: Name,
+        then_args: Vec<Expr>,
     },
     If {
         condition: Box<Expr>,

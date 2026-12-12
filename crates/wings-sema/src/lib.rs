@@ -30,8 +30,8 @@ use source_map::{ProgramSources, SourceContext};
 
 pub use model::{
     ActorTables, Analysis, EnumSchema, EnumVariantFieldsSchema, EnumVariantSchema,
-    FunctionSignature, HandlerSignature, Reference, StructSchema, Symbol, SymbolKind, Type,
-    TypeDeclKind,
+    FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema, Symbol, SymbolKind,
+    Type, TypeDeclKind,
 };
 pub fn is_pascal_case(text: &str) -> bool {
     text.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && !text.contains('_')
@@ -138,7 +138,6 @@ fn analyze_parsed_with_context(
         list_elem_types: HashMap::new(),
         reply_inner_types: HashMap::new(),
         reply_expr_types: HashMap::new(),
-        monitor_handlers: HashSet::new(),
         current_actor: String::new(),
         functions: HashMap::new(),
         current_call_targets: Vec::new(),
@@ -251,39 +250,45 @@ fn analyze_parsed_with_context(
                 .as_ref()
                 .map(|ty| (checker.resolve_type(ty), ty.span));
 
-            if handler.is_reply {
-                checker.validate_reply_handler(handler.name.span, &parameters, reply.as_ref());
-            } else {
-                for (_, ty, span) in &parameters {
-                    if *ty == Type::RequestId {
-                        checker.error(
-                            "T011",
-                            format!(
-                                "{ty} is not supported in message parameters (use 'on reply' for request completions)"
-                            ),
-                            *span,
-                        );
-                    } else if checker.contains_non_int_list(ty) {
-                        checker.error(
-                            "T011",
-                            format!(
-                                "{ty} is not supported in message parameters (only [int] lists can cross actor message boundaries)"
-                            ),
-                            *span,
-                        );
-                    }
+            match handler.kind {
+                HandlerKind::Reply => {
+                    checker.validate_reply_handler(handler.name.span, &parameters, reply.as_ref());
                 }
-                let mut total_nodes = 0usize;
-                for (_, ty, span) in &parameters {
-                    if let Some(nodes) = checker.message_nodes(ty) {
-                        total_nodes += nodes;
-                        if total_nodes > 64 {
+                HandlerKind::Down => {
+                    checker.validate_down_handler(handler.name.span, &parameters, reply.as_ref());
+                }
+                HandlerKind::Message | HandlerKind::Request => {
+                    for (_, ty, span) in &parameters {
+                        if ty.contains_request_id() {
                             checker.error(
-                                "T016",
-                                "message struct expansion exceeds 64 total nodes",
+                                "T011",
+                                format!(
+                                    "{ty} is not supported in message parameters (use 'on reply' for request completions)"
+                                ),
                                 *span,
                             );
-                            break;
+                        } else if checker.contains_non_int_list(ty) {
+                            checker.error(
+                                "T011",
+                                format!(
+                                    "{ty} is not supported in message parameters (only [int] lists can cross actor message boundaries)"
+                                ),
+                                *span,
+                            );
+                        }
+                    }
+                    let mut total_nodes = 0usize;
+                    for (_, ty, span) in &parameters {
+                        if let Some(nodes) = checker.message_nodes(ty) {
+                            total_nodes += nodes;
+                            if total_nodes > 64 {
+                                checker.error(
+                                    "T016",
+                                    "message struct expansion exceeds 64 total nodes",
+                                    *span,
+                                );
+                                break;
+                            }
                         }
                     }
                 }
@@ -302,7 +307,7 @@ fn analyze_parsed_with_context(
                     if !checker.expandable_enum(name) {
                         checker.error("T011", "enum reply expansion exceeds 64 total nodes", span);
                     }
-                } else if *ty == Type::RequestId {
+                } else if ty.contains_request_id() {
                     checker.error(
                         "T011",
                         format!("{ty} is not supported as a message reply"),
@@ -325,7 +330,7 @@ fn analyze_parsed_with_context(
                     .map(|(name, ty, _)| (name.clone(), ty.clone()))
                     .collect(),
                 reply: reply.as_ref().map(|(ty, _)| Box::new(ty.clone())),
-                is_reply: handler.is_reply,
+                kind: handler.kind,
             };
             let before = checker.symbols.len();
             checker.bind(
@@ -386,7 +391,7 @@ fn analyze_parsed_with_context(
                     .map(|(name, ty, _)| (name.clone(), ty.clone()))
                     .collect(),
                 reply: reply.clone(),
-                is_reply: handler.is_reply,
+                kind: handler.kind,
             })
             .collect();
         actor_tables.push(ActorTables {
@@ -495,7 +500,7 @@ fn analyze_parsed_with_context(
             if declared == Type::RequestId {
                 checker.error(
                     "T018",
-                    "req capabilities cannot be stored in actor state",
+                    "bare 'req' cannot be stored in actor state; use 'req?' initialized to 'null'",
                     state.ty.as_ref().map_or(state.default.span, |ty| ty.span),
                 );
             }
@@ -531,7 +536,6 @@ fn analyze_parsed_with_context(
         list_elem_types: checker.list_elem_types,
         reply_inner_types: checker.reply_inner_types,
         reply_expr_types: checker.reply_expr_types,
-        monitor_handlers: checker.monitor_handlers,
     }
 }
 
@@ -561,7 +565,6 @@ struct Checker {
     list_elem_types: HashMap<(usize, usize), Type>,
     reply_inner_types: HashMap<(usize, usize), Type>,
     reply_expr_types: HashMap<(usize, usize), Type>,
-    monitor_handlers: HashSet<(String, String)>,
     current_actor: String,
     functions: HashMap<String, (usize, usize)>,
     current_call_targets: Vec<usize>,

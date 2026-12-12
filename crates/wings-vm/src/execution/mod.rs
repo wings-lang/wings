@@ -5,7 +5,7 @@ use corosensei::{Coroutine, CoroutineResult, Yielder};
 use wings_abi::{STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput};
 
 use crate::aot_heap::AotHeap;
-use crate::message_values::{BytePayload, ListPayload, MessageArguments};
+use crate::message_values::{BytePayload, CompletionContext, ListPayload, MessageArguments};
 use crate::reply::BufferReply;
 use crate::stack_pool::{FiberStack, PooledStack};
 use crate::{
@@ -76,6 +76,7 @@ pub(crate) struct ProcessEffect {
     pub target: i64,
     pub handler: usize,
     pub arguments: MessageArguments,
+    pub context: Option<Box<CompletionContext>>,
     pub callback: usize,
     pub timeout_ms: i64,
     pub lists: ListPayload,

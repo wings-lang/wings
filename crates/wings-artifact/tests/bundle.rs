@@ -60,9 +60,11 @@ fn actor(name: &str) -> Manifest {
         state: ValueType::Int,
         handlers: vec![Handler {
             name: "Step".into(),
+            kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
             reply: None,
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         }],
         uses_heap: true,

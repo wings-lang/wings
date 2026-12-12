@@ -1636,7 +1636,7 @@ fn monitor_lowers_to_monitor_operation_with_handler_index() {
         r#"
         actor P {
             state n = 0
-            on down(dead: pid, reason: ExitReason) {
+            on down on_down(dead: pid, reason: ExitReason) {
                 n = match reason {
                     ExitReason::Normal => 0,
                     _ => 1,
@@ -1644,7 +1644,7 @@ fn monitor_lowers_to_monitor_operation_with_handler_index() {
             }
             on t {
                 let child = spawn P()
-                child.monitor(down)
+                child.monitor(on_down)
             }
         }
         "#,

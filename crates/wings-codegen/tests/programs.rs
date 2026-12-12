@@ -77,14 +77,22 @@ fn handler(
     reply: Option<ValueType>,
     function: Function,
 ) -> Handler {
+    use wings_abi::HandlerKind as K;
+    let kind = match (reply, parameters.first()) {
+        (Some(_), _) => K::Request,
+        (None, Some((_, ValueType::RequestId))) => K::Reply,
+        _ => K::Message,
+    };
     Handler {
         name: name.into(),
+        kind,
         parameters: parameters
             .into_iter()
-            .map(|(name, ty)| (name.into(), ty))
+            .map(|(n, ty)| (n.into(), ty))
             .collect(),
         reply,
         source_parameters: None,
+        context: Vec::new(),
         completion: None,
         function,
     }
@@ -92,9 +100,7 @@ fn handler(
 
 fn library_contains(directory: &Directory, symbol: &str) -> bool {
     let bytes = fs::read(directory.artifact().join(library_name())).unwrap();
-    bytes
-        .windows(symbol.len())
-        .any(|window| window == symbol.as_bytes())
+    bytes.windows(symbol.len()).any(|w| w == symbol.as_bytes())
 }
 
 fn build_and_read(program: &Program, directory: &Directory) -> Manifest {
@@ -104,8 +110,6 @@ fn build_and_read(program: &Program, directory: &Directory) -> Manifest {
 
 #[test]
 fn builds_loop_countdown_handler_without_direct_entry() {
-    // counter = 10; acc = state
-    // loop { while counter > 0 { counter -= 1 } } -> yields final counter
     let directory = Directory::new();
     let mut program = program();
     program.handlers.push(handler(
@@ -800,19 +804,14 @@ fn builds_self_send_and_monitor_effect_handlers() {
             reply: 3,
         },
     ));
-    program.handlers.push(handler(
+    let mut down = handler(
         "Down",
         vec![("pid", ValueType::Pid), ("reason", ValueType::Int)],
         None,
-        Function {
-            instructions: vec![
-                instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Unit, Operation::Constant(0)),
-            ],
-            state: 0,
-            reply: 1,
-        },
-    ));
+        unit_function(),
+    );
+    down.kind = wings_abi::HandlerKind::Down;
+    program.handlers.push(down);
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
     assert_eq!(manifest.handlers.len(), 4);

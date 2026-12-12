@@ -69,9 +69,11 @@ fn program_named(name: &str) -> Program {
         initializer: unit_function(),
         handlers: vec![Handler {
             name: "Ping".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: Vec::new(),
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
             function: Function {
                 instructions: vec![

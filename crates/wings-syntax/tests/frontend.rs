@@ -298,8 +298,9 @@ fn actor_send_ask_and_reply_handlers_parse_cleanly() {
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let handlers = &parsed.program.actors[0].handlers;
     assert_eq!(handlers.len(), 5);
-    assert!(!handlers[0].is_reply);
-    assert!(handlers[4].is_reply);
+    assert_eq!(handlers[0].kind, wings_syntax::ast::HandlerKind::Request);
+    assert_eq!(handlers[1].kind, wings_syntax::ast::HandlerKind::Message);
+    assert_eq!(handlers[4].kind, wings_syntax::ast::HandlerKind::Reply);
     assert!(matches!(
         handlers[0].body.tail.as_ref().unwrap().kind,
         ExprKind::Ask { .. }

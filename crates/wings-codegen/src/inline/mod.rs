@@ -217,6 +217,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
     match *operation {
         Operation::Constant(value) => Operation::Constant(value),
         Operation::NullPid => Operation::NullPid,
+        Operation::NullRequestId => Operation::NullRequestId,
         Operation::State => Operation::State,
         Operation::Argument(index) => Operation::Argument(index),
         Operation::Negate(value) => Operation::Negate(map[value]),
@@ -375,12 +376,14 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             handler,
             callback,
             ref arguments,
+            ref context,
         } => Operation::Request {
             target: map[target],
             timeout: map[timeout],
             handler,
             callback,
             arguments: remap_vec(arguments, map),
+            context: remap_vec(context, map),
         },
         Operation::RequestActor {
             target,
@@ -389,6 +392,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             handler,
             callback,
             ref arguments,
+            ref context,
         } => Operation::RequestActor {
             target: map[target],
             timeout: map[timeout],
@@ -396,6 +400,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             handler,
             callback,
             arguments: remap_vec(arguments, map),
+            context: remap_vec(context, map),
         },
         Operation::CancelRequest(id) => Operation::CancelRequest(map[id]),
     }

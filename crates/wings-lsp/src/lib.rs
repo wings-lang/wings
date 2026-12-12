@@ -304,8 +304,9 @@ impl Server {
                             );
                         }
                         if expects_reply_modifier(&document.source.text()[..offset]) {
-                            let label = wings_syntax::REPLY_MODIFIER;
-                            labels.insert(label.to_owned(), json!({ "label": label, "kind": 14 }));
+                            for label in [wings_syntax::REPLY_MODIFIER, wings_syntax::DOWN_MODIFIER] {
+                                labels.insert(label.to_owned(), json!({ "label": label, "kind": 14 }));
+                            }
                         }
                         let mut items: Vec<Value> = labels.into_values().collect();
                         items.sort_by(|left, right| {

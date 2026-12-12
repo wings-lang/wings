@@ -110,6 +110,7 @@ pub(super) fn is_pure_scalar(operation: &Operation) -> bool {
         operation,
         Operation::Constant(_)
             | Operation::NullPid
+            | Operation::NullRequestId
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)
@@ -183,7 +184,7 @@ pub(super) fn emit_pure_scalar(
 ) -> Value {
     match *operation {
         Operation::Constant(value) => builder.ins().iconst(types::I64, value),
-        Operation::NullPid => builder.ins().iconst(types::I64, 0),
+        Operation::NullPid | Operation::NullRequestId => builder.ins().iconst(types::I64, 0),
         Operation::State => match parameters {
             ScalarParams::Handler { state, .. } => state,
             ScalarParams::Procedure(_) => unreachable!("procedures cannot read actor state"),

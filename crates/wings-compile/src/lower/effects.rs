@@ -176,6 +176,7 @@ impl Lowerer<'_> {
                 arguments,
                 timeout,
                 then,
+                then_args,
             } => {
                 let target_actor = self
                     .target_actors
@@ -192,6 +193,10 @@ impl Lowerer<'_> {
                     .map(|a| self.expression(a))
                     .collect::<Result<_, _>>()?;
                 let timeout_reg = self.expression(timeout)?;
+                let context: Vec<Register> = then_args
+                    .iter()
+                    .map(|a| self.expression(a))
+                    .collect::<Result<_, _>>()?;
                 let flattened = self.message_arguments(arg_regs)?;
                 if target_actor == self.actor_name {
                     let handler = *self
@@ -206,6 +211,7 @@ impl Lowerer<'_> {
                             callback,
                             timeout: timeout_reg,
                             arguments: flattened,
+                            context,
                         },
                     )
                 } else {
@@ -229,6 +235,7 @@ impl Lowerer<'_> {
                             callback,
                             timeout: timeout_reg,
                             arguments: flattened,
+                            context,
                         },
                     )
                 }

@@ -95,7 +95,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             Vec::new()
         };
         let mut timeout: Option<Expr> = None;
-        let mut then: Option<Name> = None;
+        let mut then: Option<(Name, Vec<Expr>)> = None;
         while self.at(TokenKind::Comma) && !self.boundary() {
             self.bump();
             if self.at(TokenKind::RightParen) {
@@ -115,7 +115,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         if then.is_some() {
                             self.error_at("duplicate 'then' argument in ask", label.span);
                         }
-                        then = Some(self.name());
+                        let cb = self.name();
+                        let cb_args = if self.at(TokenKind::LeftParen) && !self.line_break() {
+                            self.arguments().0
+                        } else {
+                            Vec::new()
+                        };
+                        then = Some((cb, cb_args));
                     }
                     _ => {
                         self.error_at(
@@ -139,12 +145,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 span,
             }
         });
-        let then = then.unwrap_or_else(|| {
+        let (then, then_args) = then.unwrap_or_else(|| {
             self.error_at("ask requires 'then: <reply_handler>'", span);
-            Name {
-                text: String::new(),
-                span,
-            }
+            (
+                Name {
+                    text: String::new(),
+                    span,
+                },
+                Vec::new(),
+            )
         });
         Expr {
             kind: ExprKind::Ask {
@@ -153,6 +162,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 arguments,
                 timeout: Box::new(timeout),
                 then,
+                then_args,
             },
             span,
         }

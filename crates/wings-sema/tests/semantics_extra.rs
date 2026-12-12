@@ -655,7 +655,7 @@ fn state_cannot_store_req_capabilities() {
     assert_error(
         "actor P { state id: req = null; on ping {} }",
         "T018",
-        "req capabilities cannot be stored in actor state",
+        "bare 'req' cannot be stored in actor state",
     );
     // req bindings also cannot flow into state through assignments
     assert_error(
@@ -1405,7 +1405,7 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
         "only supported in handlers",
     );
     assert_error(
-        "actor P { fn f() { self.monitor(down) } on down(dead: pid, reason: ExitReason) {} on ping {} }",
+        "actor P { fn f() { self.monitor(on_down) } on down on_down(dead: pid, reason: ExitReason) {} on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -1417,12 +1417,12 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
             let child = spawn P()
             child.tell(ping)
             self.send_after(10, ping)
-            child.monitor(down)
+            child.monitor(on_down)
             let id = self.ask(read, timeout: 100, then: done)
           }
           on ping {}
           on read -> int => 1
-          on down(dead: pid, reason: ExitReason) {}
+          on down on_down(dead: pid, reason: ExitReason) {}
           on reply done(id: req, res: Reply<int>) {}
         }
         "#,
@@ -1534,13 +1534,13 @@ fn monitor_validates_target_and_handler_shape() {
             let child = spawn P()
             child.monitor(on_down)
           }
-          on on_down(dead: pid, reason: ExitReason) {}
+          on down on_down(dead: pid, reason: ExitReason) {}
         }
         "#,
     );
     // target must be a pid
     assert_error(
-        "actor P { on start { 1.monitor(on_down) } on on_down(dead: pid, reason: ExitReason) {} }",
+        "actor P { on start { 1.monitor(on_down) } on down on_down(dead: pid, reason: ExitReason) {} }",
         "T005",
         "expected pid",
     );
@@ -1552,18 +1552,18 @@ fn monitor_validates_target_and_handler_shape() {
     );
     // handler must be one-way with exactly two parameters
     assert_error(
-        "actor P { on start { self.monitor(on_down) } on on_down(dead: pid) {} }",
+        "actor P { on start { self.monitor(on_down) } on down on_down(dead: pid) {} }",
         "T018",
         "monitor handler must be",
     );
     assert_error(
-        "actor P { on start { self.monitor(on_down) } on on_down(dead: pid, reason: ExitReason) -> int => 1 }",
+        "actor P { on start { self.monitor(on_down) } on down on_down(dead: pid, reason: ExitReason) -> int => 1 }",
         "T018",
-        "monitor handler must be",
+        "monitor handlers cannot return a reply value",
     );
     // reason parameter must be an ExitReason
     assert_error(
-        "actor P { on start { self.monitor(on_down) } on on_down(dead: pid, reason: str) {} }",
+        "actor P { on start { self.monitor(on_down) } on down on_down(dead: pid, reason: str) {} }",
         "T005",
         "expected ExitReason",
     );
@@ -1586,7 +1586,7 @@ fn monitor_typed_targets_match_handler_first_parameter() {
             let w = spawn W()
             w.monitor(on_down)
           }
-          on on_down(dead: pid<W>, reason: ExitReason) {}
+          on down on_down(dead: pid<W>, reason: ExitReason) {}
         }
         "#,
     );
@@ -1600,7 +1600,7 @@ fn monitor_typed_targets_match_handler_first_parameter() {
             let w = spawn W()
             w.monitor(on_down)
           }
-          on on_down(dead: pid<X>, reason: ExitReason) {}
+          on down on_down(dead: pid<X>, reason: ExitReason) {}
         }
         "#,
         "T005",
@@ -1987,10 +1987,10 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
           state saved: pid? = null
           on track(target: pid) {
             saved = target
-            target.monitor(down)
+            target.monitor(on_down)
             if saved == target {}
           }
-          on down(dead: pid, reason: ExitReason) {}
+          on down on_down(dead: pid, reason: ExitReason) {}
         }
         "#,
     );
@@ -2903,7 +2903,7 @@ fn typed_reply_and_exit_reason_exhaustive_matching() {
             }
           }
 
-          on on_down(dead: pid<Worker>, reason: ExitReason) {
+          on down on_down(dead: pid<Worker>, reason: ExitReason) {
             match reason {
               ExitReason::Normal => {}
               ExitReason::Fault(msg) => { last = msg }

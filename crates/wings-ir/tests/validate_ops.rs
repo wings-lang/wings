@@ -32,9 +32,11 @@ fn valid_program() -> Program {
         },
         handlers: vec![Handler {
             name: "Add".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
             function: Function {
                 instructions: vec![

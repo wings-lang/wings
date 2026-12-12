@@ -181,10 +181,12 @@ fn compile_actor_into_module(
             .iter()
             .map(|handler| wings_artifact::Handler {
                 name: handler.name.clone(),
+                kind: handler.kind,
                 parameters: handler.parameters.clone(),
                 source_parameters: handler.source_parameters.clone(),
                 reply: handler.reply,
                 completion: handler.completion,
+                context: handler.context.clone(),
             })
             .collect(),
         uses_heap: program.uses_heap(),
@@ -619,9 +621,11 @@ mod frame_feedback_tests {
             },
             handlers: vec![Handler {
                 name: "Add".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![("delta".into(), ValueType::Int)],
                 reply: Some(ValueType::Int),
                 source_parameters: None,
+                context: Vec::new(),
                 completion: None,
                 function: Function {
                     instructions,

@@ -26,6 +26,7 @@ const HANDLER_FLAG_COMPLETION: u8 = 1 << 0;
 const HANDLER_FLAG_ALL_PLAIN_INT: u8 = 1 << 1;
 const HANDLER_FLAG_FAST_SCALAR: u8 = 1 << 2;
 const HANDLER_FLAG_SUPPORTED_REPLY: u8 = 1 << 3;
+const HANDLER_FLAG_DOWN: u8 = 1 << 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct HandlerFastMeta {
@@ -39,6 +40,9 @@ impl HandlerFastMeta {
         let mut flags = 0u8;
         if handler.is_completion() {
             flags |= HANDLER_FLAG_COMPLETION;
+        }
+        if handler.is_down() {
+            flags |= HANDLER_FLAG_DOWN;
         }
         if handler.parameters.len() <= crate::message_values::MAX_ARGUMENTS
             && handler
@@ -75,6 +79,11 @@ impl HandlerFastMeta {
     #[inline]
     pub(crate) fn is_completion(self) -> bool {
         (self.flags & HANDLER_FLAG_COMPLETION) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_system(self) -> bool {
+        (self.flags & (HANDLER_FLAG_COMPLETION | HANDLER_FLAG_DOWN)) != 0
     }
 
     #[inline]
@@ -687,9 +696,11 @@ mod tests {
             state: wings_abi::ValueType::Int,
             handlers: vec![Handler {
                 name: "Get".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![],
                 reply: Some(wings_abi::ValueType::Int),
                 source_parameters: None,
+                context: Vec::new(),
                 completion: None,
             }],
             uses_heap: false,
@@ -794,9 +805,11 @@ mod tests {
             state: wings_abi::ValueType::Int,
             handlers: vec![Handler {
                 name: "Get".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![],
                 reply: Some(wings_abi::ValueType::Int),
                 source_parameters: None,
+                context: Vec::new(),
                 completion: None,
             }],
             uses_heap: false,

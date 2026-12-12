@@ -116,6 +116,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::Pid
+                                        | ValueType::RequestId
                                 )
                             ),
                             _ => types.get(left) == Some(&ValueType::Int),
@@ -253,6 +254,7 @@ impl Function {
                 | Operation::SelfPid
                 | Operation::SpawnSelf
                 | Operation::SpawnActor(_) => instruction.ty == ValueType::Pid,
+                Operation::NullRequestId => instruction.ty == ValueType::RequestId,
                 Operation::Monitor { target, .. } => {
                     instruction.ty == ValueType::Unit && types.get(target) == Some(&ValueType::Pid)
                 }
@@ -270,18 +272,20 @@ impl Function {
                     target,
                     timeout,
                     ref arguments,
+                    ref context,
                     ..
                 }
                 | Operation::RequestActor {
                     target,
                     timeout,
                     ref arguments,
+                    ref context,
                     ..
                 } => {
                     instruction.ty == ValueType::RequestId
                         && types.get(target) == Some(&ValueType::Pid)
                         && types.get(timeout) == Some(&ValueType::Int)
-                        && arguments.len() <= MAX_PARAMETERS
+                        && arguments.len() + context.len() <= MAX_PARAMETERS
                         && arguments.iter().all(|register| {
                             types.get(*register).is_some_and(|ty| {
                                 matches!(
@@ -295,6 +299,11 @@ impl Function {
                                         | ValueType::Pid
                                 )
                             })
+                        })
+                        && context.iter().all(|register| {
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| wings_abi::is_supported_context_type(*ty))
                         })
                 }
                 Operation::CancelRequest(value) => {

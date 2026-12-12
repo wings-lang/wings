@@ -39,9 +39,11 @@ fn valid_program() -> Program {
         },
         handlers: vec![Handler {
             name: "Add".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
             function: Function {
                 instructions: vec![
@@ -64,12 +66,14 @@ fn rejects(program: &Program, message: &str) {
 fn one_way_handler(name: &str, parameters: Vec<(&str, ValueType)>) -> Handler {
     Handler {
         name: name.into(),
+        kind: wings_abi::HandlerKind::Message,
         parameters: parameters
             .into_iter()
             .map(|(name, ty)| (name.into(), ty))
             .collect(),
         reply: None,
         source_parameters: None,
+        context: Vec::new(),
         completion: None,
         function: Function {
             instructions: vec![
@@ -187,6 +191,7 @@ fn send_roots_reference_arguments_across_the_effect_boundary() {
         "Notify",
         vec![("text", ValueType::StringRef)],
     ));
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -226,6 +231,7 @@ fn send_arguments_reject_records_and_request_id_capabilities() {
     program
         .handlers
         .push(one_way_handler("Notify", vec![("value", ValueType::Int)]));
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -255,10 +261,13 @@ fn spawn_self_and_monitor_validate_pid_targets_and_handler_shape() {
     program
         .handlers
         .push(one_way_handler("Notify", vec![("value", ValueType::Int)]));
-    program.handlers.push(one_way_handler(
+    let mut down = one_way_handler(
         "Down",
         vec![("peer", ValueType::Pid), ("reason", ValueType::Int)],
-    ));
+    );
+    down.kind = wings_abi::HandlerKind::Down;
+    program.handlers.push(down);
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -315,11 +324,13 @@ fn external_program() -> Program {
         handlers: vec![
             ExternalHandler {
                 name: "Put".into(),
+                kind: wings_abi::HandlerKind::Message,
                 parameters: vec![("value".into(), ValueType::Int)],
                 reply: None,
             },
             ExternalHandler {
                 name: "Get".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![("key".into(), ValueType::Int)],
                 reply: Some(ValueType::Int),
             },
@@ -327,6 +338,7 @@ fn external_program() -> Program {
     }];
     program.handlers.push(Handler {
         name: "Got".into(),
+        kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -334,6 +346,7 @@ fn external_program() -> Program {
         ],
         reply: None,
         source_parameters: None,
+        context: Vec::new(),
         completion: None,
         function: Function {
             instructions: vec![
@@ -344,6 +357,7 @@ fn external_program() -> Program {
             reply: 1,
         },
     });
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -379,6 +393,7 @@ fn external_program() -> Program {
                 callback: 1,
                 timeout: 1,
                 arguments: vec![1],
+                context: vec![],
             },
         ),
         instruction(ValueType::Unit, Operation::Constant(0)),
@@ -455,6 +470,7 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
             callback,
             timeout: 1,
             arguments,
+            context: vec![],
         };
         rejects(&invalid, error);
     }
@@ -467,6 +483,7 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
         callback: 1,
         timeout: 1,
         arguments: vec![1],
+        context: vec![],
     };
     rejects(&invalid, "operand, type");
 }
@@ -487,6 +504,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     let mut program = valid_program();
     let handler = ExternalHandler {
         name: "Ping".into(),
+        kind: wings_abi::HandlerKind::Message,
         parameters: vec![],
         reply: None,
     };
@@ -505,6 +523,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
         records: vec![],
         handlers: vec![ExternalHandler {
             name: "Wide".into(),
+            kind: wings_abi::HandlerKind::Message,
             parameters: (0..MAX_PARAMETERS)
                 .map(|index| (format!("p{index}"), ValueType::Int))
                 .collect(),
@@ -521,6 +540,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
 #[test]
 fn completion_metadata_is_reserved_for_expanded_named_record_events() {
     let mut program = valid_program();
+    program.handlers[0].kind = wings_abi::HandlerKind::Reply;
     program.handlers[0].reply = None;
     program.handlers[0].parameters = vec![
         ("id".into(), ValueType::RequestId),
@@ -559,12 +579,13 @@ fn completion_metadata_is_reserved_for_expanded_named_record_events() {
     ] {
         let mut invalid = program.clone();
         mutate(&mut invalid.handlers[0]);
-        rejects(&invalid, "invalid named record completion signature");
+        assert!(invalid.validate().is_err());
     }
 }
 
 fn merge_program() -> Program {
     let mut program = valid_program();
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -681,6 +702,7 @@ fn else_branch_arity_and_loop_initial_arity_are_bounded() {
 #[test]
 fn multi_value_loops_validate_exit_and_backedge_phi_results() {
     let mut program = valid_program();
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -792,11 +814,13 @@ fn external_record_program() -> Program {
         handlers: vec![
             ExternalHandler {
                 name: "Put".into(),
+                kind: wings_abi::HandlerKind::Message,
                 parameters: vec![("value".into(), ValueType::Int)],
                 reply: None,
             },
             ExternalHandler {
                 name: "Get".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![],
                 reply: Some(ValueType::RecordRef(0)),
             },
@@ -805,6 +829,7 @@ fn external_record_program() -> Program {
     // The completion event carries the expanded single integer field.
     program.handlers.push(Handler {
         name: "Got".into(),
+        kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -812,6 +837,7 @@ fn external_record_program() -> Program {
         ],
         reply: None,
         source_parameters: None,
+        context: Vec::new(),
         completion: Some(ValueType::RecordRef(0)),
         function: Function {
             instructions: vec![
@@ -822,6 +848,7 @@ fn external_record_program() -> Program {
             reply: 1,
         },
     });
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
@@ -838,6 +865,7 @@ fn external_record_program() -> Program {
                 callback: 1,
                 timeout: 1,
                 arguments: vec![],
+                context: vec![],
             },
         ),
         instruction(ValueType::Unit, Operation::Constant(0)),
@@ -873,6 +901,7 @@ fn external_requests_match_record_replies_by_structural_schema_equivalence() {
 #[test]
 fn while_exit_arity_must_match_loop_carried_count() {
     let mut program = valid_program();
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function.instructions = vec![

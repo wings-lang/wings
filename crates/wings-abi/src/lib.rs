@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 34;
+pub const SCALAR_ABI_VERSION: u32 = 35;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -142,6 +142,20 @@ impl ValueType {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HandlerKind {
+    Message,
+    Request,
+    Reply,
+    Down,
+}
+
+impl HandlerKind {
+    pub const fn is_system(self) -> bool {
+        matches!(self, Self::Reply | Self::Down)
+    }
+}
+
 pub const MAX_NAME_BYTES: usize = 256;
 
 pub fn valid_name(name: &str) -> bool {
@@ -149,33 +163,53 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// Resolves the reply type a completion event carries: explicit record
-/// completion metadata wins, otherwise the canonical `(req, int, value)`
-/// parameter shape without a reply value marks a completion handler.
+/// completion metadata wins, otherwise the canonical `(req, int, value, ...ctx)`
+/// parameter shape on a `Reply` handler (or legacy completion shape) carries
+/// the scalar/reference reply at index 2.
 pub fn completion_reply(
     completion: Option<ValueType>,
     reply: Option<ValueType>,
     parameters: &[(String, ValueType)],
 ) -> Option<ValueType> {
-    completion.or(match (reply, parameters) {
-        (
-            None,
-            [
-                (_, ValueType::RequestId),
-                (_, ValueType::Int),
-                (
-                    _,
-                    ty @ (ValueType::Int
-                    | ValueType::Bool
-                    | ValueType::Unit
-                    | ValueType::ListRef
-                    | ValueType::BytesRef
-                    | ValueType::StringRef
-                    | ValueType::Pid),
-                ),
-            ],
-        ) => Some(*ty),
-        _ => None,
+    completion_reply_with_context(completion, reply, parameters, 0)
+}
+
+pub fn completion_reply_with_context(
+    completion: Option<ValueType>,
+    reply: Option<ValueType>,
+    parameters: &[(String, ValueType)],
+    context_len: usize,
+) -> Option<ValueType> {
+    completion.or_else(|| {
+        if reply.is_some() || parameters.len() != 3 + context_len {
+            return None;
+        }
+        match (parameters[0].1, parameters[1].1, parameters[2].1) {
+            (
+                ValueType::RequestId,
+                ValueType::Int,
+                ty @ (ValueType::Int
+                | ValueType::Bool
+                | ValueType::Unit
+                | ValueType::ListRef
+                | ValueType::BytesRef
+                | ValueType::StringRef
+                | ValueType::Pid),
+            ) => Some(ty),
+            _ => None,
+        }
     })
+}
+
+pub const fn is_supported_context_type(ty: ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::Int
+            | ValueType::Bool
+            | ValueType::StringRef
+            | ValueType::BytesRef
+            | ValueType::Pid
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -294,11 +328,12 @@ pub fn validate_records(records: &[RecordSchema]) -> Result<(), String> {
         if !valid_name(&record.name) || !names.insert(&record.name) || record.fields.len() > 8 {
             return Err("invalid or duplicate record schema name or field count".into());
         }
+        let allow_request_id = record.name == "$State";
         let mut fields = std::collections::HashSet::new();
         for (name, ty) in &record.fields {
             if !valid_name(name)
                 || !fields.insert(name)
-                || *ty == ValueType::RequestId
+                || (*ty == ValueType::RequestId && !allow_request_id)
                 || matches!(ty, ValueType::RecordRef(target) if usize::from(*target) >= index)
             {
                 return Err("invalid record field name, type or forward reference".into());
@@ -361,6 +396,7 @@ pub struct EffectRequest {
     pub target: i64,
     pub arguments: *const i64,
     pub count: usize,
+    pub context_count: usize,
     pub callback: u32,
     pub timeout_ms: i64,
     pub list_mask: u64,

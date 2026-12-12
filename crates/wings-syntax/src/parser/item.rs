@@ -1,4 +1,5 @@
 use super::*;
+use crate::ast::HandlerKind;
 
 const MAX_TYPE_DEPTH: usize = 64;
 const MAX_LIST_TYPE_DEPTH: usize = 16;
@@ -461,13 +462,21 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
 
     fn handler(&mut self) -> Handler {
         let start = self.bump().start;
-        let is_reply = self.at(TokenKind::Identifier)
-            && &self.text[self.current().span.start..self.current().span.end]
-                == crate::REPLY_MODIFIER
-            && self.next_is(TokenKind::Identifier);
-        if is_reply {
-            self.bump();
-        }
+        let modifier = if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Identifier) {
+            match &self.text[self.current().span.start..self.current().span.end] {
+                crate::REPLY_MODIFIER => {
+                    self.bump();
+                    Some(HandlerKind::Reply)
+                }
+                crate::DOWN_MODIFIER => {
+                    self.bump();
+                    Some(HandlerKind::Down)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let name = self.name();
         let parameters = self.parameter_list();
         let reply_type = if self.at(TokenKind::Arrow) {
@@ -476,10 +485,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         } else {
             None
         };
+        let kind = modifier.unwrap_or(if reply_type.is_some() {
+            HandlerKind::Request
+        } else {
+            HandlerKind::Message
+        });
         let body = self.callable_body();
         let span = Span::new(start, body.span.end);
         Handler {
-            is_reply,
+            kind,
             name,
             parameters,
             reply_type,

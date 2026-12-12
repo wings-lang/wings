@@ -238,19 +238,12 @@ fn lower_actor(
         if signature.parameters.len() > 64 {
             return Err("too many parameters: message exceeds 64 source parameters".into());
         }
-        let is_monitor = analysis
-            .monitor_handlers
-            .contains(&(actor.name.text.clone(), handler.name.text.clone()));
         let builtin_enums::HandlerParamBridge {
             source_parameters,
+            context_types,
             reply_bridge,
             monitor_bridge,
-        } = builtin_enums::resolve_handler_params(
-            signature,
-            is_monitor,
-            &mut records,
-            &mut opt_schemas,
-        )?;
+        } = builtin_enums::resolve_handler_params(signature, &mut records, &mut opt_schemas)?;
         let reply_ty = signature
             .reply
             .as_ref()
@@ -307,25 +300,26 @@ fn lower_actor(
         let expanded = source_parameters
             .iter()
             .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
-        let completion = if signature.is_reply && source_parameters.len() == 3 {
-            match source_parameters[2].1 {
-                ValueType::RecordRef(index)
-                    if source_parameters[0].1 == ValueType::RequestId
-                        && source_parameters[1].1 == ValueType::Int =>
-                {
-                    Some(ValueType::RecordRef(index))
+        let completion =
+            if signature.kind == wings_sema::HandlerKind::Reply && source_parameters.len() >= 3 {
+                match source_parameters[2].1 {
+                    ValueType::RecordRef(index)
+                        if source_parameters[0].1 == ValueType::RequestId
+                            && source_parameters[1].1 == ValueType::Int =>
+                    {
+                        Some(ValueType::RecordRef(index))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         let mut parameters = Vec::new();
         let mut nodes = 0;
         let mut param_regs = Vec::with_capacity(source_parameters.len());
         for (index, (name, ty)) in source_parameters.iter().enumerate() {
-            if completion.is_some() && index == 2 {
+            if completion.is_some() && (index == 2 || index == 3) {
                 nodes = 0;
             }
             let register =
@@ -358,9 +352,11 @@ fn lower_actor(
 
         handlers.push(Handler {
             name: handler.name.text.clone(),
+            kind: schema::abi_handler_kind(signature.kind),
             parameters,
-            source_parameters: (expanded && !signature.is_reply)
+            source_parameters: (expanded && signature.kind != wings_sema::HandlerKind::Reply)
                 .then(|| source_parameters.iter().map(|(_, ty)| *ty).collect()),
+            context: context_types,
             reply: reply_ty,
             completion,
             function: Function {

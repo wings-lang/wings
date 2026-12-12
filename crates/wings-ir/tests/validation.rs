@@ -4,6 +4,17 @@ use wings_ir::{
     Operation, Operator, Procedure, Program,
 };
 
+fn unit_fn() -> Function {
+    Function {
+        instructions: vec![
+            instruction(ValueType::Int, Operation::State),
+            instruction(ValueType::Unit, Operation::Constant(0)),
+        ],
+        state: 0,
+        reply: 1,
+    }
+}
+
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
     Instruction { ty, operation }
 }
@@ -370,9 +381,11 @@ fn valid_program() -> Program {
         },
         handlers: vec![Handler {
             name: "Add".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: vec![],
             completion: None,
             function: Function {
                 instructions: vec![
@@ -618,18 +631,13 @@ fn self_send_validates_target_kind_arguments_and_initializer_boundary() {
     let mut program = valid_program();
     program.handlers.push(Handler {
         name: "Notify".into(),
+        kind: wings_abi::HandlerKind::Message,
         parameters: vec![("value".into(), ValueType::Int)],
         reply: None,
         source_parameters: None,
+        context: vec![],
         completion: None,
-        function: Function {
-            instructions: vec![
-                instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Unit, Operation::Constant(0)),
-            ],
-            state: 0,
-            reply: 1,
-        },
+        function: unit_fn(),
     });
     program.handlers[0].function.instructions.push(instruction(
         ValueType::Unit,
@@ -706,14 +714,11 @@ fn pid_capabilities_support_state_messages_equality_and_null_while_forging_and_r
     pid_state.validate().unwrap();
 
     let mut invalid = program.clone();
-    invalid.state = ValueType::RequestId;
-    rejects(&invalid, "local value");
-    let mut invalid = program.clone();
     invalid.handlers[0].reply = Some(ValueType::RequestId);
-    rejects(&invalid, "local value");
+    rejects(&invalid, "RequestId is only supported");
     let mut invalid = program.clone();
     invalid.handlers[0].parameters[0].1 = ValueType::RequestId;
-    rejects(&invalid, "local value");
+    rejects(&invalid, "RequestId is only supported");
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[3].operation = Operation::Constant(1);
     rejects(&invalid, "invalid scalar IR");
@@ -728,6 +733,7 @@ fn pid_capabilities_support_state_messages_equality_and_null_while_forging_and_r
 #[test]
 fn cross_process_send_requires_local_pid_and_matching_static_one_way_protocol() {
     let mut program = valid_program();
+    program.handlers[0].kind = wings_abi::HandlerKind::Message;
     program.handlers[0].reply = None;
     let function = &mut program.handlers[0].function;
     function
@@ -765,6 +771,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     let mut program = valid_program();
     program.handlers.push(Handler {
         name: "Done".into(),
+        kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -772,15 +779,9 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
         ],
         reply: None,
         source_parameters: None,
+        context: vec![],
         completion: None,
-        function: Function {
-            instructions: vec![
-                instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Unit, Operation::Constant(0)),
-            ],
-            state: 0,
-            reply: 1,
-        },
+        function: unit_fn(),
     });
     let function = &mut program.handlers[0].function;
     function
@@ -794,6 +795,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
             callback: 1,
             timeout: 2,
             arguments: vec![1],
+            context: vec![],
         },
     ));
     function
@@ -857,6 +859,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
             callback,
             timeout,
             arguments,
+            context: vec![],
         };
         rejects(&invalid, error);
     }
@@ -865,7 +868,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     rejects(&invalid, "invalid scalar IR");
     let mut invalid = program.clone();
     invalid.handlers[1].reply = Some(ValueType::Unit);
-    rejects(&invalid, "local value");
+    rejects(&invalid, "matching completion event");
     program.handlers[0].function.instructions.push(instruction(
         ValueType::Unit,
         Operation::SendSelf {
@@ -1761,27 +1764,20 @@ fn accepts_exact_parameter_limit_and_rejects_one_more() {
 
 #[test]
 fn accepts_exact_operation_limit_and_rejects_one_more_in_each_entry() {
-    for initializer in [true, false] {
-        let mut program = valid_program();
-        let function = if initializer {
-            &mut program.initializer
-        } else {
-            &mut program.handlers[0].function
+    let zero = instruction(ValueType::Int, Operation::Constant(0));
+    for init in [true, false] {
+        let mut p = valid_program();
+        let f = |p: &mut Program| {
+            if init {
+                &mut p.initializer
+            } else {
+                &mut p.handlers[0].function
+            }
         };
-        function.instructions.resize(
-            MAX_OPERATIONS,
-            instruction(ValueType::Int, Operation::Constant(0)),
-        );
-        program.validate().unwrap();
-        let function = if initializer {
-            &mut program.initializer
-        } else {
-            &mut program.handlers[0].function
-        };
-        function
-            .instructions
-            .push(instruction(ValueType::Int, Operation::Constant(0)));
-        rejects(&program, "too many operations");
+        f(&mut p).instructions.resize(MAX_OPERATIONS, zero.clone());
+        p.validate().unwrap();
+        f(&mut p).instructions.push(zero.clone());
+        rejects(&p, "too many operations");
     }
 }
 
@@ -1822,35 +1818,33 @@ fn rejects_out_of_bounds_arguments_and_argument_type_mismatches() {
 #[test]
 fn rejects_invalid_boolean_and_unit_constant_encodings() {
     for (ty, values) in [
-        (ValueType::Bool, vec![i64::MIN, -1, 2, i64::MAX]),
-        (ValueType::Unit, vec![-1, 1]),
+        (ValueType::Bool, &[i64::MIN, -1, 2, i64::MAX][..]),
+        (ValueType::Unit, &[-1, 1][..]),
     ] {
-        for value in values {
-            let mut program = valid_program();
-            program
-                .initializer
+        for &value in values {
+            let mut p = valid_program();
+            p.initializer
                 .instructions
                 .push(instruction(ty, Operation::Constant(value)));
-            rejects(&program, "operand, type or forward reference");
+            rejects(&p, "operand, type or forward reference");
         }
     }
 }
 
 #[test]
 fn accepts_integer_extremes_and_both_boolean_encodings() {
-    let mut program = valid_program();
+    let mut p = valid_program();
     for (ty, value) in [
         (ValueType::Int, i64::MIN),
         (ValueType::Int, i64::MAX),
         (ValueType::Bool, 0),
         (ValueType::Bool, 1),
     ] {
-        program
-            .initializer
+        p.initializer
             .instructions
             .push(instruction(ty, Operation::Constant(value)));
     }
-    program.validate().unwrap();
+    p.validate().unwrap();
 }
 
 #[test]
@@ -1891,24 +1885,25 @@ fn rejects_empty_functions_and_missing_output_registers() {
     for initializer in [true, false] {
         for output in [0, 1] {
             let mut program = valid_program();
-            let function = if initializer {
+            let f = if initializer {
                 &mut program.initializer
             } else {
                 &mut program.handlers[0].function
             };
-            if output == 0 {
-                function.state = usize::MAX;
+            *(if output == 0 {
+                &mut f.state
             } else {
-                function.reply = usize::MAX;
-            }
+                &mut f.reply
+            }) = usize::MAX;
             rejects(&program, "state or reply register");
         }
         let mut program = valid_program();
-        if initializer {
-            program.initializer.instructions.clear();
+        let f = if initializer {
+            &mut program.initializer
         } else {
-            program.handlers[0].function.instructions.clear();
-        }
+            &mut program.handlers[0].function
+        };
+        f.instructions.clear();
         rejects(&program, "state or reply register");
     }
 }
@@ -1930,6 +1925,11 @@ fn rejects_output_registers_of_the_wrong_type() {
 fn one_way_and_explicit_unit_handlers_require_unit_reply_registers() {
     for reply in [None, Some(ValueType::Unit)] {
         let mut program = valid_program();
+        program.handlers[0].kind = if reply.is_none() {
+            wings_abi::HandlerKind::Message
+        } else {
+            wings_abi::HandlerKind::Request
+        };
         program.handlers[0].reply = reply;
         rejects(&program, "state or reply register");
         program.handlers[0]

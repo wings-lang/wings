@@ -62,23 +62,32 @@ impl Checker {
                             symbol: sym,
                         });
                         if let Type::Message {
-                            parameters,
-                            reply,
-                            is_reply,
+                            parameters, kind, ..
                         } = self.symbols[sym].ty.clone()
                         {
-                            if is_reply {
-                                self.error(
-                                    "T018",
-                                    "'on reply' completion handlers cannot be sent directly",
-                                    message.span,
-                                );
-                            } else if reply.is_some() {
-                                self.error(
-                                    "T018",
-                                    "'.tell(...)' requires a one-way handler; use '.ask(...)' for request/reply handlers",
-                                    message.span,
-                                );
+                            match kind {
+                                HandlerKind::Reply => {
+                                    self.error(
+                                        "T018",
+                                        "'on reply' completion handlers cannot be sent directly",
+                                        message.span,
+                                    );
+                                }
+                                HandlerKind::Down => {
+                                    self.error(
+                                        "T018",
+                                        "'on down' monitor handlers cannot be sent directly",
+                                        message.span,
+                                    );
+                                }
+                                HandlerKind::Request => {
+                                    self.error(
+                                        "T018",
+                                        "'.tell(...)' requires a one-way handler; use '.ask(...)' for request/reply handlers",
+                                        message.span,
+                                    );
+                                }
+                                HandlerKind::Message => {}
                             }
                             if arguments.len() != parameters.len() {
                                 self.error(
@@ -164,23 +173,32 @@ impl Checker {
                             symbol: sym,
                         });
                         if let Type::Message {
-                            parameters,
-                            reply,
-                            is_reply,
+                            parameters, kind, ..
                         } = self.symbols[sym].ty.clone()
                         {
-                            if is_reply {
-                                self.error(
-                                    "T018",
-                                    "'on reply' completion handlers cannot be scheduled with send_after",
-                                    message.span,
-                                );
-                            } else if reply.is_some() {
-                                self.error(
-                                    "T018",
-                                    "'send_after' requires a one-way handler",
-                                    message.span,
-                                );
+                            match kind {
+                                HandlerKind::Reply => {
+                                    self.error(
+                                        "T018",
+                                        "'on reply' completion handlers cannot be scheduled with send_after",
+                                        message.span,
+                                    );
+                                }
+                                HandlerKind::Down => {
+                                    self.error(
+                                        "T018",
+                                        "'on down' monitor handlers cannot be scheduled with send_after",
+                                        message.span,
+                                    );
+                                }
+                                HandlerKind::Request => {
+                                    self.error(
+                                        "T018",
+                                        "'send_after' requires a one-way handler",
+                                        message.span,
+                                    );
+                                }
+                                HandlerKind::Message => {}
                             }
                             if arguments.len() != parameters.len() {
                                 self.error(
@@ -233,15 +251,13 @@ impl Checker {
                         symbol: sym,
                     });
                     if let Type::Message {
-                        parameters,
-                        reply,
-                        is_reply,
+                        parameters, kind, ..
                     } = self.symbols[sym].ty.clone()
                     {
-                        if is_reply || reply.is_some() || parameters.len() != 2 {
+                        if kind != HandlerKind::Down || parameters.len() != 2 {
                             self.error(
                                 "T018",
-                                "monitor handler must be a one-way 'on <name>(dead: pid, reason: ExitReason)' handler",
+                                "monitor handler must be declared with 'on down <name>(dead: pid, reason: ExitReason)'",
                                 handler.span,
                             );
                         } else {
@@ -249,8 +265,6 @@ impl Checker {
                                 self.require(&target_ty, &parameters[0].1, handler.span);
                             }
                             self.require(&parameters[1].1, &Type::ExitReason, handler.span);
-                            self.monitor_handlers
-                                .insert((self.current_actor.clone(), handler.text.clone()));
                         }
                     }
                 } else if !handler.text.is_empty() {
@@ -268,6 +282,7 @@ impl Checker {
                 arguments,
                 timeout,
                 then,
+                then_args,
             } => {
                 if !self.effects_allowed {
                     self.error(
@@ -299,6 +314,10 @@ impl Checker {
                     .iter()
                     .map(|arg| self.expression(arg, scope))
                     .collect();
+                let then_arg_types: Vec<Type> = then_args
+                    .iter()
+                    .map(|arg| self.expression(arg, scope))
+                    .collect();
 
                 let mut target_reply: Option<Type> = None;
                 if let Some(target_actor) = resolved_target {
@@ -322,10 +341,10 @@ impl Checker {
                         if let Type::Message {
                             parameters,
                             reply,
-                            is_reply,
+                            kind,
                         } = self.symbols[msg_sym].ty.clone()
                         {
-                            if is_reply || reply.is_none() {
+                            if kind != HandlerKind::Request || reply.is_none() {
                                 self.error(
                                     "T018",
                                     "'.ask(...)' requires a handler that returns '-> type'",
@@ -375,26 +394,45 @@ impl Checker {
                         symbol: then_sym,
                     });
                     if let Type::Message {
-                        parameters,
-                        is_reply,
-                        ..
+                        parameters, kind, ..
                     } = self.symbols[then_sym].ty.clone()
                     {
-                        if !is_reply || parameters.len() != 2 {
+                        if kind != HandlerKind::Reply || parameters.len() < 2 {
                             self.error(
                                 "T018",
                                 "'then:' handler must be declared with 'on reply'",
                                 then.span,
                             );
-                        } else if let Some(expected_reply) = &target_reply {
-                            if let Type::Reply(reply_inner) = &parameters[1].1 {
-                                self.require(expected_reply, reply_inner, then.span);
-                            } else {
-                                self.require(
-                                    &Type::Reply(Box::new(expected_reply.clone())),
-                                    &parameters[1].1,
+                        } else {
+                            let expected_ctx = &parameters[1..parameters.len() - 1];
+                            if then_args.len() != expected_ctx.len() {
+                                self.error(
+                                    "T013",
+                                    format!(
+                                        "completion handler '{}' expects {} context argument(s), found {}",
+                                        then.text,
+                                        expected_ctx.len(),
+                                        then_args.len()
+                                    ),
                                     then.span,
                                 );
+                            }
+                            for ((actual, (_, expected)), arg) in
+                                then_arg_types.iter().zip(expected_ctx).zip(then_args)
+                            {
+                                self.require(actual, expected, arg.span);
+                            }
+                            if let Some(expected_reply) = &target_reply {
+                                let reply_param = &parameters[parameters.len() - 1].1;
+                                if let Type::Reply(reply_inner) = reply_param {
+                                    self.require(expected_reply, reply_inner, then.span);
+                                } else {
+                                    self.require(
+                                        &Type::Reply(Box::new(expected_reply.clone())),
+                                        reply_param,
+                                        then.span,
+                                    );
+                                }
                             }
                         }
                     }

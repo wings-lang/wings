@@ -91,6 +91,13 @@ pub(crate) fn runtime_checkpoint_batch(
     Ok(1)
 }
 
+pub(crate) type CopiedEffectPayload = (
+    MessageArguments,
+    ListPayload,
+    BytePayload,
+    Option<Box<CompletionContext>>,
+);
+
 /// Validates an effect request and copies its scalar arguments plus any
 /// exported list/byte payloads out of the managed heap. Shared by the
 /// suspend-to-scheduler path and the inline reusable-fiber fast path; both
@@ -98,10 +105,17 @@ pub(crate) fn runtime_checkpoint_batch(
 pub(crate) unsafe fn copy_effect_payload(
     context: &mut ScalarContext,
     request: &wings_abi::EffectRequest,
-) -> Result<(MessageArguments, ListPayload, BytePayload), u32> {
+) -> Result<CopiedEffectPayload, u32> {
     let count = request.count;
+    let context_count = request.context_count;
     let arguments = request.arguments;
     if count > 64
+        || context_count > count
+        || (context_count != 0
+            && !matches!(
+                request.operation,
+                wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR
+            ))
         || (count != 0 && arguments.is_null())
         || ((request.list_mask | request.bytes_mask | request.string_mask) != 0
             && !matches!(
@@ -120,12 +134,6 @@ pub(crate) unsafe fn copy_effect_payload(
     {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
-    let mut copied = if count == 0 {
-        MessageArguments::default()
-    } else {
-        MessageArguments::try_from_slice(unsafe { std::slice::from_raw_parts(arguments, count) })
-            .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?
-    };
     let buffer_mask = request.bytes_mask | request.string_mask;
     if request.bytes_mask & request.string_mask != 0
         || request.list_mask & buffer_mask != 0
@@ -133,6 +141,26 @@ pub(crate) unsafe fn copy_effect_payload(
     {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
+    let msg_count = count - context_count;
+    if context_count > 0 && msg_count < 64 && (request.list_mask >> msg_count) != 0 {
+        return Err(wings_abi::STATUS_INVALID_CONTROL);
+    }
+    let raw_args = if count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(arguments, count) }
+    };
+    let mut copied = if msg_count == 0 {
+        MessageArguments::default()
+    } else {
+        MessageArguments::try_from_slice(&raw_args[..msg_count])
+            .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?
+    };
+    let msg_low_mask = if msg_count == 64 {
+        u64::MAX
+    } else {
+        (1u64 << msg_count) - 1
+    };
     let lists = unsafe {
         crate::aot_heap::export_lists(context, copied.as_mut_slice(), request.list_mask)
     }?;
@@ -140,11 +168,39 @@ pub(crate) unsafe fn copy_effect_payload(
         crate::aot_heap::export_buffers(
             context,
             copied.as_mut_slice(),
-            request.bytes_mask,
-            request.string_mask,
+            request.bytes_mask & msg_low_mask,
+            request.string_mask & msg_low_mask,
         )
     }?;
-    Ok((copied, lists, bytes))
+    let completion_ctx = if context_count > 0 {
+        let mut ctx_args = MessageArguments::try_from_slice(&raw_args[msg_count..])
+            .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
+        let ctx_bytes_mask = if msg_count < 64 {
+            request.bytes_mask >> msg_count
+        } else {
+            0
+        };
+        let ctx_string_mask = if msg_count < 64 {
+            request.string_mask >> msg_count
+        } else {
+            0
+        };
+        let ctx_bytes = unsafe {
+            crate::aot_heap::export_buffers(
+                context,
+                ctx_args.as_mut_slice(),
+                ctx_bytes_mask,
+                ctx_string_mask,
+            )
+        }?;
+        Some(Box::new(CompletionContext {
+            arguments: ctx_args,
+            bytes: ctx_bytes,
+        }))
+    } else {
+        None
+    };
+    Ok((copied, lists, bytes, completion_ctx))
 }
 
 unsafe fn prepare_effect_checkpoint(
@@ -160,7 +216,7 @@ unsafe fn prepare_effect_checkpoint(
     }
     let context = unsafe { &mut *context };
     unsafe { AotHeap::sync_from_context_ptr(context) };
-    let (copied, lists, bytes) = unsafe { copy_effect_payload(context, request) }?;
+    let (copied, lists, bytes, completion_ctx) = unsafe { copy_effect_payload(context, request) }?;
     let boxed_effect = {
         let layout = std::alloc::Layout::new::<ProcessEffect>();
         let pointer = unsafe { std::alloc::alloc(layout) }.cast::<ProcessEffect>();
@@ -173,6 +229,7 @@ unsafe fn prepare_effect_checkpoint(
                 target: request.target,
                 handler: request.handler as usize,
                 arguments: copied,
+                context: completion_ctx,
                 callback: request.callback as usize,
                 timeout_ms: request.timeout_ms,
                 lists,

@@ -280,11 +280,9 @@ fn invalid_characters_report_s001_but_lexing_continues() {
         );
     }
     // Single `&` is not yet an operator and is an invalid character.
-    for symbol in ["&"] {
-        let (_, diagnostics) = lex(symbol);
-        assert_eq!(diagnostics.len(), 1, "{symbol}");
-        assert_eq!(diagnostics[0].code, "S001");
-    }
+    let (_, diagnostics) = lex("&");
+    assert_eq!(diagnostics.len(), 1, "&");
+    assert_eq!(diagnostics[0].code, "S001");
 }
 
 #[test]

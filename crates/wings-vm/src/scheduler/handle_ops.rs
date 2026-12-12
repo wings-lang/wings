@@ -128,7 +128,7 @@ impl SchedulerHandle {
                 |mailbox| {
                     let schema = handler.schema();
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
-                        || schema.is_completion()
+                        || schema.is_system()
                         || schema.reply.is_some()
                     {
                         return Some(Err(
@@ -206,7 +206,7 @@ impl SchedulerHandle {
                 |mailbox| {
                     let schema = handler.schema();
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
-                        || schema.is_completion()
+                        || schema.is_system()
                     {
                         return Some(Err(
                             "host message module, phase or handler mode mismatch".into()
@@ -299,7 +299,7 @@ impl SchedulerHandle {
             let actor = state.actor(self.shared.identity, pid)?;
             if actor.stopping
                 || !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
-                || handler.schema().is_completion()
+                || handler.schema().is_system()
                 || handler.schema().reply.is_some() != request
             {
                 return Err("host message module, phase or handler mode mismatch".into());

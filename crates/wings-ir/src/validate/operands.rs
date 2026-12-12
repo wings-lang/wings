@@ -1,9 +1,11 @@
 use super::{Operation, Register};
 
 pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
-    let (fixed, extra): (_, &[Register]) = match *operation {
-        Operation::Negate(value) | Operation::If(value) => ([Some(value), None], &[]),
-        Operation::While(value, ref exit_values) => ([Some(value), None], exit_values.as_slice()),
+    let (fixed, extra, extra2): (_, &[Register], &[Register]) = match *operation {
+        Operation::Negate(value) | Operation::If(value) => ([Some(value), None], &[], &[]),
+        Operation::While(value, ref exit_values) => {
+            ([Some(value), None], exit_values.as_slice(), &[])
+        }
         Operation::HeadInt(value)
         | Operation::TailInts(value)
         | Operation::HeadRef(value)
@@ -14,15 +16,15 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::StringBytes(value)
         | Operation::StringLen(value)
         | Operation::IntToString(value)
-        | Operation::BoolToString(value) => ([Some(value), None], &[]),
-        Operation::StringAt(value, index) => ([Some(value), Some(index)], &[]),
+        | Operation::BoolToString(value) => ([Some(value), None], &[], &[]),
+        Operation::StringAt(value, index) => ([Some(value), Some(index)], &[], &[]),
         Operation::Else(ref values)
         | Operation::EndIf(ref values)
         | Operation::Loop(ref values)
         | Operation::EndLoop(ref values)
         | Operation::Break(ref values)
-        | Operation::Continue(ref values) => ([None, None], values.as_slice()),
-        Operation::Return { state, reply } => ([Some(state), Some(reply)], &[]),
+        | Operation::Continue(ref values) => ([None, None], values.as_slice(), &[]),
+        Operation::Return { state, reply } => ([Some(state), Some(reply)], &[], &[]),
         Operation::Binary(_, left, right)
         | Operation::Compare(_, left, right)
         | Operation::FillBytes(left, right)
@@ -31,21 +33,21 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::ByteAt(left, right)
         | Operation::ReadI64Be(left, right)
         | Operation::PrependInt(left, right)
-        | Operation::PrependRef(left, right) => ([Some(left), Some(right)], &[]),
+        | Operation::PrependRef(left, right) => ([Some(left), Some(right)], &[], &[]),
         Operation::ReplaceByte(ref arguments) | Operation::ReplaceI64Be(ref arguments) => {
-            ([None, None], arguments.as_slice())
+            ([None, None], arguments.as_slice(), &[])
         }
-        Operation::StringSlice(ref arguments) => ([None, None], arguments.as_slice()),
-        Operation::SendSelf { ref arguments, .. } => ([None, None], arguments),
+        Operation::StringSlice(ref arguments) => ([None, None], arguments.as_slice(), &[]),
+        Operation::SendSelf { ref arguments, .. } => ([None, None], arguments, &[]),
         Operation::SendAfterSelf {
             delay,
             ref arguments,
             ..
-        } => ([Some(delay), None], arguments),
-        Operation::Call { ref arguments, .. } => ([None, None], arguments),
-        Operation::FormatString { ref arguments, .. } => ([None, None], arguments),
-        Operation::RecordNew { ref arguments, .. } => ([None, None], arguments),
-        Operation::RecordField { value, .. } => ([Some(value), None], &[]),
+        } => ([Some(delay), None], arguments, &[]),
+        Operation::Call { ref arguments, .. } => ([None, None], arguments, &[]),
+        Operation::FormatString { ref arguments, .. } => ([None, None], arguments, &[]),
+        Operation::RecordNew { ref arguments, .. } => ([None, None], arguments, &[]),
+        Operation::RecordField { value, .. } => ([Some(value), None], &[], &[]),
         Operation::Send {
             target,
             ref arguments,
@@ -55,7 +57,7 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             target,
             ref arguments,
             ..
-        } => ([Some(target), None], arguments),
+        } => ([Some(target), None], arguments, &[]),
         Operation::SendAfter {
             target,
             delay,
@@ -67,27 +69,33 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             delay,
             ref arguments,
             ..
-        } => ([Some(target), Some(delay)], arguments),
-        Operation::Monitor { target, .. } => ([Some(target), None], &[]),
+        } => ([Some(target), Some(delay)], arguments, &[]),
+        Operation::Monitor { target, .. } => ([Some(target), None], &[], &[]),
         Operation::Hostcall {
             timeout,
             ref arguments,
-        } => ([Some(timeout), None], arguments),
+        } => ([Some(timeout), None], arguments, &[]),
         Operation::Request {
             target,
             timeout,
             ref arguments,
+            ref context,
             ..
         }
         | Operation::RequestActor {
             target,
             timeout,
             ref arguments,
+            ref context,
             ..
-        } => ([Some(target), Some(timeout)], arguments),
-        Operation::CancelRequest(value) => ([Some(value), None], &[]),
-        Operation::Fail(message) => ([message, None], &[]),
-        _ => ([None, None], &[]),
+        } => ([Some(target), Some(timeout)], arguments, context),
+        Operation::CancelRequest(value) => ([Some(value), None], &[], &[]),
+        Operation::Fail(message) => ([message, None], &[], &[]),
+        _ => ([None, None], &[], &[]),
     };
-    fixed.into_iter().flatten().chain(extra.iter().copied())
+    fixed
+        .into_iter()
+        .flatten()
+        .chain(extra.iter().copied())
+        .chain(extra2.iter().copied())
 }

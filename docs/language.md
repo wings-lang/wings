@@ -87,7 +87,7 @@ actor SessionManager {
     }
   }
 
-  on on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
     if let w = worker {
       if dead == w {
         match reason {
@@ -151,12 +151,12 @@ actor SessionManager {
 | `T?` | Nullable optional value | Wraps any value type (including `pid<Actor>?`, `int?`, `str?`, structs, enums); accepts `null` and narrows via `if let x = opt`, `match`, or short-circuit `opt ?? fallback` |
 | `pid` / `pid<Actor>` | Non-null untyped / statically typed process handle | Non-null by default (use `pid<Actor>?` for nullable handles); supports `==` / `!=`; a bare `pid` can be stored, compared and monitored but never messaged |
 | `req` | Request capability | Returned by `.ask`, passed to `on reply` handlers, and supports `.cancel()`. Cannot be sent, compared, or stored in actor state or record fields |
-| `Reply<T>` / `ExitReason` | Built-in completion & monitor enums | `Reply::Ok(T) \| Timeout \| Dead \| Failed \| Cancelled` for `on reply`; `ExitReason::Normal \| Failed \| Cancelled \| Killed` for `monitor` callbacks |
+| `Reply<T>` / `ExitReason` | Built-in completion & monitor enums | `Reply::Ok(T) \| Timeout \| Dead \| Failed \| Cancelled` for `on reply`; `ExitReason::Normal \| Failed \| Cancelled \| Killed` for `on down` callbacks |
 
 ## Reserved Words and Names
 
 - **Hard keywords**: `actor`, `struct`, `enum`, `pub`, `import`, `state`, `on`, `fn`, `let`, `var`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `self`, `spawn`, `null`, `true`, `false`. They cannot be identifiers.
-- **Contextual syntax**: `reply` is a modifier in `on reply <handler>`, but is otherwise a valid identifier. `timeout:` and `then:` are labels in `.ask`, not global keywords. `_` is a discard or wildcard, not a binding.
+- **Contextual syntax**: `reply` and `down` are modifiers in `on reply <handler>` and `on down <handler>`, but are otherwise valid identifiers. `timeout:` and `then:` are labels in `.ask`, not global keywords. `_` is a discard or wildcard, not a binding.
 - **Built-in names**: `int`, `bool`, `str`, `bytes`, `pid`, `req`, `Reply`, and `ExitReason` are reserved as type names; `fail`, `gc`, and `hostcall` are reserved as function names. Such names can still be value bindings: `let gc = 0` does not change what `gc()` calls. Methods like `.ask`, `.tell`, `.send_after`, `.monitor`, and `.cancel` are not global keywords.
 - **Planned declarations**: Keep `supervisor` and its policy fields contextual when declarative supervision lands. Words such as `async` and `await` are not reserved.
 
@@ -182,11 +182,11 @@ actor SessionManager {
 - **Cross-Actor Operations**:
   - `spawn TargetActor()` creates a child actor and returns `pid<TargetActor>`; self-spawning writes the current actor's name (`spawn SelfActor()`), and `self` refers to the current actor, both typed `pid<SelfActor>` so they can always be messaged directly.
   - `target.tell(msg(args...))` enqueues a non-blocking one-way message. The target must be a statically typed `pid<Actor>`: a bare `pid` carries no actor evidence, so `.tell`, `.ask` and `.send_after` on it are rejected at compile time rather than silently resolved against the current actor's handler table. Typed pids widen implicitly into bare `pid` bindings, but bare pids never narrow back into `pid<Actor>`.
-  - `target.ask(msg(args...), timeout: ms, then: on_done)` submits a non-blocking request. Once accepted, completion is delivered to `on reply on_done(id: req, res: Reply<ReplyType>)`. Submission rejection (for example, the target's message quota is exhausted) fails at the call site and does not deliver a callback.
+  - `target.ask(msg(args...), timeout: ms, then: on_done)` (or `then: on_done(ctx_args...)`) submits a non-blocking request. Once accepted, completion is delivered to `on reply on_done(id: req, res: Reply<ReplyType>, ctx_params...)`. Context arguments are evaluated at the call site, carried across the request lifecycle, and delivered on every outcome (`Ok`, `Timeout`, `Dead`, `Failed`, `Cancelled`). Submission rejection (for example, the target's message quota is exhausted) fails at the call site and does not deliver a callback.
   - `==` / `!=` on pid values is symmetric: operands must overlap in either direction (identical types, `null` against any `pid?`, or a typed pid against bare `pid`); pids of two different actors never compare.
 - **Timers, Monitors & Hostcalls**:
   - `target.send_after(delay_ms, msg(args...))` (or `self.send_after(...)` for self-timers) schedules a delayed one-way message.
-  - `target.monitor(on_down_handler)` returns `()`, watches a target actor, and delivers `on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` once if the target has already exited or terminates later.
+  - `target.monitor(on_down_handler)` returns `()`, watches a target actor, and delivers `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` once if the target has already exited or terminates later. Both `on reply` and `on down` are system-only callbacks and cannot be targeted by `.tell`, `.ask`, `.send_after`, or host calls.
   - `hostcall(capability, payload, timeout_ms) -> bytes` invokes an explicitly granted host callback inline on the actor worker. The callback must be bounded and nonblocking; its deadline is cooperative and cannot interrupt native code.
 - **Effect Commit Boundary**: `spawn`, `.tell`, `.ask`, `.send_after`, `.monitor`, and `hostcall` take effect and charge quotas immediately at the call site; if the handler subsequently faults, already-dispatched messages and spawned children are not rolled back (no cross-process distributed transactions).
 
@@ -373,7 +373,7 @@ pub actor SessionManager {
     }
   }
 
-  on on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
     if let current = worker {
       if current == dead {
         worker = null

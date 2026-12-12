@@ -346,6 +346,7 @@ pub(super) struct RequestSlot {
     pub(super) generation: u64,
     pub(super) pending: Option<Pending>,
     pub(super) deadline_key: Option<(u64, u32)>,
+    pub(super) last_retired: Option<(SchedulerPid, u64)>,
 }
 
 pub(super) struct Pending {
@@ -369,6 +370,7 @@ pub(super) struct Completion {
     pub(super) handler: HandlerId,
     pub(super) max_steps: u64,
     pub(super) charge: Reservation,
+    pub(super) context: Option<Box<crate::message_values::CompletionContext>>,
 }
 
 pub(super) fn validate_scalar_module(
@@ -381,7 +383,7 @@ pub(super) fn validate_scalar_module(
         return Err("scheduler handler identity, phase or arguments mismatch".into());
     }
     let meta = handler.fast_meta();
-    if meta.is_completion() {
+    if meta.is_system() {
         return Err("scheduler handler identity, phase or arguments mismatch".into());
     }
     if meta.all_plain_int() && arguments.len() == usize::from(meta.param_count) {
@@ -424,7 +426,7 @@ pub(super) fn validate_checked(
     let schema = handler.schema();
     if actor.stopping
         || !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
-        || schema.is_completion() != system
+        || schema.is_system() != system
     {
         return Err(crate::VmError::Other(
             "scheduler handler identity, phase or arguments mismatch",

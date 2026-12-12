@@ -4,13 +4,13 @@ use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 pub use wings_abi::{MAX_NAME_BYTES, valid_name};
-use wings_abi::{SCALAR_ABI_VERSION, ValueType, host_target};
 
 mod preflight;
 
-pub const FORMAT_VERSION: u32 = 3;
-pub const BUNDLE_FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
+pub const BUNDLE_FORMAT_VERSION: u32 = 4;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -87,21 +87,49 @@ impl BundleManifest {
 #[serde(deny_unknown_fields)]
 pub struct Handler {
     pub name: String,
+    #[serde(default = "default_handler_kind")]
+    pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub reply: Option<ValueType>,
     #[serde(default)]
     pub completion: Option<ValueType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<ValueType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_parameters: Option<Vec<ValueType>>,
 }
 
+fn default_handler_kind() -> HandlerKind {
+    HandlerKind::Message
+}
+
 impl Handler {
+    pub fn resolved_kind(&self) -> HandlerKind {
+        self.kind
+    }
+
     pub fn is_completion(&self) -> bool {
-        self.completion_reply().is_some()
+        self.kind == HandlerKind::Reply
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.kind == HandlerKind::Down
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.kind.is_system()
     }
 
     pub fn completion_reply(&self) -> Option<ValueType> {
-        wings_abi::completion_reply(self.completion, self.reply, &self.parameters)
+        if self.kind != HandlerKind::Reply {
+            return None;
+        }
+        wings_abi::completion_reply_with_context(
+            self.completion,
+            self.reply,
+            &self.parameters,
+            self.context.len(),
+        )
     }
 
     fn validate_source_parameters(
@@ -226,17 +254,15 @@ impl Manifest {
         if !valid_name(&self.process) || self.handlers.len() > 128 {
             return Err("invalid process name or handler count".into());
         }
-        if self.state == ValueType::RequestId {
-            return Err("RequestId state is not supported".into());
-        }
         if self.handlers.iter().any(|handler| {
             handler.reply == Some(ValueType::RequestId)
-                || handler
-                    .parameters
-                    .iter()
-                    .any(|(_, ty)| *ty == ValueType::RequestId && !handler.is_completion())
+                || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
+                    *ty == ValueType::RequestId && !(handler.kind == HandlerKind::Reply && idx == 0)
+                })
         }) {
-            return Err("RequestId is only allowed in completion events".into());
+            return Err(
+                "RequestId is only allowed as the first parameter of Reply handlers".into(),
+            );
         }
         let mut names = HashSet::new();
         for handler in &self.handlers {
@@ -252,25 +278,84 @@ impl Manifest {
                     return Err("invalid or duplicate parameter name".into());
                 }
             }
-            if let Some(ValueType::RecordRef(schema)) = handler.completion {
-                if handler.reply.is_some()
-                    || handler.parameters.len() < 2
-                    || handler.parameters[0].1 != ValueType::RequestId
-                    || handler.parameters[1].1 != ValueType::Int
-                {
-                    return Err("invalid named record completion signature".into());
+            match handler.kind {
+                HandlerKind::Message => {
+                    if handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                    {
+                        return Err("invalid Message handler metadata".into());
+                    }
                 }
-                let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
-                if handler.parameters.len() != expansion.count + 2
-                    || handler.parameters[2..]
+                HandlerKind::Request => {
+                    if handler.reply.is_none()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                    {
+                        return Err("invalid Request handler metadata".into());
+                    }
+                }
+                HandlerKind::Down => {
+                    if handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                        || handler.source_parameters.is_some()
+                        || handler.parameters.len() != 2
+                        || handler.parameters[0].1 != ValueType::Pid
+                        || handler.parameters[1].1 != ValueType::Int
+                    {
+                        return Err("invalid Down handler signature".into());
+                    }
+                }
+                HandlerKind::Reply => {
+                    if handler.reply.is_some() || handler.source_parameters.is_some() {
+                        return Err("invalid Reply handler metadata".into());
+                    }
+                    if handler
+                        .context
                         .iter()
-                        .zip(&expansion.fields[..expansion.count])
-                        .any(|((_, actual), expected)| actual != expected)
-                {
-                    return Err("named record completion fields do not match its schema".into());
+                        .any(|ty| !wings_abi::is_supported_context_type(*ty))
+                    {
+                        return Err("unsupported Reply handler context type".into());
+                    }
+                    let ctx_len = handler.context.len();
+                    if let Some(ValueType::RecordRef(schema)) = handler.completion {
+                        if handler.parameters.len() < 2 + ctx_len
+                            || handler.parameters[0].1 != ValueType::RequestId
+                            || handler.parameters[1].1 != ValueType::Int
+                        {
+                            return Err("invalid named record completion signature".into());
+                        }
+                        let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                        if handler.parameters.len() != expansion.count + 2 + ctx_len
+                            || handler.parameters[2..2 + expansion.count]
+                                .iter()
+                                .zip(&expansion.fields[..expansion.count])
+                                .any(|((_, actual), expected)| actual != expected)
+                            || handler.parameters[2 + expansion.count..]
+                                .iter()
+                                .zip(&handler.context)
+                                .any(|((_, actual), expected)| actual != expected)
+                        {
+                            return Err(
+                                "named record completion fields do not match its schema".into()
+                            );
+                        }
+                    } else if handler.completion.is_some() {
+                        return Err(
+                            "explicit completion metadata is reserved for named records".into()
+                        );
+                    } else {
+                        if handler.completion_reply().is_none()
+                            || handler.parameters[3..]
+                                .iter()
+                                .zip(&handler.context)
+                                .any(|((_, actual), expected)| actual != expected)
+                        {
+                            return Err("invalid Reply handler signature".into());
+                        }
+                    }
                 }
-            } else if handler.completion.is_some() {
-                return Err("explicit completion metadata is reserved for named records".into());
             }
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
                 wings_abi::expand_record_schema(&self.records, schema)?;

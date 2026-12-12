@@ -372,8 +372,8 @@ impl ScalarProcess {
             return Err("handler ID belongs to a different module".into());
         }
         let schema = handler.schema();
-        if schema.is_completion() != system {
-            return Err("completion events require the worker system path".into());
+        if schema.is_system() != system {
+            return Err("system event handlers require the worker system path".into());
         }
         message_values::validate_message_payload(
             &schema.parameters,

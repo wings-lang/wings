@@ -25,7 +25,7 @@ pub(crate) fn fold_constants(function: &mut Function) {
                 known[index] = Some(value);
                 None
             }
-            Operation::NullPid => {
+            Operation::NullPid | Operation::NullRequestId => {
                 known[index] = Some(0);
                 None
             }

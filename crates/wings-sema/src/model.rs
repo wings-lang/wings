@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use wings_source::{Diagnostic, Span};
 use wings_syntax::Parse;
+pub use wings_syntax::ast::HandlerKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -29,9 +30,21 @@ pub enum Type {
     Message {
         parameters: Vec<(String, Type)>,
         reply: Option<Box<Type>>,
-        is_reply: bool,
+        kind: HandlerKind,
     },
     Unknown,
+}
+
+impl Type {
+    pub fn contains_request_id(&self) -> bool {
+        match self {
+            Self::RequestId => true,
+            Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
+                inner.contains_request_id()
+            }
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Type {
@@ -66,7 +79,7 @@ impl std::fmt::Display for Type {
             Self::Message {
                 parameters,
                 reply,
-                is_reply,
+                kind,
             } => {
                 formatter.write_str("(")?;
                 for (index, (name, ty)) in parameters.iter().enumerate() {
@@ -76,12 +89,17 @@ impl std::fmt::Display for Type {
                     write!(formatter, "{name}: {ty}")?;
                 }
                 formatter.write_str(")")?;
-                if *is_reply {
-                    formatter.write_str(" (reply)")
-                } else if let Some(ty) = reply {
-                    write!(formatter, " -> {ty}")
-                } else {
-                    formatter.write_str(" (one-way)")
+                match kind {
+                    HandlerKind::Reply => formatter.write_str(" (reply)"),
+                    HandlerKind::Down => formatter.write_str(" (down)"),
+                    HandlerKind::Request => {
+                        if let Some(ty) = reply {
+                            write!(formatter, " -> {ty}")
+                        } else {
+                            formatter.write_str(" (request)")
+                        }
+                    }
+                    HandlerKind::Message => formatter.write_str(" (one-way)"),
                 }
             }
             Self::Unknown => formatter.write_str("unknown"),
@@ -151,13 +169,12 @@ pub enum TypeDeclKind {
 }
 
 /// A handler's resolved signature: parameter names with types in declaration
-/// order, the reply type when declared, and whether this is an `on reply`
-/// completion handler.
+/// order, the reply type when declared, and its explicit entry kind.
 #[derive(Clone, Debug)]
 pub struct HandlerSignature {
     pub parameters: Vec<(String, Type)>,
     pub reply: Option<Type>,
-    pub is_reply: bool,
+    pub kind: HandlerKind,
 }
 
 /// A managed function's resolved signature.
@@ -204,7 +221,6 @@ pub struct Analysis {
     /// `optional_expr_types`: lowering coerces every branch of `if`/`match`
     /// expressions into this single record schema.
     pub reply_expr_types: HashMap<(usize, usize), Type>,
-    pub monitor_handlers: std::collections::HashSet<(String, String)>,
 }
 
 impl Analysis {

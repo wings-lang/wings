@@ -191,11 +191,15 @@ pub(super) fn collect_assigned_expr(
             target,
             arguments,
             timeout,
+            then_args,
             ..
         } => {
             collect_assigned_expr(target, shadowed, out);
             collect_assigned_expr(timeout, shadowed, out);
             for arg in arguments {
+                collect_assigned_expr(arg, shadowed, out);
+            }
+            for arg in then_args {
                 collect_assigned_expr(arg, shadowed, out);
             }
         }

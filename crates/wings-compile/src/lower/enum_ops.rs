@@ -41,7 +41,7 @@ impl Lowerer<'_> {
                     },
                 )
             }
-            ValueType::RequestId => Err("request capabilities cannot have default values".into()),
+            ValueType::RequestId => self.push(ValueType::RequestId, Operation::NullRequestId),
         }
     }
 
@@ -253,6 +253,9 @@ impl Lowerer<'_> {
             if target_ty == ValueType::Pid {
                 return Ok(reg);
             }
+            if target_ty == ValueType::RequestId {
+                return self.push(ValueType::RequestId, Operation::NullRequestId);
+            }
             if let Some(inner_vty) = self.opt_inner_type(target_ty) {
                 let ValueType::RecordRef(schema) = target_ty else {
                     unreachable!();
@@ -294,6 +297,12 @@ impl Lowerer<'_> {
                 ValueType::Bool,
                 Operation::Compare(Comparison::Equal, reg, null_reg),
             )
+        } else if ty == ValueType::RequestId {
+            let null_reg = self.push(ValueType::RequestId, Operation::NullRequestId)?;
+            self.push(
+                ValueType::Bool,
+                Operation::Compare(Comparison::Equal, reg, null_reg),
+            )
         } else if self.null_regs.contains(&reg) {
             self.push(ValueType::Bool, Operation::Constant(1))
         } else if self.opt_inner_type(ty).is_some() {
@@ -322,6 +331,12 @@ impl Lowerer<'_> {
                 ValueType::Bool,
                 Operation::Compare(Comparison::NotEqual, reg, null_reg),
             )
+        } else if ty == ValueType::RequestId {
+            let null_reg = self.push(ValueType::RequestId, Operation::NullRequestId)?;
+            self.push(
+                ValueType::Bool,
+                Operation::Compare(Comparison::NotEqual, reg, null_reg),
+            )
         } else if self.null_regs.contains(&reg) {
             self.push(ValueType::Bool, Operation::Constant(0))
         } else if self.opt_inner_type(ty).is_some() {
@@ -339,7 +354,7 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_opt_unwrap(&mut self, reg: Register) -> Result<Register, String> {
         let ty = self.instructions[reg].ty;
-        if ty == ValueType::Pid {
+        if ty == ValueType::Pid || ty == ValueType::RequestId {
             Ok(reg)
         } else if let Some(inner_vty) = self.opt_inner_type(ty) {
             self.push(

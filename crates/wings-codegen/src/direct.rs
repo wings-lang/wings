@@ -60,6 +60,7 @@ pub(super) fn summarize_direct_function(
         match instruction.operation {
             Operation::Constant(_)
             | Operation::NullPid
+            | Operation::NullRequestId
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)

@@ -172,9 +172,11 @@ fn main() {
         push(&mut instructions, ValueType::Unit, Operation::Collect);
         program.handlers.push(Handler {
             name: name.into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: Vec::new(),
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
             function: Function {
                 instructions,

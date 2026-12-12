@@ -470,11 +470,7 @@ fn type_resolution_rejects_req_unit_and_never_inside_containers() {
         "T002",
         "type '()' cannot be optional",
     );
-    assert_error(
-        "actor P { state x: req? = null on ping {} }",
-        "T002",
-        "type 'req' cannot be optional",
-    );
+    checked("actor P { state x: req? = null on ping {} }");
 }
 
 #[test]

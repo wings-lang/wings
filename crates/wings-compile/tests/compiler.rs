@@ -621,7 +621,7 @@ fn check_accepts_nullable_pid_state_and_messaging_matrix() {
       }
 
       on twice_it(v: int) -> int { twice(v) }
-      on on_down(dead: pid, reason: ExitReason) {
+      on down on_down(dead: pid, reason: ExitReason) {
         count = match reason {
           ExitReason::Normal => 0,
           _ => 1,

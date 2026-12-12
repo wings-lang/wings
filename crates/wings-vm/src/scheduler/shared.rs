@@ -86,7 +86,7 @@ impl Shared {
                     }
                     let handler = module.handler_by_index(effect.handler)?;
                     let schema = handler.schema();
-                    if schema.is_completion()
+                    if !schema.is_down()
                         || schema.reply.is_some()
                         || schema.parameters.len() != 2
                         || schema.parameters[0].1 != wings_abi::ValueType::Pid
@@ -337,7 +337,7 @@ impl Shared {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         };
         let schema = handler.schema();
-        if schema.is_completion() || schema.reply.is_some() {
+        if schema.is_system() || schema.reply.is_some() {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         }
         let arguments = effect.arguments.as_slice();

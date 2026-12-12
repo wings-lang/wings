@@ -696,11 +696,11 @@ fn reply_handler_detection_requires_a_following_identifier() {
     );
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let handlers = &parsed.program.actors[0].handlers;
-    assert!(handlers[0].is_reply);
+    assert_eq!(handlers[0].kind, wings_syntax::ast::HandlerKind::Reply);
     assert_eq!(handlers[0].name.text, "done");
     // `on reply(...)` parses as a plain handler named `reply`, since no
     // second identifier follows the word.
-    assert!(!handlers[1].is_reply);
+    assert_eq!(handlers[1].kind, wings_syntax::ast::HandlerKind::Message);
     assert_eq!(handlers[1].name.text, "reply");
 }
 

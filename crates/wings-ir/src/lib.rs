@@ -1,4 +1,4 @@
-use wings_abi::{MAX_SHADOW_ROOTS, ValueType};
+use wings_abi::{HandlerKind, MAX_SHADOW_ROOTS, ValueType};
 
 mod root_plan;
 
@@ -96,6 +96,7 @@ pub enum Operation {
         arguments: Vec<Register>,
     },
     NullPid,
+    NullRequestId,
     SelfPid,
     SpawnSelf,
     SpawnActor(usize),
@@ -137,6 +138,7 @@ pub enum Operation {
         callback: usize,
         timeout: Register,
         arguments: Vec<Register>,
+        context: Vec<Register>,
     },
     RequestActor {
         target: Register,
@@ -145,6 +147,7 @@ pub enum Operation {
         callback: usize,
         timeout: Register,
         arguments: Vec<Register>,
+        context: Vec<Register>,
     },
     CancelRequest(Register),
     Call {
@@ -206,26 +209,45 @@ pub struct Function {
 #[derive(Clone, Debug)]
 pub struct Handler {
     pub name: String,
+    pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub source_parameters: Option<Vec<ValueType>>,
     pub reply: Option<ValueType>,
     pub completion: Option<ValueType>,
+    pub context: Vec<ValueType>,
     pub function: Function,
 }
 
 impl Handler {
     pub fn is_completion(&self) -> bool {
-        self.completion_reply().is_some()
+        self.kind == HandlerKind::Reply
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.kind == HandlerKind::Down
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.kind.is_system()
     }
 
     pub fn completion_reply(&self) -> Option<ValueType> {
-        wings_abi::completion_reply(self.completion, self.reply, &self.parameters)
+        if self.kind != HandlerKind::Reply {
+            return None;
+        }
+        wings_abi::completion_reply_with_context(
+            self.completion,
+            self.reply,
+            &self.parameters,
+            self.context.len(),
+        )
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct ExternalHandler {
     pub name: String,
+    pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub reply: Option<ValueType>,
 }

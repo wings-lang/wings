@@ -114,6 +114,9 @@ pub const KEYWORDS: &[(&str, TokenKind)] = &[
 /// Contextual modifier in `on reply <name>`; otherwise an identifier.
 pub const REPLY_MODIFIER: &str = "reply";
 
+/// Contextual modifier in `on down <name>`; otherwise an identifier.
+pub const DOWN_MODIFIER: &str = "down";
+
 /// Whether `name` scans as one identifier token under the lexer's Unicode
 /// rules and is not a hard keyword.
 pub fn is_valid_identifier(name: &str) -> bool {

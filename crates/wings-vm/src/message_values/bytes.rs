@@ -30,6 +30,8 @@ pub(crate) struct BytePayload {
     reply: Option<crate::BytesReply>,
     record_reply: Option<crate::RecordReply>,
     completion: bool,
+    context_offset: u8,
+    context: Option<Box<BytePayload>>,
 }
 
 impl BytePayload {
@@ -48,6 +50,8 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            context_offset: 0,
+            context: None,
         };
         &EMPTY
     }
@@ -79,6 +83,8 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            context_offset: 0,
+            context: None,
         })
     }
 
@@ -114,6 +120,8 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            context_offset: 0,
+            context: None,
         })
     }
 
@@ -209,6 +217,8 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            context_offset: 0,
+            context: None,
         })
     }
 
@@ -256,6 +266,24 @@ impl BytePayload {
         payload
     }
 
+    pub(crate) fn attach_context(&mut self, offset: usize, context: Box<BytePayload>) {
+        if context.mask == 0 {
+            return;
+        }
+        debug_assert!(offset < 64);
+        self.completion = true;
+        self.mask |= context.mask << offset;
+        self.string_mask |= context.string_mask << offset;
+        self.shared_mask |= context.shared_mask << offset;
+        self.validated_utf8_mask |= context.validated_utf8_mask << offset;
+        self.context_offset = offset as u8;
+        self.context = Some(context);
+    }
+
+    pub(crate) fn take_context(&mut self) -> Option<Box<BytePayload>> {
+        self.context.take()
+    }
+
     pub(crate) fn as_slice(&self) -> &[u8] {
         self.shared
             .as_deref()
@@ -266,6 +294,12 @@ impl BytePayload {
 
     #[inline]
     pub(crate) fn shared_entry_at(&self, index: usize) -> Option<(&Arc<[u8]>, Option<usize>)> {
+        if let Some(ctx) = &self.context {
+            let offset = usize::from(self.context_offset);
+            if index >= offset {
+                return ctx.shared_entry_at(index - offset);
+            }
+        }
         if let Some(reply) = &self.reply {
             return (index == 2).then(|| reply.shared_entry()).flatten();
         }
@@ -294,6 +328,12 @@ impl BytePayload {
     /// even though `shared_entry_at` still serves the segment's own count.
     #[inline]
     pub(crate) fn inline_char_len(&self, index: usize) -> Option<usize> {
+        if let Some(ctx) = &self.context {
+            let offset = usize::from(self.context_offset);
+            if index >= offset {
+                return ctx.inline_char_len(index - offset);
+            }
+        }
         if let Some(reply) = &self.reply {
             return (index == 2)
                 .then(|| reply.char_len())
@@ -313,6 +353,12 @@ impl BytePayload {
 
     #[inline]
     pub(crate) fn segment_slice(&self, index: usize, encoded_arg: i64) -> &[u8] {
+        if let Some(ctx) = &self.context {
+            let offset = usize::from(self.context_offset);
+            if index >= offset {
+                return ctx.segment_slice(index - offset, encoded_arg);
+            }
+        }
         if let Some((shared, _)) = self.shared_entry_at(index) {
             return shared.as_ref();
         }
@@ -336,6 +382,7 @@ impl BytePayload {
             && self.reply.is_none()
             && self.record_reply.is_none()
             && !self.completion
+            && self.context.is_none()
     }
 
     pub(crate) fn valid(&self, arguments: &[i64], expected_mask: u64) -> bool {
@@ -357,42 +404,68 @@ impl BytePayload {
             {
                 return false;
             }
+            let (reply_args, reply_mask, reply_string_mask, reply_shared_mask) =
+                if let Some(ctx) = &self.context {
+                    let offset = usize::from(self.context_offset);
+                    if offset > arguments.len() || offset >= 64 {
+                        return false;
+                    }
+                    if !ctx.valid(&arguments[offset..], expected_mask >> offset) {
+                        return false;
+                    }
+                    let low = (1u64 << offset) - 1;
+                    if (self.string_mask >> offset) != ctx.string_mask
+                        || (self.shared_mask >> offset) != ctx.shared_mask
+                    {
+                        return false;
+                    }
+                    (
+                        &arguments[..offset],
+                        self.mask & low,
+                        self.string_mask & low,
+                        self.shared_mask & low,
+                    )
+                } else {
+                    (arguments, self.mask, self.string_mask, self.shared_mask)
+                };
             if let Some(reply) = &self.reply {
                 if self.record_reply.is_some()
-                    || self.mask != 4
-                    || self.shared_mask != 0
-                    || !matches!(self.string_mask, 0 | 4)
+                    || reply_mask != 4
+                    || reply_shared_mask != 0
+                    || !matches!(reply_string_mask, 0 | 4)
                     || reply.as_slice().len() > MAX_MESSAGE_BYTES
                 {
                     return false;
                 }
-                let Some(&arg2) = arguments.get(2) else {
+                let Some(&arg2) = reply_args.get(2) else {
                     return false;
                 };
                 return ListPayload::segment(arg2) == (0, reply.as_slice().len());
             }
             if let Some(rec) = &self.record_reply {
-                if self.mask != rec.bytes_mask() << 2
-                    || self.string_mask != rec.string_mask() << 2
-                    || self.shared_mask != rec.shared_mask() << 2
-                    || arguments.len() < 2
+                if reply_mask != rec.bytes_mask() << 2
+                    || reply_string_mask != rec.string_mask() << 2
+                    || reply_shared_mask != rec.shared_mask() << 2
+                    || reply_args.len() < 2
                 {
                     return false;
                 }
-                return rec.payload_bytes().valid(&arguments[2..], rec.bytes_mask());
+                return rec
+                    .payload_bytes()
+                    .valid(&reply_args[2..], rec.bytes_mask());
             }
             // Empty failed/timed-out completion: all masked segments must be `(0, 0)`.
-            if self.shared_mask != 0 {
+            if reply_shared_mask != 0 {
                 return false;
             }
-            for (index, &argument) in arguments.iter().enumerate() {
-                if (self.mask & (1u64 << index)) != 0 && ListPayload::segment(argument) != (0, 0) {
+            for (index, &argument) in reply_args.iter().enumerate() {
+                if (reply_mask & (1u64 << index)) != 0 && ListPayload::segment(argument) != (0, 0) {
                     return false;
                 }
             }
             return true;
         }
-        if self.reply.is_some() || self.record_reply.is_some() {
+        if self.reply.is_some() || self.record_reply.is_some() || self.context.is_some() {
             return false;
         }
         match (

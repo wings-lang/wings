@@ -426,6 +426,7 @@ pub(super) fn try_compile_inline_body(
             Operation::PhiValue(_) => unreachable!("phi values are consumed with owner op"),
             Operation::Constant(_)
             | Operation::NullPid
+            | Operation::NullRequestId
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)

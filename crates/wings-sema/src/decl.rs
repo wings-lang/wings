@@ -180,7 +180,7 @@ impl Checker {
                     let mut resolved = Vec::with_capacity(types.len());
                     for ty_expr in types {
                         let ty = self.resolve_type(ty_expr);
-                        if ty == Type::RequestId {
+                        if ty.contains_request_id() {
                             self.error(
                                 "T019",
                                 "request capabilities (req) cannot be stored in enum variants",
@@ -215,7 +215,7 @@ impl Checker {
                             self.error("T004", "duplicate enum variant field", field.name.span);
                         }
                         let ty = self.resolve_type(&field.ty);
-                        if ty == Type::RequestId {
+                        if ty.contains_request_id() {
                             self.error(
                                 "T019",
                                 "request capabilities (req) cannot be stored in enum variants",

@@ -87,7 +87,7 @@ impl Checker {
                 self.error("T004", "duplicate struct field", field.name.span);
             }
             let ty = self.resolve_type(&field.ty);
-            if ty == Type::RequestId {
+            if ty.contains_request_id() {
                 self.error(
                     "T019",
                     "request capabilities (req) cannot be stored in struct fields",
@@ -328,7 +328,7 @@ impl Checker {
             TypeKind::Unit => Type::Unit,
             TypeKind::List(inner) => {
                 let elem = self.resolve_type_at(inner, depth + 1);
-                if matches!(elem, Type::RequestId | Type::Never) {
+                if elem.contains_request_id() || matches!(elem, Type::Never) {
                     self.error(
                         "T002",
                         format!("type '{elem}' cannot be stored in a list"),
@@ -403,7 +403,7 @@ impl Checker {
             }
             TypeKind::Reply(inner_expr) => {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
-                if matches!(inner, Type::RequestId | Type::Never) {
+                if inner.contains_request_id() || matches!(inner, Type::Never) {
                     self.error(
                         "T002",
                         format!("type '{inner}' cannot be inside Reply<T>"),
@@ -425,7 +425,7 @@ impl Checker {
                         );
                         Type::Unknown
                     }
-                    Type::Unit | Type::RequestId | Type::Never => {
+                    Type::Unit | Type::Never => {
                         self.error(
                             "T002",
                             format!("type '{inner}' cannot be optional"),
@@ -539,10 +539,10 @@ impl Checker {
             (Type::List(a), Type::List(b)) => {
                 Type::List(Box::new(self.join_branch_types(a, b, span)))
             }
-            (Type::Null, other) if !matches!(other, Type::Unit | Type::RequestId | Type::Null) => {
+            (Type::Null, other) if !matches!(other, Type::Unit | Type::Null) => {
                 Type::Optional(Box::new(other.clone()))
             }
-            (other, Type::Null) if !matches!(other, Type::Unit | Type::RequestId | Type::Null) => {
+            (other, Type::Null) if !matches!(other, Type::Unit | Type::Null) => {
                 Type::Optional(Box::new(other.clone()))
             }
             (Type::Optional(a), Type::Optional(b)) => {

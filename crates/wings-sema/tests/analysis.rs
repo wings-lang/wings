@@ -170,11 +170,6 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
             "T005",
             "expected int",
         ),
-        (
-            "let id = self.ask(read, timeout: 10, then: done); let same = id == id",
-            "T015",
-            "cannot be compared",
-        ),
     ] {
         let src = format!(
             "actor P {{ state n = 0; on test_it {{ {body}; () }} on add(v: int) {{ n = v }} on read -> int => n; on reply done(id: req, val: Reply<int>) {{}} }}"
@@ -189,7 +184,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
         "actor P { fn create() -> pid => spawn P() }",
         "actor P { fn cancel_it(id: req) => id.cancel() }",
         "actor P { fn delay_it() { self.send_after(10, add) } on add {} }",
-        "actor P { fn watch_it(p: pid) { p.monitor(down) } on down(p: pid, r: ExitReason) {} }",
+        "actor P { fn watch_it(p: pid) { p.monitor(on_down) } on down on_down(p: pid, r: ExitReason) {} }",
     ] {
         assert_error(src, "T018", "handlers");
     }
@@ -226,7 +221,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
             w.send_after(10, ping(1))
             let _ = w.ask(bind(self), timeout: 100, then: on_bound)
           }
-          on on_down(dead: pid<Worker>, reason: ExitReason) {
+          on down on_down(dead: pid<Worker>, reason: ExitReason) {
             if let w = worker {
               if dead == w {
                 worker = null
@@ -379,7 +374,7 @@ fn naming_conventions_and_type_display_are_consistent() {
             Type::Message {
                 parameters: vec![],
                 reply: None,
-                is_reply: false,
+                kind: wings_sema::HandlerKind::Message,
             },
             "() (one-way)",
         ),
@@ -387,7 +382,7 @@ fn naming_conventions_and_type_display_are_consistent() {
             Type::Message {
                 parameters: vec![],
                 reply: Some(Box::new(Type::Unit)),
-                is_reply: false,
+                kind: wings_sema::HandlerKind::Request,
             },
             "() -> ()",
         ),
@@ -395,7 +390,7 @@ fn naming_conventions_and_type_display_are_consistent() {
             Type::Message {
                 parameters: vec![("by".into(), Type::Int), ("enabled".into(), Type::Bool)],
                 reply: Some(Box::new(Type::Int)),
-                is_reply: false,
+                kind: wings_sema::HandlerKind::Request,
             },
             "(by: int, enabled: bool) -> int",
         ),
@@ -407,7 +402,7 @@ fn naming_conventions_and_type_display_are_consistent() {
                     ("value".into(), Type::Int),
                 ],
                 reply: None,
-                is_reply: true,
+                kind: wings_sema::HandlerKind::Reply,
             },
             "(id: req, status: int, value: int) (reply)",
         ),

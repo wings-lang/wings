@@ -105,6 +105,39 @@ pub(crate) fn validate_scalar_arguments(
     Ok(())
 }
 
+pub(crate) struct CompletionContext {
+    pub(crate) arguments: MessageArguments,
+    pub(crate) bytes: BytePayload,
+}
+
+pub(crate) fn validate_context_payload(
+    types: &[ValueType],
+    arguments: &[i64],
+    bytes: &BytePayload,
+) -> Result<(), &'static str> {
+    if arguments.len() != types.len() || arguments.len() > MAX_ARGUMENTS {
+        return Err("completion context argument count mismatch");
+    }
+    let mut expected_bytes = 0u64;
+    let mut expected_strings = 0u64;
+    for (index, (value, ty)) in arguments.iter().zip(types).enumerate() {
+        match ty {
+            ValueType::BytesRef => expected_bytes |= 1u64 << index,
+            ValueType::StringRef => {
+                expected_bytes |= 1u64 << index;
+                expected_strings |= 1u64 << index;
+            }
+            ValueType::Pid if *value >= 0 => {}
+            ValueType::Int | ValueType::Bool if ty.accepts(*value) => {}
+            _ => return Err("completion context argument mismatch"),
+        }
+    }
+    if !bytes.valid(arguments, expected_bytes) || bytes.string_mask != expected_strings {
+        return Err("completion context reference payload mismatch");
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_message_payload(
     parameters: &[(String, ValueType)],
     arguments: &[i64],

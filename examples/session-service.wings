@@ -74,7 +74,7 @@ actor SessionManager {
     }
   }
 
-  on on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
     if let w = worker {
       if dead == w {
         match reason {

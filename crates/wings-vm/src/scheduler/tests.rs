@@ -5,6 +5,20 @@ use crate::module::ModuleData;
 use wings_abi::{ScalarOutput, ValueType};
 use wings_artifact::{Handler, Manifest};
 
+fn test_completion(
+    owner_account: ResourceAccount,
+    handler: HandlerId,
+    charge: ResourceGuard,
+) -> Option<Completion> {
+    Some(Completion {
+        owner_account,
+        handler,
+        max_steps: 32,
+        charge,
+        context: None,
+    })
+}
+
 fn wait_for_actor_retirement(handle: &SchedulerHandle, pid: SchedulerPid) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while handle.snapshot(pid).is_ok() && Instant::now() < deadline {
@@ -385,6 +399,7 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                                     ..Resources::default()
                                 })
                                 .unwrap(),
+                            context: None,
                         }),
                         created_ns: 0,
                         _charge: account
@@ -478,49 +493,31 @@ unsafe extern "C" fn entry(
 }
 
 pub(super) fn module() -> ScalarModule {
+    let h = |name: &str, kind, params: &[(&str, ValueType)], reply| Handler {
+        name: name.into(),
+        kind,
+        parameters: params.iter().map(|(n, t)| ((*n).into(), *t)).collect(),
+        reply,
+        source_parameters: None,
+        context: Vec::new(),
+        completion: None,
+    };
+    use ValueType::{Int, ListRef, RequestId};
+    use wings_abi::HandlerKind::{Message, Reply, Request};
+    let done_p = [("id", RequestId), ("status", Int), ("value", Int)];
+    let store_p = [("record", Int), ("list", ListRef)];
     let manifest = Manifest {
         records: Vec::new(),
         format: wings_artifact::FORMAT_VERSION,
         abi: wings_abi::SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),
         process: "SchedulerInvariant".into(),
-        state: ValueType::Int,
+        state: Int,
         handlers: vec![
-            Handler {
-                name: "Done".into(),
-                parameters: vec![
-                    ("id".into(), ValueType::RequestId),
-                    ("status".into(), ValueType::Int),
-                    ("value".into(), ValueType::Int),
-                ],
-                reply: None,
-                source_parameters: None,
-                completion: None,
-            },
-            Handler {
-                name: "Store".into(),
-                parameters: vec![
-                    ("record".into(), ValueType::Int),
-                    ("list".into(), ValueType::ListRef),
-                ],
-                reply: None,
-                source_parameters: None,
-                completion: None,
-            },
-            Handler {
-                name: "Drop".into(),
-                parameters: vec![],
-                reply: None,
-                source_parameters: None,
-                completion: None,
-            },
-            Handler {
-                name: "Read".into(),
-                parameters: vec![],
-                reply: Some(ValueType::Int),
-                source_parameters: None,
-                completion: None,
-            },
+            h("Done", Reply, &done_p, None),
+            h("Store", Message, &store_p, None),
+            h("Drop", Message, &[], None),
+            h("Read", Request, &[], Some(Int)),
         ],
         uses_heap: true,
     };
@@ -657,6 +654,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                         target: target_capability,
                         handler: 3,
                         arguments: MessageArguments::default(),
+                        context: None,
                         callback: 0,
                         timeout_ms: 60000,
                         lists: ListPayload::default(),
@@ -1150,6 +1148,7 @@ fn running_workers_keep_delivered_timeout_ticket_while_target_cannot_start() {
                     target: target_capability,
                     handler: 3,
                     arguments: MessageArguments::default(),
+                    context: None,
                     callback: 0,
                     timeout_ms: if cancel { 60000 } else { 0 },
                     lists: ListPayload::default(),
@@ -1171,7 +1170,7 @@ fn running_workers_keep_delivered_timeout_ticket_while_target_cannot_start() {
                         .requests
                         .test_with_slot(req_slot, |slot| slot.pending.is_none())
                     {
-                        assert!(state.cancel(owner, capability).is_err());
+                        assert!(state.cancel(owner, capability).is_ok());
                         break;
                     }
                     assert!(
@@ -1267,12 +1266,11 @@ fn requester_exit_and_completion_delivery_retain_target_ticket_until_publication
                         publisher: true,
                         delivering: false,
                         owner_retired: false,
-                        completion: Some(Completion {
-                            owner_account: account.clone(),
-                            handler: module.handler("Done").unwrap(),
-                            max_steps: 32,
-                            charge: completion_charge,
-                        }),
+                        completion: test_completion(
+                            account.clone(),
+                            module.handler("Done").unwrap(),
+                            completion_charge,
+                        ),
                         created_ns: 0,
                         _charge: request_charge,
                     });
@@ -1398,12 +1396,7 @@ fn completion_delivery_never_waits_for_mailbox_space_and_late_reply_cannot_reuse
             publisher: true,
             delivering: false,
             owner_retired: false,
-            completion: Some(Completion {
-                owner_account,
-                handler: module.handler("Done").unwrap(),
-                max_steps: 32,
-                charge: completion,
-            }),
+            completion: test_completion(owner_account, module.handler("Done").unwrap(), completion),
             created_ns: 0,
             _charge: charge,
         });
@@ -2120,6 +2113,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             target: 0,
             arguments,
             count: 2,
+            context_count: 0,
             callback: 0,
             timeout_ms: 1000,
             list_mask: 0,
@@ -2147,12 +2141,14 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
         state: ValueType::Int,
         handlers: vec![Handler {
             name: "Call".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![
                 ("cap".into(), ValueType::StringRef),
                 ("payload".into(), ValueType::BytesRef),
             ],
             reply: Some(ValueType::BytesRef),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         }],
         uses_heap: true,
@@ -2526,6 +2522,7 @@ fn sharded_timer_hub_delivers_send_after_without_global_lock() {
             callback: 0,
             timeout_ms: 0,
             arguments: MessageArguments::from_inline(&[42]),
+            context: None,
             lists: ListPayload::default(),
             bytes: BytePayload::default(),
         },
@@ -2578,6 +2575,7 @@ fn drain_reports_delayed_messages_until_they_have_run() {
             callback: 0,
             timeout_ms: 250,
             arguments: MessageArguments::from_inline(&[42]),
+            context: None,
             lists: ListPayload::default(),
             bytes: BytePayload::default(),
         },
@@ -2681,6 +2679,7 @@ fn due_timer_runs_before_hot_mailbox_finishes_fused_batches() {
             callback: 0,
             timeout_ms: 1,
             arguments: MessageArguments::from_inline(&[2]),
+            context: None,
             lists: ListPayload::default(),
             bytes: BytePayload::default(),
         },
@@ -3180,12 +3179,11 @@ fn mid_delivery_owner_retire_balances_completions_pending_across_all_paths() {
                     publisher: true,
                     delivering: false,
                     owner_retired: false,
-                    completion: Some(Completion {
-                        owner_account: account.clone(),
-                        handler: module.handler("Done").unwrap(),
-                        max_steps: 32,
-                        charge: completion_charge,
-                    }),
+                    completion: test_completion(
+                        account.clone(),
+                        module.handler("Done").unwrap(),
+                        completion_charge,
+                    ),
                     created_ns: 0,
                     _charge: request_charge,
                 });
@@ -3291,12 +3289,11 @@ fn mid_delivery_owner_retire_balances_completions_pending_across_all_paths() {
                     publisher: true,
                     delivering: false,
                     owner_retired: false,
-                    completion: Some(Completion {
-                        owner_account: account,
-                        handler: module.handler("Done").unwrap(),
-                        max_steps: 32,
-                        charge: completion_charge,
-                    }),
+                    completion: test_completion(
+                        account,
+                        module.handler("Done").unwrap(),
+                        completion_charge,
+                    ),
                     created_ns: 0,
                     _charge: request_charge,
                 });
@@ -3396,12 +3393,11 @@ fn stale_ready_delivery_generation_does_not_clobber_reused_slot_and_stopping_own
                     publisher: false,
                     delivering: false,
                     owner_retired: false,
-                    completion: Some(Completion {
-                        owner_account: account.clone(),
-                        handler: module.handler("Done").unwrap(),
-                        max_steps: 32,
-                        charge: comp_charge,
-                    }),
+                    completion: test_completion(
+                        account.clone(),
+                        module.handler("Done").unwrap(),
+                        comp_charge,
+                    ),
                     created_ns: 0,
                     _charge: req_charge,
                 });

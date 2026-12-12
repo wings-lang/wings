@@ -512,7 +512,6 @@ impl Checker {
                                     | Type::List(_)
                                     | Type::EmptyList
                                     | Type::Bytes
-                                    | Type::RequestId
                             ) || matches!(
                                 ty,
                                 Type::Optional(inner)

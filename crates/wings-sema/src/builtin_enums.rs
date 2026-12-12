@@ -133,6 +133,34 @@ pub(super) const EXIT_REASON_VARIANTS: &[&str] =
 pub(super) const REPLY_VARIANTS: &[&str] = &["Ok", "Timeout", "Dead", "Failed", "Cancelled"];
 
 impl Checker {
+    pub(super) fn validate_down_handler(
+        &mut self,
+        handler_span: Span,
+        parameters: &[(String, Type, Span)],
+        reply: Option<&(Type, Span)>,
+    ) {
+        if let Some((_, span)) = reply {
+            self.error(
+                "T018",
+                "'on down' monitor handlers cannot return a reply value",
+                *span,
+            );
+        }
+        let valid_sig = parameters.len() == 2
+            && matches!(
+                parameters[0].1,
+                Type::Pid | Type::ActorPid(_) | Type::Unknown
+            )
+            && matches!(parameters[1].1, Type::ExitReason | Type::Unknown);
+        if !valid_sig {
+            self.error(
+                "T018",
+                "'on down' requires (dead: pid<Actor>, reason: ExitReason)",
+                handler_span,
+            );
+        }
+    }
+
     pub(super) fn validate_reply_handler(
         &mut self,
         handler_span: Span,
@@ -146,48 +174,90 @@ impl Checker {
                 *span,
             );
         }
-        let valid_sig = parameters.len() == 2
+        let last_reply = parameters.last().and_then(|(_, ty, span)| match ty {
+            Type::Reply(inner) => Some((inner.as_ref(), *span)),
+            _ => None,
+        });
+        let valid_sig = parameters.len() >= 2
             && parameters[0].1 == Type::RequestId
-            && matches!(
-                &parameters[1].1,
-                Type::Reply(inner)
-                    if matches!(
-                        inner.as_ref(),
-                        Type::Int
-                            | Type::Bool
-                            | Type::Unit
-                            | Type::List(_)
-                            | Type::Bytes
-                            | Type::String
-                            | Type::Struct(_)
-                            | Type::Enum(_)
-                            | Type::ExitReason
-                            | Type::Optional(_)
-                            | Type::Pid
-                            | Type::ActorPid(_)
-                    )
-            );
+            && last_reply.is_some_and(|(inner, _)| {
+                matches!(
+                    inner,
+                    Type::Int
+                        | Type::Bool
+                        | Type::Unit
+                        | Type::List(_)
+                        | Type::Bytes
+                        | Type::String
+                        | Type::Struct(_)
+                        | Type::Enum(_)
+                        | Type::ExitReason
+                        | Type::Optional(_)
+                        | Type::Pid
+                        | Type::ActorPid(_)
+                )
+            });
         if !valid_sig {
             self.error(
                 "T018",
-                "'on reply' requires (id: req, res: Reply<T>)",
+                "'on reply' requires (id: req, [ctx...], res: Reply<T>)",
                 handler_span,
             );
-        } else if let Type::Reply(inner) = &parameters[1].1 {
-            if let Type::Struct(name) = inner.as_ref() {
+            return;
+        }
+        for (_, ctx_ty, ctx_span) in &parameters[1..parameters.len() - 1] {
+            if !matches!(
+                ctx_ty,
+                Type::Int
+                    | Type::Bool
+                    | Type::String
+                    | Type::Bytes
+                    | Type::Pid
+                    | Type::ActorPid(_)
+                    | Type::Unknown
+            ) {
+                self.error(
+                    "T018",
+                    format!(
+                        "callback context parameter '{ctx_ty}' is not supported (allowed: int, bool, str, bytes, pid)"
+                    ),
+                    *ctx_span,
+                );
+            }
+        }
+        if let Some((inner, res_span)) = last_reply {
+            if let Type::Struct(name) = inner {
                 if !self.expandable_struct(name) {
                     self.error(
                         "T011",
                         "struct completion expansion exceeds 64 total nodes",
-                        parameters[1].2,
+                        res_span,
                     );
                 }
-            } else if let Type::Enum(name) = inner.as_ref() {
+            } else if let Type::Enum(name) = inner {
                 if !self.expandable_enum(name) {
                     self.error(
                         "T011",
                         "enum completion expansion exceeds 64 total nodes",
-                        parameters[1].2,
+                        res_span,
+                    );
+                }
+            } else if self.contains_non_int_list(inner) {
+                self.error(
+                    "T011",
+                    format!(
+                        "{inner} is not supported in Reply<T> (only [int] lists can cross actor boundaries)"
+                    ),
+                    res_span,
+                );
+            }
+            let ctx_len = parameters.len().saturating_sub(2);
+            if let Some(nodes) = self.message_nodes(inner) {
+                if nodes + 2 + ctx_len > 64 {
+                    self.error(
+                        "T016",
+                        "completion handler parameters exceed 64 total nodes",
+                        handler_span,
                     );
                 }
             }
