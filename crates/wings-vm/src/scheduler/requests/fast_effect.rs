@@ -1,7 +1,6 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::super::ready::WakeSignal;
 use super::super::*;
 use super::thread_request_hint;
 
@@ -462,12 +461,12 @@ impl Shared {
             Some(Ok(())) => {
                 if let Some(item) = self.requests.finish_stage(req_index) {
                     self.deliver_ready_completion(worker_index, item);
-                }
-                self.publish_next_deadline();
-                if timeout_ms == 0 {
+                    self.publish_next_deadline();
+                } else if timeout_ms == 0 {
                     self.drain_due_requests(Instant::now());
-                } else if timeout_ms < 50 {
-                    WakeSignal::ALL.fire(&self.run_queues.changed);
+                    self.publish_next_deadline();
+                } else if self.run_queues.publish_earlier_timer(deadline) && timeout_ms < 50 {
+                    self.run_queues.changed.wake_one_other(0);
                 }
                 if let Some(mb) = to_enqueue {
                     if let Some(w) = worker_index {
