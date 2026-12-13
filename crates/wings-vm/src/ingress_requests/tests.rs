@@ -149,8 +149,42 @@ fn poll_uses_the_caller_clock_for_readiness_and_deadline() {
 }
 
 #[test]
+fn reply_segments_restore_free_bits_and_request_quota_on_denial() {
+    let limit = Resources {
+        bytes: 1 << 20,
+        requests: 65,
+        ..Resources::default()
+    };
+    let account = ResourceAccount::vm(limit);
+    let table = ReplyTable::new(&account, 65).unwrap();
+    let baseline = account.used().bytes;
+    let hold = account.reserve_bytes(limit.bytes - baseline).unwrap();
+    let start = || {
+        table.start(
+            Instant::now() + Duration::from_secs(10),
+            &account,
+            ValueType::Int,
+        )
+    };
+    let active: Vec<_> = (0..64).map(|_| start().unwrap()).collect();
+    assert!(start().is_err());
+    assert_eq!(account.used().requests, 64);
+    assert_eq!(table.slots.allocated_segments(), 1);
+    drop(hold);
+    let tail = start().unwrap();
+    assert_eq!(tail.0.slot, 64);
+    assert_eq!(
+        account.used().bytes,
+        baseline + std::mem::size_of::<ReplySlot>() as u64
+    );
+    drop((tail, active, table));
+    assert_eq!(account.used(), Resources::default());
+}
+
+#[test]
 fn readiness_storage_is_admitted_before_allocation_at_each_tier() {
     let required = (std::mem::size_of::<ReplyTable>()
+        + RequestTable::<ReplySlot>::directory_bytes(64)
         + 64 * std::mem::size_of::<ReplySlot>()
         + std::mem::size_of::<AlignedWord>()
         + 128usize.max(crate::native_sync::shared_bytes(1, 1))) as u64;
@@ -205,7 +239,9 @@ fn readiness_is_per_slot_and_concurrent_publication_is_consumed_once() {
                 std::thread::yield_now();
             }
         });
-        let guards: Vec<_> = table.slots.iter().map(ReplySlot::lock).collect();
+        let guards: Vec<_> = (0..table.slots.len())
+            .map(|index| table.slots[index].lock())
+            .collect();
         for request in &mut requests {
             assert_eq!(request.try_take().unwrap(), None);
         }

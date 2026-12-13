@@ -1,3 +1,4 @@
+mod claim;
 mod handle;
 mod trace;
 
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use wings_abi::ValueType;
 
+use crate::lazy_table::RequestTable;
 use crate::request_trace::RequestTrace;
 use crate::{RequestOutcome, Reservation, ResourceAccount, Resources};
 
@@ -66,7 +68,7 @@ pub const MAX_REACTOR_SHARDS: usize = 16;
 const NO_REACTOR_SHARD: u8 = u8::MAX;
 
 pub(crate) struct ReplyTable {
-    slots: Box<[ReplySlot]>,
+    slots: RequestTable<ReplySlot>,
     free: Box<[AlignedWord]>,
     #[cfg(unix)]
     reactor_wakes: [(AtomicI32, AtomicBool); MAX_REACTOR_SHARDS],
@@ -205,16 +207,12 @@ impl ReplyTable {
         let words = capacity.div_ceil(64).max(1);
         let charge = account.reserve(Resources {
             bytes: (std::mem::size_of::<Self>()
-                + capacity * std::mem::size_of::<ReplySlot>()
+                + RequestTable::<ReplySlot>::directory_bytes(capacity)
                 + words * std::mem::size_of::<AlignedWord>()
                 + 128usize.max(crate::native_sync::shared_bytes(1, 1))) as u64,
             ..Resources::default()
         })?;
-        let mut slots = Vec::new();
-        slots
-            .try_reserve_exact(capacity)
-            .map_err(|_| "ingress result storage allocation failed")?;
-        slots.resize_with(capacity, || ReplySlot {
+        let slots = RequestTable::new(account, capacity, || ReplySlot {
             locked: AtomicBool::new(false),
             gen_phase: AtomicU64::new(pack_generation_phase(1, PHASE_PENDING)),
             has_waiter: AtomicBool::new(false),
@@ -227,7 +225,7 @@ impl ReplyTable {
                 pending: None,
                 waiter: None,
             }),
-        });
+        })?;
         let mut free = Vec::new();
         free.try_reserve_exact(words)
             .map_err(|_| "ingress result free bitmap allocation failed")?;
@@ -247,7 +245,7 @@ impl ReplyTable {
             .map(|config| RequestTrace::new(account, capacity, config))
             .transpose()?;
         Ok(Arc::new(Self {
-            slots: slots.into_boxed_slice(),
+            slots,
             free: free.into_boxed_slice(),
             #[cfg(unix)]
             reactor_wakes: std::array::from_fn(|_| (AtomicI32::new(-1), AtomicBool::new(false))),
@@ -258,38 +256,6 @@ impl ReplyTable {
             request_trace,
             _charge: charge,
         }))
-    }
-
-    fn claim_free_slot(&self) -> Option<usize> {
-        let words = self.free.len();
-        let start = if words > 1 {
-            thread_reply_shard() % words
-        } else {
-            0
-        };
-        for offset in 0..words {
-            let word_index = (start + offset) % words;
-            let word = &self.free[word_index];
-            let mut current = word.load(Ordering::Acquire);
-            while current != 0 {
-                let bit = current.trailing_zeros() as usize;
-                let mask = 1u64 << bit;
-                match word.compare_exchange_weak(
-                    current,
-                    current & !mask,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => return Some(word_index * 64 + bit),
-                    Err(actual) => current = actual,
-                }
-            }
-        }
-        None
-    }
-
-    fn release_free_slot(&self, index: usize) {
-        self.free[index / 64].fetch_or(1u64 << (index % 64), Ordering::Release);
     }
 
     #[cold]
@@ -419,7 +385,7 @@ impl ReplyTable {
         }
         debug_assert!(charge.account().same(account) && charge.amount().requests == 1);
         let mut charge = Some(charge);
-        while let Some(index) = self.claim_free_slot() {
+        while let Some(index) = self.claim_free_slot()? {
             let slot_ref = &self.slots[index];
             // Exclusive ownership via the free bitmap: no caller or publisher
             // of this generation exists yet, but a lagging notifier of the

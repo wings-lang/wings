@@ -1,7 +1,7 @@
 mod effect_target;
 mod handle;
 mod handle_ops;
-mod lazy_table;
+use crate::lazy_table;
 mod requests;
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
@@ -439,7 +439,7 @@ impl Scheduler {
         }
         let run_queues = ready::RunQueues::new(config.workers)?;
         let timers = timing_wheel::TimerHub::new(config.workers)?;
-        let requests = requests::RequestHub::new(config.requests, config.workers)?;
+        let requests = requests::RequestHub::new(tenant, config.requests, config.workers)?;
         let slot_pool = Arc::new(slot_pool::SlotPool::new(tenant, config.capacity)?);
         let shared = Arc::new(Shared {
             state: crate::native_sync::mutex(State {

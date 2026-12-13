@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::RequestOutcome;
+use crate::lazy_table::RequestTable;
 
 static NEXT_REQ_WORKER_HINT: AtomicUsize = AtomicUsize::new(0);
 
@@ -42,7 +43,7 @@ struct RequestShard {
 }
 
 struct RequestShardInner {
-    slots: Box<[RequestSlot]>,
+    slots: RequestTable<RequestSlot>,
     maybe_active: Box<[u64]>,
     free_bits: Box<[u64]>,
     ready_bits: Box<[u64]>,
@@ -60,17 +61,13 @@ struct RequestShardInner {
 }
 
 impl RequestShardInner {
-    fn new(local_cap: usize) -> Result<Self, String> {
-        let mut slots_vec = Vec::new();
-        slots_vec
-            .try_reserve_exact(local_cap)
-            .map_err(|_| "request shard slot allocation failed")?;
-        slots_vec.resize_with(local_cap, || RequestSlot {
+    fn new(account: &ResourceAccount, local_cap: usize) -> Result<Self, String> {
+        let slots = RequestTable::new(account, local_cap, || RequestSlot {
             generation: 1,
             pending: None,
             deadline_key: None,
             last_retired: None,
-        });
+        })?;
         let words = local_cap.div_ceil(64);
         let alloc_words = |fill: u64| -> Result<Box<[u64]>, String> {
             let mut v = Vec::new();
@@ -92,7 +89,7 @@ impl RequestShardInner {
             };
         }
         Ok(Self {
-            slots: slots_vec.into_boxed_slice(),
+            slots,
             maybe_active,
             free_bits,
             ready_bits,
@@ -264,17 +261,23 @@ impl RequestHub {
         let shard_count = workers.next_power_of_two().clamp(1, 16);
         let shard_shift = shard_count.trailing_zeros();
         let mut word_total = 0usize;
+        let mut directories = 0;
         for s in 0..shard_count {
             let local_cap = (capacity + shard_count - 1 - s) >> shard_shift;
             word_total += local_cap.div_ceil(64);
+            directories += RequestTable::<RequestSlot>::directory_bytes(local_cap);
         }
         std::mem::size_of::<Self>()
             + shard_count * std::mem::size_of::<RequestShard>()
-            + capacity * std::mem::size_of::<RequestSlot>()
+            + directories
             + word_total * 3 * std::mem::size_of::<u64>()
     }
 
-    pub(super) fn new(capacity: usize, workers: usize) -> Result<Arc<Self>, String> {
+    pub(super) fn new(
+        account: &ResourceAccount,
+        capacity: usize,
+        workers: usize,
+    ) -> Result<Arc<Self>, String> {
         let shard_count = workers.next_power_of_two().clamp(1, 16);
         let shard_mask = shard_count - 1;
         let shard_shift = shard_count.trailing_zeros();
@@ -285,7 +288,7 @@ impl RequestHub {
         for s in 0..shard_count {
             let local_cap = (capacity + shard_count - 1 - s) >> shard_shift;
             shards.push(RequestShard {
-                inner: crate::native_sync::mutex(RequestShardInner::new(local_cap)?),
+                inner: crate::native_sync::mutex(RequestShardInner::new(account, local_cap)?),
                 earliest_ns: AtomicU64::new(u64::MAX),
                 ready_len: AtomicUsize::new(0),
                 active_len: AtomicUsize::new(0),
@@ -389,6 +392,7 @@ impl RequestHub {
     pub(super) fn claim_slot(&self, worker_hint: usize) -> Option<(usize, u64)> {
         let count = self.shards.len();
         let start = worker_hint & self.shard_mask;
+        let mut denied = false;
         for offset in 0..count {
             let shard_idx = (start + offset) & self.shard_mask;
             let shard = &self.shards[shard_idx];
@@ -402,13 +406,20 @@ impl RequestHub {
                 while bits != 0 {
                     let bit = bits.trailing_zeros() as usize;
                     let local_idx = (w << 6) + bit;
-                    if local_idx < inner.slots.len()
-                        && inner.slots[local_idx].generation != 0
-                        && inner.slots[local_idx].pending.is_none()
+                    if denied
+                        && (w + 1) * 64 <= inner.slots.len()
+                        && inner.slots.get(local_idx).is_none()
                     {
+                        break;
+                    }
+                    let Ok(slot) = inner.slots.ensure(local_idx) else {
+                        denied = true;
+                        break;
+                    };
+                    if slot.generation != 0 && slot.pending.is_none() {
+                        let generation = slot.generation;
                         inner.free_bits[w] &= !(1u64 << bit);
                         inner.free_hint = w;
-                        let generation = inner.slots[local_idx].generation;
                         return Some((self.join_index(shard_idx, local_idx), generation));
                     }
                     bits &= bits - 1;
@@ -492,8 +503,11 @@ impl RequestHub {
         for shard in self.shards.iter() {
             let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
             for idx in 0..inner.slots.len() {
-                inner.slots[idx].pending = None;
-                inner.slots[idx].deadline_key = None;
+                let Some(slot) = inner.slots.get_mut(idx) else {
+                    continue;
+                };
+                slot.pending = None;
+                slot.deadline_key = None;
                 inner.refresh_slot_bits(idx);
             }
             inner.deadline_index.clear();
@@ -641,7 +655,7 @@ mod tests {
     use super::{RequestSlot, retire_request};
     use crate::scheduler::envelope::Pending;
     use crate::{RequestOutcome, ResourceAccount};
-    use crate::{Reservation, Resources, SchedulerPid};
+    use crate::{Resources, SchedulerPid};
 
     fn pending(account: &ResourceAccount) -> Pending {
         Pending {
@@ -663,8 +677,33 @@ mod tests {
             owner_retired: false,
             completion: None,
             created_ns: 0,
-            _charge: Reservation::from_raw_bytes(account, 8),
+            _charge: account.reserve_bytes(8).unwrap(),
         }
+    }
+
+    #[test]
+    fn request_segments_grow_after_admission_and_refund_on_drop() {
+        let limit = Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        };
+        let account = ResourceAccount::vm(limit);
+        let hub = super::RequestHub::new(&account, 16384, 1).unwrap();
+        let first = account.used().bytes;
+        assert_eq!(first, (64 * std::mem::size_of::<RequestSlot>()) as u64);
+        for index in 0..64 {
+            assert_eq!(hub.claim_slot(0), Some((index, 1)));
+        }
+        let hold = account.reserve_bytes(limit.bytes - first).unwrap();
+        assert_eq!(hub.claim_slot(0), None);
+        hub.abort_claim(3);
+        assert_eq!(hub.claim_slot(0), Some((3, 1)));
+        drop(hold);
+        assert_eq!(hub.claim_slot(0), Some((64, 1)));
+        assert_eq!(account.used().bytes, first * 2);
+        hub.clear_all();
+        drop(hub);
+        assert_eq!(account.used(), Resources::default());
     }
 
     #[test]
@@ -707,7 +746,7 @@ mod tests {
             requests: 2,
         };
         let account = ResourceAccount::vm(limit);
-        let hub = super::RequestHub::new(2, 1).unwrap();
+        let hub = super::RequestHub::new(&account, 2, 1).unwrap();
         let (idx, generation) = hub.claim_slot(0).unwrap();
         let mut p = pending(&account);
         p.publisher = true;
@@ -726,7 +765,11 @@ mod tests {
 
     #[test]
     fn delivered_outcomes_are_counted_by_kind() {
-        let hub = super::RequestHub::new(4, 1).unwrap();
+        let account = ResourceAccount::vm(Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        });
+        let hub = super::RequestHub::new(&account, 4, 1).unwrap();
         for outcome in [
             RequestOutcome::Reply(1),
             RequestOutcome::Reply(2),
@@ -752,7 +795,7 @@ mod tests {
             requests: 16,
         };
         let account = ResourceAccount::vm(limit);
-        let hub = super::RequestHub::new(256, 2).unwrap();
+        let hub = super::RequestHub::new(&account, 256, 2).unwrap();
         let far = Instant::now() + std::time::Duration::from_secs(60);
         for _ in 0..32 {
             let (idx, generation) = hub.claim_slot(0).unwrap();
