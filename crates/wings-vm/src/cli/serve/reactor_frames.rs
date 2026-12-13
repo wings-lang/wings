@@ -1,13 +1,52 @@
 use super::reactor::{PendingResponse, REACTOR_READ_CHUNK, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcSubmission, submit_rpc};
+use super::rpc::{RpcSubmission, finish_rpc_outcome, submit_rpc};
 use super::*;
+
+impl PendingResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn poll(
+        &mut self,
+        now: Instant,
+        shard: u8,
+        entry: Option<ShardEntry<'_>>,
+        conn: &mut ReactorConn,
+        adapter: &cli::Adapter,
+        handle: &SchedulerHandle,
+        max_steps: u64,
+        bufs: &mut ReactorBuffers,
+    ) -> Result<bool, RpcError> {
+        let result = match self.request.poll(now) {
+            Ok(None) => return Ok(false),
+            Ok(Some(outcome)) => Ok(outcome),
+            Err(err) => Err(RpcError::Backpressure(err)),
+        };
+        bufs.out.clear();
+        if let Some(route) = self.route.take() {
+            let next = result.and_then(|outcome| {
+                let entry = entry.ok_or(RpcError::HandlerFailed)?;
+                route.forward(outcome, entry, conn, adapter, handle, max_steps, bufs)
+            });
+            conn.advance_read(route.body_len);
+            self.request = next?;
+            self.request.bind_reactor_shard(shard);
+            return Ok(false);
+        }
+        finish_rpc_outcome(
+            adapter,
+            Some(self.request.reply_type()),
+            result?,
+            &mut bufs.out,
+        )?;
+        Ok(true)
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_tcp_frame(
     shard: u8,
     conn: &mut ReactorConn,
     adapter: &cli::Adapter,
-    entry: Option<(&ScalarModule, SchedulerPid)>,
+    entry: Option<ShardEntry<'_>>,
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
@@ -44,13 +83,14 @@ pub(super) fn dispatch_tcp_frame(
         Err(err) => Err(RpcError::BadRequest(err)),
         Ok((view, msg_name, args)) => match entry {
             None => Err(RpcError::UnknownHandler(msg_name.to_string())),
-            Some((entry_module, entry_pid)) => submit_rpc(
+            Some(entry) => submit_rpc(
                 &conn.account,
                 adapter,
-                entry_module,
-                entry_pid,
+                entry.module,
+                entry.pids,
                 handle,
                 max_steps,
+                None,
                 view,
                 msg_name,
                 args,
@@ -62,15 +102,12 @@ pub(super) fn dispatch_tcp_frame(
     conn.advance_read(frame_len);
     match outcome {
         Ok(RpcSubmission::Immediate) => conn.write_buf.extend_from_slice(&bufs.out),
-        Ok(RpcSubmission::Pending {
-            request,
-            reply_type,
-        }) => {
+        Ok(RpcSubmission::Pending(request)) => {
             request.bind_reactor_shard(shard);
             conn.pending = Some(PendingResponse {
                 request,
-                reply_type,
                 http_close: false,
+                route: None,
             });
         }
         Err(err) => conn.queue_rpc_error(ServeProtocol::Tcp, &err, false, &mut bufs.out),
@@ -96,7 +133,7 @@ pub(super) fn dispatch_http_frame(
     shard: u8,
     conn: &mut ReactorConn,
     adapter: &cli::Adapter,
-    entry: Option<(&ScalarModule, SchedulerPid)>,
+    entry: Option<ShardEntry<'_>>,
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
@@ -229,6 +266,31 @@ pub(super) fn dispatch_http_frame(
         return true;
     }
 
+    if let Some(entry) = entry {
+        if let Some(route) = entry.route {
+            match route.start(
+                entry,
+                path,
+                headers.content_length,
+                handle,
+                max_steps,
+                close_conn,
+            ) {
+                Ok(Some(pending)) => {
+                    pending.request.bind_reactor_shard(shard);
+                    conn.advance_read(header_end);
+                    conn.pending = Some(pending);
+                    return true;
+                }
+                Err(err) => {
+                    conn.advance_read(total_len);
+                    conn.queue_rpc_error(ServeProtocol::Http, &err, close_conn, &mut bufs.out);
+                    return true;
+                }
+                Ok(None) => {}
+            }
+        }
+    }
     let body = &unconsumed[header_end..total_len];
     enum PostResult {
         NotFound,
@@ -241,13 +303,17 @@ pub(super) fn dispatch_http_frame(
         Err(RouteError::BadRequest(err)) => PostResult::BadRoute(err),
         Ok((view, msg_name, args)) => match entry {
             None => PostResult::Submitted(Err(RpcError::UnknownHandler(msg_name.to_string()))),
-            Some((entry_module, entry_pid)) => PostResult::Submitted(submit_rpc(
+            Some(entry) if entry.route.is_some_and(|route| route.lookup == msg_name) => {
+                PostResult::NotFound
+            }
+            Some(entry) => PostResult::Submitted(submit_rpc(
                 &conn.account,
                 adapter,
-                entry_module,
-                entry_pid,
+                entry.module,
+                entry.pids,
                 handle,
                 max_steps,
+                None,
                 view,
                 msg_name,
                 args,
@@ -271,15 +337,12 @@ pub(super) fn dispatch_http_frame(
         PostResult::Submitted(Ok(RpcSubmission::Immediate)) => {
             conn.queue_http_json(200, "OK", &bufs.out, close_conn);
         }
-        PostResult::Submitted(Ok(RpcSubmission::Pending {
-            request,
-            reply_type,
-        })) => {
+        PostResult::Submitted(Ok(RpcSubmission::Pending(request))) => {
             request.bind_reactor_shard(shard);
             conn.pending = Some(PendingResponse {
                 request,
-                reply_type,
                 http_close: close_conn,
+                route: None,
             });
         }
         PostResult::Submitted(Err(err)) => {
@@ -295,7 +358,7 @@ pub(super) fn drain_buffered_frames(
     protocol: ServeProtocol,
     conn: &mut ReactorConn,
     adapter: &cli::Adapter,
-    entry: Option<(&ScalarModule, SchedulerPid)>,
+    entry: Option<ShardEntry<'_>>,
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
@@ -334,7 +397,7 @@ pub(super) fn handle_readable(
     conn: &mut ReactorConn,
     read_tmp: &mut [u8; REACTOR_READ_CHUNK],
     adapter: &cli::Adapter,
-    entry: Option<(&ScalarModule, SchedulerPid)>,
+    entry: Option<ShardEntry<'_>>,
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,

@@ -14,6 +14,14 @@ For `serve`, the JSON argument list follows the handler's source signature. A `s
 
 Direct HTTP serving validates `Host` against the accepted socket's local IP/port (with `localhost` as an allowed name), rejects a present cross-origin `Origin`, and requires `application/json` for POST RPC requests (JSON parameters may include `charset=utf-8`). These checks reduce browser cross-site and DNS-rebinding exposure, but are not authentication: keep the listener on a trusted network boundary or put an authenticating reverse proxy in front of it. A proxy must preserve or rewrite `Host` to an authority accepted by the direct listener.
 
+## Route by business ID
+
+With one entry instance, `--http-route lookup:Actor:handler,other` enables `POST /lookup/<integer>/<handler>`. For example, [Wings Rooms](../examples/rooms.md) uses `rooms:Room:join,leave,members`. A POST to `/rooms/42/join` with `[7]` calls `rooms(42)` on the entry actor, then `join(7)` on the resolved `Room`. The client receives the second reply directly. Other entry methods keep their normal paths.
+
+The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup itself is hidden from direct HTTP calls. Only listed request handlers are reachable on the target. The VM checks the PID generation and target module before delivery. Keep the lookup read-only: the target arguments are decoded after lookup.
+
+Both stages use nonblocking requests with one 30-second deadline. A timeout does not undo a delivered message. This is an HTTP feature; it does not change the language's `ask` or automatic reply rules.
+
 ## TCP and standard input
 
 ```sh

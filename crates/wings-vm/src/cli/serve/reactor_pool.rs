@@ -128,8 +128,7 @@ pub(super) fn serve_reactor(
     protocol: ServeProtocol,
     addr: SocketAddr,
     app_tenant: &ResourceAccount,
-    entry_module: &ScalarModule,
-    entry_pids: &[SchedulerPid],
+    entry: NetworkEntry<'_, &[SchedulerPid]>,
     handle: &SchedulerHandle,
     max_steps: u64,
 ) -> Result<(), String> {
@@ -147,7 +146,7 @@ pub(super) fn serve_reactor(
         &SHUTDOWN_REQUESTED,
         Some(signal_guard.wake_fd()),
         app_tenant,
-        Some((entry_module, entry_pids)),
+        Some(entry),
         handle,
         max_steps,
     )
@@ -163,7 +162,7 @@ pub(super) fn serve_reactor_on_listener(
     stop_flag: &AtomicBool,
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
-    entry: Option<(&ScalarModule, &[SchedulerPid])>,
+    entry: Option<NetworkEntry<'_, &[SchedulerPid]>>,
     handle: &SchedulerHandle,
     max_steps: u64,
 ) -> Result<(), String> {

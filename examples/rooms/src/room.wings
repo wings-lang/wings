@@ -1,0 +1,28 @@
+const MAX_MEMBERS = 32
+
+pub actor Room {
+  state users: map<int, bool> = #{}
+
+  on join(user_id: int) -> str {
+    if user_id <= 0 { return "invalid_id" }
+    if users.contains(user_id) { return "present" }
+    if users.len() >= MAX_MEMBERS { return "full" }
+    users = users.set(user_id, true)
+    "joined"
+  }
+
+  on leave(user_id: int) -> str {
+    if user_id <= 0 { return "invalid_id" }
+    if !users.contains(user_id) { return "absent" }
+    users = users.remove(user_id)
+    "left"
+  }
+
+  on members -> [int] {
+    var result: [int] = []
+    for (user_id, _) in users {
+      result = [user_id, ..result]
+    }
+    result
+  }
+}

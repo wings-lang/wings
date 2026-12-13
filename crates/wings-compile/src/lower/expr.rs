@@ -84,24 +84,13 @@ impl Lowerer<'_> {
                     let reg = self.expression(elem)?;
                     elem_regs.push(self.coerce_value(reg, elem_vty)?);
                 }
-                let list_ty = if let Some(tail_expr) = tail {
+                let list_ty = schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?;
+                let mut acc = if let Some(tail_expr) = tail {
                     let tail_reg = self.expression(tail_expr)?;
-                    let ty = self.instructions[tail_reg].ty;
-                    let mut acc = tail_reg;
-                    let is_ref = elem_vty.is_reference();
-                    for &elem in elem_regs.iter().rev() {
-                        let op = if is_ref {
-                            Operation::PrependRef(elem, acc)
-                        } else {
-                            Operation::PrependInt(elem, acc)
-                        };
-                        acc = self.push(ty, op)?;
-                    }
-                    return Ok(acc);
+                    self.coerce_value(tail_reg, list_ty)?
                 } else {
-                    schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?
+                    self.push(list_ty, Operation::EmptyInts)?
                 };
-                let mut acc = self.push(list_ty, Operation::EmptyInts)?;
                 let is_ref = elem_vty.is_reference();
                 for &elem in elem_regs.iter().rev() {
                     let op = if is_ref {
@@ -277,18 +266,6 @@ impl Lowerer<'_> {
                     }
                     (ty, "is_empty") if ty.is_list() => {
                         self.push(ValueType::Bool, Operation::IsEmptyInts(recv))
-                    }
-                    (ty, "push") if ty.is_list() => {
-                        let elem_vty = self.resolve_list_elem_span(expression.span)?;
-                        let list_ty = schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?;
-                        let recv_reg = self.coerce_value(recv, list_ty)?;
-                        let elem_reg = self.coerce_value(args[0], elem_vty)?;
-                        let op = if elem_vty.is_reference() {
-                            Operation::PrependRef(elem_reg, recv_reg)
-                        } else {
-                            Operation::PrependInt(elem_reg, recv_reg)
-                        };
-                        self.push(list_ty, op)
                     }
                     (ValueType::BytesRef, "len") => {
                         self.push(ValueType::Int, Operation::BytesLen(recv))

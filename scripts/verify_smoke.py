@@ -5,10 +5,11 @@ import subprocess
 import tempfile
 
 import aot_support as aot
+import verify_rooms
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run bounded counter, session, TCP and HTTP AOT smoke checks")
+    parser = argparse.ArgumentParser(description="Run bounded counter, session, Rooms, TCP and HTTP AOT smoke checks")
     parser.add_argument("--target-dir", type=Path, default=aot.ROOT / "target")
     parser.add_argument("--profile", default="debug")
     arguments = parser.parse_args()
@@ -103,6 +104,7 @@ def main():
         except (OSError, subprocess.SubprocessError):
             pass
         print(aot.command([runner, "--trusted", bundle, vm]).stdout.strip())
+        verify_rooms.verify(compiler, vm, parent / "rooms")
     print("AOT smoke passed; full AOT and performance acceptance were not run")
 
 

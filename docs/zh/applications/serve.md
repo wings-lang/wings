@@ -14,6 +14,14 @@ order: 3
 
 直接 HTTP 服务会校验 `Host`：只接受该连接所在 socket 的本机 IP/端口（另允许 `localhost`）；若请求携带 `Origin`，必须与 `Host` 同源；POST RPC 必须使用 `application/json`（允许 `charset=utf-8` 等参数）。这些检查用于降低浏览器跨站请求与 DNS rebinding 风险，但不等于身份认证：监听地址应位于可信网络边界，或由带认证的反向代理承接访问；代理需保留或改写为直接监听器接受的 `Host`。
 
+## 按业务 ID 路由
+
+单入口实例可通过 `--http-route lookup:Actor:handler,other` 启用 `POST /lookup/<整数>/<handler>`。例如，[Wings Rooms](../examples/rooms.md) 使用 `rooms:Room:join,leave,members`。向 `/rooms/42/join` 提交 `[7]` 时，入口 Actor 先执行 `rooms(42)`，查到的 `Room` 再执行 `join(7)`。客户端直接收到第二次调用的回复。入口的其他方法仍使用原路径。
+
+查找方法只接受一个 `int` 并返回 PID（`null` 对应 HTTP 404），不能通过 HTTP 直接调用。目标 Actor 仅开放列出的请求方法。VM 在投递前校验 PID 代次和目标模块。目标参数在查找后才解码，所以查找方法应只读。
+
+两次请求均为非阻塞调用，共用 30 秒的截止时间。超时不会撤回已投递的消息。这是 HTTP 入口能力，不改变语言的 `ask` 和自动回复规则。
+
 ## TCP 与标准输入
 
 ```sh

@@ -26,7 +26,7 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 
 环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM；生成的 `program.o` 产物在构建和加载时都不需要 LLVM 或系统链接器。
 
-可直接从 crates.io 安装命令行工具：
+已发布的命令行工具为 `0.0.4`。运行 `0.0.5` 的 [Wings Rooms](docs/zh/examples/rooms.md) 和 HTTP 路由时，请从本仓库源码构建。
 
 ```sh
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
@@ -85,7 +85,7 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 | 语言基础 | [基本语法](docs/zh/language/syntax.md) · [数据类型](docs/zh/language/types.md) · [变量与状态](docs/zh/language/state.md) · [函数与递归](docs/zh/language/functions.md) · [条件与循环](docs/zh/language/control-flow.md) · [模式匹配](docs/zh/language/patterns.md) · [Struct 与 Enum](docs/zh/language/records.md) · [List、Map 与 Bytes](docs/zh/language/collections.md) · [可空类型](docs/zh/language/nullable.md) · [模块与导入](docs/zh/language/modules.md) |
 | Actor 编程 | [Actor 与 PID](docs/zh/actors/pid.md) · [创建 Actor](docs/zh/actors/spawn.md) · [单向消息 tell](docs/zh/actors/tell.md) · [请求与回复 ask](docs/zh/actors/ask.md) · [超时与取消](docs/zh/actors/cancellation.md) · [定时器](docs/zh/actors/timers.md) · [生命周期与 Monitor](docs/zh/actors/monitor.md) · [Supervisor 监督树](docs/zh/actors/supervisor.md) · [错误处理与副作用](docs/zh/actors/errors.md) |
 | 应用开发 | [工程结构](docs/zh/applications/structure.md) · [构建与应用打包](docs/zh/applications/build.md) · [HTTP 与 TCP 服务](docs/zh/applications/serve.md) · [Rust 宿主集成](docs/zh/applications/rust.md) · [Hostcall 宿主能力](docs/zh/applications/hostcall.md) · [指标与故障诊断](docs/zh/applications/observability.md) · [配置与容量限制](docs/zh/applications/limits.md) |
-| 示例与实战 | [计数器](docs/zh/examples/counter.md) · [多 Actor 会话服务](docs/zh/examples/session-service.md) · [单在途请求与取消](docs/zh/examples/session-single-inflight.md) · [故障监督与重启](docs/zh/examples/restart.md) · [Wings Rooms 实时房间](docs/zh/examples/rooms.md) (TODO) · [AI Agent 会话编排](docs/zh/examples/agent.md) (TODO) |
+| 示例与实战 | [计数器](docs/zh/examples/counter.md) · [多 Actor 会话服务](docs/zh/examples/session-service.md) · [单在途请求与取消](docs/zh/examples/session-single-inflight.md) · [故障监督与重启](docs/zh/examples/restart.md) · [Wings Rooms 实时房间](docs/zh/examples/rooms.md) · [AI Agent 会话编排](docs/zh/examples/agent.md) (TODO) |
 | 运行时原理 | [整体架构](docs/zh/internals/architecture.md) · [LLVM AOT 编译](docs/zh/internals/aot.md) · [微进程与能力寻址](docs/zh/internals/addressing.md) · [调度器与抢占](docs/zh/internals/scheduler.md) · [邮箱与消息传递](docs/zh/internals/mailboxes.md) · [垃圾回收](docs/zh/internals/gc.md) · [资源配额](docs/zh/internals/quotas.md) · [受管 C ABI](docs/zh/internals/abi.md) |
 | 性能与评测 | [评测方法](docs/zh/benchmarks/method.md) · [Linux 评测结果](docs/zh/benchmarks/linux.md) · [macOS 评测结果](docs/zh/benchmarks/macos.md) · [内存与 Actor 密度](docs/zh/benchmarks/memory.md) · [性能分析工具](docs/zh/benchmarks/profiling.md) |
 | 项目开发 | [开发环境](docs/zh/contributing/setup.md) · [测试与验证](docs/zh/contributing/testing.md) · [发布流程](docs/zh/contributing/publishing.md) · [版本记录](docs/zh/contributing/releases.md) · [已知限制](docs/zh/contributing/limitations.md) |

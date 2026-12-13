@@ -14,6 +14,7 @@ pub(super) enum RouteError {
 
 pub(super) enum RpcError {
     UnknownHandler(String),
+    TargetNotFound,
     BadRequest(String),
     Backpressure(String),
     TimedOut,
@@ -24,7 +25,7 @@ pub(super) enum RpcError {
 impl RpcError {
     pub(super) fn http_status(&self) -> (u16, &'static str) {
         match self {
-            Self::UnknownHandler(_) => (404, "Not Found"),
+            Self::UnknownHandler(_) | Self::TargetNotFound => (404, "Not Found"),
             Self::BadRequest(_) => (400, "Bad Request"),
             Self::Backpressure(_) => (503, "Service Unavailable"),
             Self::TimedOut => (504, "Gateway Timeout"),
@@ -34,6 +35,7 @@ impl RpcError {
 
     pub(super) fn message(&self) -> std::borrow::Cow<'_, str> {
         match self {
+            Self::TargetNotFound => std::borrow::Cow::Borrowed("not_found"),
             Self::UnknownHandler(name) => {
                 std::borrow::Cow::Owned(format!("unknown handler {name}"))
             }
@@ -63,10 +65,7 @@ impl From<RpcError> for String {
 
 pub(super) enum RpcSubmission {
     Immediate,
-    Pending {
-        request: wings_vm::IngressRequest,
-        reply_type: Option<ValueType>,
-    },
+    Pending(wings_vm::IngressRequest),
 }
 
 pub(super) fn finish_rpc_outcome(
@@ -106,6 +105,7 @@ pub(super) fn execute_rpc(
         entry_pid,
         handle,
         max_steps,
+        None,
         view,
         message_name,
         raw_args,
@@ -113,14 +113,11 @@ pub(super) fn execute_rpc(
         out,
     )? {
         RpcSubmission::Immediate => Ok(()),
-        RpcSubmission::Pending {
-            mut request,
-            reply_type,
-        } => match request
+        RpcSubmission::Pending(mut request) => match request
             .wait(Duration::from_secs(30))
             .map_err(RpcError::from_dispatch_error)?
         {
-            Some(outcome) => finish_rpc_outcome(adapter, reply_type, outcome, out),
+            Some(outcome) => finish_rpc_outcome(adapter, Some(request.reply_type()), outcome, out),
             None => Err(RpcError::TimedOut),
         },
     }
@@ -134,6 +131,7 @@ pub(super) fn submit_rpc(
     entry_pid: SchedulerPid,
     handle: &SchedulerHandle,
     max_steps: u64,
+    deadline: Option<Instant>,
     view: JsonView<'_>,
     message_name: &str,
     raw_args: &[JNode],
@@ -319,17 +317,15 @@ pub(super) fn submit_rpc(
             .map_err(RpcError::BadRequest)?;
         return Ok(RpcSubmission::Immediate);
     }
+    let timeout = match deadline {
+        Some(end) => end
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(RpcError::TimedOut)?,
+        None => SOCKET_IO_TIMEOUT,
+    };
     let request = handle
-        .request_values(
-            entry_pid,
-            &handler,
-            values,
-            max_steps,
-            Duration::from_secs(30),
-        )
+        .request_values(entry_pid, &handler, values, max_steps, timeout)
         .map_err(RpcError::from_dispatch_error)?;
-    Ok(RpcSubmission::Pending {
-        request,
-        reply_type,
-    })
+    Ok(RpcSubmission::Pending(request))
 }

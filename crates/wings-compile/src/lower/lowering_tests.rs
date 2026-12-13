@@ -681,23 +681,23 @@ fn list_literals_with_spread_tail_start_from_the_tail() {
 }
 
 #[test]
-fn list_methods_lower_to_list_operations() {
+fn list_emptiness_and_reference_spread_lower_to_list_operations() {
     let program = lower_ok(
         r#"
         actor P {
-            state n = 0
             on empty(xs: [int]) -> bool { xs.is_empty() }
-            on push(xs: [int], v: int) -> [int] { xs.push(v) }
+            on push(value: str) -> [str] { [value, ..[]] }
         }
         "#,
     );
     let empty = &handler(&program, "empty").function;
-    assert_eq!(
-        count(empty, |op| matches!(op, Operation::IsEmptyInts(_))),
-        1
-    );
+    let checks = count(empty, |op| matches!(op, Operation::IsEmptyInts(_)));
+    assert_eq!(checks, 1);
     let push = &handler(&program, "push").function;
-    assert_eq!(count(push, |op| matches!(op, Operation::PrependInt(..))), 1);
+    let prepends = positions(push, |op| matches!(op, Operation::PrependRef(..)));
+    assert_eq!(prepends.len(), 1);
+    let ty = push.instructions[prepends[0]].ty;
+    assert!(matches!(ty, ValueType::TypedListRef(_)));
 }
 
 // ---------------------------------------------------------------- structs

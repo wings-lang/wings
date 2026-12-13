@@ -53,25 +53,25 @@ fn compiles_parameterized_spawn_and_cross_actor_generic_lists() {
       on summarize(extra: [str], maybe_nums: [int?], nested: [[str]]) -> [str] {
         var out: [str] = []
         for s in extra {
-          out = out.push(f"{label}:{s}")
+          out = [f"{label}:{s}", ..out]
         }
         for n in maybe_nums {
           if let v = n {
-            out = out.push(f"n={v}")
+            out = [f"n={v}", ..out]
           }
         }
         for group in nested {
           for g in group {
-            out = out.push(g)
+            out = [g, ..out]
           }
         }
         for it in items {
-          out = out.push(f"{it.name}={it.weight}")
+          out = [f"{it.name}={it.weight}", ..out]
         }
         for t in tag_list {
           match t {
             Tag::Empty => {}
-            Tag::Label(s) => out = out.push(s)
+            Tag::Label(s) => out = [s, ..out]
           }
         }
         out

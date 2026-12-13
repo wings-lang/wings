@@ -971,7 +971,7 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
       state opts: [int?] = [null, 10, 20]
 
       on add_word(w: str) -> int {
-        words = words.push(w)
+        words = [w, ..words]
         gc()
         match words {
           [] => 0,
@@ -981,7 +981,7 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
 
       on add_item(id: int, label: str) -> str {
         items = [Item { id, label }, ..items]
-        tags = tags.push(Tag::Text(label))
+        tags = [Tag::Text(label), ..tags]
         gc()
         match items { [h, .._] => h.label, [] => "" }
       }

@@ -5,8 +5,8 @@ use std::os::unix::ffi::OsStrExt;
 use wings_abi::DEFAULT_MAX_STEPS;
 use wings_vm::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
-pub const USAGE: &str = "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact> [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>] [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>] [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>]";
-const MAX_ARGUMENTS: usize = 19;
+pub const USAGE: &str = "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact> [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>] [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>] [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port> [--http-route <lookup:Actor:handler,...>]]";
+const MAX_ARGUMENTS: usize = 21;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -48,6 +48,7 @@ pub enum Command {
         messages: usize,
         requests: usize,
         entry_instances: usize,
+        http_route: Option<String>,
         listen: Option<ListenEndpoint>,
     },
 }
@@ -93,6 +94,7 @@ impl Startup {
             let mut messages = None;
             let mut requests = None;
             let mut entry_instances = None;
+            let mut http_route = None;
             let mut listen = None;
             for option in values[3..].chunks_exact(2) {
                 match option[0] {
@@ -140,6 +142,11 @@ impl Startup {
                             "--entry-instances",
                         )?);
                     }
+                    b"--http-route" if is_serve && http_route.is_none() => {
+                        let spec = std::str::from_utf8(option[1])
+                            .map_err(|_| "--http-route requires a UTF-8 route")?;
+                        http_route = Some(spec.to_owned());
+                    }
                     b"--tcp" if is_serve && listen.is_none() => {
                         let addr = std::str::from_utf8(option[1])
                             .ok()
@@ -161,6 +168,11 @@ impl Startup {
                 let workers = workers.unwrap_or(2);
                 let actors = actors.unwrap_or(DEFAULT_ACTORS);
                 let entry_instances = entry_instances.unwrap_or(1);
+                if http_route.is_some()
+                    && (!matches!(listen, Some(ListenEndpoint::Http(_))) || entry_instances != 1)
+                {
+                    return Err("--http-route requires --http and a single entry instance".into());
+                }
                 if entry_instances > workers {
                     return Err("--entry-instances must not exceed --workers".into());
                 }
@@ -176,6 +188,7 @@ impl Startup {
                     messages: messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
                     requests: requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
                     entry_instances,
+                    http_route,
                     listen,
                 }
             } else {
@@ -648,6 +661,31 @@ mod tests {
             ],
         ] {
             assert!(parse(&account, &invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn http_route_requires_a_single_http_entry() {
+        let (_, _, account) = accounts();
+        let base: &[&[u8]] = &[
+            b"serve",
+            b"--trusted",
+            b"bundle",
+            b"--http-route",
+            b"rooms:Room:join",
+        ];
+        for options in [
+            &[] as &[&[u8]],
+            &[b"--tcp", b"127.0.0.1:0"],
+            &[b"--http", b"127.0.0.1:0", b"--entry-instances", b"2"],
+            &[
+                b"--http",
+                b"127.0.0.1:0",
+                b"--http-route",
+                b"other:Room:leave",
+            ],
+        ] {
+            assert!(parse(&account, &[base, options].concat()).is_err());
         }
     }
 
