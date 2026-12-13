@@ -35,6 +35,74 @@ fn run_cli(args: &[&OsStr]) -> Output {
 }
 
 #[test]
+fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
+    let dir = TempDir::new();
+    let entry = dir.0.join("src/main.wings");
+    let manifest = dir.0.join("wings.json");
+    fs::create_dir(dir.0.join("src")).unwrap();
+    fs::write(
+        &manifest,
+        r#"{"entry":"src/main.wings","dependencies":{"math":"math.wings"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("math.wings"),
+        "pub fn square(x: int) -> int => x * x",
+    )
+    .unwrap();
+    fs::write(
+        &entry,
+        "import \"@math\" { square }\nactor Main { on run -> int => square(4) }",
+    )
+    .unwrap();
+    for path in [&dir.0, &manifest, &entry] {
+        let result = run_cli(&[OsStr::new("check"), path.as_os_str()]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let nested = Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+        .current_dir(dir.0.join("src"))
+        .args(["check", "main.wings"])
+        .output()
+        .unwrap();
+    assert!(
+        nested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&nested.stderr)
+    );
+    let bundle = dir.0.join("bundle");
+    let result = run_cli(&[
+        OsStr::new("build-app"),
+        dir.0.as_os_str(),
+        OsStr::new("-o"),
+        bundle.as_os_str(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(bundle.join("bundle.json").is_file());
+    fs::write(&manifest, r#"{"entry":"src/main.wings"}"#).unwrap();
+    let result = run_cli(&[OsStr::new("check"), dir.0.as_os_str()]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("M011"));
+    for invalid in [
+        r#"{"entry":"/absolute.wings"}"#,
+        r#"{"entry":"main.wings","typo":true}"#,
+        "{",
+    ] {
+        fs::write(&manifest, invalid).unwrap();
+        let result = run_cli(&[OsStr::new("check"), dir.0.as_os_str()]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("wings.json"));
+    }
+}
+
+#[test]
 fn cli_check_and_build_app_succeed_across_multiple_files() {
     let dir = TempDir::new();
     let types_path = dir.0.join("types.wings");

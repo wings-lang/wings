@@ -145,6 +145,7 @@ impl Checker {
         let enum_ty = Type::Enum(decl.name.text.clone());
         let sym = self.symbols.len();
         self.symbols.push(Symbol {
+            source: self.source_id(),
             name: decl.name.text.clone(),
             kind: SymbolKind::Enum,
             ty: enum_ty.clone(),
@@ -245,6 +246,7 @@ impl Checker {
 
             let vsym = self.symbols.len();
             self.symbols.push(Symbol {
+                source: self.source_id(),
                 name: format!("{}::{}", decl.name.text, variant.name.text),
                 kind: SymbolKind::EnumVariant,
                 ty: enum_ty.clone(),
@@ -344,6 +346,7 @@ impl Checker {
             let fn_idx = base_fn_idx + fn_entries.len();
             let symbol = self.symbols.len();
             self.symbols.push(Symbol {
+                source: self.source_id(),
                 name: function.name.text.clone(),
                 kind: SymbolKind::Function,
                 ty: Type::Function {

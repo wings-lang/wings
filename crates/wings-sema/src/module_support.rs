@@ -150,13 +150,15 @@ pub(crate) fn resolve_import_path(from_file: &Path, spec: &str) -> PathBuf {
     normalize_path(&joined)
 }
 
-pub(crate) fn normalize_path(path: &Path) -> PathBuf {
+pub fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !normalized.pop() {
+                if normalized.file_name().is_some() {
+                    normalized.pop();
+                } else if !normalized.has_root() {
                     normalized.push(component);
                 }
             }
@@ -166,7 +168,10 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-pub(crate) fn read_source_bounded(path: &Path) -> Result<String, String> {
+pub fn read_source_bounded(path: &Path) -> Result<String, String> {
+    if !path.metadata().map_err(|err| err.to_string())?.is_file() {
+        return Err("expected a regular source file".into());
+    }
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(|err| err.to_string())?

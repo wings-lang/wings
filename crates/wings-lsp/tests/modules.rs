@@ -1,0 +1,236 @@
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+use wings_lsp::Server;
+
+use support::{has_code, notification, open, position_json, query, request, server};
+
+const MAIN: &str = "file:///wings-lsp-test/main.wings";
+const MATH: &str = "file:///wings-lsp-test/math.wings";
+const PROGRAM: &str = "import \"./math\" { square }\nactor Main { on run -> int => square(3) }";
+const LIB: &str =
+    "fn hidden() -> int => 1\npub fn square(x: int) -> int => x * x\npub fn other() -> int => 0";
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wings-lsp-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn uri(&self, name: &str) -> String {
+        format!("file://{}/{name}", self.0.display())
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn diagnostics<'data>(messages: &'data [Value], uri: &str) -> &'data Value {
+    &messages
+        .iter()
+        .find(|message| message["params"]["uri"] == uri)
+        .unwrap_or_else(|| panic!("no diagnostics for {uri}: {messages:?}"))["params"]["diagnostics"]
+}
+
+fn rename(server: &mut Server, uri: &str, text: &str, name: &str, new_name: &str) -> Value {
+    server.handle(&request(json!(2), "textDocument/rename", json!({
+        "textDocument":{"uri":uri}, "position":position_json(text, text.rfind(name).unwrap()), "newName":new_name
+    }))).remove(0)
+}
+
+#[test]
+fn overlays_update_importers_and_closing_restores_missing_imports() {
+    let mut server = server();
+    let missing = open(&mut server, MAIN, 1, PROGRAM);
+    assert!(has_code(diagnostics(&missing, MAIN), "M002"));
+    let ok = open(&mut server, MATH, 1, LIB);
+    assert_eq!(diagnostics(&ok, MAIN), &json!([]));
+    let change = |version, text: &str| {
+        notification(
+            "textDocument/didChange",
+            json!({
+                "textDocument":{"uri":MATH,"version":version},"contentChanges":[{"text":text}]
+            }),
+        )
+    };
+    let private = server.handle(&change(2, &LIB.replace("pub fn square", "fn square")));
+    assert!(has_code(diagnostics(&private, MAIN), "M005"));
+    assert!(server.handle(&change(1, LIB)).is_empty());
+    assert_eq!(
+        diagnostics(&server.handle(&change(3, LIB)), MAIN),
+        &json!([])
+    );
+    let closed = server.handle(&notification(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":MATH}}),
+    ));
+    assert_eq!(diagnostics(&closed, MATH), &json!([]));
+    assert!(has_code(diagnostics(&closed, MAIN), "M002"));
+}
+
+#[test]
+fn queries_resolve_imports_without_exposing_other_declarations() {
+    let mut server = server();
+    open(&mut server, MATH, 1, LIB);
+    assert_eq!(
+        diagnostics(&open(&mut server, MAIN, 1, PROGRAM), MAIN),
+        &json!([])
+    );
+    for (line, source) in PROGRAM.lines().enumerate() {
+        let column = source.find("square").unwrap() as u32;
+        let definition = query(
+            &mut server,
+            "textDocument/definition",
+            MAIN,
+            line as u32,
+            column,
+        );
+        assert_eq!(definition["result"]["uri"], MATH, "{definition}");
+        assert_eq!(
+            definition["result"]["range"]["start"],
+            position_json(LIB, LIB.find("square").unwrap())
+        );
+        let hover = query(&mut server, "textDocument/hover", MAIN, line as u32, column);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with("square:")
+        );
+    }
+    let items = query(&mut server, "textDocument/completion", MAIN, 1, 30);
+    let labels: Vec<_> = items["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"square"));
+    assert!(!labels.contains(&"hidden") && !labels.contains(&"other") && !labels.contains(&"x"));
+    let symbols = server.handle(&request(
+        json!(1),
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":MAIN}}),
+    ));
+    assert_eq!(symbols[0]["result"].as_array().unwrap().len(), 2);
+    assert!(query(&mut server, "textDocument/definition", MAIN, 0, 3)["result"].is_null());
+}
+
+#[test]
+fn references_and_rename_deduplicate_across_roots_and_detect_conflicts() {
+    let mut server = server();
+    let other = "file:///wings-lsp-test/second.wings";
+    open(&mut server, MATH, 1, LIB);
+    open(&mut server, MAIN, 1, PROGRAM);
+    open(&mut server, other, 1, &PROGRAM.replace("Main", "Second"));
+    let references = query(&mut server, "textDocument/references", MATH, 1, 7);
+    assert_eq!(
+        references["result"].as_array().unwrap().len(),
+        5,
+        "{references}"
+    );
+    let renamed = rename(&mut server, MAIN, PROGRAM, "square", "squared");
+    for (uri, count) in [(MATH, 1), (MAIN, 2), (other, 2)] {
+        let edits = &renamed["result"]["changes"][uri];
+        assert_eq!(edits.as_array().map(Vec::len), Some(count), "{renamed}");
+        assert!(
+            edits
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|edit| edit["newText"] == "squared")
+        );
+    }
+    open(
+        &mut server,
+        other,
+        2,
+        &format!("{PROGRAM}\nfn squared() -> int => 0"),
+    );
+    let conflict = rename(&mut server, MATH, LIB, "square", "squared");
+    assert_eq!(conflict["error"]["code"], -32602, "{conflict}");
+}
+
+#[test]
+fn project_indexes_unopened_importers_and_reloads_disk_dependencies() {
+    let project = Project::new();
+    project.write(
+        "wings.json",
+        r#"{"entry":"main.wings","dependencies":{"math":"math.wings"}}"#,
+    );
+    let program = PROGRAM.replace("./math", "@math");
+    project.write("main.wings", &program);
+    project.write("math.wings", LIB);
+    let main = project.uri("main.wings");
+    let math = project.uri("math.wings");
+    let mut server = server();
+    open(&mut server, &math, 1, LIB);
+    let edits = rename(&mut server, &math, LIB, "square", "multiply_self");
+    assert_eq!(
+        edits["result"]["changes"][&main].as_array().map(Vec::len),
+        Some(2),
+        "{edits}"
+    );
+    open(&mut server, &main, 1, &program);
+    project.write("math.wings", "");
+    let refresh = notification(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes":[{"uri":math, "type":2}]}),
+    );
+    assert!(server.handle(&refresh).is_empty());
+    let closed = server.handle(&notification(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":math}}),
+    ));
+    assert!(has_code(diagnostics(&closed, &main), "M004"));
+    project.write("math.wings", LIB);
+    assert_eq!(diagnostics(&server.handle(&refresh), &main), &json!([]));
+    project.write("wings.json", "{");
+    let saved = server.handle(&notification(
+        "textDocument/didSave",
+        json!({"textDocument":{"uri":main}}),
+    ));
+    assert!(has_code(diagnostics(&saved, &main), "M010"));
+}
+
+#[test]
+fn disk_uris_percent_encode_unicode_and_spaces_and_report_transitive_errors() {
+    let project = Project::new();
+    let mut server = server();
+    let main = project.uri("main.wings");
+    let library = project.uri("%E6%95%B0%20a.wings");
+    project.write(
+        "数 a.wings",
+        &format!("import \"./base\" {{ Base }}\n{LIB}"),
+    );
+    project.write("base.wings", "pub actor Base { state bad: int = false }");
+    let program = PROGRAM.replace("./math", "./数 a");
+    let messages = open(&mut server, &main, 1, &program);
+    assert!(has_code(
+        diagnostics(&messages, &project.uri("base.wings")),
+        "T005"
+    ));
+    let target = query(&mut server, "textDocument/definition", &main, 1, 30);
+    assert_eq!(target["result"]["uri"], library, "{target}");
+    let fixed = open(&mut server, &library, 1, LIB);
+    assert_eq!(diagnostics(&fixed, &project.uri("base.wings")), &json!([]));
+}

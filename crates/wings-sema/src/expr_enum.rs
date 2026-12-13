@@ -12,11 +12,13 @@ impl Checker {
             .filter(|_| self.type_name_visible(&namespace.text))
         {
             self.references.push(Reference {
+                source: self.source_id(),
                 span: namespace.span,
                 symbol: entry.symbol,
             });
             if let Some(&vsym) = entry.variant_symbols.get(&member.text) {
                 self.references.push(Reference {
+                    source: self.source_id(),
                     span: member.span,
                     symbol: vsym,
                 });
@@ -95,11 +97,13 @@ impl Checker {
             .filter(|_| self.type_name_visible(&namespace.text))
         {
             self.references.push(Reference {
+                source: self.source_id(),
                 span: namespace.span,
                 symbol: entry.symbol,
             });
             if let Some(&vsym) = entry.variant_symbols.get(&method.text) {
                 self.references.push(Reference {
+                    source: self.source_id(),
                     span: method.span,
                     symbol: vsym,
                 });
@@ -223,11 +227,13 @@ impl Checker {
             .filter(|_| self.type_name_visible(&namespace.text))
         {
             self.references.push(Reference {
+                source: self.source_id(),
                 span: namespace.span,
                 symbol: entry.symbol,
             });
             if let Some(&vsym) = entry.variant_symbols.get(&method.text) {
                 self.references.push(Reference {
+                    source: self.source_id(),
                     span: method.span,
                     symbol: vsym,
                 });

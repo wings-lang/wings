@@ -304,11 +304,13 @@ impl Checker {
                     .filter(|_| self.type_name_visible(&enum_name.text))
                 {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: enum_name.span,
                         symbol: entry.symbol,
                     });
                     if let Some(&vsym) = entry.variant_symbols.get(&variant.text) {
                         self.references.push(Reference {
+                            source: self.source_id(),
                             span: variant.span,
                             symbol: vsym,
                         });

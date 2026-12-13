@@ -58,6 +58,7 @@ impl Checker {
                     };
                     if let Some(sym) = msg_sym {
                         self.references.push(Reference {
+                            source: self.source_id(),
                             span: message.span,
                             symbol: sym,
                         });
@@ -169,6 +170,7 @@ impl Checker {
                     };
                     if let Some(sym) = msg_sym {
                         self.references.push(Reference {
+                            source: self.source_id(),
                             span: message.span,
                             symbol: sym,
                         });
@@ -247,6 +249,7 @@ impl Checker {
                 }
                 if let Some(&sym) = self.handlers.get(&handler.text) {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: handler.span,
                         symbol: sym,
                     });
@@ -335,6 +338,7 @@ impl Checker {
                     };
                     if let Some(msg_sym) = msg_sym {
                         self.references.push(Reference {
+                            source: self.source_id(),
                             span: message.span,
                             symbol: msg_sym,
                         });
@@ -390,6 +394,7 @@ impl Checker {
 
                 if let Some(&then_sym) = self.handlers.get(&then.text) {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: then.span,
                         symbol: then_sym,
                     });

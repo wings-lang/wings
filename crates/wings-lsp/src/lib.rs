@@ -1,24 +1,21 @@
 mod rename;
 mod transport;
+mod uri;
+mod workspace;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
-use wings_sema::{Analysis, SymbolKind, analyze};
-use wings_source::{Position, SourceFile, SourceId, Span};
-
-struct Document {
-    version: i64,
-    source: SourceFile,
-    analysis: Analysis,
-}
+use wings_sema::{SymbolKind, module::ModuleSymbols};
+use wings_source::{Position, SourceFile, Span};
+use workspace::{Buffer, Document, Graph, Workspace};
 
 #[derive(Default)]
 pub struct Server {
     initialized: bool,
     shutdown: bool,
-    documents: HashMap<String, Document>,
+    workspace: Workspace,
 }
 
 impl Server {
@@ -65,7 +62,7 @@ impl Server {
                 json!({
                     "capabilities": {
                         "positionEncoding": "utf-16",
-                        "textDocumentSync": { "openClose": true, "change": 1 },
+                        "textDocumentSync": { "openClose": true, "change": 1, "save": true },
                         "hoverProvider": true,
                         "definitionProvider": true,
                         "referencesProvider": true,
@@ -96,12 +93,21 @@ impl Server {
         }
         match method {
             "textDocument/didOpen" | "textDocument/didChange" => self.update(method, params),
+            "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
+                self.workspace.refresh(None)
+            }
             "textDocument/didClose" => {
                 if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
-                    self.documents.remove(uri);
-                    vec![
-                        json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": { "uri": uri, "diagnostics": [] } }),
-                    ]
+                    let path = uri::path(uri);
+                    if self
+                        .workspace
+                        .buffers
+                        .get(&path)
+                        .is_some_and(|buffer| buffer.uri == uri)
+                    {
+                        self.workspace.buffers.remove(&path);
+                    }
+                    self.workspace.refresh(Some(uri))
                 } else {
                     Vec::new()
                 }
@@ -114,13 +120,14 @@ impl Server {
                 let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
                     return vec![error(id, -32602, "expected textDocument.uri")];
                 };
-                let Some(document) = self.documents.get(uri) else {
+                let Some((_, document)) = self.workspace.get(uri) else {
                     return vec![error(id, -32602, "expected an open document")];
                 };
                 let symbols: Vec<Value> = document
                     .analysis
                     .symbols
                     .iter()
+                    .filter(|symbol| symbol.source == document.analysis.source)
                     .filter(|symbol| {
                         matches!(
                             symbol.kind,
@@ -168,7 +175,7 @@ impl Server {
                 let Some(id) = id else {
                     return Vec::new();
                 };
-                let Some((uri, document, offset)) = self.query(params) else {
+                let Some((graph, document, offset)) = self.query(params) else {
                     return vec![error(
                         id,
                         -32602,
@@ -179,9 +186,10 @@ impl Server {
                     "textDocument/hover" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| json!({
                         "contents": { "kind": "plaintext", "value": format!("{}: {}", symbol.name, symbol.ty) }
                     })),
-                    "textDocument/definition" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| json!({
-                        "uri": uri, "range": range(&document.source, symbol.span)
-                    })),
+                    "textDocument/definition" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| {
+                        let (_, target) = graph.definition(symbol);
+                        json!({"uri": target.uri, "range": range(&target.source, symbol.span)})
+                    }),
                     "textDocument/references" => {
                         let include_decl = params
                             .pointer("/context/includeDeclaration")
@@ -190,24 +198,12 @@ impl Server {
                         let target_index = find_symbol_index(&document.analysis, offset);
                         match target_index {
                             Some(sym_idx) => {
-                                let mut locations = Vec::new();
-                                if include_decl {
-                                    if let Some(symbol) = document.analysis.symbols.get(sym_idx) {
-                                        locations.push(json!({
-                                            "uri": uri,
-                                            "range": range(&document.source, symbol.span),
-                                        }));
-                                    }
-                                }
-                                for reference in &document.analysis.references {
-                                    if reference.symbol == sym_idx {
-                                        locations.push(json!({
-                                            "uri": uri,
-                                            "range": range(&document.source, reference.span),
-                                        }));
-                                    }
-                                }
-                                Value::Array(locations)
+                                let symbol = &document.analysis.symbols[sym_idx];
+                                let (path, _) = graph.definition(symbol);
+                                Value::Array(self.workspace.occurrences(path, symbol.span, include_decl)
+                                    .into_iter().map(|(_, file, span)| json!({
+                                        "uri": file.uri, "range": range(&file.source, span)
+                                    })).collect())
                             }
                             None => Value::Array(Vec::new()),
                         }
@@ -243,8 +239,8 @@ impl Server {
                             )];
                         }
                         match find_symbol_index(&document.analysis, offset) {
-                            Some(index) => match rename::edits(document, index, new_name) {
-                                Ok(edits) => json!({ "changes": { uri: edits } }),
+                            Some(index) => match rename::edits(&self.workspace, graph, document, index, new_name) {
+                                Ok(changes) => json!({ "changes": changes }),
                                 Err(reason) => return vec![error(id, -32602, reason)],
                             },
                             None => Value::Null,
@@ -352,17 +348,15 @@ impl Server {
         else {
             return Vec::new();
         };
-        if self
-            .documents
-            .get(uri)
-            .is_some_and(|document| document.version >= version)
-        {
+        let path = uri::path(uri);
+        let previous = self.workspace.buffers.get(&path);
+        if previous.is_some_and(|buffer| buffer.version >= version || buffer.uri != uri) {
             return Vec::new();
         }
         let text = if method == "textDocument/didOpen" {
             params.pointer("/textDocument/text").and_then(Value::as_str)
         } else {
-            if !self.documents.contains_key(uri) {
+            if previous.is_none() {
                 return Vec::new();
             }
             let Some(changes) = params["contentChanges"].as_array() else {
@@ -376,39 +370,25 @@ impl Server {
         let Some(text) = text else {
             return Vec::new();
         };
-        let source = SourceFile::new(SourceId(0), text);
-        let analysis = analyze(text);
-        let diagnostics: Vec<Value> = analysis
-            .diagnostics
-            .iter()
-            .map(|diagnostic| {
-                json!({
-                    "range": range(&source, diagnostic.span), "severity": 1,
-                    "code": diagnostic.code, "source": "wings", "message": diagnostic.message
-                })
-            })
-            .collect();
-        self.documents.insert(
-            uri.to_owned(),
-            Document {
+        self.workspace.buffers.insert(
+            path,
+            Buffer {
+                uri: uri.to_owned(),
                 version,
-                source,
-                analysis,
+                text: text.to_owned(),
             },
         );
-        vec![
-            json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": { "uri": uri, "version": version, "diagnostics": diagnostics } }),
-        ]
+        self.workspace.refresh(Some(uri))
     }
 
-    fn query(&self, params: &Value) -> Option<(&str, &Document, usize)> {
+    fn query(&self, params: &Value) -> Option<(&Graph, &Document, usize)> {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
-        let (uri, document) = self.documents.get_key_value(uri)?;
+        let (graph, document) = self.workspace.get(uri)?;
         let position = Position {
             line: u32::try_from(params.pointer("/position/line")?.as_u64()?).ok()?,
             character: u32::try_from(params.pointer("/position/character")?.as_u64()?).ok()?,
         };
-        Some((uri, document, document.source.offset(position)?))
+        Some((graph, document, document.source.offset(position)?))
     }
 }
 
@@ -454,7 +434,7 @@ fn expects_reply_modifier(prefix: &str) -> bool {
         .is_some_and(|token| token.kind == TokenKind::On)
 }
 
-fn find_reference_at(analysis: &Analysis, offset: usize) -> Option<usize> {
+fn find_reference_at(analysis: &ModuleSymbols, offset: usize) -> Option<usize> {
     let idx = analysis
         .references
         .partition_point(|reference| reference.span.start <= offset);
@@ -469,7 +449,7 @@ fn find_reference_at(analysis: &Analysis, offset: usize) -> Option<usize> {
     None
 }
 
-fn find_reference_ending_at(analysis: &Analysis, offset: usize) -> Option<usize> {
+fn find_reference_ending_at(analysis: &ModuleSymbols, offset: usize) -> Option<usize> {
     let idx = analysis
         .references
         .partition_point(|reference| reference.span.start < offset);
@@ -484,20 +464,21 @@ fn find_reference_ending_at(analysis: &Analysis, offset: usize) -> Option<usize>
     None
 }
 
-fn find_symbol_index(analysis: &Analysis, offset: usize) -> Option<usize> {
+fn find_symbol_index(analysis: &ModuleSymbols, offset: usize) -> Option<usize> {
     find_reference_at(analysis, offset)
         .or_else(|| {
             analysis
                 .symbols
                 .iter()
-                .position(|symbol| symbol.span.contains(offset))
+                .position(|symbol| symbol.source == analysis.source && symbol.span.contains(offset))
         })
         .or_else(|| find_reference_ending_at(analysis, offset))
         .or_else(|| {
-            analysis
-                .symbols
-                .iter()
-                .position(|symbol| symbol.span.start < symbol.span.end && symbol.span.end == offset)
+            analysis.symbols.iter().position(|symbol| {
+                symbol.source == analysis.source
+                    && symbol.span.start < symbol.span.end
+                    && symbol.span.end == offset
+            })
         })
 }
 

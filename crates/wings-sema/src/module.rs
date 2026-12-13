@@ -1,5 +1,7 @@
+mod editor;
 mod visibility;
 
+pub use editor::{EditorIndex, ModuleSymbols};
 use visibility::build_visible_program;
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +11,7 @@ use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::ast::Program;
 use wings_syntax::{Parse, parse};
 
-use crate::module_support::{normalize_path, read_source_bounded, resolve_import_path};
+use crate::project::{Project, normalize_path, read_source_bounded};
 use crate::source_map::ProgramSources;
 use crate::{Analysis, analyze_merged_parsed};
 
@@ -58,15 +60,39 @@ struct LoadedModule {
 }
 
 pub fn analyze_file(entry: &Path) -> ModuleAnalysis {
-    analyze_file_with(entry, read_source_bounded)
+    match Project::input(entry) {
+        Ok((path, project)) => analyze_project_with(&path, &project, read_source_bounded, None),
+        Err(message) => ModuleAnalysis {
+            entry: entry.to_owned(),
+            sources: HashMap::new(),
+            diagnostics: vec![ModuleDiagnostic {
+                path: entry.to_owned(),
+                diagnostic: Diagnostic::error("M010", message, Span::default()),
+            }],
+            analysis: None,
+        },
+    }
 }
 
-pub fn analyze_file_with<F>(entry: &Path, mut loader: F) -> ModuleAnalysis
+pub fn analyze_file_with<F>(entry: &Path, loader: F) -> ModuleAnalysis
+where
+    F: FnMut(&Path) -> Result<String, String>,
+{
+    analyze_project_with(entry, &Project::default(), loader, None)
+}
+
+pub fn analyze_project_with<F>(
+    entry: &Path,
+    project: &Project,
+    mut loader: F,
+    mut index: Option<&mut EditorIndex>,
+) -> ModuleAnalysis
 where
     F: FnMut(&Path) -> Result<String, String>,
 {
     let entry_path = normalize_path(entry);
     let mut state = LoaderState {
+        project,
         modules: HashMap::new(),
         order: Vec::new(),
         visiting: HashSet::new(),
@@ -77,24 +103,27 @@ where
     };
 
     state.load_recursive(&entry_path, None, 0, &mut loader);
-
-    let sources: HashMap<PathBuf, String> = state
-        .modules
-        .iter()
-        .map(|(path, module)| (path.clone(), module.text.clone()))
-        .collect();
+    if let Some(index) = index.as_deref_mut() {
+        index.paths.clone_from(&state.source_paths);
+        index.files.clear();
+    }
 
     // Per-module import validation and isolated semantic checking.
     for path in &state.order {
         let Some(module) = state.modules.get(path) else {
             continue;
         };
-        if !module.parsed.diagnostics.is_empty() {
+        let parse_failed = !module.parsed.diagnostics.is_empty();
+        if parse_failed && index.is_none() {
             continue;
         }
-        let Some((visible_program, layout_only_names, sources)) =
-            build_visible_program(module, &state.modules, &mut state.diagnostics)
-        else {
+        let before = state.diagnostics.len();
+        let Some((visible_program, layout_only_names, sources)) = build_visible_program(
+            module,
+            &state.modules,
+            &mut state.diagnostics,
+            index.is_some(),
+        ) else {
             continue;
         };
         let local_const_count = module.parsed.program.consts.len();
@@ -105,7 +134,7 @@ where
         let local_supervisor_count = module.parsed.program.supervisors.len();
         let local_fn_count = module.parsed.program.functions.len();
         let file_len = module.text.len();
-        let analysis = crate::analyze_module_parsed(
+        let mut analysis = crate::analyze_module_parsed(
             Parse {
                 program: visible_program,
                 diagnostics: Vec::new(),
@@ -124,6 +153,16 @@ where
             sources,
             module.source,
         );
+        if let Some(index) = index.as_deref_mut() {
+            index.insert(module, &state.modules, &mut analysis);
+            if parse_failed {
+                state.diagnostics.truncate(before);
+                continue;
+            }
+            if before != state.diagnostics.len() || module.resolved_imports.contains(&None) {
+                continue;
+            }
+        }
         append_analysis_diagnostics(&mut state.diagnostics, analysis, path, &state.source_paths);
     }
 
@@ -140,13 +179,18 @@ where
 
     ModuleAnalysis {
         entry: entry_path,
-        sources,
+        sources: state
+            .modules
+            .into_iter()
+            .map(|(path, module)| (path, module.text))
+            .collect(),
         diagnostics: state.diagnostics,
         analysis,
     }
 }
 
-struct LoaderState {
+struct LoaderState<'project> {
+    project: &'project Project,
     modules: HashMap<PathBuf, LoadedModule>,
     order: Vec<PathBuf>,
     visiting: HashSet<PathBuf>,
@@ -156,7 +200,7 @@ struct LoaderState {
     diagnostics: Vec<ModuleDiagnostic>,
 }
 
-impl LoaderState {
+impl LoaderState<'_> {
     fn reject_budget(
         &mut self,
         origin: Option<(&Path, &str, Span)>,
@@ -273,7 +317,18 @@ impl LoaderState {
                 resolved_imports.push(None);
                 continue;
             }
-            let target = resolve_import_path(&normalized, &import.path);
+            let Some(target) = self.project.resolve(&normalized, &import.path) else {
+                self.diagnostics.push(ModuleDiagnostic {
+                    path: normalized.clone(),
+                    diagnostic: Diagnostic::error(
+                        "M011",
+                        format!("unknown local dependency '{}'", import.path),
+                        import.path_span,
+                    ),
+                });
+                resolved_imports.push(None);
+                continue;
+            };
             self.load_recursive(
                 &target,
                 Some((&normalized, &import.path, import.path_span)),

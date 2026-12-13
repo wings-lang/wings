@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use wings_source::{Diagnostic, Span};
+use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::Parse;
 pub use wings_syntax::ast::HandlerKind;
 
@@ -144,6 +144,7 @@ impl ConstValue {
 
 #[derive(Clone, Debug)]
 pub struct Symbol {
+    pub source: SourceId,
     pub name: String,
     pub kind: SymbolKind,
     pub ty: Type,
@@ -153,6 +154,7 @@ pub struct Symbol {
 
 #[derive(Clone, Debug)]
 pub struct Reference {
+    pub source: SourceId,
     pub span: Span,
     pub symbol: usize,
 }

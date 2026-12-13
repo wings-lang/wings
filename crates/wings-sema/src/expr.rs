@@ -99,6 +99,7 @@ impl Checker {
                     return Type::Unknown;
                 };
                 self.references.push(Reference {
+                    source: self.source_id(),
                     span: name.span,
                     symbol: sym,
                 });
@@ -290,6 +291,7 @@ impl Checker {
                     .filter(|_| self.type_name_visible(&callee.text))
                 {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: callee.span,
                         symbol: sym,
                     });
@@ -315,6 +317,7 @@ impl Checker {
 
                 if let Some(&(sym, fn_idx)) = self.functions.get(&callee.text) {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: callee.span,
                         symbol: sym,
                     });

@@ -34,6 +34,7 @@ impl Checker {
             }
             let sym = self.symbols.len();
             self.symbols.push(Symbol {
+                source: self.source_id(),
                 name: decl.name.text.clone(),
                 kind: SymbolKind::TypeAlias,
                 ty: Type::Unknown,
@@ -119,6 +120,7 @@ impl Checker {
             }
             let sym = self.symbols.len();
             self.symbols.push(Symbol {
+                source: self.source_id(),
                 name: decl.name.text.clone(),
                 kind: SymbolKind::Const,
                 ty: Type::Unknown,
@@ -218,6 +220,7 @@ impl Checker {
                 }
                 if let Some(&sym) = self.const_symbols.get(&name.text) {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: name.span,
                         symbol: sym,
                     });

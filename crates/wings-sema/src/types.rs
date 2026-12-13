@@ -99,6 +99,7 @@ impl Checker {
         }
         let sym = self.symbols.len();
         self.symbols.push(Symbol {
+            source: self.source_id(),
             name: decl.name.text.clone(),
             kind: SymbolKind::Struct,
             ty: Type::Struct(decl.name.text.clone()),
@@ -326,6 +327,7 @@ impl Checker {
                     .filter(|_| self.type_name_visible(&actor_name.text))
                 {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: actor_name.span,
                         symbol: sym,
                     });
@@ -353,6 +355,7 @@ impl Checker {
                     .filter(|_| self.type_name_visible(&name.text))
                 {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: name.span,
                         symbol: sym,
                     });
@@ -363,6 +366,7 @@ impl Checker {
                     .filter(|_| self.type_name_visible(&name.text))
                 {
                     self.references.push(Reference {
+                        source: self.source_id(),
                         span: name.span,
                         symbol: entry.symbol,
                     });
@@ -374,6 +378,7 @@ impl Checker {
                         self.resolve_type_alias_by_name(&name.text, depth)
                     {
                         self.references.push(Reference {
+                            source: self.source_id(),
                             span: name.span,
                             symbol: sym,
                         });
@@ -453,6 +458,7 @@ impl Checker {
         }
         scope.insert(name.text.clone(), self.symbols.len());
         self.symbols.push(Symbol {
+            source: self.source_id(),
             name: name.text.clone(),
             kind,
             ty,
@@ -464,6 +470,7 @@ impl Checker {
     pub(super) fn resolve(&mut self, name: &Name, scope: &HashMap<String, usize>) -> Option<usize> {
         if let Some(&symbol) = scope.get(&name.text) {
             self.references.push(Reference {
+                source: self.source_id(),
                 span: name.span,
                 symbol,
             });
@@ -474,6 +481,7 @@ impl Checker {
             .filter(|_| self.type_name_visible(&name.text))
         {
             self.references.push(Reference {
+                source: self.source_id(),
                 span: name.span,
                 symbol,
             });

@@ -174,7 +174,7 @@ actor SessionManager {
 - **提前退出与守卫绑定**：`return expr` 通过正常提交路径退出当前 `fn` 或 handler（裸 `return` 后换行表示返回 `()`，跨行返回值写成 `return ( ... )`）。循环内支持 `break` 跳出最内层循环、`continue` 进入下一轮（区间与列表游标均安全推进并经过 safepoint）。`let <pattern> = expr else { ... }` 将匹配成功后的绑定引入后续作用域，且 `else` 块必须在所有路径上发散（`return`、`break`、`continue` 或 `fail`）。
 - **受管失败**：`fail()` 和 `fail("消息")` 具有发散 never 类型（`!`），可用于任意产生值的分支（如 `if`/`match` 分支或 `??` 右侧），触发受管错误并保留已提交状态与已发出副作用。
 - **跨文件模块**：顶层 `struct`、`enum`、`actor`、`supervisor`、`fn`、`const`、`type` 默认仅当前文件可见，标记 `pub` 后可被其他文件通过 `import "./path" { ItemA, ItemB }` 显式导入。`wings-compile check` / `build` / `build-app` 按拓扑顺序解析模块，拦截循环导入（`M003`）与私有/缺失导入（`M004`/`M005`），并将可达 Actor 统一打包。加载预算为导入深度 64、最多 1,024 个模块、源码总量 32 MiB；超限时在导入方文件与 span 报告 `M009`（入口自身超限则归因于入口文件）。
-- **编辑器重命名**：`wings-lsp` 要求当前文件无诊断；如果修改会引入错误或使引用指向其他声明，则拒绝重命名。重命名字段简写引用的变量时，自动展开为 `field: new_name`。
+- **编辑器重命名**：`wings-lsp` 在重命名前后检查受影响的模块图；如果图中有错误，或修改会使引用指向其他声明，则拒绝重命名。重命名字段简写引用的变量时，自动展开为 `field: new_name`。
 
 ## 消息、定时器与监控语义
 
@@ -264,14 +264,24 @@ actor SessionManager {
 
 目标是将单文件脚本升级为可拆分、可复用的多文件工程，与 `build-app` 和多文件 `wings-lsp` 联动：
 
-- **默认私有 + `pub` 导出**：顶层 `struct`、`enum`、`actor`、`fn` 默认仅当前文件可见，加 `pub` 后对外导出。
+- **默认私有 + `pub` 导出**：顶层 `const`、`type`、`struct`、`enum`、`actor`、`supervisor`、`fn` 默认仅当前文件可见，加 `pub` 后对外导出。
 - **静态显式 `import`**：
   ```wings
   import "./types.wings" { SessionCommand, SessionStatus }
   import "./worker.wings" { SessionWorker }
   ```
 - **模块图约束**：禁止循环导入；编译期按依赖图拓扑排序解析符号，模块边界不引入运行时动态加载开销。
-- **工具链联动**：`wings-source` 维护多文件源表，`wings-sema` 构建跨文件符号解析，`wings-lsp` 支持跨文件跳转、补全与即时诊断，`build-app` 从入口文件自动发现并打包全部依赖 Actor。
+- **可选工程配置（源码版）**：假设 `lib/math.wings` 中有 `pub fn square(x: int) -> int => x * x`，在工程根目录放置 `wings.json`：
+  ```json
+  { "entry": "src/main.wings", "dependencies": { "math": "lib/math.wings" } }
+  ```
+  `src/main.wings` 中可以这样写：
+  ```wings
+  import "@math" { square }
+  actor Main { on run -> int => square(4) }
+  ```
+  在根目录执行 `wings-compile check .` 或 `wings-compile build-app . -o app`。`check`、`build`、`build-app` 都接受工程目录、`wings.json` 或源文件。直接传源文件时，仍以该文件为入口，向上查找最近的配置来解析别名。配置中的路径相对于配置文件，必须以 `.wings` 结尾。可选的 `dependencies` 仅将别名映射到本地文件。普通导入相对于导入方文件解析，可省略 `.wings`。不访问包仓库、不下载依赖、不解析版本。
+- **编辑器范围**：`wings-lsp` 从配置入口和图外已打开文件沿导入关系分析。无配置时以已打开文件为入口。打开的文本优先于磁盘内容，关闭后恢复读盘。保存或收到客户端的文件变更通知时刷新磁盘依赖。悬停、跳转、引用查找、诊断和重命名覆盖这些模块图，包括显式导入位置。补全遵循可见性，文档符号只列本文件声明。服务不会扫描无关文件来查找调用方。
 
 #### Phase 4：可靠性 — 参数化启动、声明式监督与泛型列表（对应路线图 M2）
 
