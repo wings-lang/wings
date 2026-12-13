@@ -218,14 +218,13 @@ unsafe fn export_ref_value(
     fields
         .try_reserve_exact(named.count)
         .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-    for field_idx in 0..named.count {
+    for (field_idx, &field_ty) in named.types.iter().enumerate().take(named.count) {
         crate::execution::runtime_checkpoint(context, true)?;
         let raw = unsafe { pointer.as_ref() }
             .ok_or(STATUS_INVALID_ROOT)?
             .heap
             .get(reference, field_idx)
             .map_err(|_| STATUS_INVALID_ROOT)?;
-        let field_ty = named.types[field_idx];
         let val = match (field_ty, raw) {
             (ValueType::Int, RecordValue::Int(v)) => TypedValue::Int(v),
             (ValueType::Bool, RecordValue::Bool(v)) => TypedValue::Bool(v),
