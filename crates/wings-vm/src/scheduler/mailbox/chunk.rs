@@ -6,6 +6,15 @@ pub(in crate::scheduler) const MAILBOX_CHUNK_SIZE: usize = 1 << MAILBOX_CHUNK_SH
 pub(super) const MAILBOX_CHUNK_MASK: usize = MAILBOX_CHUNK_SIZE - 1;
 
 impl SharedMailbox {
+    pub(in crate::scheduler) fn trim_if_idle(&self) -> bool {
+        let exec = self.exec_lock();
+        self.trim_unowned(&exec)
+    }
+
+    fn trim_unowned(&self, exec: &ActorExecState) -> bool {
+        exec.owner().is_none() && !exec.queued && !exec.retired && self.trim_empty_tail()
+    }
+
     pub(in crate::scheduler) fn trim_empty_tail(&self) -> bool {
         self.detach_empty_tail(false)
     }
@@ -66,6 +75,29 @@ impl SharedMailbox {
         let tag = if recycle { 0 } else { TAIL_COLD_BIT };
         inner.tail.store(pos | tag, Ordering::Release);
         released
+    }
+}
+
+impl Shared {
+    pub(in crate::scheduler) fn cool_mailbox(&self, worker: usize, mailbox: &SharedMailbox) {
+        if mailbox.inner.popped.load(Ordering::Relaxed) <= 1 {
+            return;
+        }
+        let Some(old) = self.run_queues.remember_idle(worker, mailbox.inner.pid) else {
+            return;
+        };
+        if let Some(slot) = self.fast_slots.get(old.slot as usize) {
+            slot.with_mailbox(old.generation, self.fast_slot_contention(), |previous| {
+                let inner = &previous.inner;
+                if inner
+                    .exec_locked
+                    .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    previous.trim_unowned(&ActorExecGuard { inner });
+                }
+            });
+        }
     }
 }
 

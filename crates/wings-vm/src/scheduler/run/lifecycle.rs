@@ -355,6 +355,7 @@ pub(super) fn finish_process(
                 shared.run_queues.push_and_wake(worker, mailbox);
             } else {
                 hibernate_idle_actor(&mailbox);
+                shared.cool_mailbox(index, &mailbox);
                 drop(mailbox);
             }
             return None;

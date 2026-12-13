@@ -140,10 +140,9 @@ pub(super) struct WorkerRunQueue {
     lifo_slot: CachePadded<AtomicPtr<SharedMailboxInner>>,
     pub(super) active: AtomicU32,
     lifo_streak: UnsafeCell<u8>,
-    // Separate cache line for per-worker telemetry counters so hot completions
-    // never bounce across cores or false-share with `fast_slot`/`lock`.
     completed_messages: CachePadded<AtomicU64>,
     failed_messages: AtomicU64,
+    warm_mailboxes: [AtomicU64; 128],
 }
 
 // Safety: `lifo_slot` and `fast_slot` own `Arc::into_raw` pointers exchanged
@@ -183,6 +182,7 @@ impl WorkerRunQueue {
             lifo_streak: UnsafeCell::new(0),
             completed_messages: CachePadded(AtomicU64::new(0)),
             failed_messages: AtomicU64::new(0),
+            warm_mailboxes: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 

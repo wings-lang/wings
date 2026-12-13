@@ -377,11 +377,7 @@ impl SchedulerHandle {
         let state = self.shared.lock();
         state.open()?;
         let actor = state.actor(self.shared.identity, pid)?;
-        let exec = actor.mailbox.exec_lock();
-        Ok(exec.owner().is_none()
-            && !exec.queued
-            && !exec.retired
-            && actor.mailbox.trim_empty_tail())
+        Ok(actor.mailbox.trim_if_idle())
     }
 
     pub fn snapshot(&self, pid: SchedulerPid) -> Result<SchedulerSnapshot, String> {

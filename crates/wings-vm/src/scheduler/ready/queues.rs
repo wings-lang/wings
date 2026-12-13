@@ -90,6 +90,25 @@ impl RunQueues {
         self.queues.len()
     }
 
+    pub(in crate::scheduler) fn remember_idle(
+        &self,
+        worker: usize,
+        pid: SchedulerPid,
+    ) -> Option<SchedulerPid> {
+        let recent = &self.queues[worker].warm_mailboxes;
+        let entry = &recent[pid.slot as usize % recent.len()];
+        let key = (u64::from(pid.generation) << 32) | u64::from(pid.slot);
+        if entry.load(Ordering::Relaxed) == key {
+            return None;
+        }
+        let previous = entry.swap(key, Ordering::Relaxed);
+        (previous != 0).then_some(SchedulerPid {
+            scheduler: pid.scheduler,
+            slot: previous as u32,
+            generation: (previous >> 32) as u32,
+        })
+    }
+
     #[inline]
     pub(in crate::scheduler) fn elapsed_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
