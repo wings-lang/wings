@@ -1,6 +1,23 @@
 use super::*;
 
 impl AotHeap {
+    pub(super) fn set_incoming(&mut self, index: usize, encoded: u64) -> Result<(), u32> {
+        let bit = 1u64 << index;
+        if let Some(slots) = self.incoming.as_mut() {
+            slots[index] = encoded;
+        } else if self.incoming_mask & !bit == 0 {
+            self.single_incoming = encoded;
+        } else {
+            let first = self.incoming_mask.trailing_zeros() as usize;
+            let saved = self.single_incoming;
+            let slots = self.ensure_incoming()?;
+            slots[first] = saved;
+            slots[index] = encoded;
+        }
+        self.incoming_mask |= bit;
+        Ok(())
+    }
+
     #[inline]
     pub(crate) fn record_byte_undo(
         &mut self,
@@ -137,9 +154,7 @@ impl AotHeap {
             if stats.reclaimed > 0 {
                 reclaimed = true;
             }
-            while self.heap.try_shrink()? {
-                reclaimed = true;
-            }
+            reclaimed |= self.heap.shrink_idle()?;
             self.heap.drop_worklist();
         }
         if self.release_idle_caches() {
@@ -168,5 +183,47 @@ impl AotHeap {
         {
             self.release_idle_caches();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_incoming_root_survives_failed_promotion_and_sparse_indices() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant(limits).unwrap();
+        let account = tenant.process(limits).unwrap();
+        let mut heap = AotHeap::new_with_records(&account, 8, &[]).unwrap();
+        let layout = heap.heap.layout_for_index(0);
+        let first = heap.heap.allocate(layout, &[RecordValue::Unit]).unwrap();
+        let second = heap.heap.allocate(layout, &[RecordValue::Unit]).unwrap();
+        let baseline = vm.used();
+        let hold = account
+            .reserve_bytes(limits.bytes - baseline.bytes)
+            .unwrap();
+        heap.set_incoming(63, second.encoded()).unwrap();
+        heap.set_incoming(63, first.encoded()).unwrap();
+        assert!(heap.incoming.is_none());
+        assert_eq!(
+            heap.set_incoming(1, second.encoded()),
+            Err(STATUS_HEAP_EXHAUSTED)
+        );
+        assert_eq!(heap.incoming_mask, 1 << 63);
+        drop(hold);
+        heap.set_incoming(1, second.encoded()).unwrap();
+        unsafe { heap.collect(std::ptr::null()) }.unwrap();
+        assert_eq!(heap.stats().allocated, 2);
+        heap.clear_incoming();
+        heap.set_incoming(15, second.encoded()).unwrap();
+        unsafe { heap.collect(std::ptr::null()) }.unwrap();
+        assert_eq!(heap.stats().allocated, 1);
+        drop(heap);
+        assert_eq!(vm.used(), Resources::default());
     }
 }

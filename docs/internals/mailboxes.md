@@ -8,8 +8,10 @@ The mailbox has no capacity of its own. Every envelope reserves one unit of the 
 
 ## Chunk layout
 
-`SharedMailboxInner` is 64 B aligned and at most 384 B. The MPSC queue uses chunks of eight 64 B envelopes, each with an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. Producers back off on tail contention and can yield while another producer installs a chunk. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
+`SharedMailboxInner` occupies 304 B with 8 B alignment. The producer tail, consumer head and scheduling flag start at offsets 64, 128 and 192 B. Read-only handles fill the space after the producer fields. The MPSC queue uses chunks of eight 64 B envelopes, each with an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. Producers back off on tail contention and can yield while another producer installs a chunk. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
 
 ## Idle memory release
 
-An idle mailbox releases its execution snapshot, prefetch storage and excess chunks. It releases the tail if it goes idle after the first message. A warm mailbox normally keeps one chunk, recycling it as the next spare at an exact chunk boundary. Hosts may call `SchedulerHandle::trim_idle(pid)` to try to release the retained chunk. The first chunk stays prepaid even when its storage is released. The next send reinstalls storage on demand.
+When a successful handler leaves its actor idle, the scheduler skips storing an execution snapshot. The mailbox frees prefetch storage and excess chunks. After just one message it also releases the tail. Later it can keep one chunk for reuse.
+
+Each worker remembers up to 128 recently idle mailbox IDs. Replacing an entry triggers a nonblocking attempt to release the previous mailbox's retained chunk. A stale generation, lock contention or new work skips reclamation, so 128 bounds the tracking table, not the number of retained chunks. Hosts may also call `SchedulerHandle::trim_idle(pid)`. The first chunk stays prepaid even when its storage is released. The next send reinstalls storage on demand.

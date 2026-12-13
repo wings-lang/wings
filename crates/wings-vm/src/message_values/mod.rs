@@ -5,7 +5,7 @@ pub(crate) mod typed_list;
 
 pub(crate) use bytes::{BytePayload, SharedSegment};
 pub use typed_list::TypedListReply;
-pub(crate) use typed_list::{MAX_TYPED_LIST_NODES, TypedListPayload, TypedValue};
+pub(crate) use typed_list::{MAX_TYPED_LIST_NODES, TypedBuffer, TypedListPayload, TypedValue};
 
 use wings_abi::ValueType;
 

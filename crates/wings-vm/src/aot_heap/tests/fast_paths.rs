@@ -1,6 +1,103 @@
 use super::*;
+use crate::message_values::{TypedBuffer, TypedValue};
 use std::sync::atomic::AtomicU32;
 use wings_abi::{HEAP_CONCAT_BYTES, HEAP_MAP_CONTAINS, HEAP_MAP_EMPTY, HEAP_MAP_GET, HEAP_MAP_SET};
+
+fn export_one(context: &mut ScalarContext, source: u64) -> TypedValue {
+    let mut list = 0;
+    assert_eq!(
+        unsafe { heap_call(context, wings_abi::HEAP_EMPTY_INTS, 0, &mut list) },
+        STATUS_OK
+    );
+    assert_eq!(
+        unsafe { heap_call(context, wings_abi::HEAP_PREPEND_REF, source, &mut list) },
+        STATUS_OK
+    );
+    let TypedValue::List(mut items) =
+        unsafe { export_typed_list_root(context, list as i64, STATUS_INVALID_ROOT) }.unwrap()
+    else {
+        panic!()
+    };
+    items.pop().unwrap()
+}
+
+#[test]
+fn typed_buffers_share_backing_across_heaps_and_preserve_character_counts() {
+    for is_string in [false, true] {
+        let (sender_vm, mut sender) = fixture(16);
+        let (receiver_vm, mut receiver) = fixture(16);
+        let control = AtomicU32::new(0);
+        let mut send = context(&mut sender, &control);
+        send.slice_remaining = 4096;
+        let text = "中文".repeat(128);
+        let source = if is_string {
+            let (status, source) = unsafe {
+                bytes(
+                    &mut send,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [text.as_ptr() as usize as i64, text.len() as i64, 0],
+                )
+            };
+            assert_eq!(status, STATUS_OK);
+            source
+        } else {
+            raw_bytes(&mut sender, text.as_bytes())
+        };
+        let value = export_one(&mut send, source);
+        let TypedValue::Buffer(TypedBuffer::Shared(data, chars)) = &value else {
+            panic!()
+        };
+        assert_eq!(*chars, is_string.then_some(256));
+        let original = sender.heap.import_reference(source).unwrap();
+        let address = data.as_ptr();
+        assert_eq!(
+            transfer::message_buffer_meta(&sender, original, is_string)
+                .unwrap()
+                .0
+                .as_ptr(),
+            address
+        );
+        drop(sender);
+        assert_eq!(sender_vm.used(), Resources::default());
+        let mut receive = context(&mut receiver, &control);
+        receive.slice_remaining = 4096;
+        let ty = if is_string {
+            wings_abi::ValueType::StringRef
+        } else {
+            wings_abi::ValueType::BytesRef
+        };
+        let encoded =
+            unsafe { typed_transfer::import_typed_value(&mut receive, &value, ty, 0) }.unwrap();
+        drop(value);
+        let imported = receiver.heap.import_reference(encoded as u64).unwrap();
+        let (data, chars) = transfer::message_buffer_meta(&receiver, imported, is_string).unwrap();
+        assert_eq!(data.as_ptr(), address);
+        assert_eq!(data, text.as_bytes());
+        assert_eq!(chars, is_string.then_some(256));
+        drop(receiver);
+        assert_eq!(receiver_vm.used(), Resources::default());
+    }
+}
+
+#[test]
+fn typed_bytes_with_pending_undo_are_copied() {
+    let (vm, mut heap) = fixture(16);
+    let source = raw_bytes(&mut heap, &[19; 1024]);
+    let reference = heap.heap.import_reference(source).unwrap();
+    heap.record_byte_undo(reference, 0, 1, [3; 8]);
+    let control = AtomicU32::new(0);
+    let mut send = context(&mut heap, &control);
+    send.slice_remaining = 4096;
+    let value = export_one(&mut send, source);
+    heap.rollback_byte_undos();
+    assert_eq!(heap.heap.bytes(reference).unwrap()[0], 3);
+    assert_eq!(
+        value,
+        TypedValue::Buffer(TypedBuffer::Bytes(vec![19; 1024]))
+    );
+    drop(heap);
+    assert_eq!(vm.used(), Resources::default());
+}
 
 #[test]
 fn empty_concat_shares_large_backing_in_both_orders() {

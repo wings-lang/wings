@@ -342,8 +342,8 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
     .unwrap();
     assert_eq!(
         exported_back,
-        crate::message_values::TypedValue::List(vec![crate::message_values::TypedValue::String(
-            "hello-typed-list".into()
+        crate::message_values::TypedValue::List(vec![crate::message_values::TypedValue::Buffer(
+            crate::message_values::TypedBuffer::String("hello-typed-list".into())
         )])
     );
     drop((payload, sender_heap, recv_heap));

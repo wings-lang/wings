@@ -90,6 +90,25 @@ impl RunQueues {
         self.queues.len()
     }
 
+    pub(in crate::scheduler) fn remember_idle(
+        &self,
+        worker: usize,
+        pid: SchedulerPid,
+    ) -> Option<SchedulerPid> {
+        let recent = &self.queues[worker].warm_mailboxes;
+        let entry = &recent[pid.slot as usize % recent.len()];
+        let key = (u64::from(pid.generation) << 32) | u64::from(pid.slot);
+        if entry.load(Ordering::Relaxed) == key {
+            return None;
+        }
+        let previous = entry.swap(key, Ordering::Relaxed);
+        (previous != 0).then_some(SchedulerPid {
+            scheduler: pid.scheduler,
+            slot: previous as u32,
+            generation: (previous >> 32) as u32,
+        })
+    }
+
     #[inline]
     pub(in crate::scheduler) fn elapsed_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
@@ -124,7 +143,11 @@ impl RunQueues {
     /// global deadline.
     #[inline]
     pub(in crate::scheduler) fn publish_earlier_timer(&self, deadline: Instant) -> bool {
-        let next = self.encode_deadline(Some(deadline));
+        self.publish_earlier_ns(self.encode_deadline(Some(deadline)))
+    }
+
+    #[inline]
+    fn publish_earlier_ns(&self, next: u64) -> bool {
         self.timer_epoch.fetch_add(1, Ordering::SeqCst);
         let prev = self.next_timer_ns.fetch_min(next, Ordering::SeqCst);
         next < prev
@@ -142,8 +165,9 @@ impl RunQueues {
         let next = self.encode_deadline(deadline);
         let cur = self.next_timer_ns.load(Ordering::Acquire);
         if next < cur {
-            self.timer_epoch.fetch_add(1, Ordering::SeqCst);
-            self.next_timer_ns.fetch_min(next, Ordering::SeqCst);
+            if self.publish_earlier_ns(next) {
+                self.changed.wake_one_other(0);
+            }
             return true;
         }
         if next == cur {
@@ -517,6 +541,18 @@ impl RunQueues {
 #[cfg(test)]
 mod timer_epoch_tests {
     use super::*;
+
+    #[test]
+    fn repeated_later_requests_do_not_trigger_earlier_wakes() {
+        let queues = RunQueues::new(2).unwrap();
+        let first = Instant::now() + Duration::from_millis(20);
+        assert!(queues.publish_earlier_timer(first));
+        let stale = queues.timer_epoch();
+        assert!(!queues.publish_earlier_timer(first));
+        assert!(!queues.publish_earlier_timer(first + Duration::from_millis(1)));
+        assert!(!queues.publish_next_timer_checked(stale, None));
+        assert!(queues.publish_earlier_timer(first - Duration::from_millis(5)));
+    }
 
     #[test]
     fn publish_next_timer_checked_bumps_epoch_on_earlier_deadline() {

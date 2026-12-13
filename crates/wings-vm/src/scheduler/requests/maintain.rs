@@ -46,21 +46,15 @@ impl State {
                     }
                 }
             }
-            let mut expired = Vec::new();
-            inner.pop_due_deadlines(now_ns, &mut expired);
-            for local_idx in expired {
-                let slot_generation = inner.slots[local_idx].generation;
+            let ready = candidates.len();
+            inner.pop_due_deadlines(now_ns, &mut candidates);
+            for &local_idx in &candidates[ready..] {
                 if let Some(pending) = inner.slots[local_idx].pending.as_mut() {
                     if RequestShardInner::is_armed(pending) && now >= pending.deadline {
                         pending.outcome = Some(RequestOutcome::TimedOut);
                         requests
                             .record_timeout_lag(now.saturating_duration_since(pending.deadline));
                         inner.refresh_slot_bits_indexed(&requests, local_idx);
-                        if inner.slots[local_idx].generation == slot_generation
-                            && !candidates.contains(&local_idx)
-                        {
-                            candidates.push(local_idx);
-                        }
                     }
                 }
             }

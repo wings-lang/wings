@@ -1,12 +1,24 @@
 use super::{Function, Operation, Register, RootPlan, operands};
 
 pub(super) fn build(function: &Function) -> RootPlan {
-    let mut graph = Graph::new(function);
+    let registers: Vec<_> = function
+        .instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, instruction)| instruction.ty.is_reference().then_some(index))
+        .collect();
+    if registers.is_empty() {
+        return RootPlan {
+            at: vec![Vec::new(); function.instructions.len() + 1],
+            capacity: 0,
+        };
+    }
+    let mut graph = Graph::new(function, registers);
     graph.solve();
     graph.finish()
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Default)]
 struct BitSet {
     words: Vec<u64>,
 }
@@ -19,11 +31,12 @@ impl BitSet {
     }
 
     #[inline]
-    fn insert(&mut self, reg: Register) {
-        let word = reg >> 6;
-        if let Some(slot) = self.words.get_mut(word) {
-            *slot |= 1u64 << (reg & 63);
+    fn insert(&mut self, ordinal: usize) {
+        let word = ordinal >> 6;
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
         }
+        self.words[word] |= 1u64 << (ordinal & 63);
     }
 
     #[inline]
@@ -45,14 +58,7 @@ impl BitSet {
         }
     }
 
-    #[inline]
-    fn union_intersect(&mut self, a: &Self, b: &Self) {
-        for ((dst, &wa), &wb) in self.words.iter_mut().zip(&a.words).zip(&b.words) {
-            *dst |= wa & wb;
-        }
-    }
-
-    fn to_vec(&self) -> Vec<Register> {
+    fn to_vec(&self, registers: &[Register]) -> Vec<Register> {
         let mut out = Vec::new();
         for (w, &word) in self.words.iter().enumerate() {
             let mut bits = word;
@@ -60,14 +66,13 @@ impl BitSet {
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                out.push(base + bit);
+                out.push(registers[base + bit]);
             }
         }
         out
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
 struct Edge {
     target: usize,
     phi_inputs: BitSet,
@@ -78,21 +83,17 @@ struct Node {
     uses: BitSet,
     definitions: BitSet,
     defined_before_poll: bool,
-    live_out: BitSet,
     required_in: BitSet,
-    at: BitSet,
 }
 
 impl Node {
     fn new(word_count: usize) -> Self {
         Self {
             successors: Vec::new(),
-            uses: BitSet::new(word_count),
-            definitions: BitSet::new(word_count),
+            uses: BitSet::default(),
+            definitions: BitSet::default(),
             defined_before_poll: false,
-            live_out: BitSet::new(word_count),
             required_in: BitSet::new(word_count),
-            at: BitSet::new(word_count),
         }
     }
 }
@@ -111,15 +112,23 @@ enum Region {
 
 struct Graph<'a> {
     function: &'a Function,
+    registers: Vec<Register>,
+    ordinals: Vec<usize>,
     word_count: usize,
     nodes: Vec<Node>,
 }
 
 impl<'a> Graph<'a> {
-    fn new(function: &'a Function) -> Self {
-        let word_count = function.instructions.len().div_ceil(64);
+    fn new(function: &'a Function, registers: Vec<Register>) -> Self {
+        let word_count = registers.len().div_ceil(64);
+        let mut ordinals = vec![usize::MAX; function.instructions.len()];
+        for (ordinal, &register) in registers.iter().enumerate() {
+            ordinals[register] = ordinal;
+        }
         let mut graph = Self {
             function,
+            registers,
+            ordinals,
             word_count,
             nodes: (0..=function.instructions.len())
                 .map(|_| Node::new(word_count))
@@ -131,17 +140,15 @@ impl<'a> Graph<'a> {
 
     fn point(&mut self, index: usize, arity: usize) -> usize {
         let instruction = &self.function.instructions[index];
-        let mut result = Node::new(self.word_count);
         let before_poll = matches!(
             instruction.operation,
             Operation::Loop(_) | Operation::EndIf(_)
         );
-        result.definitions = self.references(index..index + arity);
-        result.defined_before_poll = before_poll;
+        self.nodes[index].definitions = self.references(index..index + arity);
+        self.nodes[index].defined_before_poll = before_poll;
         if !before_poll {
-            result.uses = self.references(operands(&instruction.operation));
+            self.nodes[index].uses = self.references(operands(&instruction.operation));
         }
-        self.nodes[index] = result;
         index
     }
 
@@ -167,20 +174,15 @@ impl<'a> Graph<'a> {
     }
 
     fn references(&self, registers: impl IntoIterator<Item = Register>) -> BitSet {
-        let mut set = BitSet::new(self.word_count);
+        let mut set = BitSet::default();
         for register in registers {
-            if self.is_reference(register) {
-                set.insert(register);
+            if let Some(&ordinal) = self.ordinals.get(register) {
+                if ordinal != usize::MAX {
+                    set.insert(ordinal);
+                }
             }
         }
         set
-    }
-
-    fn is_reference(&self, register: Register) -> bool {
-        self.function
-            .instructions
-            .get(register)
-            .is_some_and(|instruction| instruction.ty.is_reference())
     }
 
     fn construct(&mut self) {
@@ -214,9 +216,7 @@ impl<'a> Graph<'a> {
                 }
                 Operation::EndLoop(ref values) => {
                     let arity = values.len();
-                    let mut node = Node::new(self.word_count);
-                    node.uses = self.references(operands(operation));
-                    self.nodes[index] = node;
+                    self.nodes[index].uses = self.references(operands(operation));
                     let fallthrough_live = current.is_some();
                     self.fallthrough(current, index, &[]);
                     let Some(Region::Loop {
@@ -283,7 +283,7 @@ impl<'a> Graph<'a> {
                 Operation::Else(ref values) => {
                     let else_node = self.point(index, 1);
                     self.fallthrough(current, else_node, &[]);
-                    let after_else = self.virtual_node(BitSet::new(self.word_count));
+                    let after_else = self.virtual_node(BitSet::default());
                     if let Some(Region::Branch {
                         if_node,
                         else_node: slot,
@@ -315,49 +315,29 @@ impl<'a> Graph<'a> {
         }
 
         let final_node = self.function.instructions.len();
-        let mut final_point = Node::new(self.word_count);
-        final_point.uses = self.references(
-            [self.function.state, self.function.reply]
-                .into_iter()
-                .filter(|register| *register < self.function.instructions.len()),
-        );
-        self.nodes[final_node] = final_point;
+        self.nodes[final_node].uses = self.references([self.function.state, self.function.reply]);
         self.fallthrough(current, final_node, &[]);
     }
 
+    fn live_out(&self, node: &Node, output: &mut BitSet) {
+        output.clear();
+        for edge in &node.successors {
+            output.union_with(&self.nodes[edge.target].required_in);
+            output.union_with(&edge.phi_inputs);
+        }
+    }
+
     fn solve(&mut self) {
-        let mut live_out = BitSet::new(self.word_count);
         let mut required_in = BitSet::new(self.word_count);
-        let mut at = BitSet::new(self.word_count);
         loop {
             let mut changed = false;
             for index in (0..self.nodes.len()).rev() {
-                live_out.clear();
-                for edge_idx in 0..self.nodes[index].successors.len() {
-                    let target = self.nodes[index].successors[edge_idx].target;
-                    live_out.union_with(&self.nodes[target].required_in);
-                    live_out.union_with(&self.nodes[index].successors[edge_idx].phi_inputs);
-                }
-
-                required_in
-                    .words
-                    .copy_from_slice(&self.nodes[index].uses.words);
-                required_in.union_with(&live_out);
-                required_in.difference_with(&self.nodes[index].definitions);
-
-                at.words.copy_from_slice(&required_in.words);
-                if self.nodes[index].defined_before_poll {
-                    at.union_intersect(&self.nodes[index].definitions, &live_out);
-                }
-
+                self.live_out(&self.nodes[index], &mut required_in);
                 let node = &mut self.nodes[index];
-                if node.live_out.words != live_out.words
-                    || node.required_in.words != required_in.words
-                    || node.at.words != at.words
-                {
-                    node.live_out.words.copy_from_slice(&live_out.words);
-                    node.required_in.words.copy_from_slice(&required_in.words);
-                    node.at.words.copy_from_slice(&at.words);
+                required_in.union_with(&node.uses);
+                required_in.difference_with(&node.definitions);
+                if node.required_in.words != required_in.words {
+                    std::mem::swap(&mut node.required_in, &mut required_in);
                     changed = true;
                 }
             }
@@ -369,9 +349,18 @@ impl<'a> Graph<'a> {
 
     fn finish(self) -> RootPlan {
         let instruction_count = self.function.instructions.len();
+        let mut live_out = BitSet::new(self.word_count);
         let at: Vec<Vec<Register>> = self.nodes[..=instruction_count]
             .iter()
-            .map(|node| node.at.to_vec())
+            .map(|node| {
+                if node.defined_before_poll {
+                    debug_assert!(node.uses.words.is_empty());
+                    self.live_out(node, &mut live_out);
+                    live_out.to_vec(&self.registers)
+                } else {
+                    node.required_in.to_vec(&self.registers)
+                }
+            })
             .collect();
         let capacity = at.iter().map(Vec::len).max().unwrap_or(0);
         RootPlan { at, capacity }

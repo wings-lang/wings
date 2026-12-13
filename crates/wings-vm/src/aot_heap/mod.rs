@@ -126,6 +126,7 @@ pub(crate) struct AotHeap {
     cached_empty_list: Option<HeapRef>,
     committed: Option<HeapRef>,
     incoming_mask: u64,
+    single_incoming: u64,
     incoming: Option<Box<[u64; 64]>>,
     byte_undos: Option<Box<[ByteUndo; MAX_BYTE_UNDOS]>>,
     byte_undo_len: usize,
@@ -251,6 +252,7 @@ impl AotHeap {
                 cached_empty_list: None,
                 committed: None,
                 incoming_mask: 0,
+                single_incoming: 0,
                 incoming: None,
                 byte_undos: None,
                 byte_undo_len: 0,
@@ -499,11 +501,13 @@ impl AotHeap {
         }
         let mut incoming_bits = self.incoming_mask;
         if incoming_bits != 0 {
-            let incoming = self.incoming.as_ref().ok_or(ShadowRootError::Invalid)?;
             while incoming_bits != 0 {
                 let slot = incoming_bits.trailing_zeros() as usize;
                 incoming_bits &= incoming_bits - 1;
-                let encoded = incoming[slot];
+                let encoded = self
+                    .incoming
+                    .as_ref()
+                    .map_or(self.single_incoming, |slots| slots[slot]);
                 if encoded != 0 {
                     self.heap
                         .import_reference(encoded)
@@ -546,17 +550,7 @@ impl AotHeap {
 
     #[inline]
     pub(crate) fn clear_incoming(&mut self) {
-        let mut bits = self.incoming_mask;
-        if bits != 0 {
-            if let Some(incoming) = self.incoming.as_mut() {
-                while bits != 0 {
-                    let slot = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    incoming[slot] = 0;
-                }
-            }
-            self.incoming_mask = 0;
-        }
+        self.incoming_mask = 0;
     }
 
     fn list_node(&self, encoded: i64) -> Result<Option<(i64, i64)>, u32> {

@@ -49,6 +49,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
         Some(RequestOutcome::Reply(1))
     );
     wait_idle();
+    assert!(handle.snapshot(pid).unwrap().execution.is_none());
     {
         let state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();
@@ -79,6 +80,59 @@ fn segmented_mailbox_allocates_segments_lazily() {
         assert_eq!(actor.mailbox.inner.growth_charged_bytes(), 0);
     }
     drop((req, handle, scheduler, module, tenant));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
+fn cold_mailboxes_release_repeated_activation_storage_and_resume() {
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 512,
+        messages: 256,
+        requests: 256,
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 256,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let module = crate::tests::module();
+    let handler = module.handler("Bump").unwrap();
+    let pids: Vec<_> = (0..256)
+        .map(|_| handle.spawn(&module, limits).unwrap())
+        .collect();
+    let timeout = Duration::from_secs(5);
+    for round in 1..=3 {
+        for &pid in &pids {
+            let mut request = handle.request(pid, &handler, &[1], 64, timeout).unwrap();
+            assert_eq!(
+                request.wait(timeout).unwrap(),
+                Some(RequestOutcome::Reply(round))
+            );
+        }
+        if round == 2 {
+            let state = handle.shared.lock();
+            let retained: usize = pids
+                .iter()
+                .map(|&pid| {
+                    state
+                        .actor(handle.shared.identity, pid)
+                        .unwrap()
+                        .mailbox
+                        .allocated_chunks()
+                })
+                .sum();
+            assert!(retained <= 129);
+        }
+    }
+    drop((handle, scheduler, module, tenant));
     assert_eq!(vm.used(), Resources::default());
 }
 

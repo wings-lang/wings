@@ -43,13 +43,8 @@ impl<T> std::ops::DerefMut for CachePadded<T> {
 
 /// Cache-line-partitioned actor mailbox + execution control block.
 ///
-/// Explicit byte padding keeps the read-mostly header (line 0), producer
-/// `tail`/`tail_chunk`/`spare_chunk` (line 1), consumer
-/// `head`/`head_chunk`/`stash` (line 2), scheduling/cold fields (line 3), and
-/// execution state (line 4) on distinct 64-byte cache lines. The struct itself
-/// stays eight-byte aligned, so `Arc` does not insert a 48-byte alignment gap
-/// between its header and the mailbox, and the unused tail of line 4 is not
-/// rounded up to a full 64-byte line.
+/// Keep `tail`, `head`, and `active_or_queued` 64 bytes apart without
+/// forcing `Arc` to align the entire allocation to a cache line.
 #[repr(C)]
 pub(super) struct SharedMailboxInner {
     // --- Cache line 0 (0..64): read-mostly header & chunk accounting ---
@@ -76,7 +71,10 @@ pub(super) struct SharedMailboxInner {
     /// Single recyclable chunk cached between consumer retirement and the next
     /// chunk-boundary push so steady-state streams allocate zero chunks.
     pub(super) spare_chunk: AtomicPtr<Chunk>,
-    _pad_producer: [u8; 40],
+    pub(super) module: ScalarModule,
+    pub(super) replies: Arc<ReplyTable>,
+    pub(super) cancellation: CancellationToken,
+    pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
 
     // --- Cache line 2 (128..192): consumer-hot fields (owning worker only) ---
     pub(super) head: UnsafeCell<usize>,
@@ -92,7 +90,7 @@ pub(super) struct SharedMailboxInner {
     pub(super) stash: UnsafeCell<VecDeque<Envelope>>,
     _pad_consumer: [u8; 8],
 
-    // --- Cache line 3 (192..256): scheduling flags, run-queue link & cold fields ---
+    // --- Scheduling flags, run-queue link & execution state ---
     pub(super) active_or_queued: AtomicBool,
     pub(super) stopping: AtomicBool,
     pub(super) retired: AtomicBool,
@@ -105,15 +103,7 @@ pub(super) struct SharedMailboxInner {
     // Intrusive next pointer owned by the `WorkerRunQueue` overflow list while
     // this mailbox is queued; guarded by that queue's spin lock.
     pub(in crate::scheduler) next_ready: AtomicPtr<SharedMailboxInner>,
-    // Read-mostly cold fields fill the rest of this region before execution
-    // state begins at the next 64-byte struct offset.
-    pub(super) module: ScalarModule,
-    pub(super) replies: Arc<ReplyTable>,
-    pub(super) cancellation: CancellationToken,
     pub(super) live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
-    pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
-
-    // --- Cache line 4 (256..344): execution state lock & owner state ---
     pub(super) exec_locked: AtomicBool,
     pub(super) live_execution_locked: AtomicBool,
     pub(super) exec: UnsafeCell<ActorExecState>,
@@ -123,9 +113,9 @@ const _: () = assert!(std::mem::align_of::<SharedMailboxInner>() == 8);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, tail) == 64);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, head) == 128);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, active_or_queued) == 192);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec_locked) == 256);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 264);
-const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 344);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec_locked) == 216);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 224);
+const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 304);
 
 unsafe impl Send for SharedMailboxInner {}
 unsafe impl Sync for SharedMailboxInner {}
@@ -232,7 +222,10 @@ impl SharedMailbox {
                 tail: AtomicUsize::new(0),
                 tail_chunk: AtomicPtr::new(std::ptr::null_mut()),
                 spare_chunk: AtomicPtr::new(std::ptr::null_mut()),
-                _pad_producer: [0; 40],
+                module,
+                replies,
+                cancellation,
+                contention_observation,
                 head: UnsafeCell::new(0),
                 head_chunk: UnsafeCell::new(std::ptr::null_mut()),
                 popped: AtomicUsize::new(0),
@@ -244,11 +237,7 @@ impl SharedMailbox {
                 has_scheduled_timer: AtomicBool::new(false),
                 ready_at_us: AtomicU32::new(0),
                 next_ready: AtomicPtr::new(std::ptr::null_mut()),
-                module,
-                replies,
-                cancellation,
                 live_execution: UnsafeCell::new(None),
-                contention_observation,
                 exec_locked: AtomicBool::new(false),
                 live_execution_locked: AtomicBool::new(false),
                 exec: UnsafeCell::new(ActorExecState {

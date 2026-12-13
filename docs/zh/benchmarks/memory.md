@@ -8,7 +8,9 @@ order: 4
 
 ## 激活后再回到空闲
 
-使用计数器产物运行 `scheduler_sparse --trusted ARTIFACT 100000 --activate-all`。探针在记录堆基线前分配 PID 数组，创建后先采样，再让少量 Actor 处理消息，随后以每批 32 个的方式向所有 Actor 发送 `get`，排空后再次采样。本机 Apple Silicon、release、两个 worker 的一次有界实测中，冷启动每个 Actor 约 579 B。使用相同的修正后基线，首条消息后释放空闲尾块前后，全量激活再空闲的每 Actor 用量从 1,220 B 降至 582 B。这里统计 `WingsAllocator` 可用堆增量，不是 RSS、配额预留或 BEAM 配对结果。
+使用计数器产物运行 `scheduler_sparse --trusted ARTIFACT 100000 --activate-all 10`。`--activate-all` 可指定 1 至 100 轮，默认 1 轮。探针在记录堆基线前分配 PID 数组，创建后先采样，再让少量 Actor 处理消息，随后每轮以每批 32 个的方式向所有 Actor 发送 `get`，排空后再次采样。JSON 字段 `activation_rounds` 记录轮数。
+
+本机 Apple Silicon、release、两个 worker 使用相同产物完成了一次前后对比。压缩邮箱控制块并回收较早空闲的邮箱分块后，冷启动每个 Actor 从 579 B 降至 515 B，十轮全量激活再空闲后从 1,220 B 降至 518 B。两次运行退出后均完整退账。这里统计 `WingsAllocator` 可用堆增量，不是 RSS、配额预留或 BEAM 配对结果。
 
 ## 指标与在途请求
 

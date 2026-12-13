@@ -4,7 +4,7 @@ use wings_abi::{
 };
 
 use crate::heap::RecordValue;
-use crate::message_values::{MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, TypedValue};
+use crate::message_values::{MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, TypedBuffer, TypedValue};
 
 use super::{AotHeap, allocate_managed, transfer};
 
@@ -162,38 +162,48 @@ unsafe fn export_ref_value(
         .heap
         .import_reference(encoded as u64)
         .map_err(|_| STATUS_INVALID_ROOT)?;
-    if let Ok((bytes, _)) = heap.heap.string_view(reference) {
+    let buffer = heap
+        .heap
+        .string_view(reference)
+        .map(|(data, chars)| (data.len(), Some(chars as u32)))
+        .or_else(|_| heap.heap.bytes(reference).map(|data| (data.len(), None)));
+    if let Ok((len, chars)) = buffer {
         *nodes = nodes.saturating_add(1);
-        if *nodes > MAX_TYPED_LIST_NODES {
+        *total_bytes = total_bytes.saturating_add(len);
+        if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
             return Err(overflow_status);
         }
-        *total_bytes = total_bytes.saturating_add(bytes.len());
-        if *total_bytes > MAX_MESSAGE_BYTES {
-            return Err(overflow_status);
-        }
-        let text = std::str::from_utf8(bytes).map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
-        let mut owned = String::new();
-        owned
-            .try_reserve_exact(text.len())
-            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-        owned.push_str(text);
-        return Ok(TypedValue::String(owned));
-    }
-    if let Ok(bytes) = heap.heap.bytes(reference) {
-        *nodes = nodes.saturating_add(1);
-        if *nodes > MAX_TYPED_LIST_NODES {
-            return Err(overflow_status);
-        }
-        *total_bytes = total_bytes.saturating_add(bytes.len());
-        if *total_bytes > MAX_MESSAGE_BYTES {
-            return Err(overflow_status);
+        let is_string = chars.is_some();
+        if len >= crate::heap::SHARED_BYTES_THRESHOLD {
+            if let Some(shared) =
+                unsafe { &mut *pointer }.share_bytes_for_transfer(reference, is_string)?
+            {
+                let mut chunks = len.div_ceil(256);
+                while chunks > 0 {
+                    chunks -= crate::execution::runtime_checkpoint_batch(context, chunks)?;
+                }
+                return Ok(TypedValue::Buffer(TypedBuffer::Shared(shared, chars)));
+            }
         }
         let mut owned = Vec::new();
         owned
-            .try_reserve_exact(bytes.len())
+            .try_reserve_exact(len)
             .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-        owned.extend_from_slice(bytes);
-        return Ok(TypedValue::Bytes(owned));
+        for offset in (0..len).step_by(256) {
+            if offset != 0 {
+                crate::execution::runtime_checkpoint(context, true)?;
+            }
+            let (data, _) =
+                transfer::message_buffer_meta(unsafe { &*pointer }, reference, is_string)?;
+            owned.extend_from_slice(&data[offset..(offset + 256).min(len)]);
+        }
+        return Ok(TypedValue::Buffer(if is_string {
+            TypedBuffer::String(
+                String::from_utf8(owned).map_err(|_| wings_abi::STATUS_INVALID_STRING)?,
+            )
+        } else {
+            TypedBuffer::Bytes(owned)
+        }));
     }
     if heap.list_reference(encoded as u64).is_ok() {
         return unsafe {
@@ -266,13 +276,27 @@ pub(crate) unsafe fn import_typed_value(
         (ValueType::Pid, TypedValue::Pid(v)) | (ValueType::Pid, TypedValue::Int(v)) if *v >= 0 => {
             Ok(*v)
         }
-        (ValueType::BytesRef, TypedValue::Bytes(data)) => {
+        (ValueType::BytesRef, TypedValue::Buffer(TypedBuffer::Bytes(data))) => {
             let encoded = unsafe { transfer::import_bytes(context, data) }?;
             Ok(encoded as i64)
         }
-        (ValueType::StringRef, TypedValue::String(text)) => {
+        (ValueType::StringRef, TypedValue::Buffer(TypedBuffer::String(text))) => {
             let encoded =
                 unsafe { transfer::import_validated_string(context, text.as_bytes(), None) }?;
+            Ok(encoded as i64)
+        }
+        (
+            ValueType::BytesRef | ValueType::StringRef,
+            TypedValue::Buffer(TypedBuffer::Shared(data, chars)),
+        ) if chars.is_some() == (ty == ValueType::StringRef) => {
+            let encoded = unsafe {
+                transfer::import_shared_bytes(
+                    context,
+                    data.clone(),
+                    chars.is_some(),
+                    chars.map(|count| count as usize),
+                )
+            }?;
             Ok(encoded as i64)
         }
         (ValueType::ListRef, TypedValue::IntList(vals)) => unsafe {

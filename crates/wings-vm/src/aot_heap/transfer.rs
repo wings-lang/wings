@@ -138,6 +138,7 @@ pub(super) unsafe fn export_heap_buffers(
 
     // Attempt zero-copy `Arc<[u8]>` promotion for every field `>= SHARED_BYTES_THRESHOLD`.
     let mut shared_mask = 0u64;
+    let mut single = None;
     let mut shared_segs: Vec<SharedSegment> = Vec::new();
     let mut inline_length = 0usize;
 
@@ -159,13 +160,18 @@ pub(super) unsafe fn export_heap_buffers(
                     let granted = crate::execution::runtime_checkpoint_batch(context, rem)?;
                     rem = rem.saturating_sub(granted);
                 }
-                if shared_segs.try_reserve(1).is_err() {
-                    return Err(STATUS_HEAP_EXHAUSTED);
-                }
-                shared_segs.push(SharedSegment {
+                let segment = SharedSegment {
                     data: shared,
                     char_len: char_lens[index],
-                });
+                };
+                if total_bytes == len {
+                    single = Some(segment);
+                } else {
+                    shared_segs
+                        .try_reserve(1)
+                        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+                    shared_segs.push(segment);
+                }
                 shared_mask |= bit;
                 continue;
             }
@@ -174,8 +180,7 @@ pub(super) unsafe fn export_heap_buffers(
     }
 
     let account = unsafe { &*pointer }.account().clone();
-    if shared_mask.count_ones() == 1 && inline_length == 0 {
-        let seg = shared_segs.pop().expect("single shared segment");
+    if let Some(seg) = single {
         let shared_len = seg.data.len();
         let payload = match BytePayload::from_shared_with_meta(
             &account,
@@ -428,7 +433,7 @@ pub(super) unsafe fn import_validated_string(
     Err(STATUS_HEAP_EXHAUSTED)
 }
 
-unsafe fn import_shared_bytes(
+pub(super) unsafe fn import_shared_bytes(
     context: &mut ScalarContext,
     shared: std::sync::Arc<[u8]>,
     is_string: bool,
@@ -606,8 +611,5 @@ unsafe fn root_incoming(
         .import_reference(encoded)
         .map_err(|_| STATUS_INVALID_ROOT)?;
     heap.heap.pin_shared(reference);
-    let slots = heap.ensure_incoming()?;
-    slots[index] = reference.encoded();
-    heap.incoming_mask |= 1u64 << index;
-    Ok(())
+    heap.set_incoming(index, reference.encoded())
 }
