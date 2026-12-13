@@ -28,7 +28,7 @@ fn reply(mut request: IngressRequest, expected: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn run(directory: &Path, count: usize, activate_all: bool) -> Result<(), String> {
+fn run(directory: &Path, count: usize, rounds: usize) -> Result<(), String> {
     if !COUNTS.contains(&count) {
         return Err("sparse probe requires 1000/10000/100000/1000000 actors".into());
     }
@@ -127,19 +127,21 @@ fn run(directory: &Path, count: usize, activate_all: bool) -> Result<(), String>
         handle.request(replacement, &get, &[], 32, Duration::from_secs(3))?,
         0,
     )?;
-    let activated_heap = if activate_all {
+    let activated_heap = if rounds > 0 {
         pids[count - 1] = replacement;
-        for group in pids.chunks(32) {
-            let mut pending = Vec::with_capacity(group.len());
-            for &pid in group {
-                pending.push(handle.request(pid, &get, &[], 32, Duration::from_secs(3))?);
-            }
-            for mut request in pending {
-                if !matches!(
-                    request.wait(Duration::from_secs(3))?,
-                    Some(RequestOutcome::Reply(_))
-                ) {
-                    return Err("activation probe failed".into());
+        for _ in 0..rounds {
+            for group in pids.chunks(32) {
+                let mut pending = Vec::with_capacity(group.len());
+                for &pid in group {
+                    pending.push(handle.request(pid, &get, &[], 32, Duration::from_secs(3))?);
+                }
+                for mut request in pending {
+                    if !matches!(
+                        request.wait(Duration::from_secs(3))?,
+                        Some(RequestOutcome::Reply(_))
+                    ) {
+                        return Err("activation probe failed".into());
+                    }
                 }
             }
         }
@@ -166,7 +168,7 @@ fn run(directory: &Path, count: usize, activate_all: bool) -> Result<(), String>
         "empty_bytes": empty_bytes, "populated_bytes": populated_bytes,
         "metric": "logical_reservation_not_rss", "resources_released": true,
         "heap_bytes_per_actor": heap_actor_bytes / count as u64,
-        "activated_heap_bytes_per_actor": activated_heap,
+        "activation_rounds": rounds, "activated_heap_bytes_per_actor": activated_heap,
         "spawn_ns_per_actor": spawn_ns / count as u64,
         "peak_heap_bytes": global_allocator_stats().peak_usable_bytes})
     );
@@ -175,17 +177,24 @@ fn run(directory: &Path, count: usize, activate_all: bool) -> Result<(), String>
 
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let activate_all = arguments.get(3).is_some_and(|arg| arg == "--activate-all");
-    if arguments.len() != 3 + usize::from(activate_all) || arguments[0] != "--trusted" {
+    let rounds = match arguments.get(3..) {
+        Some([]) => Some(0),
+        Some([flag]) if flag == "--activate-all" => Some(1),
+        Some([flag, count]) if flag == "--activate-all" => {
+            count.parse().ok().filter(|value| (1..=100).contains(value))
+        }
+        _ => None,
+    };
+    let Some(rounds) = rounds.filter(|_| arguments[0] == "--trusted") else {
         eprintln!(
-            "usage: scheduler_sparse --trusted ARTIFACT 1000|10000|100000|1000000 [--activate-all]"
+            "usage: scheduler_sparse --trusted ARTIFACT 1000|10000|100000|1000000 [--activate-all [ROUNDS:1..100]]"
         );
         std::process::exit(2);
-    }
+    };
     if let Err(error) = run(
         Path::new(&arguments[1]),
         arguments[2].parse().unwrap_or(0),
-        activate_all,
+        rounds,
     ) {
         eprintln!("{error}");
         std::process::exit(1);
