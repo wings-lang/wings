@@ -26,6 +26,44 @@ fn main() {
     let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
     let bound = pool.for_process(&account).unwrap();
     let baseline = vm.used();
+    for limit in [0, 1, 4] {
+        let exact = 5 + 7 * limit as u64;
+        for slice in [1, 2, 3, 64] {
+            for budget in [exact - 1, exact] {
+                let mut process = module.instantiate_with_heap(&bound, &account, 2).unwrap();
+                let mut execution = process
+                    .start_controlled(
+                        "count",
+                        &[limit],
+                        budget,
+                        &CancellationToken::default(),
+                        &PreemptionToken::default(),
+                    )
+                    .unwrap();
+                for _ in 0..=budget {
+                    match execution.resume(slice) {
+                        Ok(ExecutionStatus::Suspended) => continue,
+                        Ok(ExecutionStatus::Complete(reply)) => {
+                            assert_eq!(budget, exact);
+                            assert_eq!(reply, Some(limit));
+                        }
+                        Err(_) => {
+                            assert_eq!(budget, exact - 1);
+                            assert_eq!(
+                                execution.snapshot().fault,
+                                Some(ExecutionFault::BudgetExhausted)
+                            );
+                        }
+                        other => panic!("unexpected scalar loop result: {other:?}"),
+                    }
+                    break;
+                }
+                assert_ne!(execution.snapshot().phase, ExecutionPhase::Suspended);
+                assert_eq!(execution.snapshot().consumed_steps(), budget);
+            }
+        }
+    }
+    assert_eq!(vm.used(), baseline);
     let mut process = module.instantiate_with_heap(&bound, &account, 2).unwrap();
     let mut execution = process
         .start_controlled(
@@ -78,12 +116,12 @@ fn main() {
     assert!(process.heap_stats().unwrap().collections >= 14);
     drop(process);
     assert_eq!(vm.used(), baseline);
-    for cancel in [false, true] {
+    for (handler, cancel) in [("heap", false), ("heap", true), ("count", true)] {
         let mut process = module.instantiate_with_heap(&bound, &account, 2).unwrap();
         let cancellation = CancellationToken::default();
         let mut execution = process
             .start_controlled(
-                "heap",
+                handler,
                 &[3000],
                 65536,
                 &cancellation,
@@ -94,9 +132,11 @@ fn main() {
             assert_eq!(execution.resume(1).unwrap(), ExecutionStatus::Suspended);
         }
         if cancel {
+            let consumed = execution.snapshot().consumed_steps();
             cancellation.cancel();
             assert!(execution.resume(1).unwrap_err().contains("cancelled"));
             assert_eq!(execution.snapshot().phase, ExecutionPhase::Failed);
+            assert_eq!(execution.snapshot().consumed_steps(), consumed);
         }
         drop(execution);
         assert!(
