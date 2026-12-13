@@ -8,6 +8,36 @@ fn inst(ty: ValueType, operation: Operation) -> Instruction {
 }
 
 #[test]
+fn forwards_scalar_results_without_eliding_checked_constructors() {
+    let function = Function {
+        instructions: vec![
+            inst(ValueType::MapRef, Operation::State),
+            inst(ValueType::Int, Operation::Argument(0)),
+            inst(ValueType::Int, Operation::Constant(1)),
+            inst(ValueType::BytesRef, Operation::FillBytes(1, 2)),
+            inst(ValueType::Int, Operation::BytesLen(3)),
+            inst(ValueType::BytesRef, Operation::BytesSlice([3, 2, 2])),
+            inst(ValueType::Int, Operation::BytesLen(5)),
+            inst(ValueType::MapRef, Operation::MapSet([0, 4, 6])),
+            inst(ValueType::Int, Operation::MapGet(7, 2)),
+            inst(ValueType::Bool, Operation::MapGet(7, 1)),
+            inst(ValueType::Int, Operation::MapGet(7, 1)),
+        ],
+        state: 7,
+        reply: 10,
+    };
+    let analysis = RecordAnalysis::analyze(&function);
+    assert_eq!(analysis.forwarded[4], Some(1));
+    assert_eq!(analysis.forwarded[6], Some(2));
+    assert_eq!(analysis.forwarded[8], None);
+    assert_eq!(analysis.forwarded[9], None);
+    assert_eq!(analysis.forwarded[10], Some(2));
+    for constructor in [3, 5, 7] {
+        assert!(!analysis.is_no_op_heap(constructor));
+    }
+}
+
+#[test]
 fn map_reads_require_the_same_operation_type_and_snapshot() {
     let function = Function {
         instructions: vec![
