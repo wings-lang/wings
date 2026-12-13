@@ -38,6 +38,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
         req.wait(Duration::from_secs(5)).unwrap(),
         Some(RequestOutcome::Reply(1))
     );
+    assert!(handle.drain(Duration::from_secs(5)).drained);
     {
         let state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();
@@ -52,6 +53,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
             Some(RequestOutcome::Reply(expected))
         );
         if expected == 3 || expected == 8 {
+            assert!(handle.drain(Duration::from_secs(5)).drained);
             assert!(handle.trim_idle(pid).unwrap());
             assert!(!handle.trim_idle(pid).unwrap());
         }

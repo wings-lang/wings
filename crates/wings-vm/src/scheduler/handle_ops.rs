@@ -375,6 +375,7 @@ impl SchedulerHandle {
     /// Releases the last mailbox chunk if the actor is idle. Delivery can resume immediately.
     pub fn trim_idle(&self, pid: SchedulerPid) -> Result<bool, String> {
         let state = self.shared.lock();
+        state.open()?;
         let actor = state.actor(self.shared.identity, pid)?;
         let exec = actor.mailbox.exec_lock();
         Ok(exec.owner().is_none()
