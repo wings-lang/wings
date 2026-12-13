@@ -193,6 +193,7 @@ fn compile_actor_into_module(
             })
             .collect(),
         uses_heap: program.uses_heap(),
+        supervisor: program.supervisor.clone(),
     };
     manifest.encode()?;
     let proc_symbol = |idx: usize| match actor_index {
@@ -616,6 +617,7 @@ mod frame_feedback_tests {
             state: ValueType::Int,
             init_parameters: Vec::new(),
             init_source_parameters: None,
+            supervisor: None,
             functions: Vec::new(),
             initializer: Function {
                 instructions: vec![

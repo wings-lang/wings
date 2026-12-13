@@ -8,9 +8,10 @@ use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 
 mod preflight;
+mod supervisor;
 
-pub const FORMAT_VERSION: u32 = 5;
-pub const BUNDLE_FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
+pub const BUNDLE_FORMAT_VERSION: u32 = 6;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -52,6 +53,7 @@ impl BundleManifest {
         if !seen.contains(self.entry.as_str()) {
             return Err("bundle entry actor is not listed in bundle actors".into());
         }
+        supervisor::validate_bundle_supervisors(&self.actors)?;
         Ok(())
     }
 
@@ -200,6 +202,8 @@ pub struct Manifest {
     /// Missing in hand-written manifests means `true` (always safe).
     #[serde(default = "manifest_uses_heap_default")]
     pub uses_heap: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor: Option<wings_abi::SupervisorSpec>,
 }
 
 fn manifest_uses_heap_default() -> bool {
@@ -423,11 +427,24 @@ impl Manifest {
                         }
                     }
                 }
+                HandlerKind::Supervisor => {
+                    if self.supervisor.is_none()
+                        || handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                        || handler.source_parameters.is_some()
+                    {
+                        return Err("invalid Supervisor handler metadata".into());
+                    }
+                }
             }
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
                 wings_abi::expand_record_schema(&self.records, schema)?;
             }
             handler.validate_source_parameters(&self.records)?;
+        }
+        if let Some(spec) = &self.supervisor {
+            supervisor::validate_manifest_supervisor(spec, &self.handlers)?;
         }
         Ok(())
     }
@@ -575,6 +592,7 @@ mod tests {
             records: vec![],
             list_schemas: vec![],
             uses_heap: true,
+            supervisor: None,
         };
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {
             let bundle = BundleManifest {

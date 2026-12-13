@@ -200,6 +200,72 @@ pub(crate) fn default_stack_pool() -> Result<StackPool, String> {
 
 pub(crate) use abi::{initialize_direct_with_args, initialize_with_args};
 
+pub(crate) fn run_supervisor_start_direct(
+    process: &mut ScalarProcess,
+    handler: usize,
+    cancellation: &CancellationToken,
+    effect_call: wings_abi::EffectCall,
+    effect_data: *mut std::ffi::c_void,
+) -> Result<(), String> {
+    let stack_limit = crate::native_stack::current_managed_limit()?;
+    let entry = *process
+        .module
+        .inner
+        .entries
+        .get(handler)
+        .ok_or("supervisor start handler index out of range")?;
+    let mut context = ScalarContext {
+        control: &*cancellation.flag,
+        remaining_steps: wings_abi::DEFAULT_MAX_STEPS,
+        slice_remaining: u64::MAX,
+        slow_path: Some(prepared::direct_unexpected_slow),
+        data: effect_data,
+        stack_limit,
+        roots: std::ptr::null(),
+        heap_call: process
+            .heap
+            .as_ref()
+            .map(|_| crate::aot_heap::heap_call as wings_abi::HeapCall),
+        heap_data: process.heap.as_mut().map_or(std::ptr::null_mut(), |heap| {
+            std::ptr::from_mut(&mut **heap).cast()
+        }),
+        heap_slots: std::ptr::null_mut(),
+        heap_free_bits: std::ptr::null_mut(),
+        heap_capacity: 0,
+        heap_free_hint: 0,
+        heap_inline_allocs: 0,
+        _heap_pad: 0,
+        heap_empty_list: 0,
+        effect_call: Some(effect_call),
+        output: ScalarOutput::default(),
+    };
+    unsafe { AotHeap::sync_to_context_ptr(&mut context) };
+    let status = unsafe { wings_abi::call_scalar_entry(entry, process.state, &[], &mut context) };
+    unsafe { AotHeap::sync_from_context_ptr(&mut context) };
+    let status = if context.roots.is_null() {
+        status
+    } else {
+        wings_abi::STATUS_INVALID_ROOT
+    };
+    if let Err(err) = crate::check_status(status) {
+        if let Some(heap) = &mut process.heap {
+            heap.rollback_byte_undos();
+        }
+        process.failed = true;
+        return Err(err);
+    }
+    crate::commit_state(
+        process.module.manifest().state,
+        &mut process.heap,
+        context.output.state,
+    )?;
+    if let Some(heap) = &mut process.heap {
+        heap.commit_byte_undos();
+    }
+    process.state = context.output.state;
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExecutionStatus {
     Suspended,

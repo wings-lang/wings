@@ -20,6 +20,7 @@ mod module_support;
 mod pattern;
 mod source_map;
 mod stmt;
+mod supervisor;
 mod types;
 
 pub use module::{ModuleAnalysis, ModuleDiagnostic, analyze_file, analyze_file_with};
@@ -30,9 +31,10 @@ mod model;
 use source_map::{ProgramSources, SourceContext};
 
 pub use model::{
-    ActorTables, Analysis, EnumSchema, EnumVariantFieldsSchema, EnumVariantSchema,
-    FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema, Symbol, SymbolKind,
-    Type, TypeDeclKind,
+    ActorTables, Analysis, ChildRestart, EnumSchema, EnumVariantFieldsSchema, EnumVariantSchema,
+    FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema,
+    SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind, Type,
+    TypeDeclKind,
 };
 pub fn is_pascal_case(text: &str) -> bool {
     text.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && !text.contains('_')
@@ -53,30 +55,35 @@ pub(crate) struct ModuleVisibility {
 pub fn analyze(text: &str) -> Analysis {
     let parsed = parse(text);
     let actor_count = parsed.program.actors.len();
+    let sup_count = parsed.program.supervisors.len();
     let fn_count = parsed.program.functions.len();
-    analyze_parsed(parsed, text.len(), actor_count, fn_count)
+    analyze_parsed(parsed, text.len(), actor_count, sup_count, fn_count)
 }
 
 pub(crate) fn analyze_parsed(
     parsed: wings_syntax::Parse,
     file_len: usize,
     local_actor_count: usize,
+    local_supervisor_count: usize,
     local_function_count: usize,
 ) -> Analysis {
     analyze_parsed_with_context(
         parsed,
         file_len,
         local_actor_count,
+        local_supervisor_count,
         local_function_count,
         None,
         None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze_module_parsed(
     parsed: wings_syntax::Parse,
     file_len: usize,
     local_actor_count: usize,
+    local_supervisor_count: usize,
     local_function_count: usize,
     visibility: ModuleVisibility,
     sources: ProgramSources,
@@ -86,6 +93,7 @@ pub(crate) fn analyze_module_parsed(
         parsed,
         file_len,
         local_actor_count,
+        local_supervisor_count,
         local_function_count,
         Some(visibility),
         Some(SourceContext {
@@ -101,11 +109,13 @@ pub(crate) fn analyze_merged_parsed(
     fallback: SourceId,
 ) -> Analysis {
     let actor_count = parsed.program.actors.len();
+    let sup_count = parsed.program.supervisors.len();
     let function_count = parsed.program.functions.len();
     analyze_parsed_with_context(
         parsed,
         0,
         actor_count,
+        sup_count,
         function_count,
         None,
         Some(SourceContext {
@@ -119,6 +129,7 @@ fn analyze_parsed_with_context(
     parsed: wings_syntax::Parse,
     file_len: usize,
     local_actor_count: usize,
+    local_supervisor_count: usize,
     local_function_count: usize,
     visibility: Option<ModuleVisibility>,
     source_context: Option<SourceContext>,
@@ -146,6 +157,7 @@ fn analyze_parsed_with_context(
         handlers: HashMap::new(),
         effects_allowed: false,
         in_state_initializer: false,
+        in_supervisor_child_arg: false,
         in_guard: false,
         current_return_type: None,
         loop_depth: 0,
@@ -177,6 +189,27 @@ fn analyze_parsed_with_context(
             checker
                 .actor_symbols
                 .insert(actor.name.text.clone(), before);
+        }
+    }
+    for (sup_index, sup) in parsed.program.supervisors.iter().enumerate() {
+        checker.set_supervisor_source(sup_index);
+        if !sup.name.text.is_empty() && !is_pascal_case(&sup.name.text) {
+            checker.error(
+                "T020",
+                "supervisor names must use PascalCase",
+                sup.name.span,
+            );
+        }
+        let before = checker.symbols.len();
+        checker.bind(
+            &sup.name,
+            SymbolKind::Actor,
+            Type::ActorPid(sup.name.text.clone()),
+            file_span,
+            &mut actor_names,
+        );
+        if checker.symbols.len() != before {
+            checker.actor_symbols.insert(sup.name.text.clone(), before);
         }
     }
 
@@ -401,6 +434,14 @@ fn analyze_parsed_with_context(
         ));
     }
 
+    let supervisor_schemas = checker.check_all_supervisors(
+        &parsed.program,
+        local_supervisor_count,
+        &global_structs,
+        &global_enums,
+        &top_order,
+    );
+
     let mut actor_states = Vec::with_capacity(parsed.program.actors.len());
 
     for (actor_index, (actor, (handler_map, handler_types, actor_own_structs, actor_own_enums))) in
@@ -442,6 +483,15 @@ fn analyze_parsed_with_context(
         checker.check_actor_handlers(actor, handler_types, &state_scope);
     }
 
+    checker.check_supervisor_bodies(
+        &parsed.program.supervisors,
+        &supervisor_schemas,
+        local_supervisor_count,
+        &top_fn_map,
+        &global_structs,
+        &global_enums,
+    );
+
     checker
         .references
         .sort_by_key(|r| (r.span.start, r.span.end));
@@ -454,6 +504,7 @@ fn analyze_parsed_with_context(
         shorthand_spans: checker.shorthand_spans,
         actor_states,
         actor_tables,
+        supervisor_schemas,
         functions: top_functions,
         target_actors: checker.target_actors,
         optional_expr_types: checker.optional_expr_types,
@@ -496,6 +547,7 @@ struct Checker {
     handlers: HashMap<String, usize>,
     effects_allowed: bool,
     in_state_initializer: bool,
+    in_supervisor_child_arg: bool,
     in_guard: bool,
     current_return_type: Option<Type>,
     loop_depth: usize,

@@ -9,6 +9,7 @@ pub(crate) struct ProgramSources {
     pub enums: Vec<SourceId>,
     pub functions: Vec<SourceId>,
     pub actors: Vec<SourceId>,
+    pub supervisors: Vec<SourceId>,
     pub actor_functions: Vec<Vec<SourceId>>,
 }
 
@@ -19,6 +20,7 @@ impl ProgramSources {
             enums: vec![source; program.enums.len()],
             functions: vec![source; program.functions.len()],
             actors: vec![source; program.actors.len()],
+            supervisors: vec![source; program.supervisors.len()],
             actor_functions: program
                 .actors
                 .iter()
@@ -40,6 +42,13 @@ impl Checker {
             .source_map
             .as_ref()
             .and_then(|sources| sources.actors.get(index).copied());
+    }
+
+    pub(super) fn set_supervisor_source(&mut self, index: usize) {
+        self.current_source = self
+            .source_map
+            .as_ref()
+            .and_then(|sources| sources.supervisors.get(index).copied());
     }
 
     pub(super) fn set_top_type_source(&mut self, kind: TypeDeclKind) {

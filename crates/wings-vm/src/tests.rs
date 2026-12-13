@@ -27,6 +27,7 @@ mod spawn_and_lists;
 mod stack_boundary;
 mod string_replies;
 mod string_values;
+mod supervisor_declarative;
 
 fn limits(bytes: u64) -> Resources {
     Resources {
@@ -447,6 +448,7 @@ pub(crate) fn module() -> ScalarModule {
             })
             .collect(),
         uses_heap: false,
+        supervisor: None,
     };
     manifest.validate().unwrap();
     ScalarModule {

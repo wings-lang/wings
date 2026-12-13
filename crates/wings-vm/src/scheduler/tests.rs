@@ -1,7 +1,6 @@
 use super::*;
-use crate::RequestOutcome;
 use crate::execution::INVOCATION_OVERHEAD as INVOCATION_BYTES;
-use crate::module::ModuleData;
+use crate::{RequestOutcome, module::ModuleData};
 use wings_abi::{ScalarOutput, ValueType};
 use wings_artifact::{Handler, Manifest};
 
@@ -520,6 +519,7 @@ pub(super) fn module() -> ScalarModule {
             h("Read", Request, &[], Some(Int)),
         ],
         uses_heap: true,
+        supervisor: None,
     };
     ScalarModule {
         inner: Arc::new(ModuleData {
@@ -2155,6 +2155,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             completion: None,
         }],
         uses_heap: true,
+        supervisor: None,
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {

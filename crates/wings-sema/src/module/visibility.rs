@@ -6,6 +6,7 @@ use wings_syntax::ast::Program;
 
 use crate::module_support::{
     collect_actor_sig_deps, collect_enum_deps, collect_function_sig_deps, collect_struct_deps,
+    collect_supervisor_sig_deps,
 };
 use crate::source_map::ProgramSources;
 
@@ -22,6 +23,7 @@ pub(super) fn build_visible_program(
         enums: module.parsed.program.enums.clone(),
         functions: module.parsed.program.functions.clone(),
         actors: module.parsed.program.actors.clone(),
+        supervisors: module.parsed.program.supervisors.clone(),
     };
     let mut sources = ProgramSources::local(&program, module.source);
 
@@ -38,8 +40,12 @@ pub(super) fn build_visible_program(
         .iter()
         .map(|f| f.name.text.clone())
         .collect();
-    let mut imported_actor_names: HashSet<String> =
-        program.actors.iter().map(|a| a.name.text.clone()).collect();
+    let mut imported_actor_names: HashSet<String> = program
+        .actors
+        .iter()
+        .map(|a| a.name.text.clone())
+        .chain(program.supervisors.iter().map(|s| s.name.text.clone()))
+        .collect();
 
     let mut transitive_queue: Vec<(PathBuf, String)> = Vec::new();
     let mut layout_only_names: HashSet<String> = HashSet::new();
@@ -157,6 +163,14 @@ pub(super) fn build_visible_program(
                             .push(vec![target.source; actor.functions.len()]);
                     }
                 }
+                ExportKind::Supervisor(idx) => {
+                    let sup = &target.parsed.program.supervisors[idx];
+                    if imported_actor_names.insert(sup.name.text.clone()) {
+                        collect_supervisor_sig_deps(sup, target_path, &mut transitive_queue);
+                        program.supervisors.push(sup.clone());
+                        sources.supervisors.push(target.source);
+                    }
+                }
             }
         }
     }
@@ -203,6 +217,15 @@ pub(super) fn build_visible_program(
                         sources
                             .actor_functions
                             .push(vec![owner.source; actor.functions.len()]);
+                    }
+                }
+                ExportKind::Supervisor(idx) => {
+                    let sup = &owner.parsed.program.supervisors[idx];
+                    if imported_actor_names.insert(sup.name.text.clone()) {
+                        layout_only_names.insert(sup.name.text.clone());
+                        collect_supervisor_sig_deps(sup, &owner_path, &mut transitive_queue);
+                        program.supervisors.push(sup.clone());
+                        sources.supervisors.push(owner.source);
                     }
                 }
             }

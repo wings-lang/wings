@@ -43,6 +43,7 @@ enum ExportKind {
     Enum(usize),
     Function(usize),
     Actor(usize),
+    Supervisor(usize),
 }
 
 struct LoadedModule {
@@ -97,6 +98,7 @@ where
         let local_struct_count = module.parsed.program.structs.len();
         let local_enum_count = module.parsed.program.enums.len();
         let local_actor_count = module.parsed.program.actors.len();
+        let local_supervisor_count = module.parsed.program.supervisors.len();
         let local_fn_count = module.parsed.program.functions.len();
         let file_len = module.text.len();
         let analysis = crate::analyze_module_parsed(
@@ -106,6 +108,7 @@ where
             },
             file_len,
             local_actor_count,
+            local_supervisor_count,
             local_fn_count,
             crate::ModuleVisibility {
                 local_struct_count,
@@ -326,6 +329,13 @@ fn collect_exports(program: &Program) -> HashMap<String, (ExportKind, bool, Span
             actor.name.span,
         ));
     }
+    for (index, sup) in program.supervisors.iter().enumerate() {
+        exports.entry(sup.name.text.clone()).or_insert((
+            ExportKind::Supervisor(index),
+            sup.is_pub,
+            sup.name.span,
+        ));
+    }
     exports
 }
 
@@ -441,6 +451,20 @@ fn merge_and_analyze(
                 sources
                     .actor_functions
                     .push(vec![source; actor.functions.len()]);
+            } else {
+                has_collision = true;
+            }
+        }
+        for sup in &module.parsed.program.supervisors {
+            if record_unique_item(
+                &sup.name.text,
+                sup.name.span,
+                path,
+                &mut seen_names,
+                diagnostics,
+            ) {
+                merged.supervisors.push(sup.clone());
+                sources.supervisors.push(source);
             } else {
                 has_collision = true;
             }

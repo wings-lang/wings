@@ -330,7 +330,9 @@ pub(super) fn try_compile_inline_body(
             | Operation::SpawnActor { .. }
             | Operation::Request { .. }
             | Operation::RequestActor { .. }
-            | Operation::CancelRequest(_) => effects::emit_effect_op(
+            | Operation::CancelRequest(_)
+            | Operation::SuperviseSpawn { .. }
+            | Operation::SuperviseChildPid { .. } => effects::emit_effect_op(
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -493,28 +495,24 @@ pub(super) fn try_compile_inline_body(
                 value.len(),
                 exit,
             )?,
-            Operation::IntToString(operand) => literals::emit_to_string_op(
-                &mut builder,
-                pointer_type,
-                context_ptr,
-                budget,
-                heap_signature,
-                heap_output,
-                wings_abi::HEAP_INT_TO_STRING,
-                registers[operand],
-                exit,
-            )?,
-            Operation::BoolToString(operand) => literals::emit_to_string_op(
-                &mut builder,
-                pointer_type,
-                context_ptr,
-                budget,
-                heap_signature,
-                heap_output,
-                wings_abi::HEAP_BOOL_TO_STRING,
-                registers[operand],
-                exit,
-            )?,
+            Operation::IntToString(operand) | Operation::BoolToString(operand) => {
+                let op = if matches!(instruction.operation, Operation::IntToString(_)) {
+                    wings_abi::HEAP_INT_TO_STRING
+                } else {
+                    wings_abi::HEAP_BOOL_TO_STRING
+                };
+                literals::emit_to_string_op(
+                    &mut builder,
+                    pointer_type,
+                    context_ptr,
+                    budget,
+                    heap_signature,
+                    heap_output,
+                    op,
+                    registers[operand],
+                    exit,
+                )?
+            }
             Operation::Fail(None) => crate::emit_heap::emit_fail_none(&mut builder, exit),
             Operation::Fail(Some(_))
             | Operation::FillBytes(_, _)

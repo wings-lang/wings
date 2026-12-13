@@ -161,6 +161,8 @@ pub(super) fn rollback_failed_start(shared: &Shared, index: usize, claim: Claim)
         .flatten();
     let exit_reason = if closed {
         i64::from(wings_abi::STATUS_CANCELLED)
+    } else if state.sup_tree.take_escalating(pid) {
+        i64::from(wings_abi::STATUS_FAILED)
     } else {
         0
     };
@@ -192,7 +194,9 @@ pub(super) fn rollback_failed_start(shared: &Shared, index: usize, claim: Claim)
         }
         clear_timers(&mut retired.timers);
         clear_monitors(&mut retired.monitors);
+        let sup_cleanup = retired.sup_cleanup;
         drop(retired.actor);
+        shared.process_supervisor_cleanup(sup_cleanup);
     }
     drop(claim.mailbox);
     if let Some(mut publisher) = closed_termination.take() {
@@ -383,6 +387,7 @@ pub(super) fn finish_process(
     } else {
         None
     };
+    let escalating = state.sup_tree.take_escalating(pid);
     let exit_reason;
     let mut termination = None;
     let mut detached = None;
@@ -397,7 +402,11 @@ pub(super) fn finish_process(
         exit_reason = if closed {
             i64::from(wings_abi::STATUS_CANCELLED)
         } else if actor.stopping {
-            0
+            if escalating {
+                i64::from(wings_abi::STATUS_FAILED)
+            } else {
+                0
+            }
         } else if result.is_err() {
             snapshot
                 .and_then(|execution| execution.fault)
@@ -548,7 +557,9 @@ pub(super) fn finish_process(
         }
         clear_timers(&mut retired.timers);
         clear_monitors(&mut retired.monitors);
+        let sup_cleanup = retired.sup_cleanup;
         drop(retired.actor);
+        shared.process_supervisor_cleanup(sup_cleanup);
     }
     let continued = continuation.and_then(|message| {
         image.take().map(|claim_image| Claim {

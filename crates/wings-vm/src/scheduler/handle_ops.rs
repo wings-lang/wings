@@ -49,7 +49,9 @@ impl SchedulerHandle {
             }
             clear_timers(&mut retired.timers);
             clear_monitors(&mut retired.monitors);
+            let sup_cleanup = retired.sup_cleanup;
             drop(retired.actor);
+            self.shared.process_supervisor_cleanup(sup_cleanup);
         }
         wake.fire(&self.shared.run_queues.changed);
         Ok(())

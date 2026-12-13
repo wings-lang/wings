@@ -276,6 +276,10 @@ impl Server {
                                 json!({ "label": keyword, "kind": 14 }),
                             );
                         }
+                        labels.insert(
+                            wings_syntax::SUPERVISOR_MODIFIER.to_owned(),
+                            json!({ "label": wings_syntax::SUPERVISOR_MODIFIER, "kind": 14 }),
+                        );
                         for ty in wings_sema::BUILTIN_TYPES.iter().map(|(name, _)| *name).chain(["[int]"]) {
                             labels.insert(ty.to_owned(), json!({ "label": ty, "kind": 7 }));
                         }

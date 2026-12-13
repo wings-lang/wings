@@ -78,6 +78,19 @@ pub(super) fn emit_effect_op(
                 context,
             ),
             Operation::CancelRequest(_) => (wings_abi::EFFECT_CANCEL_REQUEST, 0, &[], &[]),
+            Operation::SuperviseSpawn {
+                child,
+                actor,
+                arguments,
+            } => (
+                wings_abi::EFFECT_SUPERVISE_SPAWN,
+                wings_abi::encode_actor_handler(*actor, *child)? as usize,
+                arguments,
+                &[],
+            ),
+            Operation::SuperviseChildPid { child } => {
+                (wings_abi::EFFECT_SUPERVISE_CHILD_PID, *child, &[], &[])
+            }
             _ => unreachable!(),
         };
     let total_args = arguments.len() + context_args.len();

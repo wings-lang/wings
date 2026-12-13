@@ -38,6 +38,28 @@ pub struct Program {
     pub enums: Vec<EnumDecl>,
     pub functions: Vec<Function>,
     pub actors: Vec<Actor>,
+    pub supervisors: Vec<Supervisor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Supervisor {
+    pub is_pub: bool,
+    pub name: Name,
+    pub parameters: Vec<Parameter>,
+    pub strategy: Option<Name>,
+    pub max_restarts: Option<(Span, Expr)>,
+    pub within: Option<(Span, Expr)>,
+    pub children: Vec<SupervisorChild>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct SupervisorChild {
+    pub name: Name,
+    pub actor: Name,
+    pub arguments: Vec<Expr>,
+    pub restart: Option<Name>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

@@ -71,6 +71,7 @@ fn actor(name: &str) -> Manifest {
             completion: None,
         }],
         uses_heap: true,
+        supervisor: None,
     }
 }
 

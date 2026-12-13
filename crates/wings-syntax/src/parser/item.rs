@@ -66,7 +66,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         while !matches!(
             self.current().kind,
             TokenKind::RightBrace | TokenKind::Actor | TokenKind::Eof
-        ) {
+        ) && !self.is_supervisor_start()
+        {
             match self.current().kind {
                 TokenKind::Struct => structs.push(self.struct_decl()),
                 TokenKind::Enum => enums.push(self.enum_decl()),
@@ -399,7 +400,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         State { name, ty, default }
     }
 
-    fn parameter_list(&mut self) -> Vec<Parameter> {
+    pub(super) fn parameter_list(&mut self) -> Vec<Parameter> {
         let mut parameters = Vec::new();
         if self.at(TokenKind::LeftParen) {
             self.bump();

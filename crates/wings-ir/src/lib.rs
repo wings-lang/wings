@@ -155,6 +155,14 @@ pub enum Operation {
         context: Vec<Register>,
     },
     CancelRequest(Register),
+    SuperviseSpawn {
+        child: usize,
+        actor: usize,
+        arguments: Vec<Register>,
+    },
+    SuperviseChildPid {
+        child: usize,
+    },
     Call {
         function: usize,
         arguments: Vec<Register>,
@@ -194,6 +202,8 @@ impl Operation {
                 | Self::Request { .. }
                 | Self::RequestActor { .. }
                 | Self::CancelRequest(_)
+                | Self::SuperviseSpawn { .. }
+                | Self::SuperviseChildPid { .. }
         )
     }
 }
@@ -278,6 +288,7 @@ pub struct Program {
     pub initializer: Function,
     pub functions: Vec<Procedure>,
     pub handlers: Vec<Handler>,
+    pub supervisor: Option<wings_abi::SupervisorSpec>,
 }
 
 impl Program {

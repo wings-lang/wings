@@ -9,6 +9,34 @@ impl Shared {
         budget: u64,
         _pool: &StackPool,
     ) -> (u32, i64) {
+        if effect.operation == wings_abi::EFFECT_SUPERVISE_SPAWN {
+            if self.run_queues.closed.load(Ordering::Acquire) {
+                return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+            }
+            let parent = self
+                .fast_slots
+                .get(pid.slot as usize)
+                .and_then(|slot| {
+                    slot.with_mailbox(pid.generation, self.fast_slot_contention(), |mailbox| {
+                        (!mailbox.is_stopping() && !mailbox.is_retired()).then(|| mailbox.clone())
+                    })
+                })
+                .flatten();
+            let Some(parent) = parent else {
+                return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+            };
+            return match self.execute_supervise_spawn(
+                pid,
+                &parent,
+                effect.handler,
+                effect.arguments.as_slice(),
+                &effect.lists,
+                &effect.bytes,
+            ) {
+                Ok(()) => (wings_abi::STATUS_OK, 0),
+                Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
+            };
+        }
         if matches!(
             effect.operation,
             wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR
@@ -75,6 +103,18 @@ impl Shared {
             let module = actor.module().clone();
             match effect.operation {
                 wings_abi::EFFECT_SELF_PID if effect.arguments.is_empty() => Ok(actor.capability()),
+                wings_abi::EFFECT_SUPERVISE_CHILD_PID if effect.arguments.is_empty() => {
+                    let Some(spec) = module.manifest().supervisor.as_ref() else {
+                        return Err(crate::VmError::InvalidHandler);
+                    };
+                    if effect.handler >= spec.children.len() {
+                        return Err(crate::VmError::InvalidHandler);
+                    }
+                    Ok(state
+                        .sup_tree
+                        .child_capability(pid, effect.handler)
+                        .unwrap_or(0))
+                }
                 wings_abi::EFFECT_CANCEL_REQUEST => {
                     state.cancel(pid, effect.target)?;
                     wake = state.wake_all_parked();

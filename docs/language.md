@@ -277,8 +277,8 @@ Eliminates post-`spawn` half-initialized windows (`boot` / `attach` handshakes),
 
 1. **Parameterized `spawn` (Implemented)**:
    - Actors declare immutable constructor parameters usable directly in `state` initializers (`actor SessionWorker(owner: pid<SessionManager>)`), and callers construct them with `spawn SessionWorker(self)`. Arguments are validated and quotas reserved before publishing the child PID; if initialization fails, no PID is published and quotas are refunded.
-2. **Declarative `supervisor` Trees**:
-   - Replaces hand-rolled `monitor` + restart counters with declarative supervision specs. Build on `wings-vm`'s bounded restart engine and validate tree-wide restart and escalation semantics before exposing policies:
+2. **Declarative `supervisor` Trees (Implemented)**:
+   - Replaces hand-rolled `monitor` + restart counters with declarative `supervisor` declarations compiled directly into `bundle.json` manifests and enforced by `wings-vm`'s bounded restart engine:
      ```wings
      supervisor SessionSupervisor {
        strategy: one_for_one
@@ -288,7 +288,7 @@ Eliminates post-`spawn` half-initialized windows (`boot` / `attach` handshakes),
        child worker: SessionWorker(self) restart: transient
      }
      ```
-   - Supports `one_for_one` / `one_for_all` strategies and `permanent` / `transient` / `temporary` child restart policies, propagating termination upward when restart intensity exceeds the configured window.
+   - Supports `one_for_one` / `one_for_all` strategies, `permanent` / `transient` / `temporary` child restart policies, atomic startup rollback, child PID query requests (`sup.ask(worker(), ...)` returning `pid<Child>?`), old PID invalidation after restart, and upward termination propagation (to `on down` monitors or parent supervisors) when rolling-window intensity exceeds `max_restarts` / `within`.
 3. **Generic Immutable Lists `[T]` (Implemented)**:
    - Both actor-local and cross-actor generic `[T]` lists (including `[str]`, `[Struct]`, `[Enum]`, `[T?]`, `[[T]]`) are implemented with exact GC traversal and bounded cross-actor serialization.
 

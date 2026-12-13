@@ -1,0 +1,87 @@
+use wings_abi::HandlerKind;
+
+use super::{Operation, Program};
+
+impl Program {
+    pub(super) fn validate_supervisor(&self) -> Result<(), String> {
+        let Some(spec) = &self.supervisor else {
+            return Ok(());
+        };
+        wings_abi::validate_supervisor_spec(spec)?;
+        let mut seen = std::collections::HashSet::new();
+        for child in &spec.children {
+            if !seen.insert(child.start_handler) {
+                return Err("duplicate supervisor start_handler index".into());
+            }
+            let Some(start) = self.handlers.get(usize::from(child.start_handler)) else {
+                return Err("supervisor child start_handler index is out of range".into());
+            };
+            if start.kind != HandlerKind::Supervisor
+                || start.reply.is_some()
+                || start.completion.is_some()
+                || !start.context.is_empty()
+                || !start.parameters.is_empty()
+            {
+                return Err("invalid supervisor child start handler signature".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_supervisor_op(
+        &self,
+        handler: &super::Handler,
+        op: &Operation,
+    ) -> Result<(), String> {
+        match op {
+            Operation::SuperviseSpawn {
+                child,
+                actor,
+                arguments,
+            } => {
+                let Some(spec) = &self.supervisor else {
+                    return Err("SuperviseSpawn requires a supervisor program".into());
+                };
+                if handler.kind != HandlerKind::Supervisor || *child >= spec.children.len() {
+                    return Err("invalid SuperviseSpawn handler or child index".into());
+                }
+                let ext = self
+                    .external_actors
+                    .get(*actor)
+                    .ok_or("invalid external actor index in SuperviseSpawn")?;
+                if ext.name != spec.children[*child].actor {
+                    return Err("SuperviseSpawn actor does not match child spec".into());
+                }
+                if ext.init_parameters.len() != arguments.len()
+                    || arguments
+                        .iter()
+                        .zip(&ext.init_parameters)
+                        .any(|(register, (_, ty))| {
+                            !wings_abi::equivalent_types_with_lists(
+                                &self.records,
+                                &self.list_schemas,
+                                handler.function.instructions[*register].ty,
+                                &ext.records,
+                                &ext.list_schemas,
+                                *ty,
+                            )
+                        })
+                {
+                    return Err(
+                        "SuperviseSpawn requires matching child initializer parameters".into(),
+                    );
+                }
+            }
+            Operation::SuperviseChildPid { child } => {
+                let Some(spec) = &self.supervisor else {
+                    return Err("SuperviseChildPid requires a supervisor program".into());
+                };
+                if *child >= spec.children.len() {
+                    return Err("SuperviseChildPid child index out of range".into());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

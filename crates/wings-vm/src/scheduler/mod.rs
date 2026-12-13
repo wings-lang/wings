@@ -33,6 +33,7 @@ mod slices;
 mod slot_pool;
 mod spawn;
 mod state;
+mod sup_tree;
 mod supervisor;
 mod timing_wheel;
 use timing_wheel::{ScheduledTimer, TimerEntry};
@@ -129,7 +130,7 @@ impl Default for SchedulerConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SchedulerPid {
     scheduler: u64,
     slot: u32,
@@ -242,6 +243,7 @@ pub(crate) struct State {
     slot_pool: Arc<slot_pool::SlotPool>,
     requests: Arc<requests::RequestHub>,
     monitors: MonitorArena,
+    sup_tree: sup_tree::SupTree,
     recent_exits: [(i64, i64); 32],
     recent_exit_cursor: usize,
     run_queues: Arc<ready::RunQueues>,
@@ -251,6 +253,7 @@ struct RetiredActor {
     actor: Actor,
     timers: Vec<TimerEntry>,
     monitors: Option<Box<MonitorEntry>>,
+    sup_cleanup: sup_tree::SupervisorCleanup,
 }
 
 #[cfg(test)]
@@ -454,6 +457,7 @@ impl Scheduler {
                 slot_pool: slot_pool.clone(),
                 requests: requests.clone(),
                 monitors: MonitorArena::new(),
+                sup_tree: sup_tree::SupTree::new(),
                 recent_exits: [(0, 0); 32],
                 recent_exit_cursor: 0,
                 run_queues: run_queues.clone(),
@@ -584,8 +588,10 @@ impl Drop for Scheduler {
             let st = &mut *state;
             st.monitors.drain_all(&mut st.slots)
         };
+        let sup_nodes = state.sup_tree.drain_all();
         state.requests.clear_all();
         drop(state);
+        drop(sup_nodes);
         clear_timers(&mut timers);
         clear_monitors(&mut monitors);
         *self

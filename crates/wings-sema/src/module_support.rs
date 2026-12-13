@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use wings_syntax::MAX_SOURCE_BYTES;
 use wings_syntax::ast::{
-    Actor, EnumDecl, EnumVariantFields, Function, StructDecl, TypeExpr, TypeKind,
+    Actor, EnumDecl, EnumVariantFields, Function, StructDecl, Supervisor, TypeExpr, TypeKind,
 };
 
 pub(crate) fn collect_struct_deps(
@@ -53,6 +53,21 @@ pub(crate) fn collect_actor_sig_deps(
         }
         if let Some(reply) = &handler.reply_type {
             collect_type_expr_deps(reply, origin, queue);
+        }
+    }
+}
+
+pub(crate) fn collect_supervisor_sig_deps(
+    sup: &Supervisor,
+    origin: &Path,
+    queue: &mut Vec<(PathBuf, String)>,
+) {
+    for param in &sup.parameters {
+        collect_type_expr_deps(&param.ty, origin, queue);
+    }
+    for child in &sup.children {
+        if !child.actor.text.is_empty() {
+            queue.push((origin.to_path_buf(), child.actor.text.clone()));
         }
     }
 }

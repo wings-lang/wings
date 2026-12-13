@@ -277,8 +277,8 @@ actor SessionManager {
 
 1. **参数化 `spawn`（已落地）**：
    - Actor 支持在声明头部定义不可变构造参数（`actor SessionWorker(owner: pid<SessionManager>)`）并仅在 `state` 初始表达式中使用；调用侧写 `spawn SessionWorker(self)`，先校验构造参数、预留配额并完成初始化再发布子 PID，初始化失败则不发布 PID 并退还配额。
-2. **声明式 `supervisor` 树**：
-   - 以语言级 `supervisor` 声明替代手写 `monitor` 和重启计数。在 `wings-vm` 有界重启引擎上扩展整棵树的重启与失败传播语义，验证后再开放各项策略：
+2. **声明式 `supervisor` 树（已落地）**：
+   - 以语言级 `supervisor` 声明替代手写 `monitor` 和重启计数，编译为 `bundle.json` 监督元数据并由 `wings-vm` 有界重启引擎执行：
      ```wings
      supervisor SessionSupervisor {
        strategy: one_for_one
@@ -288,7 +288,7 @@ actor SessionManager {
        child worker: SessionWorker(self) restart: transient
      }
      ```
-   - 支持 `one_for_one` / `one_for_all` 策略与 `permanent` / `transient` / `temporary` 重启属性，重启超限时按树向上传播终止信号。
+   - 支持 `one_for_one` / `one_for_all` 策略与 `permanent` / `transient` / `temporary` 子进程重启策略、启动失败原子回滚、通过请求查询当前子 PID（`sup.ask(worker(), ...)` 返回 `pid<Child>?`）、重启后旧 PID 失效，以及滚动时间窗内超限时向 `on down` 监控方或上级监督者传播终止。
 3. **泛型不可变列表 `[T]`（已落地）**：
    - Actor 内与跨 Actor 的泛型不可变列表 `[T]`（含 `[str]`、`[Struct]`、`[Enum]`、`[T?]`、`[[T]]`）均已落地，支持精确 GC 扫描与有界跨进程序列化。
 

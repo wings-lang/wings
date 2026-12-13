@@ -3,11 +3,13 @@ mod item;
 mod pattern;
 mod primary;
 mod stmt;
+mod supervisor;
 
 use crate::ast::{
     Actor, AssignTarget, BinaryOperator, Block, EnumDecl, EnumPatternArgs, EnumVariant,
     EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, InterpolatedPart, MatchArm,
-    MatchPattern, Name, Parameter, Program, State, Statement, StructDecl, TypeExpr, TypeKind,
+    MatchPattern, Name, Parameter, Program, State, Statement, StructDecl, Supervisor,
+    SupervisorChild, TypeExpr, TypeKind,
 };
 use crate::string::RawSegment;
 use crate::{Token, TokenKind};
@@ -59,11 +61,19 @@ pub fn parse(
                 func.is_pub = true;
                 func.span = Span::new(pub_start, func.span.end);
                 program.functions.push(func);
+            } else if parser.is_supervisor_start() {
+                let mut sup = parser.supervisor();
+                sup.is_pub = true;
+                sup.span = Span::new(pub_start, sup.span.end);
+                program.supervisors.push(sup);
             } else {
-                parser.error("expected 'actor', 'struct', 'enum' or 'fn' after 'pub'");
+                parser
+                    .error("expected 'actor', 'supervisor', 'struct', 'enum' or 'fn' after 'pub'");
             }
         } else if parser.at(TokenKind::Actor) {
             program.actors.push(parser.actor());
+        } else if parser.is_supervisor_start() {
+            program.supervisors.push(parser.supervisor());
         } else if parser.at(TokenKind::Struct) {
             program.structs.push(parser.struct_decl());
         } else if parser.at(TokenKind::Enum) {
@@ -73,7 +83,7 @@ pub fn parse(
         } else if parser.at(TokenKind::Semicolon) {
             parser.bump();
         } else {
-            parser.error("expected 'actor', 'struct', 'enum' or 'fn'");
+            parser.error("expected 'actor', 'supervisor', 'struct', 'enum' or 'fn'");
             parser.bump();
         }
     }
@@ -178,7 +188,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 | TokenKind::Actor
                 | TokenKind::RightBrace
                 | TokenKind::Eof
-        )
+        ) || self.is_supervisor_start()
     }
 
     fn separator(&mut self) {

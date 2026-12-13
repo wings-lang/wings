@@ -201,6 +201,38 @@ pub struct ActorTables {
     pub functions: Vec<FunctionSignature>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupervisorStrategy {
+    OneForOne,
+    OneForAll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildRestart {
+    Permanent,
+    Transient,
+    Temporary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupervisorChildSchema {
+    pub name: String,
+    pub actor: String,
+    pub restart: ChildRestart,
+}
+
+#[derive(Clone, Debug)]
+pub struct SupervisorSchema {
+    pub strategy: SupervisorStrategy,
+    pub max_restarts: u32,
+    pub within_ms: u64,
+    pub init_parameters: Vec<(String, Type)>,
+    pub structs: Vec<StructSchema>,
+    pub enums: Vec<EnumSchema>,
+    pub type_order: Vec<TypeDeclKind>,
+    pub children: Vec<SupervisorChildSchema>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Analysis {
     pub parsed: Parse,
@@ -210,6 +242,7 @@ pub struct Analysis {
     pub shorthand_spans: std::collections::HashSet<(usize, usize)>,
     pub actor_states: Vec<Vec<(String, Type)>>,
     pub actor_tables: Vec<ActorTables>,
+    pub supervisor_schemas: Vec<SupervisorSchema>,
     pub functions: Vec<FunctionSignature>,
     pub target_actors: HashMap<(usize, usize), String>,
     pub optional_expr_types: HashMap<(usize, usize), Type>,

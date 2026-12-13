@@ -43,6 +43,19 @@ impl Shared {
         lists: &ListPayload,
         bytes: &BytePayload,
     ) -> Result<(SchedulerPid, i64), String> {
+        self.spawn_child_with_args_at_depth(target, parent, arguments, lists, bytes, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_child_with_args_at_depth(
+        &self,
+        target: &ScalarModule,
+        parent: &SharedMailbox,
+        arguments: &[i64],
+        lists: &ListPayload,
+        bytes: &BytePayload,
+        depth: usize,
+    ) -> Result<(SchedulerPid, i64), String> {
         let policy = self.actor_policy(target);
         let needs_heap = target.manifest().uses_heap
             || target.manifest().state.is_reference()
@@ -75,7 +88,7 @@ impl Shared {
                 requests: parent_limits.requests.min(CHILD_DEFAULT_REQUESTS),
             }
         };
-        self.spawn_actor_with_args(
+        self.spawn_actor_with_args_at_depth(
             target,
             limits,
             heap_records,
@@ -84,6 +97,7 @@ impl Shared {
             arguments,
             lists,
             bytes,
+            depth,
         )
     }
 
@@ -119,6 +133,32 @@ impl Shared {
         arguments: &[i64],
         lists: &ListPayload,
         bytes: &BytePayload,
+    ) -> Result<(SchedulerPid, i64), String> {
+        self.spawn_actor_with_args_at_depth(
+            module,
+            limits,
+            heap_records,
+            pool,
+            termination,
+            arguments,
+            lists,
+            bytes,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_actor_with_args_at_depth(
+        &self,
+        module: &ScalarModule,
+        limits: Resources,
+        heap_records: Option<usize>,
+        pool: Option<&StackPool>,
+        termination: Option<supervisor::ExitPublisher>,
+        arguments: &[i64],
+        lists: &ListPayload,
+        bytes: &BytePayload,
+        depth: usize,
     ) -> Result<(SchedulerPid, i64), String> {
         if limits.messages == 0 {
             return Err("scheduler actor requires a message quota of at least 1".into());
@@ -202,6 +242,12 @@ impl Shared {
                 stash,
                 self.contention_observation.clone(),
             );
+            let sup_node = module
+                .manifest()
+                .supervisor
+                .as_ref()
+                .map(|spec| sup_tree::SupTree::build_node(&account, spec))
+                .transpose()?;
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
             Ok::<_, String>((
@@ -213,9 +259,10 @@ impl Shared {
                     stopping: false,
                 },
                 capability,
+                sup_node,
             ))
         })();
-        let (actor, capability) = match result {
+        let (actor, capability, sup_node) = match result {
             Ok(built) => built,
             Err(error) => {
                 self.slot_pool.release_uninstalled(index, generation);
@@ -242,12 +289,24 @@ impl Shared {
         {
             state.slots[index].generation = generation;
             state.slots[index].creating = false;
+            let sup_boot = sup_node.map(|node| {
+                state.sup_tree.insert_supervisor(pid, node);
+                (*actor.mailbox).clone()
+            });
             let displaced = self.fast_slots[index].set(generation, &actor.mailbox);
             state.slots[index].actor = Some(actor);
             self.slot_pool.mark_installed(index);
             drop(state);
             if let Some(prev) = displaced {
                 prev.reclaim(self.fast_slot_contention());
+            }
+            if let Some(sup_mailbox) = sup_boot {
+                let spec = module
+                    .manifest()
+                    .supervisor
+                    .as_ref()
+                    .expect("supervisor manifest");
+                self.boot_supervisor(pid, &sup_mailbox, capability, spec, depth)?;
             }
             Ok((pid, capability))
         }

@@ -411,6 +411,16 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             context: remap_vec(context, map),
         },
         Operation::CancelRequest(id) => Operation::CancelRequest(map[id]),
+        Operation::SuperviseSpawn {
+            child,
+            actor,
+            ref arguments,
+        } => Operation::SuperviseSpawn {
+            child,
+            actor,
+            arguments: remap_vec(arguments, map),
+        },
+        Operation::SuperviseChildPid { child } => Operation::SuperviseChildPid { child },
     }
 }
 

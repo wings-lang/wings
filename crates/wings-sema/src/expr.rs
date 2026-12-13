@@ -54,7 +54,7 @@ impl Checker {
             ExprKind::Unit => Type::Unit,
             ExprKind::Null => Type::Null,
             ExprKind::SelfPid => {
-                if !self.effects_allowed {
+                if !self.effects_allowed && !self.in_supervisor_child_arg {
                     self.error(
                         "T018",
                         "'self' is only supported in handlers",

@@ -67,6 +67,7 @@ fn manifest() -> Manifest {
             completion: None,
         }],
         uses_heap: true,
+        supervisor: None,
     }
 }
 

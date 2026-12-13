@@ -7,12 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wings_abi::{RecordSchema, ValueType};
+use wings_abi::{HandlerKind, RecordSchema, ValueType};
 use wings_artifact::{BundleManifest, Manifest, direct_handler_symbol, library_name};
 use wings_codegen::{build, build_app};
-use wings_ir::{
-    Comparison, Function, Handler, Instruction, Operation, Operator, Procedure, Program,
-};
+use wings_ir::*;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -20,11 +18,8 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "wings-codegen-programs-test-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
+        let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("wings-cg-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -47,11 +42,12 @@ fn int(operation: Operation) -> Instruction {
     instruction(ValueType::Int, operation)
 }
 fn unit_function() -> Function {
+    let instructions = vec![
+        int(Operation::Constant(0)),
+        instruction(ValueType::Unit, Operation::Constant(0)),
+    ];
     Function {
-        instructions: vec![
-            int(Operation::Constant(0)),
-            instruction(ValueType::Unit, Operation::Constant(0)),
-        ],
+        instructions,
         state: 0,
         reply: 1,
     }
@@ -63,6 +59,7 @@ fn program() -> Program {
         list_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        supervisor: None,
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -78,22 +75,22 @@ fn handler(
     reply: Option<ValueType>,
     function: Function,
 ) -> Handler {
-    use wings_abi::HandlerKind as K;
     let kind = match (reply, parameters.first()) {
-        (Some(_), _) => K::Request,
-        (None, Some((_, ValueType::RequestId))) => K::Reply,
-        _ => K::Message,
+        (Some(_), _) => HandlerKind::Request,
+        (None, Some((_, ValueType::RequestId))) => HandlerKind::Reply,
+        _ => HandlerKind::Message,
     };
+    let parameters = parameters
+        .into_iter()
+        .map(|(n, ty)| (n.into(), ty))
+        .collect();
     Handler {
         name: name.into(),
         kind,
-        parameters: parameters
-            .into_iter()
-            .map(|(n, ty)| (n.into(), ty))
-            .collect(),
+        parameters,
         reply,
         source_parameters: None,
-        context: Vec::new(),
+        context: vec![],
         completion: None,
         function,
     }
@@ -1759,8 +1756,5 @@ fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(
-        library_contains(&directory, &direct_handler_symbol(0)),
-        "pruning dead heap branch must unlock DirectScalarEntry"
-    );
+    assert!(library_contains(&directory, &direct_handler_symbol(0)));
 }

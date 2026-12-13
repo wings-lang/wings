@@ -7,6 +7,7 @@ const HANDLER_FLAG_ALL_PLAIN_INT: u8 = 1 << 1;
 const HANDLER_FLAG_FAST_SCALAR: u8 = 1 << 2;
 const HANDLER_FLAG_SUPPORTED_REPLY: u8 = 1 << 3;
 const HANDLER_FLAG_DOWN: u8 = 1 << 4;
+const HANDLER_FLAG_SUPERVISOR: u8 = 1 << 5;
 
 #[derive(Clone, Copy)]
 pub(crate) struct HandlerFastMeta {
@@ -23,6 +24,9 @@ impl HandlerFastMeta {
         }
         if handler.is_down() {
             flags |= HANDLER_FLAG_DOWN;
+        }
+        if handler.kind == wings_abi::HandlerKind::Supervisor {
+            flags |= HANDLER_FLAG_SUPERVISOR;
         }
         if handler.parameters.len() <= crate::message_values::MAX_ARGUMENTS
             && handler
@@ -64,7 +68,7 @@ impl HandlerFastMeta {
 
     #[inline]
     pub(crate) fn is_system(self) -> bool {
-        (self.flags & (HANDLER_FLAG_COMPLETION | HANDLER_FLAG_DOWN)) != 0
+        (self.flags & (HANDLER_FLAG_COMPLETION | HANDLER_FLAG_DOWN | HANDLER_FLAG_SUPERVISOR)) != 0
     }
 
     #[inline]

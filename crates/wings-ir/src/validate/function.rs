@@ -329,6 +329,26 @@ impl Function {
                     instruction.ty == ValueType::Unit
                         && types.get(value) == Some(&ValueType::RequestId)
                 }
+                Operation::SuperviseSpawn { ref arguments, .. } => {
+                    instruction.ty == ValueType::Unit
+                        && arguments.len() <= MAX_PARAMETERS
+                        && arguments.iter().all(|register| {
+                            types.get(*register).is_some_and(|ty| {
+                                matches!(
+                                    ty,
+                                    ValueType::Int
+                                        | ValueType::Bool
+                                        | ValueType::Unit
+                                        | ValueType::ListRef
+                                        | ValueType::TypedListRef(_)
+                                        | ValueType::BytesRef
+                                        | ValueType::StringRef
+                                        | ValueType::Pid
+                                )
+                            })
+                        })
+                }
+                Operation::SuperviseChildPid { .. } => instruction.ty == ValueType::Pid,
                 Operation::Call { ref arguments, .. } => arguments.len() <= MAX_PARAMETERS,
                 Operation::Send {
                     target,

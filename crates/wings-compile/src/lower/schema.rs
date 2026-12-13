@@ -129,14 +129,22 @@ pub(super) type CollectedActorTypes = (
 pub(super) fn collect_actor_types(
     tables: &wings_sema::ActorTables,
 ) -> Result<CollectedActorTypes, String> {
+    collect_type_tables(&tables.structs, &tables.enums, &tables.type_order)
+}
+
+pub(super) fn collect_type_tables(
+    struct_decls: &[wings_sema::StructSchema],
+    enum_decls: &[wings_sema::EnumSchema],
+    type_order: &[wings_sema::TypeDeclKind],
+) -> Result<CollectedActorTypes, String> {
     let mut records = Vec::new();
     let mut list_schemas = Vec::new();
     let mut enums = HashMap::new();
     let mut opt_schemas = Vec::new();
-    for kind in &tables.type_order {
+    for kind in type_order {
         match *kind {
             wings_sema::TypeDeclKind::Struct(idx) => {
-                let decl = &tables.structs[idx];
+                let decl = &struct_decls[idx];
                 let fields = decl
                     .fields
                     .iter()
@@ -158,7 +166,7 @@ pub(super) fn collect_actor_types(
                 });
             }
             wings_sema::TypeDeclKind::Enum(idx) => {
-                let decl = &tables.enums[idx];
+                let decl = &enum_decls[idx];
                 let mut record_fields = vec![("$tag".to_owned(), ValueType::Int)];
                 let mut payload_slots: Vec<ValueType> = Vec::new();
                 let mut variants = Vec::with_capacity(decl.variants.len());
@@ -248,7 +256,9 @@ fn expand_external_param(
 }
 
 pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalActor>, String> {
-    let mut out = Vec::with_capacity(analysis.parsed.program.actors.len());
+    let mut out = Vec::with_capacity(
+        analysis.parsed.program.actors.len() + analysis.parsed.program.supervisors.len(),
+    );
     for (actor, tables) in analysis
         .parsed
         .program
@@ -378,6 +388,64 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         }
         out.push(ExternalActor {
             name: actor.name.text.clone(),
+            records,
+            list_schemas,
+            init_parameters,
+            handlers,
+        });
+    }
+    for (sup, schema) in analysis
+        .parsed
+        .program
+        .supervisors
+        .iter()
+        .zip(&analysis.supervisor_schemas)
+    {
+        let (mut records, mut list_schemas, _, mut opt_schemas) =
+            collect_type_tables(&schema.structs, &schema.enums, &schema.type_order)?;
+        let init_source_params: Vec<(String, ValueType)> = schema
+            .init_parameters
+            .iter()
+            .enumerate()
+            .map(|(idx, (name, ty))| {
+                Ok((
+                    positional_parameter_name(name, idx),
+                    sema_type_to_value_type_mut(
+                        ty,
+                        &mut records,
+                        &mut list_schemas,
+                        &mut opt_schemas,
+                    )?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        let init_expanded = init_source_params
+            .iter()
+            .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
+        let mut init_parameters = Vec::new();
+        let mut init_nodes = 0usize;
+        for (name, ty) in &init_source_params {
+            expand_external_param(
+                *ty,
+                name,
+                init_expanded,
+                &records,
+                &mut init_parameters,
+                &mut init_nodes,
+            )?;
+        }
+        let handlers = sup
+            .children
+            .iter()
+            .map(|child| ExternalHandler {
+                name: child.name.text.clone(),
+                kind: wings_abi::HandlerKind::Request,
+                parameters: Vec::new(),
+                reply: Some(ValueType::Pid),
+            })
+            .collect();
+        out.push(ExternalActor {
+            name: sup.name.text.clone(),
             records,
             list_schemas,
             init_parameters,

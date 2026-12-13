@@ -371,6 +371,7 @@ fn valid_program() -> Program {
         list_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        supervisor: None,
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,

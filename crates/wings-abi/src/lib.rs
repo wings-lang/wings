@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 36;
+pub const SCALAR_ABI_VERSION: u32 = 37;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -58,6 +58,8 @@ pub const EFFECT_SEND_AFTER_ACTOR: u32 = 11;
 pub const EFFECT_MONITOR: u32 = 12;
 pub const EFFECT_HOSTCALL: u32 = 13;
 pub const EFFECT_ASYNC_HOSTCALL: u32 = 14;
+pub const EFFECT_SUPERVISE_SPAWN: u32 = 15;
+pub const EFFECT_SUPERVISE_CHILD_PID: u32 = 16;
 pub const HEAP_COLLECT: u32 = 2;
 pub const HEAP_EMPTY_INTS: u32 = 3;
 pub const HEAP_PREPEND_INT: u32 = 4;
@@ -158,11 +160,12 @@ pub enum HandlerKind {
     Request,
     Reply,
     Down,
+    Supervisor,
 }
 
 impl HandlerKind {
     pub const fn is_system(self) -> bool {
-        matches!(self, Self::Reply | Self::Down)
+        matches!(self, Self::Reply | Self::Down | Self::Supervisor)
     }
 }
 
@@ -225,6 +228,9 @@ pub const fn is_supported_context_type(ty: ValueType) -> bool {
 
 mod schema;
 pub use schema::*;
+
+mod supervisor;
+pub use supervisor::*;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

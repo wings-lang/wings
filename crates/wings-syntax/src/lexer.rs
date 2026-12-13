@@ -117,6 +117,9 @@ pub const REPLY_MODIFIER: &str = "reply";
 /// Contextual modifier in `on down <name>`; otherwise an identifier.
 pub const DOWN_MODIFIER: &str = "down";
 
+/// Contextual top-level item keyword `supervisor <Name> { ... }`; otherwise an identifier.
+pub const SUPERVISOR_MODIFIER: &str = "supervisor";
+
 /// Whether `name` scans as one identifier token under the lexer's Unicode
 /// rules and is not a hard keyword.
 pub fn is_valid_identifier(name: &str) -> bool {

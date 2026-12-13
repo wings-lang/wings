@@ -21,6 +21,7 @@ mod format;
 mod match_ops;
 mod schema;
 mod stmt;
+mod supervisor;
 
 #[cfg(test)]
 mod lowering_tests;
@@ -33,7 +34,8 @@ pub fn lower(analysis: &Analysis) -> Result<Program, String> {
     if !analysis.diagnostics.is_empty() {
         return Err("lowering requires a diagnostic-free analysis".into());
     }
-    if analysis.parsed.program.actors.len() != 1 {
+    if analysis.parsed.program.actors.len() != 1 || !analysis.parsed.program.supervisors.is_empty()
+    {
         return Err("scalar AOT requires exactly one actor per source file".into());
     }
     lower_actor(analysis, 0, &[])
@@ -43,14 +45,23 @@ pub fn lower_app(analysis: &Analysis) -> Result<Vec<Program>, String> {
     if !analysis.diagnostics.is_empty() {
         return Err("lowering requires a diagnostic-free analysis".into());
     }
-    let count = analysis.parsed.program.actors.len();
+    let actor_count = analysis.parsed.program.actors.len();
+    let sup_count = analysis.parsed.program.supervisors.len();
+    let count = actor_count + sup_count;
     if !(1..=32).contains(&count) {
         return Err("application bundle requires 1..=32 actors".into());
     }
     let external_actors = build_external_actors(analysis)?;
     let mut programs = Vec::with_capacity(count);
-    for idx in 0..count {
+    for idx in 0..actor_count {
         programs.push(lower_actor(analysis, idx, &external_actors)?);
+    }
+    for idx in 0..sup_count {
+        programs.push(supervisor::lower_supervisor(
+            analysis,
+            idx,
+            &external_actors,
+        )?);
     }
     Ok(programs)
 }
@@ -437,6 +448,7 @@ fn lower_actor(
         initializer,
         functions: procedures,
         handlers,
+        supervisor: None,
     };
     program.validate()?;
     Ok(program)

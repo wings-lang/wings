@@ -1,5 +1,8 @@
+mod calls;
 mod function;
 mod operands;
+mod supervisor;
+use calls::compute_static_call_paths;
 pub use operands::operands;
 
 use super::*;
@@ -267,6 +270,16 @@ impl Program {
                         return Err("invalid Reply handler signature".into());
                     }
                 }
+                HandlerKind::Supervisor => {
+                    if self.supervisor.is_none()
+                        || handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                        || handler.source_parameters.is_some()
+                    {
+                        return Err("invalid Supervisor handler metadata".into());
+                    }
+                }
             }
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
                 wings_abi::expand_record_schema(&self.records, schema)?;
@@ -298,6 +311,12 @@ impl Program {
                     {
                         return Err("self-spawn requires matching initializer parameters".into());
                     }
+                }
+                if matches!(
+                    instruction.operation,
+                    Operation::SuperviseSpawn { .. } | Operation::SuperviseChildPid { .. }
+                ) {
+                    self.validate_supervisor_op(handler, &instruction.operation)?;
                 }
                 if let Operation::SpawnActor { actor, arguments } = &instruction.operation {
                     let ext = self
@@ -540,61 +559,7 @@ impl Program {
                 }
             }
         }
+        self.validate_supervisor()?;
         Ok(())
     }
-
-    fn validate_call_signatures(&self, function: &Function) -> Result<Vec<usize>, String> {
-        let mut callees = Vec::new();
-        for instruction in &function.instructions {
-            if let Operation::Call {
-                function: target,
-                arguments,
-            } = &instruction.operation
-            {
-                let procedure = self
-                    .functions
-                    .get(*target)
-                    .ok_or("unknown managed function call")?;
-                if instruction.ty != procedure.result
-                    || arguments.len() != procedure.parameters.len()
-                    || arguments
-                        .iter()
-                        .zip(&procedure.parameters)
-                        .any(|(register, (_, ty))| function.instructions[*register].ty != *ty)
-                {
-                    return Err("managed function call signature mismatch".into());
-                }
-                callees.push(*target);
-            }
-        }
-        Ok(callees)
-    }
-
-    fn validate_entry_calls(
-        &self,
-        function: &Function,
-        acyclic_paths: &[(usize, usize)],
-    ) -> Result<(), String> {
-        let callees = self.validate_call_signatures(function)?;
-        let mut child_roots = 0usize;
-        for target in callees {
-            child_roots = child_roots.max(acyclic_paths[target].1);
-        }
-        if function.root_plan().capacity + child_roots > MAX_SHADOW_ROOTS {
-            return Err("managed call path exceeds 64 shadow roots".into());
-        }
-        Ok(())
-    }
-}
-
-fn compute_static_call_paths(edges: &[Vec<usize>], own_roots: &[usize]) -> Vec<(usize, usize)> {
-    // Both measures come from the SCC-condensed call DAG: every distinct SCC
-    // member is charged once as a conservative internal-prefix bound, while
-    // edges between components accumulate exactly. Treating any chain that
-    // merely reaches recursion as unverifiable instead let an arbitrarily
-    // deep acyclic prefix skip both static limits.
-    let unit_weights = vec![1usize; edges.len()];
-    let depths = wings_analysis::calls::acyclic_chain_costs(edges, &unit_weights);
-    let roots = wings_analysis::calls::acyclic_chain_costs(edges, own_roots);
-    depths.into_iter().zip(roots).collect()
 }

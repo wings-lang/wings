@@ -4,7 +4,8 @@ mod parser;
 mod string;
 
 pub use lexer::{
-    DOWN_MODIFIER, KEYWORDS, REPLY_MODIFIER, Token, TokenKind, is_valid_identifier, lex,
+    DOWN_MODIFIER, KEYWORDS, REPLY_MODIFIER, SUPERVISOR_MODIFIER, Token, TokenKind,
+    is_valid_identifier, lex,
 };
 use wings_source::{Diagnostic, Span};
 
