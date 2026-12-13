@@ -196,11 +196,6 @@ impl Checker {
                 if matches!(recv_ty, Type::Unknown) {
                     return Type::Unknown;
                 }
-                if let Some(ty) =
-                    self.check_list_method(&recv_ty, method, arguments, &arg_types, expression.span)
-                {
-                    return ty;
-                }
                 if let Some(ty) = self.check_map_method(
                     &recv_ty,
                     receiver.span,
@@ -215,7 +210,9 @@ impl Checker {
                     (Type::Int, "to_str") => Some((&[], Type::String)),
                     (Type::Bool, "to_str") => Some((&[], Type::String)),
                     (Type::Bytes, "len") => Some((&[], Type::Int)),
-                    (Type::Bytes, "is_empty") => Some((&[], Type::Bool)),
+                    (Type::List(_) | Type::EmptyList | Type::Bytes | Type::String, "is_empty") => {
+                        Some((&[], Type::Bool))
+                    }
                     (Type::Bytes, "at") => Some((&[Type::Int], Type::Int)),
                     (Type::Bytes, "set") => Some((&[Type::Int, Type::Int], Type::Bytes)),
                     (Type::Bytes, "i64_at") => Some((&[Type::Int], Type::Int)),
@@ -223,7 +220,6 @@ impl Checker {
                     (Type::Bytes, "slice") => Some((&[Type::Int, Type::Int], Type::Bytes)),
                     (Type::Bytes, "to_str") => Some((&[], Type::String)),
                     (Type::String, "len") => Some((&[], Type::Int)),
-                    (Type::String, "is_empty") => Some((&[], Type::Bool)),
                     (Type::String, "at") => Some((&[Type::Int], Type::Int)),
                     (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
                     (Type::String, "bytes") => Some((&[], Type::Bytes)),

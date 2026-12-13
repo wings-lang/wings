@@ -474,7 +474,7 @@ fn type_resolution_rejects_req_unit_and_never_inside_containers() {
 }
 
 #[test]
-fn req_values_cannot_enter_list_literals_or_empty_list_pushes() {
+fn req_values_cannot_enter_list_literals_with_or_without_a_tail() {
     assert_error(
         r#"
         actor P {
@@ -494,7 +494,7 @@ fn req_values_cannot_enter_list_literals_or_empty_list_pushes() {
           on read -> int => 1
           on reply done(id: req, res: Reply<int>) {}
           on go {
-            let xs = [].push(self.ask(read, timeout: 10, then: done))
+            let xs = [self.ask(read, timeout: 10, then: done), ..[]]
           }
         }
         "#,
@@ -504,25 +504,20 @@ fn req_values_cannot_enter_list_literals_or_empty_list_pushes() {
 }
 
 #[test]
-fn empty_list_methods_infer_from_the_pushed_element() {
+fn empty_lists_support_spread_and_is_empty() {
     checked(&handler(
-        "let xs = [].push(1); match xs { [h, .._] => h, [] => 0 } + if xs.is_empty() { 0 } else { 1 }",
+        "let xs = [1, ..[]]; match xs { [h, .._] => h, [] => 0 } + if xs.is_empty() { 0 } else { 1 }",
     ));
     checked(&handler(
         "let e: [int] = []; if [].is_empty() { 1 } else { 0 }",
     ));
-    // head and tail need an element type the bare empty list does not have
     assert_error(&handler("[].head()"), "T012", "unknown method 'head'");
     assert_error(&handler("[].tail()"), "T012", "unknown method 'tail'");
+    assert_error(&handler("[].push(1)"), "T012", "unknown method 'push'");
     assert_error(
-        &handler("[].push()"),
+        &handler("[].is_empty(1)"),
         "T013",
-        "expects 1 argument(s), found 0",
-    );
-    assert_error(
-        &handler("[].push(1, 2)"),
-        "T013",
-        "expects 1 argument(s), found 2",
+        "expects 0 argument(s), found 1",
     );
 }
 

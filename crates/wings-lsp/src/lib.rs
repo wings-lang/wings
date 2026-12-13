@@ -251,7 +251,6 @@ impl Server {
                         for (name, detail) in [
                             ("len", "str/bytes/map -> int"),
                             ("is_empty", "[T]/str/bytes -> bool"),
-                            ("push", "[T].push(T) -> [T]"),
                             ("at", "str/bytes.at(int) -> int"),
                             ("slice", "str/bytes.slice(int, int) -> str/bytes"),
                             ("bytes", "str.bytes() -> bytes"),

@@ -321,7 +321,6 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
         // methods
         "len",
         "is_empty",
-        "push",
         "at",
         "slice",
         "bytes",
@@ -349,6 +348,7 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
 
     // Labels are unique and sorted for stable client presentation.
     let labels: Vec<&str> = items.iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert!(!labels.contains(&"push"));
     let mut sorted = labels.clone();
     sorted.sort_unstable();
     assert_eq!(labels, sorted, "completion items must be sorted by label");
