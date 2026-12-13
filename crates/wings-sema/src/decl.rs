@@ -125,6 +125,7 @@ impl Checker {
         }
         if self.structs.contains_key(&decl.name.text)
             || self.enums.contains_key(&decl.name.text)
+            || self.pending_type_aliases.contains_key(&decl.name.text)
             || self.actor_symbols.contains_key(&decl.name.text)
             || builtin_type(&decl.name.text).is_some()
         {
@@ -180,7 +181,7 @@ impl Checker {
                     let mut resolved = Vec::with_capacity(types.len());
                     for ty_expr in types {
                         let ty = self.resolve_type(ty_expr);
-                        if ty == Type::RequestId {
+                        if ty.contains_request_id() {
                             self.error(
                                 "T019",
                                 "request capabilities (req) cannot be stored in enum variants",
@@ -215,7 +216,7 @@ impl Checker {
                             self.error("T004", "duplicate enum variant field", field.name.span);
                         }
                         let ty = self.resolve_type(&field.ty);
-                        if ty == Type::RequestId {
+                        if ty.contains_request_id() {
                             self.error(
                                 "T019",
                                 "request capabilities (req) cannot be stored in enum variants",
@@ -322,6 +323,8 @@ impl Checker {
                 || self.functions.contains_key(&function.name.text)
                 || self.structs.contains_key(&function.name.text)
                 || self.enums.contains_key(&function.name.text)
+                || self.const_symbols.contains_key(&function.name.text)
+                || self.pending_type_aliases.contains_key(&function.name.text)
                 || self.actor_symbols.contains_key(&function.name.text)
             {
                 if idx < local_count {
@@ -388,7 +391,10 @@ impl Checker {
                 );
             }
             self.current_call_targets.clear();
+            self.current_return_type = Some(result.clone());
+            self.loop_depth = 0;
             let actual = self.block(&function.body, &mut scope);
+            self.current_return_type = None;
             self.require(
                 &actual,
                 result,
@@ -416,5 +422,37 @@ impl Checker {
         }
 
         (signatures, call_edges)
+    }
+
+    pub(super) fn check_actor_handlers(
+        &mut self,
+        actor: &wings_syntax::ast::Actor,
+        handler_types: Vec<HandlerTriple>,
+        state_scope: &HashMap<String, usize>,
+    ) {
+        self.effects_allowed = true;
+        for (handler, (parameters, reply)) in actor.handlers.iter().zip(handler_types) {
+            let mut scope = state_scope.clone();
+            for (parameter, (_, ty, _)) in handler.parameters.iter().zip(parameters) {
+                self.bind(
+                    &parameter.name,
+                    SymbolKind::Parameter,
+                    ty,
+                    handler.body.span,
+                    &mut scope,
+                );
+            }
+            let expected_reply = reply.unwrap_or(Type::Unit);
+            self.current_return_type = Some(expected_reply.clone());
+            self.loop_depth = 0;
+            let actual = self.block(&handler.body, &mut scope);
+            self.current_return_type = None;
+            let span = handler
+                .body
+                .tail
+                .as_ref()
+                .map_or(handler.body.span, |tail| tail.span);
+            self.require(&actual, &expected_reply, span);
+        }
     }
 }

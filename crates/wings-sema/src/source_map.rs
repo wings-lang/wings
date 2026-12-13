@@ -5,20 +5,26 @@ use super::{Checker, TypeDeclKind};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProgramSources {
+    pub consts: Vec<SourceId>,
+    pub type_aliases: Vec<SourceId>,
     pub structs: Vec<SourceId>,
     pub enums: Vec<SourceId>,
     pub functions: Vec<SourceId>,
     pub actors: Vec<SourceId>,
+    pub supervisors: Vec<SourceId>,
     pub actor_functions: Vec<Vec<SourceId>>,
 }
 
 impl ProgramSources {
     pub fn local(program: &Program, source: SourceId) -> Self {
         Self {
+            consts: vec![source; program.consts.len()],
+            type_aliases: vec![source; program.type_aliases.len()],
             structs: vec![source; program.structs.len()],
             enums: vec![source; program.enums.len()],
             functions: vec![source; program.functions.len()],
             actors: vec![source; program.actors.len()],
+            supervisors: vec![source; program.supervisors.len()],
             actor_functions: program
                 .actors
                 .iter()
@@ -40,6 +46,27 @@ impl Checker {
             .source_map
             .as_ref()
             .and_then(|sources| sources.actors.get(index).copied());
+    }
+
+    pub(super) fn set_supervisor_source(&mut self, index: usize) {
+        self.current_source = self
+            .source_map
+            .as_ref()
+            .and_then(|sources| sources.supervisors.get(index).copied());
+    }
+
+    pub(super) fn set_const_source(&mut self, index: usize) {
+        self.current_source = self
+            .source_map
+            .as_ref()
+            .and_then(|sources| sources.consts.get(index).copied());
+    }
+
+    pub(super) fn set_type_alias_source(&mut self, index: usize) {
+        self.current_source = self
+            .source_map
+            .as_ref()
+            .and_then(|sources| sources.type_aliases.get(index).copied());
     }
 
     pub(super) fn set_top_type_source(&mut self, kind: TypeDeclKind) {

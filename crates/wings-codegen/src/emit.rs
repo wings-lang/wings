@@ -110,6 +110,7 @@ pub(super) fn is_pure_scalar(operation: &Operation) -> bool {
         operation,
         Operation::Constant(_)
             | Operation::NullPid
+            | Operation::NullRequestId
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)
@@ -132,6 +133,9 @@ pub(super) fn is_deferrable_op(operation: &Operation) -> bool {
             operation,
             Operation::Call { .. }
                 | Operation::EndLoop(_)
+                | Operation::Break(_)
+                | Operation::Continue(_)
+                | Operation::Return { .. }
                 | Operation::If(_)
                 | Operation::Else(_)
                 | Operation::EndIf(_)
@@ -180,7 +184,7 @@ pub(super) fn emit_pure_scalar(
 ) -> Value {
     match *operation {
         Operation::Constant(value) => builder.ins().iconst(types::I64, value),
-        Operation::NullPid => builder.ins().iconst(types::I64, 0),
+        Operation::NullPid | Operation::NullRequestId => builder.ins().iconst(types::I64, 0),
         Operation::State => match parameters {
             ScalarParams::Handler { state, .. } => state,
             ScalarParams::Procedure(_) => unreachable!("procedures cannot read actor state"),
@@ -238,12 +242,27 @@ pub(super) fn emit_pure_scalar(
                         builder.ins().srem(left, right)
                     }
                 }
+                Operator::BitAnd => builder.ins().band(left, right),
+                Operator::BitOr => builder.ins().bor(left, right),
+                Operator::BitXor => builder.ins().bxor(left, right),
+                Operator::Shl | Operator::Shr => {
+                    let invalid =
+                        builder
+                            .ins()
+                            .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, right, 64);
+                    fail_if_to(builder, invalid, STATUS_OVERFLOW, exit);
+                    if matches!(operator, Operator::Shl) {
+                        builder.ins().ishl(left, right)
+                    } else {
+                        builder.ins().sshr(left, right)
+                    }
+                }
                 _ => {
                     let (result, overflow) = match operator {
                         Operator::Add => builder.ins().sadd_overflow(left, right),
                         Operator::Subtract => builder.ins().ssub_overflow(left, right),
                         Operator::Multiply => builder.ins().smul_overflow(left, right),
-                        Operator::Divide | Operator::Remainder => unreachable!(),
+                        _ => unreachable!(),
                     };
                     fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
                     result

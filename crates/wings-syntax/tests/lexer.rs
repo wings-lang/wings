@@ -257,7 +257,7 @@ fn whitespace_runs_coalesce_into_single_tokens() {
 
 #[test]
 fn invalid_characters_report_s001_but_lexing_continues() {
-    for character in ['@', '~', '^', '$', '`'] {
+    for character in ['@', '~', '$', '`', '#'] {
         let text = format!("a {character} b");
         let (tokens, diagnostics) = lex(&text);
         assert_eq!(diagnostics.len(), 1, "{character}");
@@ -279,12 +279,10 @@ fn invalid_characters_report_s001_but_lexing_continues() {
             "{character}"
         );
     }
-    // Single `&` and `|` are not operators and are invalid characters.
-    for symbol in ["&", "|"] {
-        let (_, diagnostics) = lex(symbol);
-        assert_eq!(diagnostics.len(), 1, "{symbol}");
-        assert_eq!(diagnostics[0].code, "S001");
-    }
+    // Lone `#` (not followed by `{`) is an invalid character.
+    let (_, diagnostics) = lex("# x");
+    assert_eq!(diagnostics.len(), 1, "#");
+    assert_eq!(diagnostics[0].code, "S001");
 }
 
 #[test]

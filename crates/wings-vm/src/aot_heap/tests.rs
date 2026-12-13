@@ -7,32 +7,25 @@ fn named_fixture(records: &[wings_abi::RecordSchema]) -> (ResourceAccount, Box<A
         ..Resources::default()
     };
     let vm = ResourceAccount::vm(limits);
-    let tenant = vm.tenant(limits).unwrap();
-    let account = tenant.process(limits).unwrap();
-    let heap = AotHeap::new_with_records(&account, 16, records).unwrap();
-    (vm, heap)
+    let account = vm.tenant(limits).unwrap().process(limits).unwrap();
+    (
+        vm,
+        AotHeap::new_with_records(&account, 16, records).unwrap(),
+    )
 }
 
 #[test]
 fn named_records_reject_same_shape_wrong_tags_and_stale_references() {
     use wings_abi::{RecordSchema, ValueType};
+    let rec = |name: &str, ty: ValueType| RecordSchema {
+        name: name.into(),
+        fields: vec![("value".into(), ty)],
+    };
     let records = [
-        RecordSchema {
-            name: "First".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        },
-        RecordSchema {
-            name: "Second".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        },
-        RecordSchema {
-            name: "Holder".into(),
-            fields: vec![("value".into(), ValueType::RecordRef(0))],
-        },
-        RecordSchema {
-            name: "Flag".into(),
-            fields: vec![("value".into(), ValueType::Bool)],
-        },
+        rec("First", ValueType::Int),
+        rec("Second", ValueType::Int),
+        rec("Holder", ValueType::RecordRef(0)),
+        rec("Flag", ValueType::Bool),
     ];
     let (vm, mut heap) = named_fixture(&records);
     let first = heap
@@ -1347,6 +1340,7 @@ fn byte_imports_root_mixed_arguments_at_every_copy_and_collection_checkpoint() {
     let lists = ListPayload {
         mask: 4,
         values: list_values,
+        typed: None,
     };
     let mut arguments = [
         ListPayload::encode(0, 32768),
@@ -1747,10 +1741,11 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
     let payload = ListPayload {
         mask: 0b10101,
         values: {
-            let mut values = crate::message_values::ListValues::default();
-            values.try_extend(&[i64::MIN, i64::MAX, -7, 9]).unwrap();
-            values
+            let mut v = crate::message_values::ListValues::default();
+            v.try_extend(&[i64::MIN, i64::MAX, -7, 9]).unwrap();
+            v
         },
+        typed: None,
     };
     let mut arguments = [
         ListPayload::encode(0, 2),

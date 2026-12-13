@@ -60,6 +60,7 @@ pub(super) fn summarize_direct_function(
         match instruction.operation {
             Operation::Constant(_)
             | Operation::NullPid
+            | Operation::NullRequestId
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)
@@ -725,7 +726,7 @@ mod tests {
     fn unsupported_operations_are_ineligible() {
         for operation in [
             Operation::Loop(vec![0]),
-            Operation::SpawnSelf,
+            Operation::SpawnSelf { arguments: vec![] },
             Operation::Collect,
             Operation::Hostcall {
                 timeout: 0,

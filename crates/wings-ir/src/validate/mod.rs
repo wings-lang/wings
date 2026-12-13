@@ -1,14 +1,24 @@
+mod calls;
 mod function;
-pub use function::operands;
+mod operands;
+mod supervisor;
+use calls::compute_static_call_paths;
+pub use operands::operands;
 
 use super::*;
 
 impl Program {
     pub fn validate(&self) -> Result<(), String> {
-        wings_abi::validate_records(&self.records)?;
-        if self.functions.iter().any(|procedure| std::iter::once(procedure.result)
-            .chain(procedure.parameters.iter().map(|(_, ty)| *ty))
-            .any(|ty| matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len()))) {
+        wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
+        let bad_type = |ty: ValueType| {
+            matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
+                || matches!(ty, ValueType::TypedListRef(index) if usize::from(index) >= self.list_schemas.len())
+        };
+        if self.functions.iter().any(|procedure| {
+            std::iter::once(procedure.result)
+                .chain(procedure.parameters.iter().map(|(_, ty)| *ty))
+                .any(bad_type)
+        }) {
             return Err("invalid named record function signature".into());
         }
         let functions = self
@@ -19,8 +29,7 @@ impl Program {
             .chain(std::iter::once(&self.initializer));
         for function in functions {
             for instruction in &function.instructions {
-                if matches!(instruction.ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
-                {
+                if bad_type(instruction.ty) {
                     return Err("invalid named record type index".into());
                 }
                 match &instruction.operation {
@@ -63,12 +72,23 @@ impl Program {
                 }
             }
         }
-        if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
+        let has_map =
+            |ty: ValueType| wings_abi::type_contains_map(ty, &self.records, &self.list_schemas);
+        if bad_type(self.state)
+            || self.init_parameters.len() > MAX_PARAMETERS
+            || self.init_parameters.iter().any(|(_, ty)| {
+                matches!(ty, ValueType::RecordRef(_))
+                    || *ty == ValueType::RequestId
+                    || bad_type(*ty)
+                    || has_map(*ty)
+            })
             || self.handlers.iter().any(|handler| {
-                handler
-                    .parameters
-                    .iter()
-                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)))
+                handler.parameters.iter().any(|(_, ty)| {
+                    matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty) || has_map(*ty)
+                }) || handler.reply.is_some_and(|ty| bad_type(ty) || has_map(ty))
+                    || handler
+                        .completion
+                        .is_some_and(|ty| bad_type(ty) || has_map(ty))
             })
         {
             return Err("named records cannot be message parameters".into());
@@ -107,7 +127,10 @@ impl Program {
             return Err("external actor count exceeds 32".into());
         }
         for ext in &self.external_actors {
-            wings_abi::validate_records(&ext.records)?;
+            wings_abi::validate_records_and_lists(&ext.records, &ext.list_schemas)?;
+            if ext.init_parameters.len() > MAX_PARAMETERS {
+                return Err("external actor init parameters exceed 64".into());
+            }
             if ext.handlers.len() > MAX_HANDLERS {
                 return Err("external actor exceeds 128 handlers".into());
             }
@@ -152,22 +175,24 @@ impl Program {
                 return Err("managed call path exceeds 64 shadow roots".into());
             }
         }
-        if self.state == ValueType::RequestId
-            || self.handlers.iter().any(|handler| {
-                handler.reply == Some(ValueType::RequestId)
-                    || handler
-                        .parameters
-                        .iter()
-                        .any(|(_, ty)| *ty == ValueType::RequestId && !handler.is_completion())
-            })
-        {
-            return Err("RequestId is only supported as a local value".into());
+        if self.handlers.iter().any(|handler| {
+            handler.reply == Some(ValueType::RequestId)
+                || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
+                    *ty == ValueType::RequestId && !(handler.kind == HandlerKind::Reply && idx == 0)
+                })
+        }) {
+            return Err("RequestId is only supported in state or Reply handler id".into());
         }
         if self.handlers.len() > MAX_HANDLERS {
             return Err("too many handlers for the scalar prototype".into());
         }
-        self.initializer
-            .validate(self.state, &[], ValueType::Unit, false, false)?;
+        self.initializer.validate(
+            self.state,
+            &self.init_parameters,
+            ValueType::Unit,
+            false,
+            false,
+        )?;
         self.validate_entry_calls(&self.initializer, &acyclic_paths)?;
         if self
             .initializer
@@ -181,21 +206,83 @@ impl Program {
             if handler.parameters.len() > MAX_PARAMETERS {
                 return Err("too many parameters for the scalar prototype".into());
             }
-            if let Some(ValueType::RecordRef(schema)) = handler.completion {
-                let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
-                if handler.reply.is_some()
-                    || handler.parameters.len() != expansion.count + 2
-                    || handler.parameters[0].1 != ValueType::RequestId
-                    || handler.parameters[1].1 != ValueType::Int
-                    || handler.parameters[2..]
-                        .iter()
-                        .zip(&expansion.fields[..expansion.count])
-                        .any(|((_, actual), expected)| actual != expected)
-                {
-                    return Err("invalid named record completion signature".into());
+            match handler.kind {
+                HandlerKind::Message => {
+                    if handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                    {
+                        return Err("invalid Message handler metadata".into());
+                    }
                 }
-            } else if handler.completion.is_some() {
-                return Err("explicit completion metadata is reserved for named records".into());
+                HandlerKind::Request => {
+                    if handler.reply.is_none()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                    {
+                        return Err("invalid Request handler metadata".into());
+                    }
+                }
+                HandlerKind::Down => {
+                    if handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                        || handler.parameters.len() != 2
+                        || handler.parameters[0].1 != ValueType::Pid
+                        || handler.parameters[1].1 != ValueType::Int
+                    {
+                        return Err("invalid Down handler signature".into());
+                    }
+                }
+                HandlerKind::Reply => {
+                    if handler.reply.is_some()
+                        || handler
+                            .context
+                            .iter()
+                            .any(|ty| !wings_abi::is_supported_context_type(*ty))
+                    {
+                        return Err("invalid Reply handler metadata".into());
+                    }
+                    let ctx_len = handler.context.len();
+                    if let Some(ValueType::RecordRef(schema)) = handler.completion {
+                        let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                        if handler.parameters.len() != expansion.count + 2 + ctx_len
+                            || handler.parameters[0].1 != ValueType::RequestId
+                            || handler.parameters[1].1 != ValueType::Int
+                            || handler.parameters[2..2 + expansion.count]
+                                .iter()
+                                .zip(&expansion.fields[..expansion.count])
+                                .any(|((_, actual), expected)| actual != expected)
+                            || handler.parameters[2 + expansion.count..]
+                                .iter()
+                                .zip(&handler.context)
+                                .any(|((_, actual), expected)| actual != expected)
+                        {
+                            return Err("invalid named record completion signature".into());
+                        }
+                    } else if handler.completion.is_some() {
+                        return Err(
+                            "explicit completion metadata is reserved for named records".into()
+                        );
+                    } else if handler.completion_reply().is_none()
+                        || handler.parameters[3..]
+                            .iter()
+                            .zip(&handler.context)
+                            .any(|((_, actual), expected)| actual != expected)
+                    {
+                        return Err("invalid Reply handler signature".into());
+                    }
+                }
+                HandlerKind::Supervisor => {
+                    if self.supervisor.is_none()
+                        || handler.reply.is_some()
+                        || handler.completion.is_some()
+                        || !handler.context.is_empty()
+                        || handler.source_parameters.is_some()
+                    {
+                        return Err("invalid Supervisor handler metadata".into());
+                    }
+                }
             }
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
                 wings_abi::expand_record_schema(&self.records, schema)?;
@@ -209,11 +296,55 @@ impl Program {
             )?;
             self.validate_entry_calls(&handler.function, &acyclic_paths)?;
             for instruction in &handler.function.instructions {
+                if let Operation::SpawnSelf { arguments } = &instruction.operation {
+                    if self.init_parameters.len() != arguments.len()
+                        || arguments
+                            .iter()
+                            .zip(&self.init_parameters)
+                            .any(|(register, (_, ty))| {
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
+                            })
+                    {
+                        return Err("self-spawn requires matching initializer parameters".into());
+                    }
+                }
                 if matches!(
-                    &instruction.operation,
-                    Operation::SpawnActor(actor) if *actor >= self.external_actors.len()
+                    instruction.operation,
+                    Operation::SuperviseSpawn { .. } | Operation::SuperviseChildPid { .. }
                 ) {
-                    return Err("invalid external actor spawn index".into());
+                    self.validate_supervisor_op(handler, &instruction.operation)?;
+                }
+                if let Operation::SpawnActor { actor, arguments } = &instruction.operation {
+                    let ext = self
+                        .external_actors
+                        .get(*actor)
+                        .ok_or("invalid external actor spawn index")?;
+                    if ext.init_parameters.len() != arguments.len()
+                        || arguments
+                            .iter()
+                            .zip(&ext.init_parameters)
+                            .any(|(register, (_, ty))| {
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &ext.records,
+                                    &ext.list_schemas,
+                                    *ty,
+                                )
+                            })
+                    {
+                        return Err(
+                            "external spawn requires matching initializer parameters".into()
+                        );
+                    }
                 }
                 if let Operation::SendActor {
                     actor,
@@ -236,13 +367,21 @@ impl Program {
                         .handlers
                         .get(*target)
                         .ok_or("invalid external send handler")?;
-                    if target.reply.is_some()
+                    if target.kind != HandlerKind::Message
+                        || target.reply.is_some()
                         || target.parameters.len() != arguments.len()
                         || arguments
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &ext.records,
+                                    &ext.list_schemas,
+                                    *ty,
+                                )
                             })
                     {
                         return Err(
@@ -258,13 +397,13 @@ impl Program {
                         .handlers
                         .get(*target)
                         .ok_or("invalid monitor handler")?;
-                    if target.reply.is_some()
-                        || target.is_completion()
+                    if target.kind != HandlerKind::Down
+                        || target.reply.is_some()
                         || target.parameters.len() != 2
                         || target.parameters[0].1 != ValueType::Pid
                         || target.parameters[1].1 != ValueType::Int
                     {
-                        return Err("monitor requires a one-way (Pid, Int) handler".into());
+                        return Err("monitor requires a Down (Pid, Int) handler".into());
                     }
                 }
                 if let Operation::RequestActor {
@@ -272,6 +411,7 @@ impl Program {
                     handler: target,
                     callback,
                     arguments,
+                    context,
                     ..
                 } = &instruction.operation
                 {
@@ -288,12 +428,19 @@ impl Program {
                         .get(*callback)
                         .ok_or("invalid request completion")?;
                     let compatible_reply = match (callback.completion_reply(), target.reply) {
-                        (Some(cb_ty), Some(tgt_ty)) => {
-                            wings_abi::equivalent_types(&self.records, cb_ty, &ext.records, tgt_ty)
-                        }
+                        (Some(cb_ty), Some(tgt_ty)) => wings_abi::equivalent_types_with_lists(
+                            &self.records,
+                            &self.list_schemas,
+                            cb_ty,
+                            &ext.records,
+                            &ext.list_schemas,
+                            tgt_ty,
+                        ),
                         _ => false,
                     };
-                    if !target.reply.is_some_and(ValueType::is_supported_reply)
+                    if target.kind != HandlerKind::Request
+                        || callback.kind != HandlerKind::Reply
+                        || !target.reply.is_some_and(ValueType::is_supported_reply)
                         || !compatible_reply
                         || matches!(target.reply, Some(ValueType::RecordRef(index))
                             if wings_abi::expand_record_schema(&ext.records, index).is_err())
@@ -302,8 +449,19 @@ impl Program {
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
                             })
+                        || callback.context.len() != context.len()
+                        || context.iter().zip(&callback.context).any(|(register, ty)| {
+                            handler.function.instructions[*register].ty != *ty
+                        })
                     {
                         return Err(
                             "external request requires a supported reply, matching completion event and matching parameters"
@@ -315,6 +473,7 @@ impl Program {
                     handler: target,
                     callback,
                     arguments,
+                    context,
                     ..
                 } = &instruction.operation
                 {
@@ -326,7 +485,9 @@ impl Program {
                         .handlers
                         .get(*callback)
                         .ok_or("invalid request completion")?;
-                    if !target.reply.is_some_and(ValueType::is_supported_reply)
+                    if target.kind != HandlerKind::Request
+                        || callback.kind != HandlerKind::Reply
+                        || !target.reply.is_some_and(ValueType::is_supported_reply)
                         || callback.completion_reply() != target.reply
                         || matches!(target.reply, Some(ValueType::RecordRef(index))
                             if wings_abi::expand_record_schema(&self.records, index).is_err())
@@ -335,8 +496,19 @@ impl Program {
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
                             })
+                        || callback.context.len() != context.len()
+                        || context.iter().zip(&callback.context).any(|(register, ty)| {
+                            handler.function.instructions[*register].ty != *ty
+                        })
                     {
                         return Err(
                             "request requires a supported reply, matching completion event and matching parameters"
@@ -368,14 +540,21 @@ impl Program {
                         .handlers
                         .get(*target)
                         .ok_or("invalid self-send handler")?;
-                    if target.reply.is_some()
-                        || target.is_completion()
+                    if target.kind != HandlerKind::Message
+                        || target.reply.is_some()
                         || target.parameters.len() != arguments.len()
                         || arguments
                             .iter()
                             .zip(&target.parameters)
                             .any(|(register, (_, ty))| {
-                                handler.function.instructions[*register].ty != *ty
+                                !wings_abi::equivalent_types_with_lists(
+                                    &self.records,
+                                    &self.list_schemas,
+                                    handler.function.instructions[*register].ty,
+                                    &self.records,
+                                    &self.list_schemas,
+                                    *ty,
+                                )
                             })
                     {
                         return Err("self-send requires matching one-way handler parameters".into());
@@ -383,61 +562,7 @@ impl Program {
                 }
             }
         }
+        self.validate_supervisor()?;
         Ok(())
     }
-
-    fn validate_call_signatures(&self, function: &Function) -> Result<Vec<usize>, String> {
-        let mut callees = Vec::new();
-        for instruction in &function.instructions {
-            if let Operation::Call {
-                function: target,
-                arguments,
-            } = &instruction.operation
-            {
-                let procedure = self
-                    .functions
-                    .get(*target)
-                    .ok_or("unknown managed function call")?;
-                if instruction.ty != procedure.result
-                    || arguments.len() != procedure.parameters.len()
-                    || arguments
-                        .iter()
-                        .zip(&procedure.parameters)
-                        .any(|(register, (_, ty))| function.instructions[*register].ty != *ty)
-                {
-                    return Err("managed function call signature mismatch".into());
-                }
-                callees.push(*target);
-            }
-        }
-        Ok(callees)
-    }
-
-    fn validate_entry_calls(
-        &self,
-        function: &Function,
-        acyclic_paths: &[(usize, usize)],
-    ) -> Result<(), String> {
-        let callees = self.validate_call_signatures(function)?;
-        let mut child_roots = 0usize;
-        for target in callees {
-            child_roots = child_roots.max(acyclic_paths[target].1);
-        }
-        if function.root_plan().capacity + child_roots > MAX_SHADOW_ROOTS {
-            return Err("managed call path exceeds 64 shadow roots".into());
-        }
-        Ok(())
-    }
-}
-
-fn compute_static_call_paths(edges: &[Vec<usize>], own_roots: &[usize]) -> Vec<(usize, usize)> {
-    // Both measures come from the SCC-condensed call DAG: every distinct SCC
-    // member is charged once as a conservative internal-prefix bound, while
-    // edges between components accumulate exactly. Treating any chain that
-    // merely reaches recursion as unverifiable instead let an arbitrarily
-    // deep acyclic prefix skip both static limits.
-    let unit_weights = vec![1usize; edges.len()];
-    let depths = wings_analysis::calls::acyclic_chain_costs(edges, &unit_weights);
-    let roots = wings_analysis::calls::acyclic_chain_costs(edges, own_roots);
-    depths.into_iter().zip(roots).collect()
 }

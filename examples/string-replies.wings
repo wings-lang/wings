@@ -15,7 +15,7 @@ actor StringReplies {
   on unicode -> str { "中😀\0\n\r\t\\\"" }
 
   on start(length: int, timeout: int, cancel: bool, fail: bool, same: bool) -> int {
-    let target = if same { self } else { spawn() }
+    let target = if same { self } else { spawn StringReplies() }
     let pending = if fail {
       target.ask(fail, timeout: timeout, then: done)
     } else {
@@ -41,7 +41,7 @@ actor StringReplies {
       Reply::Dead => { data = bytes::fill(24, 0).set_i64(0, 9); 4 }
     }
     gc()
-    self ! mark(status)
+    self.tell(mark(status))
   }
   on mark(status: int) { data = data.set_i64(0, status) }
   on completed_status -> int { data.i64_at(0) }
@@ -51,7 +51,7 @@ actor StringReplies {
 
   on initial -> str { data.to_str() }
   on start_import_fail -> int {
-    let target = spawn()
+    let target = spawn StringReplies()
     let pending = target.ask(initial, timeout: 60000, then: done)
     9
   }

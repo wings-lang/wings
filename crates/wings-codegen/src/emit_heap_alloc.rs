@@ -168,7 +168,7 @@ pub(super) fn emit_inline_arg_check(
             builder.ins().brif(valid, next, &[], slow_block, &[]);
             builder.switch_to_block(next);
         }
-        wings_abi::ValueType::ListRef => {
+        wings_abi::ValueType::ListRef | wings_abi::ValueType::TypedListRef(_) => {
             let (slot_ptr, _) = emit_inline_slot_checked(
                 builder,
                 pointer_type,
@@ -246,6 +246,29 @@ pub(super) fn emit_inline_arg_check(
                 value,
                 slow_block,
                 |builder, slot_layout| builder.ins().icmp_imm(IntCC::Equal, slot_layout, expected),
+            );
+            let zero_i8 = builder.ins().iconst(types::I8, 0);
+            builder.ins().store(
+                MemFlags::new(),
+                zero_i8,
+                slot_ptr,
+                wings_abi::HEAP_SLOT_UNIQUE_OFFSET,
+            );
+        }
+        wings_abi::ValueType::MapRef => {
+            let (slot_ptr, _) = emit_inline_slot_checked(
+                builder,
+                pointer_type,
+                context,
+                value,
+                slow_block,
+                |builder, slot_layout| {
+                    builder.ins().icmp_imm(
+                        IntCC::Equal,
+                        slot_layout,
+                        i64::from(wings_abi::HEAP_LAYOUT_MAP),
+                    )
+                },
             );
             let zero_i8 = builder.ins().iconst(types::I8, 0);
             builder.ins().store(

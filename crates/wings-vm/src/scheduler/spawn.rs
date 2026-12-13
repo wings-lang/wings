@@ -26,8 +26,45 @@ impl Shared {
         target: &ScalarModule,
         parent: &SharedMailbox,
     ) -> Result<(SchedulerPid, i64), String> {
+        self.spawn_child_with_args(
+            target,
+            parent,
+            &[],
+            ListPayload::empty_ref(),
+            &BytePayload::default(),
+        )
+    }
+
+    pub(super) fn spawn_child_with_args(
+        &self,
+        target: &ScalarModule,
+        parent: &SharedMailbox,
+        arguments: &[i64],
+        lists: &ListPayload,
+        bytes: &BytePayload,
+    ) -> Result<(SchedulerPid, i64), String> {
+        self.spawn_child_with_args_at_depth(target, parent, arguments, lists, bytes, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_child_with_args_at_depth(
+        &self,
+        target: &ScalarModule,
+        parent: &SharedMailbox,
+        arguments: &[i64],
+        lists: &ListPayload,
+        bytes: &BytePayload,
+        depth: usize,
+    ) -> Result<(SchedulerPid, i64), String> {
         let policy = self.actor_policy(target);
-        let heap_records = target.manifest().uses_heap.then(|| {
+        let needs_heap = target.manifest().uses_heap
+            || target.manifest().state.is_reference()
+            || target
+                .manifest()
+                .init_parameters
+                .iter()
+                .any(|(_, ty)| ty.is_reference());
+        let heap_records = needs_heap.then(|| {
             policy.and_then(|p| p.heap_records).unwrap_or_else(|| {
                 parent
                     .inner
@@ -51,7 +88,17 @@ impl Shared {
                 requests: parent_limits.requests.min(CHILD_DEFAULT_REQUESTS),
             }
         };
-        self.spawn_actor(target, limits, heap_records, None, None)
+        self.spawn_actor_with_args_at_depth(
+            target,
+            limits,
+            heap_records,
+            None,
+            None,
+            arguments,
+            lists,
+            bytes,
+            depth,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -62,6 +109,56 @@ impl Shared {
         heap_records: Option<usize>,
         pool: Option<&StackPool>,
         termination: Option<supervisor::ExitPublisher>,
+    ) -> Result<(SchedulerPid, i64), String> {
+        self.spawn_actor_with_args(
+            module,
+            limits,
+            heap_records,
+            pool,
+            termination,
+            &[],
+            ListPayload::empty_ref(),
+            &BytePayload::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_actor_with_args(
+        &self,
+        module: &ScalarModule,
+        limits: Resources,
+        heap_records: Option<usize>,
+        pool: Option<&StackPool>,
+        termination: Option<supervisor::ExitPublisher>,
+        arguments: &[i64],
+        lists: &ListPayload,
+        bytes: &BytePayload,
+    ) -> Result<(SchedulerPid, i64), String> {
+        self.spawn_actor_with_args_at_depth(
+            module,
+            limits,
+            heap_records,
+            pool,
+            termination,
+            arguments,
+            lists,
+            bytes,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_actor_with_args_at_depth(
+        &self,
+        module: &ScalarModule,
+        limits: Resources,
+        heap_records: Option<usize>,
+        pool: Option<&StackPool>,
+        termination: Option<supervisor::ExitPublisher>,
+        arguments: &[i64],
+        lists: &ListPayload,
+        bytes: &BytePayload,
+        depth: usize,
     ) -> Result<(SchedulerPid, i64), String> {
         if limits.messages == 0 {
             return Err("scheduler actor requires a message quota of at least 1".into());
@@ -98,16 +195,29 @@ impl Shared {
             let stash = VecDeque::new();
             let (image, committed_state) = if let Some(pool) = pool {
                 let bound = pool.for_process(&account)?;
-                let process = if let Some(records) = heap_records {
-                    module.instantiate_with_heap(&bound, &account, records)?
-                } else {
-                    module.instantiate_in_pool(&bound)?
-                };
+                let heap = heap_records
+                    .map(|records| {
+                        let shared_layouts = module.shared_aot_layouts()?;
+                        crate::aot_heap::AotHeap::new_with_shared_layouts(
+                            &account,
+                            records,
+                            &shared_layouts,
+                        )
+                    })
+                    .transpose()?;
+                let process =
+                    module.instantiate_owned_with_args(&bound, heap, arguments, lists, bytes)?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(process.state);
                 (process.detach(), committed_state)
             } else {
-                let image = module.instantiate_detached(&account, heap_records)?;
+                let image = module.instantiate_detached_with_args(
+                    &account,
+                    heap_records,
+                    arguments,
+                    lists,
+                    bytes,
+                )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(image.state());
                 (image, committed_state)
@@ -132,6 +242,12 @@ impl Shared {
                 stash,
                 self.contention_observation.clone(),
             );
+            let sup_node = module
+                .manifest()
+                .supervisor
+                .as_ref()
+                .map(|spec| sup_tree::SupTree::build_node(&account, spec))
+                .transpose()?;
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
             Ok::<_, String>((
@@ -143,9 +259,10 @@ impl Shared {
                     stopping: false,
                 },
                 capability,
+                sup_node,
             ))
         })();
-        let (actor, capability) = match result {
+        let (actor, capability, sup_node) = match result {
             Ok(built) => built,
             Err(error) => {
                 self.slot_pool.release_uninstalled(index, generation);
@@ -172,12 +289,24 @@ impl Shared {
         {
             state.slots[index].generation = generation;
             state.slots[index].creating = false;
+            let sup_boot = sup_node.map(|node| {
+                state.sup_tree.insert_supervisor(pid, node);
+                (*actor.mailbox).clone()
+            });
             let displaced = self.fast_slots[index].set(generation, &actor.mailbox);
             state.slots[index].actor = Some(actor);
             self.slot_pool.mark_installed(index);
             drop(state);
             if let Some(prev) = displaced {
                 prev.reclaim(self.fast_slot_contention());
+            }
+            if let Some(sup_mailbox) = sup_boot {
+                let spec = module
+                    .manifest()
+                    .supervisor
+                    .as_ref()
+                    .expect("supervisor manifest");
+                self.boot_supervisor(pid, &sup_mailbox, capability, spec, depth)?;
             }
             Ok((pid, capability))
         }

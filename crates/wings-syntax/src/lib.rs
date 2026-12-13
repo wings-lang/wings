@@ -3,7 +3,10 @@ mod lexer;
 mod parser;
 mod string;
 
-pub use lexer::{KEYWORDS, REPLY_MODIFIER, Token, TokenKind, is_valid_identifier, lex};
+pub use lexer::{
+    DOWN_MODIFIER, KEYWORDS, REPLY_MODIFIER, SUPERVISOR_MODIFIER, Token, TokenKind,
+    is_valid_identifier, lex,
+};
 use wings_source::{Diagnostic, Span};
 
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;

@@ -24,22 +24,23 @@ actor Text {
   on mixed(value: str, data: bytes, record: Boxed, values: [int], empty: str) -> int {
     gc();
     text = value;
+    let first = match values { [h, .._] => h, [] => fail("empty list") };
     value.len() * 1000000 + value.bytes().len() * 1000 + data.len() +
-      record.value + values.head() + empty.len()
+      record.value + first + empty.len()
   }
 
   on send_text(length: int) -> int {
-    let child = spawn();
+    let child = spawn Text();
     let value = bytes::fill(length, 97).to_str();
-    child ! store(value);
+    child.tell(store(value));
     gc();
     value.len()
   }
 
-  on self_text(value: str) { self ! store(value); gc(); }
+  on self_text(value: str) { self.tell(store(value)); gc(); }
 
   on ask_text(value: str, timeout: int) -> int {
-    let child = spawn();
+    let child = spawn Text();
     let pending = child.ask(count_text(value), timeout: timeout, then: text_done);
     gc();
     value.len()
@@ -54,10 +55,10 @@ actor Text {
     text = bytes::fill(n, 97).to_str();
   }
 
-  on over_text { let value = bytes::fill(32769, 97).to_str(); self ! pair_text(value, value); }
+  on over_text { let value = bytes::fill(32769, 97).to_str(); self.tell(pair_text(value, value)); }
   on pair_text(first: str, second: str) { text = first + second; }
 
-  on send_then_fail { let child = spawn(); child ! store("published"); text = "candidate"; 1 / 0; }
+  on send_then_fail { let child = spawn Text(); child.tell(store("published")); text = "candidate"; 1 / 0; }
 
   on unicode -> int {
     text = "中" + "😀";

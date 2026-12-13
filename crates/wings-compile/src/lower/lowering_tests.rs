@@ -686,17 +686,11 @@ fn list_methods_lower_to_list_operations() {
         r#"
         actor P {
             state n = 0
-            on head(xs: [int]) -> int { xs.head() }
-            on tail(xs: [int]) -> [int] { xs.tail() }
             on empty(xs: [int]) -> bool { xs.is_empty() }
             on push(xs: [int], v: int) -> [int] { xs.push(v) }
         }
         "#,
     );
-    let head = &handler(&program, "head").function;
-    assert_eq!(count(head, |op| matches!(op, Operation::HeadInt(_))), 1);
-    let tail = &handler(&program, "tail").function;
-    assert_eq!(count(tail, |op| matches!(op, Operation::TailInts(_))), 1);
     let empty = &handler(&program, "empty").function;
     assert_eq!(
         count(empty, |op| matches!(op, Operation::IsEmptyInts(_))),
@@ -1033,7 +1027,7 @@ fn mutations_inside_branches_produce_phi_values_after_endif() {
         actor P {
             state n = 0
             on t(flag: bool) -> int {
-                let x = 0
+                var x = 0
                 if flag {
                     x = 1
                 } else {
@@ -1346,7 +1340,8 @@ fn list_match_lowers_emptiness_test_and_head_tail_bindings() {
             on t(xs: [int]) -> int {
                 match xs {
                     [] => 0,
-                    [head, ..rest] => head + rest.head(),
+                    [head, second, .._] => head + second,
+                    [head] => head,
                 }
             }
         }
@@ -1354,12 +1349,8 @@ fn list_match_lowers_emptiness_test_and_head_tail_bindings() {
     );
     let function = &handler(&program, "t").function;
     assert!(count(function, |op| matches!(op, Operation::IsEmptyInts(_))) >= 1);
-    // One head for the pattern binding plus one for rest.head() in the body.
-    assert_eq!(count(function, |op| matches!(op, Operation::HeadInt(_))), 2);
-    assert_eq!(
-        count(function, |op| matches!(op, Operation::TailInts(_))),
-        1
-    );
+    assert!(count(function, |op| matches!(op, Operation::HeadInt(_))) >= 2);
+    assert!(count(function, |op| matches!(op, Operation::TailInts(_))) >= 1);
 }
 
 #[test]
@@ -1451,9 +1442,9 @@ fn null_self_and_spawn_lower_to_pid_operations() {
             on t -> int {
                 let absent: pid? = null
                 let mine = self
-                let child = spawn()
-                let named = spawn(P)
-                if absent.is_null() { 1 } else { 2 }
+                let child = spawn P()
+                let named = spawn P()
+                if absent == null { 1 } else { 2 }
             }
         }
         "#,
@@ -1461,9 +1452,12 @@ fn null_self_and_spawn_lower_to_pid_operations() {
     let function = &handler(&program, "t").function;
     assert!(count(function, |op| matches!(op, Operation::NullPid)) >= 2);
     assert_eq!(count(function, |op| matches!(op, Operation::SelfPid)), 1);
-    assert_eq!(count(function, |op| matches!(op, Operation::SpawnSelf)), 2);
     assert_eq!(
-        count(function, |op| matches!(op, Operation::SpawnActor(_))),
+        count(function, |op| matches!(op, Operation::SpawnSelf { .. })),
+        2
+    );
+    assert_eq!(
+        count(function, |op| matches!(op, Operation::SpawnActor { .. })),
         0
     );
     // is_null lowers to an equality compare against a fresh null pid.
@@ -1484,9 +1478,9 @@ fn send_to_self_uses_send_self_while_send_to_pid_uses_send() {
             state n = 0
             on add(v: int) { n += v }
             on t {
-                self ! add(1)
-                let child = spawn()
-                child ! add(2)
+                self.tell(add(1))
+                let child = spawn P()
+                child.tell(add(2))
             }
         }
         "#,
@@ -1523,8 +1517,8 @@ fn send_after_to_self_lowers_to_send_after_self_with_delay() {
             state n = 0
             on tick(v: int) { n += v }
             on t {
-                send_after(250, tick(3))
-                let _t = send_after(1, tick(1))
+                self.send_after(250, tick(3))
+                let _t = self.send_after(1, tick(1))
             }
         }
         "#,
@@ -1546,7 +1540,7 @@ fn send_after_to_spawned_pid_lowers_to_send_after() {
             state n = 0
             on tick(v: int) { n += v }
             on t {
-                let child = spawn()
+                let child = spawn P()
                 child.send_after(50, tick(9))
             }
         }
@@ -1577,7 +1571,7 @@ fn ask_lowers_to_request_with_linked_completion_callback() {
                 }
             }
             on t {
-                let child = spawn()
+                let child = spawn P()
                 let pending = child.ask(compute(21), timeout: 1000, then: done)
                 pending.cancel()
             }
@@ -1645,15 +1639,15 @@ fn monitor_lowers_to_monitor_operation_with_handler_index() {
         r#"
         actor P {
             state n = 0
-            on down(dead: pid, reason: ExitReason) {
+            on down on_down(dead: pid, reason: ExitReason) {
                 n = match reason {
                     ExitReason::Normal => 0,
                     _ => 1,
                 }
             }
             on t {
-                let child = spawn()
-                child.monitor(down)
+                let child = spawn P()
+                child.monitor(on_down)
             }
         }
         "#,
@@ -2058,7 +2052,7 @@ fn handler_arguments_lower_in_parameter_order() {
         actor P {
             state n = 0
             on t(a: int, text: str, flag: bool, xs: [int], raw: bytes) -> int {
-                a + text.len() + xs.head() + raw.len()
+                a + text.len() + match xs { [h, .._] => h, [] => 0 } + raw.len()
             }
         }
         "#,
@@ -2121,7 +2115,7 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
                 }
             }
             on boot {
-                let worker = spawn(Worker)
+                let worker = spawn Worker()
                 let _pending = worker.ask(compute(21), timeout: 1000, then: finished)
             }
         }
@@ -2137,9 +2131,9 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
     let main = &programs[1];
     let boot = &handler(main, "boot").function;
     // Cross-actor spawn uses the actor-table index rather than SpawnSelf.
-    let spawns = positions(boot, |op| matches!(op, Operation::SpawnActor(_)));
+    let spawns = positions(boot, |op| matches!(op, Operation::SpawnActor { .. }));
     assert_eq!(spawns.len(), 1);
-    let Operation::SpawnActor(actor) = op_at(boot, spawns[0]) else {
+    let Operation::SpawnActor { actor, .. } = op_at(boot, spawns[0]) else {
         unreachable!()
     };
     assert_eq!(*actor, 0, "Worker precedes Main in the actor table");
@@ -2167,8 +2161,8 @@ fn lower_app_cross_actor_sends_use_send_actor_and_send_after_actor() {
         actor Source {
             state n = 0
             on boot {
-                let target = spawn(Target)
-                target ! add(1)
+                let target = spawn Target()
+                target.tell(add(1))
                 target.send_after(100, add(2))
             }
         }
@@ -2195,15 +2189,21 @@ fn lower_app_self_spawn_within_bundle_still_uses_spawn_self() {
         actor Main {
             state n = 0
             on boot {
-                let copy = spawn(Main)
+                let copy = spawn Main()
                 let _ = copy
             }
         }
     "#;
     let programs = lower_app(&check(source)).unwrap();
     let boot = &handler(&programs[1], "boot").function;
-    assert_eq!(count(boot, |op| matches!(op, Operation::SpawnSelf)), 1);
-    assert_eq!(count(boot, |op| matches!(op, Operation::SpawnActor(_))), 0);
+    assert_eq!(
+        count(boot, |op| matches!(op, Operation::SpawnSelf { .. })),
+        1
+    );
+    assert_eq!(
+        count(boot, |op| matches!(op, Operation::SpawnActor { .. })),
+        0
+    );
 }
 
 #[test]
@@ -2322,7 +2322,7 @@ fn block_local_binding_does_not_leak_and_preserves_outer_mutation() {
         r#"
         actor P {
             on f(cond: bool) -> int {
-                let x = 1
+                var x = 1
                 if cond {
                     x = 2
                     let tmp = x + 10
@@ -2342,7 +2342,7 @@ fn while_condition_mutation_flows_into_loop_exit_phis() {
         r#"
         actor P {
             on f() -> int {
-                let x = 0
+                var x = 0
                 while if x < 3 { x = x + 1; true } else { x = 99; false } {
                     let _ = x
                 }

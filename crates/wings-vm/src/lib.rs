@@ -69,6 +69,7 @@ pub use hostcall::{
 };
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
 pub use latency::HistogramSnapshot;
+pub use message_values::TypedListReply;
 pub use module::{HandlerId, ScalarModule};
 pub use native_memory::{
     NativeMemoryLedger, NativeProcessMemory, native_memory_ledger, sample_process_memory,
@@ -225,7 +226,9 @@ impl ScalarProcess {
             match execution.resume(u64::MAX)? {
                 ExecutionStatus::Complete(reply) => return Ok(reply),
                 ExecutionStatus::Suspended => {}
-                ExecutionStatus::CompleteList(_) => unreachable!("validated scalar reply"),
+                ExecutionStatus::CompleteList(_) | ExecutionStatus::CompleteTypedList(_) => {
+                    unreachable!("validated scalar reply")
+                }
                 ExecutionStatus::CompleteBytes(_) => unreachable!("validated scalar reply"),
                 ExecutionStatus::CompleteString(_) => unreachable!("validated scalar reply"),
                 ExecutionStatus::CompleteRecord(_) => unreachable!("validated scalar reply"),
@@ -372,16 +375,18 @@ impl ScalarProcess {
             return Err("handler ID belongs to a different module".into());
         }
         let schema = handler.schema();
-        if schema.is_completion() != system {
-            return Err("completion events require the worker system path".into());
+        if schema.is_system() != system {
+            return Err("system event handlers require the worker system path".into());
         }
-        message_values::validate_message_payload(
+        message_values::validate_message_payload_with_schemas(
             &schema.parameters,
             arguments,
             system,
             allow_pid,
             lists,
             bytes,
+            &self.module.manifest().records,
+            &self.module.manifest().list_schemas,
         )
         .map_err(|_| String::from("handler argument count or scalar type mismatch"))?;
         Ok(handler.index)
@@ -392,7 +397,7 @@ impl ScalarProcess {
         index: usize,
         status: u32,
         output: ScalarOutput,
-        list: Option<IntListReply>,
+        list: Option<execution::ListReply>,
         bytes: Option<reply::BufferReply>,
         record: Option<RecordReply>,
     ) -> Result<ExecutionStatus, String> {
@@ -413,7 +418,10 @@ impl ScalarProcess {
             return Err(error);
         }
         let handler_reply = self.module.inner.manifest.handlers[index].reply;
-        let reply = if (handler_reply == Some(ValueType::ListRef) && list.is_some())
+        let reply = if (handler_reply == Some(ValueType::ListRef)
+            && matches!(list, Some(execution::ListReply::Int(_))))
+            || (matches!(handler_reply, Some(ValueType::TypedListRef(_)))
+                && matches!(list, Some(execution::ListReply::Typed(_))))
             || (matches!(handler_reply, Some(ValueType::RecordRef(_))) && record.is_some())
             || matches!(
                 (handler_reply, &bytes),
@@ -464,8 +472,13 @@ impl ScalarProcess {
             return Ok(ExecutionStatus::CompleteRecord(record));
         }
         match list {
-            Some(list) if handler_reply == Some(ValueType::ListRef) => {
+            Some(execution::ListReply::Int(list)) if handler_reply == Some(ValueType::ListRef) => {
                 Ok(ExecutionStatus::CompleteList(list))
+            }
+            Some(execution::ListReply::Typed(list))
+                if matches!(handler_reply, Some(ValueType::TypedListRef(_))) =>
+            {
+                Ok(ExecutionStatus::CompleteTypedList(list))
             }
             _ => Ok(ExecutionStatus::Complete(handler_reply.map(|_| reply))),
         }

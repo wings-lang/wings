@@ -171,23 +171,29 @@ fn compile_actor_into_module(
     program.validate()?;
     let manifest = Manifest {
         records: program.records.clone(),
+        list_schemas: program.list_schemas.clone(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
         process: program.name.clone(),
         state: program.state,
+        init_parameters: program.init_parameters.clone(),
+        init_source_parameters: program.init_source_parameters.clone(),
         handlers: program
             .handlers
             .iter()
             .map(|handler| wings_artifact::Handler {
                 name: handler.name.clone(),
+                kind: handler.kind,
                 parameters: handler.parameters.clone(),
                 source_parameters: handler.source_parameters.clone(),
                 reply: handler.reply,
                 completion: handler.completion,
+                context: handler.context.clone(),
             })
             .collect(),
         uses_heap: program.uses_heap(),
+        supervisor: program.supervisor.clone(),
     };
     manifest.encode()?;
     let proc_symbol = |idx: usize| match actor_index {
@@ -605,9 +611,13 @@ mod frame_feedback_tests {
 
         let program = Program {
             records: Vec::new(),
+            list_schemas: Vec::new(),
             external_actors: Vec::new(),
             name: "FrameFeedback".into(),
             state: ValueType::Int,
+            init_parameters: Vec::new(),
+            init_source_parameters: None,
+            supervisor: None,
             functions: Vec::new(),
             initializer: Function {
                 instructions: vec![
@@ -619,9 +629,11 @@ mod frame_feedback_tests {
             },
             handlers: vec![Handler {
                 name: "Add".into(),
+                kind: wings_abi::HandlerKind::Request,
                 parameters: vec![("delta".into(), ValueType::Int)],
                 reply: Some(ValueType::Int),
                 source_parameters: None,
+                context: Vec::new(),
                 completion: None,
                 function: Function {
                     instructions,

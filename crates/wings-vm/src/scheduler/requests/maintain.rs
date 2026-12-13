@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use super::super::ready::WakeSignal;
 use super::super::*;
-use super::delivery::build_completion_envelope;
+use super::delivery::{build_completion_envelope, restore_completion_from_envelope};
 use super::{RequestHub, RequestShardInner};
 use crate::RequestOutcome;
 
@@ -131,19 +131,16 @@ impl State {
                         to_enqueue.push(owner);
                     }
                     Some(mut returned) => {
-                        let restored_charge = returned
-                            .take_charge_handle(&owner_account)
-                            .into_reservation();
                         inner.slots[local_idx]
                             .pending
                             .as_mut()
                             .expect("ready completion")
-                            .completion = Some(Completion {
+                            .completion = Some(restore_completion_from_envelope(
                             owner_account,
-                            handler: handler_clone,
+                            handler_clone,
                             max_steps,
-                            charge: restored_charge,
-                        });
+                            &mut returned,
+                        ));
                         inner.refresh_slot_bits_indexed(&requests, local_idx);
                     }
                 }

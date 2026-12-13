@@ -51,6 +51,7 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
         target: 0,
         arguments: arguments.as_ptr(),
         count: 1,
+        context_count: 0,
         callback: 0,
         timeout_ms: 0,
         list_mask: 2,
@@ -116,7 +117,6 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
     );
     for operation in [
         wings_abi::EFFECT_SELF_PID,
-        wings_abi::EFFECT_SPAWN_SELF,
         wings_abi::EFFECT_CANCEL_REQUEST,
         u32::MAX,
     ] {

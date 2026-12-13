@@ -14,67 +14,93 @@ pub(super) fn emit_effect_op(
     registers: &[Value],
     exit: Block,
 ) -> Result<Value, String> {
-    let (operation, handler, arguments): (_, _, &[usize]) = match operation_ir {
-        Operation::SendSelf { handler, arguments } => {
-            (wings_abi::EFFECT_SEND_SELF, *handler, arguments)
-        }
-        Operation::SendAfterSelf {
-            handler, arguments, ..
-        } => (wings_abi::EFFECT_SEND_AFTER_SELF, *handler, arguments),
-        Operation::Send {
-            handler, arguments, ..
-        } => (wings_abi::EFFECT_SEND, *handler, arguments),
-        Operation::SendActor {
-            actor,
-            handler,
-            arguments,
-            ..
-        } => (
-            wings_abi::EFFECT_SEND_ACTOR,
-            wings_abi::encode_actor_handler(*actor, *handler)? as usize,
-            arguments,
-        ),
-        Operation::SendAfter {
-            handler, arguments, ..
-        } => (wings_abi::EFFECT_SEND_AFTER, *handler, arguments),
-        Operation::SendAfterActor {
-            actor,
-            handler,
-            arguments,
-            ..
-        } => (
-            wings_abi::EFFECT_SEND_AFTER_ACTOR,
-            wings_abi::encode_actor_handler(*actor, *handler)? as usize,
-            arguments,
-        ),
-        Operation::Monitor { handler, .. } => (wings_abi::EFFECT_MONITOR, *handler, &[]),
-        Operation::Hostcall { arguments, .. } => (wings_abi::EFFECT_HOSTCALL, 0, arguments),
-        Operation::SelfPid => (wings_abi::EFFECT_SELF_PID, 0, &[]),
-        Operation::SpawnSelf => (wings_abi::EFFECT_SPAWN_SELF, 0, &[]),
-        Operation::SpawnActor(actor) => (wings_abi::EFFECT_SPAWN_ACTOR, *actor, &[]),
-        Operation::Request {
-            handler, arguments, ..
-        } => (wings_abi::EFFECT_REQUEST, *handler, arguments),
-        Operation::RequestActor {
-            actor,
-            handler,
-            arguments,
-            ..
-        } => (
-            wings_abi::EFFECT_REQUEST_ACTOR,
-            wings_abi::encode_actor_handler(*actor, *handler)? as usize,
-            arguments,
-        ),
-        Operation::CancelRequest(_) => (wings_abi::EFFECT_CANCEL_REQUEST, 0, &[]),
-        _ => unreachable!(),
-    };
+    let (operation, handler, arguments, context_args): (_, _, &[usize], &[usize]) =
+        match operation_ir {
+            Operation::SendSelf { handler, arguments } => {
+                (wings_abi::EFFECT_SEND_SELF, *handler, arguments, &[])
+            }
+            Operation::SendAfterSelf {
+                handler, arguments, ..
+            } => (wings_abi::EFFECT_SEND_AFTER_SELF, *handler, arguments, &[]),
+            Operation::Send {
+                handler, arguments, ..
+            } => (wings_abi::EFFECT_SEND, *handler, arguments, &[]),
+            Operation::SendActor {
+                actor,
+                handler,
+                arguments,
+                ..
+            } => (
+                wings_abi::EFFECT_SEND_ACTOR,
+                wings_abi::encode_actor_handler(*actor, *handler)? as usize,
+                arguments,
+                &[],
+            ),
+            Operation::SendAfter {
+                handler, arguments, ..
+            } => (wings_abi::EFFECT_SEND_AFTER, *handler, arguments, &[]),
+            Operation::SendAfterActor {
+                actor,
+                handler,
+                arguments,
+                ..
+            } => (
+                wings_abi::EFFECT_SEND_AFTER_ACTOR,
+                wings_abi::encode_actor_handler(*actor, *handler)? as usize,
+                arguments,
+                &[],
+            ),
+            Operation::Monitor { handler, .. } => (wings_abi::EFFECT_MONITOR, *handler, &[], &[]),
+            Operation::Hostcall { arguments, .. } => {
+                (wings_abi::EFFECT_HOSTCALL, 0, arguments, &[])
+            }
+            Operation::SelfPid => (wings_abi::EFFECT_SELF_PID, 0, &[], &[]),
+            Operation::SpawnSelf { arguments } => (wings_abi::EFFECT_SPAWN_SELF, 0, arguments, &[]),
+            Operation::SpawnActor { actor, arguments } => {
+                (wings_abi::EFFECT_SPAWN_ACTOR, *actor, arguments, &[])
+            }
+            Operation::Request {
+                handler,
+                arguments,
+                context,
+                ..
+            } => (wings_abi::EFFECT_REQUEST, *handler, arguments, context),
+            Operation::RequestActor {
+                actor,
+                handler,
+                arguments,
+                context,
+                ..
+            } => (
+                wings_abi::EFFECT_REQUEST_ACTOR,
+                wings_abi::encode_actor_handler(*actor, *handler)? as usize,
+                arguments,
+                context,
+            ),
+            Operation::CancelRequest(_) => (wings_abi::EFFECT_CANCEL_REQUEST, 0, &[], &[]),
+            Operation::SuperviseSpawn {
+                child,
+                actor,
+                arguments,
+            } => (
+                wings_abi::EFFECT_SUPERVISE_SPAWN,
+                wings_abi::encode_actor_handler(*actor, *child)? as usize,
+                arguments,
+                &[],
+            ),
+            Operation::SuperviseChildPid { child } => {
+                (wings_abi::EFFECT_SUPERVISE_CHILD_PID, *child, &[], &[])
+            }
+            _ => unreachable!(),
+        };
+    let total_args = arguments.len() + context_args.len();
     let request = effect_arguments.ok_or("missing effect argument storage")?;
     let list_mask = arguments
         .iter()
+        .chain(context_args.iter())
         .enumerate()
         .fold(0u64, |mask, (index, register)| {
-            mask | (u64::from(function.instructions[*register].ty == wings_abi::ValueType::ListRef)
-                << index)
+            mask | (u64::from(function.instructions[*register].ty.is_list()) << index)
         });
     let list_mask = builder.ins().iconst(types::I64, list_mask as i64);
     builder.ins().store(
@@ -85,6 +111,7 @@ pub(super) fn emit_effect_op(
     );
     let bytes_mask = arguments
         .iter()
+        .chain(context_args.iter())
         .enumerate()
         .fold(0u64, |mask, (index, register)| {
             mask | (u64::from(
@@ -100,6 +127,7 @@ pub(super) fn emit_effect_op(
     );
     let string_mask = arguments
         .iter()
+        .chain(context_args.iter())
         .enumerate()
         .fold(0u64, |mask, (index, register)| {
             mask | (u64::from(
@@ -119,7 +147,7 @@ pub(super) fn emit_effect_op(
     let output = builder
         .ins()
         .iadd_imm(request, i64::from(EFFECT_RESULT_OFFSET));
-    for (index, register) in arguments.iter().enumerate() {
+    for (index, register) in arguments.iter().chain(context_args.iter()).enumerate() {
         builder.ins().store(
             MemFlags::new(),
             registers[*register],
@@ -148,7 +176,10 @@ pub(super) fn emit_effect_op(
         Operation::CancelRequest(target) => registers[*target],
         _ => builder.ins().iconst(types::I64, 0),
     };
-    let count = builder.ins().iconst(pointer_type, arguments.len() as i64);
+    let count = builder.ins().iconst(pointer_type, total_args as i64);
+    let context_count = builder
+        .ins()
+        .iconst(pointer_type, context_args.len() as i64);
     let (completion, timeout) = match operation_ir {
         Operation::Request {
             callback, timeout, ..
@@ -204,6 +235,12 @@ pub(super) fn emit_effect_op(
         count,
         request,
         std::mem::offset_of!(wings_abi::EffectRequest, count) as i32,
+    );
+    builder.ins().store(
+        MemFlags::new(),
+        context_count,
+        request,
+        std::mem::offset_of!(wings_abi::EffectRequest, context_count) as i32,
     );
     flush_budget(builder, context_ptr, budget);
     let call =

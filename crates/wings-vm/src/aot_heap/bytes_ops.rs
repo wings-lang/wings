@@ -1,0 +1,141 @@
+use wings_abi::{
+    HEAP_BYTES_SLICE, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_BYTES, STATUS_INVALID_CONTROL,
+    STATUS_INVALID_ROOT, ScalarContext,
+};
+
+use crate::heap::{ByteBuffer, HeapRef};
+
+use super::AotHeap;
+use super::collect::collect_managed;
+use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
+
+unsafe fn copy_bytes_range(
+    context: &mut ScalarContext,
+    pointer: *mut AotHeap,
+    source: HeapRef,
+    src_start: usize,
+    len: usize,
+    buffer: &mut ByteBuffer,
+) -> Result<(), u32> {
+    let total_chunks = len.div_ceil(256);
+    if total_chunks == 0 {
+        return Ok(());
+    }
+    let mut copied = 0usize;
+    while copied < len {
+        let batch =
+            crate::execution::runtime_checkpoint_batch(context, (len - copied).div_ceil(256))?;
+        let end = copied.saturating_add(batch.saturating_mul(256)).min(len);
+        let heap = unsafe { heap_ref(pointer) };
+        let bytes = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+        buffer
+            .as_mut_vec()
+            .extend_from_slice(&bytes[src_start + copied..src_start + end]);
+        copied = end;
+    }
+    Ok(())
+}
+
+unsafe fn commit_buffer(
+    context: &mut ScalarContext,
+    pointer: *mut AotHeap,
+    buffer: ByteBuffer,
+) -> Result<u64, u32> {
+    let mut buffer = Some(buffer);
+    for attempt in 0..2 {
+        let mut cursor = 0;
+        loop {
+            crate::execution::runtime_checkpoint(context, true)?;
+            let result = unsafe { heap_mut(pointer) }
+                .heap
+                .allocate_bytes_chunk(&mut buffer, &mut cursor);
+            match result {
+                Ok(Some(reference)) => return Ok(reference.encoded()),
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        if attempt == 0 {
+            unsafe { collect_managed(context) }?;
+        }
+    }
+    Err(STATUS_HEAP_EXHAUSTED)
+}
+
+pub(super) unsafe fn bytes_slice_or_concat(
+    context: &mut ScalarContext,
+    operation: u32,
+    arguments: [i64; 3],
+) -> Result<u64, u32> {
+    let pointer = context.heap_data.cast::<AotHeap>();
+    if operation == HEAP_BYTES_SLICE {
+        let (source, start, len) = {
+            let heap = unsafe { heap_ref(pointer) };
+            let source = heap
+                .heap
+                .import_reference(arguments[0] as u64)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let bytes = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+            let start = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_BYTES)?;
+            let len = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_BYTES)?;
+            let end = start.checked_add(len).ok_or(STATUS_INVALID_BYTES)?;
+            if end > bytes.len() {
+                return Err(STATUS_INVALID_BYTES);
+            }
+            (source, start, len)
+        };
+        let mut buffer = unsafe { acquire_managed_buffer(context, len) }?;
+        unsafe { copy_bytes_range(context, pointer, source, start, len, &mut buffer) }?;
+        return unsafe { commit_buffer(context, pointer, buffer) };
+    }
+    let (left, left_len, right, right_len, total_len) = {
+        let heap = unsafe { heap_ref(pointer) };
+        let left = heap
+            .heap
+            .import_reference(arguments[0] as u64)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let right = heap
+            .heap
+            .import_reference(arguments[1] as u64)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let left_len = heap
+            .heap
+            .bytes(left)
+            .map_err(|_| STATUS_INVALID_ROOT)?
+            .len();
+        let right_len = heap
+            .heap
+            .bytes(right)
+            .map_err(|_| STATUS_INVALID_ROOT)?
+            .len();
+        let total_len = left_len
+            .checked_add(right_len)
+            .filter(|len| *len <= crate::heap::MAX_BYTES)
+            .ok_or(STATUS_INVALID_BYTES)?;
+        (left, left_len, right, right_len, total_len)
+    };
+    let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
+    unsafe { copy_bytes_range(context, pointer, left, 0, left_len, &mut buffer) }?;
+    unsafe { copy_bytes_range(context, pointer, right, 0, right_len, &mut buffer) }?;
+    unsafe { commit_buffer(context, pointer, buffer) }
+}
+
+pub(crate) unsafe fn allocate_host_bytes(
+    context: &mut ScalarContext,
+    bytes: &[u8],
+) -> Result<u64, u32> {
+    if context.heap_data.is_null() {
+        return Err(STATUS_INVALID_CONTROL);
+    }
+    unsafe { AotHeap::sync_from_context_ptr(context) };
+    let result = unsafe { allocate_host_bytes_inner(context, bytes) };
+    unsafe { AotHeap::sync_to_context_ptr(context) };
+    result
+}
+
+unsafe fn allocate_host_bytes_inner(context: &mut ScalarContext, bytes: &[u8]) -> Result<u64, u32> {
+    let pointer = context.heap_data.cast::<AotHeap>();
+    let mut buffer = unsafe { acquire_managed_buffer(context, bytes.len()) }?;
+    buffer.as_mut_vec().extend_from_slice(bytes);
+    unsafe { commit_buffer(context, pointer, buffer) }
+}

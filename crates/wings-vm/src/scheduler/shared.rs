@@ -9,11 +9,38 @@ impl Shared {
         budget: u64,
         _pool: &StackPool,
     ) -> (u32, i64) {
+        if effect.operation == wings_abi::EFFECT_SUPERVISE_SPAWN {
+            if self.run_queues.closed.load(Ordering::Acquire) {
+                return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+            }
+            let parent = self
+                .fast_slots
+                .get(pid.slot as usize)
+                .and_then(|slot| {
+                    slot.with_mailbox(pid.generation, self.fast_slot_contention(), |mailbox| {
+                        (!mailbox.is_stopping() && !mailbox.is_retired()).then(|| mailbox.clone())
+                    })
+                })
+                .flatten();
+            let Some(parent) = parent else {
+                return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+            };
+            return match self.execute_supervise_spawn(
+                pid,
+                &parent,
+                effect.handler,
+                effect.arguments.as_slice(),
+                &effect.lists,
+                &effect.bytes,
+            ) {
+                Ok(()) => (wings_abi::STATUS_OK, 0),
+                Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
+            };
+        }
         if matches!(
             effect.operation,
             wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR
-        ) && effect.arguments.is_empty()
-        {
+        ) {
             if self.run_queues.closed.load(Ordering::Acquire) {
                 return (wings_abi::STATUS_SPAWN_REJECTED, 0);
             }
@@ -37,7 +64,13 @@ impl Shared {
                 };
                 m
             };
-            return match self.spawn_child(&target_mod, &parent) {
+            return match self.spawn_child_with_args(
+                &target_mod,
+                &parent,
+                effect.arguments.as_slice(),
+                &effect.lists,
+                &effect.bytes,
+            ) {
                 Ok((_, capability)) => (wings_abi::STATUS_OK, capability),
                 Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
             };
@@ -70,6 +103,18 @@ impl Shared {
             let module = actor.module().clone();
             match effect.operation {
                 wings_abi::EFFECT_SELF_PID if effect.arguments.is_empty() => Ok(actor.capability()),
+                wings_abi::EFFECT_SUPERVISE_CHILD_PID if effect.arguments.is_empty() => {
+                    let Some(spec) = module.manifest().supervisor.as_ref() else {
+                        return Err(crate::VmError::InvalidHandler);
+                    };
+                    if effect.handler >= spec.children.len() {
+                        return Err(crate::VmError::InvalidHandler);
+                    }
+                    Ok(state
+                        .sup_tree
+                        .child_capability(pid, effect.handler)
+                        .unwrap_or(0))
+                }
                 wings_abi::EFFECT_CANCEL_REQUEST => {
                     state.cancel(pid, effect.target)?;
                     wake = state.wake_all_parked();
@@ -86,7 +131,7 @@ impl Shared {
                     }
                     let handler = module.handler_by_index(effect.handler)?;
                     let schema = handler.schema();
-                    if schema.is_completion()
+                    if !schema.is_down()
                         || schema.reply.is_some()
                         || schema.parameters.len() != 2
                         || schema.parameters[0].1 != wings_abi::ValueType::Pid
@@ -337,17 +382,19 @@ impl Shared {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         };
         let schema = handler.schema();
-        if schema.is_completion() || schema.reply.is_some() {
+        if schema.is_system() || schema.reply.is_some() {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         }
         let arguments = effect.arguments.as_slice();
-        if crate::message_values::validate_message_payload(
+        if crate::message_values::validate_message_payload_with_schemas(
             &schema.parameters,
             arguments,
             false,
             true,
             &effect.lists,
             &effect.bytes,
+            &sender_module.manifest().records,
+            &sender_module.manifest().list_schemas,
         )
         .is_err()
         {

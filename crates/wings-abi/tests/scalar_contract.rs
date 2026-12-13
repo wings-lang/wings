@@ -285,17 +285,18 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
     assert_eq!(offset_of!(EffectRequest, target), 8);
     assert_eq!(offset_of!(EffectRequest, arguments), 16);
     assert_eq!(offset_of!(EffectRequest, count), 24);
-    assert_eq!(offset_of!(EffectRequest, callback), 32);
-    assert_eq!(offset_of!(EffectRequest, timeout_ms), 40);
-    assert_eq!(offset_of!(EffectRequest, list_mask), 48);
-    assert_eq!(offset_of!(EffectRequest, bytes_mask), 56);
-    assert_eq!(offset_of!(EffectRequest, string_mask), 64);
-    assert_eq!(size_of::<EffectRequest>(), 72);
+    assert_eq!(offset_of!(EffectRequest, context_count), 32);
+    assert_eq!(offset_of!(EffectRequest, callback), 40);
+    assert_eq!(offset_of!(EffectRequest, timeout_ms), 48);
+    assert_eq!(offset_of!(EffectRequest, list_mask), 56);
+    assert_eq!(offset_of!(EffectRequest, bytes_mask), 64);
+    assert_eq!(offset_of!(EffectRequest, string_mask), 72);
+    assert_eq!(size_of::<EffectRequest>(), 80);
 }
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 34);
+    assert_eq!(SCALAR_ABI_VERSION, 38);
     assert_eq!(wings_abi::HEAP_SLOT_UNIQUE_OFFSET, 31);
     assert_eq!(wings_abi::HEAP_SLOT_BYTES, 32);
     assert_eq!(wings_abi::HEAP_SLOT_SHIFT, 5);

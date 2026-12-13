@@ -17,6 +17,7 @@ pub enum TypeKind {
     Named(Name),
     Unit,
     List(Box<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
     ActorPid(Name),
     Reply(Box<TypeExpr>),
     Optional(Box<TypeExpr>),
@@ -34,16 +35,58 @@ pub struct ImportDecl {
 #[derive(Clone, Debug, Default)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
+    pub consts: Vec<ConstDecl>,
+    pub type_aliases: Vec<TypeAliasDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub functions: Vec<Function>,
     pub actors: Vec<Actor>,
+    pub supervisors: Vec<Supervisor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: Name,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeAliasDecl {
+    pub is_pub: bool,
+    pub name: Name,
+    pub target: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Supervisor {
+    pub is_pub: bool,
+    pub name: Name,
+    pub parameters: Vec<Parameter>,
+    pub strategy: Option<Name>,
+    pub max_restarts: Option<(Span, Expr)>,
+    pub within: Option<(Span, Expr)>,
+    pub children: Vec<SupervisorChild>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct SupervisorChild {
+    pub name: Name,
+    pub actor: Name,
+    pub arguments: Vec<Expr>,
+    pub restart: Option<Name>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
 pub struct Actor {
     pub is_pub: bool,
     pub name: Name,
+    pub parameters: Vec<Parameter>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub states: Vec<State>,
@@ -95,9 +138,17 @@ pub struct Parameter {
     pub ty: TypeExpr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandlerKind {
+    Message,
+    Request,
+    Reply,
+    Down,
+}
+
 #[derive(Clone, Debug)]
 pub struct Handler {
-    pub is_reply: bool,
+    pub kind: HandlerKind,
     pub name: Name,
     pub parameters: Vec<Parameter>,
     pub reply_type: Option<TypeExpr>,
@@ -143,9 +194,16 @@ pub struct AssignTarget {
 #[derive(Clone, Debug)]
 pub enum Statement {
     Let {
+        mutable: bool,
         name: Name,
         ty: Option<TypeExpr>,
         value: Expr,
+    },
+    LetElse {
+        pattern: Box<MatchPattern>,
+        value: Expr,
+        else_branch: Block,
+        span: Span,
     },
     Assign {
         target: AssignTarget,
@@ -167,6 +225,13 @@ pub enum Statement {
     ForList {
         binding: Name,
         list: Expr,
+        body: Block,
+        span: Span,
+    },
+    ForMap {
+        key: Name,
+        value: Name,
+        map: Expr,
         body: Block,
         span: Span,
     },
@@ -196,8 +261,12 @@ pub enum MatchPattern {
     String(String, Span),
     EmptyList(Span),
     ConsList {
-        head: Name,
-        tail: Name,
+        head: Box<MatchPattern>,
+        tail: Box<MatchPattern>,
+        span: Span,
+    },
+    Or {
+        patterns: Vec<MatchPattern>,
         span: Span,
     },
     EnumVariant {
@@ -208,9 +277,27 @@ pub enum MatchPattern {
     },
 }
 
+impl MatchPattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Wildcard(s)
+            | Self::Null(s)
+            | Self::Integer(_, s)
+            | Self::Boolean(_, s)
+            | Self::String(_, s)
+            | Self::EmptyList(s)
+            | Self::ConsList { span: s, .. }
+            | Self::Or { span: s, .. }
+            | Self::EnumVariant { span: s, .. } => *s,
+            Self::Binding(name) => name.span,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MatchArm {
     pub pattern: MatchPattern,
+    pub guard: Option<Expr>,
     pub body: Block,
     pub span: Span,
 }
@@ -231,12 +318,16 @@ pub enum ExprKind {
     Unit,
     Null,
     SelfPid,
-    Spawn(Option<Name>),
+    Spawn {
+        actor: Name,
+        arguments: Vec<Expr>,
+    },
     Name(Name),
     List {
         elements: Vec<Expr>,
         tail: Option<Box<Expr>>,
     },
+    Map(Vec<(Expr, Expr)>),
     StructInit {
         name: Name,
         base: Option<Box<Expr>>,
@@ -290,6 +381,7 @@ pub enum ExprKind {
         arguments: Vec<Expr>,
         timeout: Box<Expr>,
         then: Name,
+        then_args: Vec<Expr>,
     },
     If {
         condition: Box<Expr>,
@@ -297,7 +389,7 @@ pub enum ExprKind {
         else_branch: Option<Block>,
     },
     IfLet {
-        binding: Name,
+        pattern: Box<MatchPattern>,
         value: Box<Expr>,
         then_branch: Block,
         else_branch: Option<Block>,
@@ -306,6 +398,9 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    Return(Option<Box<Expr>>),
+    Break,
+    Continue,
     Negate(Box<Expr>),
     Not(Box<Expr>),
     Binary {
@@ -323,6 +418,11 @@ pub enum BinaryOperator {
     Multiply,
     Divide,
     Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Equal,
     NotEqual,
     Less,

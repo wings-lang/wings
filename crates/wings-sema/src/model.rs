@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use wings_source::{Diagnostic, Span};
 use wings_syntax::Parse;
+pub use wings_syntax::ast::HandlerKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -10,6 +11,8 @@ pub enum Type {
     Unit,
     List(Box<Type>),
     EmptyList,
+    Map(Box<Type>, Box<Type>),
+    EmptyMap,
     Bytes,
     String,
     Struct(String),
@@ -29,9 +32,22 @@ pub enum Type {
     Message {
         parameters: Vec<(String, Type)>,
         reply: Option<Box<Type>>,
-        is_reply: bool,
+        kind: HandlerKind,
     },
     Unknown,
+}
+
+impl Type {
+    pub fn contains_request_id(&self) -> bool {
+        match self {
+            Self::RequestId => true,
+            Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
+                inner.contains_request_id()
+            }
+            Self::Map(key, value) => key.contains_request_id() || value.contains_request_id(),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Type {
@@ -42,6 +58,8 @@ impl std::fmt::Display for Type {
             Self::Unit => formatter.write_str("()"),
             Self::List(inner) => write!(formatter, "[{inner}]"),
             Self::EmptyList => formatter.write_str("[]"),
+            Self::Map(key, value) => write!(formatter, "map<{key}, {value}>"),
+            Self::EmptyMap => formatter.write_str("#{}"),
             Self::Bytes => formatter.write_str("bytes"),
             Self::String => formatter.write_str("str"),
             Self::Struct(name) | Self::Enum(name) => formatter.write_str(name),
@@ -66,7 +84,7 @@ impl std::fmt::Display for Type {
             Self::Message {
                 parameters,
                 reply,
-                is_reply,
+                kind,
             } => {
                 formatter.write_str("(")?;
                 for (index, (name, ty)) in parameters.iter().enumerate() {
@@ -76,12 +94,17 @@ impl std::fmt::Display for Type {
                     write!(formatter, "{name}: {ty}")?;
                 }
                 formatter.write_str(")")?;
-                if *is_reply {
-                    formatter.write_str(" (reply)")
-                } else if let Some(ty) = reply {
-                    write!(formatter, " -> {ty}")
-                } else {
-                    formatter.write_str(" (one-way)")
+                match kind {
+                    HandlerKind::Reply => formatter.write_str(" (reply)"),
+                    HandlerKind::Down => formatter.write_str(" (down)"),
+                    HandlerKind::Request => {
+                        if let Some(ty) = reply {
+                            write!(formatter, " -> {ty}")
+                        } else {
+                            formatter.write_str(" (request)")
+                        }
+                    }
+                    HandlerKind::Message => formatter.write_str(" (one-way)"),
                 }
             }
             Self::Unknown => formatter.write_str("unknown"),
@@ -95,11 +118,28 @@ pub enum SymbolKind {
     Struct,
     Enum,
     EnumVariant,
+    Const,
+    TypeAlias,
     Handler,
     Function,
     Parameter,
     State,
     Local,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstValue {
+    Int(i64),
+    Bool(bool),
+}
+
+impl ConstValue {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Int(_) => Type::Int,
+            Self::Bool(_) => Type::Bool,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -151,13 +191,12 @@ pub enum TypeDeclKind {
 }
 
 /// A handler's resolved signature: parameter names with types in declaration
-/// order, the reply type when declared, and whether this is an `on reply`
-/// completion handler.
+/// order, the reply type when declared, and its explicit entry kind.
 #[derive(Clone, Debug)]
 pub struct HandlerSignature {
     pub parameters: Vec<(String, Type)>,
     pub reply: Option<Type>,
-    pub is_reply: bool,
+    pub kind: HandlerKind,
 }
 
 /// A managed function's resolved signature.
@@ -176,11 +215,44 @@ pub struct FunctionSignature {
 /// and consumers reject dirty analyses before reading these tables.
 #[derive(Clone, Debug, Default)]
 pub struct ActorTables {
+    pub init_parameters: Vec<(String, Type)>,
     pub structs: Vec<StructSchema>,
     pub enums: Vec<EnumSchema>,
     pub type_order: Vec<TypeDeclKind>,
     pub handlers: Vec<HandlerSignature>,
     pub functions: Vec<FunctionSignature>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupervisorStrategy {
+    OneForOne,
+    OneForAll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildRestart {
+    Permanent,
+    Transient,
+    Temporary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupervisorChildSchema {
+    pub name: String,
+    pub actor: String,
+    pub restart: ChildRestart,
+}
+
+#[derive(Clone, Debug)]
+pub struct SupervisorSchema {
+    pub strategy: SupervisorStrategy,
+    pub max_restarts: u32,
+    pub within_ms: u64,
+    pub init_parameters: Vec<(String, Type)>,
+    pub structs: Vec<StructSchema>,
+    pub enums: Vec<EnumSchema>,
+    pub type_order: Vec<TypeDeclKind>,
+    pub children: Vec<SupervisorChildSchema>,
 }
 
 #[derive(Clone, Debug)]
@@ -192,10 +264,13 @@ pub struct Analysis {
     pub shorthand_spans: std::collections::HashSet<(usize, usize)>,
     pub actor_states: Vec<Vec<(String, Type)>>,
     pub actor_tables: Vec<ActorTables>,
+    pub supervisor_schemas: Vec<SupervisorSchema>,
     pub functions: Vec<FunctionSignature>,
     pub target_actors: HashMap<(usize, usize), String>,
     pub optional_expr_types: HashMap<(usize, usize), Type>,
     pub list_elem_types: HashMap<(usize, usize), Type>,
+    pub map_types: HashMap<(usize, usize), (Type, Type)>,
+    pub const_values: HashMap<String, ConstValue>,
     /// Resolved `Reply<T>` inner types for constructor expressions whose own
     /// arguments cannot determine the payload type (`Reply::Failed` and the
     /// unit variants), keyed by the constructor expression span.
@@ -204,7 +279,6 @@ pub struct Analysis {
     /// `optional_expr_types`: lowering coerces every branch of `if`/`match`
     /// expressions into this single record schema.
     pub reply_expr_types: HashMap<(usize, usize), Type>,
-    pub monitor_handlers: std::collections::HashSet<(String, String)>,
 }
 
 impl Analysis {

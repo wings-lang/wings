@@ -57,8 +57,8 @@ def main():
             "      hits += 1\n"
             "      Pair { head: memo, count: hits }\n"
             "    } else {\n"
-            "      let cur = walk(memo, rounds)\n"
-            "      let i = 0\n"
+            "      var cur = walk(memo, rounds)\n"
+            "      var i = 0\n"
             '      while i < rounds { cur = f"{cur}!{i}"; i += 1 }\n'
             "      memo = cur\n"
             "      hits += rounds\n"

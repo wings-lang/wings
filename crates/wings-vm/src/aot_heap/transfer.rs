@@ -11,8 +11,37 @@ pub(crate) unsafe fn export_lists(
         mask,
         ..ListPayload::default()
     };
+    let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
     for (index, argument) in arguments.iter_mut().enumerate() {
         if mask & (1u64 << index) == 0 {
+            continue;
+        }
+        let head_layout = {
+            let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
+                .ok_or(STATUS_INVALID_ROOT)?;
+            let reference = heap
+                .list_reference(*argument as u64)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            if heap
+                .heap
+                .has_layout(reference, heap.heap.layout_for_index(2))
+                .map_err(|_| STATUS_INVALID_ROOT)?
+            {
+                2u16
+            } else {
+                1u16
+            }
+        };
+        if head_layout == 2 {
+            let exported = unsafe {
+                super::typed_transfer::export_typed_list_root(
+                    context,
+                    *argument,
+                    wings_abi::STATUS_SEND_REJECTED,
+                )
+            }?;
+            typed_entries.push((index as u8, exported));
+            *argument = ListPayload::encode(0, 0);
             continue;
         }
         let start = payload.len();
@@ -31,6 +60,15 @@ pub(crate) unsafe fn export_lists(
             current = tail;
         }
         *argument = ListPayload::encode(start, payload.len() - start);
+    }
+    if !typed_entries.is_empty() {
+        let account = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
+            .ok_or(STATUS_INVALID_ROOT)?
+            .account()
+            .clone();
+        let typed = crate::message_values::TypedListPayload::from_entries(&account, typed_entries)
+            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+        payload.typed = Some(Box::new(typed));
     }
     Ok(payload)
 }
@@ -294,7 +332,7 @@ pub(crate) unsafe fn export_buffers(
     }
 }
 
-unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> Result<u64, u32> {
+pub(super) unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let mut buffer = unsafe { ops::acquire_managed_buffer(context, data.len()) }?;
     let mut offset = 0;
@@ -330,7 +368,7 @@ unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> Result<u64, 
     Err(STATUS_HEAP_EXHAUSTED)
 }
 
-unsafe fn import_validated_string(
+pub(super) unsafe fn import_validated_string(
     context: &mut ScalarContext,
     data: &[u8],
     cached_chars: Option<usize>,
@@ -445,11 +483,22 @@ unsafe fn import_shared_bytes(
     Err(STATUS_HEAP_EXHAUSTED)
 }
 
+#[cfg(test)]
 pub(crate) unsafe fn import_arguments(
     context: &mut ScalarContext,
     arguments: &mut [i64],
     lists: &ListPayload,
     bytes: &BytePayload,
+) -> Result<(), u32> {
+    unsafe { import_arguments_typed(context, arguments, lists, bytes, None) }
+}
+
+pub(crate) unsafe fn import_arguments_typed(
+    context: &mut ScalarContext,
+    arguments: &mut [i64],
+    lists: &ListPayload,
+    bytes: &BytePayload,
+    param_types: Option<&[(String, wings_abi::ValueType)]>,
 ) -> Result<(), u32> {
     if (lists.mask | bytes.mask) == 0 && lists.is_empty() && bytes.is_trivially_empty() {
         return if arguments.len() <= 64 {
@@ -504,6 +553,18 @@ pub(crate) unsafe fn import_arguments(
             };
             unsafe { root_incoming(context, index, encoded) }?;
             *argument = encoded as i64;
+            continue;
+        }
+        if let Some(typed_val) = lists.typed.as_ref().and_then(|t| t.get(index)) {
+            let target_ty = param_types
+                .and_then(|params| params.get(index))
+                .map(|(_, ty)| *ty)
+                .ok_or(STATUS_INVALID_CONTROL)?;
+            let encoded = unsafe {
+                super::typed_transfer::import_typed_value(context, typed_val, target_ty, 0)
+            }?;
+            unsafe { root_incoming(context, index, encoded as u64) }?;
+            *argument = encoded;
             continue;
         }
         let layout = unsafe { &*context.heap_data.cast::<AotHeap>() }

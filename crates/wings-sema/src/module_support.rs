@@ -4,8 +4,42 @@ use std::path::{Component, Path, PathBuf};
 
 use wings_syntax::MAX_SOURCE_BYTES;
 use wings_syntax::ast::{
-    Actor, EnumDecl, EnumVariantFields, Function, StructDecl, TypeExpr, TypeKind,
+    Actor, ConstDecl, EnumDecl, EnumVariantFields, Expr, ExprKind, Function, StructDecl,
+    Supervisor, TypeAliasDecl, TypeExpr, TypeKind,
 };
+
+pub(crate) fn collect_const_deps(
+    decl: &ConstDecl,
+    origin: &Path,
+    queue: &mut Vec<(PathBuf, String)>,
+) {
+    if let Some(ty) = &decl.ty {
+        collect_type_expr_deps(ty, origin, queue);
+    }
+    collect_const_expr_deps(&decl.value, origin, queue);
+}
+
+fn collect_const_expr_deps(expr: &Expr, origin: &Path, queue: &mut Vec<(PathBuf, String)>) {
+    match &expr.kind {
+        ExprKind::Name(name) => queue.push((origin.to_path_buf(), name.text.clone())),
+        ExprKind::Negate(inner) | ExprKind::Not(inner) => {
+            collect_const_expr_deps(inner, origin, queue)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_const_expr_deps(left, origin, queue);
+            collect_const_expr_deps(right, origin, queue);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn collect_type_alias_deps(
+    decl: &TypeAliasDecl,
+    origin: &Path,
+    queue: &mut Vec<(PathBuf, String)>,
+) {
+    collect_type_expr_deps(&decl.target, origin, queue);
+}
 
 pub(crate) fn collect_struct_deps(
     decl: &StructDecl,
@@ -44,12 +78,30 @@ pub(crate) fn collect_actor_sig_deps(
     origin: &Path,
     queue: &mut Vec<(PathBuf, String)>,
 ) {
+    for param in &actor.parameters {
+        collect_type_expr_deps(&param.ty, origin, queue);
+    }
     for handler in &actor.handlers {
         for param in &handler.parameters {
             collect_type_expr_deps(&param.ty, origin, queue);
         }
         if let Some(reply) = &handler.reply_type {
             collect_type_expr_deps(reply, origin, queue);
+        }
+    }
+}
+
+pub(crate) fn collect_supervisor_sig_deps(
+    sup: &Supervisor,
+    origin: &Path,
+    queue: &mut Vec<(PathBuf, String)>,
+) {
+    for param in &sup.parameters {
+        collect_type_expr_deps(&param.ty, origin, queue);
+    }
+    for child in &sup.children {
+        if !child.actor.text.is_empty() {
+            queue.push((origin.to_path_buf(), child.actor.text.clone()));
         }
     }
 }
@@ -72,6 +124,10 @@ fn collect_type_expr_deps(ty: &TypeExpr, origin: &Path, queue: &mut Vec<(PathBuf
         TypeKind::Named(name) => queue.push((origin.to_path_buf(), name.text.clone())),
         TypeKind::List(inner) | TypeKind::Optional(inner) => {
             collect_type_expr_deps(inner, origin, queue)
+        }
+        TypeKind::Map(key, value) => {
+            collect_type_expr_deps(key, origin, queue);
+            collect_type_expr_deps(value, origin, queue);
         }
         TypeKind::ActorPid(target) => queue.push((origin.to_path_buf(), target.text.clone())),
         TypeKind::Reply(inner) => collect_type_expr_deps(inner, origin, queue),

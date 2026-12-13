@@ -13,10 +13,14 @@ pub(super) fn edits(
     let symbol = &original.symbols[index];
     if matches!(
         symbol.kind,
-        SymbolKind::Actor | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::EnumVariant
+        SymbolKind::Actor
+            | SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::EnumVariant
+            | SymbolKind::TypeAlias
     ) && !wings_sema::is_pascal_case(new_name)
     {
-        return Err("actor and struct names must use PascalCase");
+        return Err("actor, struct, enum and type alias names must use PascalCase");
     }
     if symbol.name == new_name {
         return Ok(Vec::new());

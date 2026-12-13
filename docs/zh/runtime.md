@@ -18,7 +18,7 @@
   - 每个槽位具备固定可用原生栈（256 KiB）与硬件保护页（guard page），按租户预留总容量并在借出执行时净转移至目标进程账户。
   - 正常返回、受管错误或取消均正常回收协程帧供同 worker 后续调用直接复用，避免每次消息触发 `mmap`/`mprotect` 系统调用；超出缓存上限的空闲栈重映射为 `PROT_NONE` 归还物理页。
 - **直接快路径、寄存器传参、真尾调用与活栈挂起**：受管 handler 入口将前 3 个短参数直接通过 CPU 寄存器传递，小栈帧叶子 handler 内联省去外层包装调用，受管过程使用 `CallConv::Tail` 实现真尾调用优化。纯标量无环 DAG handler 导出零上下文 `DirectScalarEntry`（单次取消加载 + 最坏路径一次性步数扣减），短堆操作与轻量副作用（`self_pid`、标量 `send`）通过批处理复用的 `DirectBatchContext` 在 worker 线程直跑；需要跨检查点抢占或 Effect 挂起的调用运行在池化协程栈上，两者共享相同的步数预算、栈界检查与原子状态提交语义。
-- **位图标记清扫 GC、扁平堆池与多字段零拷贝传递（`RecordHeap` / `aot_heap`）**：非移动精确位图 mark-sweep（`FreeBits` 内联 `u64` 位图快路径）每处理 16 个根或堆节点轮询步数预算与统一安全点控制字。`RecordHeap` 将记录、列表与字节元数据存放在 32 字节内联槽与扁平化的 `OverflowPool` / `BufferStorage` 中（单缓冲 Actor 走 `BufferStorage::One` 内联快路径，彻底消除 `Box<BufferPool>` 与 `Vec` 两层堆包装），按需懒分配 GC 工作队列、按需收缩链接的 `ShadowFrame` 与 `ByteUndo` 回滚日志，结合内联 ABI 分配/读取快路径、基于线性所有权的 FBIP `Bytes` 原地覆写与 Perceus 唯一槽 `FormatString` 原地追加、4 槽空闲缓冲池复用，以及多字段 `bytes`/`str` 载荷（`>= 1 KiB`）的零拷贝 `Arc<[u8]>` 共享与 UTF-8 `char_len` 元数据透传。受管堆初始仅分配 `min(capacity, 2)` 个记录槽，`ShadowRoots` 槽位扩容与入参缓存（`incoming`）均按实际使用增量扣费；弹性堆在三级准入下按需翻倍扩容至声明上限，空闲分离时顺手清扫已失效的叶子临时对象；突发扩容后的 Actor 在邮箱排空转入空闲时自动触发冷休眠（亦支持显式调用 `SchedulerHandle::hibernate(pid)`），收缩回 `min_capacity` 并释放空闲缓存退还多余配额。
+- **位图标记清扫 GC、扁平堆池、持久化 Map 与多字段零拷贝传递（`RecordHeap` / `aot_heap`）**：非移动精确位图 mark-sweep（`FreeBits` 内联 `u64` 位图快路径）每处理 16 个根或堆节点轮询步数预算与统一安全点控制字。`RecordHeap` 将记录、列表、Actor 内持久化 16 路 HAMT `map<K, V>`（`MapStorage`，单 Map 上限 1,024 项 / 64 KiB，支持分块 GC 追踪与基于 `Arc` 引用计数归零退账）与字节元数据存放在 32 字节内联槽与扁平化的 `OverflowPool` / `BufferStorage` 中（单缓冲 Actor 走 `BufferStorage::One` 内联快路径，彻底消除 `Box<BufferPool>` 与 `Vec` 两层堆包装），按需懒分配 GC 工作队列、按需收缩链接的 `ShadowFrame` 与 `ByteUndo` 回滚日志，结合内联 ABI 分配/读取快路径、基于线性所有权的 FBIP `Bytes` 原地覆写与 Perceus 唯一槽 `FormatString` 原地追加、4 槽空闲缓冲池复用，以及多字段 `bytes`/`str` 载荷（`>= 1 KiB`）的零拷贝 `Arc<[u8]>` 共享与 UTF-8 `char_len` 元数据透传。受管堆初始仅分配 `min(capacity, 2)` 个记录槽，`ShadowRoots` 槽位扩容与入参缓存（`incoming`）均按实际使用增量扣费；弹性堆在三级准入下按需翻倍扩容至声明上限，空闲分离时顺手清扫已失效的叶子临时对象；突发扩容后的 Actor 在邮箱排空转入空闲时自动触发冷休眠（亦支持显式调用 `SchedulerHandle::hibernate(pid)`），收缩回 `min_capacity` 并释放空闲缓存退还多余配额。
 
 ## 无锁快速邮箱与 M:N 调度器
 
@@ -33,9 +33,10 @@
 ## 故障隔离、监控与有界监督
 
 - **受管故障隔离**：算术溢出、除零、切片越界、步数耗尽、堆配额耗尽或栈帧超限均捕获为 `ExecutionFault`，回滚本次未提交的候选状态，记录 `last_exit` 诊断快照，不影响同 VM 其他 Actor。
-- **语言级 `monitor` 与宿主级 `Supervisor`**：
-  - Actor 可通过 `child_pid.monitor(callback)` 订阅目标退出事件，在语言层编写有状态的按需重建逻辑（见 [`examples/session-service.wings`](../../examples/session-service.wings)）。
-  - 宿主 API 同时提供 `SchedulerSupervisor`，支持带滚动时间窗重启强度上限的 `one-for-one` 自动重启。
+- **语言级 `monitor`、声明式 `supervisor` 与宿主级 `Supervisor`**：
+  - Actor 可通过 `child_pid.monitor(callback)` 指向显式 `on down` handler 订阅目标退出事件，在语言层编写有状态的按需重建逻辑（见 [`examples/session-service.wings`](../../examples/session-service.wings) 与 [`examples/session-single-inflight.wings`](../../examples/session-single-inflight.wings)）。
+  - 语言级 `supervisor` 声明直接编译为受管监督器 Actor，支持 `one_for_one` / `one_for_all` / `rest_for_one` 策略、`permanent` / `transient` / `temporary` 子节点策略、滚动时间窗重启强度上限与 `child_<name>()` PID 查询。
+  - 宿主 API 同时提供 `SchedulerSupervisor`，支持宿主侧带滚动时间窗重启强度上限的 `one-for-one` 自动重启。
 
 ## 三级资源准入与外部服务入口
 

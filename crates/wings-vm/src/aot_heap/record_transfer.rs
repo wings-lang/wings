@@ -37,11 +37,33 @@ pub(crate) unsafe fn export_record_reply(
         return Err(STATUS_INVALID_ROOT);
     }
 
+    let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
     for (index, ty) in expansion.fields[..count].iter().enumerate() {
-        if *ty != wings_abi::ValueType::ListRef {
+        if !ty.is_list() {
             continue;
         }
         lists.mask |= 1u64 << index;
+        let is_ref_cons = {
+            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            let reference = heap
+                .list_reference(references[index])
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            heap.heap
+                .has_layout(reference, heap.heap.layout_for_index(2))
+                .map_err(|_| STATUS_INVALID_ROOT)?
+        };
+        if is_ref_cons {
+            let exported = unsafe {
+                super::typed_transfer::export_typed_list_root(
+                    context,
+                    references[index] as i64,
+                    STATUS_REPLY_REJECTED,
+                )
+            }?;
+            typed_entries.push((index as u8, exported));
+            arguments[index] = ListPayload::encode(0, 0);
+            continue;
+        }
         let start = lists.len();
         let mut current = references[index] as i64;
         loop {
@@ -57,6 +79,11 @@ pub(crate) unsafe fn export_record_reply(
             current = tail;
         }
         arguments[index] = ListPayload::encode(start, lists.len() - start);
+    }
+    if !typed_entries.is_empty() {
+        let typed = crate::message_values::TypedListPayload::from_entries(&account, typed_entries)
+            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+        lists.typed = Some(Box::new(typed));
     }
 
     let mut bytes_mask = 0;
@@ -155,6 +182,7 @@ fn collect_record_fields(
             (wings_abi::ValueType::Unit, RecordValue::Unit) => arguments[index] = 0,
             (
                 ty @ (wings_abi::ValueType::ListRef
+                | wings_abi::ValueType::TypedListRef(_)
                 | wings_abi::ValueType::BytesRef
                 | wings_abi::ValueType::StringRef),
                 RecordValue::Ref(value),

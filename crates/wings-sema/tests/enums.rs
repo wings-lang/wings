@@ -563,8 +563,8 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! take(Shared::A(1))
+            let w = spawn W()
+            w.tell(take(Shared::A(1)))
           }
         }
         "#,
@@ -579,8 +579,8 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         actor P {
           enum Local { A(int) }
           on start {
-            let w = spawn(W)
-            w ! take(Local::A(1))
+            let w = spawn W()
+            w.tell(take(Local::A(1)))
           }
         }
         "#,
@@ -595,8 +595,8 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         actor P {
           enum Local { A(int, int) }
           on start {
-            let w = spawn(W)
-            w ! take(Local::A(1, 2))
+            let w = spawn W()
+            w.tell(take(Local::A(1, 2)))
           }
         }
         "#,
@@ -606,18 +606,10 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
 }
 
 #[test]
-fn non_int_lists_nested_in_structs_or_enums_cannot_cross_message_boundaries() {
-    assert_error(
-        "struct Inner { xs: [str] } actor P { on take(v: Inner) {} }",
-        "T011",
-        "only [int] lists can cross actor message boundaries",
+fn generic_lists_nested_in_structs_or_enums_can_cross_message_boundaries() {
+    checked(
+        "struct Inner { xs: [str] } enum E { Wrap([bool]) } actor P { on take(v: Inner) {} on send_it(e: E) {} }",
     );
-    assert_error(
-        "enum E { Wrap([bool]) } actor P { on take(v: E) {} }",
-        "T011",
-        "only [int] lists can cross actor message boundaries",
-    );
-    // [int] nested in structs and enums stays legal
     checked(
         "struct Inner { xs: [int] } enum E { Wrap([int]) } actor P { on take(v: Inner) {} on send_it(e: E) {} }",
     );

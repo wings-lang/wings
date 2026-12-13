@@ -1,10 +1,69 @@
 //! In-place string growth and slack trimming on uniquely owned
 //! `STRING_LAYOUT` slots.
 
-use super::{ByteStorage, HeapRef, MAX_BYTES, RecordHeap, STRING_LAYOUT, advance_generation};
+use super::{
+    ByteBuffer, ByteStorage, HeapRef, MAX_BYTES, RecordHeap, STRING_LAYOUT, advance_generation,
+};
 use crate::Resources;
 
 impl RecordHeap {
+    #[inline]
+    pub(crate) fn pack_string_meta(byte_len: usize, char_len: usize) -> u64 {
+        debug_assert!(char_len <= byte_len);
+        ((char_len as u64) << 32) | (byte_len as u64)
+    }
+
+    pub(crate) fn string_bytes(&self, reference: HeapRef) -> Result<&[u8], String> {
+        Ok(self.string_view(reference)?.0)
+    }
+
+    #[inline]
+    pub(crate) fn string_char_len(&self, reference: HeapRef) -> Result<usize, String> {
+        let slot = self.validate(reference)?;
+        if slot.layout != STRING_LAYOUT {
+            return Err("expected a UTF-8 string".into());
+        }
+        if slot.extra.buffer_index().is_none() {
+            return Err("missing occupied string buffer".into());
+        }
+        Ok((slot.inline_fields[1] >> 32) as usize)
+    }
+
+    #[inline]
+    pub(crate) fn string_view(&self, reference: HeapRef) -> Result<(&[u8], usize), String> {
+        let slot = self.validate(reference)?;
+        if slot.layout != STRING_LAYOUT {
+            return Err("expected a UTF-8 string".into());
+        }
+        let buf_idx = slot
+            .extra
+            .buffer_index()
+            .ok_or_else(|| "missing occupied string buffer".to_string())?;
+        let bytes = self
+            .buffers
+            .get(buf_idx)
+            .ok_or_else(|| "missing occupied string buffer".to_string())?
+            .as_slice();
+        let char_len = (slot.inline_fields[1] >> 32) as usize;
+        Ok((bytes, char_len))
+    }
+
+    pub(crate) fn allocate_string_chunk(
+        &mut self,
+        buffer: &mut Option<ByteBuffer>,
+        char_len: usize,
+        cursor: &mut usize,
+    ) -> Result<Option<HeapRef>, String> {
+        let reference = self.allocate_bytes_chunk(buffer, cursor)?;
+        if let Some(reference) = reference {
+            let slot = &mut self.slots[reference.slot as usize];
+            let byte_len = slot.inline_fields[1] as usize;
+            slot.inline_fields[1] = Self::pack_string_meta(byte_len, char_len);
+            slot.layout = STRING_LAYOUT;
+        }
+        Ok(reference)
+    }
+
     /// Perceus in-place amortized append on a uniquely-owned `STRING_LAYOUT` slot.
     /// Cheap pre-check for `try_append_string_in_place`: returns `false` when
     /// the append would certainly decline (stale, shared, non-string, or

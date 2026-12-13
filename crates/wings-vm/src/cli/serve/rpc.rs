@@ -296,9 +296,14 @@ pub(super) fn submit_rpc(
                 MessageValue::Bytes(&byte_storage[start..start + len])
             }
             ValueType::RecordRef(_) => unreachable!("records expanded to leaves"),
-            ValueType::Pid | ValueType::RequestId => {
+            ValueType::TypedListRef(_) => {
                 return Err(RpcError::BadRequest(
-                    "process capabilities are not JSON arguments".into(),
+                    "generic typed lists are not supported as CLI JSON arguments".into(),
+                ));
+            }
+            ValueType::Pid | ValueType::RequestId | ValueType::MapRef => {
+                return Err(RpcError::BadRequest(
+                    "process capabilities and maps are not JSON arguments".into(),
                 ));
             }
         };

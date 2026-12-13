@@ -239,6 +239,7 @@ fn handle_connection(
             }
             RequestOutcome::Failed
             | RequestOutcome::ReplyList(_)
+            | RequestOutcome::ReplyTypedList(_)
             | RequestOutcome::ReplyBytes(_)
             | RequestOutcome::ReplyString(_)
             | RequestOutcome::ReplyRecord(_) => {

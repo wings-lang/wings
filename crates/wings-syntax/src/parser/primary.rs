@@ -81,6 +81,32 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn map_literal(&mut self, start: usize) -> Expr {
+        self.bump(); // '#{'
+        let mut entries = Vec::new();
+        while !self.at(TokenKind::RightBrace) && !self.boundary() {
+            let previous = self.cursor;
+            let key = self.expression(0, true, true);
+            self.expect(TokenKind::Colon, "expected ':' after map entry key");
+            let value = self.expression(0, true, true);
+            entries.push((key, value));
+            if self.cursor == previous || self.expression_nodes > 256 {
+                break;
+            }
+            if !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        let end = self
+            .expect(TokenKind::RightBrace, "expected '}' after map literal")
+            .end;
+        Expr {
+            kind: ExprKind::Map(entries),
+            span: Span::new(start, end),
+        }
+    }
+
     fn parse_fstring(&mut self, span: Span) -> ExprKind {
         let raw = &self.text[span.start..span.end];
         let segments = match crate::string::split_fstring(raw, span.start) {
@@ -137,6 +163,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         expression_limit_reported: self.expression_limit_reported,
                         block_depth: self.block_depth,
                         bracket_depth: 0,
+                        pending_gt: None,
+                        type_angle_depth: 0,
                         diagnostics: Vec::new(),
                     };
                     let expr = sub.expression(0, true, true);
@@ -160,7 +188,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     fn if_expr(&mut self) -> Expr {
         enum IfArmCond {
             Expr(Expr),
-            Let(Name, Expr),
+            Let(MatchPattern, Expr),
         }
         // `else if` chains are collected iteratively and folded bottom-up:
         // direct recursion here would bypass `expression_depth` (only the
@@ -173,10 +201,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             self.bump(); // 'if'
             let cond = if self.at(TokenKind::Let) {
                 self.bump(); // 'let'
-                let binding = self.name();
-                self.expect(TokenKind::Equal, "expected '=' after 'if let' binding");
+                let pattern = self.match_pattern();
+                self.expect(TokenKind::Equal, "expected '=' after 'if let' pattern");
                 let value = self.expression(0, true, false);
-                IfArmCond::Let(binding, value)
+                IfArmCond::Let(pattern, value)
             } else {
                 IfArmCond::Expr(self.expression(0, true, false))
             };
@@ -231,8 +259,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     then_branch,
                     else_branch,
                 },
-                IfArmCond::Let(binding, value) => ExprKind::IfLet {
-                    binding,
+                IfArmCond::Let(pattern, value) => ExprKind::IfLet {
+                    pattern: Box::new(pattern),
                     value: Box::new(value),
                     then_branch,
                     else_branch,
@@ -258,6 +286,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             TokenKind::If => return self.if_expr(),
             TokenKind::Match => return self.match_expr(start),
             TokenKind::LeftBracket => return self.list_literal(start),
+            TokenKind::HashLeftBrace => return self.map_literal(start),
             TokenKind::SelfKw => {
                 self.bump();
                 ExprKind::SelfPid
@@ -268,17 +297,21 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             TokenKind::Spawn => {
                 self.bump();
-                self.expect(TokenKind::LeftParen, "expected '(' after 'spawn'");
-                let target = if !self.at(TokenKind::RightParen) && !self.boundary() {
-                    Some(self.name())
+                let actor = self.name();
+                let (arguments, end) = if self.at(TokenKind::LeftParen) {
+                    let (args, arg_span) = self.arguments();
+                    (args, arg_span.end)
                 } else {
-                    None
+                    let end = self
+                        .expect(
+                            TokenKind::LeftParen,
+                            "expected '(' after actor name in 'spawn'",
+                        )
+                        .end;
+                    (Vec::new(), end)
                 };
-                let end = self
-                    .expect(TokenKind::RightParen, "expected ')' after 'spawn('")
-                    .end;
                 span = Span::new(start, end);
-                ExprKind::Spawn(target)
+                ExprKind::Spawn { actor, arguments }
             }
             TokenKind::Integer => {
                 self.bump();
@@ -324,7 +357,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             TokenKind::Bang => {
                 self.bump();
-                let value = self.expression(9, multiline, allow_struct_init);
+                let value = self.expression(12, multiline, allow_struct_init);
                 span = Span::new(start, value.span.end);
                 ExprKind::Not(Box::new(value))
             }
@@ -335,7 +368,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     span = Span::new(start, number.end);
                     self.integer(&format!("-{}", &self.text[number.start..number.end]), span)
                 } else {
-                    let value = self.expression(9, multiline, allow_struct_init);
+                    let value = self.expression(12, multiline, allow_struct_init);
                     span = Span::new(start, value.span.end);
                     ExprKind::Negate(Box::new(value))
                 }
@@ -344,6 +377,33 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 let value = self.at(TokenKind::True);
                 self.bump();
                 ExprKind::Boolean(value)
+            }
+            TokenKind::Break => {
+                self.bump();
+                ExprKind::Break
+            }
+            TokenKind::Continue => {
+                self.bump();
+                ExprKind::Continue
+            }
+            TokenKind::Return => {
+                self.bump();
+                let ends_return = self.line_break()
+                    || self.boundary()
+                    || matches!(
+                        self.current().kind,
+                        TokenKind::Semicolon
+                            | TokenKind::Comma
+                            | TokenKind::RightParen
+                            | TokenKind::RightBracket
+                    );
+                if ends_return {
+                    ExprKind::Return(None)
+                } else {
+                    let value = self.expression(0, false, true);
+                    span = Span::new(start, value.span.end);
+                    ExprKind::Return(Some(Box::new(value)))
+                }
             }
             TokenKind::Identifier => {
                 let callee = self.name();
@@ -411,13 +471,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         }
                     }
                 } else if self.at(TokenKind::LeftParen) && !self.line_break() {
-                    if callee.text == "send_after" {
-                        let self_expr = Expr {
-                            kind: ExprKind::SelfPid,
-                            span: callee.span,
-                        };
-                        return self.send_after_call(self_expr, start);
-                    }
                     let (arguments, close) = self.arguments();
                     span = Span::new(start, close.end);
                     ExprKind::Call { callee, arguments }

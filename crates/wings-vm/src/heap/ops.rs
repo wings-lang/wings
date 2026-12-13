@@ -289,8 +289,8 @@ impl RecordHeap {
 
     pub fn get(&self, reference: HeapRef, field: usize) -> Result<RecordValue, String> {
         let slot = self.validate(reference)?;
-        if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
-            return Err("byte buffer is not a record".into());
+        if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT) {
+            return Err("non-record value is not a record".into());
         }
         let schema = &self.schemas[usize::from(slot.layout)];
         if field >= schema.count {
@@ -352,6 +352,7 @@ impl RecordHeap {
             charged_bytes: u64::from(self.table_charged_bytes)
                 + overflow_bytes
                 + self.buffer_bytes
+                + self.map_bytes
                 + spare_bytes,
         }
     }
@@ -533,6 +534,12 @@ impl RecordHeap {
             if let Some(buffer) = self.buffers.remove(buf_idx) {
                 self.buffer_bytes -= u64::from(buffer.charged_bytes);
                 self.push_spare_buffer(buffer);
+            }
+        } else if let Some(map_idx) = extra.map_index() {
+            if let Some(stored) = self.maps.remove(map_idx) {
+                let freed = release_map_nodes(stored.root);
+                self.map_bytes -= freed;
+                self.account.refund_bytes(freed);
             }
         }
         let wrap = self.wrap_generations;

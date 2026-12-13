@@ -215,46 +215,6 @@ unsafe fn byte_call(
     Err(STATUS_HEAP_EXHAUSTED)
 }
 
-pub(crate) unsafe fn allocate_host_bytes(
-    context: &mut ScalarContext,
-    bytes: &[u8],
-) -> Result<u64, u32> {
-    if context.heap_data.is_null() {
-        return Err(STATUS_INVALID_CONTROL);
-    }
-    unsafe { AotHeap::sync_from_context_ptr(context) };
-    let result = unsafe { allocate_host_bytes_inner(context, bytes) };
-    unsafe { AotHeap::sync_to_context_ptr(context) };
-    result
-}
-
-unsafe fn allocate_host_bytes_inner(context: &mut ScalarContext, bytes: &[u8]) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut buffer = unsafe { acquire_managed_buffer(context, bytes.len()) }?;
-    buffer.as_mut_vec().extend_from_slice(bytes);
-    let mut buffer = Some(buffer);
-    for attempt in 0..2 {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            let result = unsafe { heap_mut(pointer) }
-                .heap
-                .allocate_bytes_chunk(&mut buffer, &mut cursor);
-            match result {
-                Ok(Some(reference)) => {
-                    return Ok(reference.encoded());
-                }
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
-        }
-    }
-    Err(STATUS_HEAP_EXHAUSTED)
-}
-
 pub(super) use super::strings::string_literal;
 use super::strings::{
     allocate_short_string, bytes_literal, equal_strings, format_i64_decimal, string_call,
@@ -325,7 +285,11 @@ unsafe fn heap_call_inner(
                         Ok(reference) => RecordValue::Ref(reference),
                         Err(status) => return status,
                     }
-                } else if ty == wings_abi::ValueType::Pid && encoded >= 0 {
+                } else if matches!(
+                    ty,
+                    wings_abi::ValueType::Pid | wings_abi::ValueType::RequestId
+                ) && encoded >= 0
+                {
                     RecordValue::Int(encoded)
                 } else if ty.accepts(encoded) {
                     match ty {
@@ -460,6 +424,54 @@ unsafe fn heap_call_inner(
         }
         let arguments = unsafe { *(argument as usize as *const [i64; 3]) };
         return match unsafe { byte_call(context, base_op, inplace, arguments) } {
+            Ok(value) => {
+                unsafe { *output = value };
+                STATUS_OK
+            }
+            Err(status) => status,
+        };
+    }
+    if matches!(
+        base_op,
+        wings_abi::HEAP_BYTES_SLICE | wings_abi::HEAP_CONCAT_BYTES
+    ) {
+        if argument == 0 {
+            return STATUS_INVALID_ROOT;
+        }
+        let arguments = unsafe { *(argument as usize as *const [i64; 3]) };
+        return match unsafe { super::bytes_ops::bytes_slice_or_concat(context, base_op, arguments) }
+        {
+            Ok(value) => {
+                unsafe { *output = value };
+                STATUS_OK
+            }
+            Err(status) => status,
+        };
+    }
+    if operation == wings_abi::HEAP_MAP_EMPTY {
+        return match unsafe { super::map_ops::map_empty(context, argument) } {
+            Ok(value) => {
+                unsafe { *output = value };
+                STATUS_OK
+            }
+            Err(status) => status,
+        };
+    }
+    if operation == wings_abi::HEAP_MAP_LEN {
+        return match unsafe { super::map_ops::map_len(context, argument) } {
+            Ok(value) => {
+                unsafe { *output = value };
+                STATUS_OK
+            }
+            Err(status) => status,
+        };
+    }
+    if (wings_abi::HEAP_MAP_CONTAINS..=wings_abi::HEAP_MAP_VAL_AT).contains(&operation) {
+        if argument == 0 {
+            return STATUS_INVALID_ROOT;
+        }
+        let arguments = unsafe { *(argument as usize as *const [i64; 3]) };
+        return match unsafe { super::map_ops::map_call(context, operation, arguments) } {
             Ok(value) => {
                 unsafe { *output = value };
                 STATUS_OK

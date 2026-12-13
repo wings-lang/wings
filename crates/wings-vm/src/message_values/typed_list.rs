@@ -1,0 +1,296 @@
+use std::sync::Arc;
+
+use wings_abi::{MAX_LIST_DEPTH, RecordSchema, ValueType};
+
+use super::MAX_MESSAGE_BYTES;
+use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
+
+pub(crate) const MAX_TYPED_LIST_NODES: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TypedValue {
+    Int(i64),
+    Bool(bool),
+    Unit,
+    Pid(i64),
+    Bytes(Vec<u8>),
+    String(String),
+    IntList(Vec<i64>),
+    List(Vec<TypedValue>),
+    Record(Vec<TypedValue>),
+}
+
+impl TypedValue {
+    pub(crate) fn byte_size(&self) -> usize {
+        let own = std::mem::size_of::<Self>();
+        match self {
+            Self::Int(_) | Self::Bool(_) | Self::Unit | Self::Pid(_) => own,
+            Self::Bytes(b) => own.saturating_add(b.len()),
+            Self::String(s) => own.saturating_add(s.len()),
+            Self::IntList(v) => own.saturating_add(v.len().saturating_mul(8)),
+            Self::List(items) | Self::Record(items) => items
+                .iter()
+                .fold(own, |acc, item| acc.saturating_add(item.byte_size())),
+        }
+    }
+
+    pub(crate) fn validate_against(
+        &self,
+        ty: ValueType,
+        records: &[RecordSchema],
+        list_schemas: &[ValueType],
+        depth: usize,
+        nodes: &mut usize,
+        total_bytes: &mut usize,
+    ) -> Result<(), &'static str> {
+        if depth > MAX_LIST_DEPTH {
+            return Err("typed list nesting exceeds limit");
+        }
+        *nodes = nodes.saturating_add(1);
+        if *nodes > MAX_TYPED_LIST_NODES {
+            return Err("typed list node limit exceeded");
+        }
+        match (ty, self) {
+            (ValueType::Int, Self::Int(_)) => Ok(()),
+            (ValueType::Bool, Self::Bool(_)) => Ok(()),
+            (ValueType::Bool, Self::Int(v)) if matches!(*v, 0 | 1) => Ok(()),
+            (ValueType::Unit, Self::Unit) => Ok(()),
+            (ValueType::Unit, Self::Int(0)) => Ok(()),
+            (ValueType::Pid, Self::Pid(v)) | (ValueType::Pid, Self::Int(v)) if *v >= 0 => Ok(()),
+            (ValueType::BytesRef, Self::Bytes(b)) => {
+                *total_bytes = total_bytes.saturating_add(b.len());
+                if *total_bytes > MAX_MESSAGE_BYTES {
+                    return Err("typed list byte limit exceeded");
+                }
+                Ok(())
+            }
+            (ValueType::StringRef, Self::String(s)) => {
+                *total_bytes = total_bytes.saturating_add(s.len());
+                if *total_bytes > MAX_MESSAGE_BYTES {
+                    return Err("typed list byte limit exceeded");
+                }
+                Ok(())
+            }
+            (ValueType::ListRef, Self::IntList(vals)) => {
+                *nodes = nodes.saturating_add(vals.len());
+                if *nodes > MAX_TYPED_LIST_NODES {
+                    return Err("typed list node limit exceeded");
+                }
+                Ok(())
+            }
+            (ValueType::ListRef, Self::List(items)) => {
+                for item in items {
+                    item.validate_against(
+                        ValueType::Int,
+                        records,
+                        list_schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                    )?;
+                }
+                Ok(())
+            }
+            (ValueType::TypedListRef(idx), Self::IntList(vals)) => {
+                let Some(&elem_ty) = list_schemas.get(usize::from(idx)) else {
+                    return Err("invalid typed list schema");
+                };
+                if elem_ty.is_reference() {
+                    if vals.is_empty() {
+                        return Ok(());
+                    }
+                    return Err("typed list element type mismatch");
+                }
+                *nodes = nodes.saturating_add(vals.len());
+                if *nodes > MAX_TYPED_LIST_NODES {
+                    return Err("typed list node limit exceeded");
+                }
+                for &v in vals {
+                    let ok = match elem_ty {
+                        ValueType::Int => true,
+                        ValueType::Bool => matches!(v, 0 | 1),
+                        ValueType::Unit => v == 0,
+                        ValueType::Pid => v >= 0,
+                        _ => false,
+                    };
+                    if !ok {
+                        return Err("typed list scalar element mismatch");
+                    }
+                }
+                Ok(())
+            }
+            (ValueType::TypedListRef(idx), Self::List(items)) => {
+                let Some(&elem_ty) = list_schemas.get(usize::from(idx)) else {
+                    return Err("invalid typed list schema");
+                };
+                for item in items {
+                    item.validate_against(
+                        elem_ty,
+                        records,
+                        list_schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                    )?;
+                }
+                Ok(())
+            }
+            (ValueType::RecordRef(schema), Self::Record(fields)) => {
+                let Some(record) = records.get(usize::from(schema)) else {
+                    return Err("invalid record schema in typed list");
+                };
+                if fields.len() != record.fields.len() {
+                    return Err("record field count mismatch in typed list");
+                }
+                for (val, (_, field_ty)) in fields.iter().zip(&record.fields) {
+                    val.validate_against(
+                        *field_ty,
+                        records,
+                        list_schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Err("typed list value type mismatch"),
+        }
+    }
+}
+
+struct TypedListContents {
+    /// `(arg_index, list_value)` sorted by `arg_index`.
+    entries: Vec<(u8, TypedValue)>,
+    _charge: Option<Reservation>,
+}
+
+#[derive(Clone)]
+pub(crate) struct TypedListPayload {
+    inner: Arc<TypedListContents>,
+    offset: u8,
+}
+
+impl TypedListPayload {
+    pub(crate) fn from_entries(
+        account: &ResourceAccount,
+        entries: Vec<(u8, TypedValue)>,
+    ) -> Result<Self, String> {
+        let bytes = entries.iter().fold(
+            std::mem::size_of::<TypedListContents>() + 128,
+            |acc, (_, v)| acc.saturating_add(v.byte_size()),
+        );
+        let charge = account.reserve(Resources {
+            bytes: bytes as u64,
+            ..Resources::default()
+        })?;
+        Ok(Self {
+            inner: Arc::new(TypedListContents {
+                entries,
+                _charge: Some(charge),
+            }),
+            offset: 0,
+        })
+    }
+
+    pub(crate) fn shift(&self, offset: usize) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            offset: self.offset.saturating_add(offset as u8),
+        }
+    }
+
+    pub(crate) fn get(&self, arg_index: usize) -> Option<&TypedValue> {
+        let target = arg_index.checked_sub(usize::from(self.offset))?;
+        let key = u8::try_from(target).ok()?;
+        self.inner
+            .entries
+            .iter()
+            .find(|(idx, _)| *idx == key)
+            .map(|(_, v)| v)
+    }
+
+    pub(crate) fn mask(&self) -> u64 {
+        self.inner.entries.iter().fold(0u64, |mask, (idx, _)| {
+            let shifted = usize::from(*idx) + usize::from(self.offset);
+            if shifted < 64 {
+                mask | (1u64 << shifted)
+            } else {
+                mask
+            }
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.inner.entries.is_empty()
+    }
+}
+
+#[derive(Clone)]
+pub struct TypedListReply {
+    inner: Arc<TypedListReplyContents>,
+}
+
+struct TypedListReplyContents {
+    value: TypedValue,
+    _charge: Reservation,
+}
+
+impl TypedListReply {
+    pub(crate) fn new(account: &ResourceAccount, value: TypedValue) -> Result<Self, String> {
+        if account.level() != ResourceLevel::Process {
+            return Err("typed list reply requires a process account".into());
+        }
+        let bytes = std::mem::size_of::<TypedListReplyContents>()
+            .saturating_add(128)
+            .saturating_add(value.byte_size());
+        let charge = account.reserve(Resources {
+            bytes: bytes as u64,
+            ..Resources::default()
+        })?;
+        Ok(Self {
+            inner: Arc::new(TypedListReplyContents {
+                value,
+                _charge: charge,
+            }),
+        })
+    }
+
+    pub(crate) fn to_payload(&self, arg_index: u8) -> TypedListPayload {
+        TypedListPayload {
+            inner: Arc::new(TypedListContents {
+                entries: vec![(arg_index, self.inner.value.clone())],
+                _charge: None,
+            }),
+            offset: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.inner.value {
+            TypedValue::IntList(v) => v.len(),
+            TypedValue::List(v) => v.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl PartialEq for TypedListReply {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.value == other.inner.value
+    }
+}
+
+impl Eq for TypedListReply {}
+
+impl std::fmt::Debug for TypedListReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TypedListReply")
+            .field(&self.inner.value)
+            .finish()
+    }
+}

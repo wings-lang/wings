@@ -163,7 +163,7 @@ fn if_branches_unify_null_with_pid() {
         actor P {
           state w: pid<W>? = null
           on pick(flag: bool) -> int {
-            let both = if flag { spawn(W) } else { self }
+            let both = if flag { spawn W() } else { self }
             0
           }
         }
@@ -181,7 +181,7 @@ fn if_branches_unify_null_with_pid() {
 fn while_loops_require_bool_conditions_and_unit_bodies() {
     checked(&handler("while count < 10 { count += 1 }; count"));
     checked(&handler(
-        "let mut_done = false; while !mut_done { mut_done = true }; count",
+        "var mut_done = false; while !mut_done { mut_done = true }; count",
     ));
     assert_error(
         &handler("while 1 { count += 1 }; count"),
@@ -377,13 +377,11 @@ fn match_cons_bindings_are_typed_and_scoped() {
           on sum(xs: [int]) -> int {
             match xs {
               [] => 0,
-              [head, ..tail] => head + tail.len(),
+              [head, ..tail] => head + if tail.is_empty() { 0 } else { 1 },
             }
           }
         }
-        "#
-        .replace(".len()", ".head()")
-        .as_str(),
+        "#,
     );
     // head is an int, tail is an [int]
     assert_error(
@@ -393,7 +391,7 @@ fn match_cons_bindings_are_typed_and_scoped() {
     );
     // tail bindings support list methods
     checked(
-        "actor P { on f(xs: [int]) -> int => match xs { [] => 0, [h, ..t] => if t.is_empty() { h } else { h + t.head() } } }",
+        "actor P { on f(xs: [int]) -> int => match xs { [] => 0, [h, ..t] => if t.is_empty() { h } else { match t { [h2, .._] => h + h2, [] => h } } } }",
     );
     // duplicate binding names in one pattern are rejected
     assert_error(
@@ -549,18 +547,19 @@ fn compound_assignments_require_matching_types() {
         "T005",
         "expected int",
     );
-    // += works for strings too
+    // += works for strings and bytes too
     checked("actor P { state s = \"a\"; on f { s += \"b\" } }");
+    checked("actor P { state b = b\"a\"; on f { b += b\"b\" } }");
     // += rejects other types
     assert_error(
         "actor P { state b = true; on f { b += true } }",
         "T005",
-        "'+=' requires int or str",
+        "'+=' requires int, str or bytes",
     );
     assert_error(
         "actor P { state xs = [1]; on f { xs += 1 } }",
         "T005",
-        "'+=' requires int or str",
+        "'+=' requires int, str or bytes",
     );
     // compound values must be ints for arithmetic operators
     assert_error(
@@ -657,7 +656,7 @@ fn state_cannot_store_req_capabilities() {
     assert_error(
         "actor P { state id: req = null; on ping {} }",
         "T018",
-        "req capabilities cannot be stored in actor state",
+        "bare 'req' cannot be stored in actor state",
     );
     // req bindings also cannot flow into state through assignments
     assert_error(
@@ -738,11 +737,12 @@ fn str_methods_are_strictly_typed() {
 #[test]
 fn int_list_methods_are_strictly_typed() {
     checked(&handler(
-        "let xs = [1, 2]; let h = xs.head(); let t = xs.tail(); let e = xs.is_empty(); let p = xs.push(3); h + p.head()",
+        "let xs = [1, 2]; let e = xs.is_empty(); let p = xs.push(3); match p { [h, .._] => h, [] => 0 }",
     ));
     assert_error(&handler("[1].push(\"x\")"), "T005", "expected int");
     assert_error(&handler("[1].push(1, 2)"), "T013", "expects 1 argument");
-    assert_error(&handler("[1].head(1)"), "T013", "expects 0 argument");
+    assert_error(&handler("[1].head()"), "T012", "unknown method 'head'");
+    assert_error(&handler("[1].tail()"), "T012", "unknown method 'tail'");
     assert_error(&handler("[1].len()"), "T012", "unknown method 'len'");
     assert_error(&handler("[1].at(0)"), "T012", "unknown method 'at'");
 }
@@ -797,14 +797,16 @@ fn static_calls_validate_namespace_and_arity() {
 #[test]
 fn list_literals_and_spread_tails_require_ints() {
     checked(&handler(
-        "let xs = [1, 2, 3]; let ys = [0, ..xs]; ys.head()",
+        "let xs = [1, 2, 3]; let ys = [0, ..xs]; match ys { [h, .._] => h, [] => 0 }",
     ));
     checked(&handler(
         "let empty: [int] = []; if empty.is_empty() { 1 } else { 0 }",
     ));
-    checked(&handler("let xs = [1]; let ys = [..xs]; ys.head()"));
     checked(&handler(
-        "let bs = [true, false]; if bs.head() { 1 } else { 0 }",
+        "let xs = [1]; let ys = [..xs]; match ys { [h, .._] => h, [] => 0 }",
+    ));
+    checked(&handler(
+        "let bs = [true, false]; match bs { [true, .._] => 1, _ => 0 }",
     ));
     assert_error(&handler("[1, \"x\"]"), "T005", "expected int");
     assert_error(
@@ -817,19 +819,11 @@ fn list_literals_and_spread_tails_require_ints() {
         "T005",
         "expected int, found bool",
     );
-    // generic list states are supported, while cross-actor handler boundaries restrict to [int]
+    // generic lists are supported in state and across actor boundaries
     checked("actor P { state xs: [str] = [] }");
     checked("actor P { state xs: [bool] = [] }");
-    assert_error(
-        "actor P { on echo(xs: [str]) {} }",
-        "T011",
-        "only [int] lists can cross actor message boundaries",
-    );
-    assert_error(
-        "actor P { on items -> [str] => [] }",
-        "T011",
-        "only [int] lists can cross actor message boundaries",
-    );
+    checked("actor P { on echo(xs: [str]) {} }");
+    checked("actor P { on items -> [str] => [] }");
     assert_error(
         "actor P { on f { let xs = [] } }",
         "T002",
@@ -969,8 +963,8 @@ fn structs_can_be_shared_at_top_level_or_local_to_actors() {
           struct Local { y: int }
           state l = Local { y: 1 }
           on start {
-            let a = spawn(A)
-            a ! take(Shared { x: l.y })
+            let a = spawn A()
+            a.tell(take(Shared { x: l.y }))
           }
         }
         "#,
@@ -1383,18 +1377,18 @@ fn self_pid_is_only_available_in_handlers() {
 fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
     // state initializers cannot run effects
     assert_error(
-        "actor P { state child: pid = spawn(); on ping {} }",
+        "actor P { state child: pid = spawn P(); on ping {} }",
         "T018",
         "only supported in handlers",
     );
     assert_error(
-        "actor P { state x: () = send_after(10, ping); on ping {} }",
+        "actor P { state x: () = self.send_after(10, ping); on ping {} }",
         "T018",
         "only supported in handlers",
     );
     // functions cannot run effects either
     assert_error(
-        "actor P { fn f() { spawn() } on ping {} }",
+        "actor P { fn f() { spawn P() } on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -1404,7 +1398,7 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
         "only supported in handlers",
     );
     assert_error(
-        "actor P { fn f() { self.monitor(down) } on down(dead: pid, reason: ExitReason) {} on ping {} }",
+        "actor P { fn f() { self.monitor(on_down) } on down on_down(dead: pid, reason: ExitReason) {} on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -1413,15 +1407,15 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
         r#"
         actor P {
           on start {
-            let child = spawn()
-            child ! ping
-            send_after(10, ping)
-            child.monitor(down)
+            let child = spawn P()
+            child.tell(ping)
+            self.send_after(10, ping)
+            child.monitor(on_down)
             let id = self.ask(read, timeout: 100, then: done)
           }
           on ping {}
           on read -> int => 1
-          on down(dead: pid, reason: ExitReason) {}
+          on down on_down(dead: pid, reason: ExitReason) {}
           on reply done(id: req, res: Reply<int>) {}
         }
         "#,
@@ -1476,37 +1470,37 @@ fn send_after_validates_delay_and_handler_shape() {
     checked(
         r#"
         actor P {
-          on start { send_after(10, tick(1)) }
+          on start { self.send_after(10, tick(1)) }
           on tick(n: int) {}
         }
         "#,
     );
     assert_error(
-        "actor P { on start { send_after(\"x\", tick) } on tick {} }",
+        "actor P { on start { self.send_after(\"x\", tick) } on tick {} }",
         "T005",
         "expected int",
     );
     // send_after cannot target a request/reply handler
     assert_error(
-        "actor P { on start { send_after(10, read) } on read -> int => 1 }",
+        "actor P { on start { self.send_after(10, read) } on read -> int => 1 }",
         "T018",
         "one-way",
     );
     // send_after cannot target reply completion handlers
     assert_error(
-        "actor P { on start { send_after(10, done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
+        "actor P { on start { self.send_after(10, done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
         "T018",
         "cannot be scheduled",
     );
     // arity mismatch
     assert_error(
-        "actor P { on start { send_after(10, tick(1, 2)) } on tick(n: int) {} }",
+        "actor P { on start { self.send_after(10, tick(1, 2)) } on tick(n: int) {} }",
         "T013",
         "expects 1 argument(s), found 2",
     );
     // unknown handler
     assert_error(
-        "actor P { on start { send_after(10, missing) } }",
+        "actor P { on start { self.send_after(10, missing) } }",
         "T018",
         "unknown message handler 'missing'",
     );
@@ -1516,7 +1510,7 @@ fn send_after_validates_delay_and_handler_shape() {
         actor W { on tick(n: int) {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             w.send_after(5, tick(2))
           }
         }
@@ -1530,16 +1524,16 @@ fn monitor_validates_target_and_handler_shape() {
         r#"
         actor P {
           on start {
-            let child = spawn()
+            let child = spawn P()
             child.monitor(on_down)
           }
-          on on_down(dead: pid, reason: ExitReason) {}
+          on down on_down(dead: pid, reason: ExitReason) {}
         }
         "#,
     );
     // target must be a pid
     assert_error(
-        "actor P { on start { 1.monitor(on_down) } on on_down(dead: pid, reason: ExitReason) {} }",
+        "actor P { on start { 1.monitor(on_down) } on down on_down(dead: pid, reason: ExitReason) {} }",
         "T005",
         "expected pid",
     );
@@ -1551,18 +1545,18 @@ fn monitor_validates_target_and_handler_shape() {
     );
     // handler must be one-way with exactly two parameters
     assert_error(
-        "actor P { on start { self.monitor(on_down) } on on_down(dead: pid) {} }",
+        "actor P { on start { self.monitor(on_down) } on down on_down(dead: pid) {} }",
         "T018",
         "monitor handler must be",
     );
     assert_error(
-        "actor P { on start { self.monitor(on_down) } on on_down(dead: pid, reason: ExitReason) -> int => 1 }",
+        "actor P { on start { self.monitor(on_down) } on down on_down(dead: pid, reason: ExitReason) -> int => 1 }",
         "T018",
-        "monitor handler must be",
+        "monitor handlers cannot return a reply value",
     );
     // reason parameter must be an ExitReason
     assert_error(
-        "actor P { on start { self.monitor(on_down) } on on_down(dead: pid, reason: str) {} }",
+        "actor P { on start { self.monitor(on_down) } on down on_down(dead: pid, reason: str) {} }",
         "T005",
         "expected ExitReason",
     );
@@ -1582,10 +1576,10 @@ fn monitor_typed_targets_match_handler_first_parameter() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             w.monitor(on_down)
           }
-          on on_down(dead: pid<W>, reason: ExitReason) {}
+          on down on_down(dead: pid<W>, reason: ExitReason) {}
         }
         "#,
     );
@@ -1596,10 +1590,10 @@ fn monitor_typed_targets_match_handler_first_parameter() {
         actor X { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             w.monitor(on_down)
           }
-          on on_down(dead: pid<X>, reason: ExitReason) {}
+          on down on_down(dead: pid<X>, reason: ExitReason) {}
         }
         "#,
         "T005",
@@ -1689,7 +1683,7 @@ fn pid_type_assignability_follows_actor_relationships() {
         actor P {
           state generic: pid? = null
           on start {
-            let w = spawn(W)
+            let w = spawn W()
             generic = w
           }
         }
@@ -1714,7 +1708,7 @@ fn pid_type_assignability_follows_actor_relationships() {
         actor P {
           state x: pid<X>? = null
           on start {
-            x = spawn(W)
+            x = spawn W()
           }
         }
         "#,
@@ -1769,25 +1763,17 @@ fn pid_comparisons_allow_null_and_matching_types() {
 }
 
 #[test]
-fn is_null_is_available_on_all_pid_types() {
+fn is_null_method_is_removed_in_favor_of_null_comparison() {
     checked(
-        r#"
-        actor W { on ping {} }
-        actor P {
-          state w: pid<W>? = null
-          state g: pid? = null
-          on probe -> bool => w.is_null() || g.is_null()
-        }
-        "#,
+        "actor W { on ping {} } actor P { state w: pid<W>? = null; state g: pid? = null; on probe -> bool => w == null || g != null }",
     );
-    // is_null is not available on non-pid values
     assert_error(
-        &handler("count.is_null()"),
+        "actor P { state g: pid? = null; on probe -> bool => g.is_null() }",
         "T012",
         "unknown method 'is_null'",
     );
     assert_error(
-        &handler("\"x\".is_null()"),
+        &handler("count.is_null()"),
         "T012",
         "unknown method 'is_null'",
     );
@@ -1801,8 +1787,8 @@ fn typed_pids_route_messages_to_their_actor() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! missing
+            let w = spawn W()
+            w.tell(missing)
           }
         }
         "#,
@@ -1815,8 +1801,8 @@ fn typed_pids_route_messages_to_their_actor() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! start
+            let w = spawn W()
+            w.tell(start)
           }
         }
         "#,
@@ -1829,8 +1815,8 @@ fn typed_pids_route_messages_to_their_actor() {
         actor W { on take(n: int) {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! take("x")
+            let w = spawn W()
+            w.tell(take("x"))
           }
         }
         "#,
@@ -1917,7 +1903,7 @@ fn state_initializers_may_read_but_never_assign_state() {
 
 #[test]
 fn bare_pids_cannot_be_messaged_or_narrowed() {
-    // self and spawn() carry the current actor's typed pid, so sending to
+    // self and spawn P() carry the current actor's typed pid, so sending to
     // them or storing them in `pid<Self>` bindings is accepted
     checked(
         r#"
@@ -1925,9 +1911,9 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
           state me: pid<P>? = null
           on start {
             me = self
-            let child = spawn()
-            child ! ping
-            self ! ping
+            let child = spawn P()
+            child.tell(ping)
+            self.tell(ping)
           }
           on ping {}
         }
@@ -1954,7 +1940,7 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
         actor W { on ping {} }
         actor P {
           on forward(target: pid) {
-            target ! ping
+            target.tell(ping)
           }
           on ping {}
         }
@@ -1994,10 +1980,10 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
           state saved: pid? = null
           on track(target: pid) {
             saved = target
-            target.monitor(down)
+            target.monitor(on_down)
             if saved == target {}
           }
-          on down(dead: pid, reason: ExitReason) {}
+          on down on_down(dead: pid, reason: ExitReason) {}
         }
         "#,
     );
@@ -2071,8 +2057,8 @@ fn identically_shaped_local_structs_can_cross_actors() {
         actor P {
           struct Local { x: int }
           on start {
-            let w = spawn(W)
-            w ! take(Local { x: 1 })
+            let w = spawn W()
+            w.tell(take(Local { x: 1 }))
           }
         }
         "#,
@@ -2089,8 +2075,8 @@ fn identically_shaped_local_structs_can_cross_actors() {
           struct Inner { x: int, y: int }
           struct Local { inner: Inner }
           on start {
-            let w = spawn(W)
-            w ! take(Local { inner: Inner { x: 1, y: 2 } })
+            let w = spawn W()
+            w.tell(take(Local { inner: Inner { x: 1, y: 2 } }))
           }
         }
         "#,
@@ -2226,7 +2212,7 @@ fn pid_type_annotations_resolve_known_actors() {
         actor W { on ping {} }
         actor P {
           state w: pid<W>? = null
-          on start { w = spawn(W) }
+          on start { w = spawn W() }
         }
         "#,
     );
@@ -2278,9 +2264,9 @@ fn target_actors_record_message_destinations() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
-            w ! ping
-            self ! ping
+            let w = spawn W()
+            w.tell(ping)
+            self.tell(ping)
           }
           on ping {}
         }
@@ -2441,7 +2427,7 @@ fn spawn_references_resolve_to_actor_symbols() {
         actor W { on ping {} }
         actor P {
           on start {
-            let w = spawn(W)
+            let w = spawn W()
           }
         }
         "#;
@@ -2451,7 +2437,7 @@ fn spawn_references_resolve_to_actor_symbols() {
         .iter()
         .position(|s| s.name == "W" && s.kind == SymbolKind::Actor)
         .unwrap();
-    let use_site = text.find("spawn(W)").unwrap() + "spawn(".len();
+    let use_site = text.find("spawn W()").unwrap() + "spawn ".len();
     assert!(
         analysis
             .references
@@ -2472,13 +2458,13 @@ fn empty_actors_and_zero_state_programs_are_valid() {
 
 #[test]
 fn self_sends_from_bare_pids_target_the_current_actor() {
-    // bare pids (spawn()) route to the current actor's handlers
+    // bare pids (spawn P()) route to the current actor's handlers
     checked(
         r#"
         actor P {
           on start {
-            let child = spawn()
-            child ! ping
+            let child = spawn P()
+            child.tell(ping)
           }
           on ping {}
         }
@@ -2489,8 +2475,8 @@ fn self_sends_from_bare_pids_target_the_current_actor() {
         r#"
         actor P {
           on start {
-            let child = spawn()
-            child ! missing
+            let child = spawn P()
+            child.tell(missing)
           }
           on ping {}
         }
@@ -2834,7 +2820,7 @@ fn optional_types_if_let_coalesce_and_match_binding() {
             let resolved: int = n ?? 0
             let chained: int = count ?? n ?? fail("missing")
             if let w = worker {
-              w ! ping
+              w.tell(ping)
             }
             let u = User { name: "ada", age: resolved }
             let label = match cached {
@@ -2889,7 +2875,7 @@ fn typed_reply_and_exit_reason_exhaustive_matching() {
           state last = "init"
 
           on go {
-            let w = spawn(Worker)
+            let w = spawn Worker()
             w.monitor(on_down)
             w.ask(work(7), timeout: 100ms, then: on_done);
           }
@@ -2910,7 +2896,7 @@ fn typed_reply_and_exit_reason_exhaustive_matching() {
             }
           }
 
-          on on_down(dead: pid<Worker>, reason: ExitReason) {
+          on down on_down(dead: pid<Worker>, reason: ExitReason) {
             match reason {
               ExitReason::Normal => {}
               ExitReason::Fault(msg) => { last = msg }

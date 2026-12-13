@@ -65,9 +65,11 @@ fn fixture(
     let data = Arc::get_mut(&mut module.inner).unwrap();
     data.manifest.handlers = vec![Handler {
         name: "Get".into(),
+        kind: wings_abi::HandlerKind::Request,
         parameters: vec![("count".into(), ValueType::Int)],
         reply: Some(ValueType::ListRef),
         source_parameters: None,
+        context: Vec::new(),
         completion: None,
     }];
     data.entries = vec![return_list as ScalarEntry].into_boxed_slice();

@@ -62,16 +62,22 @@ fn unit_function() -> Function {
 fn program_named(name: &str) -> Program {
     Program {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: name.into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
+        supervisor: None,
         functions: Vec::new(),
         initializer: unit_function(),
         handlers: vec![Handler {
             name: "Ping".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: Vec::new(),
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
             function: Function {
                 instructions: vec![

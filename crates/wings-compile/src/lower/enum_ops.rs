@@ -1,3 +1,5 @@
+use super::assigned::collect_pattern_bindings;
+use super::match_ops::expand_or_with_bindings;
 use super::*;
 
 impl Lowerer<'_> {
@@ -13,7 +15,7 @@ impl Lowerer<'_> {
             ValueType::Bool => self.push(ValueType::Bool, Operation::Constant(0)),
             ValueType::Unit => self.push(ValueType::Unit, Operation::Constant(0)),
             ValueType::Pid => self.push(ValueType::Pid, Operation::NullPid),
-            ValueType::ListRef => self.push(ValueType::ListRef, Operation::EmptyInts),
+            ValueType::ListRef | ValueType::TypedListRef(_) => self.push(ty, Operation::EmptyInts),
             ValueType::StringRef => self.push(
                 ValueType::StringRef,
                 Operation::StringLiteral(String::new()),
@@ -39,7 +41,8 @@ impl Lowerer<'_> {
                     },
                 )
             }
-            ValueType::RequestId => Err("request capabilities cannot have default values".into()),
+            ValueType::RequestId => self.push(ValueType::RequestId, Operation::NullRequestId),
+            ValueType::MapRef => self.push(ValueType::MapRef, Operation::MapEmpty(0)),
         }
     }
 
@@ -123,6 +126,7 @@ impl Lowerer<'_> {
         Ok(Some(schema::sema_type_to_value_type_mut(
             &ty,
             &mut self.records,
+            &mut self.list_schemas,
             &mut self.opt_schemas,
         )?))
     }
@@ -146,7 +150,13 @@ impl Lowerer<'_> {
         else {
             return Ok(None);
         };
-        Ok(schema::sema_type_to_value_type_mut(&ty, &mut self.records, &mut self.opt_schemas).ok())
+        Ok(schema::sema_type_to_value_type_mut(
+            &ty,
+            &mut self.records,
+            &mut self.list_schemas,
+            &mut self.opt_schemas,
+        )
+        .ok())
     }
 
     pub(super) fn resolve_list_elem_span(
@@ -163,7 +173,12 @@ impl Lowerer<'_> {
         if matches!(ty, Type::Unknown | Type::EmptyList) {
             return Ok(ValueType::Int);
         }
-        schema::sema_type_to_value_type_mut(&ty, &mut self.records, &mut self.opt_schemas)
+        schema::sema_type_to_value_type_mut(
+            &ty,
+            &mut self.records,
+            &mut self.list_schemas,
+            &mut self.opt_schemas,
+        )
     }
 
     /// Inner payload type for `Reply` constructors that cannot infer it from
@@ -188,8 +203,13 @@ impl Lowerer<'_> {
         if matches!(ty, Type::Unknown) {
             return Ok(ValueType::Int);
         }
-        schema::sema_type_to_value_type_mut(&ty, &mut self.records, &mut self.opt_schemas)
-            .or(Ok(ValueType::Int))
+        schema::sema_type_to_value_type_mut(
+            &ty,
+            &mut self.records,
+            &mut self.list_schemas,
+            &mut self.opt_schemas,
+        )
+        .or(Ok(ValueType::Int))
     }
 
     pub(super) fn is_reply_schema(&self, schema: u16) -> bool {
@@ -210,6 +230,12 @@ impl Lowerer<'_> {
         let actual_ty = self.instructions[reg].ty;
         if actual_ty == target_ty {
             return Ok(reg);
+        }
+        if actual_ty == ValueType::ListRef
+            && matches!(target_ty, ValueType::TypedListRef(_))
+            && matches!(self.instructions[reg].operation, Operation::EmptyInts)
+        {
+            return self.push(target_ty, Operation::EmptyInts);
         }
         if let (ValueType::RecordRef(actual_schema), ValueType::RecordRef(target_schema)) =
             (actual_ty, target_ty)
@@ -250,6 +276,9 @@ impl Lowerer<'_> {
         if self.null_regs.contains(&reg) {
             if target_ty == ValueType::Pid {
                 return Ok(reg);
+            }
+            if target_ty == ValueType::RequestId {
+                return self.push(ValueType::RequestId, Operation::NullRequestId);
             }
             if let Some(inner_vty) = self.opt_inner_type(target_ty) {
                 let ValueType::RecordRef(schema) = target_ty else {
@@ -292,6 +321,12 @@ impl Lowerer<'_> {
                 ValueType::Bool,
                 Operation::Compare(Comparison::Equal, reg, null_reg),
             )
+        } else if ty == ValueType::RequestId {
+            let null_reg = self.push(ValueType::RequestId, Operation::NullRequestId)?;
+            self.push(
+                ValueType::Bool,
+                Operation::Compare(Comparison::Equal, reg, null_reg),
+            )
         } else if self.null_regs.contains(&reg) {
             self.push(ValueType::Bool, Operation::Constant(1))
         } else if self.opt_inner_type(ty).is_some() {
@@ -320,6 +355,12 @@ impl Lowerer<'_> {
                 ValueType::Bool,
                 Operation::Compare(Comparison::NotEqual, reg, null_reg),
             )
+        } else if ty == ValueType::RequestId {
+            let null_reg = self.push(ValueType::RequestId, Operation::NullRequestId)?;
+            self.push(
+                ValueType::Bool,
+                Operation::Compare(Comparison::NotEqual, reg, null_reg),
+            )
         } else if self.null_regs.contains(&reg) {
             self.push(ValueType::Bool, Operation::Constant(0))
         } else if self.opt_inner_type(ty).is_some() {
@@ -337,7 +378,7 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_opt_unwrap(&mut self, reg: Register) -> Result<Register, String> {
         let ty = self.instructions[reg].ty;
-        if ty == ValueType::Pid {
+        if ty == ValueType::Pid || ty == ValueType::RequestId {
             Ok(reg)
         } else if let Some(inner_vty) = self.opt_inner_type(ty) {
             self.push(
@@ -434,7 +475,7 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_if_let_expr(
         &mut self,
-        binding: &Name,
+        pattern: &MatchPattern,
         value: &Expr,
         then_branch: &Block,
         else_branch: &Option<Block>,
@@ -442,12 +483,9 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         let expected_opt = self.resolve_branch_target_span(span)?;
         let val_reg = self.expression(value)?;
-        let cond = self.lower_opt_is_present(val_reg)?;
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
-        if binding.text != "_" && !binding.text.is_empty() {
-            shadowed.insert(binding.text.clone());
-        }
+        collect_pattern_bindings(pattern, &mut shadowed);
         collect_assigned_block(then_branch, &mut shadowed, &mut mutated);
         if let Some(else_blk) = else_branch {
             collect_assigned_block(else_blk, &mut BTreeSet::new(), &mut mutated);
@@ -456,20 +494,51 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
+        let expanded = expand_or_with_bindings(pattern);
+        self.lower_if_let_chain(
+            val_reg,
+            &expanded,
+            then_branch,
+            else_branch,
+            &mutated_keys,
+            expected_opt,
+        )
+    }
+
+    pub(super) fn lower_if_let_chain(
+        &mut self,
+        val_reg: Register,
+        patterns: &[MatchPattern],
+        then_branch: &Block,
+        else_branch: &Option<Block>,
+        mutated_keys: &[String],
+        expected_opt: Option<ValueType>,
+    ) -> Result<Register, String> {
+        let [first, rest @ ..] = patterns else {
+            let res = match else_branch {
+                Some(else_blk) => self.block(else_blk)?,
+                None => self.push(ValueType::Unit, Operation::Constant(0))?,
+            };
+            return if let Some(target_ty) = expected_opt {
+                self.coerce_value(res, target_ty)
+            } else {
+                Ok(res)
+            };
+        };
+        let cond = self.lower_pattern_test(val_reg, first, true)?;
         self.lower_branch_with(
             cond,
-            &mutated_keys,
+            mutated_keys,
             |this| {
-                let unwrapped = this.lower_opt_unwrap(val_reg)?;
-                let saved = this.bindings.get(&binding.text).copied();
-                if binding.text != "_" && !binding.text.is_empty() {
-                    this.bindings.insert(binding.text.clone(), unwrapped);
-                }
+                let mut saved: Vec<(String, Option<Register>)> = Vec::new();
+                this.bind_pattern(val_reg, first, true, &mut saved)?;
                 let res = this.block(then_branch)?;
-                if let Some(prev) = saved {
-                    this.bindings.insert(binding.text.clone(), prev);
-                } else {
-                    this.bindings.remove(&binding.text);
+                for (name, prev) in saved.into_iter().rev() {
+                    if let Some(reg) = prev {
+                        this.bindings.insert(name, reg);
+                    } else {
+                        this.bindings.remove(&name);
+                    }
                 }
                 if let Some(target_ty) = expected_opt {
                     this.coerce_value(res, target_ty)
@@ -478,15 +547,14 @@ impl Lowerer<'_> {
                 }
             },
             |this| {
-                let res = match else_branch {
-                    Some(else_blk) => this.block(else_blk)?,
-                    None => this.push(ValueType::Unit, Operation::Constant(0))?,
-                };
-                if let Some(target_ty) = expected_opt {
-                    this.coerce_value(res, target_ty)
-                } else {
-                    Ok(res)
-                }
+                this.lower_if_let_chain(
+                    val_reg,
+                    rest,
+                    then_branch,
+                    else_branch,
+                    mutated_keys,
+                    expected_opt,
+                )
             },
         )
     }

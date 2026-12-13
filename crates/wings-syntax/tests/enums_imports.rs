@@ -327,7 +327,8 @@ fn pub_before_invalid_item_is_diagnosed() {
         parsed
             .diagnostics
             .iter()
-            .any(|d| d.message == "expected 'actor', 'struct', 'enum' or 'fn' after 'pub'"),
+            .any(|d| d.message
+                == "expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn' after 'pub'"),
         "{:?}",
         parsed.diagnostics
     );

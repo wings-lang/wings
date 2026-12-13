@@ -20,7 +20,7 @@ actor Helper {
 actor Main {
   state helper: pid<Helper>? = null
   on boot -> int {
-    let child = spawn(Helper)
+    let child = spawn Helper()
     let pair = Pair { a: 1, b: 2 }
     pair.a
   }
@@ -70,7 +70,7 @@ fn hover_resolves_references_to_their_declaration_types() {
         ("v + v", 0, "v: int"),
         ("double(step)", 0, "double: (v: int) -> int"),
         ("n = local", 0, "n: int"),
-        ("spawn(Helper)", 6, "Helper: pid<Helper>"),
+        ("spawn Helper()", 6, "Helper: pid<Helper>"),
         ("pair = Pair { a: 1", 7, "Pair: Pair"),
     ];
     for (needle, skip, expected) in cases {
@@ -148,7 +148,7 @@ fn definition_jumps_from_uses_to_declarations_across_constructs() {
         ("v + v", 0, "v: int", 0),
         ("double(step)", 0, "double(v", 0),
         ("double(step)", 7, "step: int", 0),
-        ("spawn(Helper)", 6, "actor Helper", 6),
+        ("spawn Helper()", 6, "actor Helper", 6),
         ("pair = Pair { a: 1", 7, "struct Pair", 7),
         ("n = local", 0, "state n = 0", 6),
         ("n = local", 4, "let local", 4),
@@ -288,12 +288,16 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
         "on",
         "fn",
         "let",
+        "var",
         "if",
         "else",
         "while",
         "for",
         "in",
         "match",
+        "return",
+        "break",
+        "continue",
         "self",
         "spawn",
         "null",
@@ -317,9 +321,6 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
         // methods
         "len",
         "is_empty",
-        "is_null",
-        "head",
-        "tail",
         "push",
         "at",
         "slice",
@@ -513,13 +514,13 @@ fn rename_checks_collisions_and_reference_capture_without_rejecting_separate_sco
             true,
         ),
         (
-            "actor P { state first = 1; on get -> int { let total = 0; for second in [2] { total += first + second }; total } }",
+            "actor P { state first = 1; on get -> int { var total = 0; for second in [2] { total += first + second }; total } }",
             "first",
             "second",
             true,
         ),
         (
-            "actor P { state first = 1; on get -> int { let total = 0; for second in [2] { total += first + second }; total } }",
+            "actor P { state first = 1; on get -> int { var total = 0; for second in [2] { total += first + second }; total } }",
             "second",
             "first",
             true,

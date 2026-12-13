@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use wings_abi::{SCALAR_ABI_VERSION, ValueType, host_target};
+use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 use wings_artifact::{
     FORMAT_VERSION, Handler, INITIALIZER_SYMBOL, MAX_MANIFEST_BYTES, Manifest, handler_symbol,
     library_name,
@@ -108,6 +108,7 @@ fn named_record_reply_and_flattened_completion_metadata_round_trip() {
     value.handlers[0].reply = Some(ValueType::RecordRef(0));
     value.handlers.push(Handler {
         name: "Done".into(),
+        kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -115,6 +116,7 @@ fn named_record_reply_and_flattened_completion_metadata_round_trip() {
         ],
         reply: None,
         source_parameters: None,
+        context: Vec::new(),
         completion: Some(ValueType::RecordRef(0)),
     });
     value.validate().unwrap();
@@ -166,19 +168,25 @@ impl Drop for Directory {
 fn manifest() -> Manifest {
     Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         process: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         handlers: vec![Handler {
             name: "Add".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![("amount".into(), ValueType::Int)],
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         }],
         uses_heap: true,
+        supervisor: None,
     }
 }
 
@@ -204,6 +212,7 @@ fn string_state_parameters_replies_and_completions_round_trip() {
         match boundary {
             1 => invalid.handlers[0].reply = Some(ValueType::StringRef),
             _ => {
+                invalid.handlers[0].kind = HandlerKind::Reply;
                 invalid.handlers[0].reply = None;
                 invalid.handlers[0].parameters = vec![
                     ("id".into(), ValueType::RequestId),
@@ -270,19 +279,23 @@ fn round_trip_preserves_all_value_types_and_one_way_vs_unit_reply() {
     manifest.handlers = vec![
         Handler {
             name: "Notify".into(),
+            kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
             reply: None,
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         },
         Handler {
             name: "Ack".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![
                 ("flag".into(), ValueType::Bool),
                 ("unit".into(), ValueType::Unit),
             ],
             reply: Some(ValueType::Unit),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         },
     ];
@@ -341,9 +354,9 @@ fn request_capabilities_are_not_artifact_state_or_external_replies_while_pid_is_
     valid.handlers[0].parameters[0].1 = ValueType::Pid;
     valid.validate().unwrap();
 
-    let mut invalid = manifest();
-    invalid.state = ValueType::RequestId;
-    rejects(&invalid, "RequestId state");
+    let mut valid_state = manifest();
+    valid_state.state = ValueType::RequestId;
+    valid_state.validate().unwrap();
     let mut invalid = manifest();
     invalid.handlers[0].reply = Some(ValueType::RequestId);
     rejects(&invalid, "RequestId is only allowed");
@@ -355,6 +368,7 @@ fn request_capabilities_are_not_artifact_state_or_external_replies_while_pid_is_
 #[test]
 fn request_ids_only_enter_exact_one_way_completion_signatures() {
     let mut manifest = manifest();
+    manifest.handlers[0].kind = HandlerKind::Reply;
     manifest.handlers[0].parameters = vec![
         ("id".into(), ValueType::RequestId),
         ("status".into(), ValueType::Int),
@@ -364,7 +378,7 @@ fn request_ids_only_enter_exact_one_way_completion_signatures() {
     assert!(manifest.handlers[0].is_completion());
     manifest.validate().unwrap();
     manifest.handlers[0].reply = Some(ValueType::Unit);
-    assert!(!manifest.handlers[0].is_completion());
+    assert_eq!(manifest.handlers[0].completion_reply(), None);
     assert!(manifest.validate().is_err());
     manifest.handlers[0].reply = None;
     manifest.handlers[0].parameters.pop();
@@ -382,6 +396,7 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         ValueType::Pid,
     ] {
         let mut manifest = manifest();
+        manifest.handlers[0].kind = HandlerKind::Reply;
         manifest.handlers[0].parameters = vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -401,7 +416,7 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         ] {
             let mut invalid = manifest.clone();
             invalid.handlers[0].parameters[1].1 = wrong;
-            assert!(!invalid.handlers[0].is_completion());
+            assert_eq!(invalid.handlers[0].completion_reply(), None);
             assert!(invalid.validate().is_err());
         }
         let mut invalid = manifest.clone();
@@ -441,18 +456,22 @@ fn accepts_empty_handler_list_and_exact_handler_limit() {
     manifest.handlers = (0..128)
         .map(|index| Handler {
             name: format!("H{index}"),
+            kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
             reply: None,
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         })
         .collect();
     manifest.validate().unwrap();
     manifest.handlers.push(Handler {
         name: "extra".into(),
+        kind: wings_abi::HandlerKind::Message,
         parameters: vec![],
         reply: None,
         source_parameters: None,
+        context: Vec::new(),
         completion: None,
     });
     rejects(&manifest, "handler count");
@@ -649,11 +668,13 @@ fn encoding_rejects_structurally_valid_but_oversized_metadata() {
     manifest.handlers = (0..128)
         .map(|index| Handler {
             name: format!("handler{index}"),
+            kind: wings_abi::HandlerKind::Message,
             parameters: (0..64)
                 .map(|parameter| (format!("p{parameter}"), ValueType::Int))
                 .collect(),
             reply: None,
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         })
         .collect();
@@ -791,8 +812,8 @@ fn reader_preserves_utf8_name_boundaries_and_bounds_short_type_errors() {
 #[test]
 fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
     let directory = Directory::new();
-    let value = json!([FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null},
-                       [["Add", [["amount", {"Int": null}]], {"Int": null}]]]);
+    let value = json!([FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
+                       [["Add", "Request", [["amount", {"Int": null}]], {"Int": null}]]]);
     let expected: Manifest = serde_json::from_value(value.clone()).unwrap();
     let decoded = directory.read_json(&value).unwrap();
     assert_eq!(decoded.encode().unwrap(), expected.encode().unwrap());
@@ -801,6 +822,10 @@ fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
         .as_object_mut()
         .unwrap()
         .remove("reply");
+    object["handlers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("kind");
     assert!(
         directory.read_json(&object).unwrap().handlers[0]
             .reply

@@ -9,9 +9,9 @@ actor ByteMessages {
   }
 
   on start(length: int, value: int, fail: bool) -> int {
-    let child = spawn()
+    let child = spawn ByteMessages()
     let data = bytes::fill(length, value)
-    child ! store(data)
+    child.tell(store(data))
     saved = bytes::fill(8, 9)
     gc()
     if fail { 1 / 0 } else { score(data) }
@@ -19,13 +19,13 @@ actor ByteMessages {
 
   on self_msg(length: int, value: int) -> int {
     let data = bytes::fill(length, value)
-    self ! store(data)
+    self.tell(store(data))
     gc()
     score(data)
   }
 
   on ask(length: int, value: int, timeout: int) -> int {
-    let child = spawn()
+    let child = spawn ByteMessages()
     let data = bytes::fill(length, value)
     let pending = child.ask(compute(data), timeout: timeout, then: completed)
     gc()
@@ -33,18 +33,18 @@ actor ByteMessages {
   }
 
   on mixed(length: int, value: int) -> int {
-    let child = spawn()
+    let child = spawn ByteMessages()
     let first = bytes::fill(length, value)
     let second = bytes::fill(65536 - length, value + 1)
-    child ! store_mixed(first, Boxed(7), [3, 5], second, true, bytes::fill(0, 0))
+    child.tell(store_mixed(first, Boxed(7), [3, 5], second, true, bytes::fill(0, 0)))
     gc()
     score(first)
   }
 
   on repeat(length: int) -> int {
-    let child = spawn()
+    let child = spawn ByteMessages()
     let data = bytes::fill(length, 23)
-    child ! store_pair(data, data)
+    child.tell(store_pair(data, data))
     gc()
     score(data)
   }
@@ -52,8 +52,8 @@ actor ByteMessages {
   on store(value: bytes) { gc(); saved = value; gc() }
 
   on over -> int {
-    let child = spawn()
-    child ! store_pair(bytes::fill(65536, 17), bytes::fill(1, 19))
+    let child = spawn ByteMessages()
+    child.tell(store_pair(bytes::fill(65536, 17), bytes::fill(1, 19)))
     0
   }
 
@@ -65,8 +65,9 @@ actor ByteMessages {
 
   on store_mixed(first: bytes, record: Boxed, values: [int], second: bytes, flag: bool, empty: bytes) {
     gc()
+    let pair_sum = match values { [a, b, .._] => a + b, _ => fail("short list") }
     saved = bytes::fill(8, 0).set_i64(0, score(first) + score(second) + record.value
-      + values.head() + values.tail().head() + if flag { 1 } else { 0 } + empty.len())
+      + pair_sum + if flag { 1 } else { 0 } + empty.len())
     gc()
   }
 

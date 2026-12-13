@@ -5,8 +5,8 @@ actor AskLoad {
   state spun = 0
 
   on fire(count: int, timeout: int, work: int) -> int {
-    let child = spawn();
-    let sent = 0;
+    let child = spawn AskLoad();
+    var sent = 0;
     while sent < count {
       child.ask(slow(work), timeout: timeout, then: completed);
       sent = sent + 1

@@ -14,17 +14,21 @@ use wings_artifact::{FORMAT_VERSION, Handler, Manifest};
 use crate::module::ModuleData;
 use crate::*;
 
+mod batch7_runtime;
 mod bytes_replies;
 mod list_replies;
 mod named_record_replies;
 mod persistent_state;
 mod preemption;
 mod primitives;
+mod request_context;
 mod scheduler;
 mod scheduler_scale;
+mod spawn_and_lists;
 mod stack_boundary;
 mod string_replies;
 mod string_values;
+mod supervisor_declarative;
 
 fn limits(bytes: u64) -> Resources {
     Resources {
@@ -399,16 +403,12 @@ pub(crate) unsafe extern "C" fn bytes_completion(
 }
 
 pub(crate) fn module() -> ScalarModule {
+    let p = |ty| vec![("value".into(), ty)];
     let handlers = [
-        (
-            "Add",
-            vec![("value".into(), ValueType::Int)],
-            None,
-            add as ScalarEntry,
-        ),
+        ("Add", p(ValueType::Int), None, add as ScalarEntry),
         (
             "Bump",
-            vec![("value".into(), ValueType::Int)],
+            p(ValueType::Int),
             Some(ValueType::Int),
             increment as ScalarEntry,
         ),
@@ -421,21 +421,14 @@ pub(crate) fn module() -> ScalarModule {
             Some(ValueType::Int),
             fail as ScalarEntry,
         ),
-        (
-            "Bool",
-            vec![("value".into(), ValueType::Bool)],
-            None,
-            unit as ScalarEntry,
-        ),
-        (
-            "Unit",
-            vec![("value".into(), ValueType::Unit)],
-            None,
-            unit as ScalarEntry,
-        ),
+        ("Bool", p(ValueType::Bool), None, unit as ScalarEntry),
+        ("Unit", p(ValueType::Unit), None, unit as ScalarEntry),
     ];
     let manifest = Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),
@@ -445,13 +438,18 @@ pub(crate) fn module() -> ScalarModule {
             .iter()
             .map(|(name, parameters, reply, _)| Handler {
                 name: (*name).into(),
+                kind: reply.map_or(wings_abi::HandlerKind::Message, |_| {
+                    wings_abi::HandlerKind::Request
+                }),
                 parameters: parameters.clone(),
                 reply: *reply,
                 source_parameters: None,
+                context: Vec::new(),
                 completion: None,
             })
             .collect(),
         uses_heap: false,
+        supervisor: None,
     };
     manifest.validate().unwrap();
     ScalarModule {

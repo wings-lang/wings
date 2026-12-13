@@ -5,7 +5,7 @@ use corosensei::{Coroutine, CoroutineResult, Yielder};
 use wings_abi::{STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput};
 
 use crate::aot_heap::AotHeap;
-use crate::message_values::{BytePayload, ListPayload, MessageArguments};
+use crate::message_values::{BytePayload, CompletionContext, ListPayload, MessageArguments};
 use crate::reply::BufferReply;
 use crate::stack_pool::{FiberStack, PooledStack};
 use crate::{
@@ -20,12 +20,17 @@ thread_local! {
 #[doc(hidden)]
 pub const INVOCATION_OVERHEAD: u64 = 4352;
 
+pub(crate) enum ListReply {
+    Int(IntListReply),
+    Typed(crate::TypedListReply),
+}
+
 type InvocationResult = (
     u32,
     ScalarOutput,
     Option<Box<AotHeap>>,
     Checkpoint,
-    Option<IntListReply>,
+    Option<ListReply>,
     Option<BufferReply>,
     Option<crate::RecordReply>,
 );
@@ -76,6 +81,7 @@ pub(crate) struct ProcessEffect {
     pub target: i64,
     pub handler: usize,
     pub arguments: MessageArguments,
+    pub context: Option<Box<CompletionContext>>,
     pub callback: usize,
     pub timeout_ms: i64,
     pub lists: ListPayload,
@@ -192,58 +198,35 @@ pub(crate) fn default_stack_pool() -> Result<StackPool, String> {
     })
 }
 
-pub(crate) fn initialize(
-    entry: ScalarEntry,
-    pool: &StackPool,
-    mut heap: Option<Box<AotHeap>>,
-) -> Result<(u32, ScalarOutput, Option<Box<AotHeap>>), String> {
-    let _charge = reserve_control(pool)?;
-    let mut coroutine = new_coroutine(
-        entry,
-        0,
-        InvocationArgs::from_slice(&[], false)?,
-        wings_abi::DEFAULT_MAX_STEPS,
-        &CancellationToken::default(),
-        &PreemptionToken::default(),
-        pool.acquire()?,
-        &mut heap,
-        false,
-        ListPayload::default(),
-        &mut BytePayload::default(),
-        None,
-        [wings_abi::ValueType::Unit; 2],
-    )?;
-    match coroutine.resume(ResumeCommand::Run(u64::MAX)) {
-        CoroutineResult::Return((status, output, heap, _, _, _, _)) => Ok((status, output, heap)),
-        CoroutineResult::Yield(_) => {
-            if !matches!(
-                coroutine.resume(ResumeCommand::Cancel),
-                CoroutineResult::Return(_)
-            ) {
-                std::process::abort();
-            }
-            Err("scalar initializer unexpectedly yielded".into())
-        }
-    }
-}
+pub(crate) use abi::{initialize_direct_with_args, initialize_with_args};
 
-pub(crate) fn initialize_direct(
-    entry: ScalarEntry,
-    mut heap: Option<Box<AotHeap>>,
-) -> Result<(u32, ScalarOutput, Option<Box<AotHeap>>), String> {
+pub(crate) fn run_supervisor_start_direct(
+    process: &mut ScalarProcess,
+    handler: usize,
+    cancellation: &CancellationToken,
+    effect_call: wings_abi::EffectCall,
+    effect_data: *mut std::ffi::c_void,
+) -> Result<(), String> {
     let stack_limit = crate::native_stack::current_managed_limit()?;
+    let entry = *process
+        .module
+        .inner
+        .entries
+        .get(handler)
+        .ok_or("supervisor start handler index out of range")?;
     let mut context = ScalarContext {
-        control: &prepared::DIRECT_NEVER_YIELD,
+        control: &*cancellation.flag,
         remaining_steps: wings_abi::DEFAULT_MAX_STEPS,
         slice_remaining: u64::MAX,
         slow_path: Some(prepared::direct_unexpected_slow),
-        data: std::ptr::null_mut(),
+        data: effect_data,
         stack_limit,
         roots: std::ptr::null(),
-        heap_call: heap
+        heap_call: process
+            .heap
             .as_ref()
             .map(|_| crate::aot_heap::heap_call as wings_abi::HeapCall),
-        heap_data: heap.as_mut().map_or(std::ptr::null_mut(), |heap| {
+        heap_data: process.heap.as_mut().map_or(std::ptr::null_mut(), |heap| {
             std::ptr::from_mut(&mut **heap).cast()
         }),
         heap_slots: std::ptr::null_mut(),
@@ -253,18 +236,34 @@ pub(crate) fn initialize_direct(
         heap_inline_allocs: 0,
         _heap_pad: 0,
         heap_empty_list: 0,
-        effect_call: None,
+        effect_call: Some(effect_call),
         output: ScalarOutput::default(),
     };
     unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-    let status = unsafe { wings_abi::call_scalar_entry(entry, 0, &[], &mut context) };
+    let status = unsafe { wings_abi::call_scalar_entry(entry, process.state, &[], &mut context) };
     unsafe { AotHeap::sync_from_context_ptr(&mut context) };
     let status = if context.roots.is_null() {
         status
     } else {
         wings_abi::STATUS_INVALID_ROOT
     };
-    Ok((status, context.output, heap))
+    if let Err(err) = crate::check_status(status) {
+        if let Some(heap) = &mut process.heap {
+            heap.rollback_byte_undos();
+        }
+        process.failed = true;
+        return Err(err);
+    }
+    crate::commit_state(
+        process.module.manifest().state,
+        &mut process.heap,
+        context.output.state,
+    )?;
+    if let Some(heap) = &mut process.heap {
+        heap.commit_byte_undos();
+    }
+    process.state = context.output.state;
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -272,6 +271,7 @@ pub enum ExecutionStatus {
     Suspended,
     Complete(Option<i64>),
     CompleteList(IntListReply),
+    CompleteTypedList(crate::TypedListReply),
     CompleteBytes(BytesReply),
     CompleteString(crate::StringReply),
     CompleteRecord(crate::RecordReply),
@@ -288,6 +288,9 @@ impl ExecutionStatus {
             (Self::Complete(Some(raw)), Some(ty)) => ReplyValue::from_scalar(ty, raw).map(Some),
             (Self::CompleteList(v), Some(wings_abi::ValueType::ListRef)) => {
                 Ok(Some(ReplyValue::IntList(v)))
+            }
+            (Self::CompleteTypedList(v), Some(wings_abi::ValueType::TypedListRef(_))) => {
+                Ok(Some(ReplyValue::TypedList(v)))
             }
             (Self::CompleteBytes(v), Some(wings_abi::ValueType::BytesRef)) => {
                 Ok(Some(ReplyValue::Bytes(v)))
@@ -499,6 +502,7 @@ impl Invocation {
             lists.clone(),
             bytes,
             Some(process.module.clone()),
+            Some(handler),
             [
                 process.module.manifest().state,
                 process.module.manifest().handlers[handler]

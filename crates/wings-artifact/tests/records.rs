@@ -49,19 +49,25 @@ impl Drop for Directory {
 fn manifest() -> Manifest {
     Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         process: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         handlers: vec![Handler {
             name: "Add".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![("amount".into(), ValueType::Int)],
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         }],
         uses_heap: true,
+        supervisor: None,
     }
 }
 
@@ -193,6 +199,8 @@ fn explicit_completion_metadata_is_rejected_for_non_record_types() {
         ValueType::RequestId,
     ] {
         let mut manifest = manifest();
+        manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
+        manifest.handlers[0].reply = None;
         manifest.handlers[0].completion = Some(ty);
         rejects(&manifest, "reserved for named records");
     }
@@ -203,6 +211,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
     let base = |parameters: Vec<(String, ValueType)>| {
         let mut manifest = manifest();
         manifest.records = vec![record("Done", vec![("value".into(), ValueType::Int)])];
+        manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
         manifest.handlers[0].reply = None;
         manifest.handlers[0].parameters = parameters;
         manifest.handlers[0].completion = Some(ValueType::RecordRef(0));
@@ -235,7 +244,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 
     let mut with_reply = valid.clone();
     with_reply.handlers[0].reply = Some(ValueType::Unit);
-    rejects(&with_reply, "invalid named record completion signature");
+    rejects(&with_reply, "invalid Reply handler metadata");
 
     let mut too_short = valid.clone();
     too_short.handlers[0].parameters = vec![("id".into(), ValueType::RequestId)];
@@ -250,6 +259,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 fn source_parameters_reject_completion_handlers_and_record_free_shapes() {
     let mut on_completion = manifest();
     on_completion.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
+    on_completion.handlers[0].kind = wings_abi::HandlerKind::Reply;
     on_completion.handlers[0].reply = None;
     on_completion.handlers[0].parameters = vec![
         ("id".into(), ValueType::RequestId),
@@ -258,7 +268,7 @@ fn source_parameters_reject_completion_handlers_and_record_free_shapes() {
     ];
     on_completion.handlers[0].completion = Some(ValueType::RecordRef(0));
     on_completion.handlers[0].source_parameters = Some(vec![ValueType::RecordRef(0)]);
-    rejects(&on_completion, "invalid source parameter schema");
+    rejects(&on_completion, "invalid Reply handler metadata");
 
     let mut record_free = manifest();
     record_free.handlers[0].source_parameters = Some(vec![ValueType::Int]);
@@ -266,6 +276,7 @@ fn source_parameters_reject_completion_handlers_and_record_free_shapes() {
 
     let mut leading_scalar = manifest();
     leading_scalar.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
+    leading_scalar.handlers[0].kind = wings_abi::HandlerKind::Message;
     leading_scalar.handlers[0].parameters = vec![("left".into(), ValueType::Int)];
     leading_scalar.handlers[0].reply = None;
     leading_scalar.handlers[0].source_parameters =

@@ -13,7 +13,8 @@ actor NamedMessages {
   fn score(value: Payload) -> int {
     gc();
     if value.label.enabled {
-      value.label.text.len() + value.values.head() + value.data.at(0) + value.saved.value
+      let first = match value.values { [h, .._] => h, [] => fail("empty list") };
+      value.label.text.len() + first + value.data.at(0) + value.saved.value
     } else { 0 }
   }
 
@@ -22,13 +23,13 @@ actor NamedMessages {
   on start(length: int) -> int {
     let value = make(length);
     gc();
-    self ! store(value);
+    self.tell(store(value));
     count
   }
   on cross(length: int) -> int {
-    let target = spawn();
+    let target = spawn NamedMessages();
     let value = make(length);
-    target ! store(value);
+    target.tell(store(value));
     target.ask(query(value), timeout: 1000, then: done);
     count
   }
@@ -47,17 +48,21 @@ actor NamedMessages {
     }
   }
   on empty_value(value: Empty) { count = count + 1 }
-  on empty_message -> int { self ! empty_value(Empty()); count }
+  on empty_message -> int { self.tell(empty_value(Empty())); count }
   on published_then_fail(length: int) -> int {
-    let target = spawn();
-    target ! store(make(length));
+    let target = spawn NamedMessages();
+    target.tell(store(make(length)));
     count = 999;
     1 / 0
   }
   on too_many_bytes -> int {
-    self ! store(make(65536));
+    self.tell(store(make(65536)));
     count
   }
-  on pair(value: Lists) { count = value.first.head() + value.second.head() }
+  on pair(value: Lists) {
+    let a = match value.first { [h, .._] => h, [] => fail("empty list") };
+    let b = match value.second { [h, .._] => h, [] => fail("empty list") };
+    count = a + b
+  }
   on read -> int { gc(); count }
 }

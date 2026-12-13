@@ -90,7 +90,7 @@ impl Shared {
                     crate::HostcallError::ExecutionFailed("invalid callback handler".into())
                 })?;
             let schema = handler_id.schema();
-            if schema.is_completion()
+            if schema.is_system()
                 || schema.reply.is_some()
                 || schema.parameters.len() != 3
                 || schema.parameters[0].1 != wings_abi::ValueType::Int
@@ -426,7 +426,7 @@ impl EffectSendTarget {
                     let payload_res =
                         unsafe { crate::execution::copy_effect_payload(context, request) };
                     unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
-                    let (arguments, lists, mut bytes) = match payload_res {
+                    let (arguments, lists, mut bytes, _) = match payload_res {
                         Ok(payload) => payload,
                         Err(status) => return (status, None),
                     };
@@ -439,15 +439,17 @@ impl EffectSendTarget {
                         Err(_) => return (reject(), None),
                     };
                     let schema = handler.schema();
-                    if handler.fast_meta().is_completion()
+                    if handler.fast_meta().is_system()
                         || schema.reply.is_some()
-                        || crate::message_values::validate_message_payload(
+                        || crate::message_values::validate_message_payload_with_schemas(
                             &schema.parameters,
                             arguments.as_slice(),
                             false,
                             true,
                             &lists,
                             &bytes,
+                            &target.inner.module.manifest().records,
+                            &target.inner.module.manifest().list_schemas,
                         )
                         .is_err()
                         || target.is_stopping()

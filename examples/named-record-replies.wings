@@ -48,7 +48,7 @@ actor NamedRecordReplies {
   }
 
   on start(value: int, timeout: int, cancel: bool, fail: bool) -> int {
-    let target = if cancel { self } else { spawn() }
+    let target = if cancel { self } else { spawn NamedRecordReplies() }
     let pending = if fail {
       target.ask(fail, timeout: timeout, then: done)
     } else {
@@ -63,7 +63,8 @@ actor NamedRecordReplies {
     gc()
     count = match res {
       Reply::Ok(result) => {
-        result.key + result.detail.label.len() + result.detail.values.head() +
+        let first = match result.detail.values { [h, .._] => h, [] => fail("empty list") }
+        result.key + result.detail.label.len() + first +
           result.detail.bytes.at(0) + result.detail.saved.value +
           if result.detail.accepted { 1 } else { 0 }
       }

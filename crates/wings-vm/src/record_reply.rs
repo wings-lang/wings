@@ -214,6 +214,9 @@ impl RecordReply {
                 .copy_from_slice(&payload.arguments[..payload.count]);
             result.lists = payload.lists.clone();
             result.lists.mask <<= offset;
+            if let Some(typed) = result.lists.typed.as_mut() {
+                **typed = typed.shift(offset);
+            }
             result.bytes = BytePayload::record_completion(
                 reply.clone(),
                 payload.bytes.mask << offset,
@@ -223,7 +226,7 @@ impl RecordReply {
             for (index, ty) in expansion.fields[..expansion.count].iter().enumerate() {
                 let bit = 1u64 << (index + offset);
                 match ty {
-                    ValueType::ListRef => {
+                    ValueType::ListRef | ValueType::TypedListRef(_) => {
                         result.lists.mask |= bit;
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
@@ -237,7 +240,7 @@ impl RecordReply {
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
                     ValueType::Int | ValueType::Bool | ValueType::Unit | ValueType::Pid => {}
-                    ValueType::RecordRef(_) | ValueType::RequestId => {
+                    ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
                         return Err("invalid record completion leaf type".into());
                     }
                 }
@@ -278,7 +281,10 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
                 let text = std::str::from_utf8(values).ok()?;
                 return Some(MessageValue::String(text));
             }
-            ValueType::RecordRef(_) | ValueType::RequestId => {
+            ValueType::TypedListRef(_)
+            | ValueType::RecordRef(_)
+            | ValueType::RequestId
+            | ValueType::MapRef => {
                 return None;
             }
         };
@@ -307,11 +313,37 @@ impl PartialEq for RecordReply {
                         self.inner.payload.lists.values[ls..ls + ll]
                             == other.inner.payload.lists.values[rs..rs + rl]
                     }
+                    ValueType::TypedListRef(_) => {
+                        let l = self
+                            .inner
+                            .payload
+                            .lists
+                            .typed
+                            .as_ref()
+                            .and_then(|t| t.get(idx));
+                        let r = other
+                            .inner
+                            .payload
+                            .lists
+                            .typed
+                            .as_ref()
+                            .and_then(|t| t.get(idx));
+                        match (l, r) {
+                            (Some(lv), Some(rv)) => lv == rv,
+                            (None, None) => {
+                                let (ls, ll) = ListPayload::segment(left);
+                                let (rs, rl) = ListPayload::segment(right);
+                                self.inner.payload.lists.values[ls..ls + ll]
+                                    == other.inner.payload.lists.values[rs..rs + rl]
+                            }
+                            _ => false,
+                        }
+                    }
                     ValueType::BytesRef | ValueType::StringRef => {
                         self.inner.payload.bytes.segment_slice(idx, left)
                             == other.inner.payload.bytes.segment_slice(idx, right)
                     }
-                    ValueType::RecordRef(_) | ValueType::RequestId => false,
+                    ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => false,
                 }
             })
     }
@@ -340,7 +372,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
     for (index, ty) in expansion.fields[..expansion.count].iter().enumerate() {
         let bit = 1u64 << index;
         match ty {
-            ValueType::ListRef => list_mask |= bit,
+            ValueType::ListRef | ValueType::TypedListRef(_) => list_mask |= bit,
             ValueType::BytesRef => bytes_mask |= bit,
             ValueType::StringRef => {
                 bytes_mask |= bit;
@@ -356,7 +388,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
                     return Err("record reply scalar leaf is invalid".into());
                 }
             }
-            ValueType::RecordRef(_) | ValueType::RequestId => {
+            ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
                 return Err("invalid record reply leaf type".into());
             }
         }

@@ -53,19 +53,25 @@ impl Drop for Directory {
 fn actor(name: &str) -> Manifest {
     Manifest {
         records: Vec::new(),
+        list_schemas: Vec::new(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         process: name.into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
         handlers: vec![Handler {
             name: "Step".into(),
+            kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
             reply: None,
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
         }],
         uses_heap: true,
+        supervisor: None,
     }
 }
 

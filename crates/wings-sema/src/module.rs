@@ -39,10 +39,13 @@ impl ModuleAnalysis {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportKind {
+    Const(usize),
+    TypeAlias(usize),
     Struct(usize),
     Enum(usize),
     Function(usize),
     Actor(usize),
+    Supervisor(usize),
 }
 
 struct LoadedModule {
@@ -94,9 +97,12 @@ where
         else {
             continue;
         };
+        let local_const_count = module.parsed.program.consts.len();
+        let local_type_alias_count = module.parsed.program.type_aliases.len();
         let local_struct_count = module.parsed.program.structs.len();
         let local_enum_count = module.parsed.program.enums.len();
         let local_actor_count = module.parsed.program.actors.len();
+        let local_supervisor_count = module.parsed.program.supervisors.len();
         let local_fn_count = module.parsed.program.functions.len();
         let file_len = module.text.len();
         let analysis = crate::analyze_module_parsed(
@@ -106,10 +112,13 @@ where
             },
             file_len,
             local_actor_count,
+            local_supervisor_count,
             local_fn_count,
             crate::ModuleVisibility {
                 local_struct_count,
                 local_enum_count,
+                local_const_count,
+                local_type_alias_count,
                 layout_only_names,
             },
             sources,
@@ -298,6 +307,20 @@ impl LoaderState {
 
 fn collect_exports(program: &Program) -> HashMap<String, (ExportKind, bool, Span)> {
     let mut exports = HashMap::new();
+    for (index, decl) in program.consts.iter().enumerate() {
+        exports.entry(decl.name.text.clone()).or_insert((
+            ExportKind::Const(index),
+            decl.is_pub,
+            decl.name.span,
+        ));
+    }
+    for (index, decl) in program.type_aliases.iter().enumerate() {
+        exports.entry(decl.name.text.clone()).or_insert((
+            ExportKind::TypeAlias(index),
+            decl.is_pub,
+            decl.name.span,
+        ));
+    }
     for (index, decl) in program.structs.iter().enumerate() {
         exports.entry(decl.name.text.clone()).or_insert((
             ExportKind::Struct(index),
@@ -324,6 +347,13 @@ fn collect_exports(program: &Program) -> HashMap<String, (ExportKind, bool, Span
             ExportKind::Actor(index),
             actor.is_pub,
             actor.name.span,
+        ));
+    }
+    for (index, sup) in program.supervisors.iter().enumerate() {
+        exports.entry(sup.name.text.clone()).or_insert((
+            ExportKind::Supervisor(index),
+            sup.is_pub,
+            sup.name.span,
         ));
     }
     exports
@@ -386,6 +416,34 @@ fn merge_and_analyze(
             continue;
         };
         let source = module.source;
+        for decl in &module.parsed.program.consts {
+            if record_unique_item(
+                &decl.name.text,
+                decl.name.span,
+                path,
+                &mut seen_names,
+                diagnostics,
+            ) {
+                merged.consts.push(decl.clone());
+                sources.consts.push(source);
+            } else {
+                has_collision = true;
+            }
+        }
+        for decl in &module.parsed.program.type_aliases {
+            if record_unique_item(
+                &decl.name.text,
+                decl.name.span,
+                path,
+                &mut seen_names,
+                diagnostics,
+            ) {
+                merged.type_aliases.push(decl.clone());
+                sources.type_aliases.push(source);
+            } else {
+                has_collision = true;
+            }
+        }
         for decl in &module.parsed.program.structs {
             if record_unique_item(
                 &decl.name.text,
@@ -441,6 +499,20 @@ fn merge_and_analyze(
                 sources
                     .actor_functions
                     .push(vec![source; actor.functions.len()]);
+            } else {
+                has_collision = true;
+            }
+        }
+        for sup in &module.parsed.program.supervisors {
+            if record_unique_item(
+                &sup.name.text,
+                sup.name.span,
+                path,
+                &mut seen_names,
+                diagnostics,
+            ) {
+                merged.supervisors.push(sup.clone());
+                sources.supervisors.push(source);
             } else {
                 has_collision = true;
             }

@@ -5,7 +5,7 @@ actor TypedIngress {
   on store(text: str, blob: bytes, numbers: [int], item: Boxed, flag: bool, unit: ()) {
     gc()
     saved = text.len() * 1000000 + blob.len() + item.value +
-      if numbers.is_empty() { 0 } else { numbers.head() } +
+      match numbers { [h, .._] => h, [] => 0 } +
       if flag { 1 } else { 0 }
     gc()
   }
@@ -13,7 +13,7 @@ actor TypedIngress {
   on compute(text: str, blob: bytes, numbers: [int], item: Boxed, flag: bool, unit: ()) -> int {
     gc()
     saved = text.len() * 1000000 + blob.len() + item.value +
-      if numbers.is_empty() { 0 } else { numbers.head() } +
+      match numbers { [h, .._] => h, [] => 0 } +
       if flag { 1 } else { 0 }
     gc()
     saved

@@ -1,7 +1,7 @@
 actor RequestEvents {
   state count = 0
   on start(timeout: int, cancel: bool, fail: bool) -> int {
-    let child = spawn();
+    let child = spawn RequestEvents();
     let id = child.ask(compute(7, fail), timeout: timeout, then: completed);
     if cancel { id.cancel() };
     count = 9;

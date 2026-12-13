@@ -17,6 +17,12 @@ impl Checker {
             self.optional_expr_types
                 .insert((expression.span.start, expression.span.end), ty.clone());
         }
+        if let Type::Map(ref k, ref v) = ty {
+            self.map_types.insert(
+                (expression.span.start, expression.span.end),
+                (k.as_ref().clone(), v.as_ref().clone()),
+            );
+        }
         // Branching expressions (`if`, `match`, `if let`, `??`) that join a
         // concrete `Reply<T>` arm with an unconstrained constructor like
         // `Reply::Timeout` need the joined schema at lowering time so every
@@ -54,7 +60,7 @@ impl Checker {
             ExprKind::Unit => Type::Unit,
             ExprKind::Null => Type::Null,
             ExprKind::SelfPid => {
-                if !self.effects_allowed {
+                if !self.effects_allowed && !self.in_supervisor_child_arg {
                     self.error(
                         "T018",
                         "'self' is only supported in handlers",
@@ -65,46 +71,17 @@ impl Checker {
                 // the typed pid instead of erasing into bare `pid`.
                 Type::ActorPid(self.current_actor.clone())
             }
-            ExprKind::Spawn(target_actor) => {
-                if !self.effects_allowed {
-                    self.error(
-                        "T018",
-                        "'spawn()' is only supported in handlers",
-                        expression.span,
-                    );
-                }
-                match target_actor {
-                    None => Type::ActorPid(self.current_actor.clone()),
-                    Some(actor_name) => {
-                        if actor_name.text.is_empty() {
-                            Type::Unknown
-                        } else if let Some(&sym) = self
-                            .actor_symbols
-                            .get(&actor_name.text)
-                            .filter(|_| self.type_name_visible(&actor_name.text))
-                        {
-                            self.references.push(Reference {
-                                span: actor_name.span,
-                                symbol: sym,
-                            });
-                            Type::ActorPid(actor_name.text.clone())
-                        } else {
-                            self.error(
-                                "T002",
-                                format!("unknown actor '{}'", actor_name.text),
-                                actor_name.span,
-                            );
-                            Type::Unknown
-                        }
-                    }
-                }
-            }
+            ExprKind::Spawn {
+                actor: actor_name,
+                arguments,
+            } => self.check_spawn_expr(actor_name, arguments, expression.span, scope),
             ExprKind::Name(name) => self
                 .resolve(name, scope)
                 .map_or(Type::Unknown, |symbol| self.symbols[symbol].ty.clone()),
             ExprKind::List { elements, tail } => {
                 self.check_list_literal(elements, tail.as_deref(), expression.span, scope)
             }
+            ExprKind::Map(entries) => self.check_map_literal(entries, expression.span, scope),
             ExprKind::StructInit { name, base, fields } => {
                 let Some((sym, schema)) = self
                     .structs
@@ -223,6 +200,16 @@ impl Checker {
                 {
                     return ty;
                 }
+                if let Some(ty) = self.check_map_method(
+                    &recv_ty,
+                    receiver.span,
+                    method,
+                    arguments,
+                    &arg_types,
+                    expression.span,
+                ) {
+                    return ty;
+                }
                 let signature: Option<(&[Type], Type)> = match (&recv_ty, method.text.as_str()) {
                     (Type::Int, "to_str") => Some((&[], Type::String)),
                     (Type::Bool, "to_str") => Some((&[], Type::String)),
@@ -232,13 +219,13 @@ impl Checker {
                     (Type::Bytes, "set") => Some((&[Type::Int, Type::Int], Type::Bytes)),
                     (Type::Bytes, "i64_at") => Some((&[Type::Int], Type::Int)),
                     (Type::Bytes, "set_i64") => Some((&[Type::Int, Type::Int], Type::Bytes)),
+                    (Type::Bytes, "slice") => Some((&[Type::Int, Type::Int], Type::Bytes)),
                     (Type::Bytes, "to_str") => Some((&[], Type::String)),
                     (Type::String, "len") => Some((&[], Type::Int)),
                     (Type::String, "is_empty") => Some((&[], Type::Bool)),
                     (Type::String, "at") => Some((&[Type::Int], Type::Int)),
                     (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
                     (Type::String, "bytes") => Some((&[], Type::Bytes)),
-                    (Type::Optional(_) | Type::Null, "is_null") => Some((&[], Type::Bool)),
                     (Type::RequestId, "cancel") => {
                         if !self.effects_allowed {
                             self.error(
@@ -415,6 +402,11 @@ impl Checker {
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match(scrutinee, arms, expression.span, scope)
             }
+            ExprKind::Return(value) => {
+                self.check_return_expr(value.as_deref(), expression.span, scope)
+            }
+            ExprKind::Break => self.check_loop_jump("break", expression.span),
+            ExprKind::Continue => self.check_loop_jump("continue", expression.span),
             ExprKind::Negate(value) => {
                 let actual = self.expression(value, scope);
                 self.require(&actual, &Type::Int, value.span);
@@ -512,8 +504,9 @@ impl Checker {
                                     | Type::Reply(_)
                                     | Type::List(_)
                                     | Type::EmptyList
+                                    | Type::Map(_, _)
+                                    | Type::EmptyMap
                                     | Type::Bytes
-                                    | Type::RequestId
                             ) || matches!(
                                 ty,
                                 Type::Optional(inner)
@@ -538,6 +531,13 @@ impl Checker {
                         && right_type == Type::String
                     {
                         Type::String
+                    } else if left_type == Type::Bytes {
+                        self.require(&right_type, &Type::Bytes, right.span);
+                        Type::Bytes
+                    } else if matches!(left_type, Type::Unknown | Type::Never)
+                        && right_type == Type::Bytes
+                    {
+                        Type::Bytes
                     } else if left_type == Type::Unknown && right_type == Type::Unknown {
                         Type::Unknown
                     } else if left_type == Type::Never && right_type == Type::Never {
@@ -559,7 +559,12 @@ impl Checker {
                 BinaryOperator::Subtract
                 | BinaryOperator::Multiply
                 | BinaryOperator::Divide
-                | BinaryOperator::Remainder => {
+                | BinaryOperator::Remainder
+                | BinaryOperator::BitAnd
+                | BinaryOperator::BitOr
+                | BinaryOperator::BitXor
+                | BinaryOperator::Shl
+                | BinaryOperator::Shr => {
                     self.require(&left_type, &Type::Int, left_span);
                     self.require(&right_type, &Type::Int, right.span);
                     Type::Int

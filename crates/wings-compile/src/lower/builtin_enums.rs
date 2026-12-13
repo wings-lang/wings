@@ -2,58 +2,72 @@ use super::*;
 
 pub(super) struct HandlerParamBridge {
     pub(super) source_parameters: Vec<(String, ValueType)>,
+    pub(super) context_types: Vec<ValueType>,
     pub(super) reply_bridge: Option<(String, ValueType)>,
     pub(super) monitor_bridge: Option<String>,
 }
 
 pub(super) fn resolve_handler_params(
     signature: &wings_sema::HandlerSignature,
-    is_monitor: bool,
     records: &mut Vec<wings_abi::RecordSchema>,
+    list_schemas: &mut Vec<ValueType>,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<HandlerParamBridge, String> {
     let mut reply_bridge = None;
     let mut monitor_bridge = None;
-    let source_parameters = if signature.is_reply && signature.parameters.len() == 2 {
-        let Type::Reply(inner) = &signature.parameters[1].1 else {
-            return Err("on reply handler requires Reply<T> second parameter".into());
-        };
-        let inner_vty = schema::sema_type_to_value_type_mut(inner, records, opt_schemas)?;
-        let res_name = positional_parameter_name(&signature.parameters[1].0, 1);
-        reply_bridge = Some((res_name, inner_vty));
-        vec![
-            (
-                positional_parameter_name(&signature.parameters[0].0, 0),
-                ValueType::RequestId,
-            ),
-            ("$status".to_owned(), ValueType::Int),
-            ("$value".to_owned(), inner_vty),
-        ]
-    } else if is_monitor && signature.parameters.len() == 2 {
-        let reason_name = positional_parameter_name(&signature.parameters[1].0, 1);
-        monitor_bridge = Some(reason_name);
-        vec![
-            (
-                positional_parameter_name(&signature.parameters[0].0, 0),
-                ValueType::Pid,
-            ),
-            ("$reason_code".to_owned(), ValueType::Int),
-        ]
-    } else {
-        signature
+    let mut context_types = Vec::new();
+    let source_parameters = match signature.kind {
+        wings_sema::HandlerKind::Reply if signature.parameters.len() >= 2 => {
+            let last = signature.parameters.len() - 1;
+            let Type::Reply(inner) = &signature.parameters[last].1 else {
+                return Err("on reply handler requires Reply<T> final parameter".into());
+            };
+            let inner_vty =
+                schema::sema_type_to_value_type_mut(inner, records, list_schemas, opt_schemas)?;
+            let res_name = positional_parameter_name(&signature.parameters[last].0, last);
+            reply_bridge = Some((res_name, inner_vty));
+            let mut params = vec![
+                (
+                    positional_parameter_name(&signature.parameters[0].0, 0),
+                    ValueType::RequestId,
+                ),
+                ("$status".to_owned(), ValueType::Int),
+                ("$value".to_owned(), inner_vty),
+            ];
+            for (index, (name, ty)) in signature.parameters[1..last].iter().enumerate() {
+                let ctx_vty =
+                    schema::sema_type_to_value_type_mut(ty, records, list_schemas, opt_schemas)?;
+                context_types.push(ctx_vty);
+                params.push((positional_parameter_name(name, index + 1), ctx_vty));
+            }
+            params
+        }
+        wings_sema::HandlerKind::Down if signature.parameters.len() == 2 => {
+            let reason_name = positional_parameter_name(&signature.parameters[1].0, 1);
+            monitor_bridge = Some(reason_name);
+            vec![
+                (
+                    positional_parameter_name(&signature.parameters[0].0, 0),
+                    ValueType::Pid,
+                ),
+                ("$reason_code".to_owned(), ValueType::Int),
+            ]
+        }
+        _ => signature
             .parameters
             .iter()
             .enumerate()
             .map(|(index, (name, ty))| {
                 Ok((
                     positional_parameter_name(name, index),
-                    schema::sema_type_to_value_type_mut(ty, records, opt_schemas)?,
+                    schema::sema_type_to_value_type_mut(ty, records, list_schemas, opt_schemas)?,
                 ))
             })
-            .collect::<Result<Vec<_>, String>>()?
+            .collect::<Result<Vec<_>, String>>()?,
     };
     Ok(HandlerParamBridge {
         source_parameters,
+        context_types,
         reply_bridge,
         monitor_bridge,
     })

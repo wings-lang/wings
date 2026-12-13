@@ -5,9 +5,14 @@ impl Lowerer<'_> {
         if self.expression_depth == 256 {
             return Err("expanded expression depth exceeds 256".into());
         }
+        let prev_map_flags = self.expected_map_flags;
+        if let Ok((k, v)) = self.resolve_map_span(expression.span) {
+            self.expected_map_flags = Some(Self::map_flags(k, v));
+        }
         self.expression_depth += 1;
         let result = self.expression_inner(expression);
         self.expression_depth -= 1;
+        self.expected_map_flags = prev_map_flags;
         result
     }
 
@@ -32,41 +37,71 @@ impl Lowerer<'_> {
                 Ok(reg)
             }
             ExprKind::SelfPid => self.push(ValueType::Pid, Operation::SelfPid),
-            ExprKind::Spawn(target_actor) => match target_actor {
-                None => self.push(ValueType::Pid, Operation::SpawnSelf),
-                Some(name) if name.text == self.actor_name => {
-                    self.push(ValueType::Pid, Operation::SpawnSelf)
-                }
-                Some(name) => {
+            ExprKind::Spawn { actor, arguments } => {
+                let arg_regs: Vec<Register> = arguments
+                    .iter()
+                    .map(|a| self.expression(a))
+                    .collect::<Result<_, _>>()?;
+                let mut flattened = self.message_arguments(arg_regs)?;
+                if actor.text == self.actor_name {
+                    for (reg, expected_ty) in
+                        flattened.iter_mut().zip(&self.init_param_types.clone())
+                    {
+                        *reg = self.coerce_value(*reg, *expected_ty)?;
+                    }
+                    self.push(
+                        ValueType::Pid,
+                        Operation::SpawnSelf {
+                            arguments: flattened,
+                        },
+                    )
+                } else {
                     let idx = self
                         .external_actors
                         .iter()
-                        .position(|ext| ext.name == name.text)
+                        .position(|ext| ext.name == actor.text)
                         .ok_or_else(|| {
                             format!(
                                 "cross-actor spawn('{}') requires multi-actor build ('wings-compile build-app')",
-                                name.text
+                                actor.text
                             )
                         })?;
-                    self.push(ValueType::Pid, Operation::SpawnActor(idx))
+                    self.push(
+                        ValueType::Pid,
+                        Operation::SpawnActor {
+                            actor: idx,
+                            arguments: flattened,
+                        },
+                    )
                 }
-            },
-            ExprKind::Name(name) => Ok(self.bindings[&name.text]),
+            }
+            ExprKind::Name(name) => self.lower_name_expr(name),
+            ExprKind::Map(entries) => self.lower_map_literal(entries, expression.span),
             ExprKind::List { elements, tail } => {
-                let elem_vty = if elements.is_empty() {
-                    ValueType::Int
-                } else {
-                    self.resolve_list_elem_span(expression.span)?
-                };
+                let elem_vty = self.resolve_list_elem_span(expression.span)?;
                 let mut elem_regs = Vec::with_capacity(elements.len());
                 for elem in elements {
                     let reg = self.expression(elem)?;
                     elem_regs.push(self.coerce_value(reg, elem_vty)?);
                 }
-                let mut acc = match tail {
-                    Some(tail_expr) => self.expression(tail_expr)?,
-                    None => self.push(ValueType::ListRef, Operation::EmptyInts)?,
+                let list_ty = if let Some(tail_expr) = tail {
+                    let tail_reg = self.expression(tail_expr)?;
+                    let ty = self.instructions[tail_reg].ty;
+                    let mut acc = tail_reg;
+                    let is_ref = elem_vty.is_reference();
+                    for &elem in elem_regs.iter().rev() {
+                        let op = if is_ref {
+                            Operation::PrependRef(elem, acc)
+                        } else {
+                            Operation::PrependInt(elem, acc)
+                        };
+                        acc = self.push(ty, op)?;
+                    }
+                    return Ok(acc);
+                } else {
+                    schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?
                 };
+                let mut acc = self.push(list_ty, Operation::EmptyInts)?;
                 let is_ref = elem_vty.is_reference();
                 for &elem in elem_regs.iter().rev() {
                     let op = if is_ref {
@@ -74,7 +109,7 @@ impl Lowerer<'_> {
                     } else {
                         Operation::PrependInt(elem, acc)
                     };
-                    acc = self.push(ValueType::ListRef, op)?;
+                    acc = self.push(list_ty, op)?;
                 }
                 Ok(acc)
             }
@@ -240,36 +275,20 @@ impl Lowerer<'_> {
                     (ValueType::Bool, "to_str") => {
                         self.push(ValueType::StringRef, Operation::BoolToString(recv))
                     }
-                    (ValueType::ListRef, "is_empty") => {
+                    (ty, "is_empty") if ty.is_list() => {
                         self.push(ValueType::Bool, Operation::IsEmptyInts(recv))
                     }
-                    (ValueType::ListRef, "head") => {
+                    (ty, "push") if ty.is_list() => {
                         let elem_vty = self.resolve_list_elem_span(expression.span)?;
-                        let op = if elem_vty.is_reference() {
-                            Operation::HeadRef(recv)
-                        } else {
-                            Operation::HeadInt(recv)
-                        };
-                        self.push(elem_vty, op)
-                    }
-                    (ValueType::ListRef, "tail") => {
-                        let elem_vty = self.resolve_list_elem_span(expression.span)?;
-                        let op = if elem_vty.is_reference() {
-                            Operation::TailRefs(recv)
-                        } else {
-                            Operation::TailInts(recv)
-                        };
-                        self.push(ValueType::ListRef, op)
-                    }
-                    (ValueType::ListRef, "push") => {
-                        let elem_vty = self.resolve_list_elem_span(expression.span)?;
+                        let list_ty = schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?;
+                        let recv_reg = self.coerce_value(recv, list_ty)?;
                         let elem_reg = self.coerce_value(args[0], elem_vty)?;
                         let op = if elem_vty.is_reference() {
-                            Operation::PrependRef(elem_reg, recv)
+                            Operation::PrependRef(elem_reg, recv_reg)
                         } else {
-                            Operation::PrependInt(elem_reg, recv)
+                            Operation::PrependInt(elem_reg, recv_reg)
                         };
-                        self.push(ValueType::ListRef, op)
+                        self.push(list_ty, op)
                     }
                     (ValueType::BytesRef, "len") => {
                         self.push(ValueType::Int, Operation::BytesLen(recv))
@@ -296,6 +315,13 @@ impl Lowerer<'_> {
                         ValueType::BytesRef,
                         Operation::ReplaceI64Be([recv, args[0], args[1]]),
                     ),
+                    (ValueType::BytesRef, "slice") => self.push(
+                        ValueType::BytesRef,
+                        Operation::BytesSlice([recv, args[0], args[1]]),
+                    ),
+                    (ValueType::MapRef, method_name) => {
+                        self.lower_map_method(recv, method_name, &args, expression.span)
+                    }
                     (ValueType::BytesRef, "to_str") => {
                         self.push(ValueType::StringRef, Operation::StringFromBytes(recv))
                     }
@@ -320,7 +346,6 @@ impl Lowerer<'_> {
                     (ValueType::StringRef, "bytes") => {
                         self.push(ValueType::BytesRef, Operation::StringBytes(recv))
                     }
-                    (_, "is_null") => self.lower_opt_is_null(recv),
                     (ValueType::RequestId, "cancel") => {
                         self.push(ValueType::Unit, Operation::CancelRequest(recv))
                     }
@@ -461,15 +486,49 @@ impl Lowerer<'_> {
                 )
             }
             ExprKind::IfLet {
-                binding,
+                pattern,
                 value,
                 then_branch,
                 else_branch,
-            } => self.lower_if_let_expr(binding, value, then_branch, else_branch, expression.span),
+            } => self.lower_if_let_expr(pattern, value, then_branch, else_branch, expression.span),
             ExprKind::Match { scrutinee, arms } => {
                 let expected_opt = self.resolve_branch_target_span(expression.span)?;
                 let scrut = self.expression(scrutinee)?;
                 self.lower_match_arms(scrut, arms, expected_opt)
+            }
+            ExprKind::Return(value) => {
+                let reply_ty = self
+                    .return_reply_ty
+                    .ok_or("return is only allowed inside a function or handler")?;
+                let reply_reg = match value {
+                    Some(expr) => {
+                        let r = self.expression(expr)?;
+                        self.coerce_value(r, reply_ty)?
+                    }
+                    None => self.push(ValueType::Unit, Operation::Constant(0))?,
+                };
+                let state_reg = self.build_current_state()?;
+                let reg = self.push(
+                    ValueType::Unit,
+                    Operation::Return {
+                        state: state_reg,
+                        reply: reply_reg,
+                    },
+                )?;
+                self.diverging.insert(reg);
+                Ok(reg)
+            }
+            ExprKind::Break => {
+                let values = self.collect_loop_jump_values()?;
+                let reg = self.push(ValueType::Unit, Operation::Break(values))?;
+                self.diverging.insert(reg);
+                Ok(reg)
+            }
+            ExprKind::Continue => {
+                let values = self.collect_loop_jump_values()?;
+                let reg = self.push(ValueType::Unit, Operation::Continue(values))?;
+                self.diverging.insert(reg);
+                Ok(reg)
             }
             ExprKind::Binary {
                 operator,

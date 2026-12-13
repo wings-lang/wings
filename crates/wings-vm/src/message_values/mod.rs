@@ -1,8 +1,11 @@
 mod bytes;
 #[cfg(test)]
 mod tests;
+pub(crate) mod typed_list;
 
 pub(crate) use bytes::{BytePayload, SharedSegment};
+pub use typed_list::TypedListReply;
+pub(crate) use typed_list::{MAX_TYPED_LIST_NODES, TypedListPayload, TypedValue};
 
 use wings_abi::ValueType;
 
@@ -105,13 +108,49 @@ pub(crate) fn validate_scalar_arguments(
     Ok(())
 }
 
-pub(crate) fn validate_message_payload(
+pub(crate) struct CompletionContext {
+    pub(crate) arguments: MessageArguments,
+    pub(crate) bytes: BytePayload,
+}
+
+pub(crate) fn validate_context_payload(
+    types: &[ValueType],
+    arguments: &[i64],
+    bytes: &BytePayload,
+) -> Result<(), &'static str> {
+    if arguments.len() != types.len() || arguments.len() > MAX_ARGUMENTS {
+        return Err("completion context argument count mismatch");
+    }
+    let mut expected_bytes = 0u64;
+    let mut expected_strings = 0u64;
+    for (index, (value, ty)) in arguments.iter().zip(types).enumerate() {
+        match ty {
+            ValueType::BytesRef => expected_bytes |= 1u64 << index,
+            ValueType::StringRef => {
+                expected_bytes |= 1u64 << index;
+                expected_strings |= 1u64 << index;
+            }
+            ValueType::Pid if *value >= 0 => {}
+            ValueType::Int | ValueType::Bool if ty.accepts(*value) => {}
+            _ => return Err("completion context argument mismatch"),
+        }
+    }
+    if !bytes.valid(arguments, expected_bytes) || bytes.string_mask != expected_strings {
+        return Err("completion context reference payload mismatch");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_message_payload_with_schemas(
     parameters: &[(String, ValueType)],
     arguments: &[i64],
     system: bool,
     allow_pid: bool,
     lists: &ListPayload,
     bytes: &BytePayload,
+    records: &[wings_abi::RecordSchema],
+    list_schemas: &[ValueType],
 ) -> Result<(), &'static str> {
     if arguments.len() != parameters.len() || arguments.len() > MAX_ARGUMENTS {
         return Err("handler argument count mismatch");
@@ -121,7 +160,7 @@ pub(crate) fn validate_message_payload(
     let mut expected_strings = 0u64;
     for (index, (value, (_, ty))) in arguments.iter().zip(parameters).enumerate() {
         match ty {
-            ValueType::ListRef => expected_list |= 1u64 << index,
+            ValueType::ListRef | ValueType::TypedListRef(_) => expected_list |= 1u64 << index,
             ValueType::BytesRef => expected_bytes |= 1u64 << index,
             ValueType::StringRef => {
                 expected_bytes |= 1u64 << index;
@@ -138,6 +177,47 @@ pub(crate) fn validate_message_payload(
         || bytes.string_mask != expected_strings
     {
         return Err("reference payload mismatch");
+    }
+    if expected_list != 0 {
+        let mut nodes = 0usize;
+        let mut total_bytes = 0usize;
+        for (index, (value, (_, ty))) in arguments.iter().zip(parameters).enumerate() {
+            if !ty.is_list() {
+                continue;
+            }
+            if let Some(typed) = lists.typed.as_ref().and_then(|t| t.get(index)) {
+                typed.validate_against(
+                    *ty,
+                    records,
+                    list_schemas,
+                    0,
+                    &mut nodes,
+                    &mut total_bytes,
+                )?;
+            } else if let ValueType::TypedListRef(schema_idx) = *ty {
+                let (start, length) = ListPayload::segment(*value);
+                if length > 0 {
+                    let Some(&elem_ty) = list_schemas.get(usize::from(schema_idx)) else {
+                        return Err("invalid typed list schema");
+                    };
+                    if elem_ty.is_reference() {
+                        return Err("reference payload mismatch");
+                    }
+                    for &v in &lists.values[start..start + length] {
+                        let ok = match elem_ty {
+                            ValueType::Int => true,
+                            ValueType::Bool => matches!(v, 0 | 1),
+                            ValueType::Unit => v == 0,
+                            ValueType::Pid => v >= 0,
+                            _ => false,
+                        };
+                        if !ok {
+                            return Err("scalar argument mismatch");
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -236,6 +316,7 @@ impl std::ops::Deref for ListValues {
 pub(crate) struct ListPayload {
     pub mask: u64,
     pub values: ListValues,
+    pub typed: Option<Box<TypedListPayload>>,
 }
 
 impl ListPayload {
@@ -247,6 +328,7 @@ impl ListPayload {
                 overflow: None,
                 len: 0,
             },
+            typed: None,
         };
         &EMPTY
     }
@@ -256,7 +338,7 @@ impl ListPayload {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.values.len == 0
+        self.values.len == 0 && self.typed.as_ref().is_none_or(|t| t.is_empty())
     }
 
     pub(crate) fn overflow_bytes(&self) -> u64 {
@@ -275,9 +357,17 @@ impl ListPayload {
         {
             return false;
         }
+        let typed_mask = self.typed.as_ref().map_or(0, |t| t.mask());
+        if (typed_mask & !self.mask) != 0 {
+            return false;
+        }
         let mut cursor = 0;
         for (index, argument) in arguments.iter().enumerate() {
-            if self.mask & (1u64 << index) != 0 {
+            let bit = 1u64 << index;
+            if self.mask & bit != 0 {
+                if typed_mask & bit != 0 {
+                    continue;
+                }
                 let (start, length) = Self::segment(*argument);
                 if start != cursor || length > self.len() - cursor {
                     return false;

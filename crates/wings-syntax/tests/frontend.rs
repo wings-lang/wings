@@ -181,7 +181,7 @@ fn shape(expression: &Expr) -> String {
         } => {
             let args: Vec<_> = arguments.iter().map(shape).collect();
             format!(
-                "({} ! {}({}))",
+                "{}.tell({}({}))",
                 shape(target),
                 message.text,
                 args.join(", ")
@@ -198,6 +198,11 @@ fn shape(expression: &Expr) -> String {
                 BinaryOperator::Multiply => "*",
                 BinaryOperator::Divide => "/",
                 BinaryOperator::Remainder => "%",
+                BinaryOperator::BitAnd => "&",
+                BinaryOperator::BitOr => "|",
+                BinaryOperator::BitXor => "^",
+                BinaryOperator::Shl => "<<",
+                BinaryOperator::Shr => ">>",
                 BinaryOperator::Equal => "==",
                 BinaryOperator::NotEqual => "!=",
                 BinaryOperator::Less => "<",
@@ -281,9 +286,9 @@ fn actor_send_ask_and_reply_handlers_parse_cleanly() {
         actor Messenger {
           state count = 0
           on start(timeout: int) -> req {
-            let child = spawn()
-            child ! notify(1, 2)
-            self ! ping
+            let child = spawn Messenger()
+            child.tell(notify(1, 2))
+            self.tell(ping)
             child.ask(compute(7), timeout: timeout, then: on_done)
           }
           on notify(a: int, b: int) => count = a + b
@@ -298,8 +303,9 @@ fn actor_send_ask_and_reply_handlers_parse_cleanly() {
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let handlers = &parsed.program.actors[0].handlers;
     assert_eq!(handlers.len(), 5);
-    assert!(!handlers[0].is_reply);
-    assert!(handlers[4].is_reply);
+    assert_eq!(handlers[0].kind, wings_syntax::ast::HandlerKind::Request);
+    assert_eq!(handlers[1].kind, wings_syntax::ast::HandlerKind::Message);
+    assert_eq!(handlers[4].kind, wings_syntax::ast::HandlerKind::Reply);
     assert!(matches!(
         handlers[0].body.tail.as_ref().unwrap().kind,
         ExprKind::Ask { .. }
@@ -401,7 +407,7 @@ fn arithmetic_logic_pipeline_precedence_and_associativity_are_structural() {
         ("!a && b || c", "(((!a) && b) || c)"),
         ("1 + 2 == 3 && 4 < 5", "(((1 + 2) == 3) && (4 < 5))"),
         ("x |> f |> g(2)", "g(f(x), 2)"),
-        ("p ! msg(1 + 2)", "(p ! msg((1 + 2)))"),
+        ("p.tell(msg(1 + 2))", "p.tell(msg((1 + 2)))"),
     ] {
         assert_eq!(shape(&expression(text)), expected, "{text}");
     }

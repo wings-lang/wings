@@ -14,6 +14,16 @@ pub(super) fn collect_assigned_block(
                     local_shadow.insert(name.text.clone());
                 }
             }
+            Statement::LetElse {
+                pattern,
+                value,
+                else_branch,
+                ..
+            } => {
+                collect_assigned_expr(value, &local_shadow, out);
+                collect_assigned_block(else_branch, &mut local_shadow.clone(), out);
+                collect_pattern_bindings(pattern, &mut local_shadow);
+            }
             Statement::Assign { target, value, .. } => {
                 collect_assigned_expr(value, &local_shadow, out);
                 if !local_shadow.contains(&target.base.text) {
@@ -53,6 +63,23 @@ pub(super) fn collect_assigned_block(
                 }
                 collect_assigned_block(body, &mut inner_shadow, out);
             }
+            Statement::ForMap {
+                key,
+                value,
+                map,
+                body,
+                ..
+            } => {
+                collect_assigned_expr(map, &local_shadow, out);
+                let mut inner_shadow = local_shadow.clone();
+                if key.text != "_" && !key.text.is_empty() {
+                    inner_shadow.insert(key.text.clone());
+                }
+                if value.text != "_" && !value.text.is_empty() {
+                    inner_shadow.insert(value.text.clone());
+                }
+                collect_assigned_block(body, &mut inner_shadow, out);
+            }
         }
     }
     if let Some(tail) = &block.tail {
@@ -63,10 +90,13 @@ pub(super) fn collect_assigned_block(
 pub(super) fn collect_assigned_arm(arm: &MatchArm, out: &mut BTreeSet<String>) {
     let mut shadowed = BTreeSet::new();
     collect_pattern_bindings(&arm.pattern, &mut shadowed);
+    if let Some(guard) = &arm.guard {
+        collect_assigned_expr(guard, &shadowed, out);
+    }
     collect_assigned_block(&arm.body, &mut shadowed, out);
 }
 
-fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BTreeSet<String>) {
+pub(super) fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BTreeSet<String>) {
     match pattern {
         MatchPattern::Binding(name) => {
             if name.text != "_" && !name.text.is_empty() {
@@ -74,11 +104,12 @@ fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BTreeSet<Stri
             }
         }
         MatchPattern::ConsList { head, tail, .. } => {
-            if head.text != "_" && !head.text.is_empty() {
-                shadowed.insert(head.text.clone());
-            }
-            if tail.text != "_" && !tail.text.is_empty() {
-                shadowed.insert(tail.text.clone());
+            collect_pattern_bindings(head, shadowed);
+            collect_pattern_bindings(tail, shadowed);
+        }
+        MatchPattern::Or { patterns, .. } => {
+            if let Some(first) = patterns.first() {
+                collect_pattern_bindings(first, shadowed);
             }
         }
         MatchPattern::EnumVariant { args, .. } => match args {
@@ -117,6 +148,12 @@ pub(super) fn collect_assigned_expr(
             }
             if let Some(t) = tail {
                 collect_assigned_expr(t, shadowed, out);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_assigned_expr(k, shadowed, out);
+                collect_assigned_expr(v, shadowed, out);
             }
         }
         ExprKind::StructInit { base, fields, .. } => {
@@ -177,6 +214,7 @@ pub(super) fn collect_assigned_expr(
             target,
             arguments,
             timeout,
+            then_args,
             ..
         } => {
             collect_assigned_expr(target, shadowed, out);
@@ -184,18 +222,19 @@ pub(super) fn collect_assigned_expr(
             for arg in arguments {
                 collect_assigned_expr(arg, shadowed, out);
             }
+            for arg in then_args {
+                collect_assigned_expr(arg, shadowed, out);
+            }
         }
         ExprKind::IfLet {
-            binding,
+            pattern,
             value,
             then_branch,
             else_branch,
         } => {
             collect_assigned_expr(value, shadowed, out);
             let mut inner_shadow = shadowed.clone();
-            if binding.text != "_" && !binding.text.is_empty() {
-                inner_shadow.insert(binding.text.clone());
-            }
+            collect_pattern_bindings(pattern, &mut inner_shadow);
             collect_assigned_block(then_branch, &mut inner_shadow, out);
             if let Some(else_blk) = else_branch {
                 let mut else_shadow = shadowed.clone();
@@ -217,13 +256,9 @@ pub(super) fn collect_assigned_expr(
             collect_assigned_expr(scrutinee, shadowed, out);
             for arm in arms {
                 let mut arm_shadow = shadowed.clone();
-                if let MatchPattern::ConsList { head, tail, .. } = &arm.pattern {
-                    if head.text != "_" && !head.text.is_empty() {
-                        arm_shadow.insert(head.text.clone());
-                    }
-                    if tail.text != "_" && !tail.text.is_empty() {
-                        arm_shadow.insert(tail.text.clone());
-                    }
+                collect_pattern_bindings(&arm.pattern, &mut arm_shadow);
+                if let Some(guard) = &arm.guard {
+                    collect_assigned_expr(guard, &arm_shadow, out);
                 }
                 collect_assigned_block(&arm.body, &mut arm_shadow, out);
             }
@@ -239,6 +274,9 @@ pub(super) fn collect_assigned_expr(
             for right in rhs_stack.into_iter().rev() {
                 collect_assigned_expr(right, shadowed, out);
             }
+        }
+        ExprKind::Return(Some(value)) => {
+            collect_assigned_expr(value, shadowed, out);
         }
         _ => {}
     }

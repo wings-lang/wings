@@ -148,7 +148,10 @@ pub(super) fn setup_procedure_entry(
         .take_while(|inst| {
             matches!(
                 inst.operation,
-                Operation::Constant(_) | Operation::NullPid | Operation::Argument(_)
+                Operation::Constant(_)
+                    | Operation::NullPid
+                    | Operation::NullRequestId
+                    | Operation::Argument(_)
             )
         })
         .count();
@@ -182,7 +185,9 @@ pub(super) fn setup_procedure_entry(
         for inst in &function.instructions[..prefix_end] {
             let val = match inst.operation {
                 Operation::Constant(v) => builder.ins().iconst(types::I64, v),
-                Operation::NullPid => builder.ins().iconst(types::I64, 0),
+                Operation::NullPid | Operation::NullRequestId => {
+                    builder.ins().iconst(types::I64, 0)
+                }
                 Operation::Argument(arg_idx) => parameters[arg_idx],
                 _ => unreachable!(),
             };

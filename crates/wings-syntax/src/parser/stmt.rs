@@ -102,39 +102,86 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 continue;
             } else if self.at(TokenKind::For) {
                 let for_start = self.bump().start;
-                let binding = self.name();
-                self.expect(TokenKind::In, "expected 'in' in for loop");
-                let first = self.expression(0, true, false);
-                if self.at(TokenKind::DotDot) || self.at(TokenKind::DotDotEqual) {
-                    let inclusive = self.at(TokenKind::DotDotEqual);
+                if self.at(TokenKind::LeftParen) {
                     self.bump();
-                    let end = self.expression(0, true, false);
+                    let key = self.name();
+                    self.expect(TokenKind::Comma, "expected ',' between map loop bindings");
+                    let value = self.name();
+                    if self.at(TokenKind::Comma) {
+                        self.bump();
+                    }
+                    self.expect(
+                        TokenKind::RightParen,
+                        "expected ')' after map loop bindings",
+                    );
+                    self.expect(TokenKind::In, "expected 'in' in for loop");
+                    let map = self.expression(0, true, false);
                     let body = self.block();
                     let span = Span::new(for_start, body.span.end);
-                    statements.push(Statement::ForRange {
-                        binding,
-                        start: first,
-                        end,
-                        inclusive,
+                    statements.push(Statement::ForMap {
+                        key,
+                        value,
+                        map,
                         body,
                         span,
                     });
                 } else {
-                    let body = self.block();
-                    let span = Span::new(for_start, body.span.end);
-                    statements.push(Statement::ForList {
-                        binding,
-                        list: first,
-                        body,
-                        span,
-                    });
+                    let binding = self.name();
+                    self.expect(TokenKind::In, "expected 'in' in for loop");
+                    let first = self.expression(0, true, false);
+                    if self.at(TokenKind::DotDot) || self.at(TokenKind::DotDotEqual) {
+                        let inclusive = self.at(TokenKind::DotDotEqual);
+                        self.bump();
+                        let end = self.expression(0, true, false);
+                        let body = self.block();
+                        let span = Span::new(for_start, body.span.end);
+                        statements.push(Statement::ForRange {
+                            binding,
+                            start: first,
+                            end,
+                            inclusive,
+                            body,
+                            span,
+                        });
+                    } else {
+                        let body = self.block();
+                        let span = Span::new(for_start, body.span.end);
+                        statements.push(Statement::ForList {
+                            binding,
+                            list: first,
+                            body,
+                            span,
+                        });
+                    }
                 }
                 if self.at(TokenKind::Semicolon) {
                     self.bump();
                 }
                 continue;
-            } else if self.at(TokenKind::Let) {
-                self.bump();
+            } else if self.at(TokenKind::Let) || self.at(TokenKind::Var) {
+                let mutable = self.at(TokenKind::Var);
+                let let_start = self.bump().start;
+                if !mutable
+                    && (!self.at(TokenKind::Identifier)
+                        || (!self.next_is(TokenKind::Colon) && !self.next_is(TokenKind::Equal)))
+                {
+                    let pattern = self.match_pattern();
+                    self.expect(TokenKind::Equal, "expected '=' in let-else binding");
+                    let value = self.expression(0, false, true);
+                    self.expect(TokenKind::Else, "expected 'else' in let-else binding");
+                    let else_branch = self.block();
+                    let span = Span::new(let_start, else_branch.span.end);
+                    statements.push(Statement::LetElse {
+                        pattern: Box::new(pattern),
+                        value,
+                        else_branch,
+                        span,
+                    });
+                    if self.at(TokenKind::Semicolon) {
+                        self.bump();
+                    }
+                    continue;
+                }
                 let name = self.name();
                 let ty = if self.at(TokenKind::Colon) {
                     self.bump();
@@ -142,9 +189,36 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 } else {
                     None
                 };
-                self.expect(TokenKind::Equal, "expected '=' in let binding");
+                self.expect(
+                    TokenKind::Equal,
+                    if mutable {
+                        "expected '=' in var binding"
+                    } else {
+                        "expected '=' in let binding"
+                    },
+                );
                 let value = self.expression(0, false, true);
-                statements.push(Statement::Let { name, ty, value });
+                if !mutable && ty.is_none() && !self.line_break() && self.at(TokenKind::Else) {
+                    self.bump();
+                    let else_branch = self.block();
+                    let span = Span::new(let_start, else_branch.span.end);
+                    statements.push(Statement::LetElse {
+                        pattern: Box::new(MatchPattern::Binding(name)),
+                        value,
+                        else_branch,
+                        span,
+                    });
+                    if self.at(TokenKind::Semicolon) {
+                        self.bump();
+                    }
+                    continue;
+                }
+                statements.push(Statement::Let {
+                    mutable,
+                    name,
+                    ty,
+                    value,
+                });
             } else {
                 let value = self.expression(0, false, true);
                 if !self.line_break()

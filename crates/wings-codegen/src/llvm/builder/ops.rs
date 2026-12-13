@@ -28,6 +28,10 @@ impl FunctionBuilder<'_> {
         self.binary(LLVMOpcode::LLVMOr, left, right)
     }
 
+    pub fn bxor(&mut self, left: Value, right: Value) -> Value {
+        self.binary(LLVMOpcode::LLVMXor, left, right)
+    }
+
     pub fn bnot(&mut self, value: Value) -> Value {
         let result = unsafe { LLVMBuildNot(self.builder, value.value, c"".as_ptr()) };
         Value::new(result, value.ty)
@@ -41,6 +45,11 @@ impl FunctionBuilder<'_> {
     pub fn ushr(&mut self, left: Value, right: Value) -> Value {
         let right = self.coerce(right, left.ty);
         self.binary(LLVMOpcode::LLVMLShr, left, right)
+    }
+
+    pub fn sshr(&mut self, left: Value, right: Value) -> Value {
+        let right = self.coerce(right, left.ty);
+        self.binary(LLVMOpcode::LLVMAShr, left, right)
     }
 
     pub fn sdiv(&mut self, left: Value, right: Value) -> Value {

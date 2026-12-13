@@ -202,6 +202,9 @@ fn is_inlineable_leaf(function: &Function) -> bool {
                 | Operation::Loop(_)
                 | Operation::While(_, _)
                 | Operation::EndLoop(_)
+                | Operation::Break(_)
+                | Operation::Continue(_)
+                | Operation::Return { .. }
         )
     })
 }
@@ -214,6 +217,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
     match *operation {
         Operation::Constant(value) => Operation::Constant(value),
         Operation::NullPid => Operation::NullPid,
+        Operation::NullRequestId => Operation::NullRequestId,
         Operation::State => Operation::State,
         Operation::Argument(index) => Operation::Argument(index),
         Operation::Negate(value) => Operation::Negate(map[value]),
@@ -225,6 +229,12 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::Loop(ref values) => Operation::Loop(remap_vec(values, map)),
         Operation::While(cond, ref values) => Operation::While(map[cond], remap_vec(values, map)),
         Operation::EndLoop(ref values) => Operation::EndLoop(remap_vec(values, map)),
+        Operation::Break(ref values) => Operation::Break(remap_vec(values, map)),
+        Operation::Continue(ref values) => Operation::Continue(remap_vec(values, map)),
+        Operation::Return { state, reply } => Operation::Return {
+            state: map[state],
+            reply: map[reply],
+        },
         Operation::PhiValue(index) => Operation::PhiValue(index),
         Operation::EmptyInts => Operation::EmptyInts,
         Operation::PrependInt(head, tail) => Operation::PrependInt(map[head], map[tail]),
@@ -244,6 +254,18 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::ReplaceI64Be([source, index, value]) => {
             Operation::ReplaceI64Be([map[source], map[index], map[value]])
         }
+        Operation::BytesSlice([value, start, len]) => {
+            Operation::BytesSlice([map[value], map[start], map[len]])
+        }
+        Operation::ConcatBytes(left, right) => Operation::ConcatBytes(map[left], map[right]),
+        Operation::MapEmpty(flags) => Operation::MapEmpty(flags),
+        Operation::MapLen(m) => Operation::MapLen(map[m]),
+        Operation::MapContains(m, k) => Operation::MapContains(map[m], map[k]),
+        Operation::MapGet(m, k) => Operation::MapGet(map[m], map[k]),
+        Operation::MapSet([m, k, v]) => Operation::MapSet([map[m], map[k], map[v]]),
+        Operation::MapRemove(m, k) => Operation::MapRemove(map[m], map[k]),
+        Operation::MapKeyAt(m, i) => Operation::MapKeyAt(map[m], map[i]),
+        Operation::MapValAt(m, i) => Operation::MapValAt(map[m], map[i]),
         Operation::StringFromBytes(value) => Operation::StringFromBytes(map[value]),
         Operation::StringBytes(value) => Operation::StringBytes(map[value]),
         Operation::StringLen(value) => Operation::StringLen(map[value]),
@@ -358,20 +380,30 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             arguments: remap_vec(arguments, map),
         },
         Operation::SelfPid => Operation::SelfPid,
-        Operation::SpawnSelf => Operation::SpawnSelf,
-        Operation::SpawnActor(actor) => Operation::SpawnActor(actor),
+        Operation::SpawnSelf { ref arguments } => Operation::SpawnSelf {
+            arguments: remap_vec(arguments, map),
+        },
+        Operation::SpawnActor {
+            actor,
+            ref arguments,
+        } => Operation::SpawnActor {
+            actor,
+            arguments: remap_vec(arguments, map),
+        },
         Operation::Request {
             target,
             timeout,
             handler,
             callback,
             ref arguments,
+            ref context,
         } => Operation::Request {
             target: map[target],
             timeout: map[timeout],
             handler,
             callback,
             arguments: remap_vec(arguments, map),
+            context: remap_vec(context, map),
         },
         Operation::RequestActor {
             target,
@@ -380,6 +412,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             handler,
             callback,
             ref arguments,
+            ref context,
         } => Operation::RequestActor {
             target: map[target],
             timeout: map[timeout],
@@ -387,8 +420,19 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             handler,
             callback,
             arguments: remap_vec(arguments, map),
+            context: remap_vec(context, map),
         },
         Operation::CancelRequest(id) => Operation::CancelRequest(map[id]),
+        Operation::SuperviseSpawn {
+            child,
+            actor,
+            ref arguments,
+        } => Operation::SuperviseSpawn {
+            child,
+            actor,
+            arguments: remap_vec(arguments, map),
+        },
+        Operation::SuperviseChildPid { child } => Operation::SuperviseChildPid { child },
     }
 }
 

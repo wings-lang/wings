@@ -69,6 +69,7 @@ impl RequestShardInner {
             generation: 1,
             pending: None,
             deadline_key: None,
+            last_retired: None,
         });
         let words = local_cap.div_ceil(64);
         let alloc_words = |fill: u64| -> Result<Box<[u64]>, String> {
@@ -611,7 +612,9 @@ pub(super) fn retire_request(slot: &mut RequestSlot) {
     if slot.pending.as_ref().is_some_and(|pending| {
         !pending.publisher && pending.completion.is_none() && !pending.delivering
     }) {
-        slot.pending.take();
+        if let Some(pending) = slot.pending.take() {
+            slot.last_retired = Some((pending.owner, slot.generation));
+        }
         // Request capabilities carry 36 generation bits. A generation beyond
         // that field could never be encoded, so retire the slot at the
         // boundary instead, keeping every issued capability resolvable and
@@ -680,6 +683,7 @@ mod tests {
                 generation: start,
                 pending: Some(pending(&account)),
                 deadline_key: None,
+                last_retired: None,
             };
             retire_request(&mut slot);
             assert!(slot.pending.is_none());

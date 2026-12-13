@@ -33,7 +33,7 @@ impl Checker {
         let mut elem_ty: Option<Type> = None;
         for elem in elements {
             let ty = self.expression(elem, scope);
-            if matches!(ty, Type::RequestId | Type::Never) {
+            if ty.contains_request_id() || matches!(ty, Type::Never) {
                 self.error(
                     "T002",
                     format!("type '{ty}' cannot be stored in a list"),
@@ -76,16 +76,12 @@ impl Checker {
         arg_types: &[Type],
         span: Span,
     ) -> Option<Type> {
-        if let (Type::List(elem), "is_empty" | "head" | "tail" | "push") =
-            (recv_ty, method.text.as_str())
-        {
+        if let (Type::List(elem), "is_empty" | "push") = (recv_ty, method.text.as_str()) {
             let elem = elem.as_ref().clone();
             self.list_elem_types
                 .insert((span.start, span.end), elem.clone());
             let (expected_args, result_ty): (Vec<Type>, Type) = match method.text.as_str() {
                 "is_empty" => (vec![], Type::Bool),
-                "head" => (vec![], elem),
-                "tail" => (vec![], Type::List(Box::new(elem))),
                 "push" => (vec![elem.clone()], Type::List(Box::new(elem))),
                 _ => unreachable!(),
             };
@@ -136,7 +132,7 @@ impl Checker {
                         Type::Unknown
                     } else {
                         let elem = arg_types[0].clone();
-                        if matches!(elem, Type::RequestId | Type::Never) {
+                        if elem.contains_request_id() || matches!(elem, Type::Never) {
                             self.error(
                                 "T002",
                                 format!("type '{elem}' cannot be stored in a list"),

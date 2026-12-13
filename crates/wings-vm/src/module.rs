@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::module_image::LoadedCodeImage;
+pub(crate) use entries::HandlerFastMeta;
 use entries::{DirectHandlerMeta, optional_entry_symbol, required_entry_symbol};
 use wings_abi::{DirectScalarEntry, ScalarEntry};
 use wings_artifact::{
@@ -20,77 +21,6 @@ const DIRECT_META_ENTRY_BYTES: usize = 16;
 #[derive(Clone)]
 pub struct ScalarModule {
     pub(crate) inner: Arc<ModuleData>,
-}
-
-const HANDLER_FLAG_COMPLETION: u8 = 1 << 0;
-const HANDLER_FLAG_ALL_PLAIN_INT: u8 = 1 << 1;
-const HANDLER_FLAG_FAST_SCALAR: u8 = 1 << 2;
-const HANDLER_FLAG_SUPPORTED_REPLY: u8 = 1 << 3;
-
-#[derive(Clone, Copy)]
-pub(crate) struct HandlerFastMeta {
-    pub param_count: u8,
-    pub flags: u8,
-    pub reply: Option<wings_abi::ValueType>,
-}
-
-impl HandlerFastMeta {
-    pub(crate) fn from_schema(handler: &Handler) -> Self {
-        let mut flags = 0u8;
-        if handler.is_completion() {
-            flags |= HANDLER_FLAG_COMPLETION;
-        }
-        if handler.parameters.len() <= crate::message_values::MAX_ARGUMENTS
-            && handler
-                .parameters
-                .iter()
-                .all(|(_, ty)| *ty == wings_abi::ValueType::Int)
-        {
-            flags |= HANDLER_FLAG_ALL_PLAIN_INT;
-        }
-        if !matches!(
-            handler.reply,
-            Some(
-                wings_abi::ValueType::ListRef
-                    | wings_abi::ValueType::BytesRef
-                    | wings_abi::ValueType::StringRef
-                    | wings_abi::ValueType::RecordRef(_)
-            )
-        ) {
-            flags |= HANDLER_FLAG_FAST_SCALAR;
-        }
-        if handler
-            .reply
-            .is_some_and(wings_abi::ValueType::is_supported_reply)
-        {
-            flags |= HANDLER_FLAG_SUPPORTED_REPLY;
-        }
-        Self {
-            param_count: handler.parameters.len().min(usize::from(u8::MAX)) as u8,
-            flags,
-            reply: handler.reply,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_completion(self) -> bool {
-        (self.flags & HANDLER_FLAG_COMPLETION) != 0
-    }
-
-    #[inline]
-    pub(crate) fn all_plain_int(self) -> bool {
-        (self.flags & HANDLER_FLAG_ALL_PLAIN_INT) != 0
-    }
-
-    #[inline]
-    pub(crate) fn fast_scalar(self) -> bool {
-        (self.flags & HANDLER_FLAG_FAST_SCALAR) != 0
-    }
-
-    #[inline]
-    pub(crate) fn has_supported_reply(self) -> bool {
-        (self.flags & HANDLER_FLAG_SUPPORTED_REPLY) != 0
-    }
 }
 
 pub(crate) struct ModuleData {
@@ -454,8 +384,43 @@ impl ScalarModule {
         pool: &crate::StackPool,
         heap: Option<Box<crate::aot_heap::AotHeap>>,
     ) -> Result<ScalarProcess, String> {
+        self.instantiate_owned_with_args(
+            pool,
+            heap,
+            &[],
+            crate::message_values::ListPayload::empty_ref(),
+            &crate::message_values::BytePayload::default(),
+        )
+    }
+
+    pub(crate) fn instantiate_owned_with_args(
+        &self,
+        pool: &crate::StackPool,
+        heap: Option<Box<crate::aot_heap::AotHeap>>,
+        arguments: &[i64],
+        lists: &crate::message_values::ListPayload,
+        bytes: &crate::message_values::BytePayload,
+    ) -> Result<ScalarProcess, String> {
         self.validate_pool(pool)?;
-        let needs_heap = self.inner.manifest.uses_heap || self.inner.manifest.state.is_reference();
+        crate::message_values::validate_message_payload_with_schemas(
+            &self.inner.manifest.init_parameters,
+            arguments,
+            false,
+            true,
+            lists,
+            bytes,
+            &self.inner.manifest.records,
+            &self.inner.manifest.list_schemas,
+        )
+        .map_err(String::from)?;
+        let needs_heap = self.inner.manifest.uses_heap
+            || self.inner.manifest.state.is_reference()
+            || self
+                .inner
+                .manifest
+                .init_parameters
+                .iter()
+                .any(|(_, ty)| ty.is_reference());
         let heap = match heap {
             Some(heap) => Some(heap),
             None if needs_heap => {
@@ -479,7 +444,7 @@ impl ScalarModule {
             None => None,
         };
         let (status, output, mut heap) =
-            crate::execution::initialize(self.inner.initializer, pool, heap)?;
+            crate::execution::initialize_with_args(self, pool, heap, arguments, lists, bytes)?;
         check_status(status)?;
         crate::commit_state(self.inner.manifest.state, &mut heap, output.state)?;
         Ok(ScalarProcess {
@@ -495,11 +460,16 @@ impl ScalarModule {
         })
     }
 
-    fn shared_aot_layouts(&self) -> Result<Arc<crate::aot_heap::SharedAotLayouts>, String> {
+    pub(crate) fn shared_aot_layouts(
+        &self,
+    ) -> Result<Arc<crate::aot_heap::SharedAotLayouts>, String> {
         if let Some(existing) = self.inner.aot_layouts.get() {
             return Ok(Arc::clone(existing));
         }
-        let built = crate::aot_heap::SharedAotLayouts::build(&self.inner.manifest.records)?;
+        let built = crate::aot_heap::SharedAotLayouts::build(
+            &self.inner.manifest.records,
+            &self.inner.manifest.list_schemas,
+        )?;
         let _ = self.inner.aot_layouts.set(Arc::clone(&built));
         Ok(Arc::clone(self.inner.aot_layouts.get().unwrap_or(&built)))
     }
@@ -520,13 +490,34 @@ impl ScalarModule {
         self.instantiate_owned(pool, Some(heap))
     }
 
-    pub(crate) fn instantiate_detached(
+    pub(crate) fn instantiate_detached_with_args(
         &self,
         account: &crate::ResourceAccount,
         heap_records: Option<usize>,
+        arguments: &[i64],
+        lists: &crate::message_values::ListPayload,
+        bytes: &crate::message_values::BytePayload,
     ) -> Result<crate::DetachedProcess, String> {
         self.validate_vm(account)?;
-        let needs_heap = self.inner.manifest.uses_heap || self.inner.manifest.state.is_reference();
+        crate::message_values::validate_message_payload_with_schemas(
+            &self.inner.manifest.init_parameters,
+            arguments,
+            false,
+            true,
+            lists,
+            bytes,
+            &self.inner.manifest.records,
+            &self.inner.manifest.list_schemas,
+        )
+        .map_err(String::from)?;
+        let needs_heap = self.inner.manifest.uses_heap
+            || self.inner.manifest.state.is_reference()
+            || self
+                .inner
+                .manifest
+                .init_parameters
+                .iter()
+                .any(|(_, ty)| ty.is_reference());
         let heap_records = heap_records.or(needs_heap.then_some(crate::DEFAULT_HEAP_RECORDS));
         let heap = heap_records
             .map(|capacity| {
@@ -539,7 +530,7 @@ impl ScalarModule {
             })
             .transpose()?;
         let (status, output, mut heap) =
-            crate::execution::initialize_direct(self.inner.initializer, heap)?;
+            crate::execution::initialize_direct_with_args(self, heap, arguments, lists, bytes)?;
         check_status(status)?;
         crate::commit_state(self.inner.manifest.state, &mut heap, output.state)?;
         Ok(crate::DetachedProcess::from_initialized(
@@ -584,375 +575,4 @@ impl HandlerId {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn handler_lookup_rejects_invalid_external_names_without_entry() {
-        let module = crate::tests::module();
-        let known = module.handler("Get").unwrap();
-        assert_eq!(known.schema().name, "Get");
-        for name in [
-            String::new(),
-            "x".repeat(257),
-            "界".repeat(86),
-            "x\ny".into(),
-            "x\0y".into(),
-            "x\u{7f}y".into(),
-        ] {
-            assert_eq!(module.handler(&name).err().unwrap(), "invalid handler name");
-        }
-        for name in ["missing".into(), "x".repeat(256), "界".repeat(85) + "x"] {
-            assert_eq!(
-                module.handler(&name).err().unwrap(),
-                format!("unknown handler {name}")
-            );
-        }
-    }
-
-    #[test]
-    fn module_control_admission_precedes_path_resolution_and_rolls_back() {
-        let control = 2 << 20;
-        let missing = Path::new("");
-        for accounted in [false, true] {
-            let bootstrap = if accounted {
-                ResourceAccount::vm_accounted(Resources {
-                    bytes: control,
-                    ..Resources::default()
-                })
-                .unwrap()
-                .used()
-                .bytes
-            } else {
-                0
-            };
-            for remaining in [0, control - 1, control] {
-                let limits = Resources {
-                    bytes: bootstrap + remaining,
-                    ..Resources::default()
-                };
-                let vm = if accounted {
-                    ResourceAccount::vm_accounted(limits).unwrap()
-                } else {
-                    ResourceAccount::vm(limits)
-                };
-                let baseline = vm.used();
-                for _ in 0..2 {
-                    let error = unsafe { ScalarModule::load_accounted(missing, &vm) }
-                        .err()
-                        .unwrap();
-                    assert_eq!(
-                        error.contains("resource_exhausted at Vm account"),
-                        remaining < control
-                    );
-                    assert_eq!(vm.used(), baseline);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
-        use crate::{CancellationToken, PreemptionToken, ScalarTask, StackPool};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        static ENTRIES: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn entry(
-            state: i64,
-            _a0: i64,
-            _a1: i64,
-            _a2: i64,
-            _arguments: *const i64,
-            context: *mut wings_abi::ScalarContext,
-        ) -> u32 {
-            ENTRIES.fetch_add(1, Ordering::SeqCst);
-            unsafe {
-                (*context).output = wings_abi::ScalarOutput {
-                    state,
-                    reply: state,
-                }
-            };
-            wings_abi::STATUS_OK
-        }
-        let limits = Resources {
-            bytes: 8 << 20,
-            ..Resources::default()
-        };
-        let manifest = Manifest {
-            records: Vec::new(),
-            format: wings_artifact::FORMAT_VERSION,
-            abi: wings_abi::SCALAR_ABI_VERSION,
-            target: wings_abi::host_target().unwrap().into(),
-            process: "Tool".into(),
-            state: wings_abi::ValueType::Int,
-            handlers: vec![Handler {
-                name: "Get".into(),
-                parameters: vec![],
-                reply: Some(wings_abi::ValueType::Int),
-                source_parameters: None,
-                completion: None,
-            }],
-            uses_heap: false,
-        };
-        let module = ScalarModule {
-            inner: Arc::new(ModuleData {
-                manifest,
-                initializer: entry,
-                entries: vec![entry as ScalarEntry].into_boxed_slice(),
-                direct_entries: Box::new([]),
-                direct_meta: Box::new([]),
-                aot_layouts: std::sync::OnceLock::new(),
-                record_schemas: std::sync::OnceLock::new(),
-                _image: None,
-                lease: None,
-            }),
-        };
-        let vm = ResourceAccount::vm_accounted(limits).unwrap();
-        let bootstrap = vm.used();
-        let tenant = vm.tenant(limits).unwrap();
-        let account = tenant.process(limits).unwrap();
-        let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
-        let bound = pool.for_process(&account).unwrap();
-        let baseline = vm.used();
-        let slots = bound.stats();
-        assert!(module.instantiate_in_pool(&bound).is_err());
-        assert!(module.instantiate_with_heap(&bound, &account, 4).is_err());
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 0);
-        assert_eq!(vm.used(), baseline);
-        assert_eq!(bound.stats(), slots);
-        let tools = StackPool::new(1, 0).unwrap();
-        let mut process = module.instantiate_in_pool(&tools).unwrap();
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
-        let cancellation = CancellationToken::default();
-        let preemption = PreemptionToken::default();
-        assert!(
-            process
-                .start_in_pool("Get", &[], 64, &cancellation, &preemption, &bound)
-                .is_err()
-        );
-        let mut task = ScalarTask::new(process);
-        let handler = module.handler("Get").unwrap();
-        assert!(
-            task.start(&handler, &[], 64, &cancellation, &preemption, &bound)
-                .is_err()
-        );
-        assert!(!task.is_active());
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
-        assert_eq!(vm.used(), baseline);
-        assert_eq!(bound.stats(), slots);
-        let mut image = task.into_process().detach();
-        assert!(image.attach(&bound).is_err());
-        assert_eq!(vm.used(), baseline);
-        assert_eq!(bound.stats(), slots);
-        let mut process = image.attach(&tools).unwrap();
-        assert!(image.attach(&tools).is_err());
-        assert_eq!(process.invoke("Get", &[]).unwrap(), Some(0));
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 2);
-        drop((
-            process, image, handler, module, tools, bound, pool, account, tenant,
-        ));
-        assert_eq!(vm.used(), bootstrap);
-    }
-
-    #[test]
-    fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
-        use crate::{CancellationToken, PreemptionToken, ScalarTask, StackPool};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        static ENTRIES: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn entry(
-            state: i64,
-            _a0: i64,
-            _a1: i64,
-            _a2: i64,
-            _arguments: *const i64,
-            context: *mut wings_abi::ScalarContext,
-        ) -> u32 {
-            ENTRIES.fetch_add(1, Ordering::SeqCst);
-            unsafe {
-                (*context).output = wings_abi::ScalarOutput {
-                    state,
-                    reply: state,
-                }
-            };
-            wings_abi::STATUS_OK
-        }
-        let limits = Resources {
-            bytes: 8 << 20,
-            ..Resources::default()
-        };
-        let vm = ResourceAccount::vm_accounted(limits).unwrap();
-        let bootstrap = vm.used();
-        let tenant = vm.tenant(limits).unwrap();
-        let account = tenant.process(limits).unwrap();
-        let manifest = Manifest {
-            format: wings_artifact::FORMAT_VERSION,
-            abi: wings_abi::SCALAR_ABI_VERSION,
-            target: wings_abi::host_target().unwrap().into(),
-            process: "Bounded".into(),
-            records: Vec::new(),
-            state: wings_abi::ValueType::Int,
-            handlers: vec![Handler {
-                name: "Get".into(),
-                parameters: vec![],
-                reply: Some(wings_abi::ValueType::Int),
-                source_parameters: None,
-                completion: None,
-            }],
-            uses_heap: false,
-        };
-        let module = ScalarModule {
-            inner: Arc::new(ModuleData {
-                manifest,
-                initializer: entry,
-                entries: vec![entry as ScalarEntry].into_boxed_slice(),
-                direct_entries: Box::new([]),
-                direct_meta: Box::new([]),
-                aot_layouts: std::sync::OnceLock::new(),
-                record_schemas: std::sync::OnceLock::new(),
-                _image: None,
-                lease: Some(Arc::new(ModuleLease {
-                    vm: vm.clone(),
-                    _library_charge: None,
-                    _charge: vm
-                        .reserve(Resources {
-                            bytes: 1024,
-                            ..Resources::default()
-                        })
-                        .unwrap(),
-                })),
-            }),
-        };
-        let baseline = vm.used();
-        assert!(module.instantiate().is_err());
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 0);
-        assert_eq!(vm.used(), baseline);
-        let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
-        let bound = pool.for_process(&account).unwrap();
-        let tools = StackPool::new(1, 0).unwrap();
-        let baseline = vm.used();
-        for invalid in [&tools, &pool] {
-            let slots = invalid.stats();
-            assert!(module.instantiate_in_pool(invalid).is_err());
-            assert_eq!(ENTRIES.load(Ordering::SeqCst), 0);
-            assert_eq!(vm.used(), baseline);
-            assert_eq!(invalid.stats(), slots);
-        }
-        let mut process = module.instantiate_in_pool(&bound).unwrap();
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
-        let cancellation = CancellationToken::default();
-        let preemption = PreemptionToken::default();
-        for invalid in [&tools, &pool] {
-            let slots = invalid.stats();
-            assert!(
-                process
-                    .start_in_pool("Get", &[], 64, &cancellation, &preemption, invalid)
-                    .is_err()
-            );
-            assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
-            assert_eq!(vm.used(), baseline);
-            assert_eq!(invalid.stats(), slots);
-        }
-        let mut task = ScalarTask::new(process);
-        let handler = module.handler("Get").unwrap();
-        assert!(
-            task.start(&handler, &[], 64, &cancellation, &preemption, &tools)
-                .is_err()
-        );
-        assert!(!task.is_active());
-        assert_eq!(vm.used(), baseline);
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
-        let mut image = task.into_process().detach();
-        for invalid in [&tools, &pool] {
-            assert!(image.attach(invalid).is_err());
-            assert_eq!(vm.used(), baseline);
-        }
-        let mut process = image.attach(&bound).unwrap();
-        assert!(image.attach(&bound).is_err());
-        assert_eq!(process.invoke("Get", &[]).unwrap(), Some(0));
-        assert_eq!(ENTRIES.load(Ordering::SeqCst), 2);
-        assert_eq!(vm.used(), baseline);
-        drop((
-            process, image, handler, module, bound, pool, tools, account, tenant,
-        ));
-        assert_eq!(vm.used(), bootstrap);
-    }
-
-    #[test]
-    fn module_data_and_charge_share_one_last_owner_even_across_threads() {
-        let vm = ResourceAccount::vm(Resources {
-            bytes: 4096,
-            ..Resources::default()
-        });
-        let charge = vm
-            .reserve(Resources {
-                bytes: 512,
-                ..Resources::default()
-            })
-            .unwrap();
-        let library_charge = vm
-            .reserve(Resources {
-                bytes: 512,
-                ..Resources::default()
-            })
-            .unwrap();
-        unsafe extern "C" fn entry(
-            _state: i64,
-            _a0: i64,
-            _a1: i64,
-            _a2: i64,
-            _arguments: *const i64,
-            _context: *mut wings_abi::ScalarContext,
-        ) -> u32 {
-            wings_abi::STATUS_OK
-        }
-        let module = ScalarModule {
-            inner: Arc::new(ModuleData {
-                manifest: Manifest {
-                    format: wings_artifact::FORMAT_VERSION,
-                    abi: wings_abi::SCALAR_ABI_VERSION,
-                    target: wings_abi::host_target().unwrap().into(),
-                    process: "Lease".into(),
-                    records: Vec::new(),
-                    state: wings_abi::ValueType::Int,
-                    handlers: vec![],
-                    uses_heap: false,
-                },
-                initializer: entry,
-                entries: Box::new([]),
-                direct_entries: Box::new([]),
-                direct_meta: Box::new([]),
-                aot_layouts: std::sync::OnceLock::new(),
-                record_schemas: std::sync::OnceLock::new(),
-                _image: None,
-                lease: Some(Arc::new(ModuleLease {
-                    vm: vm.clone(),
-                    _charge: charge,
-                    _library_charge: Some(library_charge),
-                })),
-            }),
-        };
-        let data = module.inner.clone();
-        let weak = Arc::downgrade(&module.inner);
-        let barrier = Arc::new(std::sync::Barrier::new(5));
-        let mut threads = Vec::new();
-        for _ in 0..4 {
-            let module = module.clone();
-            let barrier = barrier.clone();
-            threads.push(std::thread::spawn(move || {
-                barrier.wait();
-                drop(module);
-            }));
-        }
-        drop(module);
-        barrier.wait();
-        for thread in threads {
-            thread.join().unwrap();
-        }
-        assert_eq!(vm.used().bytes, 1024);
-        assert_eq!(weak.strong_count(), 1);
-        std::thread::spawn(move || drop(data)).join().unwrap();
-        assert!(weak.upgrade().is_none());
-        assert_eq!(vm.used(), Resources::default());
-    }
-}
+mod tests;

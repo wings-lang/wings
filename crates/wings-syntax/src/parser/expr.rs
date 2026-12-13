@@ -47,6 +47,28 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn tell_call(&mut self, receiver: Expr, start: usize) -> Expr {
+        self.bump(); // '('
+        let message = self.name();
+        let arguments = if self.at(TokenKind::LeftParen) && !self.line_break() {
+            self.arguments().0
+        } else {
+            Vec::new()
+        };
+        if self.at(TokenKind::Comma) {
+            self.bump();
+        }
+        let close = self.expect(TokenKind::RightParen, "expected ')' after tell arguments");
+        Expr {
+            kind: ExprKind::Send {
+                target: Box::new(receiver),
+                message,
+                arguments,
+            },
+            span: Span::new(start, close.end),
+        }
+    }
+
     fn monitor_call(&mut self, receiver: Expr, start: usize) -> Expr {
         self.bump(); // '('
         let handler = self.name();
@@ -73,7 +95,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             Vec::new()
         };
         let mut timeout: Option<Expr> = None;
-        let mut then: Option<Name> = None;
+        let mut then: Option<(Name, Vec<Expr>)> = None;
         while self.at(TokenKind::Comma) && !self.boundary() {
             self.bump();
             if self.at(TokenKind::RightParen) {
@@ -93,7 +115,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         if then.is_some() {
                             self.error_at("duplicate 'then' argument in ask", label.span);
                         }
-                        then = Some(self.name());
+                        let cb = self.name();
+                        let cb_args = if self.at(TokenKind::LeftParen) && !self.line_break() {
+                            self.arguments().0
+                        } else {
+                            Vec::new()
+                        };
+                        then = Some((cb, cb_args));
                     }
                     _ => {
                         self.error_at(
@@ -117,12 +145,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 span,
             }
         });
-        let then = then.unwrap_or_else(|| {
+        let (then, then_args) = then.unwrap_or_else(|| {
             self.error_at("ask requires 'then: <reply_handler>'", span);
-            Name {
-                text: String::new(),
-                span,
-            }
+            (
+                Name {
+                    text: String::new(),
+                    span,
+                },
+                Vec::new(),
+            )
         });
         Expr {
             kind: ExprKind::Ask {
@@ -131,6 +162,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 arguments,
                 timeout: Box::new(timeout),
                 then,
+                then_args,
             },
             span,
         }
@@ -174,6 +206,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
         self.expression_depth += 1;
         let mut left = self.primary(multiline, allow_struct_init);
+        let mut saw_comparison = false;
         loop {
             if self.expression_nodes > 256 || (!multiline && self.line_break()) {
                 break;
@@ -184,6 +217,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 if self.at(TokenKind::LeftParen) && !self.line_break() {
                     if name.text == "ask" {
                         left = self.ask_call(left);
+                    } else if name.text == "tell" {
+                        let start = left.span.start;
+                        left = self.tell_call(left, start);
                     } else if name.text == "send_after" {
                         let start = left.span.start;
                         left = self.send_after_call(left, start);
@@ -254,51 +290,40 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 };
                 continue;
             }
-            if self.at(TokenKind::Bang) {
-                if 2 < minimum {
-                    break;
-                }
-                self.bump();
-                let message = self.name();
-                let (arguments, end) = if self.at(TokenKind::LeftParen) && !self.line_break() {
-                    let (args, close) = self.arguments();
-                    (args, close.end)
-                } else {
-                    (Vec::new(), message.span.end)
-                };
-                let span = Span::new(left.span.start, end);
-                left = Expr {
-                    kind: ExprKind::Send {
-                        target: Box::new(left),
-                        message,
-                        arguments,
-                    },
-                    span,
-                };
-                self.expression_nodes += 1;
-                continue;
-            }
             let (operator, precedence) = match self.current().kind {
-                TokenKind::QuestionQuestion => (BinaryOperator::Coalesce, 3),
-                TokenKind::OrOr => (BinaryOperator::Or, 4),
-                TokenKind::AndAnd => (BinaryOperator::And, 5),
-                TokenKind::EqualEqual => (BinaryOperator::Equal, 6),
-                TokenKind::NotEqual => (BinaryOperator::NotEqual, 6),
-                TokenKind::Less => (BinaryOperator::Less, 6),
-                TokenKind::LessEqual => (BinaryOperator::LessEqual, 6),
-                TokenKind::Greater => (BinaryOperator::Greater, 6),
-                TokenKind::GreaterEqual => (BinaryOperator::GreaterEqual, 6),
-                TokenKind::Plus => (BinaryOperator::Add, 7),
-                TokenKind::Minus => (BinaryOperator::Subtract, 7),
-                TokenKind::Star => (BinaryOperator::Multiply, 8),
-                TokenKind::Slash => (BinaryOperator::Divide, 8),
-                TokenKind::Percent => (BinaryOperator::Remainder, 8),
+                TokenKind::QuestionQuestion => (BinaryOperator::Coalesce, 2),
+                TokenKind::OrOr => (BinaryOperator::Or, 3),
+                TokenKind::AndAnd => (BinaryOperator::And, 4),
+                TokenKind::EqualEqual => (BinaryOperator::Equal, 5),
+                TokenKind::NotEqual => (BinaryOperator::NotEqual, 5),
+                TokenKind::Less => (BinaryOperator::Less, 5),
+                TokenKind::LessEqual => (BinaryOperator::LessEqual, 5),
+                TokenKind::Greater => (BinaryOperator::Greater, 5),
+                TokenKind::GreaterEqual => (BinaryOperator::GreaterEqual, 5),
+                TokenKind::Pipe => (BinaryOperator::BitOr, 6),
+                TokenKind::Caret => (BinaryOperator::BitXor, 7),
+                TokenKind::Ampersand => (BinaryOperator::BitAnd, 8),
+                TokenKind::LessLess => (BinaryOperator::Shl, 9),
+                TokenKind::GreaterGreater => (BinaryOperator::Shr, 9),
+                TokenKind::Plus => (BinaryOperator::Add, 10),
+                TokenKind::Minus => (BinaryOperator::Subtract, 10),
+                TokenKind::Star => (BinaryOperator::Multiply, 11),
+                TokenKind::Slash => (BinaryOperator::Divide, 11),
+                TokenKind::Percent => (BinaryOperator::Remainder, 11),
                 _ => break,
             };
             if precedence < minimum {
                 break;
             }
-            self.bump();
+            let op_span = self.bump();
+            if precedence == 5 {
+                if saw_comparison {
+                    self.error_at("chained comparison operators are not allowed", op_span);
+                }
+                saw_comparison = true;
+            } else if precedence < 5 {
+                saw_comparison = false;
+            }
             let right = self.expression(precedence + 1, multiline, allow_struct_init);
             let span = Span::new(left.span.start, right.span.end);
             left = Expr {

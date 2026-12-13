@@ -20,7 +20,7 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
                 unit: (),
             }
             on store(value: B) { gc(); n = value.a.text.len() }
-            on start { self ! store(make()) }
+            on start { self.tell(store(make())) }
             on query(value: B) -> int { value.saved.value; 1 }
             on reply done(id: req, result: Reply<int>) {}
             on ask_it { let _ = self.ask(query(make()), timeout: 1_000, then: done) }
@@ -73,7 +73,7 @@ fn multi_state_and_loops_and_deep_assign_validate_cleanly() {
             state data = Outer { inner: Inner { count: 1, label: "a" }, ok: true }
 
             fn sum_range(limit: int) -> int {
-                let total = 0
+                var total = 0
                 for i in 1..=limit {
                     if i % 2 == 0 {
                         total += i

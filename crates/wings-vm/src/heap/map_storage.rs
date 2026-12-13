@@ -1,0 +1,401 @@
+use std::sync::Arc;
+
+use super::map::{HamtNode, MapEntry, RemoveOutcome, insert_into_node, remove_from_node};
+use super::storage::{SlotExtraHandle, try_box};
+use super::{HeapRef, MAP_LAYOUT, RecordHeap, Slot, WORK_CHUNK, map::MAX_MAP_ENTRIES};
+use crate::{Reservation, ResourceAccount};
+
+pub(crate) struct StoredMap {
+    pub(super) root: Option<Arc<HamtNode>>,
+    pub(crate) flags: u8,
+    pub(crate) len: u16,
+}
+
+impl StoredMap {
+    #[inline]
+    pub(crate) fn empty(flags: u8) -> Self {
+        Self {
+            root: None,
+            flags,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn key_is_str(&self) -> bool {
+        (self.flags & super::map::MAP_FLAG_KEY_STR) != 0
+    }
+
+    #[inline]
+    pub(crate) fn val_is_ref(&self) -> bool {
+        (self.flags & super::map::MAP_FLAG_VAL_REF) != 0
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    #[inline]
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            root: self.root.as_ref().map(Arc::clone),
+            flags: self.flags,
+            len: self.len,
+        }
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        hash: u64,
+        key: u64,
+        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<Option<u64>, u32> {
+        match &self.root {
+            Some(root) => root.lookup(hash, key, 0, eq),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn entry_at(&self, index: usize) -> Option<MapEntry> {
+        self.root.as_deref()?.entry_at(index)
+    }
+}
+
+pub(crate) struct PreparedMap {
+    pub(super) map: StoredMap,
+    pub(super) charge: Option<Reservation>,
+}
+
+impl PreparedMap {
+    pub(crate) fn empty(flags: u8) -> Self {
+        Self {
+            map: StoredMap::empty(flags),
+            charge: None,
+        }
+    }
+
+    pub(crate) fn from_insert(
+        base: &StoredMap,
+        entry: MapEntry,
+        account: &ResourceAccount,
+        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<Self, u32> {
+        let mut charge = None;
+        match &base.root {
+            None => {
+                let root = HamtNode::new_singleton(entry, account, &mut charge)?;
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(root),
+                        flags: base.flags,
+                        len: 1,
+                    },
+                    charge,
+                })
+            }
+            Some(root) => {
+                let (new_root, added) = insert_into_node(root, entry, 0, account, &mut charge, eq)?;
+                let new_len = usize::from(base.len) + usize::from(added);
+                if new_len > MAX_MAP_ENTRIES {
+                    return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
+                }
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(new_root),
+                        flags: base.flags,
+                        len: new_len as u16,
+                    },
+                    charge,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_remove(
+        base: &StoredMap,
+        hash: u64,
+        key: u64,
+        account: &ResourceAccount,
+        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<Self, u32> {
+        let Some(root) = &base.root else {
+            return Ok(Self {
+                map: StoredMap::empty(base.flags),
+                charge: None,
+            });
+        };
+        let mut charge = None;
+        match remove_from_node(root, hash, key, 0, account, &mut charge, eq)? {
+            RemoveOutcome::Unchanged => Ok(Self {
+                map: StoredMap {
+                    root: Some(Arc::clone(root)),
+                    flags: base.flags,
+                    len: base.len,
+                },
+                charge: None,
+            }),
+            RemoveOutcome::RemovedEmpty => Ok(Self {
+                map: StoredMap::empty(base.flags),
+                charge: None,
+            }),
+            RemoveOutcome::SingleEntry(sole) => {
+                let new_root = HamtNode::new_singleton(sole, account, &mut charge)?;
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(new_root),
+                        flags: base.flags,
+                        len: 1,
+                    },
+                    charge,
+                })
+            }
+            RemoveOutcome::Updated(new_root) => Ok(Self {
+                map: StoredMap {
+                    root: Some(new_root),
+                    flags: base.flags,
+                    len: base.len - 1,
+                },
+                charge,
+            }),
+        }
+    }
+}
+
+pub(super) enum MapStorage {
+    Empty,
+    One(StoredMap),
+    Pool(Box<MapPool>),
+}
+
+impl MapStorage {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::One(_) => false,
+            Self::Pool(pool) => pool.live == 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn has_spare(&self) -> bool {
+        match self {
+            Self::Empty | Self::One(_) => false,
+            Self::Pool(pool) => pool.live <= 1 || pool.entries.capacity() > pool.live,
+        }
+    }
+
+    #[inline]
+    pub(super) fn get(&self, index: u32) -> Option<&StoredMap> {
+        match self {
+            Self::Empty => None,
+            Self::One(map) => (index == 0).then_some(map),
+            Self::Pool(pool) => pool.entries.get(index as usize).and_then(Option::as_ref),
+        }
+    }
+
+    pub(super) fn insert(&mut self, map: StoredMap) -> Result<u32, String> {
+        match self {
+            Self::Empty => {
+                *self = Self::One(map);
+                Ok(0)
+            }
+            Self::One(_) => {
+                let mut pool = try_box(MapPool {
+                    entries: Vec::new(),
+                    free: Vec::new(),
+                    live: 0,
+                })?;
+                pool.entries
+                    .try_reserve(2)
+                    .map_err(|error| error.to_string())?;
+                pool.free
+                    .try_reserve(2)
+                    .map_err(|error| error.to_string())?;
+                let Self::One(first) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!()
+                };
+                pool.entries.push(Some(first));
+                pool.entries.push(Some(map));
+                pool.live = 2;
+                *self = Self::Pool(pool);
+                Ok(1)
+            }
+            Self::Pool(pool) => pool.insert(map),
+        }
+    }
+
+    #[inline]
+    pub(super) fn remove(&mut self, index: u32) -> Option<StoredMap> {
+        match self {
+            Self::Empty => None,
+            Self::One(_) if index == 0 => {
+                let Self::One(map) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!()
+                };
+                Some(map)
+            }
+            Self::One(_) => None,
+            Self::Pool(pool) => pool.remove(index),
+        }
+    }
+
+    pub(super) fn compact(&mut self, slots: &mut [Slot]) {
+        let Self::Pool(pool) = self else {
+            return;
+        };
+        let live = pool.live;
+        if live == 0 {
+            *self = Self::Empty;
+            return;
+        }
+        if live == 1 {
+            for slot in slots.iter_mut() {
+                if slot.occupied {
+                    if let Some(old_idx) = slot.extra.map_index() {
+                        if let Some(map) = pool.entries[old_idx as usize].take() {
+                            slot.extra = SlotExtraHandle::map(0);
+                            *self = Self::One(map);
+                            return;
+                        }
+                    }
+                }
+            }
+            *self = Self::Empty;
+            return;
+        }
+        if pool.entries.capacity() <= live {
+            return;
+        }
+        let mut new_entries = Vec::new();
+        let mut new_free = Vec::new();
+        if new_entries.try_reserve_exact(live).is_err() || new_free.try_reserve_exact(live).is_err()
+        {
+            return;
+        }
+        for slot in slots.iter_mut() {
+            if slot.occupied {
+                if let Some(old_idx) = slot.extra.map_index() {
+                    if let Some(map) = pool.entries[old_idx as usize].take() {
+                        let next_idx = new_entries.len() as u32;
+                        new_entries.push(Some(map));
+                        slot.extra = SlotExtraHandle::map(next_idx);
+                    }
+                }
+            }
+        }
+        pool.entries = new_entries;
+        pool.free = new_free;
+    }
+}
+
+pub(super) struct MapPool {
+    entries: Vec<Option<StoredMap>>,
+    free: Vec<u32>,
+    live: usize,
+}
+
+impl MapPool {
+    fn insert(&mut self, map: StoredMap) -> Result<u32, String> {
+        if let Some(index) = self.free.pop() {
+            self.entries[index as usize] = Some(map);
+            self.live += 1;
+            return Ok(index);
+        }
+        let index = u32::try_from(self.entries.len())
+            .map_err(|_| "map table index exhausted".to_string())?;
+        self.entries
+            .try_reserve(1)
+            .map_err(|error| error.to_string())?;
+        self.free
+            .try_reserve(self.entries.len() + 1 - self.free.len())
+            .map_err(|error| error.to_string())?;
+        self.entries.push(Some(map));
+        self.live += 1;
+        Ok(index)
+    }
+
+    fn remove(&mut self, index: u32) -> Option<StoredMap> {
+        let removed = self.entries.get_mut(index as usize)?.take()?;
+        self.live -= 1;
+        debug_assert!(self.free.len() < self.free.capacity());
+        self.free.push(index);
+        Some(removed)
+    }
+}
+
+impl RecordHeap {
+    pub(crate) fn map(&self, reference: HeapRef) -> Result<&StoredMap, String> {
+        let slot = self.validate(reference)?;
+        if slot.layout != MAP_LAYOUT {
+            return Err("expected a map".into());
+        }
+        let map_idx = slot
+            .extra
+            .map_index()
+            .ok_or_else(|| "missing occupied map".to_string())?;
+        self.maps
+            .get(map_idx)
+            .ok_or_else(|| "missing occupied map".to_string())
+    }
+
+    pub(crate) fn allocate_map_chunk(
+        &mut self,
+        prepared: &mut Option<PreparedMap>,
+        cursor: &mut usize,
+    ) -> Result<Option<HeapRef>, String> {
+        if prepared.is_none() {
+            return Err("missing prepared map".into());
+        }
+        let end = (*cursor + WORK_CHUNK).min(self.slots.len());
+        let index = match self.find_free_slot(*cursor, end) {
+            Some(index) => index,
+            None => {
+                *cursor = end;
+                if end == self.slots.len() {
+                    if self.slots.len() < self.max_capacity {
+                        self.grow()?;
+                        self.find_free_slot(0, self.slots.len())
+                            .ok_or(crate::VmError::HeapCapacityExhausted)?
+                    } else {
+                        return Err(crate::VmError::HeapCapacityExhausted.into());
+                    }
+                } else {
+                    return Ok(None);
+                }
+            }
+        };
+        let mut item = prepared.take().ok_or("missing prepared map")?;
+        let map_len = item.map.len() as u64;
+        let map_flags = u64::from(item.map.flags);
+        let map_index = match self.maps.insert(item.map) {
+            Ok(idx) => idx,
+            Err(err) => {
+                // `item.charge` drops here and refunds atomically.
+                return Err(err);
+            }
+        };
+        let charged = item.charge.take().map_or(0, Reservation::into_raw_bytes);
+        let generation = {
+            let slot = &mut self.slots[index];
+            slot.inline_fields = [map_len, map_flags];
+            slot.extra = SlotExtraHandle::map(map_index);
+            slot.layout = MAP_LAYOUT;
+            slot.occupied = true;
+            slot.unique = 0;
+            slot.generation
+        };
+        self.mark_slot_occupied(index);
+        self.map_bytes += charged;
+        self.allocated += 1;
+        if self.free_hint == index {
+            self.free_hint = index + 1;
+        }
+        Ok(Some(HeapRef {
+            heap: self.identity,
+            slot: index as u32,
+            generation,
+        }))
+    }
+}

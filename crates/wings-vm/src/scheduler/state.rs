@@ -115,15 +115,20 @@ impl State {
         slot.generation = next_gen;
         slot.creating = false;
         self.slot_pool.retire_slot(pid.slot as usize, next_gen);
-        self.requests.retire_actor(pid, Instant::now());
+        let now = Instant::now();
+        self.requests.retire_actor(pid, now);
         let retired_timers = Vec::new();
         let retired_monitors = self
             .monitors
             .on_actor_retire(&mut self.slots, pid, exit_reason);
+        let sup_cleanup = self
+            .sup_tree
+            .on_actor_retire(pid, exit_reason, self.closed, now);
         Some(RetiredActor {
             actor,
             timers: retired_timers,
             monitors: retired_monitors,
+            sup_cleanup,
         })
     }
 

@@ -116,6 +116,7 @@ impl Function {
                                         | ValueType::Bool
                                         | ValueType::Unit
                                         | ValueType::Pid
+                                        | ValueType::RequestId
                                 )
                             ),
                             _ => types.get(left) == Some(&ValueType::Int),
@@ -125,34 +126,33 @@ impl Function {
                 Operation::Fail(message) => {
                     message.is_none_or(|reg| types.get(reg) == Some(&ValueType::StringRef))
                 }
-                Operation::EmptyInts => instruction.ty == ValueType::ListRef,
+                Operation::EmptyInts => instruction.ty.is_list(),
                 Operation::PrependInt(value, tail) => {
-                    instruction.ty == ValueType::ListRef
+                    instruction.ty.is_list()
                         && types
                             .get(value)
                             .is_some_and(|ty| !ty.is_reference() && *ty != ValueType::RequestId)
-                        && types.get(tail) == Some(&ValueType::ListRef)
+                        && types.get(tail).is_some_and(|ty| ty.is_list())
                 }
                 Operation::HeadInt(value) => {
                     !instruction.ty.is_reference()
                         && instruction.ty != ValueType::RequestId
-                        && types.get(value) == Some(&ValueType::ListRef)
+                        && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::PrependRef(value, tail) => {
-                    instruction.ty == ValueType::ListRef
+                    instruction.ty.is_list()
                         && types.get(value).is_some_and(|ty| ty.is_reference())
-                        && types.get(tail) == Some(&ValueType::ListRef)
+                        && types.get(tail).is_some_and(|ty| ty.is_list())
                 }
                 Operation::HeadRef(value) => {
-                    instruction.ty.is_reference() && types.get(value) == Some(&ValueType::ListRef)
+                    instruction.ty.is_reference() && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::TailInts(value) | Operation::TailRefs(value) => {
-                    instruction.ty == ValueType::ListRef
-                        && types.get(value) == Some(&ValueType::ListRef)
+                    instruction.ty.is_list() && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::IsEmptyInts(value) => {
                     instruction.ty == ValueType::Bool
-                        && types.get(value) == Some(&ValueType::ListRef)
+                        && types.get(value).is_some_and(|ty| ty.is_list())
                 }
                 Operation::FillBytes(length, value) => {
                     instruction.ty == ValueType::BytesRef
@@ -208,22 +208,73 @@ impl Function {
                         && types.get(index) == Some(&ValueType::Int)
                         && types.get(byte) == Some(&ValueType::Int)
                 }
+                Operation::BytesSlice([value, start, length]) => {
+                    instruction.ty == ValueType::BytesRef
+                        && types.get(value) == Some(&ValueType::BytesRef)
+                        && types.get(start) == Some(&ValueType::Int)
+                        && types.get(length) == Some(&ValueType::Int)
+                }
+                Operation::ConcatBytes(left, right) => {
+                    instruction.ty == ValueType::BytesRef
+                        && types.get(left) == Some(&ValueType::BytesRef)
+                        && types.get(right) == Some(&ValueType::BytesRef)
+                }
+                Operation::MapEmpty(flags) => instruction.ty == ValueType::MapRef && flags <= 3,
+                Operation::MapLen(map) => {
+                    instruction.ty == ValueType::Int && types.get(map) == Some(&ValueType::MapRef)
+                }
+                Operation::MapContains(map, key) => {
+                    instruction.ty == ValueType::Bool
+                        && types.get(map) == Some(&ValueType::MapRef)
+                        && matches!(
+                            types.get(key),
+                            Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                        )
+                }
+                Operation::MapGet(map, key) => {
+                    instruction.ty != ValueType::RequestId
+                        && types.get(map) == Some(&ValueType::MapRef)
+                        && matches!(
+                            types.get(key),
+                            Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                        )
+                }
+                Operation::MapSet([map, key, val]) => {
+                    instruction.ty == ValueType::MapRef
+                        && types.get(map) == Some(&ValueType::MapRef)
+                        && matches!(
+                            types.get(key),
+                            Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                        )
+                        && types.get(val).is_some_and(|ty| *ty != ValueType::RequestId)
+                }
+                Operation::MapRemove(map, key) => {
+                    instruction.ty == ValueType::MapRef
+                        && types.get(map) == Some(&ValueType::MapRef)
+                        && matches!(
+                            types.get(key),
+                            Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                        )
+                }
+                Operation::MapKeyAt(map, index) => {
+                    matches!(
+                        instruction.ty,
+                        ValueType::Int | ValueType::StringRef | ValueType::Pid
+                    ) && types.get(map) == Some(&ValueType::MapRef)
+                        && types.get(index) == Some(&ValueType::Int)
+                }
+                Operation::MapValAt(map, index) => {
+                    instruction.ty != ValueType::RequestId
+                        && types.get(map) == Some(&ValueType::MapRef)
+                        && types.get(index) == Some(&ValueType::Int)
+                }
                 Operation::SendSelf { ref arguments, .. } => {
                     instruction.ty == ValueType::Unit
                         && arguments.len() <= MAX_PARAMETERS
                         && arguments.iter().all(|register| {
-                            types.get(*register).is_some_and(|ty| {
-                                matches!(
-                                    ty,
-                                    ValueType::Int
-                                        | ValueType::Bool
-                                        | ValueType::Unit
-                                        | ValueType::ListRef
-                                        | ValueType::BytesRef
-                                        | ValueType::StringRef
-                                        | ValueType::Pid
-                                )
-                            })
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
                         })
                 }
                 Operation::SendAfterSelf {
@@ -235,24 +286,23 @@ impl Function {
                         && types.get(delay) == Some(&ValueType::Int)
                         && arguments.len() <= MAX_PARAMETERS
                         && arguments.iter().all(|register| {
-                            types.get(*register).is_some_and(|ty| {
-                                matches!(
-                                    ty,
-                                    ValueType::Int
-                                        | ValueType::Bool
-                                        | ValueType::Unit
-                                        | ValueType::ListRef
-                                        | ValueType::BytesRef
-                                        | ValueType::StringRef
-                                        | ValueType::Pid
-                                )
-                            })
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
                         })
                 }
-                Operation::NullPid
-                | Operation::SelfPid
-                | Operation::SpawnSelf
-                | Operation::SpawnActor(_) => instruction.ty == ValueType::Pid,
+                Operation::NullPid | Operation::SelfPid => instruction.ty == ValueType::Pid,
+                Operation::SpawnSelf { ref arguments }
+                | Operation::SpawnActor { ref arguments, .. } => {
+                    instruction.ty == ValueType::Pid
+                        && arguments.len() <= MAX_PARAMETERS
+                        && arguments.iter().all(|register| {
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
+                        })
+                }
+                Operation::NullRequestId => instruction.ty == ValueType::RequestId,
                 Operation::Monitor { target, .. } => {
                     instruction.ty == ValueType::Unit && types.get(target) == Some(&ValueType::Pid)
                 }
@@ -270,37 +320,45 @@ impl Function {
                     target,
                     timeout,
                     ref arguments,
+                    ref context,
                     ..
                 }
                 | Operation::RequestActor {
                     target,
                     timeout,
                     ref arguments,
+                    ref context,
                     ..
                 } => {
                     instruction.ty == ValueType::RequestId
                         && types.get(target) == Some(&ValueType::Pid)
                         && types.get(timeout) == Some(&ValueType::Int)
-                        && arguments.len() <= MAX_PARAMETERS
+                        && arguments.len() + context.len() <= MAX_PARAMETERS
                         && arguments.iter().all(|register| {
-                            types.get(*register).is_some_and(|ty| {
-                                matches!(
-                                    ty,
-                                    ValueType::Int
-                                        | ValueType::Bool
-                                        | ValueType::Unit
-                                        | ValueType::ListRef
-                                        | ValueType::BytesRef
-                                        | ValueType::StringRef
-                                        | ValueType::Pid
-                                )
-                            })
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
+                        })
+                        && context.iter().all(|register| {
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| wings_abi::is_supported_context_type(*ty))
                         })
                 }
                 Operation::CancelRequest(value) => {
                     instruction.ty == ValueType::Unit
                         && types.get(value) == Some(&ValueType::RequestId)
                 }
+                Operation::SuperviseSpawn { ref arguments, .. } => {
+                    instruction.ty == ValueType::Unit
+                        && arguments.len() <= MAX_PARAMETERS
+                        && arguments.iter().all(|register| {
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
+                        })
+                }
+                Operation::SuperviseChildPid { .. } => instruction.ty == ValueType::Pid,
                 Operation::Call { ref arguments, .. } => arguments.len() <= MAX_PARAMETERS,
                 Operation::Send {
                     target,
@@ -316,18 +374,9 @@ impl Function {
                         && types.get(target) == Some(&ValueType::Pid)
                         && arguments.len() <= MAX_PARAMETERS
                         && arguments.iter().all(|register| {
-                            types.get(*register).is_some_and(|ty| {
-                                matches!(
-                                    ty,
-                                    ValueType::Int
-                                        | ValueType::Bool
-                                        | ValueType::Unit
-                                        | ValueType::ListRef
-                                        | ValueType::BytesRef
-                                        | ValueType::StringRef
-                                        | ValueType::Pid
-                                )
-                            })
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
                         })
                 }
                 Operation::SendAfter {
@@ -347,18 +396,9 @@ impl Function {
                         && types.get(delay) == Some(&ValueType::Int)
                         && arguments.len() <= MAX_PARAMETERS
                         && arguments.iter().all(|register| {
-                            types.get(*register).is_some_and(|ty| {
-                                matches!(
-                                    ty,
-                                    ValueType::Int
-                                        | ValueType::Bool
-                                        | ValueType::Unit
-                                        | ValueType::ListRef
-                                        | ValueType::BytesRef
-                                        | ValueType::StringRef
-                                        | ValueType::Pid
-                                )
-                            })
+                            types
+                                .get(*register)
+                                .is_some_and(|ty| is_message_arg_type(*ty))
                         })
                 }
                 Operation::If(condition) => {
@@ -449,6 +489,24 @@ impl Function {
                     }
                     valid
                 }
+                Operation::Break(ref values) | Operation::Continue(ref values) => {
+                    let Some(Region::Loop(_, phi_types, true)) = branches
+                        .iter()
+                        .rev()
+                        .find(|r| matches!(r, Region::Loop(..)))
+                    else {
+                        return Err("break/continue outside loop body".into());
+                    };
+                    values.len() == phi_types.len()
+                        && values
+                            .iter()
+                            .zip(phi_types.iter())
+                            .all(|(&reg, &ty)| types.get(reg) == Some(&ty))
+                }
+                Operation::Return {
+                    state: ret_state,
+                    reply: ret_reply,
+                } => types.get(ret_state) == Some(&state) && types.get(ret_reply) == Some(&reply),
                 Operation::PhiValue(_) => false,
             };
             if !valid {
@@ -471,6 +529,7 @@ impl Function {
                         | Operation::TailRefs(_)
                         | Operation::IsEmptyInts(_)
                         | Operation::BytesLen(_)
+                        | Operation::MapLen(_)
                         | Operation::StringLen(_)
                         | Operation::ByteAt(_, _)
                         | Operation::ReadI64Be(_, _)
@@ -508,91 +567,16 @@ impl Function {
     }
 }
 
-pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
-    let (fixed, extra): (_, &[Register]) = match *operation {
-        Operation::Negate(value) | Operation::If(value) => ([Some(value), None], &[]),
-        Operation::While(value, ref exit_values) => ([Some(value), None], exit_values.as_slice()),
-        Operation::HeadInt(value)
-        | Operation::TailInts(value)
-        | Operation::HeadRef(value)
-        | Operation::TailRefs(value)
-        | Operation::IsEmptyInts(value)
-        | Operation::BytesLen(value)
-        | Operation::StringFromBytes(value)
-        | Operation::StringBytes(value)
-        | Operation::StringLen(value)
-        | Operation::IntToString(value)
-        | Operation::BoolToString(value) => ([Some(value), None], &[]),
-        Operation::StringAt(value, index) => ([Some(value), Some(index)], &[]),
-        Operation::Else(ref values)
-        | Operation::EndIf(ref values)
-        | Operation::Loop(ref values)
-        | Operation::EndLoop(ref values) => ([None, None], values.as_slice()),
-        Operation::Binary(_, left, right)
-        | Operation::Compare(_, left, right)
-        | Operation::FillBytes(left, right)
-        | Operation::ConcatStrings(left, right)
-        | Operation::EqualStrings(left, right)
-        | Operation::ByteAt(left, right)
-        | Operation::ReadI64Be(left, right)
-        | Operation::PrependInt(left, right)
-        | Operation::PrependRef(left, right) => ([Some(left), Some(right)], &[]),
-        Operation::ReplaceByte(ref arguments) | Operation::ReplaceI64Be(ref arguments) => {
-            ([None, None], arguments.as_slice())
-        }
-        Operation::StringSlice(ref arguments) => ([None, None], arguments.as_slice()),
-        Operation::SendSelf { ref arguments, .. } => ([None, None], arguments),
-        Operation::SendAfterSelf {
-            delay,
-            ref arguments,
-            ..
-        } => ([Some(delay), None], arguments),
-        Operation::Call { ref arguments, .. } => ([None, None], arguments),
-        Operation::FormatString { ref arguments, .. } => ([None, None], arguments),
-        Operation::RecordNew { ref arguments, .. } => ([None, None], arguments),
-        Operation::RecordField { value, .. } => ([Some(value), None], &[]),
-        Operation::Send {
-            target,
-            ref arguments,
-            ..
-        }
-        | Operation::SendActor {
-            target,
-            ref arguments,
-            ..
-        } => ([Some(target), None], arguments),
-        Operation::SendAfter {
-            target,
-            delay,
-            ref arguments,
-            ..
-        }
-        | Operation::SendAfterActor {
-            target,
-            delay,
-            ref arguments,
-            ..
-        } => ([Some(target), Some(delay)], arguments),
-        Operation::Monitor { target, .. } => ([Some(target), None], &[]),
-        Operation::Hostcall {
-            timeout,
-            ref arguments,
-        } => ([Some(timeout), None], arguments),
-        Operation::Request {
-            target,
-            timeout,
-            ref arguments,
-            ..
-        }
-        | Operation::RequestActor {
-            target,
-            timeout,
-            ref arguments,
-            ..
-        } => ([Some(target), Some(timeout)], arguments),
-        Operation::CancelRequest(value) => ([Some(value), None], &[]),
-        Operation::Fail(message) => ([message, None], &[]),
-        _ => ([None, None], &[]),
-    };
-    fixed.into_iter().flatten().chain(extra.iter().copied())
+fn is_message_arg_type(ty: ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::Int
+            | ValueType::Bool
+            | ValueType::Unit
+            | ValueType::ListRef
+            | ValueType::TypedListRef(_)
+            | ValueType::BytesRef
+            | ValueType::StringRef
+            | ValueType::Pid
+    )
 }

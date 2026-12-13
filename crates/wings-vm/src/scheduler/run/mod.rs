@@ -57,6 +57,9 @@ fn map_outcome(result: Result<ExecutionStatus, String>) -> Result<Option<Request
         Ok(ExecutionStatus::Suspended) => unreachable!(),
         Ok(ExecutionStatus::Complete(reply)) => Ok(reply.map(RequestOutcome::Reply)),
         Ok(ExecutionStatus::CompleteList(reply)) => Ok(Some(RequestOutcome::ReplyList(reply))),
+        Ok(ExecutionStatus::CompleteTypedList(reply)) => {
+            Ok(Some(RequestOutcome::ReplyTypedList(reply)))
+        }
         Ok(ExecutionStatus::CompleteBytes(reply)) => Ok(Some(RequestOutcome::ReplyBytes(reply))),
         Ok(ExecutionStatus::CompleteString(reply)) => Ok(Some(RequestOutcome::ReplyString(reply))),
         Ok(ExecutionStatus::CompleteRecord(reply)) => Ok(Some(RequestOutcome::ReplyRecord(reply))),

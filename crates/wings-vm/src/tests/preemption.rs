@@ -228,6 +228,7 @@ unsafe extern "C" fn effect_without_checkpoint(
         target: 0,
         arguments: std::ptr::null(),
         count: 0,
+        context_count: 0,
     };
     let mut ignored = 0;
     let status = unsafe { ((*context).effect_call.unwrap())(context, &request, &mut ignored) };

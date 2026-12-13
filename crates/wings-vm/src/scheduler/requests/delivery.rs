@@ -52,6 +52,10 @@ pub(in crate::scheduler) fn build_completion_envelope(
                     (0, ListPayload::encode(0, length))
                 }
             }
+            RequestOutcome::ReplyTypedList(value) => {
+                lists.typed = Some(Box::new(value.to_payload(2)));
+                (0, ListPayload::encode(0, 0))
+            }
             RequestOutcome::ReplyBytes(value) => {
                 let length = value.as_slice().len();
                 bytes = BytePayload::completion(Some(value));
@@ -69,21 +73,28 @@ pub(in crate::scheduler) fn build_completion_envelope(
         };
         arguments[..3].copy_from_slice(&[capability, status, value]);
     }
+    match completion.handler.schema().completion_reply() {
+        Some(ty) if ty.is_list() => lists.mask = 4,
+        Some(wings_abi::ValueType::BytesRef) if bytes.mask == 0 => {
+            bytes = BytePayload::completion(None);
+        }
+        Some(wings_abi::ValueType::StringRef) if bytes.mask == 0 => {
+            bytes = BytePayload::string_completion(None);
+        }
+        _ => {}
+    }
+    if let Some(ctx) = completion.context {
+        let ctx_slice = ctx.arguments.as_slice();
+        let offset = count;
+        debug_assert!(offset + ctx_slice.len() <= arguments.len());
+        arguments[offset..offset + ctx_slice.len()].copy_from_slice(ctx_slice);
+        count += ctx_slice.len();
+        if ctx.bytes.mask != 0 {
+            bytes.attach_context(offset, Box::new(ctx.bytes));
+        }
+    }
     let message_arguments = MessageArguments::try_from_slice(&arguments[..count])
         .expect("validated completion parameter count");
-    if completion.handler.schema().completion_reply() == Some(wings_abi::ValueType::ListRef) {
-        lists.mask = 4;
-    }
-    if completion.handler.schema().completion_reply() == Some(wings_abi::ValueType::BytesRef)
-        && bytes.mask == 0
-    {
-        bytes = BytePayload::completion(None);
-    }
-    if completion.handler.schema().completion_reply() == Some(wings_abi::ValueType::StringRef)
-        && bytes.mask == 0
-    {
-        bytes = BytePayload::string_completion(None);
-    }
     let fast_eligible = envelope_fast_eligible(&completion.handler, &lists, &bytes);
     let (charge_bytes, charge_msg, charge_gated) =
         crate::resources::EnvelopeCharge::from_reservation(completion.charge).into_raw();
@@ -220,8 +231,9 @@ impl RequestHub {
         owner: SchedulerPid,
         capability: i64,
     ) -> Result<Option<ReadyDelivery>, crate::VmError> {
-        let (global_index, _) = wings_abi::decode_request_capability(owner.scheduler, capability)
-            .ok_or(crate::VmError::InvalidCapability)?;
+        let (global_index, req_gen) =
+            wings_abi::decode_request_capability(owner.scheduler, capability)
+                .ok_or(crate::VmError::InvalidCapability)?;
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -231,42 +243,43 @@ impl RequestHub {
             .filter(|s| s.generation != 0)
             .ok_or(crate::VmError::InvalidCapability)?;
         let slot_generation = slot.generation;
-        let pending = slot
+        if let Some(pending) = slot
             .pending
             .as_mut()
-            .filter(|p| {
-                p.owner == owner
-                    && p.capability == capability
-                    && p.completion.is_some()
-                    && !p.delivering
-            })
-            .ok_or(crate::VmError::InvalidCapability)?;
-        if pending.outcome.is_none() {
+            .filter(|p| p.owner == owner && p.capability == capability)
+        {
+            if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
+                return Ok(None);
+            }
             pending.outcome = Some(if Instant::now() >= pending.deadline {
                 RequestOutcome::TimedOut
             } else {
                 RequestOutcome::Cancelled
             });
+            let item = if !pending.owner_retired {
+                pending.completion.take().map(|completion| {
+                    pending.delivering = true;
+                    ReadyDelivery {
+                        global_index,
+                        generation: slot_generation,
+                        owner: pending.owner,
+                        capability: pending.capability,
+                        created_ns: pending.created_ns,
+                        outcome: pending.outcome.clone().expect("cancelled outcome"),
+                        completion,
+                    }
+                })
+            } else {
+                None
+            };
+            inner.refresh_slot_bits_indexed(self, local_idx);
+            self.sync_shard_counts(shard, &inner);
+            return Ok(item);
         }
-        let item = if !pending.owner_retired {
-            pending.completion.take().map(|completion| {
-                pending.delivering = true;
-                ReadyDelivery {
-                    global_index,
-                    generation: slot_generation,
-                    owner: pending.owner,
-                    capability: pending.capability,
-                    created_ns: pending.created_ns,
-                    outcome: pending.outcome.clone().expect("cancelled outcome"),
-                    completion,
-                }
-            })
-        } else {
-            None
-        };
-        inner.refresh_slot_bits_indexed(self, local_idx);
-        self.sync_shard_counts(shard, &inner);
-        Ok(item)
+        if slot.last_retired == Some((owner, req_gen)) {
+            return Ok(None);
+        }
+        Err(crate::VmError::InvalidCapability)
     }
 
     pub(in crate::scheduler) fn cancel_in_state(
@@ -274,33 +287,38 @@ impl RequestHub {
         owner: SchedulerPid,
         capability: i64,
     ) -> Result<(), crate::VmError> {
-        let (global_index, _) = wings_abi::decode_request_capability(owner.scheduler, capability)
-            .ok_or(crate::VmError::InvalidCapability)?;
+        let (global_index, req_gen) =
+            wings_abi::decode_request_capability(owner.scheduler, capability)
+                .ok_or(crate::VmError::InvalidCapability)?;
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pending = inner
+        let slot = inner
             .slots
             .get_mut(local_idx)
             .filter(|s| s.generation != 0)
-            .and_then(|s| s.pending.as_mut())
-            .filter(|p| {
-                p.owner == owner
-                    && p.capability == capability
-                    && p.completion.is_some()
-                    && !p.delivering
-            })
             .ok_or(crate::VmError::InvalidCapability)?;
-        if pending.outcome.is_none() {
+        if let Some(pending) = slot
+            .pending
+            .as_mut()
+            .filter(|p| p.owner == owner && p.capability == capability)
+        {
+            if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
+                return Ok(());
+            }
             pending.outcome = Some(if Instant::now() >= pending.deadline {
                 RequestOutcome::TimedOut
             } else {
                 RequestOutcome::Cancelled
             });
+            inner.refresh_slot_bits_indexed(self, local_idx);
+            self.sync_shard_counts(shard, &inner);
+            return Ok(());
         }
-        inner.refresh_slot_bits_indexed(self, local_idx);
-        self.sync_shard_counts(shard, &inner);
-        Ok(())
+        if slot.last_retired == Some((owner, req_gen)) {
+            return Ok(());
+        }
+        Err(crate::VmError::InvalidCapability)
     }
 
     pub(in crate::scheduler) fn finish_in_state(&self, key: RequestKey, outcome: RequestOutcome) {
@@ -381,6 +399,42 @@ impl RequestHub {
     }
 }
 
+pub(super) fn restore_completion_from_envelope(
+    owner_account: ResourceAccount,
+    handler: HandlerId,
+    max_steps: u64,
+    returned: &mut Envelope,
+) -> Completion {
+    let restored = returned
+        .take_charge_handle(&owner_account)
+        .into_reservation();
+    let ctx_len = handler.schema().context.len();
+    let context = if ctx_len > 0 {
+        let (args, payload) = returned.arguments_and_payload_mut();
+        let offset = args.len().saturating_sub(ctx_len);
+        let ctx_args =
+            MessageArguments::try_from_slice(&args[offset..]).expect("restored completion context");
+        let ctx_bytes = payload
+            .and_then(|p| p.bytes.as_mut())
+            .and_then(BytePayload::take_context)
+            .map(|b| *b)
+            .unwrap_or_default();
+        Some(Box::new(crate::message_values::CompletionContext {
+            arguments: ctx_args,
+            bytes: ctx_bytes,
+        }))
+    } else {
+        None
+    };
+    Completion {
+        owner_account,
+        handler,
+        max_steps,
+        charge: restored,
+        context,
+    }
+}
+
 impl Shared {
     pub(in crate::scheduler) fn complete_language_reply(
         &self,
@@ -422,37 +476,29 @@ impl Shared {
                                 || self.run_queues.closed.load(Ordering::Acquire)
                             {
                                 let mut returned = pending_msg.take().expect("completion message");
-                                let restored = returned
-                                    .take_charge_handle(&owner_account)
-                                    .into_reservation();
                                 return Err((
                                     true,
-                                    Completion {
-                                        owner_account: owner_account.clone(),
-                                        handler: handler.clone(),
+                                    restore_completion_from_envelope(
+                                        owner_account.clone(),
+                                        handler.clone(),
                                         max_steps,
-                                        charge: restored,
-                                    },
+                                        &mut returned,
+                                    ),
                                 ));
                             }
                             let msg = pending_msg.take().expect("completion message");
                             match mailbox.try_push_fast_returning(&self.run_queues.closed, msg) {
                                 Ok(true) => Ok(None),
                                 Ok(false) => Ok(Some(mailbox.clone())),
-                                Err((err, mut returned)) => {
-                                    let restored = returned
-                                        .take_charge_handle(&owner_account)
-                                        .into_reservation();
-                                    Err((
-                                        matches!(err, FastPushError::ClosedOrStopped),
-                                        Completion {
-                                            owner_account: owner_account.clone(),
-                                            handler: handler.clone(),
-                                            max_steps,
-                                            charge: restored,
-                                        },
-                                    ))
-                                }
+                                Err((err, mut returned)) => Err((
+                                    matches!(err, FastPushError::ClosedOrStopped),
+                                    restore_completion_from_envelope(
+                                        owner_account.clone(),
+                                        handler.clone(),
+                                        max_steps,
+                                        &mut returned,
+                                    ),
+                                )),
                             }
                         },
                     )
@@ -490,15 +536,12 @@ impl Shared {
             }
             None => {
                 let mut returned = pending_msg.take().expect("unpushed completion");
-                let restored = returned
-                    .take_charge_handle(&owner_account)
-                    .into_reservation();
-                let restored_comp = Completion {
+                let restored_comp = restore_completion_from_envelope(
                     owner_account,
                     handler,
                     max_steps,
-                    charge: restored,
-                };
+                    &mut returned,
+                );
                 if self.run_queues.closed.load(Ordering::Acquire) {
                     self.requests
                         .abandon_fast_delivery(item.global_index, item.generation);

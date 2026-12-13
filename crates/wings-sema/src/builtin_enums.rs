@@ -13,15 +13,20 @@ pub(super) enum PatternCase<'pattern> {
     EnumVariant(&'pattern str),
 }
 
+fn pattern_is_nested_irrefutable(pattern: &MatchPattern) -> bool {
+    matches!(
+        pattern,
+        MatchPattern::Wildcard(_) | MatchPattern::Binding(_)
+    )
+}
+
 fn enum_args_irrefutable(args: &EnumPatternArgs) -> bool {
     match args {
         EnumPatternArgs::Unit => true,
-        EnumPatternArgs::Tuple(pats) => pats
-            .iter()
-            .all(|p| matches!(p, MatchPattern::Wildcard(_) | MatchPattern::Binding(_))),
-        EnumPatternArgs::Named(fields) => fields
-            .iter()
-            .all(|(_, p)| matches!(p, MatchPattern::Wildcard(_) | MatchPattern::Binding(_))),
+        EnumPatternArgs::Tuple(pats) => pats.iter().all(pattern_is_nested_irrefutable),
+        EnumPatternArgs::Named(fields) => {
+            fields.iter().all(|(_, p)| pattern_is_nested_irrefutable(p))
+        }
     }
 }
 
@@ -43,7 +48,14 @@ pub(super) fn pattern_case<'pattern>(
         MatchPattern::Boolean(value, _) => Some(PatternCase::Boolean(*value)),
         MatchPattern::String(value, _) => Some(PatternCase::String(value)),
         MatchPattern::EmptyList(_) => Some(PatternCase::EmptyList),
-        MatchPattern::ConsList { .. } => Some(PatternCase::NonemptyList),
+        MatchPattern::ConsList { head, tail, .. } => {
+            if pattern_is_nested_irrefutable(head) && pattern_is_nested_irrefutable(tail) {
+                Some(PatternCase::NonemptyList)
+            } else {
+                None
+            }
+        }
+        MatchPattern::Or { .. } => None,
         MatchPattern::EnumVariant { variant, args, .. } => {
             if enum_args_irrefutable(args) {
                 Some(PatternCase::EnumVariant(&variant.text))
@@ -55,7 +67,7 @@ pub(super) fn pattern_case<'pattern>(
 }
 
 /// Span- and binding-name-insensitive pattern shape used to detect repeated
-/// nested enum arms that do not have a shallow `PatternCase`.
+/// nested arms that do not have a shallow `PatternCase`.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum PatternKey<'pattern> {
     Wildcard,
@@ -64,7 +76,8 @@ pub(super) enum PatternKey<'pattern> {
     Boolean(bool),
     String(&'pattern str),
     EmptyList,
-    NonemptyList,
+    ConsList(Box<PatternKey<'pattern>>, Box<PatternKey<'pattern>>),
+    Or(Vec<PatternKey<'pattern>>),
     EnumVariant(&'pattern str, &'pattern str, EnumArgsKey<'pattern>),
 }
 
@@ -83,7 +96,12 @@ pub(super) fn pattern_key(pattern: &MatchPattern) -> PatternKey<'_> {
         MatchPattern::Boolean(value, _) => PatternKey::Boolean(*value),
         MatchPattern::String(value, _) => PatternKey::String(value),
         MatchPattern::EmptyList(_) => PatternKey::EmptyList,
-        MatchPattern::ConsList { .. } => PatternKey::NonemptyList,
+        MatchPattern::ConsList { head, tail, .. } => {
+            PatternKey::ConsList(Box::new(pattern_key(head)), Box::new(pattern_key(tail)))
+        }
+        MatchPattern::Or { patterns, .. } => {
+            PatternKey::Or(patterns.iter().map(pattern_key).collect())
+        }
         MatchPattern::EnumVariant {
             enum_name,
             variant,
@@ -115,6 +133,34 @@ pub(super) const EXIT_REASON_VARIANTS: &[&str] =
 pub(super) const REPLY_VARIANTS: &[&str] = &["Ok", "Timeout", "Dead", "Failed", "Cancelled"];
 
 impl Checker {
+    pub(super) fn validate_down_handler(
+        &mut self,
+        handler_span: Span,
+        parameters: &[(String, Type, Span)],
+        reply: Option<&(Type, Span)>,
+    ) {
+        if let Some((_, span)) = reply {
+            self.error(
+                "T018",
+                "'on down' monitor handlers cannot return a reply value",
+                *span,
+            );
+        }
+        let valid_sig = parameters.len() == 2
+            && matches!(
+                parameters[0].1,
+                Type::Pid | Type::ActorPid(_) | Type::Unknown
+            )
+            && matches!(parameters[1].1, Type::ExitReason | Type::Unknown);
+        if !valid_sig {
+            self.error(
+                "T018",
+                "'on down' requires (dead: pid<Actor>, reason: ExitReason)",
+                handler_span,
+            );
+        }
+    }
+
     pub(super) fn validate_reply_handler(
         &mut self,
         handler_span: Span,
@@ -128,48 +174,82 @@ impl Checker {
                 *span,
             );
         }
-        let valid_sig = parameters.len() == 2
+        let last_reply = parameters.last().and_then(|(_, ty, span)| match ty {
+            Type::Reply(inner) => Some((inner.as_ref(), *span)),
+            _ => None,
+        });
+        let valid_sig = parameters.len() >= 2
             && parameters[0].1 == Type::RequestId
-            && matches!(
-                &parameters[1].1,
-                Type::Reply(inner)
-                    if matches!(
-                        inner.as_ref(),
-                        Type::Int
-                            | Type::Bool
-                            | Type::Unit
-                            | Type::List(_)
-                            | Type::Bytes
-                            | Type::String
-                            | Type::Struct(_)
-                            | Type::Enum(_)
-                            | Type::ExitReason
-                            | Type::Optional(_)
-                            | Type::Pid
-                            | Type::ActorPid(_)
-                    )
-            );
+            && last_reply.is_some_and(|(inner, _)| {
+                matches!(
+                    inner,
+                    Type::Int
+                        | Type::Bool
+                        | Type::Unit
+                        | Type::List(_)
+                        | Type::Bytes
+                        | Type::String
+                        | Type::Struct(_)
+                        | Type::Enum(_)
+                        | Type::ExitReason
+                        | Type::Optional(_)
+                        | Type::Pid
+                        | Type::ActorPid(_)
+                )
+            });
         if !valid_sig {
             self.error(
                 "T018",
-                "'on reply' requires (id: req, res: Reply<T>)",
+                "'on reply' requires (id: req, [ctx...], res: Reply<T>)",
                 handler_span,
             );
-        } else if let Type::Reply(inner) = &parameters[1].1 {
-            if let Type::Struct(name) = inner.as_ref() {
+            return;
+        }
+        for (_, ctx_ty, ctx_span) in &parameters[1..parameters.len() - 1] {
+            if !matches!(
+                ctx_ty,
+                Type::Int
+                    | Type::Bool
+                    | Type::String
+                    | Type::Bytes
+                    | Type::Pid
+                    | Type::ActorPid(_)
+                    | Type::Unknown
+            ) {
+                self.error(
+                    "T018",
+                    format!(
+                        "callback context parameter '{ctx_ty}' is not supported (allowed: int, bool, str, bytes, pid)"
+                    ),
+                    *ctx_span,
+                );
+            }
+        }
+        if let Some((inner, res_span)) = last_reply {
+            if let Type::Struct(name) = inner {
                 if !self.expandable_struct(name) {
                     self.error(
                         "T011",
                         "struct completion expansion exceeds 64 total nodes",
-                        parameters[1].2,
+                        res_span,
                     );
                 }
-            } else if let Type::Enum(name) = inner.as_ref() {
+            } else if let Type::Enum(name) = inner {
                 if !self.expandable_enum(name) {
                     self.error(
                         "T011",
                         "enum completion expansion exceeds 64 total nodes",
-                        parameters[1].2,
+                        res_span,
+                    );
+                }
+            }
+            let ctx_len = parameters.len().saturating_sub(2);
+            if let Some(nodes) = self.message_nodes(inner) {
+                if nodes + 2 + ctx_len > 64 {
+                    self.error(
+                        "T016",
+                        "completion handler parameters exceed 64 total nodes",
+                        handler_span,
                     );
                 }
             }

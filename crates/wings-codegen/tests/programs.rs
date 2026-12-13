@@ -7,12 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wings_abi::{RecordSchema, ValueType};
+use wings_abi::{HandlerKind, RecordSchema, ValueType};
 use wings_artifact::{BundleManifest, Manifest, direct_handler_symbol, library_name};
 use wings_codegen::{build, build_app};
-use wings_ir::{
-    Comparison, Function, Handler, Instruction, Operation, Operator, Procedure, Program,
-};
+use wings_ir::*;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -20,11 +18,8 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "wings-codegen-programs-test-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
+        let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("wings-cg-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -43,17 +38,16 @@ impl Drop for Directory {
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
     Instruction { ty, operation }
 }
-
 fn int(operation: Operation) -> Instruction {
     instruction(ValueType::Int, operation)
 }
-
 fn unit_function() -> Function {
+    let instructions = vec![
+        int(Operation::Constant(0)),
+        instruction(ValueType::Unit, Operation::Constant(0)),
+    ];
     Function {
-        instructions: vec![
-            int(Operation::Constant(0)),
-            instruction(ValueType::Unit, Operation::Constant(0)),
-        ],
+        instructions,
         state: 0,
         reply: 1,
     }
@@ -62,6 +56,10 @@ fn unit_function() -> Function {
 fn program() -> Program {
     Program {
         records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
+        supervisor: None,
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -77,14 +75,22 @@ fn handler(
     reply: Option<ValueType>,
     function: Function,
 ) -> Handler {
+    let kind = match (reply, parameters.first()) {
+        (Some(_), _) => HandlerKind::Request,
+        (None, Some((_, ValueType::RequestId))) => HandlerKind::Reply,
+        _ => HandlerKind::Message,
+    };
+    let parameters = parameters
+        .into_iter()
+        .map(|(n, ty)| (n.into(), ty))
+        .collect();
     Handler {
         name: name.into(),
-        parameters: parameters
-            .into_iter()
-            .map(|(name, ty)| (name.into(), ty))
-            .collect(),
+        kind,
+        parameters,
         reply,
         source_parameters: None,
+        context: vec![],
         completion: None,
         function,
     }
@@ -92,9 +98,7 @@ fn handler(
 
 fn library_contains(directory: &Directory, symbol: &str) -> bool {
     let bytes = fs::read(directory.artifact().join(library_name())).unwrap();
-    bytes
-        .windows(symbol.len())
-        .any(|window| window == symbol.as_bytes())
+    bytes.windows(symbol.len()).any(|w| w == symbol.as_bytes())
 }
 
 fn build_and_read(program: &Program, directory: &Directory) -> Manifest {
@@ -104,8 +108,6 @@ fn build_and_read(program: &Program, directory: &Directory) -> Manifest {
 
 #[test]
 fn builds_loop_countdown_handler_without_direct_entry() {
-    // counter = 10; acc = state
-    // loop { while counter > 0 { counter -= 1 } } -> yields final counter
     let directory = Directory::new();
     let mut program = program();
     program.handlers.push(handler(
@@ -800,19 +802,14 @@ fn builds_self_send_and_monitor_effect_handlers() {
             reply: 3,
         },
     ));
-    program.handlers.push(handler(
+    let mut down = handler(
         "Down",
         vec![("pid", ValueType::Pid), ("reason", ValueType::Int)],
         None,
-        Function {
-            instructions: vec![
-                instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Unit, Operation::Constant(0)),
-            ],
-            state: 0,
-            reply: 1,
-        },
-    ));
+        unit_function(),
+    );
+    down.kind = wings_abi::HandlerKind::Down;
+    program.handlers.push(down);
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
     assert_eq!(manifest.handlers.len(), 4);
@@ -936,7 +933,7 @@ fn builds_spawn_self_and_collect_handler() {
         Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Pid, Operation::SpawnSelf),
+                instruction(ValueType::Pid, Operation::SpawnSelf { arguments: vec![] }),
                 instruction(ValueType::Unit, Operation::Collect),
                 int(Operation::Constant(0)),
             ],
@@ -1759,8 +1756,5 @@ fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(
-        library_contains(&directory, &direct_handler_symbol(0)),
-        "pruning dead heap branch must unlock DirectScalarEntry"
-    );
+    assert!(library_contains(&directory, &direct_handler_symbol(0)));
 }

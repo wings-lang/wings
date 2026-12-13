@@ -10,18 +10,24 @@ pub enum TokenKind {
     Actor,
     Struct,
     Enum,
+    Const,
+    Type,
     Pub,
     Import,
     State,
     On,
     Fn,
     Let,
+    Var,
     If,
     Else,
     While,
     For,
     In,
     Match,
+    Return,
+    Break,
+    Continue,
     SelfKw,
     Spawn,
     Null,
@@ -41,12 +47,18 @@ pub enum TokenKind {
     Question,
     QuestionQuestion,
     AndAnd,
+    Ampersand,
     OrOr,
+    Pipe,
     PipeGreater,
+    Caret,
     Less,
     LessEqual,
+    LessLess,
     Greater,
     GreaterEqual,
+    GreaterGreater,
+    HashLeftBrace,
     Arrow,
     Semicolon,
     LeftBrace,
@@ -83,18 +95,24 @@ pub const KEYWORDS: &[(&str, TokenKind)] = &[
     ("actor", TokenKind::Actor),
     ("struct", TokenKind::Struct),
     ("enum", TokenKind::Enum),
+    ("const", TokenKind::Const),
+    ("type", TokenKind::Type),
     ("pub", TokenKind::Pub),
     ("import", TokenKind::Import),
     ("state", TokenKind::State),
     ("on", TokenKind::On),
     ("fn", TokenKind::Fn),
     ("let", TokenKind::Let),
+    ("var", TokenKind::Var),
     ("if", TokenKind::If),
     ("else", TokenKind::Else),
     ("while", TokenKind::While),
     ("for", TokenKind::For),
     ("in", TokenKind::In),
     ("match", TokenKind::Match),
+    ("return", TokenKind::Return),
+    ("break", TokenKind::Break),
+    ("continue", TokenKind::Continue),
     ("self", TokenKind::SelfKw),
     ("spawn", TokenKind::Spawn),
     ("null", TokenKind::Null),
@@ -104,6 +122,12 @@ pub const KEYWORDS: &[(&str, TokenKind)] = &[
 
 /// Contextual modifier in `on reply <name>`; otherwise an identifier.
 pub const REPLY_MODIFIER: &str = "reply";
+
+/// Contextual modifier in `on down <name>`; otherwise an identifier.
+pub const DOWN_MODIFIER: &str = "down";
+
+/// Contextual top-level item keyword `supervisor <Name> { ... }`; otherwise an identifier.
+pub const SUPERVISOR_MODIFIER: &str = "supervisor";
 
 /// Whether `name` scans as one identifier token under the lexer's Unicode
 /// rules and is not a hard keyword.
@@ -308,6 +332,12 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     offset += 1;
                     TokenKind::AndAnd
                 }
+                '&' => TokenKind::Ampersand,
+                '^' => TokenKind::Caret,
+                '#' if bytes.get(offset) == Some(&b'{') => {
+                    offset += 1;
+                    TokenKind::HashLeftBrace
+                }
                 '|' if bytes.get(offset) == Some(&b'|') => {
                     offset += 1;
                     TokenKind::OrOr
@@ -316,9 +346,18 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     offset += 1;
                     TokenKind::PipeGreater
                 }
+                '|' => TokenKind::Pipe,
+                '<' if bytes.get(offset) == Some(&b'<') => {
+                    offset += 1;
+                    TokenKind::LessLess
+                }
                 '<' if bytes.get(offset) == Some(&b'=') => {
                     offset += 1;
                     TokenKind::LessEqual
+                }
+                '>' if bytes.get(offset) == Some(&b'>') => {
+                    offset += 1;
+                    TokenKind::GreaterGreater
                 }
                 '>' if bytes.get(offset) == Some(&b'=') => {
                     offset += 1;

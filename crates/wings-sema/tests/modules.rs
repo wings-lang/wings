@@ -54,7 +54,7 @@ actor Main {
     state worker: pid<Worker>? = null
 
     on start {
-        worker = spawn(Worker)
+        worker = spawn Worker()
     }
 
     on check(id: int) {

@@ -1,4 +1,4 @@
-use wings_abi::{MAX_SHADOW_ROOTS, ValueType};
+use wings_abi::{HandlerKind, MAX_SHADOW_ROOTS, ValueType};
 
 mod root_plan;
 
@@ -18,6 +18,11 @@ pub enum Operator {
     Multiply,
     Divide,
     Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +84,16 @@ pub enum Operation {
     ReplaceByte([Register; 3]),
     ReadI64Be(Register, Register),
     ReplaceI64Be([Register; 3]),
+    BytesSlice([Register; 3]),
+    ConcatBytes(Register, Register),
+    MapEmpty(u8),
+    MapLen(Register),
+    MapContains(Register, Register),
+    MapGet(Register, Register),
+    MapSet([Register; 3]),
+    MapRemove(Register, Register),
+    MapKeyAt(Register, Register),
+    MapValAt(Register, Register),
     StringFromBytes(Register),
     StringBytes(Register),
     StringLen(Register),
@@ -96,9 +111,15 @@ pub enum Operation {
         arguments: Vec<Register>,
     },
     NullPid,
+    NullRequestId,
     SelfPid,
-    SpawnSelf,
-    SpawnActor(usize),
+    SpawnSelf {
+        arguments: Vec<Register>,
+    },
+    SpawnActor {
+        actor: usize,
+        arguments: Vec<Register>,
+    },
     Send {
         target: Register,
         handler: usize,
@@ -137,6 +158,7 @@ pub enum Operation {
         callback: usize,
         timeout: Register,
         arguments: Vec<Register>,
+        context: Vec<Register>,
     },
     RequestActor {
         target: Register,
@@ -145,8 +167,17 @@ pub enum Operation {
         callback: usize,
         timeout: Register,
         arguments: Vec<Register>,
+        context: Vec<Register>,
     },
     CancelRequest(Register),
+    SuperviseSpawn {
+        child: usize,
+        actor: usize,
+        arguments: Vec<Register>,
+    },
+    SuperviseChildPid {
+        child: usize,
+    },
     Call {
         function: usize,
         arguments: Vec<Register>,
@@ -157,6 +188,12 @@ pub enum Operation {
     Loop(Vec<Register>),
     While(Register, Vec<Register>),
     EndLoop(Vec<Register>),
+    Break(Vec<Register>),
+    Continue(Vec<Register>),
+    Return {
+        state: Register,
+        reply: Register,
+    },
     PhiValue(usize),
 }
 
@@ -175,11 +212,13 @@ impl Operation {
                 | Self::Monitor { .. }
                 | Self::Hostcall { .. }
                 | Self::SelfPid
-                | Self::SpawnSelf
-                | Self::SpawnActor(_)
+                | Self::SpawnSelf { .. }
+                | Self::SpawnActor { .. }
                 | Self::Request { .. }
                 | Self::RequestActor { .. }
                 | Self::CancelRequest(_)
+                | Self::SuperviseSpawn { .. }
+                | Self::SuperviseChildPid { .. }
         )
     }
 }
@@ -200,26 +239,45 @@ pub struct Function {
 #[derive(Clone, Debug)]
 pub struct Handler {
     pub name: String,
+    pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub source_parameters: Option<Vec<ValueType>>,
     pub reply: Option<ValueType>,
     pub completion: Option<ValueType>,
+    pub context: Vec<ValueType>,
     pub function: Function,
 }
 
 impl Handler {
     pub fn is_completion(&self) -> bool {
-        self.completion_reply().is_some()
+        self.kind == HandlerKind::Reply
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.kind == HandlerKind::Down
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.kind.is_system()
     }
 
     pub fn completion_reply(&self) -> Option<ValueType> {
-        wings_abi::completion_reply(self.completion, self.reply, &self.parameters)
+        if self.kind != HandlerKind::Reply {
+            return None;
+        }
+        wings_abi::completion_reply_with_context(
+            self.completion,
+            self.reply,
+            &self.parameters,
+            self.context.len(),
+        )
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct ExternalHandler {
     pub name: String,
+    pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub reply: Option<ValueType>,
 }
@@ -228,6 +286,8 @@ pub struct ExternalHandler {
 pub struct ExternalActor {
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,
+    pub list_schemas: Vec<ValueType>,
+    pub init_parameters: Vec<(String, ValueType)>,
     pub handlers: Vec<ExternalHandler>,
 }
 
@@ -235,11 +295,15 @@ pub struct ExternalActor {
 pub struct Program {
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,
+    pub list_schemas: Vec<ValueType>,
     pub external_actors: Vec<ExternalActor>,
     pub state: ValueType,
+    pub init_parameters: Vec<(String, ValueType)>,
+    pub init_source_parameters: Option<Vec<ValueType>>,
     pub initializer: Function,
     pub functions: Vec<Procedure>,
     pub handlers: Vec<Handler>,
+    pub supervisor: Option<wings_abi::SupervisorSpec>,
 }
 
 impl Program {
@@ -254,6 +318,7 @@ impl Program {
                 .any(|instruction| instruction.ty.is_reference())
         };
         self.state.is_reference()
+            || self.init_parameters.iter().any(|(_, ty)| ty.is_reference())
             || function_uses_heap(&self.initializer)
             || self.handlers.iter().any(|handler| {
                 handler.parameters.iter().any(|(_, ty)| ty.is_reference())

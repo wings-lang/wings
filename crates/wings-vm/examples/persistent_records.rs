@@ -51,6 +51,9 @@ fn main() {
             match execution.resume(1).unwrap() {
                 ExecutionStatus::Suspended => {}
                 ExecutionStatus::CompleteList(value) => panic!("unexpected list reply: {value:?}"),
+                ExecutionStatus::CompleteTypedList(value) => {
+                    panic!("unexpected typed list reply: {value:?}")
+                }
                 ExecutionStatus::CompleteBytes(value) => panic!("unexpected byte reply: {value:?}"),
                 ExecutionStatus::CompleteString(value) => {
                     panic!("unexpected string reply: {value:?}")

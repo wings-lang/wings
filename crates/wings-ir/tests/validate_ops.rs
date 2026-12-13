@@ -18,9 +18,13 @@ fn valid_program() -> Program {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],
         }],
+        list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
+        supervisor: None,
         functions: Vec::new(),
         initializer: Function {
             instructions: vec![
@@ -32,9 +36,11 @@ fn valid_program() -> Program {
         },
         handlers: vec![Handler {
             name: "Add".into(),
+            kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],
             reply: Some(ValueType::Int),
             source_parameters: None,
+            context: Vec::new(),
             completion: None,
             function: Function {
                 instructions: vec![

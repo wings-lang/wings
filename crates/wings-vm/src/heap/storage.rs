@@ -1,6 +1,24 @@
 use std::alloc::{Layout, alloc};
 
-use super::{ByteBuffer, INLINE_RECORD_FIELDS, MAX_FIELDS, Slot, StoredBuffer, allocate_array};
+use super::{ByteBuffer, INLINE_RECORD_FIELDS, MAX_FIELDS, Slot, StoredBuffer};
+
+pub(super) fn allocate_array<Value: Copy>(
+    length: usize,
+    value: Value,
+) -> Result<Box<[Value]>, String> {
+    let layout = Layout::array::<Value>(length).map_err(|error| error.to_string())?;
+    if layout.size() == 0 {
+        return Err("record storage must have a nonzero allocation size".into());
+    }
+    let pointer = unsafe { alloc(layout) }.cast::<Value>();
+    if pointer.is_null() {
+        return Err("record storage allocation failed".into());
+    }
+    for index in 0..length {
+        unsafe { pointer.add(index).write(value) };
+    }
+    Ok(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length)) })
+}
 use crate::{Reservation, ResourceAccount, Resources};
 
 pub(super) const OVERFLOW_FIELD_COUNT: usize = MAX_FIELDS - INLINE_RECORD_FIELDS;
@@ -10,6 +28,7 @@ pub(super) const OVERFLOW_FIELD_BYTES: u64 =
 const EXTRA_KIND_NONE: u32 = 0;
 const EXTRA_KIND_OVERFLOW: u32 = 1;
 const EXTRA_KIND_BUFFER: u32 = 2;
+const EXTRA_KIND_MAP: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +60,14 @@ impl SlotExtraHandle {
     }
 
     #[inline]
+    pub(super) const fn map(index: u32) -> Self {
+        Self {
+            kind: EXTRA_KIND_MAP,
+            index,
+        }
+    }
+
+    #[inline]
     pub(super) const fn is_none(self) -> bool {
         self.kind == EXTRA_KIND_NONE
     }
@@ -57,6 +84,15 @@ impl SlotExtraHandle {
     #[inline]
     pub(super) const fn buffer_index(self) -> Option<u32> {
         if self.kind == EXTRA_KIND_BUFFER {
+            Some(self.index)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) const fn map_index(self) -> Option<u32> {
+        if self.kind == EXTRA_KIND_MAP {
             Some(self.index)
         } else {
             None
