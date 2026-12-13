@@ -13,6 +13,8 @@ impl SharedMailbox {
             .map(|observation| &observation.mailbox);
         let mut raw_tail = self.inner.tail.load(Ordering::Acquire);
         let mut failures = 0u64;
+        let mut yields = 0u64;
+        let mut backoff = locks::Backoff::new();
         let mut contended_at = None;
         let result = loop {
             if (raw_tail & TAIL_LOCK_BIT) != 0 {
@@ -20,7 +22,9 @@ impl SharedMailbox {
                 if observation.is_some() {
                     contended_at.get_or_insert_with(Instant::now);
                 }
-                std::hint::spin_loop();
+                if backoff.snooze() {
+                    yields = yields.saturating_add(1);
+                }
                 raw_tail = self.inner.tail.load(Ordering::Acquire);
                 continue;
             }
@@ -59,7 +63,7 @@ impl SharedMailbox {
                             contended_at.get_or_insert_with(Instant::now);
                         }
                         raw_tail = actual;
-                        std::hint::spin_loop();
+                        backoff.spin();
                         continue;
                     }
                 }
@@ -85,12 +89,12 @@ impl SharedMailbox {
                         contended_at.get_or_insert_with(Instant::now);
                     }
                     raw_tail = actual;
-                    std::hint::spin_loop();
+                    backoff.spin();
                 }
             }
         };
         if let Some((observation, contended_at)) = observation.zip(contended_at) {
-            observation.record_contended(failures, 0, contended_at.elapsed());
+            observation.record_contended(failures, yields, contended_at.elapsed());
         }
         result
     }
