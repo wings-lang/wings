@@ -188,10 +188,9 @@ fn callee_containing_a_loop_is_never_inlined() {
 }
 
 #[test]
-fn callee_exceeding_the_size_cap_is_never_inlined() {
-    // 33 straight-line instructions: one over the 32-instruction cap.
+fn arithmetic_heavy_leaf_exceeding_the_cost_cap_is_not_inlined() {
     let mut large = adder_procedure();
-    large.function.instructions = (0..33)
+    large.function.instructions = (0..34)
         .map(|index| {
             if index == 0 {
                 int(Operation::Argument(0))
@@ -200,14 +199,37 @@ fn callee_exceeding_the_size_cap_is_never_inlined() {
             }
         })
         .collect();
-    large.function.reply = 32;
-    large.function.state = 32;
+    large.function.reply = 33;
+    large.function.state = 33;
     let caller = scalar_caller_with_call();
     let inlined = inline_small_leaf_calls(&caller, &[large]);
     assert_eq!(inlined.instructions.len(), caller.instructions.len());
     assert!(matches!(
         inlined.instructions[2].operation,
         Operation::Call { .. }
+    ));
+}
+
+#[test]
+fn scalar_leaf_with_cheap_immediates_can_cross_the_raw_length_cap() {
+    let mut helper = adder_procedure();
+    for _ in 0..16 {
+        let index = helper.function.instructions.len();
+        helper
+            .function
+            .instructions
+            .push(int(Operation::Constant(1)));
+        helper
+            .function
+            .instructions
+            .push(int(Operation::Binary(Operator::Add, index - 1, index)));
+        helper.function.reply = index + 1;
+    }
+    let mut inlined = inline_small_leaf_calls(&scalar_caller_with_call(), &[helper]);
+    crate::constfold::optimize_function(&mut inlined);
+    assert!(matches!(
+        inlined.instructions[inlined.reply].operation,
+        Operation::Constant(58)
     ));
 }
 
@@ -366,33 +388,25 @@ fn inlining_at_multiple_call_sites_offsets_registers_independently() {
 }
 
 #[test]
-fn calls_that_would_exceed_inlined_length_cap_are_left_as_calls() {
-    // Caller carries 1023 instructions before the call; adding even one
-    // small callee instruction (3 raw) would exceed the 1024 cap.
-    let mut instructions: Vec<Instruction> = vec![int(Operation::Constant(1))];
-    for _ in 0..1021 {
-        let last = instructions.len() - 1;
-        instructions.push(int(Operation::Binary(Operator::Add, last, 0)));
-    }
-    let call_index = instructions.len();
-    let last = instructions.len() - 1;
-    instructions.push(int(Operation::Call {
-        function: 0,
-        arguments: vec![last, 0],
-    }));
-    let caller = Function {
-        instructions,
-        state: call_index,
-        reply: call_index,
-    };
-    assert_eq!(caller.instructions.len(), 1023);
-    let inlined = inline_small_leaf_calls(&caller, &[adder_procedure()]);
-    assert!(
-        inlined
-            .instructions
-            .iter()
-            .any(|inst| matches!(inst.operation, Operation::Call { .. }))
-    );
+fn caller_cap_counts_the_suffix_but_not_substituted_arguments() {
+    let mut caller = scalar_caller_with_call();
+    caller
+        .instructions
+        .resize(1024, int(Operation::Constant(1)));
+    let mut helper = adder_procedure();
+    let exact = inline_small_leaf_calls(&caller, std::slice::from_ref(&helper));
+    assert_eq!(exact.instructions.len(), 1024);
+    assert!(matches!(
+        exact.instructions[2].operation,
+        Operation::Binary(..)
+    ));
+    helper.function.instructions.push(int(Operation::Negate(2)));
+    helper.function.reply = 3;
+    let over = inline_small_leaf_calls(&caller, &[helper]);
+    assert!(matches!(
+        over.instructions[2].operation,
+        Operation::Call { .. }
+    ));
 }
 
 #[test]
