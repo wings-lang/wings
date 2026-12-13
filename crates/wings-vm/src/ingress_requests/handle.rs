@@ -208,6 +208,9 @@ impl IngressRequest {
                 .checked_add(max_wait)
                 .ok_or("ingress result wait deadline overflow")?,
         };
+        if slot_ref.is_ready(Ordering::Acquire) {
+            return self.try_take();
+        }
         let current = std::thread::current();
         struct WaiterGuard<'slot>(&'slot ReplySlot);
         impl Drop for WaiterGuard<'_> {
@@ -221,7 +224,7 @@ impl IngressRequest {
         }
         let _guard = WaiterGuard(slot_ref);
         loop {
-            {
+            if !slot_ref.has_waiter.load(Ordering::Acquire) {
                 let mut slot = slot_ref.lock();
                 slot.waiter = Some(current.clone());
                 slot_ref.has_waiter.store(true, Ordering::SeqCst);
@@ -237,6 +240,10 @@ impl IngressRequest {
             }
             let duration = end.min(self.deadline).saturating_duration_since(now);
             std::thread::park_timeout(duration);
+            if slot_ref.is_ready(Ordering::Acquire) {
+                drop(_guard);
+                return self.try_take();
+            }
         }
     }
 
