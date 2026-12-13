@@ -365,6 +365,7 @@ impl Scheduler {
             ));
         }
         let bytes = std::mem::size_of::<Shared>()
+            + queue_gauge::QueueGauge::ALLOCATION_BYTES
             + std::mem::size_of::<slot_pool::SlotPool>()
             + slot_pool::SlotPool::accounting_bytes(config.capacity)
             + std::mem::size_of::<ready::RunQueues>()

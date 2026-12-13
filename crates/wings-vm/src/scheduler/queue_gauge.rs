@@ -16,7 +16,14 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 const SHARDS: usize = 32;
 
-#[repr(align(64))]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    repr(align(128))
+)]
+#[cfg_attr(
+    not(all(target_arch = "aarch64", target_vendor = "apple")),
+    repr(align(64))
+)]
 struct Shard(AtomicI64);
 
 pub(super) struct QueueGauge {
@@ -30,6 +37,9 @@ thread_local! {
 }
 
 impl QueueGauge {
+    pub(super) const ALLOCATION_BYTES: usize =
+        std::mem::size_of::<Self>() + std::mem::align_of::<Self>();
+
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             shards: std::array::from_fn(|_| Shard(AtomicI64::new(0))),
