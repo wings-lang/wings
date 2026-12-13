@@ -282,9 +282,9 @@ def verify_isolation(root, log):
         raise ValueError("corosensei must not enable unwinding")
 
 
-def execute_task(root, task, packages, output):
+def execute_task(root, task, packages, output, jobs=None):
     if task["kind"] == "rust-tests":
-        if not workspace.run("debug", output / "harnesses", packages, task["targets"]):
+        if not workspace.run("debug", output / "harnesses", packages, task["targets"], jobs=jobs):
             raise ValueError(f"Rust tests failed; see {output / 'harnesses/report.json'}")
         return
     with (output / "command.log").open("w") as log:
@@ -295,7 +295,7 @@ def execute_task(root, task, packages, output):
                 run_command(command, root, log)
 
 
-def run_plan(root, plan, directory, use_cache=True):
+def run_plan(root, plan, directory, use_cache=True, jobs=None):
     with exclusive_run(directory):
         output = directory / "runs" / str(time.time_ns())
         output.mkdir(parents=True)
@@ -330,7 +330,10 @@ def run_plan(root, plan, directory, use_cache=True):
                 print(f"RUN {name}", flush=True)
                 started = time.monotonic()
                 try:
-                    execute_task(root, task, plan["packages"], destination)
+                    if jobs is None:
+                        execute_task(root, task, plan["packages"], destination)
+                    else:
+                        execute_task(root, task, plan["packages"], destination, jobs)
                 except BaseException:
                     evidence.unlink(missing_ok=True)
                     raise
@@ -365,14 +368,17 @@ def main():
     parser.add_argument("--all", action="store_true", help="select every incremental task, not the release suite")
     parser.add_argument("--plan", action="store_true", help="print selection without executing checks")
     parser.add_argument("--no-cache", action="store_true", help="execute selected checks without reusing or writing successful evidence")
+    parser.add_argument("--jobs", type=int, default=None, help="max concurrent Rust test harnesses")
     arguments = parser.parse_args()
     try:
+        if arguments.jobs is not None and arguments.jobs < 1:
+            raise ValueError("--jobs must be at least 1")
         graph, directories, examples = package_graph(ROOT)
         plan = make_plan(changed_files(ROOT, arguments.base), graph, directories, arguments.all, examples)
         if arguments.plan:
             print(json.dumps(plan, indent=2))
             return 0
-        return 0 if run_plan(ROOT, plan, ROOT / "target/incremental-validation", not arguments.no_cache) else 1
+        return 0 if run_plan(ROOT, plan, ROOT / "target/incremental-validation", not arguments.no_cache, jobs=arguments.jobs) else 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"incremental verification: {error}\n")
 

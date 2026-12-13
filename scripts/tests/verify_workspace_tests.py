@@ -4,6 +4,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -198,6 +200,86 @@ class WorkspaceVerification(unittest.TestCase):
         ):
             self.assertTrue(workspace.run("debug", self.parent / "core", ["wings-vm"],
                                           ["--lib", "--bins", "--tests", "--example", "beam_open_loop"]))
+
+    def test_parallel_harnesses_overlap_and_preserve_inventory_order(self):
+        paths = []
+        for idx in range(3):
+            path = self.parent / f"harness-{idx}"
+            path.write_text(f"#!{sys.executable}\nprint('unused')\n")
+            path.chmod(0o700)
+            paths.append(path)
+        inventory = [*(self.artifact(p) for p in paths), {"reason": "build-finished", "success": True}]
+
+        def build(command, **options):
+            options["stdout"].write(("\n".join(map(json.dumps, inventory)) + "\n").encode())
+
+        barrier = threading.Barrier(2, timeout=5)
+        active = 0
+        peak_active = 0
+        lock = threading.Lock()
+
+        def fake_execute(path, checksum, log_path):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            try:
+                if path.name in {"harness-0", "harness-1"}:
+                    barrier.wait()
+                if path.name == "harness-0":
+                    time.sleep(0.05)
+                return {"executable": str(path), "status": "passed", "tests": 2}
+            finally:
+                with lock:
+                    active -= 1
+
+        out = self.parent / "parallel-ok"
+        with patch.object(workspace.subprocess, "run", side_effect=build), patch.object(
+            workspace, "execute", side_effect=fake_execute
+        ):
+            self.assertTrue(workspace.run("debug", out, jobs=2))
+        self.assertGreaterEqual(peak_active, 2)
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["jobs"], 2)
+        self.assertEqual(report["tests"], 6)
+        self.assertEqual([Path(item["executable"]).name for item in report["harnesses"]],
+                         ["harness-0", "harness-1", "harness-2"])
+
+    def test_parallel_failure_stops_new_submissions_and_rejects_invalid_jobs(self):
+        paths = []
+        for idx in range(4):
+            path = self.parent / f"fail-harness-{idx}"
+            path.write_text(f"#!{sys.executable}\nprint('unused')\n")
+            path.chmod(0o700)
+            paths.append(path)
+        inventory = [*(self.artifact(p) for p in paths), {"reason": "build-finished", "success": True}]
+
+        def build(command, **options):
+            options["stdout"].write(("\n".join(map(json.dumps, inventory)) + "\n").encode())
+
+        started = []
+        lock = threading.Lock()
+
+        def fake_execute(path, checksum, log_path):
+            with lock:
+                started.append(path.name)
+            if path.name == "fail-harness-0":
+                return {"executable": str(path), "status": "failed", "tests": None, "error": "boom-0"}
+            time.sleep(0.05)
+            return {"executable": str(path), "status": "passed", "tests": 1}
+
+        out = self.parent / "parallel-fail"
+        with patch.object(workspace.subprocess, "run", side_effect=build), patch.object(
+            workspace, "execute", side_effect=fake_execute
+        ):
+            self.assertFalse(workspace.run("debug", out, jobs=2))
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["error"], "boom-0")
+        self.assertLessEqual(len(started), 2)
+        with self.assertRaises(ValueError):
+            workspace.run("debug", self.parent / "bad-jobs", jobs=0)
 
 
 if __name__ == "__main__":

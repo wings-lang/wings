@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import resource
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -18,6 +20,11 @@ WALL_SECONDS = 30
 # security scan (observed 15-16 s for a 3.4 MB test binary, then ~0.03 s).
 # Priming with `--list` absorbs that one-time cost outside WALL_SECONDS.
 PRIME_SECONDS = 120
+DEFAULT_MAX_JOBS = 4
+
+
+def default_jobs():
+    return max(1, min(DEFAULT_MAX_JOBS, os.cpu_count() or 1))
 
 
 def limit_child():
@@ -166,7 +173,57 @@ def execute(path, checksum, output):
     return record
 
 
-def run(profile, output, packages=(), targets=("--all-targets",)):
+def run_harnesses(inventory, output, jobs):
+    total = len(inventory)
+    workers = max(1, min(jobs, total)) if total else 1
+    if workers == 1:
+        records = []
+        for index, (path, checksum) in enumerate(inventory):
+            print(f"HARNESS {index + 1}/{total} {path}", flush=True)
+            record = execute(path, checksum, output / f"harness-{index:03}.log")
+            records.append(record)
+            if record["status"] != "passed":
+                return records, record.get("error", "test harness failed")
+        return records, None
+
+    print_lock = threading.Lock()
+    records = [None] * total
+    next_index = 0
+    failed = False
+    in_flight = {}
+
+    def run_one(index, path, checksum):
+        with print_lock:
+            print(f"HARNESS {index + 1}/{total} {path}", flush=True)
+        return execute(path, checksum, output / f"harness-{index:03}.log")
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while next_index < total or in_flight:
+            while not failed and next_index < total and len(in_flight) < workers:
+                path, checksum = inventory[next_index]
+                future = pool.submit(run_one, next_index, path, checksum)
+                in_flight[future] = next_index
+                next_index += 1
+            if not in_flight:
+                break
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                index = in_flight.pop(future)
+                record = future.result()
+                records[index] = record
+                if record["status"] != "passed":
+                    failed = True
+
+    completed = [record for record in records if record is not None]
+    first_failure = next((record for record in completed if record["status"] != "passed"), None)
+    error = first_failure.get("error", "test harness failed") if first_failure else None
+    return completed, error
+
+
+def run(profile, output, packages=(), targets=("--all-targets",), jobs=None):
+    resolved_jobs = default_jobs() if jobs is None else jobs
+    if resolved_jobs < 1:
+        raise ValueError("jobs must be at least 1")
     output.mkdir(parents=True, exist_ok=False)
     command = ["cargo", "test", *targets, "--locked", "--no-run", "--message-format=json"]
     if packages:
@@ -179,6 +236,7 @@ def run(profile, output, packages=(), targets=("--all-targets",)):
     report = {
         "version": 1, "profile": profile, "command": command,
         "limits": {"cpu_seconds": CPU_SECONDS, "wall_seconds": WALL_SECONDS, "core_bytes": 0},
+        "jobs": resolved_jobs,
         "status": "failed", "harnesses": [], "tests": 0,
     }
     try:
@@ -188,13 +246,11 @@ def run(profile, output, packages=(), targets=("--all-targets",)):
         (output / "inventory.json").write_text(json.dumps([
             {"executable": str(path), "sha256": checksum} for path, checksum in inventory
         ], indent=2) + "\n")
-        for index, (path, checksum) in enumerate(inventory):
-            print(f"HARNESS {index + 1}/{len(inventory)} {path}", flush=True)
-            record = execute(path, checksum, output / f"harness-{index:03}.log")
-            report["harnesses"].append(record)
-            if record["status"] != "passed":
-                raise ValueError(record.get("error", "test harness failed"))
-            report["tests"] += record["tests"]
+        records, failure = run_harnesses(inventory, output, resolved_jobs)
+        report["harnesses"].extend(records)
+        report["tests"] = sum(record["tests"] for record in records if record.get("tests") is not None)
+        if failure is not None:
+            raise ValueError(failure)
         report["status"] = "passed"
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         report["error"] = str(error)
@@ -209,12 +265,13 @@ def main():
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("-p", "--package", action="append", default=[], help="select a package; repeatable, defaults to the workspace")
     parser.add_argument("--core", action="store_true", help="run library, binary and integration harnesses instead of all targets")
+    parser.add_argument("--jobs", type=int, default=None, help=f"max concurrent test harnesses (default: min({DEFAULT_MAX_JOBS}, cpu_count))")
     parser.add_argument("--output", type=Path, required=True, help="new directory for Cargo inventory, harness logs and report")
     arguments = parser.parse_args()
     try:
         targets = ("--lib", "--bins", "--tests") if arguments.core else ("--all-targets",)
-        return 0 if run(arguments.profile, arguments.output.resolve(), arguments.package, targets) else 1
-    except OSError as error:
+        return 0 if run(arguments.profile, arguments.output.resolve(), arguments.package, targets, jobs=arguments.jobs) else 1
+    except (OSError, ValueError) as error:
         parser.exit(1, f"workspace verification: {error}\n")
 
 
