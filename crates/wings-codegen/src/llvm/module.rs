@@ -13,7 +13,7 @@ use super::{AbiParam, Type};
 mod data;
 mod emission;
 pub use data::DataDescription;
-pub use emission::ObjectProduct;
+pub use emission::{ObjectBuffer, ObjectProduct};
 
 static LLVM_NATIVE_INITIALIZED: OnceLock<bool> = OnceLock::new();
 const MAX_PARAMETERS: usize = 80;

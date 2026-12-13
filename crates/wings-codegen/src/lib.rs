@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::llvm::module::ObjectBuffer;
 use crate::llvm::{
     AbiParam, Block, DataDescription, DataId, FrameFeedback, FramePolicy, FuncId, FunctionBuilder,
     FunctionBuilderContext, IntCC, Linkage, MemFlags, Module, ObjectModule, SigRef, StackSlotData,
@@ -74,7 +75,7 @@ pub fn build_app(programs: &[Program], directory: &Path) -> Result<(), String> {
     .encode()?;
     fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
-        link_object_to_library(directory, bytes)?;
+        fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
         fs::write(directory.join("bundle.json"), bundle_bytes)
             .map_err(|error| error.to_string())?;
         Ok(())
@@ -102,7 +103,7 @@ pub fn build_with_frame_limit(
     let manifest_bytes = actor.manifest.encode()?;
     fs::create_dir(directory).map_err(|error| format!("create new artifact directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
-        link_object_to_library(directory, bytes)?;
+        fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
         fs::write(directory.join("manifest.json"), manifest_bytes)
             .map_err(|error| error.to_string())?;
         Ok(())
@@ -124,7 +125,7 @@ fn compile_with_frame_feedback(
     actors: &[PreparedActor],
     max_frame_bytes: u32,
     inline_frame_bytes: u32,
-) -> Result<Vec<u8>, String> {
+) -> Result<ObjectBuffer, String> {
     const MAX_FRAME_PASSES: usize = 12;
 
     let mut feedback = FrameFeedback::default();
@@ -151,10 +152,6 @@ fn compile_with_frame_feedback(
         feedback.inline_rejections.extend(emission.rejected_inline);
     }
     unreachable!("frame feedback loop exits on the final pass")
-}
-
-fn link_object_to_library(directory: &Path, object_bytes: Vec<u8>) -> Result<(), String> {
-    fs::write(directory.join(library_name()), object_bytes).map_err(|error| error.to_string())
 }
 
 fn compile_actor_into_module(
@@ -596,6 +593,7 @@ mod frame_feedback_tests {
         let body_symbol = b"wings_scalar_handler_0_body";
         assert!(
             object
+                .as_ref()
                 .windows(body_symbol.len())
                 .any(|window| window == body_symbol)
         );
