@@ -173,7 +173,7 @@ export function getHomeCopy(locale: Locale) {
               tag: 'Stack Pool & M:N Scheduler',
               metric: '256 KiB Pooled Stacks',
               title: '空闲零原生栈与无锁快速邮箱',
-              body: '休眠微进程不持有原生执行栈，激活时按需借用池化协程栈或走直接栈快路径；搭配 64B 对齐的无锁快速邮箱与有界消息批处理（每轮上限 32 条）。',
+              body: '空闲 Actor 不持有原生执行栈。处理首条消息后若邮箱已空，运行时可释放尾块；下一次投递按需恢复。请求表按 64 槽分段增长。',
             },
             {
               tag: 'Admission & Supervision',
@@ -329,7 +329,7 @@ export function getHomeCopy(locale: Locale) {
               tag: 'Stack Pool & M:N Scheduler',
               metric: '256 KiB Pooled Stacks',
               title: 'Zero Idle Native Stack & Lock-Free Mailboxes',
-              body: 'Suspended microprocesses hold zero native stack memory, borrowing 256 KiB pooled coroutine stacks or direct-stack fast paths on demand, backed by generation-bound lock-free fast mailboxes.',
+              body: 'Idle actors hold no native stack. A mailbox that empties after its first message can release its tail chunk and restore it on demand. Request tables grow in groups of 64 slots.',
             },
             {
               tag: 'Admission & Supervision',
