@@ -113,7 +113,8 @@ struct PaddedCounters([AtomicU64; 2]);
 #[repr(align(64))]
 struct CreditShard(AtomicU64, AtomicU64);
 
-const CREDIT_SHARDS: usize = 8;
+const CREDIT_SHARDS: usize = 16;
+const _: () = assert!(CREDIT_SHARDS.is_power_of_two());
 const SHARD_TABLE_BYTES: usize = std::mem::size_of::<[CreditShard; CREDIT_SHARDS]>();
 const CREDIT_BATCH_BYTES: u64 = 16 * 1024;
 const CREDIT_BATCH_MESSAGES: u64 = 32;

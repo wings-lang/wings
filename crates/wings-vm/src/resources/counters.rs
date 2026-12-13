@@ -150,13 +150,17 @@ impl ResourceAccount {
             return;
         };
         for shard in shards.iter() {
-            let word = shard.0.swap(0, Ordering::AcqRel);
-            if word != 0 {
-                self.node.used[0].fetch_sub(word, Ordering::Release);
+            if shard.0.load(Ordering::Acquire) != 0 {
+                let word = shard.0.swap(0, Ordering::AcqRel);
+                if word != 0 {
+                    self.node.used[0].fetch_sub(word, Ordering::Release);
+                }
             }
-            let requests = shard.1.swap(0, Ordering::AcqRel);
-            if requests != 0 {
-                self.sub_requests_central(requests);
+            if shard.1.load(Ordering::Acquire) != 0 {
+                let requests = shard.1.swap(0, Ordering::AcqRel);
+                if requests != 0 {
+                    self.sub_requests_central(requests);
+                }
             }
         }
     }
