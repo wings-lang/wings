@@ -53,7 +53,7 @@ pub(in crate::scheduler) fn build_completion_envelope(
                 }
             }
             RequestOutcome::ReplyTypedList(value) => {
-                lists.typed = Some(Box::new(value.to_payload(2)));
+                lists.typed = Some(Box::new(value.into_payload(2)));
                 (0, ListPayload::encode(0, 0))
             }
             RequestOutcome::ReplyBytes(value) => {

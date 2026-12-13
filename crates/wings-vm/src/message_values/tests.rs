@@ -9,6 +9,33 @@ fn limits(bytes: u64) -> Resources {
 }
 
 #[test]
+fn typed_reply_shares_nested_storage_and_charge_until_last_delivery() {
+    let budget = limits(1 << 20);
+    let vm = ResourceAccount::vm(budget);
+    let account = vm.tenant(budget).unwrap().process(budget).unwrap();
+    let data = vec![7; 4096];
+    let original = data.as_ptr();
+    let value = TypedValue::List(vec![TypedValue::Bytes(data)]);
+    let reply = TypedListReply::new(&account, value).unwrap();
+    let charged = account.used();
+    let delivery = reply.into_payload(2);
+    let shifted = delivery.shift(3);
+    drop(delivery);
+    assert_eq!(shifted.mask(), 1 << 5);
+    assert!(shifted.get(2).is_none());
+    let Some(TypedValue::List(items)) = shifted.get(5) else {
+        panic!()
+    };
+    let TypedValue::Bytes(bytes) = &items[0] else {
+        panic!()
+    };
+    assert_eq!(bytes.as_ptr(), original);
+    assert_eq!(account.used(), charged);
+    drop(shifted);
+    assert_eq!(account.used(), Resources::default());
+}
+
+#[test]
 fn byte_segments_require_canonical_schema_capacity_and_a_live_charge() {
     let vm = ResourceAccount::vm(limits(1 << 20));
     let mut payload = BytePayload::new(&vm, 5, MAX_MESSAGE_BYTES).unwrap();
