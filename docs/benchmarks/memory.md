@@ -8,7 +8,9 @@ A local `scheduler_sparse` run measured about 560 B of heap per idle scalar acto
 
 ## Activate and return to idle
 
-For scalar actors, run `scheduler_sparse --trusted ARTIFACT 100000 --activate-all` with the counter artifact. The PID vector is allocated before the heap baseline. The probe samples after spawn, exercises a small active subset, sends `get` to every actor in groups of 32, then drains before sampling again. On one local Apple Silicon release run with two workers, the cold sample was 579 B/actor. With the same corrected baseline, the post-activation sample went from 1,220 B/actor before one-shot tail release to 582 B/actor after it. These are `WingsAllocator` usable heap deltas, not RSS, quota reservations or a paired BEAM comparison.
+Run `scheduler_sparse --trusted ARTIFACT 100000 --activate-all 10` with the counter artifact. `--activate-all` takes an optional round count (1–100, default 1). The probe allocates the PID vector before measuring the heap baseline, samples after spawn, exercises a small subset, then sends `get` to every actor in groups of 32 each round. It drains before sampling again. The JSON field `activation_rounds` records the round count.
+
+In one local Apple Silicon release comparison with two workers and the same artifact, compacting the mailbox and reclaiming older idle chunks reduced the cold sample from 579 to 515 B/actor and the sample after ten rounds from 1,220 to 518 B/actor. Both runs refunded all reservations on shutdown. These are `WingsAllocator` usable heap deltas, not RSS, quota reservations or a paired BEAM comparison.
 
 ## Metrics and pending requests
 
