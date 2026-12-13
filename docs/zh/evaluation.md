@@ -59,7 +59,13 @@ Wings 的核心目标是**在相同业务负载下同时取得高于 BEAM 的持
 
 ## 优化实验纪律
 
-使用计数器产物运行 `scheduler_sparse --trusted ARTIFACT 100000 --activate-all`。探针在记录堆基线前分配 PID 数组，创建后先采样，再让少量 Actor 处理消息，随后以每批 32 个的方式向所有 Actor 发送 `get`，排空后再次采样。本机 Apple Silicon、release、两个 worker 的一次有界实测中，冷启动每个 Actor 约 579 B。使用相同的修正后基线，首条消息后释放空闲尾块前后，全量激活再空闲的每 Actor 用量从 1,220 B 降至 582 B。这里统计 `WingsAllocator` 可用堆增量，不是 RSS、配额预留或 BEAM 配对结果。比较不同 worker 数量时，可用 `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS` 的末尾参数固定生产线程数。
+使用计数器产物运行 `scheduler_sparse --trusted ARTIFACT 100000 --activate-all`。探针在记录堆基线前分配 PID 数组，创建后先采样，再让少量 Actor 处理消息，随后以每批 32 个的方式向所有 Actor 发送 `get`，排空后再次采样。本机 Apple Silicon、release、两个 worker 的一次有界实测中，冷启动每个 Actor 约 579 B。使用相同的修正后基线，首条消息后释放空闲尾块前后，全量激活再空闲的每 Actor 用量从 1,220 B 降至 582 B。这里统计 `WingsAllocator` 可用堆增量，不是 RSS、配额预留或 BEAM 配对结果。
+
+用同一计数器产物运行 `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`。比较不同 worker 数量时固定生产线程数 `PRODUCERS`，并保持 `ACTORS × PER_ACTOR` 小于 `2^22`。单向 `set` 的吞吐计时持续到最后一批 `get` 回复到达，探针还会核对消息完成数与资源退账。
+
+- `burst`（默认）逐个向分配的 Actor 集中投递；`round-robin` 在每个生产线程分配到的 Actor 之间轮转投递。
+- `shared` 将每个 Actor 的消息分给多个生产线程。设 `ACTORS=1` 可单独观察同一邮箱的争用。
+- `mixed` 在轮转投递期间向独立 Actor 同步请求 `get`，两次请求的发起时间至少相隔 50 µs。`heartbeat_p99_ns` 合并各轮样本计算，排空阶段不再发起请求，无样本时为 `null`。它用于观察争用，不能替代配对公平性基准。
 
 任何面向吞吐或内存的激进优化（如超块检查合并、协程帧复用、无锁邮箱批处理、对象池化、紧凑布局或未来的分代/移动式 GC）必须遵循：
 
