@@ -20,6 +20,7 @@ mod init;
 pub mod module;
 mod module_support;
 mod pattern;
+pub mod project;
 mod source_map;
 mod stmt;
 mod supervisor;

@@ -337,6 +337,8 @@ dependencies = [
 name = "wings-sema"
 version = "0.0.4"
 dependencies = [
+ "serde",
+ "serde_json",
  "wings-analysis",
  "wings-source",
  "wings-syntax",

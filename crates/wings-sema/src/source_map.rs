@@ -41,6 +41,10 @@ pub(crate) struct SourceContext {
 }
 
 impl Checker {
+    pub(super) fn source_id(&self) -> SourceId {
+        self.current_source.unwrap_or(SourceId(0))
+    }
+
     pub(super) fn set_actor_source(&mut self, index: usize) {
         self.current_source = self
             .source_map

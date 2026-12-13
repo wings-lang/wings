@@ -16,6 +16,7 @@ pub(super) fn build_visible_program(
     module: &LoadedModule,
     all_modules: &HashMap<PathBuf, LoadedModule>,
     diagnostics: &mut Vec<ModuleDiagnostic>,
+    allow_partial: bool,
 ) -> Option<(Program, HashSet<String>, ProgramSources)> {
     let mut program = Program {
         imports: module.parsed.program.imports.clone(),
@@ -277,7 +278,7 @@ pub(super) fn build_visible_program(
         }
     }
 
-    if had_import_error {
+    if had_import_error && !allow_partial {
         // Still run semantic analysis? Skip to avoid cascading unknown-type noise
         // on top of the root import errors.
         return None;

@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     if arguments.len() == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
         println!(
-            "Usage: wings-compile check <file.wings>\n       wings-compile build <file.wings> -o <new-directory>\n       wings-compile build-app <file.wings> -o <new-directory>\n\ncheck only analyzes source; build emits a single-actor scalar AOT artifact; build-app emits a multi-actor application bundle."
+            "Usage: wings-compile check <input>\n       wings-compile build <input> -o <new-directory>\n       wings-compile build-app <input> -o <new-directory>\n\nInput: file.wings, wings.json or a project directory.\ncheck only analyzes source; build emits a single-actor scalar AOT artifact; build-app emits a multi-actor application bundle."
         );
         return ExitCode::SUCCESS;
     }
@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         && arguments[2] == OsStr::new("-o");
     if !is_check && !is_build && !is_build_app {
         eprintln!(
-            "Usage: wings-compile check <file.wings> | build <file.wings> -o <new-directory> | build-app <file.wings> -o <new-directory>"
+            "Usage: wings-compile check <input> | build <input> -o <new-directory> | build-app <input> -o <new-directory>"
         );
         return ExitCode::from(2);
     }

@@ -71,6 +71,7 @@ impl Checker {
             if !param.name.text.is_empty() && param.name.text != "_" {
                 let sym = self.symbols.len();
                 self.symbols.push(Symbol {
+                    source: self.source_id(),
                     name: param.name.text.clone(),
                     kind: SymbolKind::Parameter,
                     ty: param_ty.clone(),
@@ -176,6 +177,7 @@ impl Checker {
             return Type::Unknown;
         };
         self.references.push(Reference {
+            source: self.source_id(),
             span: actor_name.span,
             symbol: sym,
         });

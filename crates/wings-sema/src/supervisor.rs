@@ -112,6 +112,7 @@ impl Checker {
                         .filter(|_| checker.type_name_visible(&name.text))
                     {
                         checker.references.push(Reference {
+                            source: checker.source_id(),
                             span: name.span,
                             symbol: sym,
                         });
@@ -225,6 +226,7 @@ impl Checker {
                 .filter(|_| self.type_name_visible(&child.actor.text))
             {
                 self.references.push(Reference {
+                    source: self.source_id(),
                     span: child.actor.span,
                     symbol: sym,
                 });
@@ -291,6 +293,7 @@ impl Checker {
             if !param.name.text.is_empty() && param.name.text != "_" {
                 let sym = self.symbols.len();
                 self.symbols.push(Symbol {
+                    source: self.source_id(),
                     name: param.name.text.clone(),
                     kind: SymbolKind::Parameter,
                     ty: param_ty.clone(),
