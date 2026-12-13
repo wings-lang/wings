@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn single_state_root_grows_and_hibernates_without_external_storage() {
+    let (vm, mut heap, original, head) = fixture();
+    drop(original);
+    let mut roots = ShadowRoots::with_state_root(&heap).unwrap();
+    let baseline = vm.used();
+    assert_eq!(
+        roots.charged_bytes(),
+        std::mem::size_of::<ShadowRoots>() as u64
+    );
+    roots.try_replace_encoded(&[head.encoded(), 0]).unwrap();
+    assert_eq!(vm.used().bytes, baseline.bytes + 16);
+    assert!(!roots.shrink_to_min());
+    heap.collect(&roots).unwrap();
+    roots.replace(&[]);
+    assert!(roots.shrink_to_min());
+    assert_eq!(
+        roots.charged_bytes(),
+        std::mem::size_of::<ShadowRoots>() as u64
+    );
+    roots.replace(&[Some(head)]);
+    assert!(heap.collect(&roots).unwrap().retained > 0);
+    drop((roots, heap));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn byte_leaf_ownership_transitive_roots_gc_and_generation_are_accounted() {
     let (vm, mut heap, mut roots, _) = fixture();
     roots.replace(&[]);

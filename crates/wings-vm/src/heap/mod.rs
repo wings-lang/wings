@@ -371,9 +371,9 @@ impl ByteBuffer {
 
 pub struct ShadowRoots {
     heap: u64,
-    slots: Box<[u64]>,
-    min_capacity: usize,
-    max_capacity: usize,
+    slots: roots::RootSlots,
+    min_capacity: u8,
+    max_capacity: u8,
     count: usize,
     charge: Reservation,
 }
