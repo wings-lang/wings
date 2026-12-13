@@ -86,7 +86,7 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 | [Language Design](docs/language.md) | [语言设计](docs/zh/language.md) | `wings-lang` syntax, immutable value types, async messaging, timers, and monitors |
 | [Runtime](docs/runtime.md) | [运行时](docs/zh/runtime.md) | Microprocess layout, stack pooling, lock-free mailboxes, M:N preemption, and 3-level quotas |
 | [Evaluation & Acceptance](docs/evaluation.md) | [评测与验收](docs/zh/evaluation.md) | Paired BEAM benchmarks, dual-platform CI results, and optimization discipline |
-| [Risks & Roadmap](docs/roadmap.md) | [风险与里程碑](docs/zh/roadmap.md) | `0.0.x` evolution policy, technical slices 1–7, known risks, and M1–M5 milestones |
+| [Risks & Roadmap](docs/roadmap.md) | [风险与里程碑](docs/zh/roadmap.md) | MVP gates, known risks, and the `0.0.10` developer preview target: at least two complete, runnable real-world applications |
 | [Crate Publishing](docs/publishing.md) | [包发布](docs/zh/publishing.md) | `Apache-2.0` license, topological crates.io release order, and release history |
 
 Before contributing code or documentation, please review [AGENTS.md](AGENTS.md).

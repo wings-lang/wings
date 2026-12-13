@@ -86,7 +86,7 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 | [语言设计](docs/zh/language.md) | [Language Design](docs/language.md) | `wings-lang` 语法、类型系统、异步消息、定时器与监控语义 |
 | [运行时](docs/zh/runtime.md) | [Runtime](docs/runtime.md) | 微进程表示、栈池、无锁邮箱、M:N 调度器、三级资源准入与网络服务入口 |
 | [评测与验收](docs/zh/evaluation.md) | [Evaluation](docs/evaluation.md) | BEAM 对照基准、双平台 CI 结果与优化实验纪律 |
-| [风险与里程碑](docs/zh/roadmap.md) | [Roadmap](docs/roadmap.md) | 早期演进策略、已知风险、技术切片进度与正式 MVP 门禁清单 |
+| [风险与里程碑](docs/zh/roadmap.md) | [Roadmap](docs/roadmap.md) | MVP 门禁、已知风险与 `0.0.10` 开发者预览目标：至少两个完整可运行的真实项目 |
 | [包发布](docs/zh/publishing.md) | [Publishing](docs/publishing.md) | `Apache-2.0` 许可、crates.io 拓扑发布顺序与版本记录 |
 
 参与代码或文档贡献前请阅读 [协作约定](AGENTS.md)。

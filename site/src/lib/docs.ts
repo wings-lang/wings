@@ -75,7 +75,7 @@ export const DOC_ITEMS_BY_LOCALE: Record<Locale, DocMeta[]> = {
       title: 'Risks & Roadmap',
       shortTitle: 'Risks & Roadmap',
       summary:
-        '0.0.x zero-baggage evolution policy, status of technical slices 1–7, primary engineering risks, and M1–M5 milestones.',
+        'MVP gates, known risks, and application milestones for the 0.0.10 developer preview.',
       sourceFile: 'docs/roadmap.md',
       keywords: ['mvp', 'milestones', 'compatibility', '0.0.x', 'risks', 'supervision'],
     },
@@ -148,7 +148,7 @@ export const DOC_ITEMS_BY_LOCALE: Record<Locale, DocMeta[]> = {
       group: '验收与工程',
       title: '风险与里程碑',
       shortTitle: '风险与里程碑',
-      summary: '0.0.x 无包袱演进原则、MVP 七项技术切片进度、主要技术风险与后续里程碑规划。',
+      summary: 'MVP 门禁、已知风险与 0.0.10 开发者预览的分阶段业务验收计划。',
       sourceFile: 'docs/zh/roadmap.md',
       keywords: ['里程碑', '路线图', '风险', '兼容', 'mvp', '0.0.x'],
     },

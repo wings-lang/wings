@@ -230,6 +230,7 @@ export function getHomeCopy(locale: Locale) {
           pendingBadge: 'KNOWN BOUNDARIES & NEXT',
           pendingTitle: '诚实披露的当前边界与后续演进',
           pendingItems: [
+            '0.0.10 开发者预览目标：至少两个完整可运行的真实项目，计划先做 Wings Rooms 实时房间服务，再做 AI Agent 会话编排',
             '早期版本与微基准口径：仍处于 0.0.x 阶段，当前数字对应 3–5s 有界窗口微基准；共享云端虚拟化 macOS runner 存在宿主调度抖动，独占物理机保留 30s/60s 五对长稳脚本作权威验收',
             '受管 C ABI 稳定化路线：0.0.x 阶段不承诺向后兼容，SCALAR_ABI_VERSION 仅作产物匹配护栏；正式 ABI 冻结与版本号重置为 v1 计划在 0.1.0 完成',
             '动态装载器元数据：Rust 全局分配器外侧的 dyld / ld.so 内部结构按整进程 OS 物理占用对账，未做租户级拆分',
@@ -388,6 +389,7 @@ export function getHomeCopy(locale: Locale) {
           pendingBadge: 'KNOWN BOUNDARIES & NEXT',
           pendingTitle: 'Honest Caveats & Upcoming Roadmap',
           pendingItems: [
+            'The 0.0.10 developer preview requires at least two complete, runnable real-world applications. We plan to start with Wings Rooms, then build an AI agent session orchestrator.',
             'Pre-release micro-benchmark scope: still in 0.0.x evolution; numbers reflect bounded 3–5s micro-workloads, shared virtualized cloud macOS runners remain subject to hypervisor jitter, and 30s/60s 5-pair scripts remain for dedicated bare-metal sign-off',
             'Managed C ABI stabilization: zero backward-compatibility guarantees during 0.0.x; SCALAR_ABI_VERSION acts as an artifact mismatch guard, with formal ABI freeze and v1 reset planned for 0.1.0',
             'Dynamic loader metadata: dyld / ld.so structures outside the Rust global allocator are audited via whole-process OS footprint/PSS rather than per-tenant accounts',
