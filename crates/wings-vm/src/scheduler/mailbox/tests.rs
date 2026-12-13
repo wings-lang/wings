@@ -26,6 +26,13 @@ fn segmented_mailbox_allocates_segments_lazily() {
     let module = crate::tests::module();
     let bump = module.handler("Bump").unwrap();
     let pid = handle.spawn(&module, limits).unwrap();
+    let wait_idle = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while handle.snapshot(pid).unwrap().owner.is_some() {
+            assert!(Instant::now() < deadline, "worker did not release the actor");
+            std::thread::yield_now();
+        }
+    };
     {
         let state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();
@@ -38,7 +45,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
         req.wait(Duration::from_secs(5)).unwrap(),
         Some(RequestOutcome::Reply(1))
     );
-    assert!(handle.drain(Duration::from_secs(5)).drained);
+    wait_idle();
     {
         let state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();
@@ -53,7 +60,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
             Some(RequestOutcome::Reply(expected))
         );
         if expected == 3 || expected == 8 {
-            assert!(handle.drain(Duration::from_secs(5)).drained);
+            wait_idle();
             assert!(handle.trim_idle(pid).unwrap());
             assert!(!handle.trim_idle(pid).unwrap());
         }
