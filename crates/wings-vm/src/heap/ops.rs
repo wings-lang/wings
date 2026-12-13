@@ -56,18 +56,30 @@ impl RecordHeap {
     }
 
     pub fn try_shrink(&mut self) -> Result<bool, String> {
+        self.shrink_unused_tail(false)
+    }
+
+    pub(crate) fn shrink_idle(&mut self) -> Result<bool, String> {
+        self.shrink_unused_tail(true)
+    }
+
+    fn shrink_unused_tail(&mut self, idle: bool) -> Result<bool, String> {
         let old_cap = self.slots.len();
-        if old_cap <= self.min_capacity {
-            return Ok(false);
+        let mut target_cap = old_cap;
+        while target_cap > self.min_capacity {
+            let next = (target_cap / 2).max(self.min_capacity);
+            if self.slots[next..target_cap]
+                .iter()
+                .any(|slot| slot.occupied || slot.generation == 0 || !slot.extra.is_none())
+            {
+                break;
+            }
+            target_cap = next;
+            if !idle {
+                break;
+            }
         }
-        let target_cap = (old_cap / 2).max(self.min_capacity);
-        if target_cap >= old_cap {
-            return Ok(false);
-        }
-        let upper_clean = self.slots[target_cap..]
-            .iter()
-            .all(|s| !s.occupied && s.generation != 0 && s.extra.is_none());
-        if !upper_clean {
+        if target_cap == old_cap {
             return Ok(false);
         }
 

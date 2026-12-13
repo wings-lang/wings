@@ -409,6 +409,38 @@ fn grow_failure_preserves_live_records_and_quotas_then_succeeds_after_refund() {
 }
 
 #[test]
+fn idle_shrink_skips_intermediate_tables_and_preserves_promoted_slots() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+    let mut heap = RecordHeap::new_elastic(&process, 2, 1024, 1).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 2).unwrap();
+    let layout = heap.register_layout(&[FieldType::Int]).unwrap();
+    let initial = heap.stats().charged_bytes;
+    let handles: Vec<_> = (0..520)
+        .map(|value| heap.allocate(layout, &[RecordValue::Int(value)]).unwrap())
+        .collect();
+    roots.replace(&[Some(handles[0]), Some(handles[64])]);
+    heap.collect_minor(&roots).unwrap();
+    assert!(heap.shrink_idle().unwrap());
+    assert_eq!(heap.stats().capacity, 128);
+    assert_eq!(heap.young_count(), 0);
+    assert_eq!(heap.get(handles[64], 0).unwrap(), RecordValue::Int(64));
+    roots.replace(&[Some(handles[0])]);
+    heap.collect(&roots).unwrap();
+    assert!(heap.shrink_idle().unwrap());
+    assert_eq!(heap.stats().capacity, 2);
+    assert_eq!(heap.stats().charged_bytes, initial);
+    assert!(!heap.shrink_idle().unwrap());
+    drop((heap, roots));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn shrink_declines_while_upper_slots_are_occupied_or_hold_retired_generations() {
     let limit = Resources {
         bytes: 1 << 20,
@@ -442,6 +474,7 @@ fn shrink_declines_while_upper_slots_are_occupied_or_hold_retired_generations() 
     roots.replace(&[]);
     heap.collect(&roots).unwrap();
     assert!(heap.validate(stale).is_err());
+    assert!(!heap.shrink_idle().unwrap());
     assert!(!heap.try_shrink().unwrap());
     assert_eq!(heap.stats().capacity, 8);
 

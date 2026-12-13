@@ -154,9 +154,7 @@ impl AotHeap {
             if stats.reclaimed > 0 {
                 reclaimed = true;
             }
-            while self.heap.try_shrink()? {
-                reclaimed = true;
-            }
+            reclaimed |= self.heap.shrink_idle()?;
             self.heap.drop_worklist();
         }
         if self.release_idle_caches() {
