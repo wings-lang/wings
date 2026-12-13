@@ -1,6 +1,8 @@
-# Risks & Roadmap
+---
+order: 6
+---
 
-**English** | [简体中文](zh/roadmap.md) · [Back to Overview](../README.md) · [Product Positioning](product.md) · [Architecture](architecture.md) · [Evaluation](evaluation.md)
+# Risks & Roadmap
 
 ## Evolution Policy
 
@@ -8,7 +10,7 @@ Wings is in its `0.0.x` early stage with **zero legacy compatibility baggage**: 
 
 ## Developer Preview Plan (M4)
 
-We plan to test session isolation and routing with Wings Rooms, a real-time room service, then exercise asynchronous I/O and recovery with an AI agent session orchestrator. The following targets have not yet passed acceptance.
+We plan to test session isolation and routing with [Wings Rooms](examples/rooms.md), a real-time room service, then exercise asynchronous I/O and recovery with an [AI agent session orchestrator](examples/agent.md). The following targets have not yet passed acceptance.
 
 | Target version | Focus | Acceptance criteria |
 |---|---|---|
@@ -33,13 +35,13 @@ Slices 1–6 cover compiler and runtime functionality. Slice 7 covers performanc
 | 4 | Rich Values, GC & 3-Level Ledger | `str`/`bytes`/`[int]`/named `struct`, nullable `pid<Actor>`, chunked precise GC, 3-level reservation + `WingsAllocator` & OS footprint ledger | Completed (W^X in-memory object loader; OS process-level memory accounting retained) |
 | 5 | Fair Preemption & Network Serving | M:N preemptive scheduler, `send_after` timers, `wings-vm serve` (`stdio`/`--tcp`/`--http`) | Completed |
 | 6 | Fault Isolation, Monitors & Supervision | Uncommitted state rollback on fault, `monitor` down notifications, bounded host restart intensity, exit snapshots | Completed |
-| 7 | Dual-Platform Workload & Performance Gate | Beat/match BEAM simultaneously on sustained throughput and whole-machine memory under hard CPU quotas on macOS ARM64 & Linux x86-64 | **Completed in Paired CI** (30s/60s bare-metal soak & hot-queue sub-10µs tuning ongoing) |
+| 7 | Dual-platform workload and performance gate | Compare with BEAM on the same host on macOS AArch64 and Linux x86-64, with a hard CPU quota on Linux | All four cases passed on [Linux](benchmarks/linux.md). `hot-queue` missed the gate on [shared macOS](benchmarks/macos.md). Bare-metal soaks remain pending. |
 
 Deferred beyond MVP: hot code swapping, transparent hibernation compaction, multi-node distributed clustering, untrusted native plugin sandboxes, and full IDE refactoring suites.
 
 ## Key Risks & Mitigations
 
-1. **Shared Cloud Runner Jitter & Bare-Metal Soak Coverage**: Lock-free epoch `FastSlot`, flat heap pools, FBIP in-place `Bytes` updates, register-passed ABI args, batch `DirectBatchContext` reuse, and ARM64 Dekker wake pairing brought `hot-queue` service p99 down to `~4.0 µs` on Linux `cgroup v2` (vs. BEAM `~5.7 µs`, `mixed-4k` `~3.6 µs` vs. `~5.4 µs`) and `~5.4 µs` on local Apple Silicon (vs. BEAM `~14.5 µs`), closing the previous macOS bare-metal hot-queue gap. Shared virtualized `macos-15` cloud runners (3 vCPUs) still exhibit hypervisor jitter, so extended 30s/60s 5-pair bare-metal soak runs remain the authoritative latency sign-off.
+1. **Cloud jitter and soak coverage**: Shared `macos-15` runners exhibit host scheduling jitter. Short CI samples do not replace [dedicated bare-metal runs](benchmarks/method.md) with a 30s warmup and a 60s sample across 5 alternating pairs.
 2. **Dynamic Loader Metadata Outside Global Allocator**: Managed heaps, stack pools, mailboxes, Mach-O/ELF image spans, and global Rust heap allocations/fragmentation (`WingsAllocator`) are tracked explicitly, while OS dynamic-loader (`dyld`/`ld.so`) internal metadata is audited alongside OS process-tree RSS / physical footprint / PSS (`native_memory_ledger`).
 3. **Domain Language Adoption Cost**: `wings-lang` does not transparently embed arbitrary Rust crates. We mitigate adoption friction with expressive v2 syntax, zero-compiler-bloat `wings-lsp` tooling, and turnkey `--http` / `--tcp` JSON-RPC serving.
 

@@ -1,6 +1,8 @@
-# 风险与里程碑
+---
+order: 6
+---
 
-[English](../roadmap.md) | **简体中文** · [返回概览](../../README.zh-CN.md) · [产品定位](product.md) · [架构设计](architecture.md) · [评测与验收](evaluation.md)
+# 风险与里程碑
 
 ## 演进原则
 
@@ -8,7 +10,7 @@
 
 ## 开发者预览计划（M4）
 
-先用 Wings Rooms 实时房间服务验证多会话隔离和路由，再用 AI Agent 会话编排验证异步 I/O 和故障恢复。以下是计划目标，尚未完成验收。
+先用 [Wings Rooms 实时房间服务](examples/rooms.md)验证多会话隔离和路由，再用 [AI Agent 会话编排](examples/agent.md)验证异步 I/O 和故障恢复。以下是计划目标，尚未完成验收。
 
 | 目标版本 | 工作重点 | 验收标准 |
 |---|---|---|
@@ -33,13 +35,13 @@
 | 4 | 业务值、GC 与三级账本 | `str`/`bytes`/`[int]`/具名 `struct`、可空 `pid<Actor>`、分块精确 GC、三级预留 + `WingsAllocator` 与 OS 内存对账 | 已完成（W^X 内存对象加载，系统层面仍按整进程物理内存对账） |
 | 5 | 公平调度与网络服务 | M:N 抢占调度、`send_after` 定时、`wings-vm serve`（`stdio`/`--tcp`/`--http`） | 已完成 |
 | 6 | 故障隔离、监控与监督 | 受管错误回滚未提交状态、`monitor` 退出通知、宿主有界重启强度控制与诊断快照 | 已完成 |
-| 7 | 双平台业务与性能门禁 | macOS AArch64 与 Linux x86-64 同机对照 BEAM，在硬 CPU 配额下同时验收吞吐与内存优势 | **配对 CI 门禁已通过**（裸金属 30s/60s 长稳与 hot-queue 微秒级进一步压缩持续推进） |
+| 7 | 双平台业务与性能门禁 | 在 macOS AArch64 和 Linux x86-64 上分别与 BEAM 同机对照，Linux 使用硬 CPU 配额 | [Linux](benchmarks/linux.md) 四项通过；[共享 macOS](benchmarks/macos.md) 的 `hot-queue` 未通过。裸机长稳待验收。 |
 
 暂不纳入 MVP：热代码升级、透明冬眠压缩、跨节点分布式集群、不可信第三方原生插件沙箱、完整 IDE 重构功能。
 
 ## 主要风险与应对
 
-1. **云端共享 Runner 抖动与裸金属长稳覆盖**：通过无锁 epoch `FastSlot`、扁平堆池、FBIP 原地 `Bytes` 更新、寄存器传参 ABI、批处理 `DirectBatchContext` 复用与 ARM64 Dekker 唤醒配对，Linux `cgroup v2` 下 `hot-queue` 服务 p99 已降至约 `4.0 µs`（BEAM 约 `5.7 µs`，`mixed-4k` 约 `3.6 µs` vs `5.4 µs`），本机 Apple Silicon 上 `hot-queue` 服务 p99 亦降至约 `5.4 µs`（BEAM 约 `14.5 µs`），原先的 macOS 裸金属热点队列尾延迟差距已反超；但共享虚拟化 `macos-15` 云端 runner（3 vCPU）仍存在宿主机调度抖动，权威长稳验收仍依赖独占裸金属 30s/60s 五对脚本。
+1. **云端抖动与长稳验证**：共享 `macos-15` 环境存在宿主机调度抖动。短时 CI 结果不能替代独占裸机上预热 30 秒、采样 60 秒、交替重复 5 对的[长稳验收](benchmarks/method.md)。
 2. **系统动态装载器元数据边界**：受管堆、栈池、邮箱、模块段跨度与全局 Rust 堆分配/碎片（`WingsAllocator`）已显式追踪，系统动态装载器（`dyld`/`ld.so`）内部结构通过 `native_memory_ledger` 与 OS 进程树 RSS / physical footprint / PSS 联合对账。
 3. **专用语言迁移成本**：`wings-lang` 不透明复用任意 Rust 库。通过完善现代语法表达力、`wings-lsp` 即时诊断补全与开箱即用的 `--http` / `--tcp` JSON-RPC 服务模式降低试用门槛。
 

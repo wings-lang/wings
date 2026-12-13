@@ -1,0 +1,31 @@
+---
+order: 3
+---
+
+# HTTP 与 TCP 服务
+
+`serve` 接受单模块产物或应用包。每个进程选择一种接入方式。
+
+## HTTP RPC
+
+[启动本地 HTTP 服务](../getting-started/http.md)
+
+`serve` 的 JSON 参数列表遵循 handler 的源码签名。每个 `struct` 参数接收一个 JSON 对象，并按声明中的字段名解码；不接受把结构体字段直接平铺到参数列表。清单格式从 2 升级到 3 后需要重新构建原生产物。
+
+直接 HTTP 服务会校验 `Host`：只接受该连接所在 socket 的本机 IP/端口（另允许 `localhost`）；若请求携带 `Origin`，必须与 `Host` 同源；POST RPC 必须使用 `application/json`（允许 `charset=utf-8` 等参数）。这些检查用于降低浏览器跨站请求与 DNS rebinding 风险，但不等于身份认证：监听地址应位于可信网络边界，或由带认证的反向代理承接访问；代理需保留或改写为直接监听器接受的 `Host`。
+
+## TCP 与标准输入
+
+```sh
+wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
+```
+
+每行发送一个 JSON 对象，如 `{"message":"boot","args":[]}`。不传网络选项即使用标准输入。
+
+`stdio` 是长驻 JSON Lines 会话：畸形 JSON、非法或未知 handler、背压、超时及 handler 失败都会针对当前输入行返回一条 `{"error": ...}`，随后继续处理下一行；stdin/stdout I/O 故障和本地资源初始化失败仍会终止进程。
+
+## Reactor 路由
+
+- `wings-vm serve --trusted <dir> [--workers N] [--actors 1..=2097152] [--messages 1..=16384] [--requests 1..=16384] [--entry-instances 1..=workers] [--tcp ADDR | --http ADDR]`：支持单模块或多 Actor 应用包（`bundle.json`），基于多 `Reactor` 分片池（按调度并发度扩展 `1..=16` 个原生 `kqueue` / `epoll` 事件循环、带代次标签的 Slab 连接表、读游标帧切分、借用切片的零分配 `JsonScratch` 竞技场解码、`O(pending)` 在途回复轮询（每个 Reactor 周期只读取一次时钟）与按分片定向的 `ReplyTable` 唤醒管道及 `sigaction` 自唤醒管道），内置有界连接与请求体限制，支持结构化 JSON 参数自动展开为具名 `struct` / `str` / `bytes` / `[int]` 消息并流式序列化具名记录回复。调度器 Actor 槽位表默认 `256` 槽（`--actors`，最高 `2,097,152`，并同步放大租户进程/字节/消息上限），入口邮箱默认 `256` 槽（`--messages`），全局在途请求表默认 `1024` 槽（`--requests`，Actor 级请求准入同步放大；请求表耗尽统一报告 `request_table_full`，HTTP 返回 503）。`--entry-instances` 会启动多个入口 Actor，并将 Reactor 分片 `i` 永久绑定到实例 `i % count`，使 TCP/HTTP 入口可以利用多个调度 worker；各实例的 `state` 相互独立，因此该选项仅适用于无状态或可按分片划分的处理器，且不得超过 `--workers` 或 `--actors`。
+
+[容量限制](limits.md)

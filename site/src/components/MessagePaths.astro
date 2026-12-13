@@ -1,0 +1,77 @@
+<canvas aria-hidden="true" id="routes"></canvas>
+<script>
+  const canvas = document.querySelector<HTMLCanvasElement>('#routes')!;
+  const context = canvas.getContext('2d')!;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let cursor = -1;
+  let frame = 0;
+  let start = 0;
+
+  function paint(time: number) {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    const ratio = Math.min(2, devicePixelRatio);
+    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+    }
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    const compact = width <= 740;
+    const reach = compact ? Math.max(24, (width - 270) / 2) : (width - 570) / 2;
+    const colors = dark ? ['#48e2a9', '#4ec7df', '#efab6a'] : ['#008960', '#0286aa', '#d97923'];
+    const elapsed = Math.min(1, (time - start) / 1450);
+    for (const side of [1, -1]) {
+      context.save();
+      if (side === -1) {
+        context.translate(width, 0);
+        context.scale(-1, 1);
+      }
+      for (let lane = 0; lane < 13; lane++) {
+        const ink = colors[lane === 4 ? 2 : lane % 4 === 1 ? 1 : 0];
+        const end = reach * (1 - lane * .052);
+        const top = (compact ? 12 : 24) + lane * (compact ? 4 : 20);
+        const bottom = (compact ? 44 : height * .33) + lane * (compact ? 3 : 13);
+        const middle = end * (.27 + lane % 3 * .09);
+        const slope = Math.min(end * .46, bottom - top);
+        const offset = Math.abs(cursor - top) < 38;
+        context.strokeStyle = ink;
+        context.fillStyle = ink;
+        context.globalAlpha = offset ? .62 : lane % 3 === 1 ? .4 : .21;
+        context.lineWidth = offset ? 1.7 : 1;
+        context.beginPath();
+        context.moveTo(0, top);
+        context.lineTo(middle, top);
+        context.lineTo(middle + slope, bottom);
+        context.lineTo(end, bottom);
+        context.stroke();
+        context.globalAlpha = .7;
+        context.fillRect(end - 2, bottom - 2, 4, 4);
+        if (lane % 3 === 1 || offset) {
+          const distance = ((lane * .213 + elapsed) % 1) * end;
+          const vertical = top + (bottom - top) * Math.max(0, Math.min(1, (distance - middle) / slope));
+          context.globalAlpha = .96;
+          context.fillRect(distance - 3, vertical - 3, 6, 6);
+        }
+      }
+      context.restore();
+    }
+    frame = !reduced.matches && elapsed < 1 ? requestAnimationFrame(paint) : 0;
+  }
+  function animate() {
+    if (frame) cancelAnimationFrame(frame);
+    start = performance.now() - (reduced.matches ? 1500 : 0);
+    frame = requestAnimationFrame(paint);
+  }
+  canvas.parentElement!.onpointermove = event => {
+    if (reduced.matches) return;
+    cursor = event.clientY - canvas.getBoundingClientRect().top;
+    if (!frame) animate();
+  };
+  canvas.parentElement!.onpointerleave = () => { cursor = -1; };
+  document.querySelector('.files')?.addEventListener('click', animate);
+  new ResizeObserver(animate).observe(canvas);
+  new MutationObserver(animate).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+  reduced.addEventListener('change', animate);
+</script>

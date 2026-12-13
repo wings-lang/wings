@@ -23,7 +23,7 @@ GLOBAL_INPUTS = ("Cargo.toml", "Cargo.lock", ".cargo/", "rust-toolchain", "rust-
                  "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml",
                  "scripts/", ".github/", "AGENTS.md")
 SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compile", "wings-vm"}
-LANGUAGE_DOCS = ("docs/language.md", "docs/zh/language.md")
+DOC_INPUTS = ("docs/", "README.md", "README.zh-CN.md")
 
 
 def git(root, *arguments):
@@ -141,7 +141,7 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
                       "commands": commands, "dependencies": list(dependencies)})
 
     if python or packages or documentation:
-        add("python", "command", ["examples/", *LANGUAGE_DOCS], [[sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-t", "scripts", "-p", "*_tests.py"]])
+        add("python", "command", ["examples/", *DOC_INPUTS], [[sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-t", "scripts", "-p", "*_tests.py"]])
     if file_sizes or packages:
         add("file-sizes", "command", [*directories.values(), "site/src/", "scripts/verify_file_sizes.py"],
             [[sys.executable, "scripts/verify_file_sizes.py"]])
@@ -163,7 +163,7 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
         ], ["rust-tests"] if packages else [])
     if site:
-        add("site", "command", ["site/", "docs/", "README.md", "README.zh-CN.md"],
+        add("site", "command", ["site/", *DOC_INPUTS],
             [["npm", "--prefix", "site", "ci"], ["npm", "--prefix", "site", "run", "build"]])
     return {"level": "incremental", "changed_files": changes, "packages": packages, "reasons": reasons,
             "tasks": tasks, "release_gate_run": False, "performance_acceptance_run": False}

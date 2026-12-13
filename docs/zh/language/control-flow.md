@@ -1,0 +1,26 @@
+---
+order: 5
+---
+
+# 条件与循环
+
+当两个分支都返回值时，可将 `if` 用作表达式。若终止条件取决于上一步结果，可使用 `while`。
+
+```wings
+fn positive_sum(values: [int]) -> int {
+  var total = 0
+  for value in values {
+    if value <= 0 { continue }
+    total += value
+  }
+  total
+}
+```
+
+## 遍历
+
+`for item in items { ... }` 遍历不可变泛型列表 `[T]` 且不分配迭代器，`for (k, v) in entries { ... }` 遍历进入循环时的 `map<K, V>` 快照（不保证顺序），`start..end` / `start..=end` 遍历左闭右开与闭区间整数范围；均保留循环 safepoint。
+
+## 提前退出
+
+`return expr` 通过正常提交路径退出当前 `fn` 或 handler（裸 `return` 后换行表示返回 `()`，跨行返回值写成 `return ( ... )`）。循环内支持 `break` 跳出最内层循环、`continue` 进入下一轮（区间与列表游标均安全推进并经过 safepoint）。`let <pattern> = expr else { ... }` 将匹配成功后的绑定引入后续作用域，且 `else` 块必须在所有路径上发散（`return`、`break`、`continue` 或 `fail`）。

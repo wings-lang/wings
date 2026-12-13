@@ -27,15 +27,15 @@ This document applies to the entire repository. / 本文件适用于整个仓库
 
 ### Core Architecture & Implementation Rules
 
-- **Workspace Dependency Isolation**: Strictly preserve the acyclic crate graph (`docs/architecture.md`). `wings-lsp` must never depend on IR, LLVM, or VM; `wings-vm` (including dev-dependencies) must never depend on frontend, sema, IR, LLVM, or `wings-compile`.
+- **Workspace Dependency Isolation**: Strictly preserve the acyclic crate graph (`docs/internals/architecture.md`). `wings-lsp` must never depend on IR, LLVM, or VM; `wings-vm` (including dev-dependencies) must never depend on frontend, sema, IR, LLVM, or `wings-compile`.
 - **Execution & State Isolation**: All business values are immutable and actors share no mutable business memory. `send` / `ask` / `spawn` / `send_after` / `monitor` side effects take effect at the call site and are not rolled back on handler failure; state updates and auto-replies commit only upon normal return.
 - **Preemption & Safety Boundary**: Preemption relies on compiler-inserted safepoints and atomic flag polling; long runtime operations (GC, large `bytes`/`str` operations) must check budget and cancellation in bounded chunks. Rust panics/unwinds must never cross the managed C ABI (`corosensei` disables `unwind`).
 - **Precise GC & Three-Level Admission**: Per-process precise non-moving mark-sweep GC tracks live roots via an explicit shadow stack. Growable allocations reserve `Process -> Tenant -> VM` quotas upfront, roll back atomically on failure, and refund completely upon termination.
 
 ### Documentation & Verification Workflow
 
-- **Bilingual Sync**: Keep root `README.md` + `docs/*.md` (English default), `README.zh-CN.md` + `docs/zh/*.md` (Simplified Chinese), and the `site/` website synchronized. Keep prose concrete, restrained, and free of marketing hype.
-- **Minimal File Set**: Maintain only `README.md`, `README.zh-CN.md`, `AGENTS.md`, and the 7 core topic docs (`product.md`, `architecture.md`, `language.md`, `runtime.md`, `evaluation.md`, `roadmap.md`, `publishing.md`) in `docs/` and `docs/zh/`. Do not create ad-hoc verification logs, draft proposals, or fragmented ADR files.
+- **Bilingual Sync**: Keep `README.md`, `README.zh-CN.md`, and the parallel English (`docs/`) and Simplified Chinese (`docs/zh/`) trees synchronized. The site builds directly from Markdown. Match page paths, order, and TODO status across languages. Keep prose concrete and restrained.
+- **Documentation scope**: Organize pages by topic and reader task. Keep each page focused, link related pages, and explicitly mark planned content as TODO. Do not add ad-hoc verification logs, one-off proposals, duplicate instructions, or fragmented ADR files.
 - **Daily Checks**: Run `python3 scripts/verify_incremental.py` for working-tree changes, adding `--base main` for committed branch changes. Inspect with `--plan`; `--all` expands incremental scope only. Daily PR/`main` CI uses `incremental`; do not run full release CI or paired benchmarks for every edit/commit. Failed/interrupted checks must never become cached success.
 - **Pre-Release Checks** (manual `.github/workflows/release.yml`: dual native, MSRV `1.85.0`, and site jobs; branch protection must separately require `incremental`):
   - `cargo fmt --all -- --check`
@@ -69,7 +69,7 @@ This document applies to the entire repository. / 本文件适用于整个仓库
 
 ### 核心架构与实现约束
 
-- **Workspace 依赖隔离**：严格维持无环依赖（见 `docs/architecture.md`）。`wings-lsp` 不得依赖 IR、LLVM 或 VM；`wings-vm`（含测试依赖）不得依赖前端、语义分析、IR、LLVM 或 `wings-compile`。
+- **Workspace 依赖隔离**：严格维持无环依赖（见 `docs/zh/internals/architecture.md`）。`wings-lsp` 不得依赖 IR、LLVM 或 VM；`wings-vm`（含测试依赖）不得依赖前端、语义分析、IR、LLVM 或 `wings-compile`。
 - **执行与状态隔离**：业务值不可变，微进程之间不共享可变业务数据。`send` / `ask` / `spawn` / `send_after` / `monitor` 副作用在调用点生效，handler 失败不回滚已发出副作用；状态更新与自动回复仅在正常返回后提交。
 - **抢占与安全边界**：抢占依赖编译器强制 safepoint 与原子标志轮询，runtime 长操作（如 GC、大字节/字符串处理）必须分块检查预算与取消。严禁 Rust panic/unwind 跨越受管 C ABI（`corosensei` 禁用 unwind 特性）。
 - **精确 GC 与三级准入**：进程内精确、非移动 mark-sweep GC，活跃引用通过显式 shadow stack 维护。可增长资源在分配前经过 `Process -> Tenant -> VM` 三级准入，失败原子回滚，退出完整退账。
@@ -78,7 +78,7 @@ This document applies to the entire repository. / 本文件适用于整个仓库
 ### 写作、验证与发布流程
 
 - 日常仅运行 `python3 scripts/verify_incremental.py`，包含分支已提交改动时加 `--base main`，`--plan` 查看计划；`--all` 也只是全部增量检查。PR/`main` CI 使用 `incremental`；完整双平台、MSRV、AOT 检查仅发布前手动触发 `release.yml`，BEAM 基准另行手动运行。分支保护需单独改为要求 `incremental`；失败或中断不得缓存为成功。
-- 仓库文档与 `site/` 官网保持中英双语同步：根目录默认 `README.md` 与 `docs/*.md` 为英文，`README.zh-CN.md` 与 `docs/zh/*.md` 为对应简体中文；表达具体、克制，不写空洞宣传语。
-- 保持文档精简：只维护根目录 `README.md`、`README.zh-CN.md`、`AGENTS.md` 与 `docs/`（含 `docs/zh/`）下的 7 篇核心主题文档（`product.md`、`architecture.md`、`language.md`、`runtime.md`、`evaluation.md`、`roadmap.md`、`publishing.md`）。不为每次日常提交新建独立的验证日志、提案草稿或碎片化 ADR 文件；设计变更直接同步更新中英双语主题文档。
+- 同步维护根目录 `README.md`、`README.zh-CN.md` 和 `docs/`（英文）、`docs/zh/`（简体中文）。官网直接从 Markdown 构建；中英文页面路径、顺序和 TODO 状态保持一致。表达具体、克制。
+- 文档按主题和读者任务组织，每篇只讲一个主题，相关内容相互链接，尚未实现的内容明确标注 TODO。不新增临时验证日志、一次性提案、重复说明或碎片化 ADR 文件。
 - 崩溃、非法访存与分配失败注入只能在带 CPU/墙钟/core 限制的隔离测试子进程内执行，不在宿主机直接制造无界资源耗尽。
-- 包发布遵循 `Apache-2.0` 许可证与 `docs/publishing.md` 依赖顺序，仅在维护者明确要求时手动执行。
+- 包发布遵循 `Apache-2.0` 许可证与 `docs/zh/contributing/publishing.md` 依赖顺序，仅在维护者明确要求时手动执行。

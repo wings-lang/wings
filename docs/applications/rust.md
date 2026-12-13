@@ -1,0 +1,44 @@
+---
+order: 4
+---
+
+# Embed in Rust
+
+Load trusted native artifacts in a Rust process and route messages through `SchedulerHandle`. The host supplies I/O and resource policy.
+
+## Start a scheduler
+
+```rust
+let limits = Resources {
+    bytes: 128 << 20,
+    processes: 64,
+    messages: 256,
+    requests: 64,
+};
+let vm = ResourceAccount::vm_accounted(limits).unwrap();
+{
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let (modules, _) =
+        unsafe { ScalarModule::load_bundle_accounted(bundle_dir, &vm) }.unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 2,
+            capacity: 32,
+            requests: 32,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    handle.register_modules(&modules).unwrap();
+}
+```
+
+This excerpt uses `bundle_dir` from the caller. The [complete host example](../../crates/wings-vm/examples/mvp_runtime.rs) spawns the entry actor, sends `boot` and checks the reply.
+
+## Send and stop
+
+Use `send_values` for one-way calls, `request_values` for replies and `stop(pid)` to retire an instance. The host can supervise children with `SchedulerSupervisor`.
+
+[Host capabilities](hostcall.md)

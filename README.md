@@ -19,8 +19,8 @@ Wings implements its runtime in Rust and compiles `wings-lang` business logic ah
 - **Actor Messaging & Fault Tolerance**: Supports parameterized `spawn Actor(args...)`, one-way messaging (`.tell(...)`), non-blocking requests with timeout, context, and idempotent cancellation (`.ask(..., timeout: ..., then: cb(ctx...))`, `req.cancel()`), delayed timers (`target.send_after(...)`), explicit lifecycle exit handlers (`on down` via `.monitor(...)`), and declarative `supervisor` restart trees (`one_for_one` / `one_for_all` / `rest_for_one`).
 - **Compiler & Runtime**: Precise CFG-based GC root liveness analysis, per-process chunked bitmap mark-sweep GC with inline single-buffer storage (`BufferStorage::One`), O(1) `slot + generation` capability addressing (`Slot <= 64 B`) over lazily segmented process tables and `SlotPool`, request tables growing in 64-slot segments, pooled reusable coroutine stacks with zero-stack direct spawn, chunked lock-free mailboxes that can release the idle tail after one message (`SharedMailboxInner <= 384 B`, 64 B `Envelope`), multi-worker preemptive `Scheduler` with zero-alloc intrusive ready lists, three-level (`VM -> Tenant -> Process`, 128 B `AccountNode`) resource admission, and zero-RMW global Rust allocator + OS process memory accounting (`WingsAllocator` / `native_memory_ledger`).
 - **Bundling & Network Serving**: Multi-actor bundling via `wings-compile build-app`, and event-driven non-blocking `Reactor` serving (native `kqueue`/`epoll` + slab connection indexing + reply wakeup pipe + `Condvar` graceful drain) via `wings-vm serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/metrics`, `/faults`).
-- **Multi-file projects (source tree)**: `wings-lsp` follows imports from open files and the optional `wings.json` entry. The compiler and editor share [local dependency aliases](docs/language.md#phase-3-multi-file-module-system-roadmap-m1). There is no remote package resolver.
-- **Paired BEAM Benchmarks & Known Boundaries**: The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64. See [Evaluation & Acceptance](docs/evaluation.md) for the latest CI results, methodology, and bare-metal sign-off. OS loader metadata outside the Rust allocator is measured at process scope; `map<K, V>` is currently actor-local only, and tuples / `protocol` / `float` / raw strings remain deferred on the [roadmap](docs/roadmap.md).
+- **Multi-file projects (source tree)**: `wings-lsp` follows imports from open files and the optional `wings.json` entry. The compiler and editor share [local dependency aliases](docs/language/modules.md). There is no remote package resolver.
+- **Paired BEAM Benchmarks & Known Boundaries**: The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64. See [Evaluation & Acceptance](docs/benchmarks/method.md) for the latest CI results, methodology, and bare-metal sign-off. OS loader metadata outside the Rust allocator is measured at process scope; `map<K, V>` is currently actor-local only, and tuples / `protocol` / `float` / raw strings remain deferred on the [roadmap](docs/roadmap.md).
 
 ## Quick Start
 
@@ -73,20 +73,23 @@ python3 scripts/verify_incremental.py
 python3 scripts/verify_incremental.py --base main
 ```
 
-Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and release verification, including bounded end-to-end AOT smoke, runs manually through `release.yml` before publishing; paired BEAM benchmarks remain a separate manual workflow. See [Evaluation](docs/evaluation.md) for scope and cache rules.
+Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and release verification, including bounded end-to-end AOT smoke, runs manually through `release.yml` before publishing; paired BEAM benchmarks remain a separate manual workflow. See [Testing and verification](docs/contributing/testing.md) for scope and cache rules.
 
 ## Documentation
 
 中文读者请参阅 **[简体中文 README](README.zh-CN.md)** 及 `docs/zh/` 目录下的完整中文文档。
 
-| Document | 中文文档 | Summary |
-|---|---|---|
-| [Product Positioning](docs/product.md) | [产品定位](docs/zh/product.md) | Performance & memory targets, target workloads, and trade-offs vs. BEAM / Tokio / Wasmtime |
-| [Architecture](docs/architecture.md) | [架构设计](docs/zh/architecture.md) | 11-crate workspace isolation, LLVM AOT pipeline, managed C ABI, and precise GC |
-| [Language Design](docs/language.md) | [语言设计](docs/zh/language.md) | `wings-lang` syntax, immutable value types, async messaging, timers, and monitors |
-| [Runtime](docs/runtime.md) | [运行时](docs/zh/runtime.md) | Microprocess layout, stack pooling, lock-free mailboxes, M:N preemption, and 3-level quotas |
-| [Evaluation & Acceptance](docs/evaluation.md) | [评测与验收](docs/zh/evaluation.md) | Paired BEAM benchmarks, dual-platform CI results, and optimization discipline |
-| [Risks & Roadmap](docs/roadmap.md) | [风险与里程碑](docs/zh/roadmap.md) | MVP gates, known risks, and the `0.0.10` developer preview target: at least two complete, runnable real-world applications |
-| [Crate Publishing](docs/publishing.md) | [包发布](docs/zh/publishing.md) | `Apache-2.0` license, topological crates.io release order, and release history |
+| Topic | Guides |
+|---|---|
+| Getting started | [What is Wings?](docs/getting-started/introduction.md) · [Installation](docs/getting-started/install.md) · [Your first actor](docs/getting-started/first-actor.md) · [Create a project](docs/getting-started/project.md) · [Start an HTTP service](docs/getting-started/http.md) |
+| Language basics | [Basic syntax](docs/language/syntax.md) · [Data types](docs/language/types.md) · [Variables and state](docs/language/state.md) · [Functions and recursion](docs/language/functions.md) · [Conditions and loops](docs/language/control-flow.md) · [Pattern matching](docs/language/patterns.md) · [Structs and enums](docs/language/records.md) · [Lists, maps and bytes](docs/language/collections.md) · [Nullable types](docs/language/nullable.md) · [Modules and imports](docs/language/modules.md) |
+| Actor programming | [Actors and PIDs](docs/actors/pid.md) · [Create an actor](docs/actors/spawn.md) · [Send a message with tell](docs/actors/tell.md) · [Requests and replies with ask](docs/actors/ask.md) · [Timeouts and cancellation](docs/actors/cancellation.md) · [Timers](docs/actors/timers.md) · [Lifecycle and monitor](docs/actors/monitor.md) · [Supervision trees](docs/actors/supervisor.md) · [Errors and effects](docs/actors/errors.md) |
+| Applications | [Project structure](docs/applications/structure.md) · [Build and bundle](docs/applications/build.md) · [HTTP and TCP](docs/applications/serve.md) · [Embed in Rust](docs/applications/rust.md) · [Host capabilities](docs/applications/hostcall.md) · [Metrics and diagnostics](docs/applications/observability.md) · [Configuration and limits](docs/applications/limits.md) |
+| Examples | [Counter](docs/examples/counter.md) · [Multi-actor session](docs/examples/session-service.md) · [One pending request](docs/examples/session-single-inflight.md) · [Supervision and restart](docs/examples/restart.md) · [Wings Rooms](docs/examples/rooms.md) (TODO) · [AI agent sessions](docs/examples/agent.md) (TODO) |
+| Runtime internals | [Architecture](docs/internals/architecture.md) · [LLVM AOT compilation](docs/internals/aot.md) · [Actor addressing](docs/internals/addressing.md) · [Scheduling and preemption](docs/internals/scheduler.md) · [Mailboxes and messages](docs/internals/mailboxes.md) · [Garbage collection](docs/internals/gc.md) · [Resource quotas](docs/internals/quotas.md) · [Managed C ABI](docs/internals/abi.md) |
+| Benchmarks | [Benchmark methodology](docs/benchmarks/method.md) · [Linux results](docs/benchmarks/linux.md) · [macOS results](docs/benchmarks/macos.md) · [Memory and actor density](docs/benchmarks/memory.md) · [Performance analysis](docs/benchmarks/profiling.md) |
+| Contributing | [Development environment](docs/contributing/setup.md) · [Testing and verification](docs/contributing/testing.md) · [Publishing crates](docs/contributing/publishing.md) · [Release history](docs/contributing/releases.md) · [Known limits](docs/contributing/limitations.md) |
+
+[Roadmap](docs/roadmap.md): the `0.0.10` developer preview requires at least two complete, runnable real-world applications.
 
 Before contributing code or documentation, please review [AGENTS.md](AGENTS.md).

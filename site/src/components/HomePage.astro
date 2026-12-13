@@ -1,352 +1,121 @@
 ---
 import { Code } from 'astro:components';
+import { getEntry } from 'astro:content';
+import ArrowRight from '@lucide/astro/icons/arrow-right';
+import Terminal from '@lucide/astro/icons/terminal';
+import CodeXml from '@lucide/astro/icons/code-xml';
 import BaseLayout from '../layouts/BaseLayout.astro';
-import { type Locale, getDocItems, localePath } from '../lib/docs';
-import { getHomeCopy } from '../lib/homeCopy';
-import '../styles/home-hero.css';
-import '../styles/home-sections.css';
+import MessagePaths from './MessagePaths.astro';
+import { type Locale, localePath } from '../lib/docs';
+import { version } from '../../package.json';
+import '../styles/home.css';
 
-interface Props {
-  locale?: Locale;
-}
-
-const { locale = 'en' } = Astro.props;
-const docItems = getDocItems(locale);
-const { installCmd, sampleCode, cliCode, copy } = getHomeCopy(locale);
+interface Props { locale: Locale }
+const { locale } = Astro.props;
+const zh = locale === 'zh';
+const doc = (slug: string) => localePath(locale, `/docs/${slug}/`);
+const description = zh ? '面向有状态服务的 Actor 虚拟机。用 Wings 编写消息处理器，通过 LLVM 编译为原生代码。'
+  : 'An actor VM for stateful services. Write message handlers in Wings and compile to native code with LLVM.';
+const samples = [
+  { name: 'hello', slug: 'getting-started/first-actor', message: 'inc', args: [3], reply: 3 },
+  { name: 'visits', slug: 'language/collections', message: 'visit', args: [42], reply: 1 },
+  { name: 'sum', slug: 'language/functions', message: 'result', args: [], reply: 15 },
+];
+const demos = await Promise.all(samples.map(async ({ name, slug, message, args, reply }) => {
+  const entry = await getEntry(zh ? 'docsZh' : 'docsEn', slug);
+  const code = entry?.rendered?.metadata?.frontmatter?.example;
+  if (!code) throw new Error(`Missing Wings example in ${slug}`);
+  const input = JSON.stringify({ message, args });
+  const command = `wings-compile build ${name}.wings -o ${name}-aot\necho '${input}' | wings-vm run --trusted ${name}-aot`;
+  return { name, code, command, slug, output: JSON.stringify({ reply }) };
+}));
+const guides = zh ? [
+  ['actors/ask', '消息与回复', '用 ask 提交请求，在回调中处理回复、超时和取消。'],
+  ['examples/session-service', '多 Actor 会话', '启动 HTTP 服务，把会话请求交给 Worker，读取处理结果。'],
+  ['examples/restart', '故障与恢复', '让 Worker 受管失败，观察 Manager 重启它并保留自己的状态。'],
+] : [
+  ['actors/ask', 'Messages and replies', 'Send a request with ask. Handle its reply, timeout or cancellation in a callback.'],
+  ['examples/session-service', 'Multi-actor sessions', 'Start an HTTP service, route a session request to a worker and read the result.'],
+  ['examples/restart', 'Failure and recovery', 'Trigger a managed failure. Watch the manager restart its worker and retain its own state.'],
+];
 ---
-
-<BaseLayout locale={locale} title={copy.pageTitle} description={copy.pageDesc} activeNav="home">
-  <!-- Hero -->
-  <section class="hero">
-    <div class="container hero-grid">
-      <div class="hero-copy">
-        <div class="eyebrow">
-          <span class="eyebrow-pill">{copy.eyebrowTag}</span>
-          <span>{copy.eyebrow}</span>
-        </div>
-
-        <h1>
-          {copy.h1Prefix}<span class="highlight">{copy.h1Highlight}</span>
-        </h1>
-
-        <p class="lead">{copy.lead}</p>
-
-        <div class="install-bar">
-          <div class="install-cmd">
-            <span class="install-tag">cargo</span>
-            <code>{installCmd}</code>
-          </div>
-          <button type="button" class="copy-btn" data-copy={installCmd}>
-            {copy.copyLabel}
-          </button>
-        </div>
-
-        <div class="hero-actions">
-          <a class="btn-primary" href={localePath(locale, '/docs/')}>
-            <span>{copy.ctaPrimary}</span>
-            <span class="btn-arrow" aria-hidden="true">→</span>
-          </a>
-          <a class="btn-secondary" href={localePath(locale, '/docs/architecture/')}>{copy.ctaSecondary}</a>
-          <a
-            class="btn-secondary"
-            href="https://github.com/wsafight/wings"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {copy.ctaGithub} ↗
-          </a>
-        </div>
+<BaseLayout locale={locale} title={`Wings VM · ${zh ? '有状态服务的 Actor 虚拟机' : 'Actor VM for stateful services'}`} description={description}>
+  <section class="intro">
+    <MessagePaths />
+    <div class="intro-inner container">
+      <h1>Wings VM</h1>
+      <p>{description}</p>
+      <div class="actions">
+        <a class="action primary" href={doc('getting-started/install')}>{zh ? '快速开始' : 'Get started'} <ArrowRight size={18} /></a>
+        <a class="action" href={doc('examples')}><CodeXml size={18} />{zh ? '查看示例' : 'Examples'}</a>
       </div>
-
-      <div class="hero-visual">
-        <div class="hero-code-card">
-          <div class="code-topbar">
-            <div class="window-dots" aria-hidden="true">
-              <span class="dot-r"></span>
-              <span class="dot-y"></span>
-              <span class="dot-g"></span>
-            </div>
-            <div class="code-tabs" role="tablist" aria-label={locale === 'zh' ? '代码示例' : 'Code examples'}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="true"
-                class="code-tab active"
-                data-hero-tab="actor"
-                data-raw-code={sampleCode}
-              >
-                {copy.tabActor}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="false"
-                class="code-tab"
-                data-hero-tab="cli"
-                data-raw-code={cliCode}
-              >
-                {copy.tabCli}
-              </button>
-            </div>
-            <button type="button" class="copy-btn" id="hero-copy-btn" data-copy={sampleCode}>
-              {copy.copyLabel}
-            </button>
-            <span class="code-tag">{copy.codeTag}</span>
-          </div>
-
-          <div class="hero-shiki" data-hero-pane="actor">
-            <Code code={sampleCode} lang="rust" theme="github-dark-default" />
-          </div>
-          <div class="hero-shiki" data-hero-pane="cli" hidden>
-            <Code code={cliCode} lang="sh" theme="github-dark-default" />
-          </div>
-
-          <ol class="pipeline-strip" aria-label={locale === 'zh' ? '编译与执行流程' : 'Compilation and execution pipeline'}>
-            {copy.pipeline.map((step, idx) => (
-              <li class="pipe-step">
-                <span class="pipe-index" aria-hidden="true">{String(idx + 1).padStart(2, '0')}</span>
-                <span class="pipe-label">{step}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
+      <div class="install">
+        <a href={doc('contributing/releases')}>{zh ? '已发布' : 'Release'} {version}</a>
+        <pre data-copy><code>{`cargo install wings-compile wings-vm wings-lsp --version ${version} --locked`}</code></pre>
       </div>
     </div>
-
-    <!-- Telemetry Strip -->
-    <div class="container metrics-strip">
-      {copy.metrics.map((m) => (
-        <div class="metric-card">
-          <div class="metric-top">
-            <div class="metric-val">{m.value}</div>
-            <span class="metric-unit">{m.unit}</span>
-          </div>
-          <div class="metric-label">{m.label}</div>
-          <p class="metric-detail">{m.detail}</p>
-        </div>
+  </section>
+  <div class="workbench container">
+    <div class="files" role="tablist" aria-label={zh ? '示例代码' : 'Code examples'}>
+      {demos.map(({ name }, index) => (
+        <button role="tab" aria-selected={index === 0 ? 'true' : 'false'} id={`tab-${name}`} aria-controls={name} tabindex={index === 0 ? 0 : -1}>{name}.wings</button>
       ))}
     </div>
-  </section>
-
-  <!-- End-to-End Architecture Pipeline Schematic -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">{copy.archKicker}</span>
-        <h2>{copy.archTitle}</h2>
-        <p>{copy.archSub}</p>
-      </div>
-
-      <div class="arch-flow">
-        {copy.archBoxes.map((box, idx) => (
-          <div class:list={['arch-stage', { accent: idx === 3 }]}>
-            <div class="arch-step-row">
-              <span class="arch-step">{box.step}</span>
-              {idx < copy.archBoxes.length - 1 && <span class="arch-connector" aria-hidden="true">→</span>}
-            </div>
-            <h3>{box.title}</h3>
-            <ul>
-              {box.items.map((it) => (
-                <li>{it}</li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-    </div>
-  </section>
-
-  <!-- Core Mechanisms Bento -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">{copy.pillarsKicker}</span>
-        <h2>{copy.pillarsTitle}</h2>
-        <p>{copy.pillarsSub}</p>
-      </div>
-
-      <div class="pillar-grid">
-        {copy.pillars.map((pillar, idx) => (
-          <div class="pillar-card">
-            <div class="pillar-header">
-              <div class="pillar-header-left">
-                <div class="pillar-icon" aria-hidden="true">
-                  {idx === 0 && (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="16 18 22 12 16 6" />
-                      <polyline points="8 6 2 12 8 18" />
-                    </svg>
-                  )}
-                  {idx === 1 && (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <circle cx="6" cy="6" r="3" />
-                      <circle cx="18" cy="6" r="3" />
-                      <circle cx="12" cy="18" r="3" />
-                      <line x1="8.5" y1="7.5" x2="10.8" y2="15.3" />
-                      <line x1="15.5" y1="7.5" x2="13.2" y2="15.3" />
-                    </svg>
-                  )}
-                  {idx === 2 && (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                      <polyline points="2 12 12 17 22 12" />
-                      <polyline points="2 17 12 22 22 17" />
-                    </svg>
-                  )}
-                  {idx === 3 && (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                      <polyline points="9 12 11 14 15 10" />
-                    </svg>
-                  )}
-                </div>
-                <span class="pillar-tag">{pillar.tag}</span>
-              </div>
-              <span class="pillar-metric">{pillar.metric}</span>
-            </div>
-            <h3>{pillar.title}</h3>
-            <p>{pillar.body}</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  </section>
-
-  <!-- Baseline Comparison -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">{copy.compareKicker}</span>
-        <h2>{copy.compareTitle}</h2>
-        <p>{copy.compareSub}</p>
-      </div>
-
-      <div class="table-wrap">
-        <table class="compare-table">
-          <thead>
-            <tr>
-              {copy.compareCols.map((col) => (
-                <th>{col}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {copy.compareRows.map((row) => (
-              <tr class={row.highlight ? 'highlight-row' : ''}>
-                <td>
-                  <div class="runtime-cell">
-                    {row.highlight && <span class="runtime-dot" aria-hidden="true"></span>}
-                    <strong>{row.name}</strong>
-                  </div>
-                </td>
-                <td>
-                  <span class:list={['mode-pill', { accent: row.highlight }]}>{row.mode}</span>
-                </td>
-                <td>{row.boundary}</td>
-                <td>{row.tradeoff}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <!-- Engineering Status & Open Gates -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">{copy.statusKicker}</span>
-        <h2>{copy.statusTitle}</h2>
-        <p>{copy.statusSub}</p>
-      </div>
-
-      <div class="status-grid">
-        <div class="status-box ok">
-          <span class="status-badge ok">{copy.okBadge}</span>
-          <h3>{copy.okTitle}</h3>
-          <ul class="status-list">
-            {copy.okItems.map((item) => (
-              <li>
-                <span class="status-icon-badge ok" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                </span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
+    {demos.map(({ name, code, command, slug, output }, index) => (
+      <section role="tabpanel" aria-labelledby={`tab-${name}`} id={name} hidden={index !== 0}>
+        <div class="sample" data-copy><Code code={code} lang="rust" theme="github-dark-default" /></div>
+        <div class="run"><Terminal size={16} />{zh ? '本地运行' : 'Run locally'}
+          <a href={doc(slug)}>{zh ? '阅读教程' : 'Read guide'} <ArrowRight size={15} /></a>
         </div>
-
-        <div class="status-box pending">
-          <span class="status-badge pending">{copy.pendingBadge}</span>
-          <h3>{copy.pendingTitle}</h3>
-          <ul class="status-list">
-            {copy.pendingItems.map((item) => (
-              <li>
-                <span class="status-icon-badge pending" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="9" />
-                    <polyline points="12 7 12 12 15 14" />
-                  </svg>
-                </span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
+        <pre data-copy><code>{command}</code></pre>
+        <div class="output"><span>{zh ? '预期回复' : 'Expected reply'}</span><code>{output}</code></div>
+      </section>
+    ))}
+  </div>
+  <section class="container home-section">
+    <h2>{zh ? '从消息到服务' : 'From messages to services'}</h2>
+    <div class="guides">
+      {guides.map(([slug, title, text]) => (
+        <a href={doc(slug)}><h3>{title} <ArrowRight size={17} /></h3><p>{text}</p></a>
+      ))}
     </div>
+    <p class="preview">
+      <a href={doc('roadmap')}>{zh ? '0.0.10 开发者预览计划' : '0.0.10 developer preview plan'} <ArrowRight size={16} /></a>
+      {zh ? '目标是至少两个完整可运行的真实项目。' : 'The target is at least two complete, runnable applications.'}
+      <a href={doc('examples/rooms')}>Wings Rooms</a> · <a href={doc('examples/agent')}>AI Agent</a> <span class="todo">TODO</span>
+    </p>
   </section>
-
-  <!-- Docs Jump Cards -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">{copy.docsKicker}</span>
-        <h2>{copy.docsTitle}</h2>
-        <p>{copy.docsSub}</p>
-      </div>
-
-      <div class="docs-grid">
-        {docItems.map((doc) => (
-          <a class="doc-card" href={localePath(locale, `/docs/${doc.slug}/`)}>
-            <div class="doc-card-top">
-              <span class="doc-num">0{doc.order} · {doc.group}</span>
-              <span class="doc-arrow" aria-hidden="true">↗</span>
-            </div>
-            <h3>{doc.title}</h3>
-            <p>{doc.summary}</p>
-          </a>
-        ))}
-      </div>
-    </div>
+  <section class="container home-section results">
+    <h2>{zh ? '与 BEAM 的配对评测' : 'Paired benchmarks against BEAM'}</h2>
+    <p>Linux x86-64 · 2 vCPU · {zh ? '5 对有界 CI 测量' : '5 bounded CI pairs'} · <a href={doc('benchmarks/linux')}>#48770397166</a></p>
+    <table>
+      <thead><tr><th>{zh ? '微基准' : 'Micro-workload'}</th><th>Wings</th><th>BEAM</th></tr></thead>
+      <tbody>
+        <tr><th>hot-queue · {zh ? '服务 p99' : 'Service p99'}</th><td>4.39 µs</td><td>9.73 µs</td></tr>
+        <tr><th>sparse-256 · {zh ? '万级 Actor 进程树峰值 PSS' : 'Peak tree PSS, 10k actors'}</th><td>41.11 MiB</td><td>96.68 MiB</td></tr>
+      </tbody>
+    </table>
+    <p>{zh ? '短窗口结果不能替代裸机长稳验证。共享 macOS 环境有尾延迟抖动，记录的 hot-queue 未通过门禁。' : 'Short runs do not replace bare-metal soaks. On the shared macOS runner, tail latency varied and hot-queue missed the gate.'}</p>
+    <div class="references"><a href={doc('benchmarks/method')}>{zh ? '评测方法' : 'Methodology'} <ArrowRight size={15}/></a><a href={doc('benchmarks/macos')}>{zh ? 'macOS 结果' : 'macOS results'} <ArrowRight size={15}/></a></div>
   </section>
-
-  <script is:inline>
-    (() => {
-      const tabs = Array.from(document.querySelectorAll('[data-hero-tab]'));
-      const panes = Array.from(document.querySelectorAll('[data-hero-pane]'));
-      const copyBtn = document.getElementById('hero-copy-btn');
-      if (!tabs.length || !panes.length) return;
-
-      tabs.forEach((tab) => {
-        tab.addEventListener('click', () => {
-          const target = tab.getAttribute('data-hero-tab');
-          tabs.forEach((t) => {
-            const active = t === tab;
-            t.classList.toggle('active', active);
-            t.setAttribute('aria-selected', active ? 'true' : 'false');
-          });
-          panes.forEach((p) => {
-            p.hidden = p.getAttribute('data-hero-pane') !== target;
-          });
-          if (copyBtn) {
-            copyBtn.setAttribute('data-copy', tab.getAttribute('data-raw-code') || '');
-          }
-        });
-      });
-    })();
-  </script>
 </BaseLayout>
+
+<script>
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.files button'));
+  function activate(active: HTMLButtonElement) {
+    for (const tab of tabs) {
+      const selected = active === tab;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = !selected;
+    }
+    active.focus({ preventScroll: true });
+  }
+  tabs.forEach((tab, index) => {
+    tab.onclick = () => activate(tab);
+    tab.onkeydown = event => {
+      if (event.key === 'ArrowRight') activate(tabs[(index + 1) % tabs.length]);
+      if (event.key === 'ArrowLeft') activate(tabs[(index + tabs.length - 1) % tabs.length]);
+    };
+  });
+</script>
