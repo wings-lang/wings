@@ -42,9 +42,9 @@ export const DOC_ITEMS_BY_LOCALE: Record<Locale, DocMeta[]> = {
       title: 'Language Design (wings-lang)',
       shortTitle: 'Language Design',
       summary:
-        'actor / struct / state syntax, static immutable value types, non-blocking ask/tell, send_after timers, and monitor notifications.',
+        'actor / supervisor / struct / enum syntax, const & type aliases, immutable [T] & map<K, V>, non-blocking ask/tell with reply context, send_after timers, and on down monitors.',
       sourceFile: 'docs/language.md',
-      keywords: ['actor', 'struct', 'state', 'pid', 'ask', 'tell', 'send_after', 'monitor', 'wings-lsp'],
+      keywords: ['actor', 'supervisor', 'struct', 'enum', 'map', 'const', 'type', 'pid', 'ask', 'tell', 'send_after', 'monitor', 'wings-lsp'],
     },
     {
       slug: 'runtime',
@@ -118,9 +118,9 @@ export const DOC_ITEMS_BY_LOCALE: Record<Locale, DocMeta[]> = {
       group: '语言与运行时',
       title: '语言设计（wings-lang）',
       shortTitle: '语言设计',
-      summary: 'actor / struct / state 语法、静态不可变值类型、异步 ask/tell、send_after 定时与 monitor 监控。',
+      summary: 'actor / supervisor / struct / enum 语法、const/type 别名、不可变 [T] 与 map<K, V>、带上下文的异步 ask/tell、send_after 定时与 on down 监控。',
       sourceFile: 'docs/zh/language.md',
-      keywords: ['actor', 'struct', 'state', '语法', '类型', 'ask', 'send_after', 'monitor', 'lsp'],
+      keywords: ['actor', 'supervisor', 'struct', 'enum', 'map', 'const', 'type', '语法', '类型', 'ask', 'send_after', 'monitor', 'lsp'],
     },
     {
       slug: 'runtime',

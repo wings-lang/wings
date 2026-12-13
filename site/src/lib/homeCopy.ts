@@ -35,7 +35,7 @@ export function getHomeCopy(locale: Locale) {
 
     on tick(n: int) { /* periodic heartbeat */ }
 
-    on on_down(dead: pid<Worker>, reason: ExitReason) {
+    on down on_down(dead: pid<Worker>, reason: ExitReason) {
       if let current = worker {
         if dead == current {
           match reason {
@@ -161,7 +161,7 @@ export function getHomeCopy(locale: Locale) {
               tag: 'Language & LSP',
               metric: 'Zero Blocking Receive',
               title: '静态不可变值与编译期消息契约',
-              body: '一等公民 actor、共享不可变 struct/enum、顶层 pub fn、多 state、可空 T?、str / bytes / 泛型列表 [T] 与受管栈帧有界递归；采用非阻塞 .ask(..., timeout, then) 回调，配套轻量 wings-lsp。',
+              body: '一等公民 actor 与声明式 supervisor、共享不可变 struct/enum、顶层 const/type/pub fn、多 state、可空 T?/req?、str / bytes / 跨 Actor 泛型列表 [T] 与 Actor 内持久化 map<K, V>；采用非阻塞 .ask(..., timeout, then) 回调上下文与幂等取消，配套轻量 wings-lsp。',
             },
             {
               tag: 'LLVM AOT & Precise GC',
@@ -233,7 +233,7 @@ export function getHomeCopy(locale: Locale) {
             '早期版本与微基准口径：仍处于 0.0.x 阶段，当前数字对应 3–5s 有界窗口微基准；共享云端虚拟化 macOS runner 存在宿主调度抖动，独占物理机保留 30s/60s 五对长稳脚本作权威验收',
             '受管 C ABI 稳定化路线：0.0.x 阶段不承诺向后兼容，SCALAR_ABI_VERSION 仅作产物匹配护栏；正式 ABI 冻结与版本号重置为 v1 计划在 0.1.0 完成',
             '动态装载器元数据：Rust 全局分配器外侧的 dyld / ld.so 内部结构按整进程 OS 物理占用对账，未做租户级拆分',
-            '后续语言与监督树演进：声明式监督树、参数化 spawn 与非 [int] 列表跨 Actor 序列化位于后续里程碑（enum、嵌套 match、T?、Reply<T>/ExitReason、顶层 pub fn、Actor 内泛型列表 [T] 与跨文件 pub/import 模块已落地）',
+            '后续语言边界与路线：声明式 supervisor 监督树、参数化 spawn、跨 Actor 泛型列表 [T]、req? 回调上下文与 Actor 内持久化 map<K, V> 已落地；map<K, V> 当前限 Actor 内部、wings-lsp 为单文件分析，元组 / protocol / float 等留在后续里程碑',
           ],
           docsKicker: 'CANONICAL DOCS',
           docsTitle: '深入阅读 7 篇核心文档',
@@ -317,7 +317,7 @@ export function getHomeCopy(locale: Locale) {
               tag: 'Language & LSP',
               metric: 'Zero Blocking Receive',
               title: 'Static Immutable Values & Typed Protocols',
-              body: 'First-class actors, shared immutable structs/enums, top-level pub fn, multi-state bindings, nullable T?, str / bytes / generic [T] lists, and bounded recursion—paired with non-blocking .ask(..., timeout, then) continuations and wings-lsp.',
+              body: 'First-class actors and declarative supervisors, immutable structs/enums, top-level const/type/pub fn, multi-state bindings, nullable T?/req?, str / bytes / cross-actor generic [T] lists, and actor-local persistent map<K, V>—paired with non-blocking .ask(..., timeout, then) reply context, idempotent cancel, and wings-lsp.',
             },
             {
               tag: 'LLVM AOT & Precise GC',
@@ -391,7 +391,7 @@ export function getHomeCopy(locale: Locale) {
             'Pre-release micro-benchmark scope: still in 0.0.x evolution; numbers reflect bounded 3–5s micro-workloads, shared virtualized cloud macOS runners remain subject to hypervisor jitter, and 30s/60s 5-pair scripts remain for dedicated bare-metal sign-off',
             'Managed C ABI stabilization: zero backward-compatibility guarantees during 0.0.x; SCALAR_ABI_VERSION acts as an artifact mismatch guard, with formal ABI freeze and v1 reset planned for 0.1.0',
             'Dynamic loader metadata: dyld / ld.so structures outside the Rust global allocator are audited via whole-process OS footprint/PSS rather than per-tenant accounts',
-            'Upcoming language & supervision roadmap: declarative supervision trees, parameterized spawn, and cross-actor non-[int] list serialization are scheduled for upcoming milestones (enum, nested match, T?, Reply<T>/ExitReason, top-level pub fn, actor-local generic [T] lists, and cross-file pub/import modules are implemented)',
+            'Language boundaries & next items: declarative supervisor trees, parameterized spawn, cross-actor generic [T] lists, req? reply context, and actor-local persistent map<K, V> are implemented; map<K, V> remains actor-local only, wings-lsp analyzes single files, and tuples / protocol / float remain deferred',
           ],
           docsKicker: 'CANONICAL DOCS',
           docsTitle: 'Explore the 7 Core Documents',
