@@ -7,6 +7,20 @@ pub(super) const MAILBOX_CHUNK_MASK: usize = MAILBOX_CHUNK_SIZE - 1;
 
 impl SharedMailbox {
     pub(in crate::scheduler) fn trim_empty_tail(&self) -> bool {
+        self.detach_empty_tail(false)
+    }
+
+    pub(super) fn release_idle_chunks(&self) {
+        self.inner.release_spare_chunk();
+        let pos = self.inner.popped.load(Ordering::Relaxed);
+        if pos == 1 {
+            self.trim_empty_tail();
+        } else if pos != 0 && pos & MAILBOX_CHUNK_MASK == 0 {
+            self.detach_empty_tail(true);
+        }
+    }
+
+    fn detach_empty_tail(&self, recycle: bool) -> bool {
         let inner = &self.inner;
         let pos = inner.popped.load(Ordering::Relaxed);
         if pos == 0
@@ -31,9 +45,27 @@ impl SharedMailbox {
             .first_chunk
             .store(std::ptr::null_mut(), Ordering::Relaxed);
         unsafe { *inner.head_chunk.get() = std::ptr::null_mut() };
-        inner.free_chunk(chunk);
-        inner.tail.store(pos | TAIL_COLD_BIT, Ordering::Release);
-        true
+        let released = if recycle {
+            debug_assert_eq!(pos & MAILBOX_CHUNK_MASK, 0);
+            inner.spare_chunk.store(chunk, Ordering::Release);
+            !chunk.is_null()
+        } else {
+            let detached = if chunk.is_null() {
+                inner
+                    .spare_chunk
+                    .swap(std::ptr::null_mut(), Ordering::AcqRel)
+            } else {
+                chunk
+            };
+            if !detached.is_null() {
+                inner.free_chunk(detached);
+            }
+            !detached.is_null()
+        };
+        // At a boundary producers acquire the tail lock before reading any chunk pointer.
+        let tag = if recycle { 0 } else { TAIL_COLD_BIT };
+        inner.tail.store(pos | tag, Ordering::Release);
+        released
     }
 }
 
