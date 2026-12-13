@@ -1,7 +1,7 @@
 mod calls;
 mod control;
 mod effects;
-mod frame;
+pub(super) mod frame;
 mod literals;
 mod superblock;
 
@@ -28,25 +28,24 @@ pub(super) enum BodyKind {
 pub(super) struct BodyContext<'a> {
     pub(super) procedures: &'a [FuncId],
     pub(super) literal_pool: &'a mut std::collections::HashMap<Vec<u8>, crate::llvm::DataId>,
-    pub(super) analysis: &'a mut crate::sra::RecordAnalysis,
 }
 
 pub(super) fn compile_body(
     module: &mut ObjectModule,
     name: &str,
-    function: &Function,
+    prepared: &PreparedBody,
     kind: BodyKind,
     max_frame_bytes: u32,
     ctx: &mut BodyContext<'_>,
 ) -> Result<(FuncId, u32), String> {
-    try_compile_inline_body(module, name, function, kind, max_frame_bytes, ctx)?
+    try_compile_inline_body(module, name, prepared, kind, max_frame_bytes, ctx)?
         .ok_or_else(|| format!("scalar stack frame for {name} exceeded limit {max_frame_bytes}"))
 }
 
 pub(super) fn try_compile_inline_body(
     module: &mut ObjectModule,
     name: &str,
-    function: &Function,
+    prepared: &PreparedBody,
     kind: BodyKind,
     max_frame_bytes: u32,
     ctx: &mut BodyContext<'_>,
@@ -57,8 +56,14 @@ pub(super) fn try_compile_inline_body(
     let BodyContext {
         procedures,
         literal_pool,
-        analysis,
     } = ctx;
+    let PreparedBody {
+        function,
+        analysis,
+        plan,
+        reuse_donors,
+        ..
+    } = prepared;
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
     frame::configure_body_signature(&mut context.func.signature, kind, pointer_type);
@@ -87,15 +92,6 @@ pub(super) fn try_compile_inline_body(
         .collect();
     let literals = literals::declare_literals(module, &mut context.func, function, literal_pool)?;
     let mut builder_context = FunctionBuilderContext::new();
-    let plan = analysis.plan_for_body(function, matches!(kind, BodyKind::Procedure { .. }));
-    let reuse_donors = analysis.compute_reuse_donors(function, &plan);
-    let uses_heap = function
-        .instructions
-        .iter()
-        .enumerate()
-        .any(|(index, instruction)| {
-            !analysis.is_no_op_heap(index) && frame::is_heap_op(&instruction.operation)
-        });
     context.func.identifier = Some(identifier);
     let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
     let (slow_signature, heap_signature, effect_signature) =
@@ -128,7 +124,7 @@ pub(super) fn try_compile_inline_body(
         pointer_type,
         function,
         &analysis.elided,
-        uses_heap,
+        prepared.uses_heap,
     );
     let mut registers = Vec::new();
     let mut branches: Vec<(Block, Block, bool, bool)> = Vec::new();
@@ -170,7 +166,7 @@ pub(super) fn try_compile_inline_body(
                 kind,
                 &parameters,
                 analysis,
-                &plan,
+                plan,
                 &mut registers,
                 &mut published_roots,
                 &mut deferred_steps,

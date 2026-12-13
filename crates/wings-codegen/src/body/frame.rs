@@ -61,7 +61,7 @@ pub(super) fn import_runtime_signatures(
     )
 }
 
-pub(super) fn is_heap_op(operation: &Operation) -> bool {
+pub(crate) fn is_heap_op(operation: &Operation) -> bool {
     matches!(
         operation,
         Operation::RecordNew { .. }

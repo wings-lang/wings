@@ -29,12 +29,14 @@ mod emit_heap_reuse;
 mod emit_string;
 mod inline;
 mod llvm;
+mod prepare;
 mod sra;
 mod sra_alias;
 
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
+use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;
 const ENTRY_STACK_MARGIN: u32 = 4 * 1024;
@@ -49,20 +51,13 @@ pub fn build_app(programs: &[Program], directory: &Path) -> Result<(), String> {
     if programs.is_empty() || programs.len() > wings_artifact::MAX_BUNDLE_ACTORS {
         return Err("application bundle requires 1..=32 actors".into());
     }
-    let (bytes, manifests) = compile_with_frame_feedback(|module, literal_pool| {
-        let mut manifests = Vec::with_capacity(programs.len());
-        for (actor_index, program) in programs.iter().enumerate() {
-            manifests.push(compile_actor_into_module(
-                module,
-                program,
-                MAX_SCALAR_FRAME_BYTES,
-                ENTRY_STACK_MARGIN,
-                Some(actor_index),
-                literal_pool,
-            )?);
-        }
-        Ok(manifests)
-    })?;
+    let actors = programs
+        .iter()
+        .enumerate()
+        .map(|(index, program)| PreparedActor::new(program, Some(index)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bytes = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
+    let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
     let entry = manifests
         .iter()
         .find(|m| m.process.as_str() == "Main")
@@ -98,21 +93,13 @@ pub fn build_with_frame_limit(
     if max_frame_bytes == 0 || max_frame_bytes > MAX_SCALAR_FRAME_BYTES {
         return Err("scalar frame limit must be within 1..=65536 bytes".into());
     }
-    let (bytes, manifests) = compile_with_frame_feedback(|module, literal_pool| {
-        Ok(vec![compile_actor_into_module(
-            module,
-            program,
-            max_frame_bytes,
-            ENTRY_STACK_MARGIN,
-            None,
-            literal_pool,
-        )?])
-    })?;
-    let manifest = manifests
-        .into_iter()
-        .next()
-        .ok_or_else(|| "scalar compilation produced no manifest".to_string())?;
-    let manifest_bytes = manifest.encode()?;
+    let actor = PreparedActor::new(program, None)?;
+    let bytes = compile_with_frame_feedback(
+        std::slice::from_ref(&actor),
+        max_frame_bytes,
+        ENTRY_STACK_MARGIN,
+    )?;
+    let manifest_bytes = actor.manifest.encode()?;
     fs::create_dir(directory).map_err(|error| format!("create new artifact directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         link_object_to_library(directory, bytes)?;
@@ -134,18 +121,28 @@ type LiteralPool = std::collections::HashMap<Vec<u8>, DataId>;
 /// Function sets can change when a measured inline leaf exceeds the 4 KiB
 /// eligibility margin, so iterate until both the set and frames are stable.
 fn compile_with_frame_feedback(
-    mut compile: impl FnMut(&mut ObjectModule, &mut LiteralPool) -> Result<Vec<Manifest>, String>,
-) -> Result<(Vec<u8>, Vec<Manifest>), String> {
+    actors: &[PreparedActor],
+    max_frame_bytes: u32,
+    inline_frame_bytes: u32,
+) -> Result<Vec<u8>, String> {
     const MAX_FRAME_PASSES: usize = 12;
 
     let mut feedback = FrameFeedback::default();
     for pass in 0..MAX_FRAME_PASSES {
         let mut module = ObjectModule::new(feedback.clone())?;
         let mut literal_pool = LiteralPool::new();
-        let manifests = compile(&mut module, &mut literal_pool)?;
+        for actor in actors {
+            compile_actor_into_module(
+                &mut module,
+                actor,
+                max_frame_bytes,
+                inline_frame_bytes,
+                &mut literal_pool,
+            )?;
+        }
         let emission = module.finish().emit()?;
         if !emission.needs_retry {
-            return Ok((emission.bytes, manifests));
+            return Ok(emission.bytes);
         }
         if pass + 1 == MAX_FRAME_PASSES {
             return Err("LLVM scalar stack frames did not stabilize".into());
@@ -162,40 +159,12 @@ fn link_object_to_library(directory: &Path, object_bytes: Vec<u8>) -> Result<(),
 
 fn compile_actor_into_module(
     module: &mut ObjectModule,
-    program: &Program,
+    actor: &PreparedActor,
     max_frame_bytes: u32,
     inline_frame_bytes: u32,
-    actor_index: Option<usize>,
-    literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
-) -> Result<Manifest, String> {
-    program.validate()?;
-    let manifest = Manifest {
-        records: program.records.clone(),
-        list_schemas: program.list_schemas.clone(),
-        format: FORMAT_VERSION,
-        abi: SCALAR_ABI_VERSION,
-        target: host_target()?.into(),
-        process: program.name.clone(),
-        state: program.state,
-        init_parameters: program.init_parameters.clone(),
-        init_source_parameters: program.init_source_parameters.clone(),
-        handlers: program
-            .handlers
-            .iter()
-            .map(|handler| wings_artifact::Handler {
-                name: handler.name.clone(),
-                kind: handler.kind,
-                parameters: handler.parameters.clone(),
-                source_parameters: handler.source_parameters.clone(),
-                reply: handler.reply,
-                completion: handler.completion,
-                context: handler.context.clone(),
-            })
-            .collect(),
-        uses_heap: program.uses_heap(),
-        supervisor: program.supervisor.clone(),
-    };
-    manifest.encode()?;
+    literal_pool: &mut LiteralPool,
+) -> Result<(), String> {
+    let actor_index = actor.index;
     let proc_symbol = |idx: usize| match actor_index {
         Some(a) => format!("wings_actor_{a}_fn_{idx}"),
         None => format!("wings_managed_function_{idx}"),
@@ -208,47 +177,42 @@ fn compile_actor_into_module(
         Some(a) => bundle_direct_meta_symbol(a),
         None => DIRECT_META_SYMBOL.to_string(),
     };
-    let mut procedures = Vec::with_capacity(program.functions.len());
-    for (index, procedure) in program.functions.iter().enumerate() {
+    let mut procedures = Vec::with_capacity(actor.procedures.len());
+    for (index, (arity, _)) in actor.procedures.iter().enumerate() {
         let mut proc_sig = module.make_signature();
         proc_sig.managed_context = true;
-        proc_sig.params = vec![AbiParam::new(types::I64); procedure.parameters.len()];
+        proc_sig.params = vec![AbiParam::new(types::I64); *arity];
         proc_sig.returns = vec![AbiParam::new(types::I32), AbiParam::new(types::I64)];
         let func_id = module
             .declare_function(&proc_symbol(index), Linkage::Local, &proc_sig)
             .map_err(|error| error.to_string())?;
         procedures.push(func_id);
     }
-    let optimized_procedures = inline::optimize_procedures(&program.functions);
-    let mut procedure_frames = Vec::with_capacity(optimized_procedures.len());
-    let mut procedure_analyses = Vec::with_capacity(optimized_procedures.len());
-    for (index, procedure) in optimized_procedures.iter().enumerate() {
-        let mut analysis = sra::RecordAnalysis::analyze(&procedure.function);
+    let mut procedure_frames = Vec::with_capacity(procedures.len());
+    for (index, (arity, procedure)) in actor.procedures.iter().enumerate() {
         let (_, entry_frame) = compile_procedure(
             module,
             &proc_symbol(index),
-            &procedure.function,
+            procedure,
             index,
-            procedure.parameters.len(),
+            *arity,
             max_frame_bytes,
             procedures[index],
             &procedures,
             literal_pool,
-            &mut analysis,
         )?;
         procedure_frames.push(entry_frame);
-        procedure_analyses.push(analysis);
     }
-    let mut procedure_summaries = vec![DirectSummary::default(); optimized_procedures.len()];
-    for _ in 0..optimized_procedures.len() {
-        let mut next = Vec::with_capacity(optimized_procedures.len());
+    let mut procedure_summaries = vec![DirectSummary::default(); procedures.len()];
+    for _ in 0..procedures.len() {
+        let mut next = Vec::with_capacity(procedures.len());
         let mut changed = false;
-        for (index, procedure) in optimized_procedures.iter().enumerate() {
+        for (index, (_, procedure)) in actor.procedures.iter().enumerate() {
             let summary = summarize_direct_function(
                 &procedure.function,
                 procedure_frames[index],
                 &procedure_summaries,
-                &procedure_analyses[index],
+                &procedure.analysis,
             );
             if summary != procedure_summaries[index] {
                 changed = true;
@@ -260,60 +224,50 @@ fn compile_actor_into_module(
             break;
         }
     }
-    let mut inlined_initializer =
-        inline::inline_small_leaf_calls(&program.initializer, &optimized_procedures);
-    constfold::optimize_function(&mut inlined_initializer);
-    let mut init_analysis = sra::RecordAnalysis::analyze(&inlined_initializer);
     compile_function(
         module,
         &init_symbol,
-        &inlined_initializer,
+        &actor.initializer,
         max_frame_bytes,
         inline_frame_bytes,
         Linkage::Export,
         None,
         &procedures,
         literal_pool,
-        &mut init_analysis,
     )?;
-    let mut direct_meta_bytes = Vec::with_capacity(program.handlers.len() * 16);
-    for (index, handler) in program.handlers.iter().enumerate() {
-        let mut inlined_handler =
-            inline::inline_small_leaf_calls(&handler.function, &optimized_procedures);
-        constfold::optimize_function(&mut inlined_handler);
+    let mut direct_meta_bytes = Vec::with_capacity(actor.handlers.len() * 16);
+    for (index, handler) in actor.handlers.iter().enumerate() {
         let h_sym = match actor_index {
             Some(a) => bundle_handler_symbol(a, index),
             None => handler_symbol(index),
         };
-        let mut handler_analysis = sra::RecordAnalysis::analyze(&inlined_handler);
         let (_, entry_frame) = compile_function(
             module,
             &h_sym,
-            &inlined_handler,
+            handler,
             max_frame_bytes,
             inline_frame_bytes,
             Linkage::Export,
             None,
             &procedures,
             literal_pool,
-            &mut handler_analysis,
         )?;
         let d_sym = match actor_index {
             Some(a) => bundle_direct_handler_symbol(a, index),
             None => direct_handler_symbol(index),
         };
         let preview = summarize_direct_function(
-            &inlined_handler,
+            &handler.function,
             entry_frame,
             &procedure_summaries,
-            &handler_analysis,
+            &handler.analysis,
         );
         // Stack metadata can disable the fast path, but must not remove the
         // symbol on the next pass: absent frame hints would otherwise make
         // emission alternate forever around the 32 KiB eligibility cutoff.
         let emit_direct = preview.eligible && !preview.uses_heap && !preview.uses_inline_effects;
         let direct_id = if emit_direct {
-            direct::try_compile_direct_scalar(module, &d_sym, &inlined_handler, &handler_analysis)?
+            direct::try_compile_direct_scalar(module, &d_sym, &handler.function, &handler.analysis)?
         } else {
             None
         };
@@ -321,10 +275,10 @@ fn compile_actor_into_module(
             .and_then(|identifier| identifier.frame_hint)
             .unwrap_or(entry_frame);
         let summary = summarize_direct_function(
-            &inlined_handler,
+            &handler.function,
             summary_frame,
             &procedure_summaries,
-            &handler_analysis,
+            &handler.analysis,
         );
         let (word0, word1) = summary.encode();
         direct_meta_bytes.extend_from_slice(&word0.to_ne_bytes());
@@ -343,21 +297,20 @@ fn compile_actor_into_module(
     module
         .define_data(meta_id, &meta_data)
         .map_err(|error| error.to_string())?;
-    Ok(manifest)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn compile_procedure(
     module: &mut ObjectModule,
     name: &str,
-    function: &Function,
+    function: &PreparedBody,
     proc_index: usize,
     arity: usize,
     max_frame_bytes: u32,
     declared_id: FuncId,
     procedures: &[FuncId],
     literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
-    analysis: &mut sra::RecordAnalysis,
 ) -> Result<(FuncId, u32), String> {
     let (body, frame_bytes) = compile_body(
         module,
@@ -371,7 +324,6 @@ fn compile_procedure(
         &mut body::BodyContext {
             procedures,
             literal_pool,
-            analysis,
         },
     )?;
     let mut context = module.make_context();
@@ -453,32 +405,27 @@ fn compile_procedure(
 fn compile_function(
     module: &mut ObjectModule,
     name: &str,
-    function: &Function,
+    prepared: &PreparedBody,
     max_frame_bytes: u32,
     inline_frame_bytes: u32,
     linkage: Linkage,
     declared_id: Option<FuncId>,
     procedures: &[FuncId],
     literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
-    analysis: &mut sra::RecordAnalysis,
 ) -> Result<(FuncId, u32), String> {
-    let is_leaf_handler = !function
-        .instructions
-        .iter()
-        .any(|inst| matches!(inst.operation, Operation::Call { .. }));
+    let is_leaf_handler = prepared.leaf;
     let mut body_ctx = body::BodyContext {
         procedures,
         literal_pool,
-        analysis,
     };
     if is_leaf_handler
         && max_frame_bytes >= inline_frame_bytes
-        && function.instructions.len() <= 256
+        && prepared.function.instructions.len() <= 256
     {
         if let Some((identifier, frame_bytes)) = body::try_compile_inline_body(
             module,
             name,
-            function,
+            prepared,
             BodyKind::InlineLeafHandler {
                 linkage,
                 declared_id,
@@ -492,7 +439,7 @@ fn compile_function(
     let (body, frame_bytes) = compile_body(
         module,
         name,
-        function,
+        prepared,
         if is_leaf_handler {
             BodyKind::LeafHandler
         } else {
@@ -643,18 +590,9 @@ mod frame_feedback_tests {
             }],
         };
 
-        let (object, _) = compile_with_frame_feedback(|module, literal_pool| {
-            compile_actor_into_module(
-                module,
-                &program,
-                MAX_SCALAR_FRAME_BYTES,
-                128,
-                None,
-                literal_pool,
-            )
-            .map(|manifest| vec![manifest])
-        })
-        .expect("inline rejection should converge to a wrapper");
+        let actor = PreparedActor::new(&program, None).unwrap();
+        let object = compile_with_frame_feedback(&[actor], MAX_SCALAR_FRAME_BYTES, 128)
+            .expect("inline rejection should converge to a wrapper");
         let body_symbol = b"wings_scalar_handler_0_body";
         assert!(
             object
