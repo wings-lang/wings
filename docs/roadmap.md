@@ -10,11 +10,11 @@ Wings is in its `0.0.x` early stage with **zero legacy compatibility baggage**: 
 
 ## Developer Preview Plan (M4)
 
-We plan to test session isolation and routing with [Wings Rooms](examples/rooms.md), a real-time room service, then exercise asynchronous I/O and recovery with an [AI agent session orchestrator](examples/agent.md). The following targets have not yet passed acceptance.
+[Wings Rooms](examples/rooms.md) covers in-memory isolation and routing in the `0.0.5` source tree. The remaining milestones include reliability and an [AI agent session orchestrator](examples/agent.md) for asynchronous I/O and recovery. These milestones do not imply publication to crates.io.
 
 | Target version | Focus | Acceptance criteria |
 |---|---|---|
-| `0.0.5` | First application | The in-memory Wings Rooms service supports creating, joining, and leaving rooms and listing members over HTTP. Each room has independent state. |
+| `0.0.5` | First application (implemented) | HTTP smoke tests cover creating, joining and leaving rooms, listing members, and isolating state between rooms. |
 | `0.0.6` | Application reliability | Reconnecting clients reach their original session by ID. Idle sessions are reclaimed, full mailboxes can return a busy response, and readiness reflects entry actor failure and restart. |
 | `0.0.7` | Asynchronous external I/O | The AI agent calls a real HTTP service through an asynchronous host capability, encodes and decodes JSON, correlates replies with requests, and handles timeouts and cancellation. |
 | `0.0.8` | State recovery | Applications restore state from snapshots and events after a process restart. Retrying a request does not repeat a completed operation. |

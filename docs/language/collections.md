@@ -13,6 +13,8 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 | `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, `.push(v)`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
 | `map<K, V>` | Actor-local immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable or contain `req`; supports `#{ k: v }`, `.len()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; actor-local only (not cross-actor serializable, not comparable with `==`/`!=`) |
 
+`xs.push(value)` is equivalent to `[value, ..xs]`. It returns a new list with `value` at the front and leaves `xs` unchanged. For example, if `xs` is `[1, 2]`, `xs.push(3)` returns `[3, 1, 2]`. To update a `var` binding, write `xs = [3, ..xs]`.
+
 ```wings
 actor Visits {
   state counts: map<int, int> = #{}
