@@ -1,0 +1,14 @@
+---
+order: 8
+---
+
+# Managed C ABI
+
+- Generated native handlers receive a fixed-layout `*mut ScalarContext` containing a unified atomic safepoint control word (`CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`), remaining total steps, remaining time-slice steps, native stack limit pointer, active shrink-wrapped `ShadowFrame` list head, slow-path callbacks, heap callbacks, and async effect hooks.
+- Arithmetic overflow, division by zero, out-of-bounds slicing, step/stack exhaustion, and cancellation propagate strictly via status codes—**panicking or unwinding across the C ABI is strictly forbidden**.
+
+## Artifact compatibility
+
+> **Early Evolution Policy**: During `0.0.x`, the managed ABI, IR instruction set, artifact schemas, and crate interfaces carry no legacy compatibility shims; protocol changes update the implementation directly and require recompiling artifacts. `SCALAR_ABI_VERSION` currently serves only as an internal binary-layout mismatch guard between compiled artifacts and `wings-vm`—formal ABI stabilization and resetting the ABI version to `v1` will be handled in `0.1.0`.
+
+[Compilation and loading](aot.md)

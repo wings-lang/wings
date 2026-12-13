@@ -19,8 +19,8 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 - **Actor 交互与容错**：支持参数化 `spawn Actor(args...)`、单向消息（`.tell(...)`）、带超时、回调上下文与幂等取消的异步请求（`.ask(..., timeout: ..., then: cb(ctx...))`、`req.cancel()`）、延时消息（`target.send_after(...)`）、显式退出监听（`on down` 与 `.monitor(...)`）以及声明式 `supervisor` 监督树（`one_for_one` / `one_for_all` / `rest_for_one`）。
 - **编译与运行时**：支持精确 CFG GC 根计算、进程内分块位图非移动 mark-sweep GC 与单缓冲内联（`BufferStorage::One`）、基于分段进程表与 `SlotPool` 的 O(1) `slot + generation` 能力寻址（`Slot <= 64 B`）、按 64 槽分段增长的请求表、可复用协程栈池与零栈直建、首条消息后空闲可释放尾块的分块无锁快速邮箱（`SharedMailboxInner <= 384 B`、64 B `Envelope`）、带零分配侵入式就绪链表的抢占式 `Scheduler`、`VM -> Tenant -> Process`（128 B `AccountNode`）三级资源准入，以及热路径无全局 RMW 分配器与 OS 物理内存对账（`WingsAllocator` / `native_memory_ledger`）。
 - **应用打包与网络接入**：支持 `wings-compile build-app` 打包多 Actor 应用，并通过 `wings-vm serve` 提供事件驱动非阻塞 `Reactor`（原生 `kqueue`/`epoll` + 固定槽位 Slab 连接索引 + 回复唤醒管道 + `Condvar` 优雅排水）的 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `/healthz`、`/metrics`、`/faults`）服务入口。
-- **多文件工程（源码版）**：`wings-lsp` 从打开的文件和可选的 `wings.json` 入口沿导入关系分析。编译器与编辑器共用[本地依赖别名](docs/zh/language.md#phase-3工程化--跨文件模块系统对应路线图-m1)，不解析或下载远程包。
-- **配对基准与当前边界**：手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。最新 CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/evaluation.md)。Rust 分配器之外的系统装载器元数据按进程计量；`map<K, V>` 当前仅限 Actor 内部使用，元组 / `protocol` / `float` / 原始字符串等能力保留在后续[路线图](docs/zh/roadmap.md)中。
+- **多文件工程（源码版）**：`wings-lsp` 从打开的文件和可选的 `wings.json` 入口沿导入关系分析。编译器与编辑器共用[本地依赖别名](docs/zh/language/modules.md)，不解析或下载远程包。
+- **配对基准与当前边界**：手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。最新 CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/benchmarks/method.md)。Rust 分配器之外的系统装载器元数据按进程计量；`map<K, V>` 当前仅限 Actor 内部使用，元组 / `protocol` / `float` / 原始字符串等能力保留在后续[路线图](docs/zh/roadmap.md)中。
 
 ## 快速开始
 
@@ -73,20 +73,23 @@ python3 scripts/verify_incremental.py
 python3 scripts/verify_incremental.py --base main
 ```
 
-日常 CI 使用同一增量调度器；双平台、MSRV 与包含有界端到端 AOT 冒烟的发布验证仅在发布前手动运行 `release.yml`，BEAM 配对基准保留独立手动入口。验证范围与缓存规则见[评估与验收](docs/zh/evaluation.md)。
+日常 CI 使用同一增量调度器；双平台、MSRV 与包含有界端到端 AOT 冒烟的发布验证仅在发布前手动运行 `release.yml`，BEAM 配对基准保留独立手动入口。验证范围与缓存规则见[评估与验收](docs/zh/contributing/testing.md)。
 
 ## 文档导航
 
 For English documentation, see **[README.md](README.md)** and `docs/`.
 
-| 文档 | English | 说明 |
-|---|---|---|
-| [产品定位](docs/zh/product.md) | [Product Positioning](docs/product.md) | 性能与内存目标、适用场景、与 BEAM / Tokio / Wasmtime 的取舍对照 |
-| [架构设计](docs/zh/architecture.md) | [Architecture](docs/architecture.md) | 11 个 Workspace Crate 边界、LLVM AOT 管线、受管 C ABI 与精确 GC |
-| [语言设计](docs/zh/language.md) | [Language Design](docs/language.md) | `wings-lang` 语法、类型系统、异步消息、定时器与监控语义 |
-| [运行时](docs/zh/runtime.md) | [Runtime](docs/runtime.md) | 微进程表示、栈池、无锁邮箱、M:N 调度器、三级资源准入与网络服务入口 |
-| [评测与验收](docs/zh/evaluation.md) | [Evaluation](docs/evaluation.md) | BEAM 对照基准、双平台 CI 结果与优化实验纪律 |
-| [风险与里程碑](docs/zh/roadmap.md) | [Roadmap](docs/roadmap.md) | 早期演进策略、已知风险、技术切片进度与正式 MVP 门禁清单 |
-| [包发布](docs/zh/publishing.md) | [Publishing](docs/publishing.md) | `Apache-2.0` 许可、crates.io 拓扑发布顺序与版本记录 |
+| 主题 | 阅读指南 |
+|---|---|
+| 入门指南 | [Wings 是什么](docs/zh/getting-started/introduction.md) · [安装与环境配置](docs/zh/getting-started/install.md) · [第一个 Actor](docs/zh/getting-started/first-actor.md) · [创建多文件工程](docs/zh/getting-started/project.md) · [启动 HTTP 服务](docs/zh/getting-started/http.md) |
+| 语言基础 | [基本语法](docs/zh/language/syntax.md) · [数据类型](docs/zh/language/types.md) · [变量与状态](docs/zh/language/state.md) · [函数与递归](docs/zh/language/functions.md) · [条件与循环](docs/zh/language/control-flow.md) · [模式匹配](docs/zh/language/patterns.md) · [Struct 与 Enum](docs/zh/language/records.md) · [List、Map 与 Bytes](docs/zh/language/collections.md) · [可空类型](docs/zh/language/nullable.md) · [模块与导入](docs/zh/language/modules.md) |
+| Actor 编程 | [Actor 与 PID](docs/zh/actors/pid.md) · [创建 Actor](docs/zh/actors/spawn.md) · [单向消息 tell](docs/zh/actors/tell.md) · [请求与回复 ask](docs/zh/actors/ask.md) · [超时与取消](docs/zh/actors/cancellation.md) · [定时器](docs/zh/actors/timers.md) · [生命周期与 Monitor](docs/zh/actors/monitor.md) · [Supervisor 监督树](docs/zh/actors/supervisor.md) · [错误处理与副作用](docs/zh/actors/errors.md) |
+| 应用开发 | [工程结构](docs/zh/applications/structure.md) · [构建与应用打包](docs/zh/applications/build.md) · [HTTP 与 TCP 服务](docs/zh/applications/serve.md) · [Rust 宿主集成](docs/zh/applications/rust.md) · [Hostcall 宿主能力](docs/zh/applications/hostcall.md) · [指标与故障诊断](docs/zh/applications/observability.md) · [配置与容量限制](docs/zh/applications/limits.md) |
+| 示例与实战 | [计数器](docs/zh/examples/counter.md) · [多 Actor 会话服务](docs/zh/examples/session-service.md) · [单在途请求与取消](docs/zh/examples/session-single-inflight.md) · [故障监督与重启](docs/zh/examples/restart.md) · [Wings Rooms 实时房间](docs/zh/examples/rooms.md) (TODO) · [AI Agent 会话编排](docs/zh/examples/agent.md) (TODO) |
+| 运行时原理 | [整体架构](docs/zh/internals/architecture.md) · [LLVM AOT 编译](docs/zh/internals/aot.md) · [微进程与能力寻址](docs/zh/internals/addressing.md) · [调度器与抢占](docs/zh/internals/scheduler.md) · [邮箱与消息传递](docs/zh/internals/mailboxes.md) · [垃圾回收](docs/zh/internals/gc.md) · [资源配额](docs/zh/internals/quotas.md) · [受管 C ABI](docs/zh/internals/abi.md) |
+| 性能与评测 | [评测方法](docs/zh/benchmarks/method.md) · [Linux 评测结果](docs/zh/benchmarks/linux.md) · [macOS 评测结果](docs/zh/benchmarks/macos.md) · [内存与 Actor 密度](docs/zh/benchmarks/memory.md) · [性能分析工具](docs/zh/benchmarks/profiling.md) |
+| 项目开发 | [开发环境](docs/zh/contributing/setup.md) · [测试与验证](docs/zh/contributing/testing.md) · [发布流程](docs/zh/contributing/publishing.md) · [版本记录](docs/zh/contributing/releases.md) · [已知限制](docs/zh/contributing/limitations.md) |
+
+[路线图](docs/zh/roadmap.md)：`0.0.10` 开发者预览要求至少两个完整可运行的真实项目。
 
 参与代码或文档贡献前请阅读 [协作约定](AGENTS.md)。

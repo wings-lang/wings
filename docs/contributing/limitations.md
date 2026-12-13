@@ -1,0 +1,19 @@
+---
+order: 5
+---
+
+# Known limits
+
+`0.0.x` does not guarantee backward compatibility. Recompile trusted sources when changing versions.
+
+## Application boundaries
+
+- Maps stay within one actor. Tuples, `protocol`, `float` and raw string literals are deferred.
+- A supervisor restarts an instance, not its data. The default HTTP health endpoint is not a readiness check.
+- `hostcall` runs on a worker. Keep blocking I/O outside it.
+
+## Measurement boundaries
+
+Short CI runs do not replace dedicated bare-metal soaks. OS loader metadata is measured at process scope, not per tenant.
+
+[Capacity](../applications/limits.md) · [Benchmarks](../benchmarks/method.md) · [Roadmap](../roadmap.md)

@@ -1,0 +1,24 @@
+---
+order: 7
+---
+
+# Configuration and limits
+
+The following flags configure `wings-vm serve`. Actor slots, sockets and request slots have separate limits.
+
+| Flag | Default | Range |
+|---|---|---|
+| `--workers` | 2 | 1–16 |
+| `--actors` | 256 | 1–2,097,152 |
+| `--messages` | 256 | 1–16,384 |
+| `--requests` | 1,024 | 1–16,384 |
+| `--entry-instances` | 1 | 1–min(workers, actors) |
+| `--heap-records` | 256 | 1–1,024 |
+
+## Network limits
+
+The reactor admits up to 1,024 simultaneous connections. HTTP bodies and JSON lines are limited to 64 KiB. Multiple entry instances have separate state; connections do not follow a business ID.
+
+## Scheduler limits
+
+One scheduler accepts `SchedulerConfig::capacity` up to `2,097,152` actor slots and a request table of up to `16,384` entries. Each resource account counts bytes up to `256 GiB`, in-flight messages up to `67,108,863`, and processes and requests up to `4,294,967,295`: bytes and messages share one packed atomic word, processes and requests share a second one, and shared VM and tenant accounts cache byte, message and request credits across 16 shards. Limits above these widths are saturated. The per-actor `Slot`, `FastSlot`, and `SlotPool` (free/live bitmaps + generation array with an upper-level claim summary bitmap) tables are all allocated in 1,024-entry segments on first use, so startup cost is the first segment plus compact segment directories and summary bitmaps (~24 B per 1,024 configured slots), not full preallocated tables. Each worker can hold at most `16,384` suspended tasks (one coroutine stack each). Timers and monitors are capped per scheduler by `SchedulerConfig::max_timers` / `max_monitors` (`1,024` each by default, configurable for large fleets). The owning process’s message quota bounds its mailbox. The host reply table and each nonempty `RequestHub` shard start with at most 64 slots. Later segments are admitted in groups of 64, charging the exact length of the final segment. Segments live until table teardown. Failed growth leaves the free bit available.

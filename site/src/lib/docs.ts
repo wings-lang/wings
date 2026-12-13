@@ -1,320 +1,60 @@
+import { getCollection, type CollectionEntry } from 'astro:content';
+
 export type Locale = 'en' | 'zh';
+export type Document = CollectionEntry<'docsEn'> | CollectionEntry<'docsZh'>;
+export const repo = 'https://github.com/wsafight/wings';
 
-export interface DocMeta {
-  slug: string;
-  order: number;
-  group: string;
-  title: string;
-  shortTitle: string;
-  summary: string;
-  sourceFile: string;
-  keywords: string[];
-}
-
-export const DOC_ITEMS_BY_LOCALE: Record<Locale, DocMeta[]> = {
-  en: [
-    {
-      slug: 'product',
-      order: 1,
-      group: 'Positioning & Design',
-      title: 'Product Positioning',
-      shortTitle: 'Product Positioning',
-      summary:
-        'Performance and memory density goals, baseline trade-offs vs. BEAM / Tokio / Wasmtime, target workloads, and explicit non-goals.',
-      sourceFile: 'docs/product.md',
-      keywords: ['beam', 'tokio', 'wasmtime', 'positioning', 'memory', 'throughput', 'non-goals'],
-    },
-    {
-      slug: 'architecture',
-      order: 2,
-      group: 'Positioning & Design',
-      title: 'Architecture',
-      shortTitle: 'Architecture',
-      summary:
-        '11-crate workspace dependency isolation, LLVM AOT pipeline, managed C ABI boundary, and precise CFG root liveness.',
-      sourceFile: 'docs/architecture.md',
-      keywords: ['llvm', 'aot', 'abi', 'ssa', 'cfg', 'crates', 'shadowframe', 'safepoint'],
-    },
-    {
-      slug: 'language',
-      order: 3,
-      group: 'Language & Runtime',
-      title: 'Language Design (wings-lang)',
-      shortTitle: 'Language Design',
-      summary:
-        'actor / supervisor / struct / enum syntax, const & type aliases, immutable [T] & map<K, V>, non-blocking ask/tell with reply context, send_after timers, and on down monitors.',
-      sourceFile: 'docs/language.md',
-      keywords: ['actor', 'supervisor', 'struct', 'enum', 'map', 'const', 'type', 'pid', 'ask', 'tell', 'send_after', 'monitor', 'wings-lsp'],
-    },
-    {
-      slug: 'runtime',
-      order: 4,
-      group: 'Language & Runtime',
-      title: 'Managed Microprocess Runtime',
-      shortTitle: 'Runtime',
-      summary:
-        'O(1) slot+generation capability handles, pooled coroutine stacks, chunked precise GC, lock-free mailboxes, M:N preemption, and 3-tier admission.',
-      sourceFile: 'docs/runtime.md',
-      keywords: ['scheduler', 'gc', 'mailbox', 'stack pool', 'corosensei', 'tenant', 'quota', 'serve'],
-    },
-    {
-      slug: 'evaluation',
-      order: 5,
-      group: 'Verification & Engineering',
-      title: 'Evaluation & Acceptance',
-      shortTitle: 'Evaluation',
-      summary:
-        'Incremental development checks, manual release verification, paired BEAM workloads, and measurement discipline.',
-      sourceFile: 'docs/evaluation.md',
-      keywords: ['benchmark', 'p99', 'hot-queue', 'fairness', 'cgroup', 'rss', 'latency'],
-    },
-    {
-      slug: 'roadmap',
-      order: 6,
-      group: 'Verification & Engineering',
-      title: 'Risks & Roadmap',
-      shortTitle: 'Risks & Roadmap',
-      summary:
-        '0.0.x zero-baggage evolution policy, status of technical slices 1–7, primary engineering risks, and M1–M5 milestones.',
-      sourceFile: 'docs/roadmap.md',
-      keywords: ['mvp', 'milestones', 'compatibility', '0.0.x', 'risks', 'supervision'],
-    },
-    {
-      slug: 'publishing',
-      order: 7,
-      group: 'Verification & Engineering',
-      title: 'Crate Publishing',
-      shortTitle: 'Publishing',
-      summary:
-        'Apache-2.0 licensing, daily incremental CI, manual pre-release gates, topological publish order, and release history.',
-      sourceFile: 'docs/publishing.md',
-      keywords: ['crates.io', 'cargo publish', 'release', '0.0.4', 'apache-2.0', 'msrv'],
-    },
-  ],
-  zh: [
-    {
-      slug: 'product',
-      order: 1,
-      group: '定位与设计',
-      title: '产品定位',
-      shortTitle: '产品定位',
-      summary: '性能与内存目标、核心基线对比（BEAM / Tokio / Wasmtime）、适用场景与非目标边界。',
-      sourceFile: 'docs/zh/product.md',
-      keywords: ['beam', 'tokio', 'wasmtime', '定位', '内存', '吞吐', '非目标'],
-    },
-    {
-      slug: 'architecture',
-      order: 2,
-      group: '定位与设计',
-      title: '架构设计',
-      shortTitle: '架构设计',
-      summary: '11 个 Workspace Crate 依赖隔离、LLVM AOT 编译管线、受管 C ABI 与精确 CFG 引用根。',
-      sourceFile: 'docs/zh/architecture.md',
-      keywords: ['llvm', 'aot', 'abi', '架构', '编译管线', 'shadowframe', 'safepoint'],
-    },
-    {
-      slug: 'language',
-      order: 3,
-      group: '语言与运行时',
-      title: '语言设计（wings-lang）',
-      shortTitle: '语言设计',
-      summary: 'actor / supervisor / struct / enum 语法、const/type 别名、不可变 [T] 与 map<K, V>、带上下文的异步 ask/tell、send_after 定时与 on down 监控。',
-      sourceFile: 'docs/zh/language.md',
-      keywords: ['actor', 'supervisor', 'struct', 'enum', 'map', 'const', 'type', '语法', '类型', 'ask', 'send_after', 'monitor', 'lsp'],
-    },
-    {
-      slug: 'runtime',
-      order: 4,
-      group: '语言与运行时',
-      title: '受管微进程运行时',
-      shortTitle: '运行时',
-      summary: 'O(1) slot+generation 寻址、池化协程栈、进程内分块精确 GC、无锁快速邮箱、M:N 调度与三级账本。',
-      sourceFile: 'docs/zh/runtime.md',
-      keywords: ['运行时', '调度', 'gc', '邮箱', '协程栈', '配额', '账本', 'serve'],
-    },
-    {
-      slug: 'evaluation',
-      order: 5,
-      group: '验收与工程',
-      title: '评测与验收',
-      shortTitle: '评测与验收',
-      summary: '日常增量验证、手动发布前检查、BEAM 配对工作负载与优化实验纪律。',
-      sourceFile: 'docs/zh/evaluation.md',
-      keywords: ['评测', '基准', 'p99', '尾延迟', 'hot-queue', 'fairness', 'cgroup'],
-    },
-    {
-      slug: 'roadmap',
-      order: 6,
-      group: '验收与工程',
-      title: '风险与里程碑',
-      shortTitle: '风险与里程碑',
-      summary: '0.0.x 无包袱演进原则、MVP 七项技术切片进度、主要技术风险与后续里程碑规划。',
-      sourceFile: 'docs/zh/roadmap.md',
-      keywords: ['里程碑', '路线图', '风险', '兼容', 'mvp', '0.0.x'],
-    },
-    {
-      slug: 'publishing',
-      order: 7,
-      group: '验收与工程',
-      title: '包发布与版本记录',
-      shortTitle: '包发布',
-      summary: 'Apache-2.0 许可、日常增量 CI、手动发布前门禁、10 个 Crate 拓扑发布顺序与发布记录。',
-      sourceFile: 'docs/zh/publishing.md',
-      keywords: ['发布', 'crates.io', 'cargo', '0.0.4', '许可证', 'msrv'],
-    },
-  ],
+const topics = {
+  'getting-started': { en: 'Getting started', zh: '快速开始' },
+  language: { en: 'Language', zh: '语言指南' },
+  actors: { en: 'Actors and messages', zh: 'Actor 与消息' },
+  applications: { en: 'Building applications', zh: '应用开发' },
+  examples: { en: 'Examples', zh: '示例与项目' },
+  internals: { en: 'Internals', zh: '内部原理' },
+  benchmarks: { en: 'Benchmarks', zh: '性能与评测' },
+  contributing: { en: 'Contributing', zh: '项目开发' },
 };
 
-export function getDocItems(locale: Locale): DocMeta[] {
-  return DOC_ITEMS_BY_LOCALE[locale];
+export function withBase(route: string) {
+  return import.meta.env.BASE_URL.replace(/\/$/, '') + route;
 }
 
-export function getDocMap(locale: Locale): Map<string, DocMeta> {
-  return new Map(DOC_ITEMS_BY_LOCALE[locale].map((item) => [item.slug, item]));
+export function localePath(locale: Locale, route = '/') {
+  return withBase(locale === 'zh' ? `/zh${route}` : route);
 }
 
-export function withBase(path: string): string {
-  const base = import.meta.env.BASE_URL || '/';
-  const normalizedBase = base.endsWith('/') ? base.slice(0, -1) : base;
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${normalizedBase}${normalizedPath}`;
+export function switchLocaleHref(pathname: string, locale: Locale) {
+  const route = pathname.slice(withBase('').length).replace(/^\/zh\//, '/');
+  return localePath(locale, route);
 }
 
-export function localePath(locale: Locale, subpath = '/'): string {
-  const clean = subpath.startsWith('/') ? subpath : `/${subpath}`;
-  if (locale === 'zh') {
-    return withBase(clean === '/' ? '/zh/' : `/zh${clean}`);
-  }
-  return withBase(clean);
+export function metadata(entry: Document) {
+  const data = entry.rendered?.metadata?.frontmatter;
+  if (!data?.title || !data.sections) throw new Error(`Missing document title or sections: ${entry.id}`);
+  return data as { title: string; sections: string[] };
 }
 
-export function switchLocaleHref(currentPathname: string, targetLocale: Locale): string {
-  const base = import.meta.env.BASE_URL || '/';
-  const cleanBase = base.endsWith('/') ? base.slice(0, -1) : base;
-  let route = currentPathname || '/';
-  if (cleanBase && route.startsWith(cleanBase)) {
-    route = route.slice(cleanBase.length) || '/';
-  }
-  if (!route.startsWith('/')) {
-    route = `/${route}`;
-  }
-  if (route === '/zh' || route === '/zh/') {
-    route = '/';
-  } else if (route.startsWith('/zh/')) {
-    route = route.slice(3);
-  }
-  if (!route.endsWith('/')) {
-    route = `${route}/`;
-  }
-  return localePath(targetLocale, route);
+export async function directory(locale: Locale) {
+  const entries = await getCollection(locale === 'zh' ? 'docsZh' : 'docsEn');
+  const groups = Object.entries(topics).map(([id, name]) => {
+    const pages = entries.filter(entry => entry.id === 'roadmap' ? id === 'contributing' : entry.id.startsWith(`${id}/`))
+      .sort((left, right) => left.data.order - right.data.order)
+      .map(entry => ({
+        id: entry.id, title: metadata(entry).title, todo: entry.data.todo,
+        href: localePath(locale, `/docs/${entry.id}/`),
+      }));
+    return { id, title: name[locale], href: localePath(locale, `/docs/${id}/`), pages };
+  });
+  if (groups.flatMap(group => group.pages).length !== entries.length) throw new Error('Unknown docs group');
+  return { entries, groups };
 }
 
-export const UI_COPY = {
-  en: {
-    htmlLang: 'en',
-    siteDescription:
-      'Wings VM — A managed AOT microprocess virtual machine for high-concurrency stateful applications.',
-    nav: {
-      ariaMain: 'Main navigation',
-      home: 'Overview',
-      docs: 'Docs',
-      blog: 'Blog',
-      searchPlaceholder: 'Jump to docs…',
-      searchModalPlaceholder: 'Search documentation, runtime topics, CLI workflows…',
-      searchEmpty: 'No matching chapters found.',
-      searchHint: 'Navigate with ↑↓ · Enter to open · Esc to close',
-      themeToggle: 'Toggle color theme',
-      switchLabel: '中文',
-      switchTitle: '切换到简体中文',
-    },
-    footer: {
-      tagline:
-        'Managed AOT microprocess virtual machine built with Rust & LLVM. Apache-2.0 licensed; rapid 0.0.x iteration with zero legacy baggage.',
-      colDocs: 'Documentation',
-      colRuntime: 'Engineering',
-      colLinks: 'Ecosystem',
-      quickstart: 'Quick Start & CLI',
-      language: 'wings-lang Guide',
-      architecture: 'AOT Architecture',
-      runtime: 'Runtime & GC',
-      evaluation: 'BEAM Benchmarks',
-      roadmap: 'Roadmap & MVP Gates',
-      publishing: 'Crate Publishing',
-      github: 'GitHub Repository',
-      crates: 'crates.io Packages',
-      altLangLabel: '简体中文站点',
-    },
-    docs: {
-      titleSuffix: 'Wings VM Docs',
-      sidebarAria: 'Documentation navigation',
-      gettingStartedGroup: 'Getting Started',
-      overviewLink: 'Quick Start & Overview',
-      defaultGroup: 'Documentation',
-      breadcrumbRoot: 'Docs',
-      sourcePrefix: 'Edit / View',
-      readInOtherLang: '中文版',
-      prevChapter: 'Previous',
-      backToOverview: 'Overview',
-      nextChapter: 'Next',
-      tocTitle: 'On This Page',
-      tocAria: 'Table of contents',
-      backToTop: 'Back to top',
-      pagerAria: 'Chapter navigation',
-      copyBtn: 'Copy',
-      copiedBtn: 'Copied',
-    },
-  },
-  zh: {
-    htmlLang: 'zh-CN',
-    siteDescription: 'Wings VM — 面向高并发有状态应用的受管 AOT 微进程虚拟机。',
-    nav: {
-      ariaMain: '主导航',
-      home: '概览',
-      docs: '文档',
-      blog: '博客',
-      searchPlaceholder: '搜索文档…',
-      searchModalPlaceholder: '搜索章节、运行时机制、CLI 命令与基准测试…',
-      searchEmpty: '未找到匹配的文档章节。',
-      searchHint: '↑↓ 切换条目 · Enter 打开 · Esc 关闭',
-      themeToggle: '切换深浅色主题',
-      switchLabel: 'EN',
-      switchTitle: 'Switch to English',
-    },
-    footer: {
-      tagline:
-        '基于 Rust 与 LLVM 构建的受管 AOT 微进程虚拟机。遵循 Apache-2.0 许可，处于 0.0.x 无包袱快速演进阶段。',
-      colDocs: '核心文档',
-      colRuntime: '工程与验收',
-      colLinks: '开源生态',
-      quickstart: '快速开始与 CLI',
-      language: 'wings-lang 语言指南',
-      architecture: 'AOT 编译架构',
-      runtime: '微进程运行时与 GC',
-      evaluation: 'BEAM 对照评测',
-      roadmap: '路线图与门禁',
-      publishing: '包发布记录',
-      github: 'GitHub 源码仓库',
-      crates: 'crates.io 组件包',
-      altLangLabel: 'English Site',
-    },
-    docs: {
-      titleSuffix: 'Wings VM 文档',
-      sidebarAria: '文档目录',
-      gettingStartedGroup: '入门指南',
-      overviewLink: '快速开始与总览',
-      defaultGroup: '文档指南',
-      breadcrumbRoot: '文档',
-      sourcePrefix: '查看源码',
-      readInOtherLang: 'English',
-      prevChapter: '上一章',
-      backToOverview: '返回总览',
-      nextChapter: '下一章',
-      tocTitle: '本页目录',
-      tocAria: '本页小节',
-      backToTop: '回到顶部',
-      pagerAria: '上下章切换',
-      copyBtn: '复制',
-      copiedBtn: '已复制',
-    },
-  },
-} as const;
+export type Group = Awaited<ReturnType<typeof directory>>['groups'][number];
+
+export async function docPaths(locale: Locale) {
+  const { entries, groups } = await directory(locale);
+  return [
+    ...entries.map(entry => ({ params: { slug: entry.id }, props: { locale, entry, groups } })),
+    ...groups.map(group => ({ params: { slug: group.id }, props: { locale, group } })),
+  ];
+}

@@ -1,0 +1,24 @@
+---
+order: 7
+---
+
+# 生命周期与 Monitor
+
+`target.monitor(on_down_handler)` 返回 `()`，监控目标 Actor 生命周期；若目标已退出或后续异常/正常终止，向当前 Actor 投递一次 `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` 通知。`on reply` 与 `on down` 均属系统回调，不能作为 `.tell`、`.ask`、`.send_after` 或宿主投递的目标。
+
+## 处理退出
+
+```wings
+on down worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+  let current = worker else { return }
+  if dead != current { return }
+  worker = null
+  inflight = null
+  if let ExitReason::Normal = reason { return }
+  last_reply = "err:worker_down"
+}
+```
+
+`ExitReason` 包含 `Normal`、`Fault(str)`、`OutOfMemory`、`BudgetExceeded`、`Killed`。清理当前引用前先核对退出的 PID。监控只报告退出，不会自动重启 Actor。
+
+[恢复示例](../examples/restart.md)

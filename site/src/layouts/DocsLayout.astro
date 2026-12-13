@@ -1,214 +1,91 @@
 ---
-import '../styles/docs-layout.css';
+import { render } from 'astro:content';
+import ChevronRight from '@lucide/astro/icons/chevron-right';
+import ArrowLeft from '@lucide/astro/icons/arrow-left';
+import ArrowRight from '@lucide/astro/icons/arrow-right';
+import ArrowUpRight from '@lucide/astro/icons/arrow-up-right';
+import PanelLeft from '@lucide/astro/icons/panel-left';
 import BaseLayout from './BaseLayout.astro';
-import {
-  type DocMeta,
-  type Locale,
-  UI_COPY,
-  getDocItems,
-  localePath,
-  switchLocaleHref,
-} from '../lib/docs';
+import { type Locale, type Group, type Document, metadata, localePath, repo } from '../lib/docs';
+import '../styles/docs-layout.css';
 
-interface Heading {
-  depth: number;
-  slug: string;
-  text: string;
-}
-
-interface Props {
-  locale?: Locale;
-  title: string;
-  summary: string;
-  group?: string;
-  currentSlug: string;
-  sourceFile?: string;
-  headings?: Heading[];
-  prevDoc?: DocMeta;
-  nextDoc?: DocMeta;
-}
-
-const {
-  locale = 'en',
-  title,
-  summary,
-  group,
-  currentSlug,
-  sourceFile,
-  headings = [],
-  prevDoc,
-  nextDoc,
-} = Astro.props;
-
-const copy = UI_COPY[locale];
-const docItems = getDocItems(locale);
-const resolvedGroup = group ?? copy.docs.defaultGroup;
-const groups = Array.from(new Set(docItems.map((d) => d.group)));
-const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
-const altLangHref = switchLocaleHref(Astro.url.pathname, locale === 'en' ? 'zh' : 'en');
+interface Props { locale: Locale; entry: Document; groups: Group[] }
+const { locale, entry, groups } = Astro.props;
+const zh = locale === 'zh';
+const { Content, headings } = await render(entry);
+const { title, sections } = metadata(entry);
+const group = groups.find(topic => topic.pages.some(page => page.id === entry.id))!;
+const active = entry.id === 'roadmap' ? 'roadmap' : ['examples','benchmarks'].includes(group.id) ? group.id : 'docs';
+const pages = groups.flatMap(topic => topic.pages);
+const index = pages.findIndex(page => page.id === entry.id);
+const prev = pages[index - 1];
+const next = pages[index + 1];
+const toc = headings.filter(heading => heading.depth < 4);
+const source = `${repo}/blob/main/docs/${zh ? 'zh/' : ''}${entry.id}.md`;
+const docs = zh ? '文档' : 'Docs';
+const nav = zh ? '文档目录' : 'Documentation';
+const onPage = zh ? '本页内容' : 'On this page';
 ---
-
-<BaseLayout
-  locale={locale}
-  title={`${title} — ${copy.docs.titleSuffix}`}
-  description={summary}
-  activeNav="docs"
->
-  <div class="reading-progress" id="reading-progress" aria-hidden="true"></div>
-
-  <div class="container docs-shell">
-    <aside class="docs-sidebar" aria-label={copy.docs.sidebarAria}>
-      <div class="sidebar-group">
-        <div class="sidebar-label">{copy.docs.gettingStartedGroup}</div>
-        <a
-          href={localePath(locale, '/docs/')}
-          class:list={['sidebar-link', { active: currentSlug === 'index' }]}
-        >
-          <span class="sidebar-num">00</span>
-          <span>{copy.docs.overviewLink}</span>
-        </a>
-      </div>
-
-      {groups.map((g) => (
-        <div class="sidebar-group">
-          <div class="sidebar-label">{g}</div>
-          {docItems
-            .filter((item) => item.group === g)
-            .map((item) => (
-              <a
-                href={localePath(locale, `/docs/${item.slug}/`)}
-                class:list={['sidebar-link', { active: currentSlug === item.slug }]}
-              >
-                <span class="sidebar-num">0{item.order}</span>
-                <span>{item.shortTitle}</span>
+<BaseLayout locale={locale} activeNav={active} title={`${title} · Wings VM`} description={sections[0].slice(0, 160)}>
+  <div class="container reader">
+    <div class="chapter-nav">
+      <button id="chapters" aria-expanded="false" aria-controls="chapters-list"><PanelLeft size={17}/>{nav}</button>
+      <nav id="chapters-list" aria-label={nav}>
+        {groups.map(topic => (
+          <details open={topic.id === group.id}>
+            <summary>{topic.title}<ChevronRight size={15} /></summary>
+            {topic.pages.map(page => (
+              <a href={page.href} aria-current={entry.id === page.id ? 'page' : undefined}>
+                {page.title} {page.todo && <span class="todo">TODO</span>}
               </a>
             ))}
-        </div>
-      ))}
-    </aside>
-
-    <main class="docs-main" id="doc-top">
-      <div class="doc-header">
-        <div class="doc-eyebrow">
-          <nav class="doc-breadcrumbs" aria-label="Breadcrumb">
-            <a href={localePath(locale, '/docs/')}>{copy.docs.breadcrumbRoot}</a>
-            <span class="crumb-sep">/</span>
-            <span class="crumb-group">{resolvedGroup}</span>
-          </nav>
-
-          <div class="doc-meta-actions">
-            <a class="alt-lang-pill" href={altLangHref}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="2" y1="12" x2="22" y2="12" />
-                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-              </svg>
-              <span>{copy.docs.readInOtherLang}</span>
-            </a>
-            {sourceFile && (
-              <a
-                class="source-link"
-                href={`https://github.com/wsafight/wings/blob/main/${sourceFile}`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span>{sourceFile}</span>
-                <span aria-hidden="true">↗</span>
-              </a>
-            )}
-          </div>
-        </div>
-        <h1>{title}</h1>
-        <p class="doc-summary">{summary}</p>
-      </div>
-
-      <article class="prose">
-        <slot />
-      </article>
-
-      {(prevDoc || nextDoc) && (
-        <nav class="doc-pager" aria-label={copy.docs.pagerAria}>
-          {prevDoc ? (
-            <a class="pager-card" href={localePath(locale, `/docs/${prevDoc.slug}/`)}>
-              <span class="pager-dir">← {copy.docs.prevChapter}</span>
-              <strong>{prevDoc.title}</strong>
-            </a>
-          ) : (
-            <a class="pager-card" href={localePath(locale, '/docs/')}>
-              <span class="pager-dir">← {copy.docs.backToOverview}</span>
-              <strong>{copy.docs.overviewLink}</strong>
-            </a>
-          )}
-          {nextDoc ? (
-            <a class="pager-card pager-next" href={localePath(locale, `/docs/${nextDoc.slug}/`)}>
-              <span class="pager-dir">{copy.docs.nextChapter} →</span>
-              <strong>{nextDoc.title}</strong>
-            </a>
-          ) : (
-            <div />
-          )}
-        </nav>
-      )}
-    </main>
-
-    {tocHeadings.length > 0 && (
-      <aside class="docs-toc" aria-label={copy.docs.tocAria}>
-        <div class="toc-title">{copy.docs.tocTitle}</div>
-        <ul id="doc-toc-list">
-          {tocHeadings.map((h) => (
-            <li class={h.depth === 3 ? 'toc-sub' : ''}>
-              <a href={`#${h.slug}`} data-toc-link={h.slug}>
-                {h.text}
-              </a>
-            </li>
-          ))}
-        </ul>
-        <a class="back-top-link" href="#doc-top">↑ {copy.docs.backToTop}</a>
-      </aside>
-    )}
+          </details>
+        ))}
+      </nav>
+    </div>
+    <article class="document">
+      <nav class="crumbs" aria-label={zh ? '当前位置' : 'Breadcrumb'}>
+        <a href={localePath(locale, '/docs/')}>{docs}</a><ChevronRight size={14}/><a href={group.href}>{group.title}</a>
+        {entry.data.todo && <span class="todo">TODO</span>}
+      </nav>
+      <h1>{title}</h1>
+      <div class="prose"><Content /></div>
+      <a class="source" href={source}>{zh ? '在 GitHub 查看源文档' : 'View source on GitHub'} <ArrowUpRight size={15}/></a>
+      <nav class="pager" aria-label={zh ? '前后文章' : 'Adjacent pages'}>
+        {prev && <a href={prev.href}><span><ArrowLeft size={15}/> {zh ? '上一篇' : 'Previous'}</span>{prev.title}</a>}
+        {next && <a class="next" href={next.href}><span>{zh ? '下一篇' : 'Next'} <ArrowRight size={15}/></span>{next.title}</a>}
+      </nav>
+    </article>
+    {toc.length > 0 && <nav class="toc" aria-label={onPage}>
+      <strong>{onPage}</strong>
+      {toc.map(heading => <a href={`#${heading.slug}`} class:list={{ nested: heading.depth === 3 }}>{heading.text}</a>)}
+    </nav>}
   </div>
-
-  <script is:inline>
-    (() => {
-      // 1. Reading progress bar
-      const bar = document.getElementById('reading-progress');
-      const updateProgress = () => {
-        if (!bar) return;
-        const max = document.documentElement.scrollHeight - window.innerHeight;
-        const pct = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
-        bar.style.transform = `scaleX(${pct / 100})`;
-      };
-      window.addEventListener('scroll', updateProgress, { passive: true });
-      updateProgress();
-
-      // 2. Scrollspy TOC
-      const tocLinks = Array.from(document.querySelectorAll('[data-toc-link]'));
-      if (!tocLinks.length) return;
-      const headings = tocLinks
-        .map((a) => document.getElementById(a.getAttribute('data-toc-link') || ''))
-        .filter(Boolean);
-      if (!headings.length) return;
-
-      const setActive = (id) => {
-        tocLinks.forEach((link) => {
-          link.classList.toggle('active', link.getAttribute('data-toc-link') === id);
-        });
-      };
-
-      const observer = new IntersectionObserver(
-        (entries) => {
-          const visible = entries
-            .filter((e) => e.isIntersecting)
-            .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-          if (visible.length > 0) {
-            setActive(visible[0].target.id);
-          }
-        },
-        { rootMargin: '-84px 0px -68% 0px', threshold: [0, 1] }
-      );
-
-      headings.forEach((h) => observer.observe(h));
-      setActive(headings[0].id);
-    })();
-  </script>
 </BaseLayout>
+
+<script>
+  const chapters = document.querySelector<HTMLButtonElement>('#chapters')!;
+  const setExpanded = (open: boolean) => chapters.setAttribute('aria-expanded', String(open));
+  chapters.onclick = () => setExpanded(chapters.getAttribute('aria-expanded') !== 'true');
+  document.addEventListener('click', event => {
+    if (!(event.target as Element).closest('.chapter-nav')) setExpanded(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && chapters.getAttribute('aria-expanded') === 'true') {
+      setExpanded(false);
+      chapters.focus();
+    }
+  });
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.toc a'));
+  const headings = Array.from(document.querySelectorAll('.prose :is(h2,h3)[id]'));
+  function highlight() {
+    const last = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+    const index = last ? headings.length - 1 : Math.max(0, headings.filter(heading => heading.getBoundingClientRect().top <= 120).length - 1);
+    links.forEach((link, position) => {
+      if (index === position) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  highlight();
+  window.addEventListener('scroll', highlight, { passive: true });
+</script>

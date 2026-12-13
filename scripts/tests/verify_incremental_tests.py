@@ -49,7 +49,7 @@ class IncrementalPlanning(unittest.TestCase):
                          {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compile", "wings-vm"})
 
     def test_docs_python_and_no_changes_do_not_trigger_release_or_performance(self):
-        self.assertEqual(self.tasks(["docs/evaluation.md"]), {"python", "site"})
+        self.assertEqual(self.tasks(["docs/benchmarks/method.md"]), {"python", "site"})
         self.assertEqual(self.tasks(["site/src/components/HomePage.astro"]), {"python", "file-sizes", "site"})
         self.assertEqual(self.tasks(["scripts/verify_workspace.py"]), {"python"})
         self.assertEqual(self.tasks(["scripts/verify_file_sizes.py"]), {"python", "file-sizes"})
@@ -59,8 +59,8 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertFalse(plan["release_gate_run"])
         self.assertFalse(plan["performance_acceptance_run"])
         python_task = next(task for task in plan["tasks"] if task["name"] == "python")
-        self.assertIn("docs/language.md", python_task["inputs"])
-        self.assertIn("docs/zh/language.md", python_task["inputs"])
+        self.assertIn("docs/", python_task["inputs"])
+        self.assertIn("README.zh-CN.md", python_task["inputs"])
         self.assertEqual(
             python_task["commands"][0][-6:],
             ["-s", "scripts/tests", "-t", "scripts", "-p", "*_tests.py"],

@@ -1,0 +1,10 @@
+---
+import { docPaths } from '../../../lib/docs';
+import DocsIndexPage from '../../../components/DocsIndexPage.astro';
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+
+export function getStaticPaths() {
+  return docPaths('zh');
+}
+---
+{'entry' in Astro.props ? <DocsLayout {...Astro.props} /> : <DocsIndexPage {...Astro.props} />}

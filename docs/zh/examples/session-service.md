@@ -1,0 +1,141 @@
+---
+order: 2
+---
+
+# 多 Actor 会话服务
+
+以下示例（源自 [`examples/session-service.wings`](../../../examples/session-service.wings)）展示了共享 `struct`、可空 `pid<Actor>` 状态、`spawn`、`monitor`、`send_after` 与异步 `.ask` 回调：
+
+## 运行示例
+
+[启动服务并发送 HTTP 请求](../getting-started/http.md)
+
+> 这个 Manager 仅创建一个 Worker，所有会话共用计数和 `last_reply`。会话 ID 只用于标记回复，不隔离状态。
+
+## 源码
+
+```wings
+struct SessionCommand {
+  session_id: int,
+  prompt: str,
+}
+
+struct SessionStatus {
+  alive: bool,
+  turns: int,
+  restarts: int,
+  ticks: int,
+  last_reply: str,
+}
+
+actor SessionWorker {
+  state turns = 0
+  state parent: pid? = null
+
+  on attach(owner: pid) -> pid {
+    parent = owner
+    self
+  }
+
+  on step(cmd: SessionCommand) -> str {
+    if cmd.prompt == "boom" {
+      fail("boom")
+    }
+    turns += 1
+    f"s{cmd.session_id}#{turns}:{cmd.prompt}"
+  }
+
+  on ping_parent {
+    if parent != null {
+      self.send_after(5ms, noop)
+    }
+  }
+
+  on noop {}
+}
+
+actor SessionManager {
+  state worker: pid<SessionWorker>? = null
+  state bound_ok = false
+  state turns = 0
+  state restarts = 0
+  state ticks = 0
+  state last_reply = "idle"
+
+  on boot -> bool {
+    if worker == null {
+      let w = spawn SessionWorker()
+      worker = w
+      w.monitor(on_worker_down)
+      w.ask(attach(self), timeout: 500ms, then: on_attached);
+      self.send_after(10ms, heartbeat)
+    }
+    true
+  }
+
+  on heartbeat {
+    ticks += 1
+  }
+
+  on reply on_attached(id: req, res: Reply<pid>) {
+    if let w = worker {
+      match res {
+        Reply::Ok(who) => {
+          if who == w {
+            bound_ok = true
+            w.tell(ping_parent)
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+    if let w = worker {
+      if dead == w {
+        match reason {
+          ExitReason::Normal => {}
+          _ => {
+            restarts += 1
+            let next = spawn SessionWorker()
+            worker = next
+            next.monitor(on_worker_down)
+            next.ask(attach(self), timeout: 500ms, then: on_attached);
+          }
+        }
+      }
+    }
+  }
+
+  on dispatch(cmd: SessionCommand) -> bool {
+    if let w = worker {
+      w.ask(step(cmd), timeout: 500ms, then: on_step_done);
+      true
+    } else {
+      false
+    }
+  }
+
+  on reply on_step_done(id: req, res: Reply<str>) {
+    match res {
+      Reply::Ok(text) => {
+        turns += 1
+        last_reply = text
+      }
+      Reply::Timeout => { last_reply = "err:timeout" }
+      Reply::Cancelled => { last_reply = "err:cancelled" }
+      Reply::Dead => { last_reply = "err:dead" }
+      Reply::Failed(_) => { last_reply = "err:failed" }
+    }
+  }
+
+  on status -> SessionStatus => SessionStatus {
+    alive: worker != null && bound_ok,
+    turns,
+    restarts,
+    ticks,
+    last_reply,
+  }
+}
+```

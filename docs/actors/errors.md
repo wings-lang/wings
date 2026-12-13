@@ -1,0 +1,19 @@
+---
+order: 9
+---
+
+# Errors and effects
+
+`fail()` and `fail("message")` have the diverging never type (`!`), so they can appear in any value-producing branch (`if`/`match` arms, `??` fallback). They raise a managed fault while leaving committed state and already-dispatched effects intact.
+
+## Managed faults
+
+Integer overflow, division by zero, slice bounds violations, step exhaustion, heap quota errors, and stack-limit faults trap into `ExecutionFault`, roll back uncommitted state mutations, record a `last_exit` diagnostic snapshot, and leave peer actors unaffected.
+
+With the scheduler, a failed handler can retire the actor. Return a normal result for recoverable business conditions such as a full room.
+
+## Effects that survive failure
+
+`spawn`, `.tell`, `.ask`, `.send_after`, `.monitor`, and `hostcall` take effect and charge quotas immediately at the call site; if the handler subsequently faults, already-dispatched messages and spawned children are not rolled back (no cross-process distributed transactions).
+
+> A restart creates a new actor. It does not restore a previous snapshot.

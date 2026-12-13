@@ -1,0 +1,62 @@
+---
+import Copy from '@lucide/astro/icons/copy';
+import Check from '@lucide/astro/icons/check';
+import { type Locale } from '../lib/docs';
+interface Props { locale: Locale }
+const zh = Astro.props.locale === 'zh';
+const copy = zh ? '复制' : 'Copy';
+---
+<template id="copy-tool" data-expand={zh ? '展开完整代码' : 'Show full code'} data-collapse={zh ? '收起代码' : 'Collapse code'}>
+  <button class="icon copy" title={copy} aria-label={copy} data-done={zh ? '已复制' : 'Copied'} data-error={zh ? '复制失败' : 'Copy failed'}>
+    <Copy size={16} /><Check size={16} />
+  </button>
+</template>
+<script>
+  const template = document.querySelector<HTMLTemplateElement>('#copy-tool')!;
+  document.querySelectorAll<HTMLElement>('.prose pre, [data-copy]').forEach(block => {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'code-frame';
+    const button = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement;
+    const label = button.title;
+    block.replaceWith(wrapper);
+    wrapper.append(block, button);
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(block.textContent!.trimEnd());
+        button.classList.add('done');
+        button.title = button.dataset.done!;
+      } catch {
+        button.title = button.dataset.error!;
+      }
+      button.setAttribute('aria-label', button.title);
+      setTimeout(() => {
+        button.classList.remove('done');
+        button.title = label;
+        button.setAttribute('aria-label', label);
+      }, 1800);
+    };
+    if (block.textContent!.trim().split('\n').length > 24) {
+      const toggle = document.createElement('button');
+      toggle.className = 'expand';
+      function expand(open: boolean) {
+        block.classList.toggle('folded', !open);
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.textContent = open ? template.dataset.collapse! : template.dataset.expand!;
+      }
+      expand(false);
+      toggle.onclick = () => {
+        expand(block.classList.contains('folded'));
+        if (toggle.getBoundingClientRect().top < 110) wrapper.scrollIntoView();
+      };
+      wrapper.append(toggle);
+    }
+  });
+  for (const heading of document.querySelectorAll<HTMLElement>('.prose :is(h2,h3)[id]')) {
+    const link = document.createElement('a');
+    link.href = `#${heading.id}`;
+    link.className = 'anchor';
+    link.setAttribute('aria-label', heading.innerText);
+    link.textContent = '#';
+    heading.append(link);
+  }
+</script>

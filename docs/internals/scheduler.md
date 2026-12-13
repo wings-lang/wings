@@ -1,0 +1,25 @@
+---
+order: 4
+---
+
+# Scheduling and preemption
+
+`WorkerRunQueue` uses intrusive ready lists, targeted wake bitmasks, sticky affinity and batch stealing (up to half a congested queue, capped at 16). Same-worker wakeups can use a LIFO slot. An external request waking an idle actor on a nonempty queue can claim the empty slot, falling back to FIFO on contention. With FIFO work waiting, at most three consecutive pops use the slot. This does not reorder messages within a mailbox. External replies are published before cleanup; waiters recheck readiness on registration and wakeup.
+
+## Batch size
+
+With no sibling ready, a batch handles up to 64 messages. With siblings, ordinary fast batches normally handle up to five. After a one-way message, the batch can extend to eight if at least 512 messages remain and at least eight actors are ready locally. Short claims still alternate 1-for-1 with suspended tasks. The scheduler reserves storage for 32 queue gauge shards, aligned to 128 B on Apple Silicon and 64 B elsewhere.
+
+## Safepoints and timers
+
+- Compiled code tracks effective step budgets in registers and polls a single 32-bit atomic `ScalarContext::control` word (`CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`) at branches, loop backedges, and calls while a single shared scheduler timer thread (`SharedDeadlineTimer` with cache-line-isolated per-worker slots) atomically mirrors quantum-expiry yield requests into the active control word; `send_after` timers run through a sharded 64-slot Hashed Timing Wheel (`TimerHub`) with O(1) per-actor exit cancellation, monitors use an indexed `MonitorArena` for O(k) exit notification, and in-VM `ask` requests, cancellations, replies, and timeouts run through a sharded `RequestHub` + `FastSlot` fast path off the global scheduler lock — maintenance and expiry visit only the ready bitmap and a deadline-ordered per-shard index instead of scanning every active slot, so their cost tracks the work due rather than the number of in-flight requests.
+- Compute-heavy or infinite-loop handlers suspend their live stack at the next safepoint and re-queue at the tail of the ready list so sibling actors on the same worker continue making progress.
+
+Idle workers park on platform event primitives (`kqueue` on macOS, `epoll` + `eventfd` on Linux) until woken by new work or the earliest timer deadline (`.ask` timeouts and `send_after` timers), avoiding busy-spin CPU burn.
+
+## Coroutine stack pool
+
+- Each fiber slot provides a fixed usable native stack (256 KiB) guarded by hardware `PROT_NONE` guard pages, reserved under tenant quotas and net-transferred to the target process account while borrowed.
+- Normal returns, managed faults, and cancellations recycle coroutine frames cleanly on the worker thread without per-message `mmap`/`mprotect` syscalls; excess idle stacks remap to `PROT_NONE` to release physical pages.
+
+Managed handler entries pass up to 3 leading arguments directly in CPU registers, inline small-frame leaf handlers without outer wrapper calls, and compile managed procedures with `CallConv::Tail` true tail-call optimization. Pure scalar DAG handlers export a zero-context `DirectScalarEntry` (single cancellation load and upfront worst-case step deduction), while short heap/effect handlers (`self_pid` and scalar `send`) run directly on the worker thread via a batch-reused `DirectBatchContext`; preemptible or effect-yielding handlers run on pooled fibers—sharing identical step budgets, stack-limit checks, and atomic state commit rules.
