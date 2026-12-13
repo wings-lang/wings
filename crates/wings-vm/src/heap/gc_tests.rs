@@ -67,6 +67,28 @@ fn collection_rejects_foreign_roots_and_validates_before_tracing() {
 }
 
 #[test]
+fn minor_and_full_gc_trace_spilled_references_but_ignore_scalar_bits() {
+    let (vm, mut heap) = process_fixture(8, 2);
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    let leaf = heap.register_layout(&[FieldType::Int]).unwrap();
+    let mut types = [FieldType::Int; MAX_FIELDS];
+    types[MAX_FIELDS - 1] = FieldType::Ref;
+    let mixed = heap.register_layout(&types).unwrap();
+    let child = heap.allocate(leaf, &[RecordValue::Int(7)]).unwrap();
+    let garbage = heap.allocate(leaf, &[RecordValue::Int(8)]).unwrap();
+    let mut fields = [RecordValue::Int(garbage.encoded() as i64); MAX_FIELDS];
+    fields[MAX_FIELDS - 1] = RecordValue::Ref(child);
+    let parent = heap.allocate(mixed, &fields).unwrap();
+    roots.replace(&[Some(parent)]);
+    assert_eq!(heap.collect_minor(&roots).unwrap().reclaimed, 1);
+    assert!(heap.validate(garbage).is_err());
+    assert_eq!(heap.collect(&roots).unwrap().retained, 2);
+    assert_eq!(heap.get(child, 0).unwrap(), RecordValue::Int(7));
+    drop((heap, roots));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn gc_marks_shared_subgraph_once_and_reclaims_unrooted_garbage_transitively() {
     let (vm, mut heap) = process_fixture(16, 4);
     let mut roots = ShadowRoots::new(&heap, 4).unwrap();
