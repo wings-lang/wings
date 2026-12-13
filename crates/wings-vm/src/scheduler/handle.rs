@@ -1,5 +1,16 @@
 use super::*;
 
+impl SchedulerPid {
+    pub fn decode_peer(&self, cap: i64) -> Option<Self> {
+        let (slot, generation) = wings_abi::decode_capability(self.scheduler, cap)?;
+        Some(Self {
+            scheduler: self.scheduler,
+            slot: slot as u32,
+            generation,
+        })
+    }
+}
+
 impl SchedulerHandle {
     #[inline]
     pub fn register_async_capability(&self, capability: Arc<dyn crate::AsyncHostCapability>) {

@@ -11,7 +11,6 @@ use super::reactor_frames::{drain_buffered_frames, handle_readable};
 use super::reactor_pool::{
     ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections, entry_for_shard,
 };
-use super::rpc::finish_rpc_outcome;
 use super::*;
 
 pub(super) const MAX_REACTOR_CONNECTIONS: usize = 1024;
@@ -47,8 +46,8 @@ impl ReactorBuffers {
 
 pub(super) struct PendingResponse {
     pub(super) request: wings_vm::IngressRequest,
-    pub(super) reply_type: Option<ValueType>,
     pub(super) http_close: bool,
+    pub(super) route: Option<http_route::PendingRoute>,
 }
 
 pub(super) struct ReactorConn {
@@ -286,13 +285,17 @@ pub(super) fn run_reactor_shard(
     shard_stop: &AtomicBool,
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
-    entries: Option<(&ScalarModule, &[SchedulerPid])>,
+    entries: Option<NetworkEntry<'_, &[SchedulerPid]>>,
     handle: &SchedulerHandle,
     max_steps: u64,
     adapter: &cli::Adapter,
     reply_wake: Option<&ReplyWakePipe<'_>>,
 ) -> Result<(), String> {
-    let entry = entries.map(|(module, pids)| (module, entry_for_shard(pids, shard)));
+    let entry = entries.map(|entries| ShardEntry {
+        module: entries.module,
+        pids: entry_for_shard(entries.pids, shard),
+        route: entries.route,
+    });
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
         poller.register_fixed(l.as_raw_fd(), TOKEN_LISTENER);
@@ -522,7 +525,7 @@ fn poll_pending_requests(
     shard: u8,
     protocol: ServeProtocol,
     adapter: &cli::Adapter,
-    entry: Option<(&ScalarModule, SchedulerPid)>,
+    entry: Option<ShardEntry<'_>>,
     handle: &SchedulerHandle,
     max_steps: u64,
     draining: bool,
@@ -544,30 +547,19 @@ fn poll_pending_requests(
             pending_slots.swap_remove(i);
             continue;
         };
-        match pending.request.poll(now) {
-            Ok(None) => {
+        match pending.poll(now, shard, entry, conn, adapter, handle, max_steps, bufs) {
+            Ok(false) => {
                 conn.pending = Some(pending);
                 i += 1;
                 continue;
             }
-            Ok(Some(outcome)) => {
-                bufs.out.clear();
-                match finish_rpc_outcome(adapter, pending.reply_type, outcome, &mut bufs.out) {
-                    Ok(()) => match protocol {
-                        ServeProtocol::Tcp => conn.write_buf.extend_from_slice(&bufs.out),
-                        ServeProtocol::Http => {
-                            conn.queue_http_json(200, "OK", &bufs.out, pending.http_close);
-                        }
-                    },
-                    Err(err) => {
-                        conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out)
-                    }
+            Ok(true) => match protocol {
+                ServeProtocol::Tcp => conn.write_buf.extend_from_slice(&bufs.out),
+                ServeProtocol::Http => {
+                    conn.queue_http_json(200, "OK", &bufs.out, pending.http_close);
                 }
-            }
-            Err(err) => {
-                let rpc_err = RpcError::Backpressure(err);
-                conn.queue_rpc_error(protocol, &rpc_err, pending.http_close, &mut bufs.out);
-            }
+            },
+            Err(err) => conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out),
         }
         conn.mute_read_while_pending = false;
         let mut alive = conn.flush_write();

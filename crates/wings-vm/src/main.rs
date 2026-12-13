@@ -80,6 +80,7 @@ fn start(vm: &ResourceAccount, reporter: &mut cli_report::Reporter) -> Result<Ex
             messages,
             requests,
             entry_instances,
+            http_route,
             listen,
         } => {
             serve(
@@ -92,6 +93,7 @@ fn start(vm: &ResourceAccount, reporter: &mut cli_report::Reporter) -> Result<Ex
                 *messages,
                 *requests,
                 *entry_instances,
+                http_route.as_deref(),
                 *listen,
             )?;
         }
@@ -110,6 +112,7 @@ fn serve(
     messages: usize,
     requests: usize,
     entry_instances: usize,
+    http_route: Option<&str>,
     listen: Option<cli_args::ListenEndpoint>,
 ) -> Result<(), String> {
     let actor_cap = actors as u64;
@@ -139,6 +142,9 @@ fn serve(
     let handle = scheduler.handle();
     handle.register_modules(&modules)?;
     let entry_module = &modules[entry_idx];
+    let route = http_route
+        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules))
+        .transpose()?;
     let actor_limits = Resources {
         bytes: 16 << 20,
         processes: 256,
@@ -177,6 +183,7 @@ fn serve(
             &app_tenant,
             entry_module,
             &entry_pids,
+            route,
             &handle,
             max_steps,
         ),
