@@ -198,6 +198,36 @@ impl RecordHeap {
             if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
                 continue;
             }
+            if slot.layout == MAP_LAYOUT {
+                if let Some(map_idx) = slot.extra.map_index() {
+                    let (len, flags) = match self.maps.get(map_idx) {
+                        Some(stored) => (stored.len(), stored.flags),
+                        None => (0, 0),
+                    };
+                    if len > 0 && (flags & (map::MAP_FLAG_KEY_STR | map::MAP_FLAG_VAL_REF)) != 0 {
+                        for entry_idx in 0..len {
+                            let Some(entry) =
+                                self.maps.get(map_idx).and_then(|m| m.entry_at(entry_idx))
+                            else {
+                                break;
+                            };
+                            if (flags & map::MAP_FLAG_KEY_STR) != 0 {
+                                let target = self.decode_reference(entry.key).slot as usize;
+                                if !self.nursery.is_old(target) {
+                                    self.mark(target, &mut mark_bits, &mut pending);
+                                }
+                            }
+                            if (flags & map::MAP_FLAG_VAL_REF) != 0 {
+                                let target = self.decode_reference(entry.value).slot as usize;
+                                if !self.nursery.is_old(target) {
+                                    self.mark(target, &mut mark_bits, &mut pending);
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let schema = self.schemas[usize::from(slot.layout)];
             let mut fields = [0u64; MAX_FIELDS];
             for (index, field) in fields.iter_mut().enumerate().take(schema.count) {
@@ -264,6 +294,12 @@ impl RecordHeap {
                             reclaimed_bytes += buf_bytes;
                         }
                     }
+                } else if let Some(map_idx) = extra.map_index() {
+                    if let Some(stored) = self.maps.remove(map_idx) {
+                        let freed = release_map_nodes(stored.root);
+                        self.map_bytes -= freed;
+                        reclaimed_bytes += freed;
+                    }
                 }
                 slot.occupied = false;
                 slot.unique = 0;
@@ -282,6 +318,9 @@ impl RecordHeap {
         self.account.refund_bytes(reclaimed_bytes);
         if self.buffers.is_empty() {
             self.buffers = BufferStorage::Empty;
+        }
+        if self.maps.is_empty() {
+            self.maps = MapStorage::Empty;
         }
         self.nursery.record_minor();
         if reclaimed > 0 {

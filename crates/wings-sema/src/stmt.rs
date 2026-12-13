@@ -221,6 +221,74 @@ impl Checker {
                     self.loop_depth -= 1;
                     self.require(&result, &Type::Unit, body.span);
                 }
+                Statement::ForMap {
+                    key,
+                    value,
+                    map,
+                    body,
+                    ..
+                } => {
+                    for b in [key, value] {
+                        if !b.text.is_empty() && b.text != "_" && !is_snake_case(&b.text) {
+                            self.error("T020", "loop variable names must use snake_case", b.span);
+                        }
+                    }
+                    if !key.text.is_empty() && key.text != "_" && key.text == value.text {
+                        self.error(
+                            "T004",
+                            format!("duplicate loop binding '{}'", value.text),
+                            value.span,
+                        );
+                    }
+                    let map_ty = self.expression(map, scope);
+                    let (key_ty, val_ty) = match &map_ty {
+                        Type::Map(k, v) => {
+                            self.map_types.insert(
+                                (map.span.start, map.span.end),
+                                (k.as_ref().clone(), v.as_ref().clone()),
+                            );
+                            (k.as_ref().clone(), v.as_ref().clone())
+                        }
+                        Type::EmptyMap => {
+                            self.error(
+                                "T002",
+                                "cannot iterate over unannotated empty map '#{}'; add a ': map<K, V>' annotation",
+                                map.span,
+                            );
+                            (Type::Unknown, Type::Unknown)
+                        }
+                        Type::Unknown => (Type::Unknown, Type::Unknown),
+                        _ => {
+                            self.error(
+                                "T005",
+                                format!(
+                                    "for (k, v) loop expects a map 'map<K, V>', found {map_ty}"
+                                ),
+                                map.span,
+                            );
+                            (Type::Unknown, Type::Unknown)
+                        }
+                    };
+                    let mut inner_scope = scope.clone();
+                    if key.text != "_" && !key.text.is_empty() {
+                        inner_scope.remove(&key.text);
+                        self.bind(key, SymbolKind::Local, key_ty, body.span, &mut inner_scope);
+                    }
+                    if value.text != "_" && !value.text.is_empty() && value.text != key.text {
+                        inner_scope.remove(&value.text);
+                        self.bind(
+                            value,
+                            SymbolKind::Local,
+                            val_ty,
+                            body.span,
+                            &mut inner_scope,
+                        );
+                    }
+                    self.loop_depth += 1;
+                    let result = self.block(body, &mut inner_scope);
+                    self.loop_depth -= 1;
+                    self.require(&result, &Type::Unit, body.span);
+                }
                 Statement::Assign {
                     target,
                     operator,
@@ -239,12 +307,12 @@ impl Checker {
                             }
                         }
                         Some(BinaryOperator::Add) => {
-                            if matches!(target_ty, Type::Int | Type::String) {
+                            if matches!(target_ty, Type::Int | Type::String | Type::Bytes) {
                                 self.require(&actual, &target_ty, value.span);
                             } else if !matches!(target_ty, Type::Unknown) {
                                 self.error(
                                     "T005",
-                                    format!("'+=' requires int or str, found {target_ty}"),
+                                    format!("'+=' requires int, str or bytes, found {target_ty}"),
                                     target.span,
                                 );
                             }
@@ -288,6 +356,13 @@ impl Checker {
                         self.error(
                             "T002",
                             "cannot infer list element type from '[]'; add an explicit ': [T]' annotation",
+                            name.span,
+                        );
+                        Type::Unknown
+                    } else if actual == Type::EmptyMap {
+                        self.error(
+                            "T002",
+                            "cannot infer map type from '#{}'; add an explicit ': map<K, V>' annotation",
                             name.span,
                         );
                         Type::Unknown

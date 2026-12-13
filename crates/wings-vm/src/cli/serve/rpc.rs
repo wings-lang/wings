@@ -301,9 +301,9 @@ pub(super) fn submit_rpc(
                     "generic typed lists are not supported as CLI JSON arguments".into(),
                 ));
             }
-            ValueType::Pid | ValueType::RequestId => {
+            ValueType::Pid | ValueType::RequestId | ValueType::MapRef => {
                 return Err(RpcError::BadRequest(
-                    "process capabilities are not JSON arguments".into(),
+                    "process capabilities and maps are not JSON arguments".into(),
                 ));
             }
         };

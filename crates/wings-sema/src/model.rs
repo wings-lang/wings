@@ -11,6 +11,8 @@ pub enum Type {
     Unit,
     List(Box<Type>),
     EmptyList,
+    Map(Box<Type>, Box<Type>),
+    EmptyMap,
     Bytes,
     String,
     Struct(String),
@@ -42,6 +44,7 @@ impl Type {
             Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
                 inner.contains_request_id()
             }
+            Self::Map(key, value) => key.contains_request_id() || value.contains_request_id(),
             _ => false,
         }
     }
@@ -55,6 +58,8 @@ impl std::fmt::Display for Type {
             Self::Unit => formatter.write_str("()"),
             Self::List(inner) => write!(formatter, "[{inner}]"),
             Self::EmptyList => formatter.write_str("[]"),
+            Self::Map(key, value) => write!(formatter, "map<{key}, {value}>"),
+            Self::EmptyMap => formatter.write_str("#{}"),
             Self::Bytes => formatter.write_str("bytes"),
             Self::String => formatter.write_str("str"),
             Self::Struct(name) | Self::Enum(name) => formatter.write_str(name),
@@ -113,11 +118,28 @@ pub enum SymbolKind {
     Struct,
     Enum,
     EnumVariant,
+    Const,
+    TypeAlias,
     Handler,
     Function,
     Parameter,
     State,
     Local,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstValue {
+    Int(i64),
+    Bool(bool),
+}
+
+impl ConstValue {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Int(_) => Type::Int,
+            Self::Bool(_) => Type::Bool,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +269,8 @@ pub struct Analysis {
     pub target_actors: HashMap<(usize, usize), String>,
     pub optional_expr_types: HashMap<(usize, usize), Type>,
     pub list_elem_types: HashMap<(usize, usize), Type>,
+    pub map_types: HashMap<(usize, usize), (Type, Type)>,
+    pub const_values: HashMap<String, ConstValue>,
     /// Resolved `Reply<T>` inner types for constructor expressions whose own
     /// arguments cannot determine the payload type (`Reply::Failed` and the
     /// unit variants), keyed by the constructor expression span.

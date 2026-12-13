@@ -26,6 +26,7 @@ impl RecordHeap {
             before: self.allocated,
             retained: 0,
             mark_bits: [0; MARK_BITMAP_WORDS],
+            map_trace: None,
         })
     }
 
@@ -98,16 +99,61 @@ impl RecordHeap {
                 }
             }
             CollectionPhase::Trace => {
-                for _ in 0..WORK_CHUNK {
+                let mut steps = 0usize;
+                while steps < WORK_CHUNK {
+                    if let Some((map_idx, entry_idx)) = collection.map_trace {
+                        let (entry, flags, len) = match self.maps.get(map_idx) {
+                            Some(stored) => {
+                                (stored.entry_at(entry_idx), stored.flags, stored.len())
+                            }
+                            None => (None, 0, 0),
+                        };
+                        if let Some(entry) = entry {
+                            if (flags & map::MAP_FLAG_KEY_STR) != 0 {
+                                let key_ref = self.decode_reference(entry.key);
+                                self.mark(
+                                    key_ref.slot as usize,
+                                    &mut collection.mark_bits,
+                                    &mut collection.pending,
+                                );
+                            }
+                            if (flags & map::MAP_FLAG_VAL_REF) != 0 {
+                                let val_ref = self.decode_reference(entry.value);
+                                self.mark(
+                                    val_ref.slot as usize,
+                                    &mut collection.mark_bits,
+                                    &mut collection.pending,
+                                );
+                            }
+                            collection.map_trace =
+                                (entry_idx + 1 < len).then_some((map_idx, entry_idx + 1));
+                        } else {
+                            collection.map_trace = None;
+                        }
+                        steps += 1;
+                        continue;
+                    }
                     if collection.pending == 0 {
                         break;
                     }
                     collection.pending -= 1;
+                    steps += 1;
                     let slot_index = usize::from(
                         self.worklist.as_deref().expect("gc worklist")[collection.pending],
                     );
                     let slot = &self.slots[slot_index];
                     if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
+                        continue;
+                    }
+                    if slot.layout == MAP_LAYOUT {
+                        if let Some(map_idx) = slot.extra.map_index() {
+                            if let Some(stored) = self.maps.get(map_idx) {
+                                if stored.len() > 0 && (stored.key_is_str() || stored.val_is_ref())
+                                {
+                                    collection.map_trace = Some((map_idx, 0));
+                                }
+                            }
+                        }
                         continue;
                     }
                     let schema = self.schemas[usize::from(slot.layout)];
@@ -126,7 +172,7 @@ impl RecordHeap {
                         }
                     }
                 }
-                if collection.pending == 0 {
+                if collection.pending == 0 && collection.map_trace.is_none() {
                     collection.phase = CollectionPhase::Sweep;
                     collection.cursor = 0;
                 }
@@ -187,6 +233,12 @@ impl RecordHeap {
                                     reclaimed_bytes += buf_bytes;
                                 }
                             }
+                        } else if let Some(map_idx) = extra.map_index() {
+                            if let Some(stored) = self.maps.remove(map_idx) {
+                                let freed = release_map_nodes(stored.root);
+                                self.map_bytes -= freed;
+                                reclaimed_bytes += freed;
+                            }
                         }
                         slot.occupied = false;
                         slot.unique = 0;
@@ -215,6 +267,9 @@ impl RecordHeap {
                     }
                     if self.buffers.is_empty() {
                         self.buffers = BufferStorage::Empty;
+                    }
+                    if self.maps.is_empty() {
+                        self.maps = MapStorage::Empty;
                     }
                     self.collections = self.collections.saturating_add(1);
                     return Some(CollectionStats {
@@ -258,7 +313,7 @@ impl RecordHeap {
 
     #[inline]
     pub(crate) fn has_spare_buffers(&self) -> bool {
-        !self.spare_buffers.is_empty() || self.buffers.has_spare()
+        !self.spare_buffers.is_empty() || self.buffers.has_spare() || self.maps.has_spare()
     }
 
     pub(crate) fn drop_spare_buffer(&mut self) {
@@ -274,6 +329,7 @@ impl RecordHeap {
             }
         }
         self.buffers.compact(&mut self.slots);
+        self.maps.compact(&mut self.slots);
     }
 
     pub(super) fn push_spare_buffer(&mut self, mut buffer: StoredBuffer) {
@@ -529,62 +585,5 @@ impl RecordHeap {
             slot: index as u32,
             generation,
         }))
-    }
-
-    #[inline]
-    pub(crate) fn pack_string_meta(byte_len: usize, char_len: usize) -> u64 {
-        debug_assert!(char_len <= byte_len);
-        ((char_len as u64) << 32) | (byte_len as u64)
-    }
-
-    pub(crate) fn string_bytes(&self, reference: HeapRef) -> Result<&[u8], String> {
-        Ok(self.string_view(reference)?.0)
-    }
-
-    #[inline]
-    pub(crate) fn string_char_len(&self, reference: HeapRef) -> Result<usize, String> {
-        let slot = self.validate(reference)?;
-        if slot.layout != STRING_LAYOUT {
-            return Err("expected a UTF-8 string".into());
-        }
-        if slot.extra.buffer_index().is_none() {
-            return Err("missing occupied string buffer".into());
-        }
-        Ok((slot.inline_fields[1] >> 32) as usize)
-    }
-
-    #[inline]
-    pub(crate) fn string_view(&self, reference: HeapRef) -> Result<(&[u8], usize), String> {
-        let slot = self.validate(reference)?;
-        if slot.layout != STRING_LAYOUT {
-            return Err("expected a UTF-8 string".into());
-        }
-        let buf_idx = slot
-            .extra
-            .buffer_index()
-            .ok_or_else(|| "missing occupied string buffer".to_string())?;
-        let bytes = self
-            .buffers
-            .get(buf_idx)
-            .ok_or_else(|| "missing occupied string buffer".to_string())?
-            .as_slice();
-        let char_len = (slot.inline_fields[1] >> 32) as usize;
-        Ok((bytes, char_len))
-    }
-
-    pub(crate) fn allocate_string_chunk(
-        &mut self,
-        buffer: &mut Option<ByteBuffer>,
-        char_len: usize,
-        cursor: &mut usize,
-    ) -> Result<Option<HeapRef>, String> {
-        let reference = self.allocate_bytes_chunk(buffer, cursor)?;
-        if let Some(reference) = reference {
-            let slot = &mut self.slots[reference.slot as usize];
-            let byte_len = slot.inline_fields[1] as usize;
-            slot.inline_fields[1] = Self::pack_string_meta(byte_len, char_len);
-            slot.layout = STRING_LAYOUT;
-        }
-        Ok(reference)
     }
 }

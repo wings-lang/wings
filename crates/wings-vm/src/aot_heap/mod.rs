@@ -59,9 +59,10 @@ impl SharedAotLayouts {
         for record in records {
             let mut types = [wings_abi::ValueType::Unit; 8];
             let mut fields = [FieldType::Unit; 8];
+            let allow_request_id = record.name == "$State";
             if record.fields.len() > 8
                 || record.fields.iter().any(|(_, ty)| {
-                    *ty == wings_abi::ValueType::RequestId
+                    (*ty == wings_abi::ValueType::RequestId && !allow_request_id)
                         || matches!(ty, wings_abi::ValueType::RecordRef(index) if usize::from(*index) >= named.len())
                 })
             {
@@ -73,7 +74,9 @@ impl SharedAotLayouts {
                     FieldType::Ref
                 } else {
                     match ty {
-                        wings_abi::ValueType::Int | wings_abi::ValueType::Pid => FieldType::Int,
+                        wings_abi::ValueType::Int
+                        | wings_abi::ValueType::Pid
+                        | wings_abi::ValueType::RequestId => FieldType::Int,
                         wings_abi::ValueType::Bool => FieldType::Bool,
                         _ => FieldType::Unit,
                     }
@@ -145,9 +148,11 @@ impl Drop for AotHeap {
     }
 }
 
+mod bytes_ops;
 mod collect;
 mod format;
 mod hibernate;
+mod map_ops;
 mod ops;
 mod record_transfer;
 mod strings;
@@ -156,9 +161,10 @@ mod tests;
 mod transfer;
 mod typed_transfer;
 
+pub(crate) use bytes_ops::allocate_host_bytes;
 use collect::{collect_managed, collect_managed_recycling};
+pub(crate) use ops::heap_call;
 use ops::string_literal;
-pub(crate) use ops::{allocate_host_bytes, heap_call};
 pub(crate) use record_transfer::export_record_reply;
 #[cfg(test)]
 pub(crate) use transfer::export_bytes;
@@ -385,6 +391,12 @@ impl AotHeap {
                 }
             }
             Ok(())
+        } else if ty == wings_abi::ValueType::MapRef {
+            let reference = self.heap.import_reference(encoded as u64)?;
+            self.heap.map(reference)?;
+            self.heap.pin_shared(reference);
+            self.committed = Some(reference);
+            Ok(())
         } else if ty.is_list() {
             self.commit_list(encoded)
         } else {
@@ -405,6 +417,7 @@ impl AotHeap {
             }
             wings_abi::ValueType::BytesRef => self.heap.bytes(reference).map(|_| true),
             wings_abi::ValueType::StringRef => self.heap.string_bytes(reference).map(|_| true),
+            wings_abi::ValueType::MapRef => self.heap.map(reference).map(|_| true),
             wings_abi::ValueType::RecordRef(index) => self.heap.has_layout(
                 reference,
                 self.named_layout(usize::from(index))

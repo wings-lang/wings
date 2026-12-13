@@ -10,6 +10,8 @@ pub enum TokenKind {
     Actor,
     Struct,
     Enum,
+    Const,
+    Type,
     Pub,
     Import,
     State,
@@ -45,13 +47,18 @@ pub enum TokenKind {
     Question,
     QuestionQuestion,
     AndAnd,
+    Ampersand,
     OrOr,
     Pipe,
     PipeGreater,
+    Caret,
     Less,
     LessEqual,
+    LessLess,
     Greater,
     GreaterEqual,
+    GreaterGreater,
+    HashLeftBrace,
     Arrow,
     Semicolon,
     LeftBrace,
@@ -88,6 +95,8 @@ pub const KEYWORDS: &[(&str, TokenKind)] = &[
     ("actor", TokenKind::Actor),
     ("struct", TokenKind::Struct),
     ("enum", TokenKind::Enum),
+    ("const", TokenKind::Const),
+    ("type", TokenKind::Type),
     ("pub", TokenKind::Pub),
     ("import", TokenKind::Import),
     ("state", TokenKind::State),
@@ -323,6 +332,12 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     offset += 1;
                     TokenKind::AndAnd
                 }
+                '&' => TokenKind::Ampersand,
+                '^' => TokenKind::Caret,
+                '#' if bytes.get(offset) == Some(&b'{') => {
+                    offset += 1;
+                    TokenKind::HashLeftBrace
+                }
                 '|' if bytes.get(offset) == Some(&b'|') => {
                     offset += 1;
                     TokenKind::OrOr
@@ -332,9 +347,17 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     TokenKind::PipeGreater
                 }
                 '|' => TokenKind::Pipe,
+                '<' if bytes.get(offset) == Some(&b'<') => {
+                    offset += 1;
+                    TokenKind::LessLess
+                }
                 '<' if bytes.get(offset) == Some(&b'=') => {
                     offset += 1;
                     TokenKind::LessEqual
+                }
+                '>' if bytes.get(offset) == Some(&b'>') => {
+                    offset += 1;
+                    TokenKind::GreaterGreater
                 }
                 '>' if bytes.get(offset) == Some(&b'=') => {
                     offset += 1;

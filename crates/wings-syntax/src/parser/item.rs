@@ -5,6 +5,45 @@ const MAX_TYPE_DEPTH: usize = 64;
 const MAX_LIST_TYPE_DEPTH: usize = 16;
 
 impl<'source, 'tokens> Parser<'source, 'tokens> {
+    pub(super) fn const_decl(&mut self) -> ConstDecl {
+        let start = self.bump().start; // 'const'
+        let name = self.name();
+        let ty = if self.at(TokenKind::Colon) {
+            self.bump();
+            Some(self.parse_type())
+        } else {
+            None
+        };
+        self.expect(TokenKind::Equal, "expected '=' in const declaration");
+        self.expression_nodes = 0;
+        self.expression_limit_reported = false;
+        let value = self.expression(0, false, true);
+        let end = value.span.end.max(name.span.end);
+        self.separator();
+        ConstDecl {
+            is_pub: false,
+            name,
+            ty,
+            value,
+            span: Span::new(start, end),
+        }
+    }
+
+    pub(super) fn type_alias_decl(&mut self) -> TypeAliasDecl {
+        let start = self.bump().start; // 'type'
+        let name = self.name();
+        self.expect(TokenKind::Equal, "expected '=' in type alias declaration");
+        let target = self.parse_type();
+        let end = target.span.end.max(name.span.end);
+        self.separator();
+        TypeAliasDecl {
+            is_pub: false,
+            name,
+            target,
+            span: Span::new(start, end),
+        }
+    }
+
     pub(super) fn import_decl(&mut self) -> ImportDecl {
         let start = self.bump().start; // 'import'
         let (path, path_span) = if self.at(TokenKind::String) {
@@ -185,25 +224,40 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 let ident = self.name();
                 if ident.text == "pid" && self.at(TokenKind::Less) {
                     self.bump();
+                    self.type_angle_depth += 1;
                     let actor = self.name();
                     let end = self
-                        .expect(
-                            TokenKind::Greater,
-                            "expected '>' after actor name in pid<Actor>",
-                        )
+                        .expect_type_close("expected '>' after actor name in pid<Actor>")
                         .end;
+                    self.type_angle_depth -= 1;
                     TypeExpr {
                         kind: TypeKind::ActorPid(actor),
                         span: Span::new(start, end),
                     }
                 } else if ident.text == "Reply" && self.at(TokenKind::Less) {
                     self.bump();
+                    self.type_angle_depth += 1;
                     let inner = self.parse_type_at(depth + 1);
                     let end = self
-                        .expect(TokenKind::Greater, "expected '>' after type in Reply<T>")
+                        .expect_type_close("expected '>' after type in Reply<T>")
                         .end;
+                    self.type_angle_depth -= 1;
                     TypeExpr {
                         kind: TypeKind::Reply(Box::new(inner)),
+                        span: Span::new(start, end),
+                    }
+                } else if ident.text == "map" && self.at(TokenKind::Less) {
+                    self.bump();
+                    self.type_angle_depth += 1;
+                    let key = self.parse_type_at(depth + 1);
+                    self.expect(TokenKind::Comma, "expected ',' after key type in map<K, V>");
+                    let value = self.parse_type_at(depth + 1);
+                    let end = self
+                        .expect_type_close("expected '>' after value type in map<K, V>")
+                        .end;
+                    self.type_angle_depth -= 1;
+                    TypeExpr {
+                        kind: TypeKind::Map(Box::new(key), Box::new(value)),
                         span: Span::new(start, end),
                     }
                 } else {
@@ -224,7 +278,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
         };
         let mut optional_depth = 0usize;
-        while (self.at(TokenKind::Question) || self.at(TokenKind::QuestionQuestion))
+        while self.pending_gt.is_none()
+            && (self.at(TokenKind::Question) || self.at(TokenKind::QuestionQuestion))
             && !self.line_break()
         {
             let is_double = self.at(TokenKind::QuestionQuestion);

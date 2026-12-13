@@ -81,6 +81,32 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn map_literal(&mut self, start: usize) -> Expr {
+        self.bump(); // '#{'
+        let mut entries = Vec::new();
+        while !self.at(TokenKind::RightBrace) && !self.boundary() {
+            let previous = self.cursor;
+            let key = self.expression(0, true, true);
+            self.expect(TokenKind::Colon, "expected ':' after map entry key");
+            let value = self.expression(0, true, true);
+            entries.push((key, value));
+            if self.cursor == previous || self.expression_nodes > 256 {
+                break;
+            }
+            if !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        let end = self
+            .expect(TokenKind::RightBrace, "expected '}' after map literal")
+            .end;
+        Expr {
+            kind: ExprKind::Map(entries),
+            span: Span::new(start, end),
+        }
+    }
+
     fn parse_fstring(&mut self, span: Span) -> ExprKind {
         let raw = &self.text[span.start..span.end];
         let segments = match crate::string::split_fstring(raw, span.start) {
@@ -137,6 +163,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         expression_limit_reported: self.expression_limit_reported,
                         block_depth: self.block_depth,
                         bracket_depth: 0,
+                        pending_gt: None,
+                        type_angle_depth: 0,
                         diagnostics: Vec::new(),
                     };
                     let expr = sub.expression(0, true, true);
@@ -258,6 +286,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             TokenKind::If => return self.if_expr(),
             TokenKind::Match => return self.match_expr(start),
             TokenKind::LeftBracket => return self.list_literal(start),
+            TokenKind::HashLeftBrace => return self.map_literal(start),
             TokenKind::SelfKw => {
                 self.bump();
                 ExprKind::SelfPid
@@ -328,7 +357,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             TokenKind::Bang => {
                 self.bump();
-                let value = self.expression(9, multiline, allow_struct_init);
+                let value = self.expression(12, multiline, allow_struct_init);
                 span = Span::new(start, value.span.end);
                 ExprKind::Not(Box::new(value))
             }
@@ -339,7 +368,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     span = Span::new(start, number.end);
                     self.integer(&format!("-{}", &self.text[number.start..number.end]), span)
                 } else {
-                    let value = self.expression(9, multiline, allow_struct_init);
+                    let value = self.expression(12, multiline, allow_struct_init);
                     span = Span::new(start, value.span.end);
                     ExprKind::Negate(Box::new(value))
                 }

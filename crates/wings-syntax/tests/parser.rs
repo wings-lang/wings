@@ -41,6 +41,11 @@ fn shape(expression: &Expr) -> String {
                 BinaryOperator::Multiply => "*",
                 BinaryOperator::Divide => "/",
                 BinaryOperator::Remainder => "%",
+                BinaryOperator::BitAnd => "&",
+                BinaryOperator::BitOr => "|",
+                BinaryOperator::BitXor => "^",
+                BinaryOperator::Shl => "<<",
+                BinaryOperator::Shr => ">>",
                 BinaryOperator::Equal => "==",
                 BinaryOperator::NotEqual => "!=",
                 BinaryOperator::Less => "<",
@@ -66,9 +71,9 @@ fn comparison_and_equality_operators_share_one_precedence_level() {
         ("1 >= 2", "(1 >= 2)"),
         ("1 == 2", "(1 == 2)"),
         ("1 != 2", "(1 != 2)"),
-        ("a == b != c", "((a == b) != c)"),
+        ("(a == b) != c", "((a == b) != c)"),
         ("1 + 2 < 3 + 4", "((1 + 2) < (3 + 4))"),
-        ("a < b == c > d", "(((a < b) == c) > d)"),
+        ("((a < b) == c) > d", "(((a < b) == c) > d)"),
         ("x * y >= a - b", "((x * y) >= (a - b))"),
     ] {
         assert_eq!(shape(&expression(text)), expected, "{text}");
@@ -899,12 +904,8 @@ fn semicolons_are_tolerated_at_program_and_actor_item_level() {
 #[test]
 fn stray_tokens_before_actor_are_diagnosed_and_skipped() {
     let parsed = parse("garbage 123 actor P { state n = 0 }");
-    assert!(
-        parsed
-            .diagnostics
-            .iter()
-            .any(|d| d.message == "expected 'actor', 'supervisor', 'struct', 'enum' or 'fn'")
-    );
+    assert!(parsed.diagnostics.iter().any(|d| d.message
+        == "expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn'"));
     assert_eq!(parsed.program.actors.len(), 1);
     assert_eq!(parsed.program.actors[0].name.text, "P");
 }

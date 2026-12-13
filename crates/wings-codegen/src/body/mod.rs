@@ -514,31 +514,7 @@ pub(super) fn try_compile_inline_body(
                 )?
             }
             Operation::Fail(None) => crate::emit_heap::emit_fail_none(&mut builder, exit),
-            Operation::Fail(Some(_))
-            | Operation::FillBytes(_, _)
-            | Operation::BytesLen(_)
-            | Operation::ByteAt(_, _)
-            | Operation::ReplaceByte(_)
-            | Operation::ReadI64Be(_, _)
-            | Operation::ReplaceI64Be(_)
-            | Operation::StringFromBytes(_)
-            | Operation::StringBytes(_)
-            | Operation::StringLen(_)
-            | Operation::StringAt(_, _)
-            | Operation::StringSlice(_)
-            | Operation::ConcatStrings(_, _)
-            | Operation::EqualStrings(_, _)
-            | Operation::RecordNew { .. }
-            | Operation::RecordField { .. }
-            | Operation::PrependInt(_, _)
-            | Operation::HeadInt(_)
-            | Operation::TailInts(_)
-            | Operation::PrependRef(_, _)
-            | Operation::HeadRef(_)
-            | Operation::TailRefs(_)
-            | Operation::IsEmptyInts(_)
-            | Operation::Collect
-            | Operation::EmptyInts => emit_heap_op(
+            ref op if frame::is_heap_op(op) => emit_heap_op(
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -546,7 +522,7 @@ pub(super) fn try_compile_inline_body(
                 heap_signature,
                 heap_output.ok_or("missing heap operation scratch")?,
                 function,
-                &instruction.operation,
+                op,
                 index,
                 analysis,
                 reuse_donors[index].map(|reg| registers[reg]),
@@ -556,6 +532,7 @@ pub(super) fn try_compile_inline_body(
                 &registers,
                 exit,
             ),
+            _ => unreachable!("non-heap operation handled above"),
         };
         if early_count == 0 {
             registers.push(value);

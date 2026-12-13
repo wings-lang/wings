@@ -17,6 +17,7 @@ pub enum TypeKind {
     Named(Name),
     Unit,
     List(Box<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
     ActorPid(Name),
     Reply(Box<TypeExpr>),
     Optional(Box<TypeExpr>),
@@ -34,11 +35,30 @@ pub struct ImportDecl {
 #[derive(Clone, Debug, Default)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
+    pub consts: Vec<ConstDecl>,
+    pub type_aliases: Vec<TypeAliasDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub functions: Vec<Function>,
     pub actors: Vec<Actor>,
     pub supervisors: Vec<Supervisor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: Name,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeAliasDecl {
+    pub is_pub: bool,
+    pub name: Name,
+    pub target: TypeExpr,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -208,6 +228,13 @@ pub enum Statement {
         body: Block,
         span: Span,
     },
+    ForMap {
+        key: Name,
+        value: Name,
+        map: Expr,
+        body: Block,
+        span: Span,
+    },
     Expr(Expr),
 }
 
@@ -300,6 +327,7 @@ pub enum ExprKind {
         elements: Vec<Expr>,
         tail: Option<Box<Expr>>,
     },
+    Map(Vec<(Expr, Expr)>),
     StructInit {
         name: Name,
         base: Option<Box<Expr>>,
@@ -390,6 +418,11 @@ pub enum BinaryOperator {
     Multiply,
     Divide,
     Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Equal,
     NotEqual,
     Less,

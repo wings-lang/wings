@@ -6,10 +6,10 @@ mod stmt;
 mod supervisor;
 
 use crate::ast::{
-    Actor, AssignTarget, BinaryOperator, Block, EnumDecl, EnumPatternArgs, EnumVariant,
+    Actor, AssignTarget, BinaryOperator, Block, ConstDecl, EnumDecl, EnumPatternArgs, EnumVariant,
     EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, InterpolatedPart, MatchArm,
     MatchPattern, Name, Parameter, Program, State, Statement, StructDecl, Supervisor,
-    SupervisorChild, TypeExpr, TypeKind,
+    SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
 };
 use crate::string::RawSegment;
 use crate::{Token, TokenKind};
@@ -33,6 +33,8 @@ pub fn parse(
         expression_limit_reported: false,
         bracket_depth: 0,
         block_depth: 0,
+        pending_gt: None,
+        type_angle_depth: 0,
         diagnostics,
     };
     let mut program = Program::default();
@@ -61,19 +63,34 @@ pub fn parse(
                 func.is_pub = true;
                 func.span = Span::new(pub_start, func.span.end);
                 program.functions.push(func);
+            } else if parser.at(TokenKind::Const) {
+                let mut decl = parser.const_decl();
+                decl.is_pub = true;
+                decl.span = Span::new(pub_start, decl.span.end);
+                program.consts.push(decl);
+            } else if parser.at(TokenKind::Type) {
+                let mut decl = parser.type_alias_decl();
+                decl.is_pub = true;
+                decl.span = Span::new(pub_start, decl.span.end);
+                program.type_aliases.push(decl);
             } else if parser.is_supervisor_start() {
                 let mut sup = parser.supervisor();
                 sup.is_pub = true;
                 sup.span = Span::new(pub_start, sup.span.end);
                 program.supervisors.push(sup);
             } else {
-                parser
-                    .error("expected 'actor', 'supervisor', 'struct', 'enum' or 'fn' after 'pub'");
+                parser.error(
+                    "expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn' after 'pub'",
+                );
             }
         } else if parser.at(TokenKind::Actor) {
             program.actors.push(parser.actor());
         } else if parser.is_supervisor_start() {
             program.supervisors.push(parser.supervisor());
+        } else if parser.at(TokenKind::Const) {
+            program.consts.push(parser.const_decl());
+        } else if parser.at(TokenKind::Type) {
+            program.type_aliases.push(parser.type_alias_decl());
         } else if parser.at(TokenKind::Struct) {
             program.structs.push(parser.struct_decl());
         } else if parser.at(TokenKind::Enum) {
@@ -83,7 +100,8 @@ pub fn parse(
         } else if parser.at(TokenKind::Semicolon) {
             parser.bump();
         } else {
-            parser.error("expected 'actor', 'supervisor', 'struct', 'enum' or 'fn'");
+            parser
+                .error("expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn'");
             parser.bump();
         }
     }
@@ -100,6 +118,8 @@ struct Parser<'source, 'tokens> {
     expression_limit_reported: bool,
     block_depth: usize,
     bracket_depth: usize,
+    pending_gt: Option<Span>,
+    type_angle_depth: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -175,11 +195,30 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn expect_type_close(&mut self, message: &str) -> Span {
+        if let Some(span) = self.pending_gt.take() {
+            return span;
+        }
+        if self.at(TokenKind::Greater) {
+            return self.bump();
+        }
+        if self.type_angle_depth > 1 && self.at(TokenKind::GreaterGreater) {
+            let full = self.bump();
+            let mid = full.start + 1;
+            self.pending_gt = Some(Span::new(mid, full.end));
+            return Span::new(full.start, mid);
+        }
+        self.error(message);
+        Span::new(self.current().span.start, self.current().span.start)
+    }
+
     fn boundary(&self) -> bool {
         matches!(
             self.current().kind,
             TokenKind::Struct
                 | TokenKind::Enum
+                | TokenKind::Const
+                | TokenKind::Type
                 | TokenKind::Pub
                 | TokenKind::Import
                 | TokenKind::On

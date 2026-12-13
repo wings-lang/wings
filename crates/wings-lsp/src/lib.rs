@@ -127,6 +127,8 @@ impl Server {
                             SymbolKind::Actor
                                 | SymbolKind::Struct
                                 | SymbolKind::Enum
+                                | SymbolKind::TypeAlias
+                                | SymbolKind::Const
                                 | SymbolKind::Handler
                                 | SymbolKind::Function
                                 | SymbolKind::State
@@ -138,6 +140,8 @@ impl Server {
                             SymbolKind::Struct => 23,      // Struct
                             SymbolKind::Enum => 10,        // Enum
                             SymbolKind::EnumVariant => 22, // EnumMember
+                            SymbolKind::TypeAlias => 26,   // TypeParameter
+                            SymbolKind::Const => 14,       // Constant
                             SymbolKind::Handler => 6,      // Method
                             SymbolKind::Function => 12,    // Function
                             SymbolKind::State => 8,        // Field
@@ -249,13 +253,16 @@ impl Server {
                     _ => {
                         let mut labels: HashMap<String, Value> = HashMap::new();
                         for (name, detail) in [
-                            ("len", "str/bytes -> int"),
+                            ("len", "str/bytes/map -> int"),
                             ("is_empty", "[T]/str/bytes -> bool"),
                             ("push", "[T].push(T) -> [T]"),
                             ("at", "str/bytes.at(int) -> int"),
-                            ("slice", "str.slice(int, int) -> str"),
+                            ("slice", "str/bytes.slice(int, int) -> str/bytes"),
                             ("bytes", "str.bytes() -> bytes"),
-                            ("set", "bytes.set(int, int) -> bytes"),
+                            ("contains", "map.contains(K) -> bool"),
+                            ("get", "map.get(K) -> V?"),
+                            ("set", "bytes/map.set(...) -> bytes/map"),
+                            ("remove", "map.remove(K) -> map<K, V>"),
                             ("i64_at", "bytes.i64_at(int) -> int"),
                             ("set_i64", "bytes.set_i64(int, int) -> bytes"),
                             ("to_str", "int/bool/bytes.to_str() -> str"),
@@ -280,7 +287,11 @@ impl Server {
                             wings_syntax::SUPERVISOR_MODIFIER.to_owned(),
                             json!({ "label": wings_syntax::SUPERVISOR_MODIFIER, "kind": 14 }),
                         );
-                        for ty in wings_sema::BUILTIN_TYPES.iter().map(|(name, _)| *name).chain(["[int]"]) {
+                        for ty in wings_sema::BUILTIN_TYPES
+                            .iter()
+                            .map(|(name, _)| *name)
+                            .chain(["[int]", "map<int, int>"])
+                        {
                             labels.insert(ty.to_owned(), json!({ "label": ty, "kind": 7 }));
                         }
                         for (name, detail) in [
@@ -297,7 +308,11 @@ impl Server {
                         }
                         for symbol in document.analysis.visible_symbols(offset) {
                             let kind = match symbol.kind {
-                                SymbolKind::Actor | SymbolKind::Struct | SymbolKind::Enum => 7,
+                                SymbolKind::Actor
+                                | SymbolKind::Struct
+                                | SymbolKind::Enum
+                                | SymbolKind::TypeAlias => 7,
+                                SymbolKind::Const => 21,
                                 SymbolKind::EnumVariant => 20,
                                 SymbolKind::Handler | SymbolKind::Function => 3,
                                 _ => 6,

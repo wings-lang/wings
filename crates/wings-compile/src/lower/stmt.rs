@@ -30,6 +30,18 @@ impl Lowerer<'_> {
                 _ => return Err("unsupported string binary operator".into()),
             }
         }
+        if self.instructions[left].ty == ValueType::BytesRef
+            || self.instructions[right].ty == ValueType::BytesRef
+        {
+            self.retype_diverging(left, ValueType::BytesRef);
+            self.retype_diverging(right, ValueType::BytesRef);
+            return match operator {
+                BinaryOperator::Add => {
+                    self.push(ValueType::BytesRef, Operation::ConcatBytes(left, right))
+                }
+                _ => Err("unsupported bytes binary operator".into()),
+            };
+        }
         if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual) {
             let left_null = self.null_regs.contains(&left);
             let right_null = self.null_regs.contains(&right);
@@ -58,6 +70,11 @@ impl Lowerer<'_> {
             BinaryOperator::Multiply => Operation::Binary(Operator::Multiply, left, right),
             BinaryOperator::Divide => Operation::Binary(Operator::Divide, left, right),
             BinaryOperator::Remainder => Operation::Binary(Operator::Remainder, left, right),
+            BinaryOperator::BitAnd => Operation::Binary(Operator::BitAnd, left, right),
+            BinaryOperator::BitOr => Operation::Binary(Operator::BitOr, left, right),
+            BinaryOperator::BitXor => Operation::Binary(Operator::BitXor, left, right),
+            BinaryOperator::Shl => Operation::Binary(Operator::Shl, left, right),
+            BinaryOperator::Shr => Operation::Binary(Operator::Shr, left, right),
             BinaryOperator::Equal => Operation::Compare(Comparison::Equal, left, right),
             BinaryOperator::NotEqual => Operation::Compare(Comparison::NotEqual, left, right),
             BinaryOperator::Less => Operation::Compare(Comparison::Less, left, right),
@@ -422,6 +439,15 @@ impl Lowerer<'_> {
                         },
                     )?;
                     self.bindings.remove(&cursor_key);
+                }
+                Statement::ForMap {
+                    key,
+                    value,
+                    map,
+                    body,
+                    ..
+                } => {
+                    self.lower_for_map(key, value, map, body)?;
                 }
             }
         }

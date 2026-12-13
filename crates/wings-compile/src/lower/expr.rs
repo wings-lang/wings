@@ -5,9 +5,14 @@ impl Lowerer<'_> {
         if self.expression_depth == 256 {
             return Err("expanded expression depth exceeds 256".into());
         }
+        let prev_map_flags = self.expected_map_flags;
+        if let Ok((k, v)) = self.resolve_map_span(expression.span) {
+            self.expected_map_flags = Some(Self::map_flags(k, v));
+        }
         self.expression_depth += 1;
         let result = self.expression_inner(expression);
         self.expression_depth -= 1;
+        self.expected_map_flags = prev_map_flags;
         result
     }
 
@@ -70,7 +75,8 @@ impl Lowerer<'_> {
                     )
                 }
             }
-            ExprKind::Name(name) => Ok(self.bindings[&name.text]),
+            ExprKind::Name(name) => self.lower_name_expr(name),
+            ExprKind::Map(entries) => self.lower_map_literal(entries, expression.span),
             ExprKind::List { elements, tail } => {
                 let elem_vty = self.resolve_list_elem_span(expression.span)?;
                 let mut elem_regs = Vec::with_capacity(elements.len());
@@ -309,6 +315,13 @@ impl Lowerer<'_> {
                         ValueType::BytesRef,
                         Operation::ReplaceI64Be([recv, args[0], args[1]]),
                     ),
+                    (ValueType::BytesRef, "slice") => self.push(
+                        ValueType::BytesRef,
+                        Operation::BytesSlice([recv, args[0], args[1]]),
+                    ),
+                    (ValueType::MapRef, method_name) => {
+                        self.lower_map_method(recv, method_name, &args, expression.span)
+                    }
                     (ValueType::BytesRef, "to_str") => {
                         self.push(ValueType::StringRef, Operation::StringFromBytes(recv))
                     }

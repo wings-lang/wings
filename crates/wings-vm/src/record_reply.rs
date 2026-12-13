@@ -240,7 +240,7 @@ impl RecordReply {
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
                     ValueType::Int | ValueType::Bool | ValueType::Unit | ValueType::Pid => {}
-                    ValueType::RecordRef(_) | ValueType::RequestId => {
+                    ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
                         return Err("invalid record completion leaf type".into());
                     }
                 }
@@ -281,7 +281,10 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
                 let text = std::str::from_utf8(values).ok()?;
                 return Some(MessageValue::String(text));
             }
-            ValueType::TypedListRef(_) | ValueType::RecordRef(_) | ValueType::RequestId => {
+            ValueType::TypedListRef(_)
+            | ValueType::RecordRef(_)
+            | ValueType::RequestId
+            | ValueType::MapRef => {
                 return None;
             }
         };
@@ -340,7 +343,7 @@ impl PartialEq for RecordReply {
                         self.inner.payload.bytes.segment_slice(idx, left)
                             == other.inner.payload.bytes.segment_slice(idx, right)
                     }
-                    ValueType::RecordRef(_) | ValueType::RequestId => false,
+                    ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => false,
                 }
             })
     }
@@ -385,7 +388,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
                     return Err("record reply scalar leaf is invalid".into());
                 }
             }
-            ValueType::RecordRef(_) | ValueType::RequestId => {
+            ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
                 return Err("invalid record reply leaf type".into());
             }
         }

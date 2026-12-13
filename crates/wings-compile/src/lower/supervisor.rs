@@ -113,6 +113,8 @@ pub(super) fn lower_supervisor(
             opt_schemas: std::mem::take(&mut opt_schemas),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
+            map_types: Some(&analysis.map_types),
+            const_values: Some(&analysis.const_values),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             enums: Some(&enums),
@@ -154,6 +156,7 @@ pub(super) fn lower_supervisor(
         records: std::mem::take(&mut records),
         list_schemas: std::mem::take(&mut list_schemas),
         opt_schemas: std::mem::take(&mut opt_schemas),
+        const_values: Some(&analysis.const_values),
         enums: Some(&enums),
         ..Lowerer::default()
     };
@@ -246,6 +249,8 @@ pub(super) fn lower_supervisor(
             target_actors: Some(&analysis.target_actors),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
+            map_types: Some(&analysis.map_types),
+            const_values: Some(&analysis.const_values),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             functions: functions.clone(),

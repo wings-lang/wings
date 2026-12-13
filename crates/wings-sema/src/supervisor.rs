@@ -44,7 +44,7 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            if ty.contains_request_id() {
+            if ty.contains_request_id() || self.type_contains_map(&ty) {
                 self.error(
                     "T011",
                     format!("{ty} is not supported in supervisor constructor parameters"),
@@ -102,11 +102,34 @@ impl Checker {
             }
         };
 
-        let max_restarts = match &sup.max_restarts {
-            Some((_, expr)) => match expr.kind {
-                ExprKind::Integer(value) if (0..=MAX_SUPERVISOR_RESTARTS).contains(&value) => {
-                    value as u32
+        let eval_sup_int = |checker: &mut Checker, expr: &wings_syntax::ast::Expr| -> Option<i64> {
+            match &expr.kind {
+                ExprKind::Integer(value) => Some(*value),
+                ExprKind::Name(name) => {
+                    if let Some(&sym) = checker
+                        .const_symbols
+                        .get(&name.text)
+                        .filter(|_| checker.type_name_visible(&name.text))
+                    {
+                        checker.references.push(Reference {
+                            span: name.span,
+                            symbol: sym,
+                        });
+                        if let Some(crate::ConstValue::Int(v)) =
+                            checker.const_values.get(&name.text)
+                        {
+                            return Some(*v);
+                        }
+                    }
+                    None
                 }
+                _ => None,
+            }
+        };
+
+        let max_restarts = match &sup.max_restarts {
+            Some((_, expr)) => match eval_sup_int(self, expr) {
+                Some(value) if (0..=MAX_SUPERVISOR_RESTARTS).contains(&value) => value as u32,
                 _ => {
                     self.error(
                         "T022",
@@ -125,10 +148,8 @@ impl Checker {
         };
 
         let within_ms = match &sup.within {
-            Some((_, expr)) => match expr.kind {
-                ExprKind::Integer(value) if (1..=MAX_SUPERVISOR_WITHIN_MS).contains(&value) => {
-                    value as u64
-                }
+            Some((_, expr)) => match eval_sup_int(self, expr) {
+                Some(value) if (1..=MAX_SUPERVISOR_WITHIN_MS).contains(&value) => value as u64,
                 _ => {
                     self.error(
                         "T022",

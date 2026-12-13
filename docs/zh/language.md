@@ -140,25 +140,25 @@ actor SessionManager {
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
-| `int` | 64 位有符号整数（`i64`） | 加/减/乘/取负/除法溢出或除零均触发受管失败，不静默回绕 |
+| `int` | 64 位有符号整数（`i64`） | 加/减/乘/取负/除法溢出或除零均触发受管失败，不静默回绕；支持位运算 `&`、`\|`、`^`、`<<`、`>>`（移位量须在 `0..64`，右移保留符号位，越界触发受管失败） |
 | `bool` | 布尔值 `true` / `false` | 支持 `!`、短路 `&&` / `\|\|`、`==` / `!=` |
 | `()` | 单元值 `()` | 单向 handler 和单元表达式的结果类型 |
 | `str` | 不可变 UTF-8 字符串 | 单值 `0..=64 KiB`，支持字面量转义、插值 `f"..."`、`+` 拼接、内容相等比较、按 Unicode 标量值 `.len()` / `.at(i)` / `.slice(start, len)` |
-| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、`.slice(start, len)`、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
 | `[T]` | 不可变持久化泛型链表 | 支持标量、`str`、`bytes`、`struct`、`enum`、`T?` 及嵌套 `[[T]]`，提供 `[a, b, ..tail]`、`.is_empty()`、`.push(v)`、递归列表模式解构（`[]`、`[a, b, ..rest]`）与精确 GC 扫描；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（单值上限 1,024 节点、深度 16、64 KiB 字节；`[int]` 走最多 64 元素的标量快路径） |
+| `map<K, V>` | Actor 内不可变持久化映射 | 单值上限 1,024 项 / 64 KiB；键限 `int`、`str`、`pid`/`pid<A>`，值不可为可空类型或含 `req`；支持 `#{ k: v }`、`.len()`、`.contains(k)`、`.get(k) -> V?`、`.set(k, v)`、`.remove(k)` 与快照遍历 `for (k, v) in m`；首版仅限 Actor 内（不可跨 Actor 传输，不支持 `==`/`!=`） |
 | `struct` | 顶层共享或 Actor 内具名不可变记录 | 名义类型等价；每 Actor 最多 32 种 schema、每种最多 8 个字段；支持具名构造与 `Struct { field: v, ..base }` 更新 |
 | `enum` | 代数数据类型（单元、元组、具名变体） | 名义标签联合体，支持精确 GC 根追踪；通过 `Enum::Variant(...)` 构造并用 `match` 穷尽解构 |
 | `T?` | 通用可空类型 | 可包装任意值类型（含 `pid<Actor>?`、`int?`、`str?`、结构体、枚举）；接受 `null`，支持 `if let x = opt`、`match` 与短路 `opt ?? fallback` |
 | `pid` / `pid<Actor>` | 非空无类型 / 静态类型化进程引用 | 默认非空（可空句柄显式写 `pid<Actor>?`）；支持 `==` / `!=`；裸 `pid` 可存储、比较与监控，但不可作为消息目标 |
-| `req` | 请求能力句柄 | 由 `.ask` 返回，也作为 `on reply` 回调参数，支持 `.cancel()`。不可发送、比较或存入 Actor 状态和记录字段 |
+| `req` / `req?` | 请求能力句柄 | 由 `.ask` 返回，也作为 `on reply` 回调参数，支持幂等 `.cancel()`。允许直接状态字段 `state inflight: req? = null` 用于单在途请求关联；不可跨 Actor 发送，也不能存入结构体、枚举、列表或 Map |
 | `Reply<T>` / `ExitReason` | 内置请求回复与监控退出枚举 | `on reply` 接收 `Reply::Ok(T) \| Timeout \| Dead \| Failed \| Cancelled`；`on down` 回调接收 `ExitReason::Normal \| Failed \| Cancelled \| Killed` |
 
 ## 保留字与内置名称
 
-- **全局保留字**：`actor`、`struct`、`enum`、`pub`、`import`、`state`、`on`、`fn`、`let`、`var`、`if`、`else`、`while`、`for`、`in`、`match`、`return`、`break`、`continue`、`self`、`spawn`、`null`、`true`、`false`。这些词不能用作标识符。
-- **上下文语法**：`reply` 与 `down` 仅在 `on reply <handler>`、`on down <handler>` 中作为修饰词，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
-- **内置名称**：`int`、`bool`、`str`、`bytes`、`pid`、`req`、`Reply`、`ExitReason` 只在类型命名空间保留；`fail`、`gc`、`hostcall` 是保留的函数名。这些词仍可作为值名称，例如 `let gc = 0` 不改变 `gc()` 调用的含义。`.ask`、`.tell`、`.send_after`、`.monitor`、`.cancel` 等方法名不全局保留。
-- **规划中的声明**：`supervisor` 及策略字段将在声明式监督落地时只在对应语法位置生效。`async`、`await` 等不提前保留。
+- **全局保留字**：`actor`、`struct`、`enum`、`const`、`type`、`pub`、`import`、`state`、`on`、`fn`、`let`、`var`、`if`、`else`、`while`、`for`、`in`、`match`、`return`、`break`、`continue`、`self`、`spawn`、`null`、`true`、`false`。这些词不能用作标识符。
+- **上下文语法**：`reply` 与 `down` 仅在 `on reply <handler>`、`on down <handler>` 中作为修饰词，`supervisor` / `strategy` / `max_restarts` / `within` / `child` / `restart` 仅在声明式监督语法位置生效，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
+- **内置名称**：`int`、`bool`、`str`、`bytes`、`pid`、`req`、`map`、`Reply`、`ExitReason` 只在类型命名空间保留；`fail`、`gc`、`hostcall` 是保留的函数名。这些词仍可作为值名称，例如 `let gc = 0` 不改变 `gc()` 调用的含义。`.ask`、`.tell`、`.send_after`、`.monitor`、`.cancel` 等方法名不全局保留。
 
 ## 状态、函数与控制流
 
@@ -167,11 +167,13 @@ actor SessionManager {
 - **受管函数与有界递归**：支持顶层 `fn` / `pub fn` 与 Actor 内 `fn`，只访问参数、局部绑定与其他 `fn`（不直接读写 `state`），支持直接递归与互递归。每次调用前校验剩余原生栈空间与执行步数预算，并维护跨帧精确 GC 根链。
 - **同名字段简写**：`Point { x, y, ..base }` 读取当前作用域的 `x`、`y` 绑定，其余字段沿用 `base`。
 - **时间字面量**：`10ms`、`2s`、`1m` 和 `1h` 在编译期转换为带溢出检查的毫秒 `int` 常量，可用于定时器、请求超时及其他接受 `int` 的位置。
-- **遍历**：`for item in items { ... }` 遍历不可变泛型列表 `[T]`，不分配迭代器。整数区间 `start..end` 不含终点，`start..=end` 包含终点。这两类循环都保留 safepoint。
+- **编译期常量与透明类型别名**：顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开；两者均遵守 `pub` / `import` 可见性规则。
+- **运算符优先级**：从高到低为：一元 `!` / `-` > `* / %` > `+ -` > `<< >>` > `&` > `^` > `|` > 非链式比较（`== != < <= > >=`）> `&&` > `||` > `??` > `|>`。嵌套泛型闭合 `>>`（如 `map<int, pid<Worker>>`、`Reply<pid<Worker>>`）自动拆分解析。
+- **遍历**：`for item in items { ... }` 遍历不可变泛型列表 `[T]` 且不分配迭代器，`for (k, v) in entries { ... }` 遍历进入循环时的 `map<K, V>` 快照（不保证顺序），`start..end` / `start..=end` 遍历左闭右开与闭区间整数范围；均保留循环 safepoint。
 - **模式匹配与可空收窄**：`match value { pattern => expr, ... }` 支持整数、布尔、字符串字面量、嵌套 `enum` 变体解构（`Outer::Wrap(Inner::Val(0))` / `Enum::Var(field: pat)`）、可空 `T?`（`null` 与绑定）、递归列表模式（`[]`、`[a, b, ..rest]`、`[a]`）、或模式（`A(x) | B(x)`）、纯布尔守卫（`pat if cond => ...`），以及兜底模式 `_`。匹配必须在不依赖带守卫分支的前提下覆盖所有输入；`bool`、`enum`（含按变体聚合的嵌套模式）、`T?` 与列表均可在无 `_` 时实现穷尽，不可达分支会报错。`if let <pattern> = expr { ... }` 支持任意模式（包括 `T?`、枚举、列表与或模式），`opt ?? fallback` 提供短路空值合并。
 - **提前退出与守卫绑定**：`return expr` 通过正常提交路径退出当前 `fn` 或 handler（裸 `return` 后换行表示返回 `()`，跨行返回值写成 `return ( ... )`）。循环内支持 `break` 跳出最内层循环、`continue` 进入下一轮（区间与列表游标均安全推进并经过 safepoint）。`let <pattern> = expr else { ... }` 将匹配成功后的绑定引入后续作用域，且 `else` 块必须在所有路径上发散（`return`、`break`、`continue` 或 `fail`）。
 - **受管失败**：`fail()` 和 `fail("消息")` 具有发散 never 类型（`!`），可用于任意产生值的分支（如 `if`/`match` 分支或 `??` 右侧），触发受管错误并保留已提交状态与已发出副作用。
-- **跨文件模块**：顶层 `struct`、`enum`、`actor`、`fn` 默认仅当前文件可见，标记 `pub` 后可被其他文件通过 `import "./path" { ItemA, ItemB }` 显式导入。`wings-compile check` / `build` / `build-app` 按拓扑顺序解析模块，拦截循环导入（`M003`）与私有/缺失导入（`M004`/`M005`），并将可达 Actor 统一打包。加载预算为导入深度 64、最多 1,024 个模块、源码总量 32 MiB；超限时在导入方文件与 span 报告 `M009`（入口自身超限则归因于入口文件）。
+- **跨文件模块**：顶层 `struct`、`enum`、`actor`、`supervisor`、`fn`、`const`、`type` 默认仅当前文件可见，标记 `pub` 后可被其他文件通过 `import "./path" { ItemA, ItemB }` 显式导入。`wings-compile check` / `build` / `build-app` 按拓扑顺序解析模块，拦截循环导入（`M003`）与私有/缺失导入（`M004`/`M005`），并将可达 Actor 统一打包。加载预算为导入深度 64、最多 1,024 个模块、源码总量 32 MiB；超限时在导入方文件与 span 报告 `M009`（入口自身超限则归因于入口文件）。
 - **编辑器重命名**：`wings-lsp` 要求当前文件无诊断；如果修改会引入错误或使引用指向其他声明，则拒绝重命名。重命名字段简写引用的变量时，自动展开为 `field: new_name`。
 
 ## 消息、定时器与监控语义
@@ -292,22 +294,16 @@ actor SessionManager {
 3. **泛型不可变列表 `[T]`（已落地）**：
    - Actor 内与跨 Actor 的泛型不可变列表 `[T]`（含 `[str]`、`[Struct]`、`[Enum]`、`[T?]`、`[[T]]`）均已落地，支持精确 GC 扫描与有界跨进程序列化。
 
-### 目标语法对照示例（重写 `SessionService`）
+### 单在途请求会话示例（`examples/session-single-inflight.wings`）
 
-使用上述 `0.1` 语法重写本页顶部的会话服务示例（对比当前 `0.0.x` 实现）：
+以下可执行示例（源自 [`examples/session-single-inflight.wings`](../../examples/session-single-inflight.wings)）组合了 `pub const`、参数化 `spawn`、`req?` 状态、`let ... else`、回调上下文 `then: step_done(cmd.session_id)`、幂等 `.cancel()` 与 `on down`：
 
 ```wings
+pub const STEP_TIMEOUT = 500ms
+
 pub struct SessionCommand {
   session_id: int,
   prompt: str,
-}
-
-pub struct SessionStatus {
-  alive: bool,
-  turns: int,
-  restarts: int,
-  ticks: int,
-  last_reply: str,
 }
 
 pub actor SessionWorker(owner: pid<SessionManager>) {
@@ -315,9 +311,7 @@ pub actor SessionWorker(owner: pid<SessionManager>) {
   state turns = 0
 
   on step(cmd: SessionCommand) -> str {
-    if cmd.prompt == "boom" {
-      fail("boom requested")
-    }
+    if cmd.prompt == "boom" { fail("boom requested") }
     turns += 1
     f"s{cmd.session_id}#{turns}:{cmd.prompt}"
   }
@@ -325,71 +319,58 @@ pub actor SessionWorker(owner: pid<SessionManager>) {
 
 pub actor SessionManager {
   state worker: pid<SessionWorker>? = null
-  state turns = 0
-  state restarts = 0
-  state ticks = 0
+  state inflight: req? = null
   state last_reply = "idle"
 
   on boot -> bool {
-    if worker == null {
-      let w = spawn(SessionWorker, self)
-      worker = w
-      w.monitor(on_worker_down)
-      send_after(10ms, heartbeat(1))
-    }
+    if worker != null { return false }
+    let child = spawn SessionWorker(self)
+    child.monitor(worker_down)
+    worker = child
     true
   }
 
-  on heartbeat(delta: int) {
-    ticks += delta
-  }
-
   on dispatch(cmd: SessionCommand) -> bool {
-    if let w = worker {
-      w.ask(step(cmd), timeout: 500ms, then: on_step_done);
-      true
-    } else {
-      false
+    let target = worker else { return false }
+    if inflight != null { return false }
+    inflight = target.ask(
+      step(cmd),
+      timeout: STEP_TIMEOUT,
+      then: step_done(cmd.session_id)
+    )
+    true
+  }
+
+  on cancel_inflight {
+    let pending = inflight else { return }
+    pending.cancel()
+    inflight = null
+    last_reply = "cancel_requested"
+  }
+
+  on reply step_done(id: req, session_id: int, res: Reply<str>) {
+    let current = inflight else { return }
+    if id != current { return }
+    inflight = null
+    last_reply = match res {
+      Reply::Ok(text) => f"[{session_id}] {text}"
+      Reply::Timeout => "err:timeout"
+      Reply::Cancelled => "err:cancelled"
+      Reply::Dead => "err:dead"
+      Reply::Failed(_) => "err:failed"
     }
   }
 
-  on reply on_step_done(id: req, res: Reply<str>) {
-    match res {
-      Reply::Ok(text) => {
-        turns += 1
-        last_reply = text
-      }
-      Reply::Timeout => { last_reply = "err:timeout" }
-      Reply::Cancelled => { last_reply = "err:cancelled" }
-      Reply::Dead => { last_reply = "err:dead" }
-      Reply::Failed(_) => { last_reply = "err:failed" }
-    }
+  on down worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+    let current = worker else { return }
+    if dead != current { return }
+    worker = null
+    inflight = null
+    if let ExitReason::Normal = reason { return }
+    last_reply = "err:worker_down"
   }
 
-  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
-    if let current = worker {
-      if current == dead {
-        worker = null
-        match reason {
-          ExitReason::Normal => {}
-          _ => {
-            restarts += 1
-            let next = spawn(SessionWorker, self)
-            worker = next
-            next.monitor(on_worker_down)
-          }
-        }
-      }
-    }
-  }
-
-  on status -> SessionStatus => SessionStatus {
-    alive: worker != null,
-    turns,
-    restarts,
-    ticks,
-    last_reply,
-  }
+  on status -> str => last_reply
 }
 ```
 
@@ -400,6 +381,6 @@ pub actor SessionManager {
 | 阶段 | 对应里程碑 | 主要涉及 Crate | 当前状态与验收标准 |
 |---|---|---|---|
 | Phase 1 | `0.1-alpha` | 前端、编译器与运行时 | **已完成** — `fail` 发散 never 类型（`!`）可用于产生值的分支，并保留状态回滚与已发副作用 |
-| Phase 2 | `0.1-beta` | 全编译链 + `wings-abi`、`wings-vm` | **已完成** — `enum` 精确 GC 根扫描、`match` 穷尽性检查、非空 `pid<Actor>` / 可空 `T?`（`if let`/`??`）及 `Reply<T>` / `ExitReason` 全示例迁移 |
-| Phase 3 | M1 | `wings-source`、`wings-syntax`、`wings-sema`、`wings-compile`、`wings-lsp` | **已完成** — 多文件 `import` / `pub` 拓扑编译、循环依赖与可见性检查，以及 `build-app` 多文件打包 |
-| Phase 4 | M2 | 全编译链 + `wings-abi`、`wings-vm` | **规划中** — 参数化 `spawn` 边界记账、声明式 `supervisor` 树有界重启验证、`[T]` 精确 GC 与跨消息编解码 |
+| Phase 2 | `0.1-beta` | 全编译链 + `wings-abi`、`wings-vm` | **已完成** — `enum` 精确 GC 根扫描、`match` 穷尽性检查（递归列表、或模式、守卫）、非空 `pid<Actor>` / 可空 `T?`（`if let`/`??`/`let ... else`）、`return`/`break`/`continue`、`req?` 与回调上下文，以及 `Reply<T>` / `ExitReason` |
+| Phase 3 | M1 | `wings-source`、`wings-syntax`、`wings-sema`、`wings-compile`、`wings-lsp` | **已完成** — 多文件 `import` / `pub` 拓扑编译（含 `pub const`、`pub type`）、循环依赖与可见性检查，以及 `build-app` 多文件打包 |
+| Phase 4 | M2 | 全编译链 + `wings-abi`、`wings-vm` | **已完成** — 参数化 `spawn` 边界记账、声明式 `supervisor` 树有界重启、跨 Actor `[T]`、Actor 内持久 `map<K, V>`、`bytes.slice`/`+` 与有界 `int` 位运算 |

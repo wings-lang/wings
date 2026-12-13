@@ -14,6 +14,7 @@ use wings_artifact::{FORMAT_VERSION, Handler, Manifest};
 use crate::module::ModuleData;
 use crate::*;
 
+mod batch7_runtime;
 mod bytes_replies;
 mod list_replies;
 mod named_record_replies;

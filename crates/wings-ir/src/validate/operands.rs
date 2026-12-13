@@ -12,6 +12,7 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::TailRefs(value)
         | Operation::IsEmptyInts(value)
         | Operation::BytesLen(value)
+        | Operation::MapLen(value)
         | Operation::StringFromBytes(value)
         | Operation::StringBytes(value)
         | Operation::StringLen(value)
@@ -29,14 +30,21 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::Compare(_, left, right)
         | Operation::FillBytes(left, right)
         | Operation::ConcatStrings(left, right)
+        | Operation::ConcatBytes(left, right)
         | Operation::EqualStrings(left, right)
         | Operation::ByteAt(left, right)
         | Operation::ReadI64Be(left, right)
+        | Operation::MapContains(left, right)
+        | Operation::MapGet(left, right)
+        | Operation::MapRemove(left, right)
+        | Operation::MapKeyAt(left, right)
+        | Operation::MapValAt(left, right)
         | Operation::PrependInt(left, right)
         | Operation::PrependRef(left, right) => ([Some(left), Some(right)], &[], &[]),
-        Operation::ReplaceByte(ref arguments) | Operation::ReplaceI64Be(ref arguments) => {
-            ([None, None], arguments.as_slice(), &[])
-        }
+        Operation::ReplaceByte(ref arguments)
+        | Operation::ReplaceI64Be(ref arguments)
+        | Operation::BytesSlice(ref arguments)
+        | Operation::MapSet(ref arguments) => ([None, None], arguments.as_slice(), &[]),
         Operation::StringSlice(ref arguments) => ([None, None], arguments.as_slice(), &[]),
         Operation::SendSelf { ref arguments, .. }
         | Operation::SpawnSelf { ref arguments }

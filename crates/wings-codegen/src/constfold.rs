@@ -49,6 +49,11 @@ pub(crate) fn fold_constants(function: &mut Function) {
                             None
                         }
                     }
+                    Operator::BitAnd => Some(lv & rv),
+                    Operator::BitOr => Some(lv | rv),
+                    Operator::BitXor => Some(lv ^ rv),
+                    Operator::Shl => (0..64).contains(&rv).then(|| lv.wrapping_shl(rv as u32)),
+                    Operator::Shr => (0..64).contains(&rv).then(|| lv.wrapping_shr(rv as u32)),
                 },
                 _ => None,
             },

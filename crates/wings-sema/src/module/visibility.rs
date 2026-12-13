@@ -5,8 +5,8 @@ use wings_source::Diagnostic;
 use wings_syntax::ast::Program;
 
 use crate::module_support::{
-    collect_actor_sig_deps, collect_enum_deps, collect_function_sig_deps, collect_struct_deps,
-    collect_supervisor_sig_deps,
+    collect_actor_sig_deps, collect_const_deps, collect_enum_deps, collect_function_sig_deps,
+    collect_struct_deps, collect_supervisor_sig_deps, collect_type_alias_deps,
 };
 use crate::source_map::ProgramSources;
 
@@ -19,6 +19,8 @@ pub(super) fn build_visible_program(
 ) -> Option<(Program, HashSet<String>, ProgramSources)> {
     let mut program = Program {
         imports: module.parsed.program.imports.clone(),
+        consts: module.parsed.program.consts.clone(),
+        type_aliases: module.parsed.program.type_aliases.clone(),
         structs: module.parsed.program.structs.clone(),
         enums: module.parsed.program.enums.clone(),
         functions: module.parsed.program.functions.clone(),
@@ -28,6 +30,13 @@ pub(super) fn build_visible_program(
     let mut sources = ProgramSources::local(&program, module.source);
 
     let mut seen_imports: HashSet<String> = HashSet::new();
+    let mut imported_const_names: HashSet<String> =
+        program.consts.iter().map(|c| c.name.text.clone()).collect();
+    let mut imported_type_alias_names: HashSet<String> = program
+        .type_aliases
+        .iter()
+        .map(|t| t.name.text.clone())
+        .collect();
     let mut imported_struct_names: HashSet<String> = program
         .structs
         .iter()
@@ -128,6 +137,22 @@ pub(super) fn build_visible_program(
                 continue;
             }
             match kind {
+                ExportKind::Const(idx) => {
+                    let decl = &target.parsed.program.consts[idx];
+                    if imported_const_names.insert(decl.name.text.clone()) {
+                        collect_const_deps(decl, target_path, &mut transitive_queue);
+                        program.consts.push(decl.clone());
+                        sources.consts.push(target.source);
+                    }
+                }
+                ExportKind::TypeAlias(idx) => {
+                    let decl = &target.parsed.program.type_aliases[idx];
+                    if imported_type_alias_names.insert(decl.name.text.clone()) {
+                        collect_type_alias_deps(decl, target_path, &mut transitive_queue);
+                        program.type_aliases.push(decl.clone());
+                        sources.type_aliases.push(target.source);
+                    }
+                }
                 ExportKind::Struct(idx) => {
                     let decl = &target.parsed.program.structs[idx];
                     if imported_struct_names.insert(decl.name.text.clone()) {
@@ -180,6 +205,8 @@ pub(super) fn build_visible_program(
     while let Some((origin_path, type_name)) = transitive_queue.pop() {
         if imported_struct_names.contains(&type_name)
             || imported_enum_names.contains(&type_name)
+            || imported_const_names.contains(&type_name)
+            || imported_type_alias_names.contains(&type_name)
             || imported_actor_names.contains(&type_name)
         {
             continue;
@@ -189,6 +216,24 @@ pub(super) fn build_visible_program(
         {
             let owner = &all_modules[&owner_path];
             match kind {
+                ExportKind::Const(idx) => {
+                    let decl = &owner.parsed.program.consts[idx];
+                    if imported_const_names.insert(decl.name.text.clone()) {
+                        layout_only_names.insert(decl.name.text.clone());
+                        collect_const_deps(decl, &owner_path, &mut transitive_queue);
+                        program.consts.push(decl.clone());
+                        sources.consts.push(owner.source);
+                    }
+                }
+                ExportKind::TypeAlias(idx) => {
+                    let decl = &owner.parsed.program.type_aliases[idx];
+                    if imported_type_alias_names.insert(decl.name.text.clone()) {
+                        layout_only_names.insert(decl.name.text.clone());
+                        collect_type_alias_deps(decl, &owner_path, &mut transitive_queue);
+                        program.type_aliases.push(decl.clone());
+                        sources.type_aliases.push(owner.source);
+                    }
+                }
                 ExportKind::Struct(idx) => {
                     let decl = &owner.parsed.program.structs[idx];
                     if imported_struct_names.insert(decl.name.text.clone()) {

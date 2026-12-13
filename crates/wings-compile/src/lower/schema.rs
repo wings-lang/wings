@@ -25,6 +25,7 @@ pub(super) fn value_type_key(ty: ValueType) -> String {
         ValueType::Pid => "pid".into(),
         ValueType::RequestId => "req".into(),
         ValueType::RecordRef(idx) => format!("rec{idx}"),
+        ValueType::MapRef => "map".into(),
     }
 }
 
@@ -466,6 +467,7 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::Bool => Ok(ValueType::Bool),
         Type::Unit => Ok(ValueType::Unit),
         Type::EmptyList => Ok(ValueType::ListRef),
+        Type::EmptyMap | Type::Map(_, _) => Ok(ValueType::MapRef),
         Type::List(inner) => {
             if matches!(inner.as_ref(), Type::Int | Type::Unknown) {
                 Ok(ValueType::ListRef)

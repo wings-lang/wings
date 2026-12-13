@@ -242,12 +242,27 @@ pub(super) fn emit_pure_scalar(
                         builder.ins().srem(left, right)
                     }
                 }
+                Operator::BitAnd => builder.ins().band(left, right),
+                Operator::BitOr => builder.ins().bor(left, right),
+                Operator::BitXor => builder.ins().bxor(left, right),
+                Operator::Shl | Operator::Shr => {
+                    let invalid =
+                        builder
+                            .ins()
+                            .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, right, 64);
+                    fail_if_to(builder, invalid, STATUS_OVERFLOW, exit);
+                    if matches!(operator, Operator::Shl) {
+                        builder.ins().ishl(left, right)
+                    } else {
+                        builder.ins().sshr(left, right)
+                    }
+                }
                 _ => {
                     let (result, overflow) = match operator {
                         Operator::Add => builder.ins().sadd_overflow(left, right),
                         Operator::Subtract => builder.ins().ssub_overflow(left, right),
                         Operator::Multiply => builder.ins().smul_overflow(left, right),
-                        Operator::Divide | Operator::Remainder => unreachable!(),
+                        _ => unreachable!(),
                     };
                     fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
                     result

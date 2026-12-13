@@ -1,6 +1,8 @@
 mod gc;
 #[cfg(test)]
 mod gc_tests;
+pub(crate) mod map;
+mod map_storage;
 mod nursery;
 mod ops;
 mod roots;
@@ -9,14 +11,16 @@ mod string_in_place;
 #[cfg(test)]
 mod tests;
 
-use std::alloc::{Layout, alloc};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
+use map::release_map_nodes;
+use map_storage::MapStorage;
+pub(crate) use map_storage::{PreparedMap, StoredMap};
 #[cfg(test)]
 use storage::OVERFLOW_FIELD_BYTES;
-use storage::{BufferStorage, OverflowPool, SlotExtraHandle};
+use storage::{BufferStorage, OverflowPool, SlotExtraHandle, allocate_array};
 
 const MAX_FIELDS: usize = 8;
 const INLINE_RECORD_FIELDS: usize = 2;
@@ -27,6 +31,7 @@ const WORK_CHUNK: usize = 16;
 const SPARE_BUFFER_SLOTS: usize = 4;
 const BYTES_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_BYTES;
 const STRING_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_STRING;
+pub(crate) const MAP_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_MAP;
 pub(crate) const MAX_BYTES: usize = 65536;
 pub(crate) const SHARED_BYTES_THRESHOLD: usize = 256;
 static NEXT_HEAP: AtomicU64 = AtomicU64::new(1);
@@ -248,6 +253,8 @@ pub struct RecordHeap {
     buffers: BufferStorage,
     spare_buffers: Vec<StoredBuffer>,
     buffer_bytes: u64,
+    maps: MapStorage,
+    map_bytes: u64,
     layout_count: usize,
     min_capacity: usize,
     max_capacity: usize,
@@ -263,7 +270,7 @@ pub struct RecordHeap {
 
 impl Drop for RecordHeap {
     fn drop(&mut self) {
-        let mut total = u64::from(self.table_charged_bytes) + self.buffer_bytes;
+        let mut total = u64::from(self.table_charged_bytes) + self.buffer_bytes + self.map_bytes;
         for spare in &self.spare_buffers {
             total += u64::from(spare.charged_bytes);
         }
@@ -403,6 +410,7 @@ pub(crate) struct Collection {
     before: usize,
     retained: usize,
     mark_bits: [u64; MARK_BITMAP_WORDS],
+    map_trace: Option<(u32, usize)>,
 }
 
 #[cfg(test)]
@@ -493,6 +501,8 @@ impl RecordHeap {
             buffers: BufferStorage::Empty,
             spare_buffers: Vec::new(),
             buffer_bytes: 0,
+            maps: MapStorage::Empty,
+            map_bytes: 0,
             layout_count: 0,
             min_capacity: initial_capacity,
             max_capacity,
@@ -551,6 +561,8 @@ impl RecordHeap {
             buffers: BufferStorage::Empty,
             spare_buffers: Vec::new(),
             buffer_bytes: 0,
+            maps: MapStorage::Empty,
+            map_bytes: 0,
             layout_count,
             min_capacity: initial_capacity,
             max_capacity,
@@ -578,21 +590,6 @@ impl RecordHeap {
             index,
         }
     }
-}
-
-fn allocate_array<Value: Copy>(length: usize, value: Value) -> Result<Box<[Value]>, String> {
-    let layout = Layout::array::<Value>(length).map_err(|error| error.to_string())?;
-    if layout.size() == 0 {
-        return Err("record storage must have a nonzero allocation size".into());
-    }
-    let pointer = unsafe { alloc(layout) }.cast::<Value>();
-    if pointer.is_null() {
-        return Err("record storage allocation failed".into());
-    }
-    for index in 0..length {
-        unsafe { pointer.add(index).write(value) };
-    }
-    Ok(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length)) })
 }
 
 fn next_identity() -> Result<u64, String> {

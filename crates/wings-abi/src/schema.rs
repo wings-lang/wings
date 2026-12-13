@@ -47,6 +47,9 @@ pub fn expand_record_schema(
                 if *ty == ValueType::RequestId {
                     return Err("record reply cannot contain RequestId capabilities".into());
                 }
+                if *ty == ValueType::MapRef {
+                    return Err("record reply cannot contain map values".into());
+                }
                 expansion.fields[expansion.count] = *ty;
                 expansion.count += 1;
             }
@@ -233,4 +236,34 @@ pub fn validate_records_and_lists(
         )?;
     }
     Ok(())
+}
+
+pub fn type_contains_map(
+    ty: ValueType,
+    records: &[RecordSchema],
+    list_schemas: &[ValueType],
+) -> bool {
+    fn visit(
+        ty: ValueType,
+        records: &[RecordSchema],
+        list_schemas: &[ValueType],
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_LIST_DEPTH * 2 {
+            return true;
+        }
+        match ty {
+            ValueType::MapRef => true,
+            ValueType::RecordRef(idx) => records.get(usize::from(idx)).is_some_and(|r| {
+                r.fields
+                    .iter()
+                    .any(|(_, f)| visit(*f, records, list_schemas, depth + 1))
+            }),
+            ValueType::TypedListRef(idx) => list_schemas
+                .get(usize::from(idx))
+                .is_some_and(|elem| visit(*elem, records, list_schemas, depth + 1)),
+            _ => false,
+        }
+    }
+    visit(ty, records, list_schemas, 0)
 }

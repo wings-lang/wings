@@ -72,20 +72,23 @@ impl Program {
                 }
             }
         }
+        let has_map =
+            |ty: ValueType| wings_abi::type_contains_map(ty, &self.records, &self.list_schemas);
         if bad_type(self.state)
             || self.init_parameters.len() > MAX_PARAMETERS
             || self.init_parameters.iter().any(|(_, ty)| {
                 matches!(ty, ValueType::RecordRef(_))
                     || *ty == ValueType::RequestId
                     || bad_type(*ty)
+                    || has_map(*ty)
             })
             || self.handlers.iter().any(|handler| {
-                handler
-                    .parameters
-                    .iter()
-                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty))
-                    || handler.reply.is_some_and(bad_type)
-                    || handler.completion.is_some_and(bad_type)
+                handler.parameters.iter().any(|(_, ty)| {
+                    matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty) || has_map(*ty)
+                }) || handler.reply.is_some_and(|ty| bad_type(ty) || has_map(ty))
+                    || handler
+                        .completion
+                        .is_some_and(|ty| bad_type(ty) || has_map(ty))
             })
         {
             return Err("named records cannot be message parameters".into());

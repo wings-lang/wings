@@ -10,8 +10,8 @@ pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 mod preflight;
 mod supervisor;
 
-pub const FORMAT_VERSION: u32 = 6;
-pub const BUNDLE_FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
+pub const BUNDLE_FORMAT_VERSION: u32 = 7;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -242,20 +242,25 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
         wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
         let bad_list = |ty: ValueType| matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= self.list_schemas.len());
+        let has_map =
+            |ty: ValueType| wings_abi::type_contains_map(ty, &self.records, &self.list_schemas);
         if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
             || bad_list(self.state)
             || self.init_parameters.iter().any(|(_, ty)| {
-                matches!(ty, ValueType::RecordRef(_)) || *ty == ValueType::RequestId || bad_list(*ty)
+                matches!(ty, ValueType::RecordRef(_))
+                    || *ty == ValueType::RequestId
+                    || bad_list(*ty)
+                    || has_map(*ty)
             })
             || self.handlers.iter().any(|handler| {
                 handler
                     .parameters
                     .iter()
-                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_list(*ty))
+                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_list(*ty) || has_map(*ty))
                     || matches!(handler.reply, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
-                    || handler.reply.is_some_and(bad_list)
+                    || handler.reply.is_some_and(|ty| bad_list(ty) || has_map(ty))
                     || matches!(handler.completion, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
-                    || handler.completion.is_some_and(bad_list)
+                    || handler.completion.is_some_and(|ty| bad_list(ty) || has_map(ty))
             })
         {
             return Err(

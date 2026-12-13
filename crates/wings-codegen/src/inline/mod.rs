@@ -254,6 +254,18 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::ReplaceI64Be([source, index, value]) => {
             Operation::ReplaceI64Be([map[source], map[index], map[value]])
         }
+        Operation::BytesSlice([value, start, len]) => {
+            Operation::BytesSlice([map[value], map[start], map[len]])
+        }
+        Operation::ConcatBytes(left, right) => Operation::ConcatBytes(map[left], map[right]),
+        Operation::MapEmpty(flags) => Operation::MapEmpty(flags),
+        Operation::MapLen(m) => Operation::MapLen(map[m]),
+        Operation::MapContains(m, k) => Operation::MapContains(map[m], map[k]),
+        Operation::MapGet(m, k) => Operation::MapGet(map[m], map[k]),
+        Operation::MapSet([m, k, v]) => Operation::MapSet([map[m], map[k], map[v]]),
+        Operation::MapRemove(m, k) => Operation::MapRemove(map[m], map[k]),
+        Operation::MapKeyAt(m, i) => Operation::MapKeyAt(map[m], map[i]),
+        Operation::MapValAt(m, i) => Operation::MapValAt(map[m], map[i]),
         Operation::StringFromBytes(value) => Operation::StringFromBytes(map[value]),
         Operation::StringBytes(value) => Operation::StringBytes(map[value]),
         Operation::StringLen(value) => Operation::StringLen(map[value]),

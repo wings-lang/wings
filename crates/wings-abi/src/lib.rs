@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 37;
+pub const SCALAR_ABI_VERSION: u32 = 38;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -22,6 +22,7 @@ pub const HEAP_LAYOUT_EMPTY_LIST: u16 = 0;
 pub const HEAP_LAYOUT_CONS_LIST: u16 = 1;
 pub const HEAP_LAYOUT_CONS_REF_LIST: u16 = 2;
 pub const HEAP_LAYOUT_NAMED_BASE: u16 = 3;
+pub const HEAP_LAYOUT_MAP: u16 = u16::MAX - 2;
 pub const HEAP_LAYOUT_STRING: u16 = u16::MAX - 1;
 pub const HEAP_LAYOUT_BYTES: u16 = u16::MAX;
 pub const STATUS_OK: u32 = 0;
@@ -90,6 +91,16 @@ pub const HEAP_FAIL_MESSAGE: u32 = 28;
 pub const HEAP_PREPEND_REF: u32 = 29;
 pub const HEAP_HEAD_REF: u32 = 30;
 pub const HEAP_TAIL_REFS: u32 = 31;
+pub const HEAP_BYTES_SLICE: u32 = 32;
+pub const HEAP_CONCAT_BYTES: u32 = 33;
+pub const HEAP_MAP_EMPTY: u32 = 34;
+pub const HEAP_MAP_LEN: u32 = 35;
+pub const HEAP_MAP_CONTAINS: u32 = 36;
+pub const HEAP_MAP_GET: u32 = 37;
+pub const HEAP_MAP_SET: u32 = 38;
+pub const HEAP_MAP_REMOVE: u32 = 39;
+pub const HEAP_MAP_KEY_AT: u32 = 40;
+pub const HEAP_MAP_VAL_AT: u32 = 41;
 pub const MAX_FAULT_MESSAGE_BYTES: usize = 256;
 pub const MAX_FORMAT_PIECES: usize = 16;
 pub const FORMAT_PIECE_LITERAL: u64 = 0;
@@ -114,6 +125,7 @@ pub enum ValueType {
     BytesRef,
     StringRef,
     RecordRef(u16),
+    MapRef,
     Pid,
     RequestId,
 }
@@ -129,6 +141,7 @@ impl ValueType {
             | Self::BytesRef
             | Self::StringRef
             | Self::RecordRef(_)
+            | Self::MapRef
             | Self::Pid
             | Self::RequestId => false,
         }
@@ -142,6 +155,7 @@ impl ValueType {
                 | Self::BytesRef
                 | Self::StringRef
                 | Self::RecordRef(_)
+                | Self::MapRef
         )
     }
 
@@ -150,7 +164,7 @@ impl ValueType {
     }
 
     pub fn is_supported_reply(self) -> bool {
-        !matches!(self, Self::RequestId)
+        !matches!(self, Self::RequestId | Self::MapRef)
     }
 }
 

@@ -140,25 +140,25 @@ actor SessionManager {
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `int` | 64-bit signed integer (`i64`) | Checked add/sub/mul/neg/div/rem; overflow or division by zero triggers a managed fault rather than wrapping |
+| `int` | 64-bit signed integer (`i64`) | Checked add/sub/mul/neg/div/rem; bitwise `&`, `\|`, `^`, `<<`, `>>` (shifts require `0..64`, `>>` is arithmetic/sign-extending); overflow, division by zero, or out-of-range shift triggers a managed fault |
 | `bool` | Boolean `true` / `false` | Supports `!`, short-circuit `&&` / `\|\|`, and `==` / `!=` |
 | `()` | Unit value `()` | Result type of one-way handlers and unit expressions |
 | `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, and Unicode scalar `.len()` / `.at(i)` / `.slice(start, len)` |
-| `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, `.slice(start, len)`, `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
 | `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, `.push(v)`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
+| `map<K, V>` | Actor-local immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable or contain `req`; supports `#{ k: v }`, `.len()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; actor-local only (not cross-actor serializable, not comparable with `==`/`!=`) |
 | `struct` | Top-level shared or actor-local record | Nominal typing; up to 32 schemas per actor and 8 fields per schema; supports named literals and `Struct { field: v, ..base }` functional updates |
 | `enum` | Algebraic data type (unit, tuple, named variants) | Nominal tagged union with exact GC root tracking; constructed via `Enum::Variant(...)` and destructured exhaustively with `match` |
 | `T?` | Nullable optional value | Wraps any value type (including `pid<Actor>?`, `int?`, `str?`, structs, enums); accepts `null` and narrows via `if let x = opt`, `match`, or short-circuit `opt ?? fallback` |
 | `pid` / `pid<Actor>` | Non-null untyped / statically typed process handle | Non-null by default (use `pid<Actor>?` for nullable handles); supports `==` / `!=`; a bare `pid` can be stored, compared and monitored but never messaged |
-| `req` | Request capability | Returned by `.ask`, passed to `on reply` handlers, and supports `.cancel()`. Cannot be sent, compared, or stored in actor state or record fields |
+| `req` / `req?` | Request capability | Returned by `.ask`, passed to `on reply` handlers, and supports idempotent `.cancel()`. Direct `state inflight: req? = null` is allowed for single-inflight tracking; `req` cannot be sent across actors or stored inside structs, enums, lists, or maps |
 | `Reply<T>` / `ExitReason` | Built-in completion & monitor enums | `Reply::Ok(T) \| Timeout \| Dead \| Failed \| Cancelled` for `on reply`; `ExitReason::Normal \| Failed \| Cancelled \| Killed` for `on down` callbacks |
 
 ## Reserved Words and Names
 
-- **Hard keywords**: `actor`, `struct`, `enum`, `pub`, `import`, `state`, `on`, `fn`, `let`, `var`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `self`, `spawn`, `null`, `true`, `false`. They cannot be identifiers.
-- **Contextual syntax**: `reply` and `down` are modifiers in `on reply <handler>` and `on down <handler>`, but are otherwise valid identifiers. `timeout:` and `then:` are labels in `.ask`, not global keywords. `_` is a discard or wildcard, not a binding.
-- **Built-in names**: `int`, `bool`, `str`, `bytes`, `pid`, `req`, `Reply`, and `ExitReason` are reserved as type names; `fail`, `gc`, and `hostcall` are reserved as function names. Such names can still be value bindings: `let gc = 0` does not change what `gc()` calls. Methods like `.ask`, `.tell`, `.send_after`, `.monitor`, and `.cancel` are not global keywords.
-- **Planned declarations**: Keep `supervisor` and its policy fields contextual when declarative supervision lands. Words such as `async` and `await` are not reserved.
+- **Hard keywords**: `actor`, `struct`, `enum`, `const`, `type`, `pub`, `import`, `state`, `on`, `fn`, `let`, `var`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `self`, `spawn`, `null`, `true`, `false`. They cannot be identifiers.
+- **Contextual syntax**: `reply` and `down` are modifiers in `on reply <handler>` and `on down <handler>`, and `supervisor` / `strategy` / `max_restarts` / `within` / `child` / `restart` are contextual in supervisor declarations, while remaining valid identifiers elsewhere. `timeout:` and `then:` are labels in `.ask`, not global keywords. `_` is a discard or wildcard, not a binding.
+- **Built-in names**: `int`, `bool`, `str`, `bytes`, `pid`, `req`, `map`, `Reply`, and `ExitReason` are reserved as type names; `fail`, `gc`, and `hostcall` are reserved as function names. Such names can still be value bindings: `let gc = 0` does not change what `gc()` calls. Methods like `.ask`, `.tell`, `.send_after`, `.monitor`, and `.cancel` are not global keywords.
 
 ## State, Functions & Control Flow
 
@@ -167,11 +167,13 @@ actor SessionManager {
 - **Managed Functions & Bounded Recursion**: Both top-level `fn` / `pub fn` and actor-local `fn` items operate on parameters, local bindings, and sibling `fn` calls (without implicitly mutating actor `state`), supporting direct and mutual recursion. Every call validates remaining native stack space and execution step budgets while maintaining exact cross-frame GC roots.
 - **Field Shorthand**: `Point { x, y, ..base }` reads the in-scope `x` and `y` bindings and takes other fields from `base`.
 - **Duration Literals**: `10ms`, `2s`, `1m`, and `1h` are checked `int` constants in milliseconds. They can be used wherever an `int` is expected, including timer and request timeouts.
-- **Iteration**: `for item in items { ... }` traverses an immutable `[T]` list without allocating an iterator. Integer ranges `start..end` and `start..=end` exclude and include `end`, respectively. Both forms keep loop safepoints.
+- **Constants & Transparent Type Aliases**: Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `bool`, and duration expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks. Both follow `pub` / `import` module visibility rules.
+- **Operator Precedence**: From tightest to loosest: unary `!` / `-` > `* / %` > `+ -` > `<< >>` > `&` > `^` > `|` > non-chaining comparisons (`== != < <= > >=`) > `&&` > `||` > `??` > `|>`. Nested generic angle brackets such as `map<int, pid<Worker>>` and `Reply<pid<Worker>>` split `>>` automatically.
+- **Iteration**: `for item in items { ... }` traverses an immutable `[T]` list without allocating an iterator, `for (k, v) in entries { ... }` iterates over the entry-time snapshot of a `map<K, V>` (order unspecified), and `start..end` / `start..=end` iterate exclusive/inclusive integer ranges. All forms keep loop safepoints.
 - **Pattern Matching & Optionals**: `match value { pattern => expr, ... }` supports integer, boolean and string literals, nested `enum` variant destructuring (`Outer::Wrap(Inner::Val(0))` / `Enum::Var(field: pat)`), nullable `T?` (`null` / binding), recursive list patterns (`[]`, `[a, b, ..rest]`, `[a]`), or-patterns (`A(x) | B(x)`), pure boolean guards (`pat if cond => ...`), and `_` as a fallback. A match must cover every input without relying on guarded arms; `bool`, `enum` (including variant-aggregated nested patterns), `T?`, and list matches can do so without `_`. Unreachable arms are rejected. `if let <pattern> = expr { ... }` accepts any pattern (including `T?`, enums, lists, and or-patterns), and `opt ?? fallback` short-circuits when `opt` is non-null.
 - **Early Exit & Guard Statements**: `return expr` exits the enclosing `fn` or handler through the normal commit path (bare `return` followed by a newline returns `()`; multiline returns use `return ( ... )`). Inside loops, `break` exits the innermost loop and `continue` advances to the next iteration (updating range/list cursors safely and hitting loop safepoints). `let <pattern> = expr else { ... }` binds matched names into the remaining block scope and requires the `else` block to diverge (`return`, `break`, `continue`, or `fail`).
 - **Managed Failure**: `fail()` and `fail("message")` have the diverging never type (`!`), so they can appear in any value-producing branch (`if`/`match` arms, `??` fallback). They raise a managed fault while leaving committed state and already-dispatched effects intact.
-- **Cross-File Modules**: Top-level `struct`, `enum`, `actor`, and `fn` items are file-private by default and exported with `pub`. Files import explicit symbols via `import "./path" { ItemA, ItemB }`. `wings-compile check`, `build`, and `build-app` resolve imports topologically, reject cycles (`M003`) and private/missing imports (`M004`/`M005`), and bundle all reachable actors. Loading is bounded to import depth 64, 1,024 modules, and 32 MiB of total source; exceeding a budget reports `M009` at the importing file and span (or at the entry file for an oversized entry).
+- **Cross-File Modules**: Top-level `struct`, `enum`, `actor`, `supervisor`, `fn`, `const`, and `type` items are file-private by default and exported with `pub`. Files import explicit symbols via `import "./path" { ItemA, ItemB }`. `wings-compile check`, `build`, and `build-app` resolve imports topologically, reject cycles (`M003`) and private/missing imports (`M004`/`M005`), and bundle all reachable actors. Loading is bounded to import depth 64, 1,024 modules, and 32 MiB of total source; exceeding a budget reports `M009` at the importing file and span (or at the entry file for an oversized entry).
 - **Editor Rename**: `wings-lsp` requires a diagnostic-free file and rejects edits that introduce errors or change which declaration a reference resolves to. Renaming a value used in field shorthand expands it to `field: new_name`.
 
 ## Messaging, Timers & Monitoring
@@ -292,22 +294,16 @@ Eliminates post-`spawn` half-initialized windows (`boot` / `attach` handshakes),
 3. **Generic Immutable Lists `[T]` (Implemented)**:
    - Both actor-local and cross-actor generic `[T]` lists (including `[str]`, `[Struct]`, `[Enum]`, `[T?]`, `[[T]]`) are implemented with exact GC traversal and bounded cross-actor serialization.
 
-### Before / After Preview (`SessionService` in `0.1` Target Syntax)
+### Single-Inflight Session Example (`examples/session-single-inflight.wings`)
 
-Rewriting the session service example from the top of this page using the planned `0.1` syntax:
+A runnable multi-actor example combining `pub const`, parameterized `spawn`, `req?` state, `let ... else`, reply context `then: step_done(cmd.session_id)`, idempotent `.cancel()`, and `on down` (see [`examples/session-single-inflight.wings`](../examples/session-single-inflight.wings)):
 
 ```wings
+pub const STEP_TIMEOUT = 500ms
+
 pub struct SessionCommand {
   session_id: int,
   prompt: str,
-}
-
-pub struct SessionStatus {
-  alive: bool,
-  turns: int,
-  restarts: int,
-  ticks: int,
-  last_reply: str,
 }
 
 pub actor SessionWorker(owner: pid<SessionManager>) {
@@ -315,9 +311,7 @@ pub actor SessionWorker(owner: pid<SessionManager>) {
   state turns = 0
 
   on step(cmd: SessionCommand) -> str {
-    if cmd.prompt == "boom" {
-      fail("boom requested")
-    }
+    if cmd.prompt == "boom" { fail("boom requested") }
     turns += 1
     f"s{cmd.session_id}#{turns}:{cmd.prompt}"
   }
@@ -325,71 +319,58 @@ pub actor SessionWorker(owner: pid<SessionManager>) {
 
 pub actor SessionManager {
   state worker: pid<SessionWorker>? = null
-  state turns = 0
-  state restarts = 0
-  state ticks = 0
+  state inflight: req? = null
   state last_reply = "idle"
 
   on boot -> bool {
-    if worker == null {
-      let w = spawn(SessionWorker, self)
-      worker = w
-      w.monitor(on_worker_down)
-      send_after(10ms, heartbeat(1))
-    }
+    if worker != null { return false }
+    let child = spawn SessionWorker(self)
+    child.monitor(worker_down)
+    worker = child
     true
   }
 
-  on heartbeat(delta: int) {
-    ticks += delta
-  }
-
   on dispatch(cmd: SessionCommand) -> bool {
-    if let w = worker {
-      w.ask(step(cmd), timeout: 500ms, then: on_step_done);
-      true
-    } else {
-      false
+    let target = worker else { return false }
+    if inflight != null { return false }
+    inflight = target.ask(
+      step(cmd),
+      timeout: STEP_TIMEOUT,
+      then: step_done(cmd.session_id)
+    )
+    true
+  }
+
+  on cancel_inflight {
+    let pending = inflight else { return }
+    pending.cancel()
+    inflight = null
+    last_reply = "cancel_requested"
+  }
+
+  on reply step_done(id: req, session_id: int, res: Reply<str>) {
+    let current = inflight else { return }
+    if id != current { return }
+    inflight = null
+    last_reply = match res {
+      Reply::Ok(text) => f"[{session_id}] {text}"
+      Reply::Timeout => "err:timeout"
+      Reply::Cancelled => "err:cancelled"
+      Reply::Dead => "err:dead"
+      Reply::Failed(_) => "err:failed"
     }
   }
 
-  on reply on_step_done(id: req, res: Reply<str>) {
-    match res {
-      Reply::Ok(text) => {
-        turns += 1
-        last_reply = text
-      }
-      Reply::Timeout => { last_reply = "err:timeout" }
-      Reply::Cancelled => { last_reply = "err:cancelled" }
-      Reply::Dead => { last_reply = "err:dead" }
-      Reply::Failed(_) => { last_reply = "err:failed" }
-    }
+  on down worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
+    let current = worker else { return }
+    if dead != current { return }
+    worker = null
+    inflight = null
+    if let ExitReason::Normal = reason { return }
+    last_reply = "err:worker_down"
   }
 
-  on down on_worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
-    if let current = worker {
-      if current == dead {
-        worker = null
-        match reason {
-          ExitReason::Normal => {}
-          _ => {
-            restarts += 1
-            let next = spawn(SessionWorker, self)
-            worker = next
-            next.monitor(on_worker_down)
-          }
-        }
-      }
-    }
-  }
-
-  on status -> SessionStatus => SessionStatus {
-    alive: worker != null,
-    turns,
-    restarts,
-    ticks,
-    last_reply,
-  }
+  on status -> str => last_reply
 }
 ```
 
@@ -400,6 +381,6 @@ All phases strictly preserve the acyclic workspace graph (`wings-lsp` never depe
 | Phase | Target Milestone | Primary Crates | Status & Acceptance Criteria |
 |---|---|---|---|
 | Phase 1 | `0.1-alpha` | Frontend, compiler and runtime | **Completed** — `fail` diverging never type (`!`) works in value-producing branches while preserving state rollback and already-dispatched effects |
-| Phase 2 | `0.1-beta` | Full compiler pipeline + `wings-abi`, `wings-vm` | **Completed** — `enum` with exact GC roots, exhaustive `match`, non-null `pid<Actor>` / nullable `T?` (`if let`, `??`), and `Reply<T>` / `ExitReason` across all examples |
-| Phase 3 | M1 | `wings-source`, `wings-syntax`, `wings-sema`, `wings-compile`, `wings-lsp` | **Completed** — Topological multi-file `import`/`pub` compilation, cycle & visibility checks, and `build-app` multi-file bundling |
-| Phase 4 | M2 | Full compiler pipeline + `wings-abi`, `wings-vm` | **Planned** — Quota-checked parameterized `spawn`, bounded restart verification for declarative `supervisor` trees, and exact GC / cross-message codec for `[T]` |
+| Phase 2 | `0.1-beta` | Full compiler pipeline + `wings-abi`, `wings-vm` | **Completed** — `enum` with exact GC roots, exhaustive `match` (recursive lists, or-patterns, guards), non-null `pid<Actor>` / nullable `T?` (`if let`, `??`, `let ... else`), `return`/`break`/`continue`, `req?` & reply context, and `Reply<T>` / `ExitReason` |
+| Phase 3 | M1 | `wings-source`, `wings-syntax`, `wings-sema`, `wings-compile`, `wings-lsp` | **Completed** — Topological multi-file `import`/`pub` compilation (including `pub const` and `pub type`), cycle & visibility checks, and `build-app` multi-file bundling |
+| Phase 4 | M2 | Full compiler pipeline + `wings-abi`, `wings-vm` | **Completed** — Quota-checked parameterized `spawn`, bounded declarative `supervisor` trees, cross-actor generic `[T]`, actor-local persistent `map<K, V>`, `bytes.slice`/`+`, and checked `int` bitwise ops |

@@ -8,12 +8,14 @@ use wings_syntax::ast::{
 use wings_syntax::parse;
 
 mod builtin_enums;
+mod const_eval;
 mod decl;
 mod exhaustiveness;
 mod expr;
 mod expr_effects;
 mod expr_enum;
 mod expr_list;
+mod expr_map;
 mod init;
 pub mod module;
 mod module_support;
@@ -31,8 +33,8 @@ mod model;
 use source_map::{ProgramSources, SourceContext};
 
 pub use model::{
-    ActorTables, Analysis, ChildRestart, EnumSchema, EnumVariantFieldsSchema, EnumVariantSchema,
-    FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema,
+    ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
+    EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema,
     SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind, Type,
     TypeDeclKind,
 };
@@ -49,6 +51,8 @@ type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 pub(crate) struct ModuleVisibility {
     local_struct_count: usize,
     local_enum_count: usize,
+    local_const_count: usize,
+    local_type_alias_count: usize,
     layout_only_names: HashSet<String>,
 }
 
@@ -149,6 +153,12 @@ fn analyze_parsed_with_context(
         target_actors: HashMap::new(),
         optional_expr_types: HashMap::new(),
         list_elem_types: HashMap::new(),
+        map_types: HashMap::new(),
+        const_symbols: HashMap::new(),
+        const_values: HashMap::new(),
+        pending_type_aliases: HashMap::new(),
+        resolving_type_aliases: HashSet::new(),
+        type_aliases: HashMap::new(),
         reply_inner_types: HashMap::new(),
         reply_expr_types: HashMap::new(),
         current_actor: String::new(),
@@ -213,7 +223,10 @@ fn analyze_parsed_with_context(
         }
     }
 
+    checker.register_type_alias_decls(&parsed.program, file_span);
     let top_order = checker.register_top_level_types(&parsed.program, file_span);
+    checker.resolve_all_type_aliases(&parsed.program);
+    checker.register_consts(&parsed.program, file_span);
     let global_structs = checker.structs.clone();
     let global_enums = checker.enums.clone();
 
@@ -296,12 +309,10 @@ fn analyze_parsed_with_context(
                 }
                 HandlerKind::Message | HandlerKind::Request => {
                     for (_, ty, span) in &parameters {
-                        if ty.contains_request_id() {
+                        if ty.contains_request_id() || checker.type_contains_map(ty) {
                             checker.error(
                                 "T011",
-                                format!(
-                                    "{ty} is not supported in message parameters (use 'on reply' for request completions)"
-                                ),
+                                format!("{ty} is not supported in message parameters"),
                                 *span,
                             );
                         }
@@ -324,7 +335,13 @@ fn analyze_parsed_with_context(
             }
 
             if let Some((ref ty, span)) = reply {
-                if let Type::Struct(name) = ty {
+                if ty.contains_request_id() || checker.type_contains_map(ty) {
+                    checker.error(
+                        "T011",
+                        format!("{ty} is not supported as a message reply"),
+                        span,
+                    );
+                } else if let Type::Struct(name) = ty {
                     if !checker.expandable_struct(name) {
                         checker.error(
                             "T011",
@@ -336,12 +353,6 @@ fn analyze_parsed_with_context(
                     if !checker.expandable_enum(name) {
                         checker.error("T011", "enum reply expansion exceeds 64 total nodes", span);
                     }
-                } else if ty.contains_request_id() {
-                    checker.error(
-                        "T011",
-                        format!("{ty} is not supported as a message reply"),
-                        span,
-                    );
                 }
             }
 
@@ -509,6 +520,8 @@ fn analyze_parsed_with_context(
         target_actors: checker.target_actors,
         optional_expr_types: checker.optional_expr_types,
         list_elem_types: checker.list_elem_types,
+        map_types: checker.map_types,
+        const_values: checker.const_values,
         reply_inner_types: checker.reply_inner_types,
         reply_expr_types: checker.reply_expr_types,
     }
@@ -539,6 +552,12 @@ struct Checker {
     target_actors: HashMap<(usize, usize), String>,
     optional_expr_types: HashMap<(usize, usize), Type>,
     list_elem_types: HashMap<(usize, usize), Type>,
+    map_types: HashMap<(usize, usize), (Type, Type)>,
+    const_symbols: HashMap<String, usize>,
+    const_values: HashMap<String, ConstValue>,
+    pending_type_aliases: HashMap<String, (usize, usize, wings_syntax::ast::TypeAliasDecl)>,
+    resolving_type_aliases: HashSet<String>,
+    type_aliases: HashMap<String, (usize, Type)>,
     reply_inner_types: HashMap<(usize, usize), Type>,
     reply_expr_types: HashMap<(usize, usize), Type>,
     current_actor: String,

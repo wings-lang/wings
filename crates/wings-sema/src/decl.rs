@@ -125,6 +125,7 @@ impl Checker {
         }
         if self.structs.contains_key(&decl.name.text)
             || self.enums.contains_key(&decl.name.text)
+            || self.pending_type_aliases.contains_key(&decl.name.text)
             || self.actor_symbols.contains_key(&decl.name.text)
             || builtin_type(&decl.name.text).is_some()
         {
@@ -322,6 +323,8 @@ impl Checker {
                 || self.functions.contains_key(&function.name.text)
                 || self.structs.contains_key(&function.name.text)
                 || self.enums.contains_key(&function.name.text)
+                || self.const_symbols.contains_key(&function.name.text)
+                || self.pending_type_aliases.contains_key(&function.name.text)
                 || self.actor_symbols.contains_key(&function.name.text)
             {
                 if idx < local_count {

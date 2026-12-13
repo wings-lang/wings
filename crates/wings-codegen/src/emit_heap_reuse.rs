@@ -337,3 +337,77 @@ pub(super) fn emit_inline_prepend_int(
     builder.switch_to_block(done);
     builder.block_params(done)[0]
 }
+
+pub(super) fn triple_heap_call_args(
+    operation: &Operation,
+    index: usize,
+    function: &Function,
+    analysis: &super::sra::RecordAnalysis,
+    live_after: &[usize],
+) -> (u32, [Option<usize>; 3]) {
+    match *operation {
+        Operation::StringFromBytes(value) => {
+            (wings_abi::HEAP_STRING_FROM_BYTES, [Some(value), None, None])
+        }
+        Operation::StringBytes(value) => (wings_abi::HEAP_STRING_BYTES, [Some(value), None, None]),
+        Operation::StringSlice([value, start, length]) => (
+            wings_abi::HEAP_STRING_SLICE,
+            [Some(value), Some(start), Some(length)],
+        ),
+        Operation::ConcatStrings(left, right) => {
+            let inplace = analysis.alias_class(left) != analysis.alias_class(right)
+                && analysis.inplace_safe(left, index, live_after, function.state, function.reply);
+            let op = if inplace {
+                wings_abi::HEAP_CONCAT_STRINGS | wings_abi::HEAP_OP_INPLACE_FLAG
+            } else {
+                wings_abi::HEAP_CONCAT_STRINGS
+            };
+            (op, [Some(left), Some(right), None])
+        }
+        Operation::FillBytes(length, value) => (
+            wings_abi::HEAP_FILL_BYTES,
+            [Some(length), Some(value), None],
+        ),
+        Operation::ReplaceByte([value, idx, byte]) => {
+            let inplace =
+                analysis.inplace_safe(value, index, live_after, function.state, function.reply);
+            let op = if inplace {
+                wings_abi::HEAP_REPLACE_BYTE | wings_abi::HEAP_OP_INPLACE_FLAG
+            } else {
+                wings_abi::HEAP_REPLACE_BYTE
+            };
+            (op, [Some(value), Some(idx), Some(byte)])
+        }
+        Operation::ReplaceI64Be([value, idx, number]) => {
+            let inplace =
+                analysis.inplace_safe(value, index, live_after, function.state, function.reply);
+            let op = if inplace {
+                wings_abi::HEAP_REPLACE_I64_BE | wings_abi::HEAP_OP_INPLACE_FLAG
+            } else {
+                wings_abi::HEAP_REPLACE_I64_BE
+            };
+            (op, [Some(value), Some(idx), Some(number)])
+        }
+        Operation::BytesSlice([value, start, length]) => (
+            wings_abi::HEAP_BYTES_SLICE,
+            [Some(value), Some(start), Some(length)],
+        ),
+        Operation::ConcatBytes(left, right) => (
+            wings_abi::HEAP_CONCAT_BYTES,
+            [Some(left), Some(right), None],
+        ),
+        Operation::MapContains(map, key) => {
+            (wings_abi::HEAP_MAP_CONTAINS, [Some(map), Some(key), None])
+        }
+        Operation::MapGet(map, key) => (wings_abi::HEAP_MAP_GET, [Some(map), Some(key), None]),
+        Operation::MapSet([map, key, val]) => {
+            (wings_abi::HEAP_MAP_SET, [Some(map), Some(key), Some(val)])
+        }
+        Operation::MapRemove(map, key) => {
+            (wings_abi::HEAP_MAP_REMOVE, [Some(map), Some(key), None])
+        }
+        Operation::MapKeyAt(map, idx) => (wings_abi::HEAP_MAP_KEY_AT, [Some(map), Some(idx), None]),
+        Operation::MapValAt(map, idx) => (wings_abi::HEAP_MAP_VAL_AT, [Some(map), Some(idx), None]),
+        _ => unreachable!(),
+    }
+}

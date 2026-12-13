@@ -547,18 +547,19 @@ fn compound_assignments_require_matching_types() {
         "T005",
         "expected int",
     );
-    // += works for strings too
+    // += works for strings and bytes too
     checked("actor P { state s = \"a\"; on f { s += \"b\" } }");
+    checked("actor P { state b = b\"a\"; on f { b += b\"b\" } }");
     // += rejects other types
     assert_error(
         "actor P { state b = true; on f { b += true } }",
         "T005",
-        "'+=' requires int or str",
+        "'+=' requires int, str or bytes",
     );
     assert_error(
         "actor P { state xs = [1]; on f { xs += 1 } }",
         "T005",
-        "'+=' requires int or str",
+        "'+=' requires int, str or bytes",
     );
     // compound values must be ints for arithmetic operators
     assert_error(

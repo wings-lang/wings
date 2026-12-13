@@ -18,6 +18,11 @@ pub enum Operator {
     Multiply,
     Divide,
     Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +84,16 @@ pub enum Operation {
     ReplaceByte([Register; 3]),
     ReadI64Be(Register, Register),
     ReplaceI64Be([Register; 3]),
+    BytesSlice([Register; 3]),
+    ConcatBytes(Register, Register),
+    MapEmpty(u8),
+    MapLen(Register),
+    MapContains(Register, Register),
+    MapGet(Register, Register),
+    MapSet([Register; 3]),
+    MapRemove(Register, Register),
+    MapKeyAt(Register, Register),
+    MapValAt(Register, Register),
     StringFromBytes(Register),
     StringBytes(Register),
     StringLen(Register),

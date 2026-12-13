@@ -3,7 +3,7 @@ pub(super) use super::emit_heap_alloc::is_inline_alloc_op;
 use super::emit_heap_alloc::{
     emit_inline_bytes_read, emit_inline_empty_ints, emit_inline_record_new,
 };
-use super::emit_heap_reuse::emit_inline_prepend_int;
+use super::emit_heap_reuse::{emit_inline_prepend_int, triple_heap_call_args};
 use super::emit_string::emit_inline_string_op;
 use super::sra::RecordAnalysis;
 use super::*;
@@ -263,76 +263,48 @@ pub(super) fn emit_heap_op(
                 exit,
             )
         }
+        Operation::MapEmpty(flags) => {
+            let arg = builder.ins().iconst(types::I64, i64::from(flags));
+            call_heap(
+                builder,
+                pointer_type,
+                context,
+                budget,
+                heap_signature,
+                wings_abi::HEAP_MAP_EMPTY,
+                arg,
+                output,
+                exit,
+            )
+        }
+        Operation::MapLen(map) => call_heap(
+            builder,
+            pointer_type,
+            context,
+            budget,
+            heap_signature,
+            wings_abi::HEAP_MAP_LEN,
+            registers[map],
+            output,
+            exit,
+        ),
         Operation::FillBytes(_, _)
         | Operation::ReplaceByte(_)
         | Operation::ReplaceI64Be(_)
+        | Operation::BytesSlice(_)
+        | Operation::ConcatBytes(_, _)
+        | Operation::MapContains(_, _)
+        | Operation::MapGet(_, _)
+        | Operation::MapSet(_)
+        | Operation::MapRemove(_, _)
+        | Operation::MapKeyAt(_, _)
+        | Operation::MapValAt(_, _)
         | Operation::StringFromBytes(_)
         | Operation::StringBytes(_)
         | Operation::StringSlice(_)
         | Operation::ConcatStrings(_, _) => {
-            let (operation, arguments) = match *operation {
-                Operation::StringFromBytes(value) => {
-                    (wings_abi::HEAP_STRING_FROM_BYTES, [Some(value), None, None])
-                }
-                Operation::StringBytes(value) => {
-                    (wings_abi::HEAP_STRING_BYTES, [Some(value), None, None])
-                }
-                Operation::StringSlice([value, start, length]) => (
-                    wings_abi::HEAP_STRING_SLICE,
-                    [Some(value), Some(start), Some(length)],
-                ),
-                Operation::ConcatStrings(left, right) => {
-                    let inplace = analysis.alias_class(left) != analysis.alias_class(right)
-                        && analysis.inplace_safe(
-                            left,
-                            index,
-                            live_after,
-                            function.state,
-                            function.reply,
-                        );
-                    let op = if inplace {
-                        wings_abi::HEAP_CONCAT_STRINGS | wings_abi::HEAP_OP_INPLACE_FLAG
-                    } else {
-                        wings_abi::HEAP_CONCAT_STRINGS
-                    };
-                    (op, [Some(left), Some(right), None])
-                }
-                Operation::FillBytes(length, value) => (
-                    wings_abi::HEAP_FILL_BYTES,
-                    [Some(length), Some(value), None],
-                ),
-                Operation::ReplaceByte([value, idx, byte]) => {
-                    let inplace = analysis.inplace_safe(
-                        value,
-                        index,
-                        live_after,
-                        function.state,
-                        function.reply,
-                    );
-                    let op = if inplace {
-                        wings_abi::HEAP_REPLACE_BYTE | wings_abi::HEAP_OP_INPLACE_FLAG
-                    } else {
-                        wings_abi::HEAP_REPLACE_BYTE
-                    };
-                    (op, [Some(value), Some(idx), Some(byte)])
-                }
-                Operation::ReplaceI64Be([value, idx, number]) => {
-                    let inplace = analysis.inplace_safe(
-                        value,
-                        index,
-                        live_after,
-                        function.state,
-                        function.reply,
-                    );
-                    let op = if inplace {
-                        wings_abi::HEAP_REPLACE_I64_BE | wings_abi::HEAP_OP_INPLACE_FLAG
-                    } else {
-                        wings_abi::HEAP_REPLACE_I64_BE
-                    };
-                    (op, [Some(value), Some(idx), Some(number)])
-                }
-                _ => unreachable!(),
-            };
+            let (operation, arguments) =
+                triple_heap_call_args(operation, index, function, analysis, live_after);
             for (index, argument) in arguments.into_iter().enumerate() {
                 let value = argument
                     .map(|register| registers[register])

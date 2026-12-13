@@ -63,6 +63,23 @@ pub(super) fn collect_assigned_block(
                 }
                 collect_assigned_block(body, &mut inner_shadow, out);
             }
+            Statement::ForMap {
+                key,
+                value,
+                map,
+                body,
+                ..
+            } => {
+                collect_assigned_expr(map, &local_shadow, out);
+                let mut inner_shadow = local_shadow.clone();
+                if key.text != "_" && !key.text.is_empty() {
+                    inner_shadow.insert(key.text.clone());
+                }
+                if value.text != "_" && !value.text.is_empty() {
+                    inner_shadow.insert(value.text.clone());
+                }
+                collect_assigned_block(body, &mut inner_shadow, out);
+            }
         }
     }
     if let Some(tail) = &block.tail {
@@ -131,6 +148,12 @@ pub(super) fn collect_assigned_expr(
             }
             if let Some(t) = tail {
                 collect_assigned_expr(t, shadowed, out);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_assigned_expr(k, shadowed, out);
+                collect_assigned_expr(v, shadowed, out);
             }
         }
         ExprKind::StructInit { base, fields, .. } => {

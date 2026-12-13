@@ -60,6 +60,7 @@ impl Checker {
         }
         if self.structs.contains_key(&decl.name.text)
             || self.enums.contains_key(&decl.name.text)
+            || self.pending_type_aliases.contains_key(&decl.name.text)
             || self.actor_symbols.contains_key(&decl.name.text)
             || builtin_type(&decl.name.text).is_some()
         {
@@ -283,7 +284,7 @@ impl Checker {
         self.resolve_type_at(ty_expr, 0)
     }
 
-    fn resolve_type_at(&mut self, ty_expr: &TypeExpr, depth: usize) -> Type {
+    pub(super) fn resolve_type_at(&mut self, ty_expr: &TypeExpr, depth: usize) -> Type {
         if depth >= 128 {
             self.error(
                 "T002",
@@ -305,6 +306,15 @@ impl Checker {
                     Type::Unknown
                 } else {
                     Type::List(Box::new(elem))
+                }
+            }
+            TypeKind::Map(key_expr, val_expr) => {
+                let key = self.resolve_type_at(key_expr, depth + 1);
+                let val = self.resolve_type_at(val_expr, depth + 1);
+                if self.validate_map_key_value(&key, &val, ty_expr.span) {
+                    Type::Map(Box::new(key), Box::new(val))
+                } else {
+                    Type::Unknown
                 }
             }
             TypeKind::ActorPid(actor_name) => {
@@ -357,11 +367,25 @@ impl Checker {
                         symbol: entry.symbol,
                     });
                     Type::Enum(name.text.clone())
+                } else if self.pending_type_aliases.contains_key(&name.text)
+                    && self.type_name_visible(&name.text)
+                {
+                    if let Some((sym, resolved)) =
+                        self.resolve_type_alias_by_name(&name.text, depth)
+                    {
+                        self.references.push(Reference {
+                            span: name.span,
+                            symbol: sym,
+                        });
+                        resolved
+                    } else {
+                        Type::Unknown
+                    }
                 } else {
                     self.error(
                         "T002",
                         format!(
-                            "unknown type '{}'; built-in types are int, bool, (), str, bytes, [T], pid and req",
+                            "unknown type '{}'; built-in types are int, bool, (), str, bytes, [T], map<K, V>, pid and req",
                             name.text
                         ),
                         name.span,
@@ -371,7 +395,10 @@ impl Checker {
             }
             TypeKind::Reply(inner_expr) => {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
-                if inner.contains_request_id() || matches!(inner, Type::Never) {
+                if inner.contains_request_id()
+                    || self.type_contains_map(&inner)
+                    || matches!(inner, Type::Never)
+                {
                     self.error(
                         "T002",
                         format!("type '{inner}' cannot be inside Reply<T>"),
@@ -441,6 +468,16 @@ impl Checker {
                 symbol,
             });
             Some(symbol)
+        } else if let Some(&symbol) = self
+            .const_symbols
+            .get(&name.text)
+            .filter(|_| self.type_name_visible(&name.text))
+        {
+            self.references.push(Reference {
+                span: name.span,
+                symbol,
+            });
+            Some(symbol)
         } else {
             self.error("T006", format!("unknown name '{}'", name.text), name.span);
             None
@@ -458,6 +495,10 @@ impl Checker {
             (Type::ActorPid(_), Type::Pid) => true,
             (Type::Null, Type::Optional(_)) => true,
             (Type::EmptyList, Type::List(_)) => true,
+            (Type::EmptyMap, Type::Map(_, _)) => true,
+            (Type::Map(k1, v1), Type::Map(k2, v2)) => {
+                self.types_compatible(k1, k2) && self.types_compatible(v1, v2)
+            }
             (Type::List(a), Type::List(b)) => self.types_compatible(a, b),
             (Type::Optional(a), Type::Optional(b)) => self.types_compatible(a, b),
             (Type::Reply(a), Type::Reply(b)) => self.types_compatible(a, b),
@@ -484,6 +525,12 @@ impl Checker {
                     .insert((span.start, span.end), expected.clone());
             }
         }
+        if let Type::Map(k, v) = expected {
+            self.map_types.insert(
+                (span.start, span.end),
+                (k.as_ref().clone(), v.as_ref().clone()),
+            );
+        }
         if !self.types_compatible(actual, expected) {
             self.error("T005", format!("expected {expected}, found {actual}"), span);
         }
@@ -504,6 +551,12 @@ impl Checker {
             (Type::Optional(_), Type::Null) => first.clone(),
             (Type::EmptyList, Type::List(_)) => second.clone(),
             (Type::List(_), Type::EmptyList) => first.clone(),
+            (Type::EmptyMap, Type::Map(_, _)) => second.clone(),
+            (Type::Map(_, _), Type::EmptyMap) => first.clone(),
+            (Type::Map(k1, v1), Type::Map(k2, v2)) => Type::Map(
+                Box::new(self.join_branch_types(k1, k2, span)),
+                Box::new(self.join_branch_types(v1, v2, span)),
+            ),
             (Type::List(a), Type::List(b)) => {
                 Type::List(Box::new(self.join_branch_types(a, b, span)))
             }

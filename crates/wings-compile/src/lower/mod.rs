@@ -18,6 +18,7 @@ mod effects;
 mod enum_ops;
 mod expr;
 mod format;
+mod map;
 mod match_ops;
 mod schema;
 mod stmt;
@@ -174,6 +175,8 @@ fn lower_actor(
             opt_schemas: std::mem::take(&mut opt_schemas),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
+            map_types: Some(&analysis.map_types),
+            const_values: Some(&analysis.const_values),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             enums: Some(&enums),
@@ -233,6 +236,8 @@ fn lower_actor(
         opt_schemas: std::mem::take(&mut opt_schemas),
         optional_expr_types: Some(&analysis.optional_expr_types),
         list_elem_types: Some(&analysis.list_elem_types),
+        map_types: Some(&analysis.map_types),
+        const_values: Some(&analysis.const_values),
         reply_inner_types: Some(&analysis.reply_inner_types),
         reply_expr_types: Some(&analysis.reply_expr_types),
         enums: Some(&enums),
@@ -322,6 +327,8 @@ fn lower_actor(
             target_actors: Some(&analysis.target_actors),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
+            map_types: Some(&analysis.map_types),
+            const_values: Some(&analysis.const_values),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             functions: functions.clone(),
@@ -474,6 +481,8 @@ struct LoopContext {
     shadow_depth: usize,
 }
 
+type MapTypeTable = HashMap<(usize, usize), (Type, Type)>;
+
 #[derive(Default)]
 struct Lowerer<'program> {
     actor_name: &'program str,
@@ -481,6 +490,8 @@ struct Lowerer<'program> {
     target_actors: Option<&'program HashMap<(usize, usize), String>>,
     optional_expr_types: Option<&'program HashMap<(usize, usize), Type>>,
     list_elem_types: Option<&'program HashMap<(usize, usize), Type>>,
+    map_types: Option<&'program MapTypeTable>,
+    const_values: Option<&'program HashMap<String, wings_sema::ConstValue>>,
     reply_inner_types: Option<&'program HashMap<(usize, usize), Type>>,
     reply_expr_types: Option<&'program HashMap<(usize, usize), Type>>,
     records: Vec<wings_abi::RecordSchema>,
@@ -498,6 +509,7 @@ struct Lowerer<'program> {
     diverging: std::collections::HashSet<Register>,
     diverging_branch_inputs: HashMap<Register, (Register, Register)>,
     null_regs: std::collections::HashSet<Register>,
+    expected_map_flags: Option<u8>,
     return_reply_ty: Option<ValueType>,
     state_layout: StateLayout,
     loop_stack: Vec<LoopContext>,
@@ -541,37 +553,6 @@ impl Lowerer<'_> {
             ));
             self.push(ty, Operation::Argument(index))
         }
-    }
-
-    fn message_arguments(&mut self, arguments: Vec<Register>) -> Result<Vec<Register>, String> {
-        let mut flattened = Vec::new();
-        let mut nodes = 0;
-        for value in arguments {
-            self.message_argument(value, &mut flattened, &mut nodes)?;
-        }
-        Ok(flattened)
-    }
-
-    fn message_argument(
-        &mut self,
-        value: Register,
-        flattened: &mut Vec<Register>,
-        nodes: &mut usize,
-    ) -> Result<(), String> {
-        *nodes += 1;
-        if *nodes > 64 {
-            return Err("message struct expansion exceeds 64 total nodes".into());
-        }
-        if let ValueType::RecordRef(schema) = self.instructions[value].ty {
-            let fields = self.records[usize::from(schema)].fields.clone();
-            for (field, (_, ty)) in fields.into_iter().enumerate() {
-                let field_reg = self.push(ty, Operation::RecordField { value, field })?;
-                self.message_argument(field_reg, flattened, nodes)?;
-            }
-        } else {
-            flattened.push(value);
-        }
-        Ok(())
     }
 
     fn push(&mut self, ty: ValueType, operation: Operation) -> Result<Register, String> {

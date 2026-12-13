@@ -34,7 +34,7 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            if ty.contains_request_id() {
+            if ty.contains_request_id() || self.type_contains_map(&ty) {
                 self.error(
                     "T011",
                     format!("{ty} is not supported in actor constructor parameters"),
@@ -110,7 +110,7 @@ impl Checker {
                 None => {
                     if matches!(
                         actual,
-                        Type::Unknown | Type::Null | Type::EmptyList | Type::Never
+                        Type::Unknown | Type::Null | Type::EmptyList | Type::EmptyMap | Type::Never
                     ) {
                         self.error(
                             "T002",
