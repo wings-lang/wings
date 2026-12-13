@@ -7,14 +7,42 @@ use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
 pub(crate) const MAX_TYPED_LIST_NODES: usize = 1024;
 
+#[derive(Clone, Debug)]
+pub(crate) enum TypedBuffer {
+    Bytes(Vec<u8>),
+    String(String),
+    Shared(Arc<[u8]>, Option<u32>),
+}
+
+impl TypedBuffer {
+    pub(crate) fn data(&self) -> &[u8] {
+        match self {
+            Self::Bytes(data) => data,
+            Self::String(text) => text.as_bytes(),
+            Self::Shared(data, _) => data,
+        }
+    }
+
+    fn is_string(&self) -> bool {
+        matches!(self, Self::String(_) | Self::Shared(_, Some(_)))
+    }
+}
+
+impl PartialEq for TypedBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_string() == other.is_string() && self.data() == other.data()
+    }
+}
+
+impl Eq for TypedBuffer {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TypedValue {
     Int(i64),
     Bool(bool),
     Unit,
     Pid(i64),
-    Bytes(Vec<u8>),
-    String(String),
+    Buffer(TypedBuffer),
     IntList(Vec<i64>),
     List(Vec<TypedValue>),
     Record(Vec<TypedValue>),
@@ -25,8 +53,7 @@ impl TypedValue {
         let own = std::mem::size_of::<Self>();
         match self {
             Self::Int(_) | Self::Bool(_) | Self::Unit | Self::Pid(_) => own,
-            Self::Bytes(b) => own.saturating_add(b.len()),
-            Self::String(s) => own.saturating_add(s.len()),
+            Self::Buffer(buffer) => own.saturating_add(buffer.data().len()),
             Self::IntList(v) => own.saturating_add(v.len().saturating_mul(8)),
             Self::List(items) | Self::Record(items) => items
                 .iter()
@@ -57,15 +84,10 @@ impl TypedValue {
             (ValueType::Unit, Self::Unit) => Ok(()),
             (ValueType::Unit, Self::Int(0)) => Ok(()),
             (ValueType::Pid, Self::Pid(v)) | (ValueType::Pid, Self::Int(v)) if *v >= 0 => Ok(()),
-            (ValueType::BytesRef, Self::Bytes(b)) => {
-                *total_bytes = total_bytes.saturating_add(b.len());
-                if *total_bytes > MAX_MESSAGE_BYTES {
-                    return Err("typed list byte limit exceeded");
-                }
-                Ok(())
-            }
-            (ValueType::StringRef, Self::String(s)) => {
-                *total_bytes = total_bytes.saturating_add(s.len());
+            (ValueType::BytesRef | ValueType::StringRef, Self::Buffer(buffer))
+                if buffer.is_string() == (ty == ValueType::StringRef) =>
+            {
+                *total_bytes = total_bytes.saturating_add(buffer.data().len());
                 if *total_bytes > MAX_MESSAGE_BYTES {
                     return Err("typed list byte limit exceeded");
                 }

@@ -9,13 +9,24 @@ fn limits(bytes: u64) -> Resources {
 }
 
 #[test]
+fn typed_buffers_compare_by_content_and_logical_type() {
+    assert!(std::mem::size_of::<TypedValue>() <= 32);
+    let data = std::sync::Arc::<[u8]>::from(&b"abc"[..]);
+    let bytes = TypedBuffer::Shared(data.clone(), None);
+    let text = TypedBuffer::Shared(data, Some(3));
+    assert_eq!(bytes, TypedBuffer::Bytes(b"abc".to_vec()));
+    assert_eq!(text, TypedBuffer::String("abc".into()));
+    assert_ne!(bytes, text);
+}
+
+#[test]
 fn typed_reply_shares_nested_storage_and_charge_until_last_delivery() {
     let budget = limits(1 << 20);
     let vm = ResourceAccount::vm(budget);
     let account = vm.tenant(budget).unwrap().process(budget).unwrap();
     let data = vec![7; 4096];
     let original = data.as_ptr();
-    let value = TypedValue::List(vec![TypedValue::Bytes(data)]);
+    let value = TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::Bytes(data))]);
     let reply = TypedListReply::new(&account, value).unwrap();
     let charged = account.used();
     let delivery = reply.into_payload(2);
@@ -26,10 +37,10 @@ fn typed_reply_shares_nested_storage_and_charge_until_last_delivery() {
     let Some(TypedValue::List(items)) = shifted.get(5) else {
         panic!()
     };
-    let TypedValue::Bytes(bytes) = &items[0] else {
+    let TypedValue::Buffer(bytes) = &items[0] else {
         panic!()
     };
-    assert_eq!(bytes.as_ptr(), original);
+    assert_eq!(bytes.data().as_ptr(), original);
     assert_eq!(account.used(), charged);
     drop(shifted);
     assert_eq!(account.used(), Resources::default());
