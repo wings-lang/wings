@@ -273,18 +273,18 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "wings-abi"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "wings-analysis"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "wings-artifact"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "wings-codegen"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "cc",
  "llvm-sys",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "wings-compile"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "wings-abi",
  "wings-codegen",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "wings-ir"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "wings-abi",
  "wings-analysis",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "wings-lsp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde_json",
  "wings-sema",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "wings-sema"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -346,18 +346,18 @@ dependencies = [
 
 [[package]]
 name = "wings-source"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "wings-syntax"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "wings-source",
 ]
 
 [[package]]
 name = "wings-vm"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "corosensei",
  "libc",
