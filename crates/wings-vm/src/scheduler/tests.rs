@@ -2370,22 +2370,30 @@ fn lifo_slot_prioritizes_woken_peer_and_bounds_fifo_starvation() {
     // - 4th pop is forced to FIFO (pids[0]) by MAX_LIFO_STREAK = 3,
     // - 5th pop resumes LIFO (pids[4]).
     queues.push_deferred(0, mailboxes[0].clone());
-    queues.push_lifo_and_wake(0, mailboxes[1].clone());
+    queues.enqueue_request_pushed(mailboxes[1].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[1].slot as usize));
-    queues.push_lifo_and_wake(0, mailboxes[2].clone());
+    queues.enqueue_lifo_pushed(0, mailboxes[2].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[2].slot as usize));
-    queues.push_lifo_and_wake(0, mailboxes[3].clone());
+    queues.enqueue_lifo_pushed(0, mailboxes[3].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[3].slot as usize));
-    queues.push_lifo_and_wake(0, mailboxes[4].clone());
+    queues.enqueue_request_pushed(mailboxes[4].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[0].slot as usize));
     assert_eq!(queues.pop_ready_slot(0), Some(pids[4].slot as usize));
     assert_eq!(queues.pop_ready_slot(0), None);
 
     // Pushing two LIFO items back-to-back demotes the first to FIFO instead of losing it.
-    queues.push_lifo_and_wake(0, mailboxes[1].clone());
-    queues.push_lifo_and_wake(0, mailboxes[2].clone());
+    queues.enqueue_lifo_pushed(0, mailboxes[1].clone());
+    queues.enqueue_lifo_pushed(0, mailboxes[2].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[2].slot as usize));
     assert_eq!(queues.pop_ready_slot(0), Some(pids[1].slot as usize));
+    assert_eq!(queues.pop_ready_slot(0), None);
+
+    queues.push_deferred(0, mailboxes[0].clone());
+    queues.enqueue_lifo_pushed(0, mailboxes[1].clone());
+    queues.enqueue_request_pushed(mailboxes[2].clone());
+    for index in [1, 0, 2] {
+        assert_eq!(queues.pop_ready_slot(0), Some(pids[index].slot as usize));
+    }
     assert_eq!(queues.pop_ready_slot(0), None);
 
     drop((queues, mailboxes, handle, scheduler, module, tenant));

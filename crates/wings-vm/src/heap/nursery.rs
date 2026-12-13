@@ -218,20 +218,7 @@ impl RecordHeap {
                 }
                 continue;
             }
-            let schema = self.schemas[usize::from(slot.layout)];
-            let mut fields = [0u64; MAX_FIELDS];
-            for (index, field) in fields.iter_mut().enumerate().take(schema.count) {
-                *field = self.slot_field(slot, index);
-            }
-            for (ty, value) in schema.fields[..schema.count].iter().zip(fields) {
-                if *ty == FieldType::Ref {
-                    let reference = self.decode_reference(value);
-                    let target = reference.slot as usize;
-                    if !self.nursery.is_old(target) {
-                        self.mark(target, &mut mark_bits, &mut pending);
-                    }
-                }
-            }
+            self.trace_record_refs(slot_index, true, &mut mark_bits, &mut pending);
         }
 
         let mut reclaimed = 0usize;

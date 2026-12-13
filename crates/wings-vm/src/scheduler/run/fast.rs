@@ -1,5 +1,9 @@
 use super::*;
 
+const DEEP_QUEUE_BATCH: usize = 8;
+const DEEP_QUEUE_MIN_MESSAGES: usize = 512;
+const DEEP_QUEUE_MIN_PEERS: usize = 8;
+
 struct BatchTimerGuard<'a>(&'a SharedTimerHandle);
 
 impl Drop for BatchTimerGuard<'_> {
@@ -279,8 +283,13 @@ pub(super) fn run_fast_claim(
                     // worker; the global bit merely signals pending request
                     // completions and must not suppress batching.
                     let sibling_ready = !shared.run_queues.is_empty(index);
-                    let can_batch_fast =
-                        scheduler_open && (!sibling_ready || batch_step < SIBLING_BATCH_THRESHOLD);
+                    let can_batch_fast = scheduler_open
+                        && (!sibling_ready
+                            || batch_step < SIBLING_BATCH_THRESHOLD
+                            || (batch_step + 1 < DEEP_QUEUE_BATCH
+                                && !reply.is_some()
+                                && mailbox.queued() >= DEEP_QUEUE_MIN_MESSAGES
+                                && shared.run_queues.local_len(index) >= DEEP_QUEUE_MIN_PEERS));
                     let fast_threshold = if sibling_ready {
                         SIBLING_BATCH_THRESHOLD
                     } else {
@@ -324,9 +333,7 @@ pub(super) fn run_fast_claim(
                         && mailbox.front_is_fast();
                     if can_fuse
                         && !shared.run_queues.closed.load(Ordering::Acquire)
-                        && (!sibling_ready || reply.is_language())
                         && !mailbox.is_stopping()
-                        && mailbox.queued() > 0
                     {
                         let committed_state = (!process.module().manifest().state.is_reference())
                             .then_some(process.state);

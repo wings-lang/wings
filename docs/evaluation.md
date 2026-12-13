@@ -59,7 +59,13 @@ All memory values below use binary mebibytes (`MiB`, `1024²` bytes). Process-tr
 
 ## Optimization Discipline
 
-For scalar actors, run `scheduler_sparse --trusted ARTIFACT 100000 --activate-all` with the counter artifact. The PID vector is allocated before the heap baseline. The probe samples after spawn, exercises a small active subset, sends `get` to every actor in groups of 32, then drains before sampling again. On one local Apple Silicon release run with two workers, the cold sample was 579 B/actor. With the same corrected baseline, the post-activation sample went from 1,220 B/actor before one-shot tail release to 582 B/actor after it. These are `WingsAllocator` usable heap deltas, not RSS, quota reservations or a paired BEAM comparison. To hold producer concurrency constant when varying workers, pass the final `PRODUCERS` argument to `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS`.
+For scalar actors, run `scheduler_sparse --trusted ARTIFACT 100000 --activate-all` with the counter artifact. The PID vector is allocated before the heap baseline. The probe samples after spawn, exercises a small active subset, sends `get` to every actor in groups of 32, then drains before sampling again. On one local Apple Silicon release run with two workers, the cold sample was 579 B/actor. With the same corrected baseline, the post-activation sample went from 1,220 B/actor before one-shot tail release to 582 B/actor after it. These are `WingsAllocator` usable heap deltas, not RSS, quota reservations or a paired BEAM comparison.
+
+For the same counter artifact, run `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`. Hold `PRODUCERS` fixed when comparing worker counts. Keep `ACTORS × PER_ACTOR` below `2^22`. The probe times one-way `set` traffic through the final `get` replies, checks the completion count and verifies that all charges are refunded.
+
+- `burst` (default) fills one assigned actor at a time. `round-robin` rotates through the actors assigned to each producer.
+- `shared` splits each actor's messages across producers. Set `ACTORS=1` to isolate contention on one mailbox.
+- `mixed` adds synchronous `get` requests to a separate actor during round-robin production, spacing request starts at least 50 µs apart. `heartbeat_p99_ns` pools samples across repetitions, excludes the drain period and is `null` without samples. This is a contention probe, not the paired fairness benchmark.
 
 Aggressive throughput or memory optimizations (superblock check coalescing, fiber reuse, lock-free mailbox batching, buffer pooling, compact object layouts, or future generational/compacting GC) must follow three rules:
 

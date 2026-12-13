@@ -17,10 +17,6 @@ unsafe fn copy_bytes_range(
     len: usize,
     buffer: &mut ByteBuffer,
 ) -> Result<(), u32> {
-    let total_chunks = len.div_ceil(256);
-    if total_chunks == 0 {
-        return Ok(());
-    }
     let mut copied = 0usize;
     while copied < len {
         let batch =
@@ -120,6 +116,15 @@ pub(super) unsafe fn bytes_slice_or_concat(
             .ok_or(STATUS_INVALID_BYTES)?;
         (left, left_len, right, right_len, total_len)
     };
+    if left_len == 0 || right_len == 0 {
+        let source = if left_len == 0 { right } else { left };
+        let heap = unsafe { heap_mut(pointer) };
+        if !heap.has_byte_undos_for(source) {
+            if let Some(view) = heap.heap.try_byte_view(source, 0, total_len) {
+                return unsafe { commit_buffer(context, pointer, view) };
+            }
+        }
+    }
     let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
     unsafe { copy_bytes_range(context, pointer, left, 0, left_len, &mut buffer) }?;
     unsafe { copy_bytes_range(context, pointer, right, 0, right_len, &mut buffer) }?;

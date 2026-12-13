@@ -137,21 +137,12 @@ impl RecordHeap {
                         }
                         continue;
                     }
-                    let schema = self.schemas[usize::from(slot.layout)];
-                    let mut fields = [0; MAX_FIELDS];
-                    for (index, field) in fields.iter_mut().enumerate().take(schema.count) {
-                        *field = self.slot_field(slot, index);
-                    }
-                    for (ty, value) in schema.fields[..schema.count].iter().zip(fields) {
-                        if *ty == FieldType::Ref {
-                            let reference = self.decode_reference(value);
-                            self.mark(
-                                reference.slot as usize,
-                                &mut collection.mark_bits,
-                                &mut collection.pending,
-                            );
-                        }
-                    }
+                    self.trace_record_refs(
+                        slot_index,
+                        false,
+                        &mut collection.mark_bits,
+                        &mut collection.pending,
+                    );
                 }
                 if collection.pending == 0 && collection.map_trace.is_none() {
                     collection.phase = CollectionPhase::Sweep;
@@ -262,6 +253,25 @@ impl RecordHeap {
             }
         }
         None
+    }
+
+    pub(super) fn trace_record_refs(
+        &mut self,
+        index: usize,
+        young_only: bool,
+        mark_bits: &mut [u64; MARK_BITMAP_WORDS],
+        pending: &mut usize,
+    ) {
+        let schema = self.schemas[usize::from(self.slots[index].layout)];
+        for (field, ty) in schema.fields[..schema.count].iter().enumerate() {
+            if *ty == FieldType::Ref {
+                let encoded = self.slot_field(&self.slots[index], field);
+                let target = self.decode_reference(encoded).slot as usize;
+                if !young_only || !self.nursery.is_old(target) {
+                    self.mark(target, mark_bits, pending);
+                }
+            }
+        }
     }
 
     pub(super) fn mark(

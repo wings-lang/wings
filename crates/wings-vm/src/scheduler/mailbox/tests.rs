@@ -83,6 +83,54 @@ fn segmented_mailbox_allocates_segments_lazily() {
 }
 
 #[test]
+fn idle_boundary_reuses_prepaid_chunk_and_still_trims() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 32,
+        requests: 16,
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(&tenant, SchedulerConfig::default()).unwrap();
+    let handle = scheduler.handle();
+    let module = crate::tests::module();
+    let handler = module.handler("Bump").unwrap();
+    let process = Resources {
+        bytes: 1 << 20,
+        ..limits
+    };
+    let pid = handle.spawn(&module, process).unwrap();
+    {
+        let mut state = handle.shared.lock();
+        let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
+        let baseline = actor.account().used();
+        let pin = actor
+            .account()
+            .reserve(Resources {
+                bytes: process.bytes - baseline.bytes - std::mem::size_of::<Envelope>() as u64,
+                ..Resources::default()
+            })
+            .unwrap();
+        for sequence in 1..=3 * MAILBOX_CHUNK_SIZE {
+            let message =
+                envelope_precopied(actor, &handler, &[1], sequence as u64, Reply::NONE).unwrap();
+            actor.mailbox.push(message).unwrap();
+            assert_eq!(actor.mailbox.pop().max_steps, sequence as u64);
+            assert!(!actor.mailbox.release_active_if_empty_owner());
+            assert_eq!(actor.mailbox.inner.growth_charged_bytes(), 0);
+        }
+        drop(pin);
+        assert_eq!(actor.account().used(), baseline);
+        assert_eq!(actor.mailbox.allocated_chunks(), 1);
+    }
+    assert!(handle.trim_idle(pid).unwrap());
+    assert!(!handle.trim_idle(pid).unwrap());
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn fast_slots_pack_four_per_cache_line() {
     assert_eq!(std::mem::size_of::<FastSlot>(), 16);
     let row = [

@@ -5,7 +5,7 @@
 //! compared by their medians. It exercises the push, pop and quota paths and
 //! nothing else, so a few nanoseconds per message show up.
 //!
-//! Usage: `scheduler_throughput --trusted <counter artifact> [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS]`
+//! Usage: `scheduler_throughput --trusted <counter artifact> [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|mixed]`
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -33,7 +33,8 @@ fn one_run(
     actors: usize,
     per_actor: usize,
     producers: usize,
-) -> Result<f64, String> {
+    mode: &str,
+) -> Result<(f64, Vec<u64>), String> {
     let vm = ResourceAccount::vm(limits(actors as u64));
     let module = unsafe { ScalarModule::load_accounted(directory, &vm) }?;
     let tenant = vm.tenant_accounted(limits(actors as u64))?;
@@ -60,23 +61,63 @@ fn one_run(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let heartbeat = (mode == "mixed")
+        .then(|| handle.spawn(&module, limits(actors as u64)))
+        .transpose()?;
+    let mut latencies = Vec::new();
     let started = Instant::now();
-    std::thread::scope(|scope| {
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut jobs = Vec::with_capacity(producers);
         for producer in 0..producers {
             let handle = &handle;
             let pids = &pids;
             let set = &set;
-            scope.spawn(move || {
-                for index in (producer..pids.len()).step_by(producers) {
-                    for _ in 0..per_actor {
-                        handle
-                            .send(pids[index], set, &[7], 64)
-                            .expect("send within the actor's message quota");
+            jobs.push(scope.spawn(move || {
+                let send = |index: usize| {
+                    handle
+                        .send(pids[index], set, &[7], 64)
+                        .expect("send within the actor's message quota");
+                };
+                let assigned = (producer..pids.len()).step_by(producers);
+                match mode {
+                    "burst" => {
+                        for index in assigned {
+                            for _ in 0..per_actor {
+                                send(index);
+                            }
+                        }
+                    }
+                    "shared" => {
+                        for _ in (producer..per_actor).step_by(producers) {
+                            (0..pids.len()).for_each(send);
+                        }
+                    }
+                    _ => {
+                        for _ in 0..per_actor {
+                            assigned.clone().for_each(send);
+                        }
                     }
                 }
-            });
+            }));
         }
-    });
+        if let Some(pid) = heartbeat {
+            let mut last = started;
+            while jobs.iter().any(|job| !job.is_finished()) {
+                if last.elapsed() < Duration::from_micros(50) {
+                    std::hint::spin_loop();
+                    continue;
+                }
+                last = Instant::now();
+                let timeout = Duration::from_secs(5);
+                let mut request = handle.request(pid, &get, &[], 64, timeout)?;
+                if request.wait(timeout)? != Some(wings_vm::RequestOutcome::Reply(0)) {
+                    return Err("heartbeat failed".into());
+                }
+                latencies.push(last.elapsed().as_nanos() as u64);
+            }
+        }
+        Ok(())
+    })?;
     // Each actor's reply is queued behind its `set` messages (per-sender FIFO),
     // so it arrives only after all of them were handled.
     for pid in &pids {
@@ -87,18 +128,22 @@ fn one_run(
         }
     }
     let elapsed = started.elapsed().as_secs_f64();
+    let expected = actors * per_actor + actors + latencies.len();
+    if handle.metrics().completed_messages != expected as u64 {
+        return Err("unexpected completed message count".into());
+    }
     drop((handle, scheduler, set, get, module, tenant));
     if vm.used() != Resources::default() {
         return Err("throughput probe resource leak".into());
     }
-    Ok((actors * per_actor) as f64 / elapsed)
+    Ok(((actors * per_actor) as f64 / elapsed, latencies))
 }
 
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if arguments.len() < 2 || arguments[0] != "--trusted" {
+    if !(2..=8).contains(&arguments.len()) || arguments[0] != "--trusted" {
         eprintln!(
-            "usage: scheduler_throughput --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS]"
+            "usage: scheduler_throughput --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|mixed]"
         );
         std::process::exit(2);
     }
@@ -111,11 +156,19 @@ fn main() {
     let (workers, actors, per_actor, reps) =
         (number(2, 2), number(3, 64), number(4, 4000), number(5, 7));
     let producers = number(6, workers);
-    if !(1..=64).contains(&producers) || reps == 0 {
-        eprintln!("expected 1..=64 producers and at least one repetition");
+    let mode = arguments.get(7).map_or("burst", String::as_str);
+    if !(1..=64).contains(&producers)
+        || reps == 0
+        || actors == 0
+        || per_actor == 0
+        || actors.saturating_mul(per_actor) >= 1 << 22
+        || !matches!(mode, "burst" | "round-robin" | "shared" | "mixed")
+    {
+        eprintln!("invalid workload, expected 1..=64 producers and fewer than 2^22 messages");
         std::process::exit(2);
     }
     let mut rates = Vec::new();
+    let mut beats = Vec::new();
     for _ in 0..reps {
         match one_run(
             Path::new(&arguments[1]),
@@ -123,8 +176,12 @@ fn main() {
             actors,
             per_actor,
             producers,
+            mode,
         ) {
-            Ok(rate) => rates.push(rate),
+            Ok((rate, samples)) => {
+                rates.push(rate);
+                beats.extend(samples);
+            }
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
@@ -132,9 +189,11 @@ fn main() {
         }
     }
     rates.sort_by(f64::total_cmp);
+    beats.sort_unstable();
     println!(
         "{}",
         json!({"workers": workers, "producers": producers, "actors": actors, "per_actor": per_actor,
+        "mode": mode, "heartbeat_samples": beats.len(), "heartbeat_p99_ns": beats.get(beats.len() * 99 / 100),
         "reps": reps, "messages_per_second_median": rates[rates.len() / 2],
         "min": rates[0], "max": rates[rates.len() - 1]})
     );

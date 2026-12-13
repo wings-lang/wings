@@ -435,10 +435,7 @@ impl SharedMailbox {
                 stash.shrink_to_fit();
             }
         }
-        self.inner.release_spare_chunk();
-        if self.inner.popped.load(Ordering::Relaxed) == 1 {
-            self.trim_empty_tail();
-        }
+        self.release_idle_chunks();
         self.inner.active_or_queued.store(false, Ordering::SeqCst);
         if self.inner.tail_pos_seqcst() != self.inner.popped.load(Ordering::Relaxed) {
             self.inner.active_or_queued.store(true, Ordering::Release);

@@ -146,6 +146,14 @@ pub(super) unsafe fn map_len(context: &mut ScalarContext, encoded: u64) -> Resul
     Ok(map.len() as u64)
 }
 
+fn lookup_result(operation: u32, found: Option<u64>) -> Result<u64, u32> {
+    if operation == HEAP_MAP_CONTAINS {
+        Ok(u64::from(found.is_some()))
+    } else {
+        found.ok_or(STATUS_INVALID_ROOT)
+    }
+}
+
 pub(super) unsafe fn map_call(
     context: &mut ScalarContext,
     operation: u32,
@@ -172,6 +180,13 @@ pub(super) unsafe fn map_call(
                 entry.value
             });
         }
+        if matches!(operation, HEAP_MAP_CONTAINS | HEAP_MAP_GET) && !stored.key_is_str() {
+            let key = arguments[1] as u64;
+            let found = stored.lookup(hash_scalar_key(key), key, &mut |left, right| {
+                Ok(left == right)
+            })?;
+            return lookup_result(operation, found);
+        }
         stored.snapshot()
     };
     match operation {
@@ -182,12 +197,7 @@ pub(super) unsafe fn map_call(
             let mut eq = |left: u64, right: u64| unsafe {
                 keys_equal(context, pointer, left, right, key_is_str)
             };
-            let found = snapshot.lookup(hash, key, &mut eq)?;
-            if operation == HEAP_MAP_CONTAINS {
-                Ok(u64::from(found.is_some()))
-            } else {
-                found.ok_or(STATUS_INVALID_ROOT)
-            }
+            lookup_result(operation, snapshot.lookup(hash, key, &mut eq)?)
         }
         HEAP_MAP_SET => {
             let key = arguments[1] as u64;

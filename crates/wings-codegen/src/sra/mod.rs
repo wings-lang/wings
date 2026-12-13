@@ -158,7 +158,17 @@ impl RecordAnalysis {
                 _ => {
                     let register = |value| resolve(&forwarded, value);
                     let key = match instruction.operation {
-                        Operation::BytesLen(value) => HeapReadKey::BytesLen(register(value)),
+                        Operation::BytesLen(value) => {
+                            let source = register(value);
+                            if let Operation::FillBytes(length, _)
+                            | Operation::BytesSlice([_, _, length]) =
+                                function.instructions[source].operation
+                            {
+                                forwarded[index] = Some(register(length));
+                                continue;
+                            }
+                            HeapReadKey::BytesLen(source)
+                        }
                         Operation::StringLen(value) => HeapReadKey::StringLen(register(value)),
                         Operation::IsEmptyInts(value) => HeapReadKey::IsEmptyInts(register(value)),
                         Operation::ByteAt(value, offset) => {
@@ -172,7 +182,20 @@ impl RecordAnalysis {
                             HeapReadKey::MapContains(register(map), register(key))
                         }
                         Operation::MapGet(map, key) => {
-                            HeapReadKey::MapGet(register(map), register(key))
+                            let source = register(map);
+                            let key = register(key);
+                            if let Operation::MapSet([_, written, value]) =
+                                function.instructions[source].operation
+                            {
+                                if register(written) == key
+                                    && !instruction.ty.is_reference()
+                                    && function.instructions[value].ty == instruction.ty
+                                {
+                                    forwarded[index] = Some(register(value));
+                                    continue;
+                                }
+                            }
+                            HeapReadKey::MapGet(source, key)
                         }
                         Operation::MapKeyAt(map, offset) => {
                             HeapReadKey::MapKeyAt(register(map), register(offset))
