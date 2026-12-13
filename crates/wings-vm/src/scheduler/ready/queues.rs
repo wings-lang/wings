@@ -260,100 +260,42 @@ impl RunQueues {
             return 0;
         }
         let parked = self.changed.parked_mask();
-        let all_workers_mask = if workers >= 32 {
-            u32::MAX
-        } else {
-            (1u32 << workers) - 1
-        };
-        if let Some(preferred) = last_worker.filter(|&w| w < workers) {
-            if (parked & (1u32 << preferred)) == 0
-                && self.queues[preferred].active.load(Ordering::Relaxed) == 0
-            {
-                return preferred;
-            }
-            // BEAM-style scheduler compaction (+scl true): never wake a parked
-            // worker when another awake worker is completely idle, so low-rate
-            // traffic stays compacted on the active worker(s) without futex
-            // ping-pong.
-            for candidate in 0..workers {
-                if (parked & (1u32 << candidate)) == 0
-                    && self.queues[candidate].active.load(Ordering::Relaxed) == 0
-                    && self.queues[candidate].len(Ordering::Relaxed) == 0
-                {
-                    return candidate;
-                }
-            }
-            if (parked & all_workers_mask) == all_workers_mask
-                && self.queues[0].active.load(Ordering::Relaxed) == 0
-                && self.queues[0].len(Ordering::Relaxed) == 0
-            {
-                return 0;
-            }
-            if self.queues[preferred].active.load(Ordering::Relaxed) == 0 {
-                return preferred;
-            }
-            for offset in 1..workers {
-                let candidate = (preferred + offset) % workers;
-                if self.queues[candidate].active.load(Ordering::Relaxed) == 0
-                    && self.queues[candidate].len(Ordering::Relaxed) == 0
-                {
-                    return candidate;
-                }
-            }
-            let mut best = preferred;
-            let mut best_load = self.queues[preferred].load();
-            for offset in 1..workers {
-                let candidate = (preferred + offset) % workers;
-                let load = self.queues[candidate].load();
-                if load < best_load {
-                    best = candidate;
-                    best_load = load;
-                }
-            }
-            return best;
-        }
-        // BEAM-style scheduler compaction (+scl true) on initial placement:
-        // when all workers are completely idle (or when any worker is parked),
-        // compact onto the lowest-numbered awake idle worker (or worker 0) so
-        // sequential / low-concurrency actors stay on worker 0 and keep sibling
-        // workers parked. When multiple workers are already active/queued and
-        // all awake, preserve slot affinity.
-        let all_idle = self
-            .queues
-            .iter()
-            .all(|q| q.active.load(Ordering::Relaxed) == 0 && q.len(Ordering::Relaxed) == 0);
-        if all_idle || (parked & all_workers_mask) != 0 {
-            for candidate in 0..workers {
-                if (parked & (1u32 << candidate)) == 0
-                    && self.queues[candidate].active.load(Ordering::Relaxed) == 0
-                    && self.queues[candidate].len(Ordering::Relaxed) == 0
-                {
-                    return candidate;
-                }
-            }
-            if self.queues[0].active.load(Ordering::Relaxed) == 0
-                && self.queues[0].len(Ordering::Relaxed) == 0
-            {
-                return 0;
-            }
-        }
-        let preferred = slot_index % workers;
-        if self.queues[preferred].active.load(Ordering::Relaxed) == 0 {
+        let mask = (1u32 << workers) - 1;
+        let awake = mask & !parked;
+        let affinity = last_worker.filter(|&index| index < workers);
+        let preferred = affinity.unwrap_or_else(|| slot_index % workers);
+        if affinity.is_some()
+            && awake & (1 << preferred) != 0
+            && self.queues[preferred].active.load(Ordering::Relaxed) == 0
+        {
             return preferred;
         }
-        for offset in 1..workers {
-            let candidate = (preferred + offset) % workers;
-            if self.queues[candidate].active.load(Ordering::Relaxed) == 0
-                && self.queues[candidate].len(Ordering::Relaxed) == 0
-            {
-                return candidate;
+        if affinity.is_some() || awake != mask {
+            let mut candidates = awake;
+            while candidates != 0 {
+                let candidate = candidates.trailing_zeros() as usize;
+                if self.queues[candidate].load() == 0 {
+                    return candidate;
+                }
+                candidates &= candidates - 1;
             }
+            if (affinity.is_none() || awake == 0) && self.queues[0].load() == 0 {
+                return 0;
+            }
+        } else if self.queues.iter().all(|queue| queue.load() == 0) {
+            return 0;
+        }
+        if self.queues[preferred].active.load(Ordering::Relaxed) == 0 {
+            return preferred;
         }
         let mut best = preferred;
         let mut best_load = self.queues[preferred].load();
         for offset in 1..workers {
             let candidate = (preferred + offset) % workers;
             let load = self.queues[candidate].load();
+            if load == 0 {
+                return candidate;
+            }
             if load < best_load {
                 best = candidate;
                 best_load = load;

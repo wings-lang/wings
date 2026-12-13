@@ -17,7 +17,9 @@ impl SharedMailbox {
         let result = loop {
             if (raw_tail & TAIL_LOCK_BIT) != 0 {
                 failures = failures.saturating_add(1);
-                contended_at.get_or_insert_with(Instant::now);
+                if observation.is_some() {
+                    contended_at.get_or_insert_with(Instant::now);
+                }
                 std::hint::spin_loop();
                 raw_tail = self.inner.tail.load(Ordering::Acquire);
                 continue;
@@ -53,7 +55,9 @@ impl SharedMailbox {
                     }
                     Err(actual) => {
                         failures = failures.saturating_add(1);
-                        contended_at.get_or_insert_with(Instant::now);
+                        if observation.is_some() {
+                            contended_at.get_or_insert_with(Instant::now);
+                        }
                         raw_tail = actual;
                         std::hint::spin_loop();
                         continue;
@@ -77,7 +81,9 @@ impl SharedMailbox {
                 }
                 Err(actual) => {
                     failures = failures.saturating_add(1);
-                    contended_at.get_or_insert_with(Instant::now);
+                    if observation.is_some() {
+                        contended_at.get_or_insert_with(Instant::now);
+                    }
                     raw_tail = actual;
                     std::hint::spin_loop();
                 }
