@@ -29,7 +29,10 @@ fn segmented_mailbox_allocates_segments_lazily() {
     let wait_idle = || {
         let deadline = Instant::now() + Duration::from_secs(5);
         while handle.snapshot(pid).unwrap().owner.is_some() {
-            assert!(Instant::now() < deadline, "worker did not release the actor");
+            assert!(
+                Instant::now() < deadline,
+                "worker did not release the actor"
+            );
             std::thread::yield_now();
         }
     };
