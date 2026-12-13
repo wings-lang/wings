@@ -269,23 +269,23 @@ impl Shared {
                 return Err(error);
             }
         };
+        let fast_slot = self.fast_slots.ensure(index);
         let mut state = self.lock();
         let segment = if state.closed {
             Err(crate::VmError::SchedulerClosed.into())
         } else {
-            state
-                .slots
-                .ensure(index)
-                .and_then(|_| self.fast_slots.ensure(index))
-                .map(|_| ())
+            fast_slot.and_then(|fast| state.slots.ensure(index).map(|_| fast))
         };
-        if let Err(error) = segment {
-            drop(state);
-            actor.mailbox.retire_clear();
-            self.slot_pool.release_uninstalled(index, generation);
-            drop(actor);
-            return Err(error);
-        }
+        let fast_slot = match segment {
+            Ok(fast) => fast,
+            Err(error) => {
+                drop(state);
+                actor.mailbox.retire_clear();
+                self.slot_pool.release_uninstalled(index, generation);
+                drop(actor);
+                return Err(error);
+            }
+        };
         {
             state.slots[index].generation = generation;
             state.slots[index].creating = false;
@@ -293,7 +293,7 @@ impl Shared {
                 state.sup_tree.insert_supervisor(pid, node);
                 (*actor.mailbox).clone()
             });
-            let displaced = self.fast_slots[index].set(generation, &actor.mailbox);
+            let displaced = fast_slot.set(generation, &actor.mailbox);
             state.slots[index].actor = Some(actor);
             self.slot_pool.mark_installed(index);
             drop(state);

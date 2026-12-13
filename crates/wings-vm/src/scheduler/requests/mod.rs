@@ -514,6 +514,7 @@ impl RequestHub {
                 continue;
             }
             let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut changed = false;
             for w in 0..inner.words {
                 let mut bits = inner.maybe_active[w];
                 while bits != 0 {
@@ -525,6 +526,9 @@ impl RequestHub {
                         continue;
                     }
                     if let Some(pending) = &mut inner.slots[idx].pending {
+                        if pending.owner != pid && pending.target != pid {
+                            continue;
+                        }
                         if pending.owner == pid {
                             if pending.completion.take().is_some() {
                                 self.completions_pending.fetch_sub(1, Ordering::AcqRel);
@@ -544,9 +548,12 @@ impl RequestHub {
                         }
                     }
                     inner.retire_local(self, idx);
+                    changed = true;
                 }
             }
-            self.sync_shard_counts(shard, &inner);
+            if changed {
+                self.sync_shard_counts(shard, &inner);
+            }
         }
     }
 
