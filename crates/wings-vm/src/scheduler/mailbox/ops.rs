@@ -22,20 +22,18 @@ impl SharedMailbox {
                 raw_tail = self.inner.tail.load(Ordering::Acquire);
                 continue;
             }
-            let pos = raw_tail;
-            if (pos & MAILBOX_CHUNK_MASK) == 0 {
-                // Chunk boundary: take `TAIL_LOCK_BIT` to install the chunk for
-                // `pos..pos+8` exclusively before publishing `pos + 1`.
+            let pos = raw_tail & TAIL_POSITION;
+            if (pos & MAILBOX_CHUNK_MASK) == 0 || raw_tail & TAIL_COLD_BIT != 0 {
                 match self.inner.tail.compare_exchange_weak(
-                    pos,
+                    raw_tail,
                     pos | TAIL_LOCK_BIT,
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 ) {
                     Ok(_) => {
-                        let new_chunk = self.inner.acquire_chunk(pos);
+                        let new_chunk = self.inner.acquire_chunk(pos & !MAILBOX_CHUNK_MASK);
                         if new_chunk.is_null() {
-                            self.inner.tail.store(pos, Ordering::Release);
+                            self.inner.tail.store(raw_tail, Ordering::Release);
                             break None;
                         }
                         let prev = self.inner.tail_chunk.load(Ordering::Acquire);
