@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::ffi::CStr;
+use std::ffi::{CStr, c_void};
+use std::ptr::NonNull;
 
 use llvm_sys::analysis::{LLVMVerifierFailureAction, LLVMVerifyModule};
 use llvm_sys::error::{LLVMDisposeErrorMessage, LLVMGetErrorMessage};
@@ -11,8 +12,28 @@ use super::{
     FrameHints, FramePolicy, FrameRequirement, FunctionRecord, InlineRejections, take_message,
 };
 
+pub struct ObjectBuffer {
+    owner: NonNull<c_void>,
+    data: *const u8,
+    size: usize,
+}
+
+impl AsRef<[u8]> for ObjectBuffer {
+    fn as_ref(&self) -> &[u8] {
+        // The emitter transfers the entire immutable SmallVector, independent
+        // of the LLVM module. Only Drop can release its backing allocation.
+        unsafe { std::slice::from_raw_parts(self.data, self.size) }
+    }
+}
+
+impl Drop for ObjectBuffer {
+    fn drop(&mut self) {
+        unsafe { wings_llvm_free_object(self.owner.as_ptr()) };
+    }
+}
+
 pub struct ObjectEmission {
-    pub bytes: Vec<u8>,
+    pub bytes: ObjectBuffer,
     pub frames: FrameHints,
     pub rejected_inline: InlineRejections,
     pub needs_retry: bool,
@@ -41,11 +62,11 @@ unsafe extern "C" {
         names: *const *const std::ffi::c_char,
         function_count: usize,
         frame_sizes: *mut u64,
-        object_data: *mut *mut u8,
+        object_data: *mut *const u8,
         object_size: *mut usize,
         error: *mut *const std::ffi::c_char,
-    ) -> std::ffi::c_int;
-    fn wings_llvm_free_object(data: *mut u8);
+    ) -> *mut c_void;
+    fn wings_llvm_free_object(owner: *mut c_void);
 }
 
 pub(super) fn emit_object(
@@ -88,10 +109,10 @@ pub(super) fn emit_object(
         .map(|function| function.name.as_ptr())
         .collect();
     let mut frame_sizes = vec![u64::MAX; functions.len()];
-    let mut object_data = std::ptr::null_mut();
+    let mut object_data = std::ptr::null();
     let mut object_size = 0usize;
     let mut error = std::ptr::null();
-    let failed = unsafe {
+    let owner = unsafe {
         wings_llvm_emit_object(
             target_machine,
             module,
@@ -103,7 +124,7 @@ pub(super) fn emit_object(
             &mut error,
         )
     };
-    if failed != 0 {
+    let Some(owner) = NonNull::new(owner) else {
         let message = if error.is_null() {
             "LLVM object emission failed".to_string()
         } else {
@@ -112,15 +133,15 @@ pub(super) fn emit_object(
                 .into_owned()
         };
         return Err(message).into();
-    }
-    if object_data.is_null() {
-        return Err("LLVM returned an empty object buffer".into()).into();
-    }
-    let bytes = unsafe {
-        let bytes = std::slice::from_raw_parts(object_data, object_size).to_vec();
-        wings_llvm_free_object(object_data);
-        bytes
     };
+    let bytes = ObjectBuffer {
+        owner,
+        data: object_data,
+        size: object_size,
+    };
+    if object_data.is_null() || object_size == 0 || object_size > isize::MAX as usize {
+        return Err("LLVM returned an invalid object buffer".into()).into();
+    }
 
     let mut needs_retry = false;
     let declared_names: HashSet<String> = functions

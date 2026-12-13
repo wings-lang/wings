@@ -1,7 +1,7 @@
 mod calls;
 mod control;
 mod effects;
-mod frame;
+pub(super) mod frame;
 mod literals;
 mod superblock;
 
@@ -28,25 +28,24 @@ pub(super) enum BodyKind {
 pub(super) struct BodyContext<'a> {
     pub(super) procedures: &'a [FuncId],
     pub(super) literal_pool: &'a mut std::collections::HashMap<Vec<u8>, crate::llvm::DataId>,
-    pub(super) analysis: &'a mut crate::sra::RecordAnalysis,
 }
 
 pub(super) fn compile_body(
     module: &mut ObjectModule,
     name: &str,
-    function: &Function,
+    prepared: &PreparedBody,
     kind: BodyKind,
     max_frame_bytes: u32,
     ctx: &mut BodyContext<'_>,
 ) -> Result<(FuncId, u32), String> {
-    try_compile_inline_body(module, name, function, kind, max_frame_bytes, ctx)?
+    try_compile_inline_body(module, name, prepared, kind, max_frame_bytes, ctx)?
         .ok_or_else(|| format!("scalar stack frame for {name} exceeded limit {max_frame_bytes}"))
 }
 
 pub(super) fn try_compile_inline_body(
     module: &mut ObjectModule,
     name: &str,
-    function: &Function,
+    prepared: &PreparedBody,
     kind: BodyKind,
     max_frame_bytes: u32,
     ctx: &mut BodyContext<'_>,
@@ -57,8 +56,14 @@ pub(super) fn try_compile_inline_body(
     let BodyContext {
         procedures,
         literal_pool,
-        analysis,
     } = ctx;
+    let PreparedBody {
+        function,
+        analysis,
+        plan,
+        reuse_donors,
+        ..
+    } = prepared;
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
     frame::configure_body_signature(&mut context.func.signature, kind, pointer_type);
@@ -87,15 +92,6 @@ pub(super) fn try_compile_inline_body(
         .collect();
     let literals = literals::declare_literals(module, &mut context.func, function, literal_pool)?;
     let mut builder_context = FunctionBuilderContext::new();
-    let plan = analysis.plan_for_body(function, matches!(kind, BodyKind::Procedure { .. }));
-    let reuse_donors = analysis.compute_reuse_donors(function, &plan);
-    let uses_heap = function
-        .instructions
-        .iter()
-        .enumerate()
-        .any(|(index, instruction)| {
-            !analysis.is_no_op_heap(index) && frame::is_heap_op(&instruction.operation)
-        });
     context.func.identifier = Some(identifier);
     let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
     let (slow_signature, heap_signature, effect_signature) =
@@ -128,11 +124,12 @@ pub(super) fn try_compile_inline_body(
         pointer_type,
         function,
         &analysis.elided,
-        uses_heap,
+        prepared.uses_heap,
     );
     let mut registers = Vec::new();
     let mut branches: Vec<(Block, Block, bool, bool)> = Vec::new();
-    let mut loops: Vec<(Block, Block, usize, usize, bool)> = Vec::new();
+    let mut loops: Vec<control::LoopState> = Vec::new();
+    let mut prepaid_until = 0;
     let mut block_terminated = false;
     // Straight-line operations that own no internal branch or suspension do
     // not need a safepoint of their own: their step charge folds forward into
@@ -155,7 +152,7 @@ pub(super) fn try_compile_inline_body(
         &mut index,
     );
     while index < function.instructions.len() {
-        if !block_terminated {
+        if !block_terminated && index >= prepaid_until {
             if let Some(sb) = superblock::try_emit_superblock(
                 &mut builder,
                 pointer_type,
@@ -169,7 +166,7 @@ pub(super) fn try_compile_inline_body(
                 kind,
                 &parameters,
                 analysis,
-                &plan,
+                plan,
                 &mut registers,
                 &mut published_roots,
                 &mut deferred_steps,
@@ -208,11 +205,22 @@ pub(super) fn try_compile_inline_body(
                     emit_poll!(&pre_live, deferred_steps as i64);
                     deferred_steps = 0;
                 }
+                // No work separates a backedge from the next header poll.
+                // Charge the same header on every incoming edge, including continue.
+                let mut header_steps = 0;
+                if !block_terminated && roots.is_none() {
+                    let start = index + initials.len();
+                    header_steps = control::scalar_header_steps(function, start);
+                    if header_steps != 0 {
+                        emit_poll!(&[], header_steps as i64);
+                        prepaid_until = start + header_steps - 1;
+                    }
+                }
                 control::emit_loop_entry(
                     &mut builder,
                     &mut loops,
                     initials,
-                    index,
+                    header_steps,
                     &mut registers,
                     context_ptr,
                     block_terminated,
@@ -257,7 +265,7 @@ pub(super) fn try_compile_inline_body(
         let no_op_heap = analysis.is_no_op_heap(index);
         let tail_call = matches!(instruction.operation, Operation::Call { .. })
             && calls::is_tail_call(function, kind, index);
-        if block_terminated {
+        if block_terminated || index < prepaid_until {
             deferred_steps = 0;
         } else if !tail_call
             && (is_deferrable_op(&instruction.operation) || no_op_heap)
@@ -265,7 +273,13 @@ pub(super) fn try_compile_inline_body(
         {
             deferred_steps += 1;
         } else {
-            let step_charge = (deferred_steps + 1 + usize::from(tail_call)) as i64;
+            let next_header = match instruction.operation {
+                Operation::EndLoop(_) | Operation::Continue(_) => {
+                    loops.last().map_or(0, |entry| entry.2)
+                }
+                _ => 0,
+            };
+            let step_charge = (deferred_steps + 1 + usize::from(tail_call) + next_header) as i64;
             emit_poll!(&plan.at[index], step_charge);
             if published_roots != Some(plan.at[index].as_slice()) {
                 published_roots = None;

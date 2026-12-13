@@ -25,6 +25,7 @@ impl FunctionBuilderContext {
 struct BlockState {
     params: Vec<Value>,
     phis: Vec<LLVMValueRef>,
+    cold: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +42,7 @@ pub struct FunctionBuilder<'a> {
     pub(crate) signature: SigRef,
     current_block: Option<Block>,
     blocks: HashMap<Block, BlockState>,
+    branch_weights: [Option<LLVMValueRef>; 2],
     variables: Vec<Option<VariableState>>,
     next_variable: u32,
     pub(crate) slots: Vec<LLVMValueRef>,
@@ -63,6 +65,7 @@ impl<'a> FunctionBuilder<'a> {
             signature: identifier.signature,
             current_block: None,
             blocks: HashMap::new(),
+            branch_weights: [None; 2],
             variables: Vec::new(),
             next_variable: 0,
             slots: Vec::new(),
@@ -88,6 +91,7 @@ impl<'a> FunctionBuilder<'a> {
             BlockState {
                 params: Vec::new(),
                 phis: Vec::new(),
+                cold: false,
             },
         );
         block
@@ -132,7 +136,27 @@ impl<'a> FunctionBuilder<'a> {
 
     pub fn seal_all_blocks(&mut self) {}
 
-    pub fn set_cold_block(&mut self, _block: Block) {}
+    pub fn set_cold_block(&mut self, block: Block) {
+        self.blocks.get_mut(&block).expect("unknown block").cold = true;
+    }
+
+    fn branch_weights(&mut self, cold_then: bool) -> LLVMValueRef {
+        let context = self.context;
+        *self.branch_weights[usize::from(cold_then)].get_or_insert_with(|| unsafe {
+            let weight = |cold| {
+                let value = LLVMConstInt(Type::I32.llvm(context), if cold { 1 } else { 2000 }, 0);
+                LLVMValueAsMetadata(value)
+            };
+            let tag = c"branch_weights";
+            let mut operands = [
+                LLVMMDStringInContext2(context, tag.as_ptr(), tag.count_bytes()),
+                weight(cold_then),
+                weight(!cold_then),
+            ];
+            let node = LLVMMDNodeInContext2(context, operands.as_mut_ptr(), operands.len());
+            LLVMMetadataAsValue(context, node)
+        })
+    }
 
     pub fn declare_var(&mut self, ty: Type) -> Variable {
         let variable = Variable(self.next_variable);
@@ -205,7 +229,16 @@ impl<'a> FunctionBuilder<'a> {
         let current = self.current_block.expect("no current block").0;
         self.add_incoming_from(current, then_block, then_args);
         self.add_incoming_from(current, else_block, else_args);
-        unsafe { LLVMBuildCondBr(self.builder, condition.value, then_block.0, else_block.0) };
+        let branch =
+            unsafe { LLVMBuildCondBr(self.builder, condition.value, then_block.0, else_block.0) };
+        let cold_then = self.blocks[&then_block].cold;
+        if cold_then != self.blocks[&else_block].cold {
+            let weights = self.branch_weights(cold_then);
+            unsafe {
+                let kind = LLVMGetMDKindIDInContext(self.context, c"prof".as_ptr(), 4);
+                LLVMSetMetadata(branch, kind, weights);
+            }
+        }
     }
 
     fn add_incoming(&mut self, target: Block, args: &[Value]) {
@@ -441,6 +474,55 @@ impl Drop for FunctionBuilder<'_> {
         unsafe {
             LLVMDisposeBuilder(self.builder);
             LLVMDisposeBuilder(self.phi_builder);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llvm::{FrameFeedback, Linkage, Module, ObjectModule};
+
+    #[test]
+    fn only_asymmetric_branches_weight_the_cold_successor() {
+        let mut module = ObjectModule::new(FrameFeedback::default()).unwrap();
+        let mut context = module.make_context();
+        context.func.identifier = Some(
+            module
+                .declare_function("weights", Linkage::Local, &context.func.signature)
+                .unwrap(),
+        );
+        let mut builder_context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        let kind = unsafe { LLVMGetMDKindIDInContext(builder.context, c"prof".as_ptr(), 4) };
+        for (cold_then, cold_else) in [(false, false), (true, false), (false, true), (true, true)] {
+            let entry = builder.create_block();
+            let then_block = builder.create_block();
+            let else_block = builder.create_block();
+            if cold_then {
+                builder.set_cold_block(then_block);
+            }
+            if cold_else {
+                builder.set_cold_block(else_block);
+            }
+            builder.switch_to_block(entry);
+            let condition = builder.iconst(Type::I1, 1);
+            builder.brif(condition, then_block, &[], else_block, &[]);
+            let node = unsafe { LLVMGetMetadata(LLVMGetBasicBlockTerminator(entry.0), kind) };
+            if cold_then == cold_else {
+                assert!(node.is_null());
+                continue;
+            }
+            assert!(!node.is_null());
+            let mut operands = [std::ptr::null_mut(); 3];
+            unsafe {
+                assert_eq!(LLVMGetMDNodeNumOperands(node), 3);
+                LLVMGetMDNodeOperands(node, operands.as_mut_ptr());
+                let first = LLVMConstIntGetZExtValue(operands[1]);
+                let second = LLVMConstIntGetZExtValue(operands[2]);
+                assert_eq!(first < second, cold_then);
+                assert_eq!(second < first, cold_else);
+            }
         }
     }
 }

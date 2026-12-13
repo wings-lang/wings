@@ -102,11 +102,11 @@ fn inline_small_leaf_calls_with_budget(
         return caller.clone();
     }
 
-    let eligible: Vec<bool> = procedures
+    let expansions: Vec<_> = procedures
         .iter()
-        .map(|proc| is_inlineable_leaf(&proc.function))
+        .map(|proc| inline_expansion(&proc.function))
         .collect();
-    if !eligible.iter().any(|&flag| flag) {
+    if expansions.iter().all(Option::is_none) {
         return caller.clone();
     }
 
@@ -120,9 +120,10 @@ fn inline_small_leaf_calls_with_budget(
             ref arguments,
         } = instruction.operation
         {
-            if eligible.get(callee_idx).copied().unwrap_or(false) {
+            if let Some(&Some(expansion)) = expansions.get(callee_idx) {
                 let callee = &procedures[callee_idx].function;
-                if out.len() + callee.instructions.len() <= MAX_INLINED_FUNCTION_LEN {
+                let suffix = caller.instructions.len() - index - 1;
+                if out.len() + expansion + suffix <= MAX_INLINED_FUNCTION_LEN {
                     let mut callee_map = vec![0usize; callee.instructions.len()];
                     for (c_idx, c_inst) in callee.instructions.iter().enumerate() {
                         if let Operation::Argument(arg_idx) = c_inst.operation {
@@ -190,23 +191,35 @@ fn inline_small_leaf_calls_with_budget(
     candidate
 }
 
-fn is_inlineable_leaf(function: &Function) -> bool {
-    if function.instructions.is_empty() || function.instructions.len() > MAX_INLINE_INSTRUCTIONS {
-        return false;
+fn inline_expansion(function: &Function) -> Option<usize> {
+    let length = function.instructions.len();
+    if length == 0 || length > 2 * MAX_INLINE_INSTRUCTIONS {
+        return None;
     }
-    function.instructions.iter().all(|instruction| {
-        !matches!(
-            instruction.operation,
+    let mut expansion = 0;
+    let mut cost = 0;
+    for instruction in &function.instructions {
+        match instruction.operation {
+            Operation::Argument(_) => continue,
             Operation::Call { .. }
-                | Operation::State
-                | Operation::Loop(_)
-                | Operation::While(_, _)
-                | Operation::EndLoop(_)
-                | Operation::Break(_)
-                | Operation::Continue(_)
-                | Operation::Return { .. }
-        )
-    })
+            | Operation::State
+            | Operation::Loop(_)
+            | Operation::While(_, _)
+            | Operation::EndLoop(_)
+            | Operation::Break(_)
+            | Operation::Continue(_)
+            | Operation::Return { .. } => return None,
+            Operation::Constant(_) | Operation::NullPid | Operation::NullRequestId => cost += 1,
+            Operation::Binary(wings_ir::Operator::Divide | wings_ir::Operator::Remainder, ..) => {
+                cost += 4
+            }
+            ref op if crate::emit::is_pure_scalar(op) => cost += 2,
+            _ if length > MAX_INLINE_INSTRUCTIONS => return None,
+            _ => {}
+        }
+        expansion += 1;
+    }
+    (length <= MAX_INLINE_INSTRUCTIONS || cost <= 2 * MAX_INLINE_INSTRUCTIONS).then_some(expansion)
 }
 
 fn remap_vec(values: &[Register], map: &[usize]) -> Vec<Register> {

@@ -243,9 +243,10 @@ fn shared_mailbox_inner_isolates_hot_and_cold_cache_lines() {
     let head_off = std::mem::offset_of!(SharedMailboxInner, head);
     let active_off = std::mem::offset_of!(SharedMailboxInner, active_or_queued);
     let live_exec_off = std::mem::offset_of!(SharedMailboxInner, live_execution_locked);
-    assert_ne!(slots_off / 64, tail_off / 64);
-    assert_ne!(tail_off / 64, head_off / 64);
-    assert_ne!(head_off / 64, active_off / 64);
+    assert!(slots_off.abs_diff(tail_off) >= 64);
+    assert!(head_off.abs_diff(tail_off) >= 128);
+    assert!(active_off.abs_diff(tail_off) >= 64);
+    assert!(head_off.abs_diff(active_off) >= 64);
     assert!(live_exec_off > active_off);
 }
 

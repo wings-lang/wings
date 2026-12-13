@@ -2,14 +2,26 @@ use super::*;
 use crate::emit::{BudgetVars, ShadowRoots};
 
 pub(super) type BranchState = (Block, Block, bool, bool);
-pub(super) type LoopState = (Block, Block, usize, usize, bool);
+pub(super) type LoopState = (Block, Block, usize, bool);
+
+pub(super) fn scalar_header_steps(function: &Function, start: usize) -> usize {
+    for (offset, instruction) in function.instructions[start..].iter().take(16).enumerate() {
+        if matches!(instruction.operation, Operation::While(..)) {
+            return if offset == 0 { 0 } else { 1 + offset };
+        }
+        if !crate::emit::is_pure_scalar(&instruction.operation) {
+            break;
+        }
+    }
+    0
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_loop_entry(
     builder: &mut FunctionBuilder<'_>,
     loops: &mut Vec<LoopState>,
     initials: &[usize],
-    index: usize,
+    header_steps: usize,
     registers: &mut Vec<Value>,
     context_ptr: Value,
     block_terminated: bool,
@@ -18,7 +30,7 @@ pub(super) fn emit_loop_entry(
     let arity = initials.len();
     if block_terminated {
         let dummy = builder.create_block();
-        loops.push((dummy, dummy, index, arity, true));
+        loops.push((dummy, dummy, 0, true));
         for _ in 0..arity {
             registers.push(context_ptr);
         }
@@ -34,7 +46,7 @@ pub(super) fn emit_loop_entry(
     builder.ins().jump(header, &args);
     builder.switch_to_block(header);
     *published_roots = None;
-    loops.push((header, after, index, arity, false));
+    loops.push((header, after, header_steps, false));
     registers.extend_from_slice(builder.block_params(header));
     arity
 }
@@ -82,7 +94,7 @@ pub(super) fn emit_end_loop(
     block_terminated: &mut bool,
     published_roots: &mut Option<&[usize]>,
 ) -> Result<(), String> {
-    let (header, after, _, _, outer_terminated) = loops.pop().ok_or("missing validated loop")?;
+    let (header, after, _, outer_terminated) = loops.pop().ok_or("missing validated loop")?;
     if outer_terminated {
         for _ in 0..values.len() {
             registers.push(context_ptr);
@@ -110,7 +122,7 @@ pub(super) fn emit_while(
     context_ptr: Value,
     block_terminated: bool,
 ) -> Result<Value, String> {
-    let (_, after, _, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
+    let (_, after, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
     if outer_terminated || block_terminated {
         return Ok(context_ptr);
     }
@@ -131,7 +143,7 @@ pub(super) fn emit_break(
     context_ptr: Value,
     block_terminated: &mut bool,
 ) -> Result<Value, String> {
-    let (_, after, _, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
+    let (_, after, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
     if !outer_terminated && !*block_terminated {
         let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
         builder.ins().jump(after, &args);
@@ -148,7 +160,7 @@ pub(super) fn emit_continue(
     context_ptr: Value,
     block_terminated: &mut bool,
 ) -> Result<Value, String> {
-    let (header, _, _, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
+    let (header, _, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
     if !outer_terminated && !*block_terminated {
         let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
         builder.ins().jump(header, &args);
