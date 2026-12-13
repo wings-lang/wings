@@ -434,7 +434,9 @@ impl RecordHeap {
             if buffer.len() < SHARED_BYTES_THRESHOLD {
                 return Ok(None);
             }
-            let shared = buffer.promote_shared();
+            let Some(shared) = buffer.promote_shared() else {
+                return Ok(None);
+            };
             let excess = u64::from(buffer.charged_bytes).saturating_sub(shared.len() as u64);
             if excess > 0 {
                 buffer.charged_bytes = shared.len() as u32;
@@ -537,7 +539,7 @@ impl RecordHeap {
         if data.heap != self.identity {
             return Err("byte buffer belongs to a different heap".into());
         }
-        if data.len() as u64 != data._charge.amount().bytes {
+        if data.storage.backing_len() as u64 != data._charge.amount().bytes {
             return Err("incomplete byte buffer".into());
         }
         let is_owned = matches!(data.storage, ByteStorage::Owned(_));

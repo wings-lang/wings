@@ -115,7 +115,7 @@ impl BytesReply {
             crate::heap::ByteStorage::Shared(arc) => {
                 Some((arc, self.inner.char_len.map(|n| n as usize)))
             }
-            crate::heap::ByteStorage::Owned(_) => None,
+            _ => None,
         }
     }
 
@@ -128,10 +128,7 @@ impl BytesReply {
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        match &self.inner.bytes {
-            crate::heap::ByteStorage::Owned(vec) => vec.as_slice(),
-            crate::heap::ByteStorage::Shared(arc) => arc.as_ref(),
-        }
+        self.inner.bytes.as_slice()
     }
 }
 

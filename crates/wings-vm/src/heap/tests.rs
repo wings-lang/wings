@@ -272,6 +272,43 @@ fn wide_leaf_record_recycling_reuses_overflow_fields_and_refunds_cleanly() {
 }
 
 #[test]
+fn nested_byte_views_keep_the_backing_alive_without_copying_or_exposing_other_bytes() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let account = vm.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = RecordHeap::new(&account, 16, 4).unwrap();
+    let mut data = heap.prepare_bytes(1024).unwrap();
+    data.as_mut_vec().extend((0..1024).map(|index| index as u8));
+    let source = heap
+        .allocate_bytes_chunk(&mut Some(data), &mut 0)
+        .unwrap()
+        .unwrap();
+    let ptr = heap.bytes(source).unwrap()[96..].as_ptr();
+    assert!(heap.try_byte_view(source, 0, 256).is_none());
+    let first = heap.try_byte_view(source, 32, 768).unwrap();
+    let first = heap
+        .allocate_bytes_chunk(&mut Some(first), &mut 0)
+        .unwrap()
+        .unwrap();
+    let view = heap.try_byte_view(first, 64, 512).unwrap();
+    let view = heap
+        .allocate_bytes_chunk(&mut Some(view), &mut 0)
+        .unwrap()
+        .unwrap();
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    roots.try_replace(&[Some(view)]).unwrap();
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.bytes(view).unwrap().as_ptr(), ptr);
+    assert_eq!(heap.bytes(view).unwrap().len(), 512);
+    assert!(heap.share_bytes(view, false).unwrap().is_none());
+    drop((heap, roots));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn shared_large_bytes_reuse_backing_storage_across_heaps_and_refund_cleanly() {
     let limit = Resources {
         bytes: 1 << 20,
