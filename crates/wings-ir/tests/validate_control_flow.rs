@@ -778,30 +778,47 @@ fn multi_value_loops_validate_exit_and_backedge_phi_results() {
 }
 
 #[test]
-fn root_plan_tracks_registers_beyond_the_first_bitset_word() {
-    // Registers at index 64 and beyond live in later bitset words; a reference
-    // defined early and used late must stay rooted across the word boundary.
-    let mut instructions = vec![
-        instruction(ValueType::Int, Operation::Constant(7)),
-        instruction(ValueType::StringRef, Operation::StringLiteral("x".into())),
-    ];
-    while instructions.len() < 70 {
+fn scalar_root_plan_preserves_every_checkpoint_including_the_exit() {
+    let function = Function {
+        instructions: vec![
+            instruction(ValueType::Int, Operation::Constant(7));
+            wings_ir::MAX_OPERATIONS
+        ],
+        state: 0,
+        reply: wings_ir::MAX_OPERATIONS - 1,
+    };
+    let plan = function.root_plan();
+    assert_eq!(plan.capacity, 0);
+    assert_eq!(plan.at.len(), wings_ir::MAX_OPERATIONS + 1);
+    assert!(plan.at.iter().all(Vec::is_empty));
+}
+
+#[test]
+fn root_plan_restores_sparse_register_ids_across_bitset_words() {
+    let mut instructions = Vec::new();
+    for _ in 0..65 {
         instructions.push(instruction(ValueType::Int, Operation::Constant(0)));
+        instructions.push(instruction(
+            ValueType::StringRef,
+            Operation::StringLiteral("x".into()),
+        ));
     }
     instructions.push(instruction(ValueType::Int, Operation::StringLen(1)));
+    instructions.push(instruction(ValueType::Int, Operation::StringLen(129)));
     let function = Function {
         state: 0,
-        reply: 70,
+        reply: 131,
         instructions,
     };
     let plan = function.root_plan();
     assert_eq!(plan.at[2], vec![1]);
     assert_eq!(plan.at[64], vec![1]);
     assert_eq!(plan.at[65], vec![1]);
-    assert_eq!(plan.at[69], vec![1]);
-    assert_eq!(plan.at[70], vec![1]);
-    assert!(plan.at[71].is_empty());
-    assert_eq!(plan.capacity, 1);
+    assert_eq!(plan.at[129], vec![1]);
+    assert_eq!(plan.at[130], vec![1, 129]);
+    assert_eq!(plan.at[131], vec![129]);
+    assert!(plan.at[132].is_empty());
+    assert_eq!(plan.capacity, 2);
 }
 
 #[test]
