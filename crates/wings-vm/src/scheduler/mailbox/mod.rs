@@ -47,23 +47,12 @@ impl<T> std::ops::DerefMut for CachePadded<T> {
 /// forcing `Arc` to align the entire allocation to a cache line.
 #[repr(C)]
 pub(super) struct SharedMailboxInner {
-    // --- Cache line 0 (0..64): read-mostly header & chunk accounting ---
-    pub(super) first_chunk: AtomicPtr<Chunk>,
-    /// Number of currently allocated chunks (chain + spare). The first chunk is
-    /// pre-paid by `reserve_actor` at spawn time; every chunk beyond the first
-    /// (`chunk_tokens.saturating_sub(1)`) is dynamically charged to `account`
-    /// and refunded when freed.
-    pub(super) chunk_tokens: AtomicUsize,
     pub(super) pid: SchedulerPid,
     pub(super) account: ResourceAccount,
     /// Envelopes the owner may stage in its private stash per ring pop.
     pub(super) prefetch_limit: u8,
-    /// Scheduler-wide backlog gauge this mailbox keeps up to date.
-    pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
     pub(super) heap_records: Option<std::num::NonZeroU16>,
-    _pad_header: [u8; 6],
 
-    // --- Cache line 1 (64..128): producer-hot CAS state ---
     /// The two high bits distinguish an exclusive chunk change and a cold tail.
     pub(super) tail: AtomicUsize,
     /// Chunk covering the current `tail` position (null until the first push).
@@ -71,24 +60,16 @@ pub(super) struct SharedMailboxInner {
     /// Single recyclable chunk cached between consumer retirement and the next
     /// chunk-boundary push so steady-state streams allocate zero chunks.
     pub(super) spare_chunk: AtomicPtr<Chunk>,
-    pub(super) module: ScalarModule,
     pub(super) replies: Arc<ReplyTable>,
-    pub(super) cancellation: CancellationToken,
     pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
-
-    // --- Cache line 2 (128..192): consumer-hot fields (owning worker only) ---
-    pub(super) head: UnsafeCell<usize>,
-    pub(super) head_chunk: UnsafeCell<*mut Chunk>,
-    /// Messages the owner has handed out for execution, counted from the
-    /// start of the mailbox. Only the owner writes it, with a single store, and
-    /// it never exceeds `tail`. Every question observers ask ("is there work?",
-    /// "how many are queued?") is `tail - popped`, one load of each counter, so
-    /// no reader ever combines several variables that are updated separately.
-    /// Admission is not decided here: it is the owner account's `messages`
-    /// quota, charged when the envelope is created.
-    pub(super) popped: AtomicUsize,
-    pub(super) stash: UnsafeCell<VecDeque<Envelope>>,
-    _pad_consumer: [u8; 8],
+    /// Number of currently allocated chunks (chain + spare). The first chunk is
+    /// pre-paid by `reserve_actor` at spawn time; every chunk beyond the first
+    /// (`chunk_tokens.saturating_sub(1)`) is dynamically charged to `account`
+    /// and refunded when freed.
+    pub(super) chunk_tokens: AtomicUsize,
+    /// Scheduler-wide backlog gauge this mailbox keeps up to date.
+    pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
+    _pad_producer: [u8; 8],
 
     // --- Scheduling flags, run-queue link & execution state ---
     pub(super) active_or_queued: AtomicBool,
@@ -104,15 +85,31 @@ pub(super) struct SharedMailboxInner {
     // this mailbox is queued; guarded by that queue's spin lock.
     pub(in crate::scheduler) next_ready: AtomicPtr<SharedMailboxInner>,
     pub(super) live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
+    pub(super) module: ScalarModule,
+    pub(super) cancellation: CancellationToken,
+    pub(super) first_chunk: AtomicPtr<Chunk>,
+    _pad_consumer: [u8; 8],
+
+    pub(super) head: UnsafeCell<usize>,
+    pub(super) head_chunk: UnsafeCell<*mut Chunk>,
+    /// Messages the owner has handed out for execution, counted from the
+    /// start of the mailbox. Only the owner writes it, with a single store, and
+    /// it never exceeds `tail`. Every question observers ask ("is there work?",
+    /// "how many are queued?") is `tail - popped`, one load of each counter, so
+    /// no reader ever combines several variables that are updated separately.
+    /// Admission is not decided here: it is the owner account's `messages`
+    /// quota, charged when the envelope is created.
+    pub(super) popped: AtomicUsize,
+    pub(super) stash: UnsafeCell<VecDeque<Envelope>>,
     pub(super) exec_locked: AtomicBool,
     pub(super) live_execution_locked: AtomicBool,
     pub(super) exec: UnsafeCell<ActorExecState>,
 }
 
 const _: () = assert!(std::mem::align_of::<SharedMailboxInner>() == 8);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, tail) == 64);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, head) == 128);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, active_or_queued) == 192);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, tail) == 32);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, head) == 160);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, active_or_queued) == 96);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec_locked) == 216);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 224);
 const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 304);
@@ -218,7 +215,6 @@ impl SharedMailbox {
                 prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
                 gauge,
                 heap_records,
-                _pad_header: [0; 6],
                 tail: AtomicUsize::new(0),
                 tail_chunk: AtomicPtr::new(std::ptr::null_mut()),
                 spare_chunk: AtomicPtr::new(std::ptr::null_mut()),
@@ -230,6 +226,7 @@ impl SharedMailbox {
                 head_chunk: UnsafeCell::new(std::ptr::null_mut()),
                 popped: AtomicUsize::new(0),
                 stash: UnsafeCell::new(stash),
+                _pad_producer: [0; 8],
                 _pad_consumer: [0; 8],
                 active_or_queued: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
