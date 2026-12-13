@@ -1319,13 +1319,14 @@ def main():
             assert density["resources_released"] is True
         print("Scheduler idle actor reservations verified: shared reply capacity, bounded metadata and cleanup; not RSS")
         for count in (1000, 10000):
-            sparse = json.loads(example("scheduler_sparse", counter, count).stdout)
+            sparse = json.loads(example("scheduler_sparse", counter, count, "--activate-all").stdout)
             assert sparse["actors"] == count and sparse["active"] == 100
             assert sparse["workers"] == 2 and sparse["replies"] == 600
             assert sparse["metric"] == "logical_reservation_not_rss"
             assert 0 < sparse["empty_bytes"] < sparse["populated_bytes"] <= 256 << 20
             assert sparse["resources_released"] is True
             assert 0 < sparse["heap_bytes_per_actor"] <= 4096
+            assert 0 < sparse["activated_heap_bytes_per_actor"] <= 4096
         print("Sparse scheduler verified: 1000/10000 actors, 100 active, FIFO, generation reuse and cleanup; not BEAM/performance")
         for count in (1000, 10000):
             scrape = json.loads(example("scheduler_metrics", counter, count, 1).stdout)

@@ -5,6 +5,38 @@ pub(in crate::scheduler) const MAILBOX_CHUNK_SHIFT: usize = 3;
 pub(in crate::scheduler) const MAILBOX_CHUNK_SIZE: usize = 1 << MAILBOX_CHUNK_SHIFT;
 pub(super) const MAILBOX_CHUNK_MASK: usize = MAILBOX_CHUNK_SIZE - 1;
 
+impl SharedMailbox {
+    pub(in crate::scheduler) fn trim_empty_tail(&self) -> bool {
+        let inner = &self.inner;
+        let pos = inner.popped.load(Ordering::Relaxed);
+        if pos == 0
+            || inner
+                .tail
+                .compare_exchange(
+                    pos,
+                    pos | TAIL_LOCK_BIT,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            return false;
+        }
+        // Exclusive consumer ownership and an unchanged empty tail exclude reserved slots.
+        // The cold tag invalidates a delayed producer's CAS even at the same position.
+        let chunk = inner
+            .tail_chunk
+            .swap(std::ptr::null_mut(), Ordering::Relaxed);
+        inner
+            .first_chunk
+            .store(std::ptr::null_mut(), Ordering::Relaxed);
+        unsafe { *inner.head_chunk.get() = std::ptr::null_mut() };
+        inner.free_chunk(chunk);
+        inner.tail.store(pos | TAIL_COLD_BIT, Ordering::Release);
+        true
+    }
+}
+
 /// Single slot inside a mailbox `Chunk`. Placing `ready` next to `data` keeps
 /// adjacent slots' flags 72 bytes apart (preventing false sharing between a
 /// producer publishing slot `k` and the consumer reading slot `j`) while

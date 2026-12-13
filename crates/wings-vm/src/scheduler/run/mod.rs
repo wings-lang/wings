@@ -75,11 +75,12 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         queue.push_back(running);
         self.suspended_steal_count.fetch_add(1, Ordering::Release);
+        self.run_queues.dec_active(from_worker);
         drop(queue);
         self.run_queues.changed.wake_one_other(1u32 << from_worker);
     }
 
-    pub(super) fn try_steal_suspended(&self) -> Option<run::Running> {
+    pub(super) fn try_steal_suspended(&self, worker: usize) -> Option<run::Running> {
         if self.suspended_steal_count.load(Ordering::Acquire) == 0 {
             return None;
         }
@@ -88,8 +89,17 @@ impl Shared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let running = queue.pop_front()?;
+        self.run_queues.inc_active(worker);
         self.suspended_steal_count.fetch_sub(1, Ordering::Release);
         Some(running)
+    }
+
+    pub(super) fn active_for_drain(&self) -> usize {
+        let queue = self
+            .suspended_steal
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        self.run_queues.total_active() + queue.len()
     }
 
     #[inline]
@@ -327,7 +337,7 @@ pub(super) fn worker(
                 None => {
                     prefer_local = false;
                     local.pop_front().or_else(|| {
-                        let stolen = shared.try_steal_suspended()?;
+                        let stolen = shared.try_steal_suspended(index)?;
                         {
                             let mut exec = stolen.mailbox.exec_lock();
                             if exec.owner() != Some(index) {
@@ -335,6 +345,7 @@ pub(super) fn worker(
                                     exec.migrations = exec.migrations.saturating_add(1);
                                 }
                                 exec.set_owner(Some(index));
+                                exec.set_last_worker(Some(index));
                             }
                         }
                         Some(stolen)

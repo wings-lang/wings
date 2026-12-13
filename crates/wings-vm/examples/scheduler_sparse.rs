@@ -28,7 +28,7 @@ fn reply(mut request: IngressRequest, expected: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn run(directory: &Path, count: usize) -> Result<(), String> {
+fn run(directory: &Path, count: usize, activate_all: bool) -> Result<(), String> {
     if !COUNTS.contains(&count) {
         return Err("sparse probe requires 1000/10000/100000/1000000 actors".into());
     }
@@ -62,12 +62,9 @@ fn run(directory: &Path, count: usize) -> Result<(), String> {
     }
     let spawn_ns = spawn_started.elapsed().as_nanos() as u64;
     let populated_bytes = vm.used().bytes;
-    // Exclude the caller-side `pids` vector, which is not runtime state.
-    let pids_bytes = (pids.capacity() * std::mem::size_of_val(&pids[0])) as u64;
     let heap_actor_bytes = global_allocator_stats()
         .usable_bytes
-        .saturating_sub(heap_empty)
-        .saturating_sub(pids_bytes);
+        .saturating_sub(heap_empty);
     let baseline = vm.used();
     if handle.spawn(&module, limits()).is_ok() || vm.used() != baseline {
         return Err("sparse scheduler full table admission mismatch".into());
@@ -130,6 +127,35 @@ fn run(directory: &Path, count: usize) -> Result<(), String> {
         handle.request(replacement, &get, &[], 32, Duration::from_secs(3))?,
         0,
     )?;
+    let activated_heap = if activate_all {
+        pids[count - 1] = replacement;
+        for group in pids.chunks(32) {
+            let mut pending = Vec::with_capacity(group.len());
+            for &pid in group {
+                pending.push(handle.request(pid, &get, &[], 32, Duration::from_secs(3))?);
+            }
+            for mut request in pending {
+                if !matches!(
+                    request.wait(Duration::from_secs(3))?,
+                    Some(RequestOutcome::Reply(_))
+                ) {
+                    return Err("activation probe failed".into());
+                }
+            }
+        }
+        let report = handle.drain(Duration::from_secs(3));
+        if !report.drained {
+            return Err(format!("activation probe drain timeout: {report:?}"));
+        }
+        Some(
+            global_allocator_stats()
+                .usable_bytes
+                .saturating_sub(heap_empty)
+                / count as u64,
+        )
+    } else {
+        None
+    };
     drop((handle, scheduler, increment, get, module, tenant));
     if vm.used() != Resources::default() {
         return Err("sparse scheduler resource leak".into());
@@ -140,6 +166,7 @@ fn run(directory: &Path, count: usize) -> Result<(), String> {
         "empty_bytes": empty_bytes, "populated_bytes": populated_bytes,
         "metric": "logical_reservation_not_rss", "resources_released": true,
         "heap_bytes_per_actor": heap_actor_bytes / count as u64,
+        "activated_heap_bytes_per_actor": activated_heap,
         "spawn_ns_per_actor": spawn_ns / count as u64,
         "peak_heap_bytes": global_allocator_stats().peak_usable_bytes})
     );
@@ -148,11 +175,18 @@ fn run(directory: &Path, count: usize) -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if arguments.len() != 3 || arguments[0] != "--trusted" {
-        eprintln!("usage: scheduler_sparse --trusted ARTIFACT 1000|10000|100000|1000000");
+    let activate_all = arguments.get(3).is_some_and(|arg| arg == "--activate-all");
+    if arguments.len() != 3 + usize::from(activate_all) || arguments[0] != "--trusted" {
+        eprintln!(
+            "usage: scheduler_sparse --trusted ARTIFACT 1000|10000|100000|1000000 [--activate-all]"
+        );
         std::process::exit(2);
     }
-    if let Err(error) = run(Path::new(&arguments[1]), arguments[2].parse().unwrap_or(0)) {
+    if let Err(error) = run(
+        Path::new(&arguments[1]),
+        arguments[2].parse().unwrap_or(0),
+        activate_all,
+    ) {
         eprintln!("{error}");
         std::process::exit(1);
     }

@@ -8,6 +8,42 @@ fn inst(ty: ValueType, operation: Operation) -> Instruction {
 }
 
 #[test]
+fn map_reads_require_the_same_operation_type_and_snapshot() {
+    let function = Function {
+        instructions: vec![
+            inst(ValueType::MapRef, Operation::State),
+            inst(ValueType::Int, Operation::Constant(0)),
+            inst(ValueType::Int, Operation::MapLen(0)),
+            inst(ValueType::Bool, Operation::MapContains(0, 1)),
+            inst(ValueType::Int, Operation::MapKeyAt(0, 1)),
+            inst(ValueType::StringRef, Operation::MapValAt(0, 1)),
+            inst(ValueType::StringRef, Operation::MapGet(0, 1)),
+            inst(ValueType::Int, Operation::MapLen(0)),
+            inst(ValueType::Bool, Operation::MapContains(0, 1)),
+            inst(ValueType::Int, Operation::MapKeyAt(0, 1)),
+            inst(ValueType::StringRef, Operation::MapValAt(0, 1)),
+            inst(ValueType::StringRef, Operation::MapGet(0, 1)),
+            inst(ValueType::Int, Operation::MapGet(0, 1)),
+            inst(ValueType::MapRef, Operation::MapSet([0, 1, 11])),
+            inst(ValueType::StringRef, Operation::MapGet(13, 1)),
+        ],
+        state: 13,
+        reply: 14,
+    };
+    let mut analysis = RecordAnalysis::analyze(&function);
+    for index in 2..=6 {
+        assert_eq!(analysis.forwarded[index], None);
+        assert_eq!(analysis.forwarded[index + 5], Some(index));
+    }
+    assert_eq!(analysis.forwarded[12], None);
+    assert_eq!(analysis.forwarded[14], None);
+    let mut plan = function.root_plan();
+    analysis.rewrite_root_plan(&function, &mut plan);
+    assert!(plan.at[13].contains(&6));
+    assert!(!plan.at[13].contains(&11));
+}
+
+#[test]
 fn elides_non_escaping_scalar_record_and_clears_root_plan() {
     let function = Function {
         instructions: vec![

@@ -5,7 +5,7 @@
 //! configured ceiling rather than to the actors that actually exist, which
 //! rules out million-slot schedulers. `LazyTable` keeps only a directory of
 //! segment pointers up front and allocates (and charges) each
-//! `LAZY_SEGMENT_LEN`-entry segment when a slot in it is first installed.
+//! segment when a slot in it is first installed.
 //!
 //! Readers are lock-free: `get` is one `Acquire` load plus an offset, and a
 //! segment is never freed or moved until the table is dropped, so a reference
@@ -17,11 +17,10 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use crate::ResourceAccount;
 
-pub(super) const LAZY_SEGMENT_SHIFT: usize = 10;
-pub(super) const LAZY_SEGMENT_LEN: usize = 1 << LAZY_SEGMENT_SHIFT;
-const LAZY_SEGMENT_MASK: usize = LAZY_SEGMENT_LEN - 1;
+pub(super) const LAZY_SEGMENT_LEN: usize = 1024;
+pub(super) type RequestTable<T> = LazyTable<T, 64>;
 
-pub(super) struct LazyTable<T> {
+pub(super) struct LazyTable<T, const LEN: usize = LAZY_SEGMENT_LEN> {
     segments: Box<[AtomicPtr<T>]>,
     len: usize,
     initialize: fn() -> T,
@@ -31,13 +30,13 @@ pub(super) struct LazyTable<T> {
 
 // Safety: the table owns its segments; shared access hands out `&T` only, so
 // it is `Sync` exactly when `T` is, and `Send` when `T` is `Send`.
-unsafe impl<T: Send> Send for LazyTable<T> {}
-unsafe impl<T: Sync> Sync for LazyTable<T> {}
+unsafe impl<T: Send, const LEN: usize> Send for LazyTable<T, LEN> {}
+unsafe impl<T: Sync, const LEN: usize> Sync for LazyTable<T, LEN> {}
 
-impl<T> LazyTable<T> {
+impl<T, const LEN: usize> LazyTable<T, LEN> {
     /// Bytes charged up front for a table of `len` entries (the directory).
     pub(super) const fn directory_bytes(len: usize) -> usize {
-        len.div_ceil(LAZY_SEGMENT_LEN) * std::mem::size_of::<AtomicPtr<T>>()
+        len.div_ceil(LEN) * std::mem::size_of::<AtomicPtr<T>>()
     }
 
     pub(super) fn new(
@@ -45,7 +44,7 @@ impl<T> LazyTable<T> {
         len: usize,
         initialize: fn() -> T,
     ) -> Result<Self, String> {
-        let count = len.div_ceil(LAZY_SEGMENT_LEN);
+        let count = len.div_ceil(LEN);
         let mut segments = Vec::new();
         segments
             .try_reserve_exact(count)
@@ -74,7 +73,7 @@ impl<T> LazyTable<T> {
 
     #[inline]
     fn segment_len(&self, segment: usize) -> usize {
-        LAZY_SEGMENT_LEN.min(self.len - (segment << LAZY_SEGMENT_SHIFT))
+        LEN.min(self.len - segment * LEN)
     }
 
     #[inline]
@@ -82,13 +81,13 @@ impl<T> LazyTable<T> {
         if index >= self.len {
             return None;
         }
-        let base = self.segments[index >> LAZY_SEGMENT_SHIFT].load(Ordering::Acquire);
+        let base = self.segments[index / LEN].load(Ordering::Acquire);
         if base.is_null() {
             return None;
         }
         // Safety: a non-null segment holds `segment_len` initialized entries
-        // and lives until `Drop`; `index & MASK` is below that length.
-        Some(unsafe { &*base.add(index & LAZY_SEGMENT_MASK) })
+        // and lives until `Drop`; `index % LEN` is below that length.
+        Some(unsafe { &*base.add(index % LEN) })
     }
 
     #[inline]
@@ -96,12 +95,12 @@ impl<T> LazyTable<T> {
         if index >= self.len {
             return None;
         }
-        let base = *self.segments[index >> LAZY_SEGMENT_SHIFT].get_mut();
+        let base = *self.segments[index / LEN].get_mut();
         if base.is_null() {
             return None;
         }
         // Safety: as in `get`, and `&mut self` excludes every other borrow.
-        Some(unsafe { &mut *base.add(index & LAZY_SEGMENT_MASK) })
+        Some(unsafe { &mut *base.add(index % LEN) })
     }
 
     /// Allocates the segment holding `index` if it does not exist yet,
@@ -113,7 +112,7 @@ impl<T> LazyTable<T> {
         if index >= self.len {
             return Err("scheduler table index out of range".into());
         }
-        let segment = index >> LAZY_SEGMENT_SHIFT;
+        let segment = index / LEN;
         let count = self.segment_len(segment);
         let bytes = (count * std::mem::size_of::<T>()) as u64;
         let charge = self.account.reserve_bytes(bytes)?;
@@ -163,9 +162,7 @@ impl<T> LazyTable<T> {
             }
             for offset in 0..self.segment_len(segment) {
                 // Safety: as in `get`.
-                visit((segment << LAZY_SEGMENT_SHIFT) + offset, unsafe {
-                    &*base.add(offset)
-                });
+                visit(segment * LEN + offset, unsafe { &*base.add(offset) });
             }
         }
     }
@@ -179,15 +176,13 @@ impl<T> LazyTable<T> {
             }
             for offset in 0..self.segment_len(segment) {
                 // Safety: as in `get_mut`.
-                visit((segment << LAZY_SEGMENT_SHIFT) + offset, unsafe {
-                    &mut *base.add(offset)
-                });
+                visit(segment * LEN + offset, unsafe { &mut *base.add(offset) });
             }
         }
     }
 }
 
-impl<T> std::ops::Index<usize> for LazyTable<T> {
+impl<T, const LEN: usize> std::ops::Index<usize> for LazyTable<T, LEN> {
     type Output = T;
 
     #[inline]
@@ -197,7 +192,7 @@ impl<T> std::ops::Index<usize> for LazyTable<T> {
     }
 }
 
-impl<T> std::ops::IndexMut<usize> for LazyTable<T> {
+impl<T, const LEN: usize> std::ops::IndexMut<usize> for LazyTable<T, LEN> {
     #[inline]
     fn index_mut(&mut self, index: usize) -> &mut T {
         self.get_mut(index)
@@ -205,7 +200,7 @@ impl<T> std::ops::IndexMut<usize> for LazyTable<T> {
     }
 }
 
-impl<T> Drop for LazyTable<T> {
+impl<T, const LEN: usize> Drop for LazyTable<T, LEN> {
     fn drop(&mut self) {
         for segment in 0..self.segments.len() {
             let base = *self.segments[segment].get_mut();

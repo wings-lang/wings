@@ -1,6 +1,91 @@
 use super::*;
 
 #[test]
+fn map_windows_match_index_order_and_both_collectors_retain_references() {
+    let limits = Resources {
+        bytes: 1 << 22,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let account = vm.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = RecordHeap::new(&account, 256, 1).unwrap();
+    let scalar = heap.register_layout(&[FieldType::Int]).unwrap();
+    let empty = StoredMap::empty(map::MAP_FLAG_VAL_REF);
+    let mut current = None;
+    for key in 0..45 {
+        let value = heap.allocate(scalar, &[RecordValue::Int(key)]).unwrap();
+        let base = current
+            .map(|reference| heap.map(reference).unwrap())
+            .unwrap_or(&empty);
+        let entry = map::MapEntry {
+            hash: if key < 5 {
+                42
+            } else {
+                map::hash_scalar_key(key as u64)
+            },
+            key: key as u64,
+            value: value.encoded(),
+        };
+        let mut prepared = Some(
+            PreparedMap::from_insert(base, entry, &account, &mut |left, right| Ok(left == right))
+                .unwrap(),
+        );
+        let mut cursor = 0;
+        loop {
+            if let Some(reference) = heap.allocate_map_chunk(&mut prepared, &mut cursor).unwrap() {
+                current = Some(reference);
+                break;
+            }
+        }
+    }
+    let stored = heap.map(current.unwrap()).unwrap();
+    let root = stored.root.as_deref().unwrap();
+    for start in 0..=stored.len() {
+        let mut window = Vec::new();
+        root.visit_window(start, WORK_CHUNK, &mut |entry| window.push(*entry));
+        let expected: Vec<_> = (start..start + WORK_CHUNK)
+            .filter_map(|index| stored.entry_at(index))
+            .collect();
+        assert_eq!(window, expected);
+    }
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    roots.replace(&[current]);
+    heap.collect_minor(&roots).unwrap();
+    assert_eq!(heap.stats().allocated, 46);
+    assert_eq!(heap.collect(&roots).unwrap().retained, 46);
+    roots.replace(&[]);
+    assert_eq!(heap.collect(&roots).unwrap().retained, 0);
+    drop((roots, heap));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
+fn single_state_root_grows_and_hibernates_without_external_storage() {
+    let (vm, mut heap, original, head) = fixture();
+    drop(original);
+    let mut roots = ShadowRoots::with_state_root(&heap).unwrap();
+    let baseline = vm.used();
+    assert_eq!(
+        roots.charged_bytes(),
+        std::mem::size_of::<ShadowRoots>() as u64
+    );
+    roots.try_replace_encoded(&[head.encoded(), 0]).unwrap();
+    assert_eq!(vm.used().bytes, baseline.bytes + 16);
+    assert!(!roots.shrink_to_min());
+    heap.collect(&roots).unwrap();
+    roots.replace(&[]);
+    assert!(roots.shrink_to_min());
+    assert_eq!(
+        roots.charged_bytes(),
+        std::mem::size_of::<ShadowRoots>() as u64
+    );
+    roots.replace(&[Some(head)]);
+    assert!(heap.collect(&roots).unwrap().retained > 0);
+    drop((roots, heap));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn byte_leaf_ownership_transitive_roots_gc_and_generation_are_accounted() {
     let (vm, mut heap, mut roots, _) = fixture();
     roots.replace(&[]);
@@ -268,6 +353,43 @@ fn wide_leaf_record_recycling_reuses_overflow_fields_and_refunds_cleanly() {
     heap.drop_spare_buffer();
     assert_eq!(heap.stats().charged_bytes, after_first);
     drop(heap);
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
+fn nested_byte_views_keep_the_backing_alive_without_copying_or_exposing_other_bytes() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let account = vm.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = RecordHeap::new(&account, 16, 4).unwrap();
+    let mut data = heap.prepare_bytes(1024).unwrap();
+    data.as_mut_vec().extend((0..1024).map(|index| index as u8));
+    let source = heap
+        .allocate_bytes_chunk(&mut Some(data), &mut 0)
+        .unwrap()
+        .unwrap();
+    let ptr = heap.bytes(source).unwrap()[96..].as_ptr();
+    assert!(heap.try_byte_view(source, 0, 256).is_none());
+    let first = heap.try_byte_view(source, 32, 768).unwrap();
+    let first = heap
+        .allocate_bytes_chunk(&mut Some(first), &mut 0)
+        .unwrap()
+        .unwrap();
+    let view = heap.try_byte_view(first, 64, 512).unwrap();
+    let view = heap
+        .allocate_bytes_chunk(&mut Some(view), &mut 0)
+        .unwrap()
+        .unwrap();
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    roots.try_replace(&[Some(view)]).unwrap();
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.bytes(view).unwrap().as_ptr(), ptr);
+    assert_eq!(heap.bytes(view).unwrap().len(), 512);
+    assert!(heap.share_bytes(view, false).unwrap().is_none());
+    drop((heap, roots));
     assert_eq!(vm.used(), Resources::default());
 }
 

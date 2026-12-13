@@ -14,6 +14,8 @@ pub(in crate::scheduler) use fast_slot::*;
 /// reservation while it reuses `spare_chunk` or allocates and links the next
 /// `Chunk`.
 const TAIL_LOCK_BIT: usize = 1usize << (usize::BITS - 1);
+const TAIL_COLD_BIT: usize = TAIL_LOCK_BIT >> 1;
+const TAIL_POSITION: usize = TAIL_COLD_BIT - 1;
 
 #[derive(Clone)]
 pub(crate) struct SharedMailbox {
@@ -67,8 +69,7 @@ pub(super) struct SharedMailboxInner {
     _pad_header: [u8; 6],
 
     // --- Cache line 1 (64..128): producer-hot CAS state ---
-    /// Logical producer position in the low 63 bits; `TAIL_LOCK_BIT` set while
-    /// a producer is installing a new chunk at a chunk boundary.
+    /// The two high bits distinguish an exclusive chunk change and a cold tail.
     pub(super) tail: AtomicUsize,
     /// Chunk covering the current `tail` position (null until the first push).
     pub(super) tail_chunk: AtomicPtr<Chunk>,
@@ -139,12 +140,12 @@ impl SharedMailboxInner {
 
     #[inline(always)]
     pub(super) fn tail_pos(&self) -> usize {
-        self.tail.load(Ordering::Acquire) & !TAIL_LOCK_BIT
+        self.tail.load(Ordering::Acquire) & TAIL_POSITION
     }
 
     #[inline(always)]
     pub(super) fn tail_pos_seqcst(&self) -> usize {
-        self.tail.load(Ordering::SeqCst) & !TAIL_LOCK_BIT
+        self.tail.load(Ordering::SeqCst) & TAIL_POSITION
     }
 }
 
@@ -160,7 +161,7 @@ impl Drop for SharedMailboxInner {
             message.discard(&self.account, &self.replies);
         }
         let head = *self.head.get_mut();
-        let tail = *self.tail.get_mut() & !TAIL_LOCK_BIT;
+        let tail = *self.tail.get_mut() & TAIL_POSITION;
         // Whatever was still queued leaves the scheduler-wide gauge with us.
         let still_queued = tail.saturating_sub(*self.popped.get_mut());
         self.gauge.add(-(still_queued as i64));
@@ -352,7 +353,7 @@ impl SharedMailbox {
         let tail = loop {
             let raw = self.inner.tail.load(Ordering::Acquire);
             if (raw & TAIL_LOCK_BIT) == 0 {
-                break raw;
+                break raw & TAIL_POSITION;
             }
             backoff.snooze();
         };
@@ -435,6 +436,9 @@ impl SharedMailbox {
             }
         }
         self.inner.release_spare_chunk();
+        if self.inner.popped.load(Ordering::Relaxed) == 1 {
+            self.trim_empty_tail();
+        }
         self.inner.active_or_queued.store(false, Ordering::SeqCst);
         if self.inner.tail_pos_seqcst() != self.inner.popped.load(Ordering::Relaxed) {
             self.inner.active_or_queued.store(true, Ordering::Release);

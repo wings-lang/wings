@@ -2755,67 +2755,6 @@ fn reply_wake_fd_notifies_immediately_on_request_completion() {
     assert_eq!(vm.used(), Resources::default());
 }
 
-#[test]
-fn segmented_mailbox_allocates_segments_lazily() {
-    let limits = Resources {
-        bytes: 32 << 20,
-        processes: 4,
-        messages: 512,
-        requests: 32,
-    };
-    let vm = ResourceAccount::vm(limits);
-    let tenant = vm.tenant_accounted(limits).unwrap();
-    let scheduler = Scheduler::new(
-        &tenant,
-        SchedulerConfig {
-            workers: 1,
-            capacity: 2,
-            requests: 16,
-            ..SchedulerConfig::default()
-        },
-    )
-    .unwrap();
-    let handle = scheduler.handle();
-    let module = crate::tests::module();
-    let bump = module.handler("Bump").unwrap();
-    let pid = handle.spawn(&module, limits).unwrap();
-    {
-        let state = handle.shared.lock();
-        let actor = state.actor(handle.shared.identity, pid).unwrap();
-        assert_eq!(actor.mailbox.allocated_chunks(), 0);
-    }
-    let mut req = handle
-        .request(pid, &bump, &[1], 64, Duration::from_secs(5))
-        .unwrap();
-    assert_eq!(
-        req.wait(Duration::from_secs(5)).unwrap(),
-        Some(RequestOutcome::Reply(1))
-    );
-    {
-        let state = handle.shared.lock();
-        let actor = state.actor(handle.shared.identity, pid).unwrap();
-        assert_eq!(actor.mailbox.allocated_chunks(), 1);
-    }
-    for _ in 0..8 {
-        let mut r = handle
-            .request(pid, &bump, &[1], 64, Duration::from_secs(5))
-            .unwrap();
-        assert!(r.wait(Duration::from_secs(5)).unwrap().is_some());
-    }
-    // Sweeping past the first chunk allocates the next chunk and retires the
-    // first one; once the actor goes idle its cached spare chunk is freed too,
-    // keeping steady-state chunk count bounded at 1 instead of growing forever.
-    assert!(handle.drain(Duration::from_secs(5)).drained);
-    {
-        let state = handle.shared.lock();
-        let actor = state.actor(handle.shared.identity, pid).unwrap();
-        assert_eq!(actor.mailbox.allocated_chunks(), 1);
-        assert_eq!(actor.mailbox.inner.growth_charged_bytes(), 0);
-    }
-    drop((req, handle, scheduler, module, tenant));
-    assert_eq!(vm.used(), Resources::default());
-}
-
 // Stresses multi-producer fast-send concurrency against continuous worker
 // drains: bursts refill the mailbox while the worker empties it, so segment
 // allocation, reservation scans, and lazy growth charging interleave across

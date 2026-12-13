@@ -102,35 +102,16 @@ impl RecordHeap {
                 let mut steps = 0usize;
                 while steps < WORK_CHUNK {
                     if let Some((map_idx, entry_idx)) = collection.map_trace {
-                        let (entry, flags, len) = match self.maps.get(map_idx) {
-                            Some(stored) => {
-                                (stored.entry_at(entry_idx), stored.flags, stored.len())
-                            }
-                            None => (None, 0, 0),
-                        };
-                        if let Some(entry) = entry {
-                            if (flags & map::MAP_FLAG_KEY_STR) != 0 {
-                                let key_ref = self.decode_reference(entry.key);
-                                self.mark(
-                                    key_ref.slot as usize,
-                                    &mut collection.mark_bits,
-                                    &mut collection.pending,
-                                );
-                            }
-                            if (flags & map::MAP_FLAG_VAL_REF) != 0 {
-                                let val_ref = self.decode_reference(entry.value);
-                                self.mark(
-                                    val_ref.slot as usize,
-                                    &mut collection.mark_bits,
-                                    &mut collection.pending,
-                                );
-                            }
-                            collection.map_trace =
-                                (entry_idx + 1 < len).then_some((map_idx, entry_idx + 1));
-                        } else {
-                            collection.map_trace = None;
-                        }
-                        steps += 1;
+                        let (count, more) = self.trace_map_window(
+                            map_idx,
+                            entry_idx,
+                            WORK_CHUNK - steps,
+                            false,
+                            &mut collection.mark_bits,
+                            &mut collection.pending,
+                        );
+                        collection.map_trace = more.then_some((map_idx, entry_idx + count));
+                        steps += count;
                         continue;
                     }
                     if collection.pending == 0 {
@@ -434,7 +415,9 @@ impl RecordHeap {
             if buffer.len() < SHARED_BYTES_THRESHOLD {
                 return Ok(None);
             }
-            let shared = buffer.promote_shared();
+            let Some(shared) = buffer.promote_shared() else {
+                return Ok(None);
+            };
             let excess = u64::from(buffer.charged_bytes).saturating_sub(shared.len() as u64);
             if excess > 0 {
                 buffer.charged_bytes = shared.len() as u32;
@@ -537,7 +520,7 @@ impl RecordHeap {
         if data.heap != self.identity {
             return Err("byte buffer belongs to a different heap".into());
         }
-        if data.len() as u64 != data._charge.amount().bytes {
+        if data.storage.backing_len() as u64 != data._charge.amount().bytes {
             return Err("incomplete byte buffer".into());
         }
         let is_owned = matches!(data.storage, ByteStorage::Owned(_));

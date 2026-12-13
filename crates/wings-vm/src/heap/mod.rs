@@ -1,3 +1,4 @@
+mod byte_view;
 mod gc;
 #[cfg(test)]
 mod gc_tests;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
+pub(crate) use byte_view::ByteStorage;
 use map::release_map_nodes;
 use map_storage::MapStorage;
 pub(crate) use map_storage::{PreparedMap, StoredMap};
@@ -278,11 +280,6 @@ impl Drop for RecordHeap {
     }
 }
 
-pub(crate) enum ByteStorage {
-    Owned(Vec<u8>),
-    Shared(Arc<[u8]>),
-}
-
 /// Compact heap-resident byte buffer stored inside `BufferPool` and
 /// `spare_buffers`. Drops the 40-byte `Reservation` and 8-byte `heap` ID
 /// because ownership and accounting belong to `RecordHeap`.
@@ -294,10 +291,7 @@ pub(super) struct StoredBuffer {
 impl StoredBuffer {
     #[inline]
     pub(super) fn as_slice(&self) -> &[u8] {
-        match &self.storage {
-            ByteStorage::Owned(vec) => vec.as_slice(),
-            ByteStorage::Shared(arc) => arc.as_ref(),
-        }
+        self.storage.as_slice()
     }
 
     #[inline]
@@ -317,18 +311,19 @@ impl StoredBuffer {
                 vec.clear();
                 true
             }
-            ByteStorage::Shared(_) => false,
+            _ => false,
         }
     }
 
-    pub(super) fn promote_shared(&mut self) -> Arc<[u8]> {
+    pub(super) fn promote_shared(&mut self) -> Option<Arc<[u8]>> {
         match &mut self.storage {
-            ByteStorage::Shared(arc) => Arc::clone(arc),
+            ByteStorage::Shared(arc) => Some(Arc::clone(arc)),
+            ByteStorage::View(..) => None,
             ByteStorage::Owned(vec) => {
                 let owned = std::mem::take(vec);
                 let shared: Arc<[u8]> = Arc::from(owned);
                 self.storage = ByteStorage::Shared(Arc::clone(&shared));
-                shared
+                Some(shared)
             }
         }
     }
@@ -350,21 +345,14 @@ pub(crate) struct ByteBuffer {
 
 impl ByteBuffer {
     pub(crate) fn as_slice(&self) -> &[u8] {
-        match &self.storage {
-            ByteStorage::Owned(vec) => vec.as_slice(),
-            ByteStorage::Shared(arc) => arc.as_ref(),
-        }
+        self.storage.as_slice()
     }
 
     pub(crate) fn as_mut_vec(&mut self) -> &mut Vec<u8> {
         match &mut self.storage {
             ByteStorage::Owned(vec) => vec,
-            ByteStorage::Shared(_) => unreachable!("shared byte buffer is read-only"),
+            _ => unreachable!("shared byte buffer is read-only"),
         }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.as_slice().len()
     }
 
     #[inline]
@@ -383,9 +371,9 @@ impl ByteBuffer {
 
 pub struct ShadowRoots {
     heap: u64,
-    slots: Box<[u64]>,
-    min_capacity: usize,
-    max_capacity: usize,
+    slots: roots::RootSlots,
+    min_capacity: u8,
+    max_capacity: u8,
     count: usize,
     charge: Reservation,
 }

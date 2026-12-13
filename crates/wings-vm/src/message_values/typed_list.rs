@@ -162,12 +162,18 @@ impl TypedValue {
 struct TypedListContents {
     /// `(arg_index, list_value)` sorted by `arg_index`.
     entries: Vec<(u8, TypedValue)>,
-    _charge: Option<Reservation>,
+    _charge: Reservation,
+}
+
+#[derive(Clone)]
+enum ListSource {
+    Arguments(Arc<TypedListContents>),
+    Reply(TypedListReply),
 }
 
 #[derive(Clone)]
 pub(crate) struct TypedListPayload {
-    inner: Arc<TypedListContents>,
+    source: ListSource,
     offset: u8,
 }
 
@@ -185,17 +191,17 @@ impl TypedListPayload {
             ..Resources::default()
         })?;
         Ok(Self {
-            inner: Arc::new(TypedListContents {
+            source: ListSource::Arguments(Arc::new(TypedListContents {
                 entries,
-                _charge: Some(charge),
-            }),
+                _charge: charge,
+            })),
             offset: 0,
         })
     }
 
     pub(crate) fn shift(&self, offset: usize) -> Self {
         Self {
-            inner: Arc::clone(&self.inner),
+            source: self.source.clone(),
             offset: self.offset.saturating_add(offset as u8),
         }
     }
@@ -203,15 +209,21 @@ impl TypedListPayload {
     pub(crate) fn get(&self, arg_index: usize) -> Option<&TypedValue> {
         let target = arg_index.checked_sub(usize::from(self.offset))?;
         let key = u8::try_from(target).ok()?;
-        self.inner
-            .entries
-            .iter()
-            .find(|(idx, _)| *idx == key)
-            .map(|(_, v)| v)
+        match &self.source {
+            ListSource::Reply(reply) => (key == 0).then_some(&reply.inner.value),
+            ListSource::Arguments(args) => args
+                .entries
+                .iter()
+                .find(|(idx, _)| *idx == key)
+                .map(|(_, value)| value),
+        }
     }
 
     pub(crate) fn mask(&self) -> u64 {
-        self.inner.entries.iter().fold(0u64, |mask, (idx, _)| {
+        let ListSource::Arguments(args) = &self.source else {
+            return 1u64.checked_shl(u32::from(self.offset)).unwrap_or(0);
+        };
+        args.entries.iter().fold(0u64, |mask, (idx, _)| {
             let shifted = usize::from(*idx) + usize::from(self.offset);
             if shifted < 64 {
                 mask | (1u64 << shifted)
@@ -222,7 +234,7 @@ impl TypedListPayload {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.inner.entries.is_empty()
+        matches!(&self.source, ListSource::Arguments(args) if args.entries.is_empty())
     }
 }
 
@@ -256,13 +268,10 @@ impl TypedListReply {
         })
     }
 
-    pub(crate) fn to_payload(&self, arg_index: u8) -> TypedListPayload {
+    pub(crate) fn into_payload(self, arg_index: u8) -> TypedListPayload {
         TypedListPayload {
-            inner: Arc::new(TypedListContents {
-                entries: vec![(arg_index, self.inner.value.clone())],
-                _charge: None,
-            }),
-            offset: 0,
+            source: ListSource::Reply(self),
+            offset: arg_index,
         }
     }
 

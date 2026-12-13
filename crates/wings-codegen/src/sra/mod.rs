@@ -36,6 +36,11 @@ enum HeapReadKey {
     IsEmptyInts(usize),
     ByteAt(usize, usize),
     ReadI64Be(usize, usize),
+    MapLen(usize),
+    MapContains(usize, usize),
+    MapGet(usize, usize),
+    MapKeyAt(usize, usize),
+    MapValAt(usize, usize),
 }
 
 impl RecordAnalysis {
@@ -150,58 +155,42 @@ impl RecordAnalysis {
                         seen_undo.push(key);
                     }
                 }
-                Operation::BytesLen(value) => {
-                    let key = HeapReadKey::BytesLen(resolve(&forwarded, value));
-                    if let Some(&prev) = seen_reads.get(&key) {
-                        forwarded[index] = Some(prev);
+                _ => {
+                    let register = |value| resolve(&forwarded, value);
+                    let key = match instruction.operation {
+                        Operation::BytesLen(value) => HeapReadKey::BytesLen(register(value)),
+                        Operation::StringLen(value) => HeapReadKey::StringLen(register(value)),
+                        Operation::IsEmptyInts(value) => HeapReadKey::IsEmptyInts(register(value)),
+                        Operation::ByteAt(value, offset) => {
+                            HeapReadKey::ByteAt(register(value), register(offset))
+                        }
+                        Operation::ReadI64Be(value, offset) => {
+                            HeapReadKey::ReadI64Be(register(value), register(offset))
+                        }
+                        Operation::MapLen(map) => HeapReadKey::MapLen(register(map)),
+                        Operation::MapContains(map, key) => {
+                            HeapReadKey::MapContains(register(map), register(key))
+                        }
+                        Operation::MapGet(map, key) => {
+                            HeapReadKey::MapGet(register(map), register(key))
+                        }
+                        Operation::MapKeyAt(map, offset) => {
+                            HeapReadKey::MapKeyAt(register(map), register(offset))
+                        }
+                        Operation::MapValAt(map, offset) => {
+                            HeapReadKey::MapValAt(register(map), register(offset))
+                        }
+                        _ => continue,
+                    };
+                    if let Some(&previous) = seen_reads.get(&key) {
+                        if function.instructions[previous].ty == instruction.ty {
+                            forwarded[index] = Some(previous);
+                        }
                     } else {
                         seen_reads.insert(key, index);
                         seen_undo.push(key);
                     }
                 }
-                Operation::StringLen(value) => {
-                    let key = HeapReadKey::StringLen(resolve(&forwarded, value));
-                    if let Some(&prev) = seen_reads.get(&key) {
-                        forwarded[index] = Some(prev);
-                    } else {
-                        seen_reads.insert(key, index);
-                        seen_undo.push(key);
-                    }
-                }
-                Operation::IsEmptyInts(value) => {
-                    let key = HeapReadKey::IsEmptyInts(resolve(&forwarded, value));
-                    if let Some(&prev) = seen_reads.get(&key) {
-                        forwarded[index] = Some(prev);
-                    } else {
-                        seen_reads.insert(key, index);
-                        seen_undo.push(key);
-                    }
-                }
-                Operation::ByteAt(value, offset) => {
-                    let key = HeapReadKey::ByteAt(
-                        resolve(&forwarded, value),
-                        resolve(&forwarded, offset),
-                    );
-                    if let Some(&prev) = seen_reads.get(&key) {
-                        forwarded[index] = Some(prev);
-                    } else {
-                        seen_reads.insert(key, index);
-                        seen_undo.push(key);
-                    }
-                }
-                Operation::ReadI64Be(value, offset) => {
-                    let key = HeapReadKey::ReadI64Be(
-                        resolve(&forwarded, value),
-                        resolve(&forwarded, offset),
-                    );
-                    if let Some(&prev) = seen_reads.get(&key) {
-                        forwarded[index] = Some(prev);
-                    } else {
-                        seen_reads.insert(key, index);
-                        seen_undo.push(key);
-                    }
-                }
-                _ => {}
             }
         }
 

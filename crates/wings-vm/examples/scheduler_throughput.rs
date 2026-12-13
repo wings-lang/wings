@@ -5,7 +5,7 @@
 //! compared by their medians. It exercises the push, pop and quota paths and
 //! nothing else, so a few nanoseconds per message show up.
 //!
-//! Usage: `scheduler_throughput --trusted <counter artifact> [WORKERS] [ACTORS] [PER_ACTOR] [REPS]`
+//! Usage: `scheduler_throughput --trusted <counter artifact> [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS]`
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -32,6 +32,7 @@ fn one_run(
     workers: usize,
     actors: usize,
     per_actor: usize,
+    producers: usize,
 ) -> Result<f64, String> {
     let vm = ResourceAccount::vm(limits(actors as u64));
     let module = unsafe { ScalarModule::load_accounted(directory, &vm) }?;
@@ -59,7 +60,6 @@ fn one_run(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let producers = workers.max(1);
     let started = Instant::now();
     std::thread::scope(|scope| {
         for producer in 0..producers {
@@ -98,7 +98,7 @@ fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     if arguments.len() < 2 || arguments[0] != "--trusted" {
         eprintln!(
-            "usage: scheduler_throughput --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS]"
+            "usage: scheduler_throughput --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS]"
         );
         std::process::exit(2);
     }
@@ -110,9 +110,20 @@ fn main() {
     };
     let (workers, actors, per_actor, reps) =
         (number(2, 2), number(3, 64), number(4, 4000), number(5, 7));
+    let producers = number(6, workers);
+    if !(1..=64).contains(&producers) || reps == 0 {
+        eprintln!("expected 1..=64 producers and at least one repetition");
+        std::process::exit(2);
+    }
     let mut rates = Vec::new();
     for _ in 0..reps {
-        match one_run(Path::new(&arguments[1]), workers, actors, per_actor) {
+        match one_run(
+            Path::new(&arguments[1]),
+            workers,
+            actors,
+            per_actor,
+            producers,
+        ) {
             Ok(rate) => rates.push(rate),
             Err(error) => {
                 eprintln!("{error}");
@@ -123,7 +134,7 @@ fn main() {
     rates.sort_by(f64::total_cmp);
     println!(
         "{}",
-        json!({"workers": workers, "actors": actors, "per_actor": per_actor,
+        json!({"workers": workers, "producers": producers, "actors": actors, "per_actor": per_actor,
         "reps": reps, "messages_per_second_median": rates[rates.len() / 2],
         "min": rates[0], "max": rates[rates.len() - 1]})
     );

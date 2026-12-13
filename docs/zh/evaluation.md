@@ -59,6 +59,8 @@ Wings 的核心目标是**在相同业务负载下同时取得高于 BEAM 的持
 
 ## 优化实验纪律
 
+使用计数器产物运行 `scheduler_sparse --trusted ARTIFACT 100000 --activate-all`。探针在记录堆基线前分配 PID 数组，创建后先采样，再让少量 Actor 处理消息，随后以每批 32 个的方式向所有 Actor 发送 `get`，排空后再次采样。本机 Apple Silicon、release、两个 worker 的一次有界实测中，冷启动每个 Actor 约 579 B。使用相同的修正后基线，首条消息后释放空闲尾块前后，全量激活再空闲的每 Actor 用量从 1,220 B 降至 582 B。这里统计 `WingsAllocator` 可用堆增量，不是 RSS、配额预留或 BEAM 配对结果。比较不同 worker 数量时，可用 `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS` 的末尾参数固定生产线程数。
+
 任何面向吞吐或内存的激进优化（如超块检查合并、协程帧复用、无锁邮箱批处理、对象池化、紧凑布局或未来的分代/移动式 GC）必须遵循：
 
 1. **不牺牲安全边界换取跑分**：不得移除强制 safepoint、栈界检查或三级资源准入来刷高吞吐数字。

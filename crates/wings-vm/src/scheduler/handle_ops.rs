@@ -372,6 +372,18 @@ impl SchedulerHandle {
         Ok(request)
     }
 
+    /// Releases the last mailbox chunk if the actor is idle. Delivery can resume immediately.
+    pub fn trim_idle(&self, pid: SchedulerPid) -> Result<bool, String> {
+        let state = self.shared.lock();
+        state.open()?;
+        let actor = state.actor(self.shared.identity, pid)?;
+        let exec = actor.mailbox.exec_lock();
+        Ok(exec.owner().is_none()
+            && !exec.queued
+            && !exec.retired
+            && actor.mailbox.trim_empty_tail())
+    }
+
     pub fn snapshot(&self, pid: SchedulerPid) -> Result<SchedulerSnapshot, String> {
         let state = self.shared.lock();
         state.open()?;
@@ -451,7 +463,8 @@ impl SchedulerHandle {
             draining: self.shared.run_queues.draining.load(Ordering::Acquire),
             closed,
             live_actors,
-            active_actors: self.shared.run_queues.total_active(),
+            active_actors: self.shared.run_queues.total_active()
+                + self.shared.suspended_steal_count.load(Ordering::Acquire),
             queued_messages,
             completed_messages: self.shared.run_queues.total_completed(),
             failed_messages: self.shared.run_queues.total_failed(),
@@ -496,7 +509,7 @@ impl SchedulerHandle {
             let remaining_monitor_notifications = self.shared.lock().monitors.pending_count();
             let remaining_timers = self.shared.timers.pending_count();
             let remaining_requests = self.shared.requests.pending_count();
-            let remaining_active = queues.total_active();
+            let remaining_active = self.shared.active_for_drain();
             // The exact mailbox scan is O(live actors), so run it only once
             // every cheaper condition already holds.
             let others_idle = remaining_active == 0

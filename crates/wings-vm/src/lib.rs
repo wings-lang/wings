@@ -21,6 +21,7 @@ mod host_values;
 mod hostcall;
 mod ingress_requests;
 mod latency;
+mod lazy_table;
 mod message_values;
 mod module;
 mod module_image;

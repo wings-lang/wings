@@ -326,6 +326,47 @@ impl MapPool {
 }
 
 impl RecordHeap {
+    pub(super) fn trace_map_window(
+        &mut self,
+        map_index: u32,
+        start: usize,
+        limit: usize,
+        young_only: bool,
+        marks: &mut [u64; super::MARK_BITMAP_WORDS],
+        pending: &mut usize,
+    ) -> (usize, bool) {
+        let Some(stored) = self.maps.get(map_index) else {
+            return (0, false);
+        };
+        let Some(root) = &stored.root else {
+            return (0, false);
+        };
+        if !stored.key_is_str() && !stored.val_is_ref() {
+            return (0, false);
+        }
+        let remaining = stored.len().saturating_sub(start);
+        let count = limit.min(WORK_CHUNK).min(remaining);
+        let mut targets = [0u16; WORK_CHUNK * 2];
+        let mut used = 0;
+        root.visit_window(start, count, &mut |entry| {
+            if stored.key_is_str() {
+                targets[used] = self.decode_reference(entry.key).slot as u16;
+                used += 1;
+            }
+            if stored.val_is_ref() {
+                targets[used] = self.decode_reference(entry.value).slot as u16;
+                used += 1;
+            }
+        });
+        for &target in &targets[..used] {
+            let index = usize::from(target);
+            if !young_only || !self.nursery.is_old(index) {
+                self.mark(index, marks, pending);
+            }
+        }
+        (count, count < remaining)
+    }
+
     pub(crate) fn map(&self, reference: HeapRef) -> Result<&StoredMap, String> {
         let slot = self.validate(reference)?;
         if slot.layout != MAP_LAYOUT {
