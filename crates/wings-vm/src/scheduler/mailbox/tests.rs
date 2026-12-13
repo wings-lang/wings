@@ -49,6 +49,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
         Some(RequestOutcome::Reply(1))
     );
     wait_idle();
+    assert!(handle.snapshot(pid).unwrap().execution.is_none());
     {
         let state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();

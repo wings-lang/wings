@@ -606,8 +606,5 @@ unsafe fn root_incoming(
         .import_reference(encoded)
         .map_err(|_| STATUS_INVALID_ROOT)?;
     heap.heap.pin_shared(reference);
-    let slots = heap.ensure_incoming()?;
-    slots[index] = reference.encoded();
-    heap.incoming_mask |= 1u64 << index;
-    Ok(())
+    heap.set_incoming(index, reference.encoded())
 }

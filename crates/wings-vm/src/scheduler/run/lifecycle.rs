@@ -293,7 +293,6 @@ pub(super) fn finish_process(
             && !shared.run_queues.closed.load(Ordering::Acquire)
         {
             assert_eq!(exec.owner(), Some(index));
-            exec.set_execution(snapshot);
             exec.committed_state = committed_state;
             if allow_continue
                 && shared.run_queues.is_empty(index)
@@ -302,6 +301,7 @@ pub(super) fn finish_process(
             {
                 if let Some(claim_image) = image.take() {
                     let next_msg = mailbox.pop_for_claim();
+                    exec.set_execution(snapshot);
                     drop(exec);
                     shared.run_queues.add_completed(index, 1);
                     mailbox.inner.account.release_envelope_raw(
@@ -333,6 +333,8 @@ pub(super) fn finish_process(
             } else {
                 None
             };
+            let retained = if exec.queued { snapshot } else { None };
+            exec.set_execution(retained);
             drop(exec);
             shared.run_queues.add_completed(index, 1);
             mailbox.inner.account.release_envelope_raw(
@@ -354,7 +356,6 @@ pub(super) fn finish_process(
             if let Some(worker) = reenqueued_worker {
                 shared.run_queues.push_and_wake(worker, mailbox);
             } else {
-                hibernate_idle_actor(&mailbox);
                 shared.cool_mailbox(index, &mailbox);
                 drop(mailbox);
             }
