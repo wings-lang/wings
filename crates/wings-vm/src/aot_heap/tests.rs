@@ -1,6 +1,8 @@
 use super::*;
 use crate::Resources;
 
+mod fast_paths;
+
 fn named_fixture(records: &[wings_abi::RecordSchema]) -> (ResourceAccount, Box<AotHeap>) {
     let limits = Resources {
         bytes: 1 << 20,
