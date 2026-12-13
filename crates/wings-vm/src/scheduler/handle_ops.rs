@@ -100,7 +100,7 @@ impl SchedulerHandle {
         {
             let (request, to_enqueue) = result?;
             if let Some(mailbox) = to_enqueue {
-                self.shared.run_queues.enqueue_fast_pushed(mailbox);
+                self.shared.run_queues.enqueue_request_pushed(mailbox);
             }
             return Ok(request);
         }

@@ -229,9 +229,28 @@ impl WorkerRunQueue {
         }
     }
 
-    fn push_lifo(&self, mailbox: SharedMailbox, ready_mask: &AtomicU32, bit: u32) -> (bool, bool) {
+    fn push_lifo(
+        &self,
+        mailbox: SharedMailbox,
+        ready_mask: &AtomicU32,
+        bit: u32,
+        replace: bool,
+    ) -> (bool, bool) {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
-        let prev = self.lifo_slot.swap(raw, Ordering::AcqRel);
+        let prev = if replace {
+            self.lifo_slot.swap(raw, Ordering::AcqRel)
+        } else {
+            let empty = std::ptr::null_mut();
+            if self
+                .lifo_slot
+                .compare_exchange(empty, raw, Ordering::Release, Ordering::Relaxed)
+                .is_err()
+            {
+                let inner = unsafe { Arc::from_raw(raw) };
+                return self.push(SharedMailbox { inner }, ready_mask, bit);
+            }
+            empty
+        };
         if prev.is_null() {
             Self::publish_ready(ready_mask, bit);
             let fifo_empty = self.fast_slot.load(Ordering::Relaxed).is_null()
@@ -239,11 +258,7 @@ impl WorkerRunQueue {
             let congested = !fifo_empty || self.active.load(Ordering::Relaxed) > 0;
             return (fifo_empty, congested);
         }
-        // Demote the previously cached LIFO actor into the FIFO queue so it
-        // remains runnable and stealable. Demotion always leaves this worker
-        // holding two runnable actors — the LIFO occupant plus the displaced
-        // one now visible to stealers — so waking a parked worker is never
-        // spurious regardless of what the inner push observed.
+        // Demote the displaced local wakeup to FIFO where peers can steal it.
         let displaced = SharedMailbox {
             inner: unsafe { Arc::from_raw(prev) },
         };

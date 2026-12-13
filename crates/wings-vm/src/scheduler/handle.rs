@@ -468,7 +468,7 @@ impl SchedulerHandle {
             if let Some(result) = fast_outcome {
                 let (request, to_enqueue) = result?;
                 if let Some(mailbox) = to_enqueue {
-                    self.shared.run_queues.enqueue_fast_pushed(mailbox);
+                    self.shared.run_queues.enqueue_request_pushed(mailbox);
                     self.shared.replies.trace_request_phase(
                         &request,
                         crate::request_trace::PHASE_READY_ENQUEUE,

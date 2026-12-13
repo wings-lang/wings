@@ -1,5 +1,11 @@
 use super::*;
 
+enum WakeSource {
+    Send,
+    Request,
+    Worker(usize),
+}
+
 pub(in crate::scheduler) struct RunQueues {
     pub(super) queues: Box<[WorkerRunQueue]>,
     pub(in crate::scheduler) ready_mask: CachePadded<AtomicU32>,
@@ -315,9 +321,10 @@ impl RunQueues {
         }
     }
 
-    pub(in crate::scheduler) fn push_lifo_and_wake(&self, worker: usize, mailbox: SharedMailbox) {
+    fn push_lifo_and_wake(&self, worker: usize, mailbox: SharedMailbox, replace: bool) {
         let bit = 1u32 << worker;
-        let (was_empty, congested) = self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit);
+        let (was_empty, congested) =
+            self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit, replace);
         if was_empty {
             self.changed.wake_bits(bit);
         }
@@ -360,7 +367,11 @@ impl RunQueues {
     /// Lock-free (wrt global `Mutex<State>`) enqueue for a fast-pushed mailbox
     /// whose producer transitioned `active_or_queued` from `false` to `true`.
     pub(in crate::scheduler) fn enqueue_fast_pushed(&self, mailbox: SharedMailbox) {
-        self.enqueue_pushed_inner(None, mailbox);
+        self.enqueue_pushed_inner(WakeSource::Send, mailbox);
+    }
+
+    pub(in crate::scheduler) fn enqueue_request_pushed(&self, mailbox: SharedMailbox) {
+        self.enqueue_pushed_inner(WakeSource::Request, mailbox);
     }
 
     /// Lock-free enqueue for an in-VM actor-to-actor send originating from
@@ -371,10 +382,10 @@ impl RunQueues {
         origin_worker: usize,
         mailbox: SharedMailbox,
     ) {
-        self.enqueue_pushed_inner(Some(origin_worker), mailbox);
+        self.enqueue_pushed_inner(WakeSource::Worker(origin_worker), mailbox);
     }
 
-    fn enqueue_pushed_inner(&self, origin_worker: Option<usize>, mailbox: SharedMailbox) {
+    fn enqueue_pushed_inner(&self, source: WakeSource, mailbox: SharedMailbox) {
         if self.closed.load(Ordering::Acquire) || mailbox.is_retired() || mailbox.is_stopping() {
             let exec = mailbox.exec_lock();
             if exec.owner().is_none() && !exec.queued {
@@ -391,7 +402,7 @@ impl RunQueues {
         // control plane or a worker release) — corrupting the intrusive
         // `next_ready` list. Validate and mark under `exec_lock` so the
         // queueing transition is exactly-once across every enqueue path.
-        let (last_worker, proceed) = {
+        let last_worker = {
             let mut exec = mailbox.exec_lock();
             if self.closed.load(Ordering::Acquire)
                 || exec.retired
@@ -406,15 +417,18 @@ impl RunQueues {
                 return;
             }
             exec.queued = true;
-            (exec.last_worker(), true)
+            exec.last_worker()
         };
-        debug_assert!(proceed);
         let slot_index = mailbox.inner.pid.slot as usize;
         let worker = self.select_worker(slot_index, last_worker);
-        if origin_worker == Some(worker) {
-            self.push_lifo_and_wake(worker, mailbox);
-        } else {
-            self.push_and_wake(worker, mailbox);
+        match source {
+            WakeSource::Worker(origin) if origin == worker => {
+                self.push_lifo_and_wake(worker, mailbox, true);
+            }
+            WakeSource::Request if !self.queues[worker].is_empty() => {
+                self.push_lifo_and_wake(worker, mailbox, false);
+            }
+            _ => self.push_and_wake(worker, mailbox),
         }
     }
 
