@@ -8,7 +8,7 @@ order: 4
 
 ## Batch size
 
-With no sibling ready, a batch handles up to 64 messages. With siblings, ordinary fast batches normally handle up to five. After a one-way message, the batch can extend to eight if at least 512 messages remain and at least eight actors are ready locally. Short claims still alternate 1-for-1 with suspended tasks. The scheduler reserves storage for 32 queue gauge shards, aligned to 128 B on Apple Silicon and 64 B elsewhere.
+With no sibling ready, a batch handles up to 64 messages. With siblings, ordinary fast batches normally handle up to five. After a one-way message, the batch can extend to eight if at least 64 messages remain and at least eight actors are ready locally. Short claims still alternate 1-for-1 with suspended tasks. The scheduler reserves storage for 32 queue gauge shards, aligned to 128 B on Apple Silicon and 64 B elsewhere.
 
 ## Safepoints and timers
 

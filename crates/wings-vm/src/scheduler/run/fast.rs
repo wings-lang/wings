@@ -1,7 +1,7 @@
 use super::*;
 
 const DEEP_QUEUE_BATCH: usize = 8;
-const DEEP_QUEUE_MIN_MESSAGES: usize = 512;
+const DEEP_QUEUE_MIN_MESSAGES: usize = MAX_BACKLOG_BATCH;
 const DEEP_QUEUE_MIN_PEERS: usize = 8;
 
 struct BatchTimerGuard<'a>(&'a SharedTimerHandle);
