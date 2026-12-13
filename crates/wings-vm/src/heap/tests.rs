@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn map_windows_match_index_order_and_both_collectors_retain_references() {
+    let limits = Resources {
+        bytes: 1 << 22,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let account = vm.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = RecordHeap::new(&account, 256, 1).unwrap();
+    let scalar = heap.register_layout(&[FieldType::Int]).unwrap();
+    let empty = StoredMap::empty(map::MAP_FLAG_VAL_REF);
+    let mut current = None;
+    for key in 0..45 {
+        let value = heap.allocate(scalar, &[RecordValue::Int(key)]).unwrap();
+        let base = current
+            .map(|reference| heap.map(reference).unwrap())
+            .unwrap_or(&empty);
+        let entry = map::MapEntry {
+            hash: if key < 5 {
+                42
+            } else {
+                map::hash_scalar_key(key as u64)
+            },
+            key: key as u64,
+            value: value.encoded(),
+        };
+        let mut prepared = Some(
+            PreparedMap::from_insert(base, entry, &account, &mut |left, right| Ok(left == right))
+                .unwrap(),
+        );
+        let mut cursor = 0;
+        loop {
+            if let Some(reference) = heap.allocate_map_chunk(&mut prepared, &mut cursor).unwrap() {
+                current = Some(reference);
+                break;
+            }
+        }
+    }
+    let stored = heap.map(current.unwrap()).unwrap();
+    let root = stored.root.as_deref().unwrap();
+    for start in 0..=stored.len() {
+        let mut window = Vec::new();
+        root.visit_window(start, WORK_CHUNK, &mut |entry| window.push(*entry));
+        let expected: Vec<_> = (start..start + WORK_CHUNK)
+            .filter_map(|index| stored.entry_at(index))
+            .collect();
+        assert_eq!(window, expected);
+    }
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    roots.replace(&[current]);
+    heap.collect_minor(&roots).unwrap();
+    assert_eq!(heap.stats().allocated, 46);
+    assert_eq!(heap.collect(&roots).unwrap().retained, 46);
+    roots.replace(&[]);
+    assert_eq!(heap.collect(&roots).unwrap().retained, 0);
+    drop((roots, heap));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn single_state_root_grows_and_hibernates_without_external_storage() {
     let (vm, mut heap, original, head) = fixture();
     drop(original);

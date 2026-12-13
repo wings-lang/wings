@@ -200,30 +200,20 @@ impl RecordHeap {
             }
             if slot.layout == MAP_LAYOUT {
                 if let Some(map_idx) = slot.extra.map_index() {
-                    let (len, flags) = match self.maps.get(map_idx) {
-                        Some(stored) => (stored.len(), stored.flags),
-                        None => (0, 0),
-                    };
-                    if len > 0 && (flags & (map::MAP_FLAG_KEY_STR | map::MAP_FLAG_VAL_REF)) != 0 {
-                        for entry_idx in 0..len {
-                            let Some(entry) =
-                                self.maps.get(map_idx).and_then(|m| m.entry_at(entry_idx))
-                            else {
-                                break;
-                            };
-                            if (flags & map::MAP_FLAG_KEY_STR) != 0 {
-                                let target = self.decode_reference(entry.key).slot as usize;
-                                if !self.nursery.is_old(target) {
-                                    self.mark(target, &mut mark_bits, &mut pending);
-                                }
-                            }
-                            if (flags & map::MAP_FLAG_VAL_REF) != 0 {
-                                let target = self.decode_reference(entry.value).slot as usize;
-                                if !self.nursery.is_old(target) {
-                                    self.mark(target, &mut mark_bits, &mut pending);
-                                }
-                            }
+                    let mut start = 0;
+                    loop {
+                        let (count, more) = self.trace_map_window(
+                            map_idx,
+                            start,
+                            WORK_CHUNK,
+                            true,
+                            &mut mark_bits,
+                            &mut pending,
+                        );
+                        if !more {
+                            break;
                         }
+                        start += count;
                     }
                 }
                 continue;

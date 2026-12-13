@@ -201,6 +201,38 @@ impl HamtNode {
         }
     }
 
+    pub(super) fn visit_window(
+        &self,
+        mut start: usize,
+        mut count: usize,
+        visit: &mut impl FnMut(&MapEntry),
+    ) {
+        match self {
+            Self::Collision { entries, .. } => {
+                entries.iter().skip(start).take(count).for_each(visit);
+            }
+            Self::Branch { children, .. } => {
+                for child in children {
+                    if count == 0 {
+                        break;
+                    }
+                    let len = child.entry_count();
+                    if start >= len {
+                        start -= len;
+                        continue;
+                    }
+                    let take = count.min(len - start);
+                    match child {
+                        HamtSlot::Entry(entry) => visit(entry),
+                        HamtSlot::Sub(node) => node.visit_window(start, take, visit),
+                    }
+                    count -= take;
+                    start = 0;
+                }
+            }
+        }
+    }
+
     pub(crate) fn entry_at(&self, mut index: usize) -> Option<MapEntry> {
         let mut current = self;
         loop {

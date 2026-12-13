@@ -153,6 +153,9 @@ pub(super) unsafe fn map_call(
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let map_encoded = arguments[0] as u64;
+    if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
+        crate::execution::runtime_checkpoint(context, true)?;
+    }
     let snapshot = {
         let heap = unsafe { heap_ref(pointer) };
         let reference = heap
@@ -160,19 +163,18 @@ pub(super) unsafe fn map_call(
             .import_reference(map_encoded)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let stored = heap.heap.map(reference).map_err(|_| STATUS_INVALID_ROOT)?;
-        stored.snapshot()
-    };
-    match operation {
-        HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT => {
-            crate::execution::runtime_checkpoint(context, true)?;
+        if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
             let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;
-            let entry = snapshot.entry_at(index).ok_or(STATUS_INVALID_ROOT)?;
-            Ok(if operation == HEAP_MAP_KEY_AT {
+            let entry = stored.entry_at(index).ok_or(STATUS_INVALID_ROOT)?;
+            return Ok(if operation == HEAP_MAP_KEY_AT {
                 entry.key
             } else {
                 entry.value
-            })
+            });
         }
+        stored.snapshot()
+    };
+    match operation {
         HEAP_MAP_CONTAINS | HEAP_MAP_GET => {
             let key = arguments[1] as u64;
             let key_is_str = snapshot.key_is_str();
