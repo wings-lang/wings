@@ -13,12 +13,15 @@ use serde::Serialize;
 use wings_abi::{MAX_RECORD_REPLY_NODES, ValueType};
 use wings_vm::{
     MessageValue, RequestOutcome, ResourceAccount, Resources, ScalarModule, SchedulerHandle,
-    SchedulerPid,
+    SchedulerPid, SchedulerSupervisor,
 };
 
 use super::io as cli_io;
 use crate::cli;
 
+mod entries;
+use entries::ShardEntry;
+pub use entries::serve_network;
 mod http;
 mod http_route;
 pub use http_route::HttpRoute;
@@ -42,14 +45,6 @@ const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const ACCEPT_POLL_TIMEOUT_MS: libc::c_int = 200;
 const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy)]
-struct NetworkEntry<'app, Pids> {
-    module: &'app ScalarModule,
-    pids: Pids,
-    route: Option<HttpRoute<'app>>,
-}
-
-type ShardEntry<'app> = NetworkEntry<'app, SchedulerPid>;
 pub fn serve_stdio(
     cli_account: &ResourceAccount,
     entry_module: &ScalarModule,
@@ -169,51 +164,6 @@ impl ServeProtocol {
             }
         }
     }
-}
-
-pub fn serve_tcp(
-    addr: SocketAddr,
-    app_tenant: &ResourceAccount,
-    entry_module: &ScalarModule,
-    entry_pids: &[SchedulerPid],
-    handle: &SchedulerHandle,
-    max_steps: u64,
-) -> Result<(), String> {
-    reactor_pool::serve_reactor(
-        ServeProtocol::Tcp,
-        addr,
-        app_tenant,
-        NetworkEntry {
-            module: entry_module,
-            pids: entry_pids,
-            route: None,
-        },
-        handle,
-        max_steps,
-    )
-}
-
-pub fn serve_http(
-    addr: SocketAddr,
-    app_tenant: &ResourceAccount,
-    entry_module: &ScalarModule,
-    entry_pids: &[SchedulerPid],
-    route: Option<HttpRoute<'_>>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
-) -> Result<(), String> {
-    reactor_pool::serve_reactor(
-        ServeProtocol::Http,
-        addr,
-        app_tenant,
-        NetworkEntry {
-            module: entry_module,
-            pids: entry_pids,
-            route,
-        },
-        handle,
-        max_steps,
-    )
 }
 
 fn announce_listening(scheme: &str, addr: SocketAddr) -> Result<(), String> {

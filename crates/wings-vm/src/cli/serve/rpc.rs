@@ -17,6 +17,7 @@ pub(super) enum RpcError {
     TargetNotFound,
     BadRequest(String),
     Backpressure(String),
+    Unavailable,
     TimedOut,
     Cancelled,
     HandlerFailed,
@@ -27,7 +28,7 @@ impl RpcError {
         match self {
             Self::UnknownHandler(_) | Self::TargetNotFound => (404, "Not Found"),
             Self::BadRequest(_) => (400, "Bad Request"),
-            Self::Backpressure(_) => (503, "Service Unavailable"),
+            Self::Backpressure(_) | Self::Unavailable => (503, "Service Unavailable"),
             Self::TimedOut => (504, "Gateway Timeout"),
             Self::Cancelled | Self::HandlerFailed => (500, "Internal Server Error"),
         }
@@ -36,6 +37,7 @@ impl RpcError {
     pub(super) fn message(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Self::TargetNotFound => std::borrow::Cow::Borrowed("not_found"),
+            Self::Unavailable => std::borrow::Cow::Borrowed("actor_unavailable"),
             Self::UnknownHandler(name) => {
                 std::borrow::Cow::Owned(format!("unknown handler {name}"))
             }
@@ -47,10 +49,18 @@ impl RpcError {
     }
 
     pub(super) fn from_dispatch_error(err: String) -> Self {
-        if err == wings_vm::VmError::RequestTableFull.as_str()
-            || err.starts_with("resource_exhausted")
-        {
+        use wings_vm::VmError;
+        if err == VmError::RequestTableFull.as_str() || err.starts_with("resource_exhausted") {
             Self::Backpressure(err)
+        } else if [
+            VmError::StalePid,
+            VmError::SchedulerClosed,
+            VmError::SchedulerDraining,
+        ]
+        .iter()
+        .any(|error| err == error.as_str())
+        {
+            Self::Unavailable
         } else {
             Self::BadRequest(err)
         }

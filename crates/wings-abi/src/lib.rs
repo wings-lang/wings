@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 38;
+pub const SCALAR_ABI_VERSION: u32 = 39;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -61,6 +61,7 @@ pub const EFFECT_HOSTCALL: u32 = 13;
 pub const EFFECT_ASYNC_HOSTCALL: u32 = 14;
 pub const EFFECT_SUPERVISE_SPAWN: u32 = 15;
 pub const EFFECT_SUPERVISE_CHILD_PID: u32 = 16;
+pub const EFFECT_STOP_SELF: u32 = 17;
 pub const HEAP_COLLECT: u32 = 2;
 pub const HEAP_EMPTY_INTS: u32 = 3;
 pub const HEAP_PREPEND_INT: u32 = 4;

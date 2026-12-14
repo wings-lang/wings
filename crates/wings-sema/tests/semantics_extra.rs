@@ -1,5 +1,7 @@
 use wings_sema::{Analysis, SymbolKind, Type, analyze};
 
+mod lifecycle;
+
 fn checked(text: &str) -> Analysis {
     let analysis = analyze(text);
     assert!(

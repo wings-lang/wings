@@ -299,8 +299,10 @@ impl SchedulerHandle {
             let state = self.shared.lock();
             state.open()?;
             let actor = state.actor(self.shared.identity, pid)?;
-            if actor.stopping
-                || !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
+            if actor.stopping {
+                return Err(crate::VmError::StalePid.into());
+            }
+            if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
                 || handler.schema().is_system()
                 || handler.schema().reply.is_some() != request
             {

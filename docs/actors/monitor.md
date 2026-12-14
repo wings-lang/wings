@@ -8,6 +8,8 @@ order: 7
 
 ## Handle termination
 
+In a handler without a reply, `self.stop()` ends the current actor immediately. No subsequent statements run. Monitors receive `ExitReason::Normal`, pending timers are released, and effects already sent are not rolled back. You cannot stop a peer with `other.stop()`. [Wings Rooms](../examples/rooms.md) uses this to retire idle rooms.
+
 ```wings
 on down worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
   let current = worker else { return }

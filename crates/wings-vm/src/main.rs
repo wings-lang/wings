@@ -2,8 +2,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use wings_vm::{
-    ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig, SchedulerPid, StackPool,
-    WingsAllocator,
+    ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig, SchedulerSupervisor,
+    StackPool, WingsAllocator,
 };
 
 #[global_allocator]
@@ -130,17 +130,12 @@ fn serve(
         let single = unsafe { ScalarModule::load_accounted(directory, &app_vm) }?;
         (vec![single], 0)
     };
-    let scheduler = Scheduler::new(
-        &app_tenant,
-        SchedulerConfig {
-            workers,
-            capacity: actors,
-            requests,
-            ..SchedulerConfig::default()
-        },
-    )?;
-    let handle = scheduler.handle();
-    handle.register_modules(&modules)?;
+    let config = SchedulerConfig {
+        workers,
+        capacity: actors,
+        requests,
+        ..SchedulerConfig::default()
+    };
     let entry_module = &modules[entry_idx];
     let route = http_route
         .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules))
@@ -151,43 +146,34 @@ fn serve(
         messages: messages as u64,
         requests: requests as u64,
     };
-    // Each network shard binds to its own entry instance (shard `i` routes to
-    // instance `i % entry_instances`), so `--entry-instances` lets TCP/HTTP
-    // serving use more than one scheduler worker. Instances share no state:
-    // only use this for stateless or shardable entry handlers.
-    let entry_pids: Vec<SchedulerPid> = (0..entry_instances)
-        .map(|_| {
-            // Heap-using entries need a heap regardless of the CLI override;
-            // pure-scalar entries get none, matching language `spawn`.
-            if entry_module.manifest().uses_heap {
-                handle.spawn_with_heap(entry_module, actor_limits, heap_records.unwrap_or(256))
-            } else {
-                handle.spawn(entry_module, actor_limits)
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    match listen {
-        None => {
-            cli_serve::serve_stdio(cli_account, entry_module, entry_pids[0], &handle, max_steps)
-        }
-        Some(cli_args::ListenEndpoint::Tcp(addr)) => cli_serve::serve_tcp(
-            addr,
-            &app_tenant,
-            entry_module,
-            &entry_pids,
-            &handle,
-            max_steps,
-        ),
-        Some(cli_args::ListenEndpoint::Http(addr)) => cli_serve::serve_http(
-            addr,
-            &app_tenant,
-            entry_module,
-            &entry_pids,
-            route,
-            &handle,
-            max_steps,
-        ),
-    }
+    let heap = entry_module
+        .manifest()
+        .uses_heap
+        .then_some(heap_records.unwrap_or(256));
+    let Some(endpoint) = listen else {
+        let scheduler = Scheduler::new(&app_tenant, config)?;
+        let handle = scheduler.handle();
+        handle.register_modules(&modules)?;
+        let pid = match heap {
+            Some(records) => handle.spawn_with_heap(entry_module, actor_limits, records)?,
+            None => handle.spawn(entry_module, actor_limits)?,
+        };
+        return cli_serve::serve_stdio(cli_account, entry_module, pid, &handle, max_steps);
+    };
+    let mut supervisor =
+        SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
+    supervisor.handle().register_modules(&modules)?;
+    cli_serve::serve_network(
+        endpoint,
+        &app_tenant,
+        entry_module,
+        entry_instances,
+        actor_limits,
+        heap,
+        route,
+        &mut supervisor,
+        max_steps,
+    )
 }
 
 fn run(

@@ -8,9 +8,7 @@ use super::poller::{
     TOKEN_SIGNAL_WAKE,
 };
 use super::reactor_frames::{drain_buffered_frames, handle_readable};
-use super::reactor_pool::{
-    ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections, entry_for_shard,
-};
+use super::reactor_pool::{ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections};
 use super::*;
 
 pub(super) const MAX_REACTOR_CONNECTIONS: usize = 1024;
@@ -285,17 +283,13 @@ pub(super) fn run_reactor_shard(
     shard_stop: &AtomicBool,
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
-    entries: Option<NetworkEntry<'_, &[SchedulerPid]>>,
+    entry: Option<ShardEntry<'_>>,
+    mut supervisor: Option<&mut SchedulerSupervisor>,
     handle: &SchedulerHandle,
     max_steps: u64,
     adapter: &cli::Adapter,
     reply_wake: Option<&ReplyWakePipe<'_>>,
 ) -> Result<(), String> {
-    let entry = entries.map(|entries| ShardEntry {
-        module: entries.module,
-        pids: entry_for_shard(entries.pids, shard),
-        route: entries.route,
-    });
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
         poller.register_fixed(l.as_raw_fd(), TOKEN_LISTENER);
@@ -322,6 +316,9 @@ pub(super) fn run_reactor_shard(
             || handle.is_draining()
         {
             break;
+        }
+        if let (Some(entry), Some(supervisor)) = (entry, supervisor.as_deref_mut()) {
+            entry.refresh(supervisor);
         }
         // Dekker order: drain pipe + clear pending flag BEFORE polling in-flight
         // requests and incoming handoff queue so concurrent publishes wake again.

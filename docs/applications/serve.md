@@ -22,6 +22,14 @@ The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup
 
 Both stages use nonblocking requests with one 30-second deadline. A timeout does not undo a delivered message. This is an HTTP feature; it does not change the language's `ask` or automatic reply rules.
 
+## Readiness, restart and overload
+
+`GET /healthz` checks the HTTP listener. `GET /readyz` returns HTTP 200 and `{"ready":true}` only when every entry instance is live and the scheduler is not draining. Otherwise it returns HTTP 503 and `{"ready":false}`. Readiness does not guarantee mailbox space.
+
+TCP and HTTP restart each failed entry at most three times in a rolling 60-second window. Existing connections use the replacement on subsequent calls. A restart creates fresh state and does not replay requests. If restart fails or the limit is exceeded, that instance stays unavailable until the service restarts. Other instances continue serving. Standard input does not use this supervisor.
+
+HTTP rejects work with 503 for an unavailable actor (`actor_unavailable`), a full request table (`request_table_full`) or exhausted quota (`resource_exhausted`, including mailbox limits). Timers and monitors also reserve message quota. A handler failure returns 500; check the effect of the original call before retrying a write.
+
 ## TCP and standard input
 
 ```sh

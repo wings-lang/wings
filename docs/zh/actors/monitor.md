@@ -8,6 +8,8 @@ order: 7
 
 ## 处理退出
 
+在无回复的 handler 中，`self.stop()` 会立即结束当前 Actor，后续语句不再执行。监控方收到 `ExitReason::Normal`，待触发的定时器被释放，已发出的副作用不回滚。不能用 `other.stop()` 结束其他 Actor。[Wings Rooms](../examples/rooms.md) 用它回收空闲房间。
+
 ```wings
 on down worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
   let current = worker else { return }

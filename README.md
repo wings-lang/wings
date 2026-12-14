@@ -26,7 +26,7 @@ Wings implements its runtime in Rust and compiles `wings-lang` business logic ah
 
 Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM; generated `program.o` artifacts require neither LLVM nor a system linker at build or load time.
 
-The published CLI is `0.0.4`. Build the `0.0.5` [Wings Rooms](docs/examples/rooms.md) example and its HTTP router from this checkout.
+The published CLI is `0.0.4`. Build `0.0.6` from source to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md). Rebuild older native artifacts with the matching compiler.
 
 ```sh
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked

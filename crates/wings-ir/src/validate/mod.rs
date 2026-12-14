@@ -296,6 +296,9 @@ impl Program {
             )?;
             self.validate_entry_calls(&handler.function, &acyclic_paths)?;
             for instruction in &handler.function.instructions {
+                if handler.reply.is_some() && matches!(instruction.operation, Operation::StopSelf) {
+                    return Err("self.stop() requires a handler without a reply".into());
+                }
                 if let Operation::SpawnSelf { arguments } = &instruction.operation {
                     if self.init_parameters.len() != arguments.len()
                         || arguments

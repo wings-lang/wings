@@ -424,10 +424,10 @@ pub(super) fn validate_checked(
     bytes: &BytePayload,
 ) -> Result<(), crate::VmError> {
     let schema = handler.schema();
-    if actor.stopping
-        || !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
-        || schema.is_system() != system
-    {
+    if actor.stopping {
+        return Err(crate::VmError::StalePid);
+    }
+    if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner) || schema.is_system() != system {
         return Err(crate::VmError::Other(
             "scheduler handler identity, phase or arguments mismatch",
         ));

@@ -445,10 +445,12 @@ impl Checker {
                     &mut scope,
                 );
             }
+            self.in_one_way_handler = reply.is_none();
             let expected_reply = reply.unwrap_or(Type::Unit);
             self.current_return_type = Some(expected_reply.clone());
             self.loop_depth = 0;
             let actual = self.block(&handler.body, &mut scope);
+            self.in_one_way_handler = false;
             self.current_return_type = None;
             let span = handler
                 .body

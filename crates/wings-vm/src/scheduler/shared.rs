@@ -9,6 +9,17 @@ impl Shared {
         budget: u64,
         _pool: &StackPool,
     ) -> (u32, i64) {
+        if effect.operation == wings_abi::EFFECT_STOP_SELF {
+            if !effect.arguments.is_empty() || effect.target != 0 {
+                return (wings_abi::STATUS_INVALID_CONTROL, 0);
+            }
+            let mut state = self.lock();
+            if let Ok(actor) = state.actor_mut_checked(self.identity, pid) {
+                actor.stopping = true;
+                actor.mailbox.mark_stopping();
+            }
+            return (wings_abi::STATUS_CANCELLED, 0);
+        }
         if effect.operation == wings_abi::EFFECT_SUPERVISE_SPAWN {
             if self.run_queues.closed.load(Ordering::Acquire) {
                 return (wings_abi::STATUS_SPAWN_REJECTED, 0);
