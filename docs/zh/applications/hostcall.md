@@ -4,7 +4,7 @@ order: 5
 
 # Hostcall 宿主能力
 
-Actor 通过 `hostcall(capability, payload, timeout_ms) -> bytes`（`EFFECT_HOSTCALL`）调用显式授权的宿主能力。运行时检查载荷与响应上限，在调用方 `AotHeap` 中返回受管 `bytes`。原生回调（包括内置的 `clock.now_ms`）直接在 Actor worker 上执行，不持有调度器全局锁。只应注册短时、有界、非阻塞的回调；阻塞 I/O 会拖住同一 worker 上的其他 Actor。调用前后检查超时与取消，回调内部也可主动检查，但运行时无法强制打断原生代码或撤销宿主副作用。需要等待的操作应交给独立服务，通过异步消息交互。
+Actor 通过 `hostcall(capability, payload, timeout_ms) -> bytes`（`EFFECT_HOSTCALL`）调用显式授权的宿主能力。运行时检查载荷与响应上限，在调用方 `AotHeap` 中返回受管 `bytes`。原生回调（包括内置的 `clock.now_ms`）直接在 Actor worker 上执行，不持有调度器全局锁。只应注册短时、有界、非阻塞的回调；阻塞 I/O 会拖住同一 worker 上的其他 Actor。调用前后检查超时与取消，回调内部也可主动检查，但运行时无法强制打断原生代码或撤销宿主副作用。需要等待的操作应使用异步宿主调用。
 
 ## 授权能力
 
@@ -20,6 +20,27 @@ on now -> int => hostcall("clock.now_ms", b"", 1000).i64_at(0)
 
 ## 异步 I/O
 
-Rust 宿主可通过 `register_async_capability` 和 `submit_async_io` 提交任务，用 `(int, int, bytes)` 单向消息接收结果。排队时间可能超过超时设置。
+阻塞操作应放在异步驱动池执行，绝不在 Actor worker 内联阻塞。Actor 通过 `hostcall_async(capability, payload, timeout_ms, then: handler)`（`EFFECT_ASYNC_HOSTCALL`）提交任务，提交本身立即返回一个 `req` 能力值：
 
-> TODO：打通 Wings 语言侧异步能力调用，补充完成消息投递失败的处理方式。
+```wings
+actor Agent {
+  state pending: req? = null
+
+  on ask(text: str) {
+    pending = hostcall_async("io.http", text.bytes(), 30_000, then: io_done)
+  }
+
+  on reply io_done(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => { /* response bytes */ },
+      Reply::Timeout => { /* the request exceeded timeout_ms */ },
+      Reply::Cancelled => { /* id.cancel() fired first */ },
+      _ => { /* driver rejection, panic, or quota failure */ }
+    }
+  }
+}
+```
+
+`then:` 处理器必须是不带上下文参数的 `on reply` 完成处理器 `(id: req, res: Reply<bytes>)`；响应字节作为 `Ok` 载荷到达，关联使用 `id`，即提交时返回的同一个 `req` 值。超时与取消复用 `.ask` 的请求表机制：即使原生任务仍在执行，请求表也会在 `timeout_ms` 到期时按超时完成；`id.cancel()` 则立即以 `Reply::Cancelled` 完成。两种情况下驱动迟到的完成通知都会被丢弃，每个被接受的提交恰好投递一次完成消息。原生任务本身不可中断：协作式能力通过 `HostcallContext` 观察 Actor 的取消标记与截止时间；永不返回的能力会像永不回复的 `.ask` 目标一样泄漏其请求槽位。由于异步完成不携带上下文参数，带额外上下文参数的完成处理器会被拒绝。
+
+Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可以直接调用 `handle.submit_async_io(pid, callback, capability, payload, timeout, max_steps)` 提交任务，返回编码后的请求能力值。注册不等于授权：Actor 调用未注册或未授权的能力会在提交边界以 `HostcallRejected` 失败，且不会投递完成消息。

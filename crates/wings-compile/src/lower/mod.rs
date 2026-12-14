@@ -25,6 +25,8 @@ mod stmt;
 mod supervisor;
 
 #[cfg(test)]
+mod hostcall_tests;
+#[cfg(test)]
 mod lowering_tests;
 
 use assigned::{collect_assigned_arm, collect_assigned_block, collect_assigned_expr};

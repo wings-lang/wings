@@ -17,15 +17,21 @@ impl SchedulerHandle {
         self.shared.async_driver.register(capability);
     }
 
-    /// Queues `capability` on the async I/O driver; the result arrives as a
-    /// `(request_id, status, bytes)` message to `callback`. Every accepted
-    /// submission completes exactly once, including jobs still queued at
-    /// scheduler shutdown (`STATUS_CANCELLED`).
+    /// Queues `capability` on the async I/O driver and arms a hub request:
+    /// the result arrives as a standard completion `(req, status, value)`
+    /// message to the `on reply` bridge handler `callback`, which must accept
+    /// `(req, int, bytes)` without context arguments. The returned id is an
+    /// encoded request capability subject to the shared request-table
+    /// deadline and `cancel` semantics: expiring or cancelling the request
+    /// retires the slot and discards the driver's late completion. Every
+    /// accepted submission completes exactly once, including jobs still
+    /// queued at scheduler shutdown (completion `Cancelled`).
     ///
-    /// `timeout` is checked when a driver worker starts the job and by the
-    /// capability's own cooperative checks. A job queued behind slow jobs is
-    /// not expired while it waits, so its completion can arrive later than
-    /// `timeout`; it then completes as rejected without running.
+    /// `timeout` bounds the request from submission: hub maintenance expires
+    /// overdue requests even when the driver job is still running, so
+    /// completions never arrive later than `timeout`. The native job itself
+    /// is not interruptible — cooperative capabilities observe the actor's
+    /// cancellation token and deadline through their `HostcallContext`.
     pub fn submit_async_io(
         &self,
         pid: SchedulerPid,
@@ -34,7 +40,7 @@ impl SchedulerHandle {
         payload: &[u8],
         timeout: Duration,
         max_steps: u64,
-    ) -> Result<u64, crate::HostcallError> {
+    ) -> Result<i64, crate::HostcallError> {
         self.shared
             .submit_async_io(pid, callback.index, capability, payload, timeout, max_steps)
     }

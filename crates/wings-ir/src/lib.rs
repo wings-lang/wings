@@ -153,6 +153,11 @@ pub enum Operation {
         timeout: Register,
         arguments: Vec<Register>,
     },
+    AsyncHostcall {
+        callback: usize,
+        timeout: Register,
+        arguments: Vec<Register>,
+    },
     Request {
         target: Register,
         handler: usize,
@@ -212,6 +217,7 @@ impl Operation {
                 | Self::SendAfterActor { .. }
                 | Self::Monitor { .. }
                 | Self::Hostcall { .. }
+                | Self::AsyncHostcall { .. }
                 | Self::SelfPid
                 | Self::StopSelf
                 | Self::SpawnSelf { .. }

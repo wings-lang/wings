@@ -339,6 +339,7 @@ pub(super) fn try_compile_inline_body(
             | Operation::SendAfterActor { .. }
             | Operation::Monitor { .. }
             | Operation::Hostcall { .. }
+            | Operation::AsyncHostcall { .. }
             | Operation::SelfPid
             | Operation::StopSelf
             | Operation::SpawnSelf { .. }

@@ -29,13 +29,13 @@ CFG_TEST_RE = re.compile(r"^\s*#\[cfg\(\s*test\s*\)\]")
 LEGACY_TOTAL_CAPS = {
     "crates/wings-vm/src/scheduler/tests.rs": 4139,
     "crates/wings-vm/src/aot_heap/tests.rs": 3051,
-    "crates/wings-sema/tests/semantics_extra.rs": 2957,
-    "crates/wings-compile/src/lower/lowering_tests.rs": 2366,
+    "crates/wings-sema/tests/semantics_extra.rs": 2911,
+    "crates/wings-compile/src/lower/lowering_tests.rs": 2333,
     "crates/wings-vm/src/tests/scheduler.rs": 1978,
     "crates/wings-ir/tests/validation.rs": 1973,
-    "crates/wings-codegen/tests/programs.rs": 1766,
+    "crates/wings-codegen/tests/programs.rs": 1725,
     "crates/wings-vm/src/tests.rs": 1032,
-    "crates/wings-compile/tests/compiler.rs": 1019,
+    "crates/wings-compile/tests/compiler.rs": 1009,
 }
 
 

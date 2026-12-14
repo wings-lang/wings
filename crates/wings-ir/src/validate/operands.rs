@@ -85,6 +85,11 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         Operation::Hostcall {
             timeout,
             ref arguments,
+        }
+        | Operation::AsyncHostcall {
+            timeout,
+            ref arguments,
+            ..
         } => ([Some(timeout), None], arguments, &[]),
         Operation::Request {
             target,

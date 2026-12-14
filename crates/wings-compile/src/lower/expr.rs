@@ -335,7 +335,8 @@ impl Lowerer<'_> {
             ExprKind::Send { .. }
             | ExprKind::SendAfter { .. }
             | ExprKind::Monitor { .. }
-            | ExprKind::Ask { .. } => self.lower_effect_expr(expression),
+            | ExprKind::Ask { .. }
+            | ExprKind::HostcallAsync { .. } => self.lower_effect_expr(expression),
             ExprKind::Call { callee, arguments } => {
                 if let Some(schema) = self
                     .records

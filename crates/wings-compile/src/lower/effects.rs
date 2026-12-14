@@ -240,6 +240,28 @@ impl Lowerer<'_> {
                     )
                 }
             }
+            ExprKind::HostcallAsync {
+                capability,
+                payload,
+                timeout,
+                then,
+            } => {
+                let cap_reg = self.expression(capability)?;
+                let payload_reg = self.expression(payload)?;
+                let timeout_reg = self.expression(timeout)?;
+                let callback = *self
+                    .handlers
+                    .get(then.text.as_str())
+                    .ok_or("unknown completion handler")?;
+                self.push(
+                    ValueType::RequestId,
+                    Operation::AsyncHostcall {
+                        callback,
+                        timeout: timeout_reg,
+                        arguments: vec![cap_reg, payload_reg],
+                    },
+                )
+            }
             _ => unreachable!("non-effect expression passed to lower_effect_expr"),
         }
     }

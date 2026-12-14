@@ -274,7 +274,8 @@ impl Checker {
             ExprKind::Send { .. }
             | ExprKind::SendAfter { .. }
             | ExprKind::Monitor { .. }
-            | ExprKind::Ask { .. } => self.check_effect_expr(expression, scope),
+            | ExprKind::Ask { .. }
+            | ExprKind::HostcallAsync { .. } => self.check_effect_expr(expression, scope),
             ExprKind::Call { callee, arguments } => {
                 if !crate::types::is_builtin_callable(&callee.text)
                     && scope.contains_key(&callee.text)

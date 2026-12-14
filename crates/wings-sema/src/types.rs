@@ -26,7 +26,10 @@ pub(crate) fn check_static_function_depths(edges: &[Vec<usize>]) -> Vec<usize> {
 }
 
 pub(crate) fn is_builtin_callable(name: &str) -> bool {
-    matches!(name, "gc" | "fail" | "send_after" | "hostcall")
+    matches!(
+        name,
+        "gc" | "fail" | "send_after" | "hostcall" | "hostcall_async"
+    )
 }
 
 impl Checker {

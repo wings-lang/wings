@@ -1,0 +1,45 @@
+actor AsyncIo {
+  state first: req? = null
+  state second: req? = null
+  state order = ""
+  state completed = 0
+  state timed_out = 0
+  state cancelled = 0
+  state failed = 0
+
+  on pair {
+    first = hostcall_async("io.echo", b"\x32\x00", 5000, then: io_done)
+    second = hostcall_async("io.echo", b"\x05\x01", 5000, then: io_done)
+  }
+
+  on timeout_case {
+    first = hostcall_async("io.echo", b"\xc8\x02", 20, then: io_done)
+  }
+
+  on cancel_case {
+    let id = hostcall_async("io.echo", b"\x64\x03", 5000, then: io_done)
+    id.cancel()
+  }
+
+  on ungranted_case {
+    first = hostcall_async("io.missing", b"", 1000, then: io_done)
+  }
+
+  on reply io_done(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        completed = completed + 1
+        order = f"{order}{body.at(0)}"
+      },
+      Reply::Timeout => { timed_out = timed_out + 1 },
+      Reply::Cancelled => { cancelled = cancelled + 1 },
+      _ => { failed = failed + 1 }
+    }
+  }
+
+  on stats -> [int] {
+    [completed, timed_out, cancelled, failed]
+  }
+
+  on trace -> str { order }
+}
