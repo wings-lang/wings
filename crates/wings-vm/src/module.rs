@@ -1,4 +1,5 @@
 mod entries;
+mod lease;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,14 +9,13 @@ pub(crate) use entries::HandlerFastMeta;
 use entries::{DirectHandlerMeta, optional_entry_symbol, required_entry_symbol};
 use wings_abi::{DirectScalarEntry, ScalarEntry};
 use wings_artifact::{
-    DIRECT_META_SYMBOL, Handler, INITIALIZER_SYMBOL, MAX_LIBRARY_BYTES, Manifest,
+    BundleManifest, DIRECT_META_SYMBOL, Handler, INITIALIZER_SYMBOL, MAX_LIBRARY_BYTES, Manifest,
     bundle_direct_handler_symbol, bundle_direct_meta_symbol, bundle_handler_symbol,
     bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
 };
 
-use crate::{Reservation, ResourceAccount, ResourceLevel, Resources, ScalarProcess, check_status};
+use crate::{Reservation, ResourceAccount, ResourceLevel, ScalarProcess, check_status};
 
-const MODULE_CONTROL_BYTES: u64 = 2 << 20;
 const DIRECT_META_ENTRY_BYTES: usize = 16;
 
 #[derive(Clone)]
@@ -75,9 +75,6 @@ impl ScalarModule {
     /// The same native code and lifetime requirements as `load_trusted` apply.
     /// The trusted artifact must remain unchanged during validation and loading.
     pub unsafe fn load_accounted(directory: &Path, vm: &ResourceAccount) -> Result<Self, String> {
-        if vm.level() != ResourceLevel::Vm {
-            return Err("module loading requires a VM resource account".into());
-        }
         unsafe { Self::load(directory, Some(vm)) }
     }
 
@@ -95,9 +92,6 @@ impl ScalarModule {
         directory: &Path,
         vm: &ResourceAccount,
     ) -> Result<(Vec<Self>, usize), String> {
-        if vm.level() != ResourceLevel::Vm {
-            return Err("bundle loading requires a VM resource account".into());
-        }
         unsafe { Self::load_bundle(directory, Some(vm)) }
     }
 
@@ -106,7 +100,30 @@ impl ScalarModule {
         vm: Option<&ResourceAccount>,
     ) -> Result<(Vec<Self>, usize), String> {
         let (resolved, library, lease) = unsafe { Self::open_library(directory, vm)? };
-        let bundle = wings_artifact::BundleManifest::read(&resolved)?;
+        let bundle = BundleManifest::read(&resolved)?;
+        unsafe { Self::resolve_bundle(bundle, library, lease) }
+    }
+
+    /// # Safety
+    /// The embedded object must be trusted native code matching the supplied
+    /// bundle and must satisfy the execution contract of `load_trusted`.
+    pub unsafe fn load_embedded_accounted(
+        manifest: &[u8],
+        object: &[u8],
+        vm: &ResourceAccount,
+    ) -> Result<(Vec<Self>, usize), String> {
+        let mut lease = ModuleLease::new(vm)?;
+        lease.reserve_library(object.len() as u64)?;
+        let bundle = BundleManifest::decode(manifest)?;
+        let library = Arc::new(LoadedCodeImage::load_bytes(object, Some(vm))?);
+        unsafe { Self::resolve_bundle(bundle, library, Some(Arc::new(lease))) }
+    }
+
+    unsafe fn resolve_bundle(
+        bundle: BundleManifest,
+        library: Arc<LoadedCodeImage>,
+        lease: Option<Arc<ModuleLease>>,
+    ) -> Result<(Vec<Self>, usize), String> {
         let entry_idx = bundle
             .actors
             .iter()
@@ -140,19 +157,7 @@ impl ScalarModule {
         directory: &Path,
         vm: Option<&ResourceAccount>,
     ) -> Result<OpenedLibrary, String> {
-        let mut lease = vm
-            .map(|vm| {
-                let charge = vm.reserve(Resources {
-                    bytes: MODULE_CONTROL_BYTES,
-                    ..Resources::default()
-                })?;
-                Ok::<_, String>(ModuleLease {
-                    vm: vm.clone(),
-                    _charge: charge,
-                    _library_charge: None,
-                })
-            })
-            .transpose()?;
+        let mut lease = vm.map(ModuleLease::new).transpose()?;
         let directory = if lease.is_some() {
             crate::module_path::resolve(directory)?
         } else {
@@ -168,11 +173,7 @@ impl ScalarModule {
             return Err("artifact library must be a regular file of at most 64 MiB".into());
         }
         if let Some(lease) = lease.as_mut() {
-            let file_bytes = metadata.len().div_ceil(4096) * 4096;
-            lease._library_charge = Some(lease.vm.reserve(Resources {
-                bytes: file_bytes,
-                ..Resources::default()
-            })?);
+            lease.reserve_library(metadata.len())?;
         }
         let image = Arc::new(LoadedCodeImage::load(
             &library_path,

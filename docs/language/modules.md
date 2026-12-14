@@ -4,7 +4,7 @@ order: 10
 
 # Modules and imports
 
-Top-level `struct`, `enum`, `actor`, `supervisor`, `fn`, `const`, and `type` items are file-private by default and exported with `pub`. Files import explicit symbols via `import "./path" { ItemA, ItemB }`. `wings-compile check`, `build`, and `build-app` resolve imports topologically, reject cycles (`M003`) and private/missing imports (`M004`/`M005`), and bundle all reachable actors. Loading is bounded to import depth 64, 1,024 modules, and 32 MiB of total source; exceeding a budget reports `M009` at the importing file and span (or at the entry file for an oversized entry).
+Top-level `struct`, `enum`, `actor`, `supervisor`, `fn`, `const`, and `type` items are file-private by default and exported with `pub`. Files import explicit symbols via `import "./path" { ItemA, ItemB }`. The compiler resolves imports topologically and rejects cycles (`M003`) and private/missing imports (`M004`/`M005`). `build-app` and `build-exe` bundle all reachable actors. Loading is bounded to import depth 64, 1,024 modules, and 32 MiB of total source; exceeding a budget reports `M009` at the importing file and span (or at the entry file for an oversized entry).
 
 ```wings
 import "./types.wings" { SessionCommand, SessionStatus }
@@ -13,7 +13,7 @@ import "./worker.wings" { SessionWorker }
 
 ## Local dependencies
 
-Run `wings-compile check .` or `wings-compile build-app . -o app` at the root. `check`, `build`, and `build-app` accept a project directory, `wings.json`, or a source file. A source file remains the entry and uses the nearest ancestor manifest for aliases. Manifest paths are relative to the manifest and must end in `.wings`. The optional `dependencies` table maps names to local files only. Ordinary imports resolve from the importing file, with an optional `.wings` suffix. No registry, downloads, or version resolution are involved.
+Run `wings-compile check .` or `wings-compile build-app . -o app` at the root. `check`, `build`, `build-app`, and `build-exe` accept a project directory, `wings.json`, or a source file. A source file remains the entry and uses the nearest ancestor manifest for aliases. Manifest paths are relative to the manifest and must end in `.wings`. The optional `dependencies` table maps names to local files only. Ordinary imports resolve from the importing file, with an optional `.wings` suffix. No registry, downloads, or version resolution are involved.
 
 [Create a project](../getting-started/project.md)
 

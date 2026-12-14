@@ -77,9 +77,15 @@ impl BundleManifest {
             &file.metadata().map_err(|error| error.to_string())?,
             MAX_BUNDLE_MANIFEST_BYTES,
         )?;
-        let bytes = read_manifest_bytes(&mut file, length)?;
-        preflight::check(&bytes)?;
-        let manifest: Self = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        Self::decode(&read_manifest_bytes(&mut file, length)?)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_BUNDLE_MANIFEST_BYTES {
+            return Err("bundle manifest exceeds 512 KiB".into());
+        }
+        preflight::check(bytes)?;
+        let manifest: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         manifest.validate()?;
         Ok(manifest)
     }

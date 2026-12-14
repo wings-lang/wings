@@ -24,7 +24,7 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 
 ## 快速开始
 
-环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM；生成的 `program.o` 产物在构建和加载时都不需要 LLVM 或系统链接器。
+环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM。目录构建直接生成 `program.o`，单文件构建还需宿主机的 C 编译器和链接器。
 
 已发布的命令行工具为 `0.0.4`。请从源码构建 `0.0.6`，体验 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)。旧原生产物需用配套编译器重新构建。
 
@@ -60,7 +60,19 @@ cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp
 
 `serve` 还支持 `--actors <1..=2097152>`（默认 `256`）、`--messages <1..=16384>` 与 `--requests <1..=16384>`，分别调整调度器 Actor 槽位表、入口 Actor 的消息配额（即其邮箱上界）与在途请求表容量；`--entry-instances <1..=workers>`（且不超过 `--actors`）将各网络分片绑定到独立的入口 Actor 实例，以利用多个 worker。各实例的 `state` 相互独立，仅适用于无状态或可按分片划分的处理器。
 
-### 3. 开发与验证命令
+### 3. 构建单文件可执行程序
+
+先从源码构建一次编译器和配套运行时静态库。每次打包指定一个尚不存在的文件名。
+
+```sh
+cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
+target/release/wings-compile build-exe examples/counter.wings -o target/counter
+./target/counter < examples/counter.messages.jsonl
+```
+
+部署到兼容主机时只需 `target/counter`。程序已内置运行时，默认读取 JSON Lines，也支持 `--tcp` 和 `--http`。多 Actor 工程示例和平台要求见[单文件构建](docs/zh/applications/build.md)。
+
+### 4. 开发与验证命令
 
 ```sh
 # 查看暂存、未暂存和未跟踪改动对应的验证计划

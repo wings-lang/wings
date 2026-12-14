@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use wings_vm::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
-use super::args::USAGE;
+use super::args::{APP_USAGE, USAGE};
 use super::io::duplicate;
 
 const REPORT_BYTES: u64 = 8 << 10;
@@ -53,8 +53,14 @@ impl Reporter {
         let _ = self.output.write_all(bytes);
     }
 
-    pub fn help(&self) -> io::Result<()> {
+    pub fn help(&self, embedded: bool) -> io::Result<()> {
         let mut output = duplicate(libc::STDOUT_FILENO)?;
+        if embedded {
+            return writeln!(
+                output,
+                "{APP_USAGE}\n\nReads JSON lines from stdin by default."
+            );
+        }
         write_help(&mut output)
     }
 }

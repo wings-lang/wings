@@ -35,6 +35,36 @@ fn run_cli(args: &[&OsStr]) -> Output {
 }
 
 #[test]
+fn standalone_link_failure_cleans_up_and_preserves_existing_output() {
+    let dir = TempDir::new();
+    fs::write(dir.0.join("wings.json"), r#"{"entry":"main.wings"}"#).unwrap();
+    fs::write(
+        dir.0.join("main.wings"),
+        "actor Main { on get -> int => 7 }",
+    )
+    .unwrap();
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+            .current_dir(&dir.0)
+            .env("WINGS_RUNTIME_LIB", "main.wings")
+            .env("CC", "/usr/bin/false")
+            .args(["build-exe", "wings.json", "-o", "app"])
+            .output()
+            .unwrap()
+    };
+    let result = build();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("host link failed"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    let output = dir.0.join("app");
+    fs::write(&output, "old").unwrap();
+    let result = build();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("output already exists"));
+    assert_eq!(fs::read_to_string(output).unwrap(), "old");
+}
+
+#[test]
 fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
     let dir = TempDir::new();
     let entry = dir.0.join("src/main.wings");

@@ -24,8 +24,40 @@ def verify_scalar_gc(compiler, vm, parent):
             raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
 
 
+def verify_executable(compiler, parent):
+    build = parent / "standalone build"
+    build.mkdir()
+    source = build / "counter.wings"
+    source.write_bytes((aot.ROOT / "examples/counter.wings").read_bytes())
+    output = build / "counter"
+    command = [compiler, "build-exe", source, "-o", output]
+    aot.command(command)
+    aot.command(command, expected=1)
+    source.unlink()
+    deployed = parent / "deployed"
+    deployed.mkdir()
+    binary = output.rename(deployed / "counter app")
+    build.rmdir()
+    help_text = aot.command([binary, "--help"], timeout=150).stdout
+    if "--trusted" in help_text or "--http" not in help_text:
+        raise ValueError(f"unexpected standalone help: {help_text}")
+    aot.command([binary, "--trusted", parent], expected=2)
+    aot.command([binary, "--workers", "0"], expected=2)
+    result = aot.command([binary], '{"message":"inc","args":[3]}\n{"message":"get","args":[]}\n')
+    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 3}, {"reply": 3}]:
+        raise ValueError(f"standalone counter replies differ: {result.stdout}")
+    if list(deployed.iterdir()) != [binary]:
+        raise ValueError("standalone executable left files next to the binary")
+
+    rooms = parent / "rooms-server"
+    aot.command([compiler, "build-exe", aot.ROOT / "examples/rooms", "-o", rooms])
+    aot.command([rooms, "--help"], timeout=150)
+    with verify_rooms.serve(rooms, None, 16) as address:
+        verify_rooms.check_rooms(address)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Run bounded counter, session, Rooms, TCP and HTTP AOT smoke checks")
+    parser = argparse.ArgumentParser(description="Run bounded artifact, bundle and standalone AOT smoke checks")
     parser.add_argument("--target-dir", type=Path, default=aot.ROOT / "target")
     parser.add_argument("--profile", default="debug")
     arguments = parser.parse_args()
@@ -122,6 +154,7 @@ def main():
             pass
         print(aot.command([runner, "--trusted", bundle, vm]).stdout.strip())
         verify_rooms.verify(compiler, vm, parent / "rooms")
+        verify_executable(compiler, parent)
     print("AOT smoke passed; full AOT and performance acceptance were not run")
 
 

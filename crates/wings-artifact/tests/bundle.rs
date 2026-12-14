@@ -91,6 +91,25 @@ fn rejects(bundle: &BundleManifest, message: &str) {
 }
 
 #[test]
+fn embedded_manifest_checks_size_and_abi_before_loading_code() {
+    let bytes = bundle().encode().unwrap();
+    assert_eq!(
+        BundleManifest::decode(&bytes).unwrap().entry,
+        bundle().entry
+    );
+    let oversized = vec![b' '; MAX_BUNDLE_MANIFEST_BYTES as usize + 1];
+    assert!(
+        BundleManifest::decode(&oversized)
+            .unwrap_err()
+            .contains("512 KiB")
+    );
+    let mut invalid = bundle();
+    invalid.abi += 1;
+    let bytes = serde_json::to_vec(&invalid).unwrap();
+    assert!(BundleManifest::decode(&bytes).unwrap_err().contains("ABI"));
+}
+
+#[test]
 fn valid_bundle_round_trips_through_disk_and_encode() {
     let mut pair = bundle();
     pair.actors.push(actor("Worker"));

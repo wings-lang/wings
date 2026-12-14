@@ -4,7 +4,7 @@ order: 10
 
 # 模块与导入
 
-顶层 `struct`、`enum`、`actor`、`supervisor`、`fn`、`const`、`type` 默认仅当前文件可见，标记 `pub` 后可被其他文件通过 `import "./path" { ItemA, ItemB }` 显式导入。`wings-compile check` / `build` / `build-app` 按拓扑顺序解析模块，拦截循环导入（`M003`）与私有/缺失导入（`M004`/`M005`），并将可达 Actor 统一打包。加载预算为导入深度 64、最多 1,024 个模块、源码总量 32 MiB；超限时在导入方文件与 span 报告 `M009`（入口自身超限则归因于入口文件）。
+顶层 `struct`、`enum`、`actor`、`supervisor`、`fn`、`const`、`type` 默认仅当前文件可见，标记 `pub` 后可被其他文件通过 `import "./path" { ItemA, ItemB }` 显式导入。编译器按拓扑顺序解析模块，拦截循环导入（`M003`）与私有/缺失导入（`M004`/`M005`）。`build-app` 和 `build-exe` 会将可达 Actor 统一打包。加载预算为导入深度 64、最多 1,024 个模块、源码总量 32 MiB；超限时在导入方文件与 span 报告 `M009`（入口自身超限则归因于入口文件）。
 
 ```wings
 import "./types.wings" { SessionCommand, SessionStatus }
@@ -13,7 +13,7 @@ import "./worker.wings" { SessionWorker }
 
 ## 本地依赖
 
-在根目录执行 `wings-compile check .` 或 `wings-compile build-app . -o app`。`check`、`build`、`build-app` 都接受工程目录、`wings.json` 或源文件。直接传源文件时，仍以该文件为入口，向上查找最近的配置来解析别名。配置中的路径相对于配置文件，必须以 `.wings` 结尾。可选的 `dependencies` 仅将别名映射到本地文件。普通导入相对于导入方文件解析，可省略 `.wings`。不访问包仓库、不下载依赖、不解析版本。
+在根目录执行 `wings-compile check .` 或 `wings-compile build-app . -o app`。`check`、`build`、`build-app`、`build-exe` 都接受工程目录、`wings.json` 或源文件。直接传源文件时，仍以该文件为入口，向上查找最近的配置来解析别名。配置中的路径相对于配置文件，必须以 `.wings` 结尾。可选的 `dependencies` 仅将别名映射到本地文件。普通导入相对于导入方文件解析，可省略 `.wings`。不访问包仓库、不下载依赖、不解析版本。
 
 [创建多文件工程](../getting-started/project.md)
 
