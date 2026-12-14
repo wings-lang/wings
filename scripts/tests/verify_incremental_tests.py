@@ -81,6 +81,7 @@ class IncrementalPlanning(unittest.TestCase):
             plan = self.plan([script])
             smoke = next(task for task in plan["tasks"] if task["name"] == "aot-smoke")
             self.assertIn("--target-dir", smoke["commands"][0])
+            self.assertIn("wings_runtime", smoke["commands"][0])
         lint = next(task for task in self.plan(["crates/wings-vm/src/lib.rs"])["tasks"] if task["name"] == "lint")
         self.assertIn("crates/wings-abi/", lint["inputs"])
         self.assertNotIn("crates/wings-source/", lint["inputs"])

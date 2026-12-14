@@ -14,8 +14,8 @@ import aot_support as aot
 
 @contextmanager
 def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members"):
-    command = [vm, "serve", "--trusted", bundle, "--http", "127.0.0.1:0", "--workers", "2",
-               "--requests", str(slots), *options]
+    command = [vm] if bundle is None else [vm, "serve", "--trusted", bundle]
+    command.extend(["--http", "127.0.0.1:0", "--workers", "2", "--requests", str(slots), *options])
     if route:
         command.extend(["--http-route", route])
     with subprocess.Popen(command, cwd=aot.ROOT, start_new_session=True, preexec_fn=aot.limit_child,

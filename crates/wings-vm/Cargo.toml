@@ -9,6 +9,11 @@ readme.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[example]]
+name = "wings_runtime"
+path = "src/runtime.rs"
+crate-type = ["staticlib"]
+
 [dependencies]
 wings-abi.workspace = true
 wings-artifact.workspace = true

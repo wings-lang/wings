@@ -24,6 +24,10 @@ pub fn build_app(analysis: &Analysis, directory: &Path) -> Result<(), String> {
     wings_codegen::build_app(&lower::lower_app(analysis)?, directory)
 }
 
+pub fn build_exe(analysis: &Analysis, output: &Path, runtime: &Path) -> Result<(), String> {
+    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime)
+}
+
 pub fn build_with_frame_limit(
     analysis: &Analysis,
     directory: &Path,

@@ -5,7 +5,22 @@ use std::os::unix::ffi::OsStrExt;
 use wings_abi::DEFAULT_MAX_STEPS;
 use wings_vm::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
-pub const USAGE: &str = "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact> [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>] [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>] [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port> [--http-route <lookup:Actor:handler,...>]]";
+macro_rules! serve_usage {
+    ($prefix:literal) => {
+        concat!(
+            $prefix,
+            " [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>]",
+            " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
+            " [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>",
+            " [--http-route <lookup:Actor:handler,...>]]"
+        )
+    };
+}
+
+pub const USAGE: &str = serve_usage!(
+    "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
+);
+pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
 const MAX_ARGUMENTS: usize = 21;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
@@ -32,6 +47,17 @@ pub struct Startup {
     _charge: Reservation,
 }
 
+#[derive(Clone, Copy)]
+pub struct Embedded {
+    pub manifest: &'static [u8],
+    pub object: &'static [u8],
+}
+
+pub enum Application {
+    Directory(OsString),
+    Embedded(Embedded),
+}
+
 pub enum Command {
     Help,
     Run {
@@ -40,7 +66,7 @@ pub enum Command {
         heap_records: Option<usize>,
     },
     Serve {
-        directory: OsString,
+        application: Application,
         workers: usize,
         max_steps: u64,
         heap_records: Option<usize>,
@@ -59,12 +85,13 @@ struct Arguments<'argument> {
 }
 
 impl Startup {
-    pub fn new(account: &ResourceAccount) -> Result<Self, String> {
-        Self::read(account, native)
+    pub fn new(account: &ResourceAccount, embedded: Option<Embedded>) -> Result<Self, String> {
+        Self::read(account, embedded, native)
     }
 
     fn read<'argument>(
         account: &ResourceAccount,
+        embedded: Option<Embedded>,
         source: impl FnOnce() -> Result<Arguments<'argument>, String>,
     ) -> Result<Self, String> {
         if account.level() != ResourceLevel::Process {
@@ -78,15 +105,21 @@ impl Startup {
         let values = &arguments.values[..arguments.length];
         let command = if matches!(values, [b"--help"] | [b"-h"]) {
             Command::Help
-        } else if ((values.first() == Some(&b"run".as_slice())
-            && matches!(values.len(), 3 | 5 | 7))
-            || (values.first() == Some(&b"serve".as_slice())
-                && values.len() >= 3
-                && values.len() % 2 == 1
-                && values.len() <= MAX_ARGUMENTS))
-            && values[1] == b"--trusted"
-        {
-            let is_serve = values[0] == b"serve";
+        } else {
+            let (is_serve, options) = if embedded.is_some() {
+                if values.len() % 2 != 0 || values.len() > MAX_ARGUMENTS - 3 {
+                    return Err(APP_USAGE.into());
+                }
+                (true, values)
+            } else {
+                match values {
+                    [b"run", b"--trusted", _, rest @ ..] if matches!(rest.len(), 0 | 2 | 4) => {
+                        (false, rest)
+                    }
+                    [b"serve", b"--trusted", _, rest @ ..] if rest.len() % 2 == 0 => (true, rest),
+                    _ => return Err(USAGE.into()),
+                }
+            };
             let mut steps = None;
             let mut heap_records = None;
             let mut workers = None;
@@ -96,7 +129,7 @@ impl Startup {
             let mut entry_instances = None;
             let mut http_route = None;
             let mut listen = None;
-            for option in values[3..].chunks_exact(2) {
+            for option in options.chunks_exact(2) {
                 match option[0] {
                     b"--max-steps" if steps.is_none() => {
                         steps = Some(
@@ -180,7 +213,12 @@ impl Startup {
                     return Err("--entry-instances must not exceed --actors".into());
                 }
                 Command::Serve {
-                    directory: std::ffi::OsStr::from_bytes(values[2]).to_os_string(),
+                    application: match embedded {
+                        Some(data) => Application::Embedded(data),
+                        None => {
+                            Application::Directory(std::ffi::OsStr::from_bytes(values[2]).into())
+                        }
+                    },
                     workers,
                     max_steps: steps.unwrap_or(DEFAULT_MAX_STEPS),
                     heap_records,
@@ -198,8 +236,6 @@ impl Startup {
                     heap_records,
                 }
             }
-        } else {
-            return Err(USAGE.into());
         };
         Ok(Self {
             command,
@@ -235,7 +271,7 @@ impl<'argument> Arguments<'argument> {
         pointers: *const *const libc::c_char,
     ) -> Result<Self, String> {
         if count < 1 || count as usize > MAX_ARGUMENTS + 1 {
-            return Err(USAGE.into());
+            return Err("invalid CLI argument count".into());
         }
         if pointers.is_null() {
             return Err("CLI argument pointers unavailable".into());
@@ -338,7 +374,7 @@ mod tests {
             .iter()
             .map(|value| value.as_ptr())
             .collect::<Vec<_>>();
-        Startup::read(account, || unsafe {
+        Startup::read(account, None, || unsafe {
             Arguments::from_raw(pointers.len() as libc::c_int, pointers.as_ptr())
         })
     }
@@ -357,7 +393,7 @@ mod tests {
         let (vm, tenant, account) = accounts();
         let baseline = [account.used(), tenant.used(), vm.used()];
         for invalid in [&vm, &tenant] {
-            assert!(Startup::read(invalid, || panic!("read arguments")).is_err());
+            assert!(Startup::read(invalid, None, || panic!("read arguments")).is_err());
         }
         for owner in [&account, &tenant, &vm] {
             for remaining in [0, STARTUP_BYTES - 1, STARTUP_BYTES] {
@@ -366,7 +402,7 @@ mod tests {
                     .unwrap();
                 let before = [account.used(), tenant.used(), vm.used()];
                 let read = Cell::new(false);
-                let result = Startup::read(&account, || {
+                let result = Startup::read(&account, None, || {
                     read.set(true);
                     Ok(Arguments {
                         values: std::array::from_fn(|i| {
@@ -571,7 +607,7 @@ mod tests {
                 .unwrap(),
             "unknown or duplicate execution option"
         );
-        assert!(Startup::read(&account, || Err("source unavailable".into())).is_err());
+        assert!(Startup::read(&account, None, || Err("source unavailable".into())).is_err());
         assert_eq!(account.used(), baseline);
     }
 

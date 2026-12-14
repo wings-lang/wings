@@ -1,4 +1,32 @@
 use super::*;
+use crate::Resources;
+
+#[test]
+fn embedded_bundle_reserves_before_parsing_and_refunds_failures() {
+    let vm = ResourceAccount::vm_accounted(Resources {
+        bytes: 8 << 20,
+        ..Resources::default()
+    })
+    .unwrap();
+    let before = vm.used();
+    let hold = vm
+        .reserve(Resources {
+            bytes: vm.limit().bytes - before.bytes - (2 << 20),
+            ..Resources::default()
+        })
+        .unwrap();
+    let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &[1], &vm) }
+        .err()
+        .unwrap();
+    assert!(error.contains("resource_exhausted"), "{error}");
+    drop(hold);
+    assert_eq!(vm.used(), before);
+    let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &[1], &vm) }
+        .err()
+        .unwrap();
+    assert!(!error.contains("resource_exhausted"));
+    assert_eq!(vm.used(), before);
+}
 
 #[test]
 fn handler_lookup_rejects_invalid_external_names_without_entry() {

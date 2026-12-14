@@ -24,7 +24,7 @@ Wings implements its runtime in Rust and compiles `wings-lang` business logic ah
 
 ## Quick Start
 
-Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM; generated `program.o` artifacts require neither LLVM nor a system linker at build or load time.
+Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM. Directory builds emit `program.o` directly; standalone builds also need a host C compiler and linker.
 
 The published CLI is `0.0.4`. Build `0.0.6` from source to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md). Rebuild older native artifacts with the matching compiler.
 
@@ -60,7 +60,19 @@ cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp
 
 `serve` also accepts `--actors <1..=2097152>` (default `256`), `--messages <1..=16384>`, and `--requests <1..=16384>` to size the scheduler actor slot table, the entry actor's message quota (its mailbox bound), and in-flight request table. `--entry-instances <1..=workers>` (and `<= --actors`) binds each network shard to its own entry actor instance for multi-worker scaling; instances have independent `state`, so use it only for stateless or shardable handlers.
 
-### 3. Development & Verification Commands
+### 3. Build a Standalone Executable
+
+Build the compiler and matching runtime archive once from the source tree. Choose a new output filename for each build.
+
+```sh
+cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
+target/release/wings-compile build-exe examples/counter.wings -o target/counter
+./target/counter < examples/counter.messages.jsonl
+```
+
+Deploy just `target/counter` to a compatible host. It includes the runtime, reads JSON Lines by default and accepts `--tcp` or `--http`. See [standalone builds](docs/applications/build.md) for multi-actor projects and platform requirements.
+
+### 4. Development & Verification Commands
 
 ```sh
 # Inspect checks selected for staged, unstaged, and untracked changes

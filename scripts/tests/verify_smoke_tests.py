@@ -32,10 +32,13 @@ class IncrementalSmoke(unittest.TestCase):
             ]
             with patch("sys.argv", ["verify_smoke.py", "--target-dir", str(target)]), patch.object(
                 smoke.aot, "command", side_effect=results
-            ) as command, patch.object(smoke.verify_rooms, "verify") as rooms:
+            ) as command, patch.object(smoke.verify_rooms, "verify") as rooms, patch.object(
+                smoke, "verify_executable"
+            ) as standalone:
                 smoke.main()
             rooms.assert_called_once()
             self.assertEqual(rooms.call_args.args[:2], (target / "debug/wings-compile", target / "debug/wings-vm"))
+            standalone.assert_called_once_with(target / "debug/wings-compile", rooms.call_args.args[2].parent)
             self.assertEqual(command.call_count, 11)
             for call, mode in zip(command.call_args_list[3:5], ("run", "serve")):
                 self.assertEqual(call.args[0][1], mode)

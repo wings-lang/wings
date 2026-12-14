@@ -159,7 +159,8 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
         ]]
     if smoke:
         add("aot-smoke", "command", [*directories.values(), "examples/"], [
-            ["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-compile", "-p", "wings-vm", "--bins", "--example", "mvp_runtime"],
+            ["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-compile", "-p", "wings-vm",
+             "--bins", "--example", "mvp_runtime", "--example", "wings_runtime"],
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
         ], ["rust-tests"] if packages else [])
     if site:
@@ -222,6 +223,8 @@ def execution_context(plan):
             [str(config), "--cxxflags"],
         ])
         tools.append([*shlex.split(os.environ.get("CXX", "c++")), "--version"])
+    if aot_smoke:
+        tools.append([os.environ.get("CC", "cc"), "--version"])
     if any(task["name"] == "site" for task in plan["tasks"]):
         tools.extend([["node", "--version"], ["npm", "--version"]])
     configuration = []

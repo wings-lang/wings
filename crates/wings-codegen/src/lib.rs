@@ -28,6 +28,7 @@ mod emit_heap;
 mod emit_heap_alloc;
 mod emit_heap_reuse;
 mod emit_string;
+mod executable;
 mod inline;
 mod llvm;
 mod prepare;
@@ -37,6 +38,7 @@ mod sra_alias;
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
+pub use executable::build_exe;
 use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;
@@ -48,7 +50,7 @@ pub fn build(program: &Program, directory: &Path) -> Result<(), String> {
     build_with_frame_limit(program, directory, MAX_SCALAR_FRAME_BYTES)
 }
 
-pub fn build_app(programs: &[Program], directory: &Path) -> Result<(), String> {
+fn compile_app(programs: &[Program]) -> Result<(ObjectBuffer, Vec<u8>), String> {
     if programs.is_empty() || programs.len() > wings_artifact::MAX_BUNDLE_ACTORS {
         return Err("application bundle requires 1..=32 actors".into());
     }
@@ -73,6 +75,11 @@ pub fn build_app(programs: &[Program], directory: &Path) -> Result<(), String> {
         actors: manifests,
     }
     .encode()?;
+    Ok((bytes, bundle_bytes))
+}
+
+pub fn build_app(programs: &[Program], directory: &Path) -> Result<(), String> {
+    let (bytes, bundle_bytes) = compile_app(programs)?;
     fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;

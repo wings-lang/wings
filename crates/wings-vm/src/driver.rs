@@ -1,0 +1,229 @@
+use std::path::Path;
+
+use wings_vm::{
+    ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig, SchedulerSupervisor,
+    StackPool, WingsAllocator,
+};
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: WingsAllocator = WingsAllocator::new();
+
+use crate::cli::{self, args as cli_args, io as cli_io, report as cli_report, serve as cli_serve};
+
+pub fn execute(embedded: Option<cli_args::Embedded>) -> u8 {
+    let limits = Resources {
+        bytes: 16 << 20,
+        processes: 1,
+        messages: 0,
+        requests: 0,
+    };
+    let vm = match ResourceAccount::vm_accounted(limits) {
+        Ok(vm) => vm,
+        Err(_) => {
+            cli_report::startup_failed();
+            return 1;
+        }
+    };
+    let mut reporter = match cli_report::Reporter::new(&vm) {
+        Ok(reporter) => reporter,
+        Err(_) => {
+            cli_report::startup_failed();
+            return 1;
+        }
+    };
+    match start(&vm, &mut reporter, embedded) {
+        Ok(code) => code,
+        Err(error) => {
+            reporter.report(format_args!("wings-vm: {error}"));
+            1
+        }
+    }
+}
+
+fn start(
+    vm: &ResourceAccount,
+    reporter: &mut cli_report::Reporter,
+    embedded: Option<cli_args::Embedded>,
+) -> Result<u8, String> {
+    let limits = vm.limit();
+    let tenant = vm.tenant_accounted(limits)?;
+    let account = tenant.process_accounted(limits)?;
+    let startup = match cli_args::Startup::new(&account, embedded) {
+        Ok(startup) => startup,
+        Err(error) => {
+            reporter.report(format_args!("{error}"));
+            return Ok(2);
+        }
+    };
+    match startup.command() {
+        cli_args::Command::Help => {
+            reporter
+                .help(embedded.is_some())
+                .map_err(|error| error.to_string())?;
+        }
+        cli_args::Command::Run {
+            directory,
+            max_steps,
+            heap_records,
+        } => {
+            run(
+                vm,
+                &tenant,
+                &account,
+                Path::new(directory),
+                *max_steps,
+                *heap_records,
+            )?;
+        }
+        cli_args::Command::Serve {
+            application,
+            workers,
+            max_steps,
+            heap_records,
+            actors,
+            messages,
+            requests,
+            entry_instances,
+            http_route,
+            listen,
+        } => {
+            serve(
+                &account,
+                application,
+                *workers,
+                *max_steps,
+                *heap_records,
+                *actors,
+                *messages,
+                *requests,
+                *entry_instances,
+                http_route.as_deref(),
+                *listen,
+            )?;
+        }
+    }
+    Ok(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve(
+    cli_account: &ResourceAccount,
+    application: &cli_args::Application,
+    workers: usize,
+    max_steps: u64,
+    heap_records: Option<usize>,
+    actors: usize,
+    messages: usize,
+    requests: usize,
+    entry_instances: usize,
+    http_route: Option<&str>,
+    listen: Option<cli_args::ListenEndpoint>,
+) -> Result<(), String> {
+    let actor_cap = actors as u64;
+    let app_limits = Resources {
+        bytes: (256u64 << 20).max(actor_cap.saturating_mul(2048)),
+        processes: actor_cap,
+        messages: 4096u64.max(actor_cap.saturating_mul(16)),
+        requests: requests as u64,
+    };
+    let app_vm = ResourceAccount::vm_accounted(app_limits)?;
+    let app_tenant = app_vm.tenant_accounted(app_limits)?;
+    let (modules, entry_idx) = match application {
+        cli_args::Application::Embedded(data) => unsafe {
+            ScalarModule::load_embedded_accounted(data.manifest, data.object, &app_vm)?
+        },
+        cli_args::Application::Directory(directory) => {
+            let path = Path::new(directory);
+            if path.join("bundle.json").exists() {
+                unsafe { ScalarModule::load_bundle_accounted(path, &app_vm) }?
+            } else {
+                let single = unsafe { ScalarModule::load_accounted(path, &app_vm) }?;
+                (vec![single], 0)
+            }
+        }
+    };
+    let config = SchedulerConfig {
+        workers,
+        capacity: actors,
+        requests,
+        ..SchedulerConfig::default()
+    };
+    let entry_module = &modules[entry_idx];
+    let route = http_route
+        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules))
+        .transpose()?;
+    let actor_limits = Resources {
+        bytes: 16 << 20,
+        processes: 256,
+        messages: messages as u64,
+        requests: requests as u64,
+    };
+    let heap = entry_module
+        .manifest()
+        .uses_heap
+        .then_some(heap_records.unwrap_or(256));
+    let Some(endpoint) = listen else {
+        let scheduler = Scheduler::new(&app_tenant, config)?;
+        let handle = scheduler.handle();
+        handle.register_modules(&modules)?;
+        let pid = match heap {
+            Some(records) => handle.spawn_with_heap(entry_module, actor_limits, records)?,
+            None => handle.spawn(entry_module, actor_limits)?,
+        };
+        return cli_serve::serve_stdio(cli_account, entry_module, pid, &handle, max_steps);
+    };
+    let mut supervisor =
+        SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
+    supervisor.handle().register_modules(&modules)?;
+    cli_serve::serve_network(
+        endpoint,
+        &app_tenant,
+        entry_module,
+        entry_instances,
+        actor_limits,
+        heap,
+        route,
+        &mut supervisor,
+        max_steps,
+    )
+}
+
+fn run(
+    vm: &ResourceAccount,
+    tenant: &ResourceAccount,
+    account: &ResourceAccount,
+    directory: &Path,
+    max_steps: u64,
+    heap_records: Option<usize>,
+) -> Result<(), String> {
+    let pool = StackPool::new_accounted(tenant, 1, 0)?.for_process(account)?;
+    let module = unsafe { ScalarModule::load_accounted(directory, vm) }?;
+    let mut adapter = cli::Adapter::new(account)?;
+    let mut stdio = cli_io::Stdio::new(account)?;
+    // Heap-using modules must never execute without a heap: codegen null-checks
+    // the heap callback and would surface the misleading INVALID_CONTROL status.
+    // Provision the bounded default automatically, matching language `spawn`.
+    let capacity = if module.manifest().uses_heap {
+        Some(heap_records.unwrap_or(256))
+    } else {
+        heap_records
+    };
+    let mut process = match capacity {
+        None => module.instantiate_in_pool(&pool)?,
+        Some(capacity) => module.instantiate_with_heap(&pool, account, capacity)?,
+    };
+    let (reader, writer) = stdio.streams();
+    while let Some(request) = adapter.read_request(reader)? {
+        let handler = process.module().handler(request.message.as_str())?;
+        let schema = handler.schema();
+        let arguments = request.arguments.scalars(&schema.parameters)?;
+        let reply = process.invoke_value(
+            &handler,
+            &arguments[..schema.parameters.len()],
+            max_steps,
+            adapter.cancellation(),
+        )?;
+        adapter.write_reply_value(writer, reply.as_ref())?;
+    }
+    Ok(())
+}
