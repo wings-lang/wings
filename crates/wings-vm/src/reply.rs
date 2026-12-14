@@ -119,6 +119,28 @@ impl BytesReply {
         }
     }
 
+    /// Adopts an already-charged byte vector as reply storage without copying
+    /// or re-reserving its bytes. The control-block reservation is charged
+    /// fresh, matching `from_payload`.
+    pub(crate) fn from_owned(
+        account: &ResourceAccount,
+        data: Vec<u8>,
+        storage: Reservation,
+    ) -> Result<Self, String> {
+        let control = account.reserve(Resources {
+            bytes: (std::mem::size_of::<ByteContents>() + 128) as u64,
+            ..Resources::default()
+        })?;
+        Ok(Self {
+            inner: Arc::new(ByteContents {
+                bytes: crate::heap::ByteStorage::Owned(data),
+                char_len: None,
+                _storage: storage,
+                _control: control,
+            }),
+        })
+    }
+
     /// Character count cached at export time. Populated for string replies
     /// over both `Shared` and `Owned` storage so receivers never rescan UTF-8;
     /// `None` for plain byte replies.

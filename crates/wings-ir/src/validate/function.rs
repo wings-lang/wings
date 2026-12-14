@@ -317,6 +317,17 @@ impl Function {
                         && types.get(arguments[0]) == Some(&ValueType::StringRef)
                         && types.get(arguments[1]) == Some(&ValueType::BytesRef)
                 }
+                Operation::AsyncHostcall {
+                    timeout,
+                    ref arguments,
+                    ..
+                } => {
+                    instruction.ty == ValueType::RequestId
+                        && types.get(timeout) == Some(&ValueType::Int)
+                        && arguments.len() == 2
+                        && types.get(arguments[0]) == Some(&ValueType::StringRef)
+                        && types.get(arguments[1]) == Some(&ValueType::BytesRef)
+                }
                 Operation::Request {
                     target,
                     timeout,

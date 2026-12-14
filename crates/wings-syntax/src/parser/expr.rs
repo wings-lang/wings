@@ -69,6 +69,71 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    pub(super) fn hostcall_async_call(&mut self, start: usize) -> Expr {
+        self.bump(); // '('
+        let capability = self.expression(0, true, true);
+        self.expect(
+            TokenKind::Comma,
+            "expected ',' after capability in hostcall_async",
+        );
+        let payload = self.expression(0, true, true);
+        self.expect(
+            TokenKind::Comma,
+            "expected ',' after payload in hostcall_async",
+        );
+        let timeout = self.expression(0, true, true);
+        let mut then: Option<Name> = None;
+        while self.at(TokenKind::Comma) && !self.boundary() {
+            self.bump();
+            if self.at(TokenKind::RightParen) {
+                break;
+            }
+            if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Colon) {
+                let label = self.name();
+                self.bump(); // ':'
+                match label.text.as_str() {
+                    "then" => {
+                        if then.is_some() {
+                            self.error_at(
+                                "duplicate 'then' argument in hostcall_async",
+                                label.span,
+                            );
+                        }
+                        then = Some(self.name());
+                    }
+                    _ => {
+                        self.error_at("unknown hostcall_async option; expected 'then'", label.span);
+                        self.expression(0, true, true);
+                    }
+                }
+            } else {
+                self.error("hostcall_async options must be named ('then:')");
+                self.expression(0, true, true);
+            }
+        }
+        let close = self.expect(
+            TokenKind::RightParen,
+            "expected ')' after hostcall_async arguments",
+        );
+        let span = Span::new(start, close.end);
+        let then = then.unwrap_or_else(|| {
+            self.error_at("hostcall_async requires 'then: <reply_handler>'", span);
+            Name {
+                text: String::new(),
+                span,
+            }
+        });
+        Expr {
+            kind: ExprKind::HostcallAsync {
+                capability: Box::new(capability),
+                payload: Box::new(payload),
+                timeout: Box::new(timeout),
+                then,
+            },
+            span,
+        }
+    }
+
     fn monitor_call(&mut self, receiver: Expr, start: usize) -> Expr {
         self.bump(); // '('
         let handler = self.name();

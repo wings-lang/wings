@@ -44,6 +44,7 @@ pub const STATUS_INVALID_STRING: u32 = 15;
 pub const STATUS_INVALID_STRING_INDEX: u32 = 16;
 pub const STATUS_HOSTCALL_REJECTED: u32 = 17;
 pub const STATUS_FAILED: u32 = 18;
+pub const STATUS_TIMEOUT: u32 = 19;
 pub const EFFECT_SEND_SELF: u32 = 0;
 pub const EFFECT_SELF_PID: u32 = 1;
 pub const EFFECT_SPAWN_SELF: u32 = 2;

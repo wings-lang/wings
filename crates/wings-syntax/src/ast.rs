@@ -383,6 +383,12 @@ pub enum ExprKind {
         then: Name,
         then_args: Vec<Expr>,
     },
+    HostcallAsync {
+        capability: Box<Expr>,
+        payload: Box<Expr>,
+        timeout: Box<Expr>,
+        then: Name,
+    },
     If {
         condition: Box<Expr>,
         then_branch: Block,

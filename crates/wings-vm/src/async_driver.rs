@@ -359,6 +359,7 @@ fn driver_worker_loop(inner: Arc<DriverInner>) {
             }
             Ok(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, None),
             Err(HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, None),
+            Err(HostcallError::Timeout) => (wings_abi::STATUS_TIMEOUT, None),
             Err(HostcallError::ResourceExhausted(_)) => (wings_abi::STATUS_HEAP_EXHAUSTED, None),
             Err(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, None),
         };

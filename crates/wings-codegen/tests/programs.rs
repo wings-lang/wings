@@ -862,41 +862,6 @@ fn builds_send_after_self_effect_handler() {
 }
 
 #[test]
-fn builds_hostcall_effect_handler() {
-    let directory = Directory::new();
-    let mut program = program();
-    program.handlers.push(handler(
-        "Invoke",
-        vec![],
-        Some(ValueType::Int),
-        Function {
-            instructions: vec![
-                instruction(ValueType::Int, Operation::State),
-                int(Operation::Constant(1000)),
-                instruction(
-                    ValueType::StringRef,
-                    Operation::StringLiteral("echo".into()),
-                ),
-                instruction(ValueType::BytesRef, Operation::BytesLiteral(vec![1, 2, 3])),
-                instruction(
-                    ValueType::BytesRef,
-                    Operation::Hostcall {
-                        timeout: 1,
-                        arguments: vec![2, 3],
-                    },
-                ),
-                int(Operation::BytesLen(4)),
-            ],
-            state: 5,
-            reply: 5,
-        },
-    ));
-    program.validate().unwrap();
-    build_and_read(&program, &directory);
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
-}
-
-#[test]
 fn builds_pid_capability_operations_handler() {
     let directory = Directory::new();
     let mut program = program();

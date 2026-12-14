@@ -392,6 +392,15 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             timeout: map[timeout],
             arguments: remap_vec(arguments, map),
         },
+        Operation::AsyncHostcall {
+            callback,
+            timeout,
+            ref arguments,
+        } => Operation::AsyncHostcall {
+            callback,
+            timeout: map[timeout],
+            arguments: remap_vec(arguments, map),
+        },
         Operation::SelfPid => Operation::SelfPid,
         Operation::StopSelf => Operation::StopSelf,
         Operation::SpawnSelf { ref arguments } => Operation::SpawnSelf {

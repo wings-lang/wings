@@ -1,3 +1,4 @@
+mod async_io;
 mod effect_target;
 mod handle;
 mod handle_ops;

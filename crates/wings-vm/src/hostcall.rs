@@ -129,6 +129,14 @@ impl HostcallResponse {
         &self.data
     }
 
+    /// Moves the response bytes out together with their accounting charge so
+    /// callers can rehome the allocation into message payload storage without
+    /// a copy or a double charge.
+    pub(crate) fn into_parts(self) -> (Vec<u8>, Reservation) {
+        let Self { data, _charge } = self;
+        (data, _charge)
+    }
+
     pub fn charged_bytes(&self) -> u64 {
         self._charge.amount().bytes
     }

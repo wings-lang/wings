@@ -20,6 +20,27 @@ The built-in clock returns eight big-endian bytes. Register custom capabilities 
 
 ## Asynchronous I/O
 
-Rust hosts can use `register_async_capability` and `submit_async_io` with an `(int, int, bytes)` message handler. Queue time can exceed the timeout.
+Blocking operations belong on the asynchronous driver pool, never inline on an actor worker. Actors submit jobs with `hostcall_async(capability, payload, timeout_ms, then: handler)` (`EFFECT_ASYNC_HOSTCALL`), which returns a `req` capability immediately and never suspends the caller longer than the submission itself:
 
-> TODO: expose asynchronous capability calls in Wings and document delivery failure handling.
+```wings
+actor Agent {
+  state pending: req? = null
+
+  on ask(text: str) {
+    pending = hostcall_async("io.http", text.bytes(), 30_000, then: io_done)
+  }
+
+  on reply io_done(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => { /* response bytes */ },
+      Reply::Timeout => { /* the request exceeded timeout_ms */ },
+      Reply::Cancelled => { /* id.cancel() fired first */ },
+      _ => { /* driver rejection, panic, or quota failure */ }
+    }
+  }
+}
+```
+
+The `then:` handler must be a context-free `on reply` completion handler `(id: req, res: Reply<bytes>)`; response bytes arrive as the `Ok` payload and correlations use `id`, the same `req` value returned by the submission. Timeout and cancellation share the request-table machinery with `.ask`: hub maintenance expires the request at `timeout_ms` even when the native job is still running, and `id.cancel()` completes it as `Reply::Cancelled` immediately. In both cases the driver's late completion is discarded, so every accepted submission delivers exactly one completion. The native job itself is not interruptible: cooperative capabilities observe the actor's cancellation token and deadline through their `HostcallContext`, and a capability that never returns leaks its request slot just like an unresponsive `.ask` target. Because asynchronous completions carry no context arguments, completion handlers with extra context parameters are rejected.
+
+Rust hosts register implementations with `handle.register_async_capability(...)` and can submit jobs directly through `handle.submit_async_io(pid, callback, capability, payload, timeout, max_steps)`, which returns the encoded request capability. Registered capabilities are still per-actor grants: an actor calling an unregistered or ungranted capability faults with `HostcallRejected` at the submission boundary and no completion is delivered.

@@ -1,0 +1,241 @@
+//! Asynchronous host capability I/O: submission, hub integration, and the
+//! `EFFECT_ASYNC_HOSTCALL` effect entry point. Jobs run on the dedicated
+//! driver pool; completion, timeout, and cancellation flow through the shared
+//! request table exactly like `.ask` replies.
+
+use super::requests::thread_request_hint;
+use super::*;
+
+impl Shared {
+    /// Queues an asynchronous host capability job on the driver pool and arms
+    /// a real hub request so the owner actor receives a standard completion
+    /// `(req, status, value)` through its `on reply` bridge handler. The
+    /// shared request table provides timeout expiry and `req.cancel()`
+    /// cancellation: both retire the slot, so the driver's late completion is
+    /// discarded without re-running the handler. The driver job itself is not
+    /// interruptible; cooperative capabilities observe the caller's
+    /// cancellation token and deadline on their own.
+    pub(super) fn submit_async_io(
+        self: &Arc<Self>,
+        pid: SchedulerPid,
+        callback_handler: usize,
+        capability: &str,
+        payload: &[u8],
+        timeout: Duration,
+        max_steps: u64,
+    ) -> Result<i64, crate::HostcallError> {
+        let (account, grant, cancellation, handler_id) = {
+            let state = self.lock();
+            if state.closed {
+                return Err(crate::HostcallError::Cancelled);
+            }
+            let Ok(actor) = state.actor(self.identity, pid) else {
+                return Err(crate::HostcallError::ExecutionFailed(
+                    "stale actor pid".into(),
+                ));
+            };
+            if actor.stopping {
+                return Err(crate::HostcallError::Cancelled);
+            }
+            let handler_id = actor
+                .module()
+                .handler_by_index(callback_handler)
+                .map_err(|_| {
+                    crate::HostcallError::ExecutionFailed("invalid callback handler".into())
+                })?;
+            if !handler_id.fast_meta().is_completion()
+                || handler_id.schema().completion_reply() != Some(wings_abi::ValueType::BytesRef)
+                || !handler_id.schema().context.is_empty()
+            {
+                return Err(crate::HostcallError::ExecutionFailed(
+                    "async I/O callback must be a completion handler accepting (req, int, bytes) without context".into(),
+                ));
+            }
+            (
+                actor.account().clone(),
+                actor
+                    .capability_grant
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default(),
+                actor.mailbox.inner.cancellation.clone(),
+                handler_id,
+            )
+        };
+
+        let io_denied = |error: crate::HostcallError| error;
+        if payload.len() > crate::MAX_HOSTCALL_PAYLOAD_BYTES {
+            return Err(io_denied(crate::HostcallError::PayloadTooLarge));
+        }
+        if !grant.allows(capability) {
+            return Err(io_denied(crate::HostcallError::Unauthorized(
+                capability.to_string(),
+            )));
+        }
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(io_denied(crate::HostcallError::Timeout));
+        };
+        let Some((req_index, req_gen)) = self.requests.claim_slot(thread_request_hint()) else {
+            return Err(io_denied(crate::HostcallError::ResourceExhausted(
+                "request table is full".into(),
+            )));
+        };
+        let Some(request_capability) =
+            wings_abi::encode_request_capability(self.identity, req_index as u32, req_gen)
+        else {
+            self.requests.abort_claim(req_index);
+            return Err(io_denied(crate::HostcallError::ResourceExhausted(
+                "request capability overflow".into(),
+            )));
+        };
+        let Ok(request_charge) = account.reserve_checked(Resources {
+            requests: 1,
+            ..Resources::default()
+        }) else {
+            self.requests.abort_claim(req_index);
+            return Err(io_denied(crate::HostcallError::ResourceExhausted(
+                "request quota exhausted".into(),
+            )));
+        };
+        let Ok(completion_charge) = account.reserve_checked(Resources {
+            messages: 1,
+            bytes: std::mem::size_of::<Envelope>() as u64
+                + MessageArguments::overflow_bytes(handler_id.schema().parameters.len()),
+            ..Resources::default()
+        }) else {
+            drop(request_charge);
+            self.requests.abort_claim(req_index);
+            return Err(io_denied(crate::HostcallError::ResourceExhausted(
+                "completion quota exhausted".into(),
+            )));
+        };
+
+        let pending = envelope::Pending {
+            owner: pid,
+            target: pid,
+            capability: request_capability,
+            deadline,
+            created_ns: crate::latency::monotonic_ns(),
+            outcome: None,
+            publisher: true,
+            delivering: false,
+            owner_retired: false,
+            completion: Some(envelope::Completion {
+                owner_account: account.clone(),
+                handler: handler_id.clone(),
+                max_steps,
+                charge: completion_charge,
+                context: None,
+            }),
+            _charge: request_charge,
+        };
+        self.requests.stage_claim(req_index, pending);
+
+        let shared = Arc::clone(self);
+        let completion_account = account.clone();
+        let submitted = self.async_driver.submit(
+            &grant,
+            &account,
+            &cancellation,
+            timeout,
+            capability,
+            payload,
+            Box::new(move |_job_id, status, response| {
+                let outcome = match status {
+                    wings_abi::STATUS_OK => match response {
+                        Some(response) => {
+                            let (data, charge) = response.into_parts();
+                            match crate::BytesReply::from_owned(&completion_account, data, charge) {
+                                Ok(reply) => crate::RequestOutcome::ReplyBytes(reply),
+                                Err(_) => crate::RequestOutcome::Failed,
+                            }
+                        }
+                        None => crate::RequestOutcome::Failed,
+                    },
+                    wings_abi::STATUS_TIMEOUT => crate::RequestOutcome::TimedOut,
+                    wings_abi::STATUS_CANCELLED => crate::RequestOutcome::Cancelled,
+                    _ => crate::RequestOutcome::Failed,
+                };
+                shared.complete_async_io(req_index, req_gen, outcome);
+            }),
+        );
+        match submitted {
+            Ok(_job_id) => {
+                if let Some(item) = self.requests.finish_stage(req_index) {
+                    self.deliver_ready_completion(None, item);
+                }
+                self.publish_next_deadline();
+                Ok(request_capability)
+            }
+            Err(error) => {
+                // Never queued on the driver: no completion will ever arrive,
+                // so retire the claim and refund both reservations.
+                if let Some(pending) = self.requests.disarm_and_abort(req_index) {
+                    drop(pending);
+                }
+                self.publish_next_deadline();
+                Err(error)
+            }
+        }
+    }
+
+    /// Hands a finished driver job to the armed hub request. Slots retired by
+    /// cancellation, timeout expiry, or owner exit — and slots already reused
+    /// by a newer request — simply drop the outcome because the recorded
+    /// generation no longer matches.
+    pub(super) fn complete_async_io(
+        self: &Arc<Self>,
+        req_index: usize,
+        req_gen: u64,
+        outcome: crate::RequestOutcome,
+    ) {
+        let key = RequestKey {
+            slot: req_index as u32,
+            generation: req_gen,
+        };
+        if let Some(item) = self.requests.take_for_fast_delivery(key, outcome) {
+            self.deliver_ready_completion(None, item);
+        }
+        self.publish_next_deadline();
+    }
+
+    pub(super) fn execute_async_hostcall(
+        self: &Arc<Self>,
+        pid: SchedulerPid,
+        effect: crate::execution::ProcessEffect,
+        max_steps: u64,
+    ) -> (u32, i64) {
+        let args = effect.arguments.as_slice();
+        if args.len() != 2
+            || effect.timeout_ms < 0
+            || effect.timeout_ms > MAX_ASYNC_HOSTCALL_TIMEOUT_MS
+            || !effect.bytes.valid(args, 0b11)
+            || effect.bytes.string_mask != 0b01
+        {
+            return (wings_abi::STATUS_INVALID_CONTROL, 0);
+        }
+        let cap_raw = effect.bytes.segment_slice(0, args[0]);
+        let payload = effect.bytes.segment_slice(1, args[1]);
+        let Ok(capability) = std::str::from_utf8(cap_raw) else {
+            return (wings_abi::STATUS_INVALID_STRING, 0);
+        };
+        let timeout = Duration::from_millis(effect.timeout_ms as u64);
+        match self.submit_async_io(
+            pid,
+            effect.callback,
+            capability,
+            payload,
+            timeout,
+            max_steps,
+        ) {
+            Ok(req_id) => (wings_abi::STATUS_OK, req_id),
+            Err(crate::HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, 0),
+            Err(crate::HostcallError::ResourceExhausted(_)) => {
+                (wings_abi::STATUS_HEAP_EXHAUSTED, 0)
+            }
+            Err(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, 0),
+        }
+    }
+}
+
+const MAX_ASYNC_HOSTCALL_TIMEOUT_MS: i64 = 86_400_000;

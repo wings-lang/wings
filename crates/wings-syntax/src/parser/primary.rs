@@ -471,6 +471,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         }
                     }
                 } else if self.at(TokenKind::LeftParen) && !self.line_break() {
+                    if callee.text == "hostcall_async" {
+                        return self.hostcall_async_call(start);
+                    }
                     let (arguments, close) = self.arguments();
                     span = Span::new(start, close.end);
                     ExprKind::Call { callee, arguments }

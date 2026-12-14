@@ -559,6 +559,60 @@ fn ask_accepts_labeled_and_reordered_timeout_then_arguments() {
 }
 
 #[test]
+fn hostcall_async_parses_positional_arguments_and_then_handler() {
+    let ExprKind::HostcallAsync {
+        capability,
+        payload,
+        timeout,
+        then,
+    } = expression(r#"hostcall_async("io.echo", b"data", 500, then: io_done)"#).kind
+    else {
+        panic!("expected hostcall_async")
+    };
+    assert!(matches!(capability.kind, ExprKind::String(ref s) if s == "io.echo"));
+    assert!(matches!(payload.kind, ExprKind::Bytes(_)));
+    assert!(matches!(timeout.kind, ExprKind::Integer(500)));
+    assert_eq!(then.text, "io_done");
+}
+
+#[test]
+fn hostcall_async_reports_duplicate_unknown_and_missing_then() {
+    for (text, fragment) in [
+        (
+            r#"hostcall_async("c", b"", 1, then: done, then: other)"#,
+            "duplicate 'then'",
+        ),
+        (
+            r#"hostcall_async("c", b"", 1, bogus: done)"#,
+            "unknown hostcall_async option",
+        ),
+        (
+            r#"hostcall_async("c", b"", 1)"#,
+            "hostcall_async requires 'then: <reply_handler>'",
+        ),
+    ] {
+        let parsed = parse(&format!(
+            "actor P {{ state n = 0 on get {{ let x = {text} }} on after {{}} }}"
+        ));
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains(fragment)),
+            "{text}: {:?}",
+            parsed.diagnostics
+        );
+        assert!(
+            parsed.program.actors[0]
+                .handlers
+                .iter()
+                .any(|handler| handler.name.text == "after"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn ask_reports_duplicate_unknown_and_missing_options() {
     for (text, fragment) in [
         (

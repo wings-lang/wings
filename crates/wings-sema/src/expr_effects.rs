@@ -450,6 +450,75 @@ impl Checker {
                 }
                 Type::RequestId
             }
+            ExprKind::HostcallAsync {
+                capability,
+                payload,
+                timeout,
+                then,
+            } => {
+                if !self.effects_allowed {
+                    self.error(
+                        "T018",
+                        "'hostcall_async(...)' is only supported in handlers",
+                        expression.span,
+                    );
+                }
+                let capability_ty = self.expression(capability, scope);
+                self.require(&capability_ty, &Type::String, capability.span);
+                let payload_ty = self.expression(payload, scope);
+                self.require(&payload_ty, &Type::Bytes, payload.span);
+                let timeout_ty = self.expression(timeout, scope);
+                self.require(&timeout_ty, &Type::Int, timeout.span);
+
+                if let Some(&then_sym) = self.handlers.get(&then.text) {
+                    self.references.push(Reference {
+                        source: self.source_id(),
+                        span: then.span,
+                        symbol: then_sym,
+                    });
+                    if let Type::Message {
+                        parameters, kind, ..
+                    } = self.symbols[then_sym].ty.clone()
+                    {
+                        if kind != HandlerKind::Reply {
+                            self.error(
+                                "T018",
+                                "'then:' handler must be declared with 'on reply'",
+                                then.span,
+                            );
+                        } else if parameters.len() != 2 {
+                            self.error(
+                                "T018",
+                                "asynchronous hostcall completions carry no context arguments; the 'then:' handler must be 'on reply <name>(id: req, res: Reply<bytes>)'",
+                                then.span,
+                            );
+                        } else {
+                            if parameters[0].1 != Type::RequestId {
+                                self.error(
+                                    "T005",
+                                    format!(
+                                        "completion handler '{}' first parameter must be 'req', found {}",
+                                        then.text, parameters[0].1
+                                    ),
+                                    then.span,
+                                );
+                            }
+                            self.require(
+                                &parameters[1].1,
+                                &Type::Reply(Box::new(Type::Bytes)),
+                                then.span,
+                            );
+                        }
+                    }
+                } else if !then.text.is_empty() {
+                    self.error(
+                        "T018",
+                        format!("unknown completion handler '{}'", then.text),
+                        then.span,
+                    );
+                }
+                Type::RequestId
+            }
             _ => unreachable!("non-effect expression passed to check_effect_expr"),
         }
     }

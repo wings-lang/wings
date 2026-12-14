@@ -1447,6 +1447,11 @@ def main():
         result = example("host_values", host_values)
         assert "Typed host values verified" in result.stdout
         print(result.stdout.strip())
+        async_hostcall = parent / "async-hostcall"
+        command([COMPILER, "build", ROOT / "examples/async-hostcall.wings", "-o", async_hostcall])
+        result = example("async_hostcall", async_hostcall)
+        assert "Asynchronous hostcall verified" in result.stdout
+        print(result.stdout.strip())
         tcp_artifact = parent / "tcp-counter"
         command([COMPILER, "build", ROOT / "examples/tcp-counter.wings", "-o", tcp_artifact])
         verify_tcp_service(tcp_artifact)

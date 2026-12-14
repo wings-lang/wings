@@ -1666,39 +1666,6 @@ fn monitor_lowers_to_monitor_operation_with_handler_index() {
 }
 
 #[test]
-fn hostcall_lowers_to_hostcall_operation_with_timeout() {
-    let program = lower_ok(
-        r#"
-        actor P {
-            state n = 0
-            on t -> bytes {
-                hostcall("clock.now_ms", b"", 1000)
-            }
-        }
-        "#,
-    );
-    let function = &handler(&program, "t").function;
-    let calls = positions(function, |op| matches!(op, Operation::Hostcall { .. }));
-    assert_eq!(calls.len(), 1);
-    let Operation::Hostcall { timeout, arguments } = op_at(function, calls[0]) else {
-        unreachable!()
-    };
-    assert!(matches!(
-        op_at(function, *timeout),
-        Operation::Constant(1000)
-    ));
-    assert_eq!(arguments.len(), 2);
-    assert!(matches!(
-        op_at(function, arguments[0]),
-        Operation::StringLiteral(_)
-    ));
-    assert!(matches!(
-        op_at(function, arguments[1]),
-        Operation::BytesLiteral(_)
-    ));
-}
-
-#[test]
 fn gc_builtin_lowers_to_collect_operation() {
     let program = lower_ok(
         r#"

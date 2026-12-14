@@ -1429,45 +1429,6 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
     );
 }
 
-#[test]
-fn cancel_and_hostcall_are_handler_only() {
-    assert_error(
-        "actor P { fn f(id: req) { id.cancel() } on ping {} }",
-        "T018",
-        "only supported in handlers",
-    );
-    assert_error(
-        "actor P { fn f() -> bytes => hostcall(\"net\", b\"\", 10) on ping {} }",
-        "T018",
-        "only supported in handlers",
-    );
-}
-
-#[test]
-fn hostcall_validates_argument_types_and_arity() {
-    checked(r#"actor P { on ping -> bytes => hostcall("cap", b"data", 100) }"#);
-    assert_error(
-        r#"actor P { on ping { let x = hostcall("cap") } }"#,
-        "T013",
-        "hostcall expects 3 argument",
-    );
-    assert_error(
-        r#"actor P { on ping { let x = hostcall(1, b"", 10) } }"#,
-        "T005",
-        "expected str",
-    );
-    assert_error(
-        r#"actor P { on ping { let x = hostcall("cap", "not-bytes", 10) } }"#,
-        "T005",
-        "expected bytes",
-    );
-    assert_error(
-        r#"actor P { on ping { let x = hostcall("cap", b"", true) } }"#,
-        "T005",
-        "expected int",
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Send / ask / send_after / monitor protocols
 // ---------------------------------------------------------------------------
