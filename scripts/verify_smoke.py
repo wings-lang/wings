@@ -8,6 +8,22 @@ import aot_support as aot
 import verify_rooms
 
 
+def verify_scalar_gc(compiler, vm, parent):
+    source = parent / "scalar-gc.wings"
+    source.write_text(
+        "actor ScalarGc {\n"
+        "  state count = 0\n"
+        "  on tick -> int { gc(); count += 1; count }\n"
+        "}\n"
+    )
+    artifact = parent / "scalar-gc"
+    aot.command([compiler, "build", source, "-o", artifact])
+    for mode in ("run", "serve"):
+        result = aot.command([vm, mode, "--trusted", artifact], '{"message":"tick","args":[]}\n' * 2)
+        if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 1}, {"reply": 2}]:
+            raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run bounded counter, session, Rooms, TCP and HTTP AOT smoke checks")
     parser.add_argument("--target-dir", type=Path, default=aot.ROOT / "target")
@@ -28,6 +44,7 @@ def main():
                     {"accepted": True}, {"reply": 12}, {"reply": None}]
         if [json.loads(line) for line in result.stdout.splitlines()] != expected:
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
+        verify_scalar_gc(compiler, vm, parent)
         schema_source = parent / "message-schema.wings"
         schema_source.write_text(
             "struct Pair { left: int; right: int }\n"

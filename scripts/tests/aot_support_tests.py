@@ -12,6 +12,19 @@ from unittest import mock
 import aot_support as aot
 
 
+def assert_descendant_stopped(descendant):
+    ended = time.monotonic() + 2
+    while time.monotonic() < ended:
+        result = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(descendant)], capture_output=True, text=True,
+            timeout=1,
+        )
+        if not result.stdout.strip() or result.stdout.strip().startswith("Z"):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"pipe-holding descendant {descendant} still running after cleanup")
+
+
 class TcpStartupVerification(unittest.TestCase):
     def child(self, source):
         child = subprocess.Popen(
@@ -146,24 +159,13 @@ class TcpStartupVerification(unittest.TestCase):
         descendant = int(child.stdout.readline())
         with self.assertRaisesRegex(AssertionError, "deadline"):
             aot.tcp_ready(child, timeout=0.2)
-        ended = time.monotonic() + 2
-        while time.monotonic() < ended:
-            result = subprocess.run(
-                ["ps", "-o", "stat=", "-p", str(descendant)], capture_output=True, text=True,
-                timeout=1,
-            )
-            if not result.stdout.strip() or result.stdout.strip().startswith("Z"):
-                break
-            time.sleep(0.01)
-        else:
-            self.fail("TCP startup left a pipe-holding descendant running")
+        assert_descendant_stopped(descendant)
 
 
 class CommandTimeoutSampling(unittest.TestCase):
-    def enable_sampling(self):
-        previous = aot.TIMEOUT_SAMPLE
-        aot.TIMEOUT_SAMPLE = True
-        self.addCleanup(setattr, aot, "TIMEOUT_SAMPLE", previous)
+    def setUp(self):
+        self.addCleanup(setattr, aot, "TIMEOUT_SAMPLE", aot.TIMEOUT_SAMPLE)
+        aot.TIMEOUT_SAMPLE = False
 
     def test_default_timeout_behavior_does_not_start_the_sampler(self):
         with mock.patch.object(aot, "sample_timeout_stacks") as sampler:
@@ -171,8 +173,20 @@ class CommandTimeoutSampling(unittest.TestCase):
                 aot.command([sys.executable, "-c", "import time; time.sleep(10)"], timeout=0.2)
         sampler.assert_not_called()
 
+    def test_default_timeout_stops_the_runner_and_its_descendant(self):
+        runner = (
+            'import subprocess, sys, time; '
+            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"]); '
+            'print(child.pid, flush=True); time.sleep(10)'
+        )
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+            aot.command([sys.executable, "-c", runner], timeout=0.5)
+        self.assertLess(time.monotonic() - started, 5)
+        assert_descendant_stopped(int(raised.exception.stdout))
+
     def test_opt_in_timeout_samples_before_bounded_group_cleanup(self):
-        self.enable_sampling()
+        aot.TIMEOUT_SAMPLE = True
         started = time.monotonic()
         with mock.patch.object(aot, "sample_timeout_stacks", return_value="sample_exit=test") as sampler:
             with self.assertRaises(AssertionError) as raised:
@@ -193,7 +207,7 @@ class CommandTimeoutSampling(unittest.TestCase):
         self.assertIsNotNone(sampler.call_args.args[0].poll())
 
     def test_sampler_failure_does_not_replace_timeout_or_skip_cleanup(self):
-        self.enable_sampling()
+        aot.TIMEOUT_SAMPLE = True
         with mock.patch.object(aot, "sample_timeout_stacks", side_effect=OSError("denied")):
             with self.assertRaises(AssertionError) as raised:
                 aot.command([sys.executable, "-c", "import time; time.sleep(10)"], timeout=0.2)
@@ -203,7 +217,7 @@ class CommandTimeoutSampling(unittest.TestCase):
         self.assertIn(f"exit={-signal.SIGKILL}", message)
 
     def test_opt_in_success_and_expected_exit_keep_the_command_contract(self):
-        self.enable_sampling()
+        aot.TIMEOUT_SAMPLE = True
         with mock.patch.object(aot, "sample_timeout_stacks") as sampler:
             result = aot.command([sys.executable, "-c", 'print("ok")'])
             failure = aot.command([sys.executable, "-c", "raise SystemExit(7)"], expected=7)

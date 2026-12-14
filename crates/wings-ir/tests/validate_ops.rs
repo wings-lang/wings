@@ -474,6 +474,17 @@ fn fail_accepts_missing_or_string_message_and_rejects_scalar_message() {
 }
 
 #[test]
+fn explicit_collection_requires_a_heap_even_with_only_scalar_values() {
+    let mut program = valid_program();
+    program.handlers[0]
+        .function
+        .instructions
+        .push(instruction(ValueType::Unit, Operation::Collect));
+    program.validate().unwrap();
+    assert!(program.uses_heap());
+}
+
+#[test]
 fn uses_heap_detects_reference_use_across_all_program_parts() {
     // The purely scalar baseline program never touches the managed heap.
     assert!(!valid_program().uses_heap());

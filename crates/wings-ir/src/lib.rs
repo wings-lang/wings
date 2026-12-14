@@ -309,15 +309,12 @@ pub struct Program {
 }
 
 impl Program {
-    /// Conservative heap requirement: any reference-typed state, handler
-    /// signature, function signature or instruction value means the actor
-    /// may allocate on, or import into, its managed heap.
+    /// Reference-typed values and explicit collection require a managed heap.
     pub fn uses_heap(&self) -> bool {
         let function_uses_heap = |function: &Function| {
-            function
-                .instructions
-                .iter()
-                .any(|instruction| instruction.ty.is_reference())
+            function.instructions.iter().any(|instruction| {
+                instruction.ty.is_reference() || matches!(instruction.operation, Operation::Collect)
+            })
         };
         self.state.is_reference()
             || self.init_parameters.iter().any(|(_, ty)| ty.is_reference())

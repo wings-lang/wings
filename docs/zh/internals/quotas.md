@@ -8,6 +8,8 @@ order: 7
 
 ## 子进程策略
 
-语言级 `spawn` 优先读取通过 `SchedulerHandle::set_actor_policy` 注册的 `ActorSpawnPolicy`，未显式配置时按有界子 Actor 默认值推导，不再复制父 Actor 宽配额：模块从不触碰堆的 Actor 启动时不创建 `AotHeap`（编译器在 manifest 中静态输出 `uses_heap` 位）；有堆子 Actor 默认分配有界记录容量；字节/消息/请求上限同样收紧到有界默认值且进程账户以 `processes: 1` 创建（消息上限就是子 Actor 的邮箱上界，默认取父上限并钳制到 `16`，宽入口网关的扇入尺寸不会复制到每个叶子 Actor）。spawn 与退出时的 `{processes, bytes}` 准入拆分为两次独立的单维原子预留，不经 VM 级准入互斥锁。`uses_heap` 位是不限于 `spawn` 的全局不变量：标记用堆的模块永远不会在无堆状态下执行。库层实例化（`instantiate_in_pool` / `instantiate_detached`）在调用方未显式提供堆时自动按有界默认值 `DEFAULT_HEAP_RECORDS`（64 条记录槽）配置，并在无账户池上直接拒绝用堆模块，不再拖到执行中途才以空堆回调崩溃。CLI 遵循同一规则：`wings-vm run` 与 `wings-vm serve` 对纯标量模块不建堆，对用堆模块默认配置 256 条记录槽的堆，可用 `--heap-records` 调整。
+语言级 `spawn` 优先读取通过 `SchedulerHandle::set_actor_policy` 注册的 `ActorSpawnPolicy`，未显式配置时按有界子 Actor 默认值推导，不再复制父 Actor 宽配额：模块从不触碰堆的 Actor 启动时不创建 `AotHeap`（编译器在 manifest 中静态输出 `uses_heap` 位）；有堆子 Actor 默认分配有界记录容量；字节/消息/请求上限同样收紧到有界默认值且进程账户以 `processes: 1` 创建（消息上限就是子 Actor 的邮箱上界，默认取父上限并钳制到 `16`，宽入口网关的扇入尺寸不会复制到每个叶子 Actor）。spawn 与退出时的 `{processes, bytes}` 准入拆分为两次独立的单维原子预留，不经 VM 级准入互斥锁。
+
+即使所有值都是标量，显式调用 `gc()` 也会让编译器将 `uses_heap` 设为 `true`。这类模块必须先获得堆配额才能执行。库层实例化（`instantiate_in_pool` / `instantiate_detached`）在调用方未显式提供堆时按 `DEFAULT_HEAP_RECORDS`（64 个记录槽）配置，在无账户池上直接拒绝用堆模块。`wings-vm run` 与 `wings-vm serve` 默认为用堆模块分配 256 个记录槽，其他模块默认不建堆。可用 `--heap-records` 调整容量。
 
 [CLI 容量限制](../applications/limits.md)
