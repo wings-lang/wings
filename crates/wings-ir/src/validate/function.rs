@@ -292,6 +292,7 @@ impl Function {
                         })
                 }
                 Operation::NullPid | Operation::SelfPid => instruction.ty == ValueType::Pid,
+                Operation::StopSelf => instruction.ty == ValueType::Unit,
                 Operation::SpawnSelf { ref arguments }
                 | Operation::SpawnActor { ref arguments, .. } => {
                     instruction.ty == ValueType::Pid

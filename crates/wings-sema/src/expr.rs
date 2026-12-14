@@ -223,6 +223,16 @@ impl Checker {
                     (Type::String, "at") => Some((&[Type::Int], Type::Int)),
                     (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
                     (Type::String, "bytes") => Some((&[], Type::Bytes)),
+                    (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
+                        if !self.effects_allowed || !self.in_one_way_handler {
+                            self.error(
+                                "T018",
+                                "'self.stop()' requires a handler without a reply",
+                                expression.span,
+                            );
+                        }
+                        Some((&[], Type::Unit))
+                    }
                     (Type::RequestId, "cancel") => {
                         if !self.effects_allowed {
                             self.error(

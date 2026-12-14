@@ -34,10 +34,18 @@ post rooms/1/members '[]'
 
 三次查询的 `reply.int_list` 应依次为 `[7]`、`[]`、`[]`。不保证列表顺序。`create`、`join`、`leave` 的 `reply.string` 分别为 `created`、`joined`、`left`。重复操作分别返回 `exists`、`present`、`absent`，状态不变。找不到房间时返回 HTTP 404。
 
+## 重连与回收
+
+在 `join` 后断开连接，再用新连接请求 `/rooms/1/members`。注册表按房间 ID 路由，与连接无关。断线不会移除成员，重复加入返回 `present`。
+
+每个房间每 5 分钟检查一次。若整个窗口内没有正 ID 的 `join`、`leave` 或 `members` 查询，即使还有成员，房间也会通过 [`self.stop()`](../actors/monitor.md) 退出。通常在最后一次活动后 5 到 10 分钟回收。注册表收到 `down` 后移除匹配的 PID，此后查询返回 404，可用 `create` 复用该 ID 创建空房间。
+
+房间也监控注册表。注册表退出时，所属房间会随之退出。服务或入口 Actor 重启会清空内存状态。参见[就绪检查与重启上限](../applications/serve.md)。
+
 ## 边界与测试
 
 房间 ID 和用户 ID 均为正整数。JSON 请求体中的非正 ID 会得到 `invalid_id`。使用 VM 默认配置时，示例允许创建 128 个房间，每个房间最多 32 人，超出后返回 `full`。人数上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
 
-所有状态仅保存在内存中。空房间仍保留在注册表中，服务重启后数据清空。空闲回收和故障重启属于 `0.0.6`。构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线和并发访问。
+构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收、过载和入口重启。只有测试副本会缩短空闲窗口。
 
 [开发者预览计划](../roadmap.md)

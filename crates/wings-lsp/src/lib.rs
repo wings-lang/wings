@@ -262,6 +262,7 @@ impl Server {
                             ("set_i64", "bytes.set_i64(int, int) -> bytes"),
                             ("to_str", "int/bool/bytes.to_str() -> str"),
                             ("monitor", "pid.monitor(handler) -> ()"),
+                            ("stop", "self.stop() -> ()"),
                             ("tell", "pid.tell(msg) -> ()"),
                             ("send_after", "pid.send_after(int, msg) -> ()"),
                             ("ask", "pid.ask(msg, timeout: int, then: handler) -> req"),

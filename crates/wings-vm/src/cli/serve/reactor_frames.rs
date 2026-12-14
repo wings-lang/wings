@@ -83,20 +83,22 @@ pub(super) fn dispatch_tcp_frame(
         Err(err) => Err(RpcError::BadRequest(err)),
         Ok((view, msg_name, args)) => match entry {
             None => Err(RpcError::UnknownHandler(msg_name.to_string())),
-            Some(entry) => submit_rpc(
-                &conn.account,
-                adapter,
-                entry.module,
-                entry.pids,
-                handle,
-                max_steps,
-                None,
-                view,
-                msg_name,
-                args,
-                &mut bufs.byte_args,
-                &mut bufs.out,
-            ),
+            Some(entry) => entry.pid().and_then(|pid| {
+                submit_rpc(
+                    &conn.account,
+                    adapter,
+                    entry.module,
+                    pid,
+                    handle,
+                    max_steps,
+                    None,
+                    view,
+                    msg_name,
+                    args,
+                    &mut bufs.byte_args,
+                    &mut bufs.out,
+                )
+            }),
         },
     };
     conn.advance_read(frame_len);
@@ -224,6 +226,20 @@ pub(super) fn dispatch_http_frame(
         return true;
     }
 
+    if is_get && path == "/readyz" {
+        conn.advance_read(total_len);
+        if !handle.is_draining() && entry.is_some_and(|entry| entry.ready(handle)) {
+            conn.queue_http_json(200, "OK", b"{\"ready\":true}\n", close_conn);
+        } else {
+            conn.queue_http_json(
+                503,
+                "Service Unavailable",
+                b"{\"ready\":false}\n",
+                close_conn,
+            );
+        }
+        return true;
+    }
     if is_get && path == "/healthz" {
         conn.advance_read(total_len);
         if handle.is_draining() {
@@ -306,20 +322,22 @@ pub(super) fn dispatch_http_frame(
             Some(entry) if entry.route.is_some_and(|route| route.lookup == msg_name) => {
                 PostResult::NotFound
             }
-            Some(entry) => PostResult::Submitted(submit_rpc(
-                &conn.account,
-                adapter,
-                entry.module,
-                entry.pids,
-                handle,
-                max_steps,
-                None,
-                view,
-                msg_name,
-                args,
-                &mut bufs.byte_args,
-                &mut bufs.out,
-            )),
+            Some(entry) => PostResult::Submitted(entry.pid().and_then(|pid| {
+                submit_rpc(
+                    &conn.account,
+                    adapter,
+                    entry.module,
+                    pid,
+                    handle,
+                    max_steps,
+                    None,
+                    view,
+                    msg_name,
+                    args,
+                    &mut bufs.byte_args,
+                    &mut bufs.out,
+                )
+            })),
         },
     };
     conn.advance_read(total_len);

@@ -55,6 +55,7 @@ pub(super) fn emit_effect_op(
                 (wings_abi::EFFECT_HOSTCALL, 0, arguments, &[])
             }
             Operation::SelfPid => (wings_abi::EFFECT_SELF_PID, 0, &[], &[]),
+            Operation::StopSelf => (wings_abi::EFFECT_STOP_SELF, 0, &[], &[]),
             Operation::SpawnSelf { arguments } => (wings_abi::EFFECT_SPAWN_SELF, 0, arguments, &[]),
             Operation::SpawnActor { actor, arguments } => {
                 (wings_abi::EFFECT_SPAWN_ACTOR, *actor, arguments, &[])

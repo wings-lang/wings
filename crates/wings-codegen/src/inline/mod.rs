@@ -393,6 +393,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             arguments: remap_vec(arguments, map),
         },
         Operation::SelfPid => Operation::SelfPid,
+        Operation::StopSelf => Operation::StopSelf,
         Operation::SpawnSelf { ref arguments } => Operation::SpawnSelf {
             arguments: remap_vec(arguments, map),
         },

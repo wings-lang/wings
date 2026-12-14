@@ -119,22 +119,34 @@ struct Child {
 
 impl SchedulerSupervisor {
     pub fn new(tenant: &ResourceAccount, config: SchedulerConfig) -> Result<Self, String> {
-        if tenant.level() != ResourceLevel::Tenant || !(1..=MAX_ACTORS).contains(&config.capacity) {
+        let capacity = config.capacity;
+        Self::with_child_capacity(tenant, config, capacity)
+    }
+
+    pub fn with_child_capacity(
+        tenant: &ResourceAccount,
+        config: SchedulerConfig,
+        children: usize,
+    ) -> Result<Self, String> {
+        if tenant.level() != ResourceLevel::Tenant
+            || !(1..=MAX_ACTORS).contains(&config.capacity)
+            || !(1..=config.capacity).contains(&children)
+        {
             return Err(format!(
-                "scheduler supervisor requires tenant and 1..={MAX_ACTORS} child slots"
+                "scheduler supervisor requires tenant and 1..=scheduler capacity (max {MAX_ACTORS}) child slots"
             ));
         }
         let charge = tenant.reserve(Resources {
-            bytes: (std::mem::size_of::<Self>()
-                + config.capacity * std::mem::size_of::<ChildSlot>()) as u64,
+            bytes: (std::mem::size_of::<Self>() + children * std::mem::size_of::<ChildSlot>())
+                as u64,
             ..Resources::default()
         })?;
         let mut next_slot = 0;
-        let children = storage(config.capacity, || {
+        let children = storage(children, || {
             next_slot += 1;
             ChildSlot {
                 child: None,
-                next: (next_slot < config.capacity).then_some(next_slot),
+                next: (next_slot < children).then_some(next_slot),
             }
         })?;
         let scheduler = Scheduler::new(tenant, config)?;

@@ -251,6 +251,9 @@ impl Lowerer<'_> {
                 method,
                 arguments,
             } => {
+                if matches!(receiver.kind, ExprKind::SelfPid) && method.text == "stop" {
+                    return self.push(ValueType::Unit, Operation::StopSelf);
+                }
                 let recv = self.expression(receiver)?;
                 let recv_ty = self.instructions[recv].ty;
                 let args: Vec<Register> = arguments

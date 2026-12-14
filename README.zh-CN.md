@@ -26,7 +26,7 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 
 环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM；生成的 `program.o` 产物在构建和加载时都不需要 LLVM 或系统链接器。
 
-已发布的命令行工具为 `0.0.4`。运行 `0.0.5` 的 [Wings Rooms](docs/zh/examples/rooms.md) 和 HTTP 路由时，请从本仓库源码构建。
+已发布的命令行工具为 `0.0.4`。请从源码构建 `0.0.6`，体验 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)。旧原生产物需用配套编译器重新构建。
 
 ```sh
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked

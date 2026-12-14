@@ -113,6 +113,7 @@ pub enum Operation {
     NullPid,
     NullRequestId,
     SelfPid,
+    StopSelf,
     SpawnSelf {
         arguments: Vec<Register>,
     },
@@ -212,6 +213,7 @@ impl Operation {
                 | Self::Monitor { .. }
                 | Self::Hostcall { .. }
                 | Self::SelfPid
+                | Self::StopSelf
                 | Self::SpawnSelf { .. }
                 | Self::SpawnActor { .. }
                 | Self::Request { .. }

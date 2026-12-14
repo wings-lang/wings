@@ -10,6 +10,7 @@ pub struct HttpRoute<'app> {
 }
 
 pub(super) struct PendingRoute {
+    registry: SchedulerPid,
     handler: usize,
     pub(super) body_len: usize,
     deadline: Instant,
@@ -94,9 +95,10 @@ impl<'app> HttpRoute<'app> {
             .handler(self.lookup)
             .map_err(|_| RpcError::HandlerFailed)?;
         let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
+        let registry = entry.pid()?;
         let request = handle
             .request_values(
-                entry.pids,
+                registry,
                 &lookup,
                 &[MessageValue::Int(key)],
                 max_steps,
@@ -107,6 +109,7 @@ impl<'app> HttpRoute<'app> {
             request,
             http_close,
             route: Some(PendingRoute {
+                registry,
                 handler,
                 body_len,
                 deadline,
@@ -130,7 +133,12 @@ impl PendingRoute {
         let pid = match outcome {
             RequestOutcome::Reply(0) => return Err(RpcError::TargetNotFound),
             RequestOutcome::Reply(cap) => {
-                entry.pids.decode_peer(cap).ok_or(RpcError::HandlerFailed)?
+                if entry.pid()? != self.registry {
+                    return Err(RpcError::Unavailable);
+                }
+                self.registry
+                    .decode_peer(cap)
+                    .ok_or(RpcError::HandlerFailed)?
             }
             RequestOutcome::TimedOut => return Err(RpcError::TimedOut),
             RequestOutcome::Cancelled => return Err(RpcError::Cancelled),

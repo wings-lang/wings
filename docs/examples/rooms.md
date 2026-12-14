@@ -34,10 +34,18 @@ post rooms/1/members '[]'
 
 The three `reply.int_list` values should be `[7]`, `[]`, and `[]`. Member order is unspecified. `create`, `join`, and `leave` return `created`, `joined`, and `left` in `reply.string`. Repeating them returns `exists`, `present`, and `absent` without changing state. An unknown room returns HTTP 404.
 
+## Reconnect and expire rooms
+
+Close the connection after `join`, then request `/rooms/1/members` on a new connection. The registry routes by room ID, not by socket. The membership survives a disconnect; joining again returns `present`.
+
+Each room checks for activity every five minutes. A full window without a positive-ID `join` or `leave`, or a `members` call, ends the room via [`self.stop()`](../actors/monitor.md), even if it has members. This normally takes five to ten minutes after the last activity. The registry removes the matching PID on `down`. After removal, lookup returns 404 and `create` can reuse the ID for an empty room.
+
+Rooms monitor the registry too. When it exits, its rooms stop. Restarting the service or entry actor clears in-memory state. See [readiness and restart limits](../applications/serve.md).
+
 ## Limits and tests
 
 Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body return `invalid_id`. With default VM settings, the example accepts 128 rooms and 32 users per room. Additional entries return `full`. The user limit leaves heap space to build the list reply with `[user_id, ..result]`.
 
-All state lives in memory. Empty rooms stay registered and restarting the service clears the registry. Idle reclamation and restart handling belong to `0.0.6`. Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, HTTP pipelining and concurrent access on temporary loopback ports.
+Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, idle cleanup, overload and entry restart on temporary loopback ports. Only the test copy uses a shorter idle window.
 
 [Preview roadmap](../roadmap.md)

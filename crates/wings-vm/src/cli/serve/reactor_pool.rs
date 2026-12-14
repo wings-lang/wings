@@ -9,8 +9,8 @@ const REACTOR_THREAD_STACK: usize = 512 << 10;
 
 /// Binds reactor shard `shard` to one entry instance for the shard's lifetime.
 #[inline]
-pub(super) fn entry_for_shard<T: Copy>(entries: &[T], shard: u8) -> T {
-    entries[usize::from(shard) % entries.len()]
+pub(super) fn entry_for_shard<T>(entries: &[T], shard: u8) -> &T {
+    &entries[usize::from(shard) % entries.len()]
 }
 
 pub(super) struct ActiveConnTicket(Arc<AtomicUsize>);
@@ -128,8 +128,8 @@ pub(super) fn serve_reactor(
     protocol: ServeProtocol,
     addr: SocketAddr,
     app_tenant: &ResourceAccount,
-    entry: NetworkEntry<'_, &[SchedulerPid]>,
-    handle: &SchedulerHandle,
+    entry: ShardEntry<'_>,
+    supervisor: &mut SchedulerSupervisor,
     max_steps: u64,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
@@ -140,21 +140,19 @@ pub(super) fn serve_reactor(
     let signal_guard = ShutdownSignalGuard::install();
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
     announce_listening(protocol.scheme(), local_addr)?;
+    let handle = supervisor.handle();
     serve_reactor_on_listener(
         protocol,
         listener,
         &SHUTDOWN_REQUESTED,
         Some(signal_guard.wake_fd()),
         app_tenant,
-        Some(entry),
-        handle,
+        Some((entry, supervisor)),
+        &handle,
         max_steps,
     )
 }
 
-/// `entry` pairs the entry module with the spawned entry instances; every
-/// reactor shard `i` binds to `entries[i % entries.len()]` for its whole
-/// lifetime, so a shard never contends on another shard's entry mailbox.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn serve_reactor_on_listener(
     protocol: ServeProtocol,
@@ -162,10 +160,11 @@ pub(super) fn serve_reactor_on_listener(
     stop_flag: &AtomicBool,
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
-    entry: Option<NetworkEntry<'_, &[SchedulerPid]>>,
+    entries: Option<(ShardEntry<'_>, &mut SchedulerSupervisor)>,
     handle: &SchedulerHandle,
     max_steps: u64,
 ) -> Result<(), String> {
+    let (entry, supervisor) = entries.unzip();
     let adapter_account = app_tenant.process_accounted(Resources {
         bytes: CONNECTION_QUOTA_BYTES,
         ..Resources::default()
@@ -223,7 +222,8 @@ pub(super) fn serve_reactor_on_listener(
                         shard_stop_ref,
                         None,
                         app_tenant,
-                        entry,
+                        entry.map(|entry| entry.for_shard(shard_idx as u8)),
+                        None,
                         handle,
                         max_steps,
                         &worker_adapter,
@@ -251,6 +251,7 @@ pub(super) fn serve_reactor_on_listener(
             wake_fd,
             app_tenant,
             entry,
+            supervisor,
             handle,
             max_steps,
             &adapter,

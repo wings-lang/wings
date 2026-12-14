@@ -702,13 +702,22 @@ fn dispatch_backpressure_errors_map_to_503_not_400() {
     let bad = RpcError::from_dispatch_error("invalid handler".into());
     assert!(matches!(bad, RpcError::BadRequest(_)));
     assert_eq!(bad.http_status().0, 400);
+    for error in [
+        wings_vm::VmError::StalePid,
+        wings_vm::VmError::SchedulerDraining,
+        wings_vm::VmError::SchedulerClosed,
+    ] {
+        let rpc = RpcError::from_dispatch_error(error.into());
+        assert_eq!(rpc.message(), "actor_unavailable");
+        assert_eq!(rpc.http_status().0, 503);
+    }
 }
 
 #[test]
 fn shard_entry_binding_cycles_instances_round_robin() {
     let entries = ["instance-0", "instance-1"];
     let bound: Vec<_> = (0..8u8)
-        .map(|shard| super::reactor_pool::entry_for_shard(&entries, shard))
+        .map(|shard| *super::reactor_pool::entry_for_shard(&entries, shard))
         .collect();
     assert_eq!(
         bound,
@@ -723,5 +732,5 @@ fn shard_entry_binding_cycles_instances_round_robin() {
             "instance-1"
         ]
     );
-    assert_eq!(super::reactor_pool::entry_for_shard(&["only"], 15), "only");
+    assert_eq!(*super::reactor_pool::entry_for_shard(&["only"], 15), "only");
 }

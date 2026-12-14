@@ -340,6 +340,7 @@ pub(super) fn try_compile_inline_body(
             | Operation::Monitor { .. }
             | Operation::Hostcall { .. }
             | Operation::SelfPid
+            | Operation::StopSelf
             | Operation::SpawnSelf { .. }
             | Operation::SpawnActor { .. }
             | Operation::Request { .. }
