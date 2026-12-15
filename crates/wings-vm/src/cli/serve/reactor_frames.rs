@@ -1,5 +1,5 @@
 use super::reactor::{PendingResponse, REACTOR_READ_CHUNK, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcSubmission, finish_rpc_outcome, submit_rpc};
+use super::rpc::{RpcMethod, RpcSubmission, finish_rpc_outcome, submit_rpc};
 use super::*;
 
 impl PendingResponse {
@@ -91,9 +91,8 @@ pub(super) fn dispatch_tcp_frame(
                     pid,
                     handle,
                     max_steps,
-                    None,
+                    RpcMethod::Named(msg_name),
                     view,
-                    msg_name,
                     args,
                     &mut bufs.byte_args,
                     &mut bufs.out,
@@ -322,7 +321,11 @@ pub(super) fn dispatch_http_frame(
         Err(RouteError::BadRequest(err)) => PostResult::BadRoute(err),
         Ok((view, msg_name, args)) => match entry {
             None => PostResult::Submitted(Err(RpcError::UnknownHandler(msg_name.to_string()))),
-            Some(entry) if entry.route.is_some_and(|route| route.lookup == msg_name) => {
+            Some(entry)
+                if entry
+                    .route
+                    .is_some_and(|route| route.lookup.schema().name == msg_name) =>
+            {
                 PostResult::NotFound
             }
             Some(entry) => PostResult::Submitted(entry.pid().and_then(|pid| {
@@ -333,9 +336,8 @@ pub(super) fn dispatch_http_frame(
                     pid,
                     handle,
                     max_steps,
-                    None,
+                    RpcMethod::Named(msg_name),
                     view,
-                    msg_name,
                     args,
                     &mut bufs.byte_args,
                     &mut bufs.out,

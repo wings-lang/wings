@@ -78,6 +78,11 @@ pub(super) enum RpcSubmission {
     Pending(wings_vm::IngressRequest),
 }
 
+pub(super) enum RpcMethod<'method> {
+    Named(&'method str),
+    Routed(&'method wings_vm::HandlerId, Instant),
+}
+
 pub(super) fn finish_rpc_outcome(
     adapter: &cli::Adapter,
     reply_type: Option<ValueType>,
@@ -115,9 +120,8 @@ pub(super) fn execute_rpc(
         entry_pid,
         handle,
         max_steps,
-        None,
+        RpcMethod::Named(message_name),
         view,
-        message_name,
         raw_args,
         byte_storage,
         out,
@@ -141,24 +145,26 @@ pub(super) fn submit_rpc(
     entry_pid: SchedulerPid,
     handle: &SchedulerHandle,
     max_steps: u64,
-    deadline: Option<Instant>,
+    method: RpcMethod<'_>,
     view: JsonView<'_>,
-    message_name: &str,
     raw_args: &[JNode],
     byte_storage: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) -> Result<RpcSubmission, RpcError> {
-    if !wings_artifact::valid_name(message_name) {
-        return Err(RpcError::BadRequest("invalid handler name".into()));
-    }
-    let handler = entry_module
-        .handler(message_name)
-        .map_err(|_| RpcError::UnknownHandler(message_name.to_string()))?;
+    let resolved;
+    let (handler, deadline) = match method {
+        RpcMethod::Named(name) => {
+            if !wings_artifact::valid_name(name) {
+                return Err(RpcError::BadRequest("invalid handler name".into()));
+            }
+            resolved = entry_module
+                .handler(name)
+                .map_err(|_| RpcError::UnknownHandler(name.to_string()))?;
+            (&resolved, None)
+        }
+        RpcMethod::Routed(handler, deadline) => (handler, Some(deadline)),
+    };
     let schema = handler.schema();
-    let reply_type = schema.reply;
-    let records = &entry_module.manifest().records;
-    let mut leaves: [(ValueType, JNode); 64] = [(ValueType::Unit, JNode::Null); 64];
-    let mut leaf_count = 0usize;
     let arg_count = schema
         .source_parameters
         .as_ref()
@@ -168,6 +174,34 @@ pub(super) fn submit_rpc(
             "handler argument count mismatch".into(),
         ));
     }
+    let mut dispatch = |values: &[MessageValue<'_>]| {
+        if schema.reply.is_none() {
+            handle
+                .send_values(entry_pid, handler, values, max_steps)
+                .map_err(RpcError::from_dispatch_error)?;
+            adapter
+                .write_reply_value(out, None)
+                .map_err(RpcError::BadRequest)?;
+            return Ok(RpcSubmission::Immediate);
+        }
+        let timeout = match deadline {
+            Some(end) => end
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .ok_or(RpcError::TimedOut)?,
+            None => SOCKET_IO_TIMEOUT,
+        };
+        handle
+            .request_values(entry_pid, handler, values, max_steps, timeout)
+            .map(RpcSubmission::Pending)
+            .map_err(RpcError::from_dispatch_error)
+    };
+    if raw_args.is_empty() {
+        return dispatch(&[]);
+    }
+    let records = &entry_module.manifest().records;
+    let mut leaves: [(ValueType, JNode); 64] = [(ValueType::Unit, JNode::Null); 64];
+    let mut leaf_count = 0usize;
     let mut node_budget = MAX_RECORD_REPLY_NODES;
     for (index, &val) in raw_args.iter().enumerate() {
         let ty = schema
@@ -326,25 +360,5 @@ pub(super) fn submit_rpc(
         };
     }
 
-    let values = &message_values[..leaf_count];
-    if reply_type.is_none() {
-        handle
-            .send_values(entry_pid, &handler, values, max_steps)
-            .map_err(RpcError::from_dispatch_error)?;
-        adapter
-            .write_reply_value(out, None)
-            .map_err(RpcError::BadRequest)?;
-        return Ok(RpcSubmission::Immediate);
-    }
-    let timeout = match deadline {
-        Some(end) => end
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-            .ok_or(RpcError::TimedOut)?,
-        None => SOCKET_IO_TIMEOUT,
-    };
-    let request = handle
-        .request_values(entry_pid, &handler, values, max_steps, timeout)
-        .map_err(RpcError::from_dispatch_error)?;
-    Ok(RpcSubmission::Pending(request))
+    dispatch(&message_values[..leaf_count])
 }

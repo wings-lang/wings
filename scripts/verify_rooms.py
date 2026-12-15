@@ -100,6 +100,8 @@ def check_rooms(address):
         post(client, "/rooms/3/join", [9], 404)
         post(client, "/rooms/invalid/join", [7], 400)
         post(client, "/rooms/1/join", ["invalid"], 400)
+        post(client, "/rooms/1/join", [], 400)
+        post(client, "/rooms/1/members", [7], 400)
         post(client, "/rooms/1/create", [1], 404)
         post(client, "/rooms", [1], 404)
         post(client, "/", {"message": "rooms", "args": [1]}, 404)
@@ -283,6 +285,12 @@ def verify(compiler, vm, bundle):
     with serve(vm, bundle, 16) as address:
         check_reconnect(address)
         check_concurrent(address)
+    with serve(vm, bundle, 16, route="rooms:Room:members,join") as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        expect(client, "/create", [1], "created")
+        expect(client, "/rooms/1/join", [7], "joined")
+        post(client, "/rooms/1/leave", [7], 404)
+        expect(client, "/rooms/1/members", [], [7])
     check_idle(compiler, vm, bundle.parent)
     check_reliability(compiler, vm, bundle.parent)
     print("Rooms HTTP routing, capacity, concurrency, reconnect, idle retirement, backpressure and restart passed")

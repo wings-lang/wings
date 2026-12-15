@@ -159,7 +159,7 @@ fn serve(
     };
     let entry_module = &modules[entry_idx];
     let route = http_route
-        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules))
+        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules, cli_account))
         .transpose()?;
     let actor_limits = Resources {
         bytes: 16 << 20,
@@ -202,7 +202,7 @@ fn serve(
         SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
     let handle = supervisor.handle();
     handle.register_modules(&modules)?;
-    if let (Some(route), Some(messages)) = (route, route_messages) {
+    if let (Some(route), Some(messages)) = (&route, route_messages) {
         handle.set_actor_policy(
             route.target,
             wings_vm::ActorSpawnPolicy {

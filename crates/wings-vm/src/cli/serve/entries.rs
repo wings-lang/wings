@@ -21,7 +21,7 @@ impl EntrySlot {
 #[derive(Clone, Copy)]
 pub(super) struct ShardEntry<'app> {
     pub(super) module: &'app ScalarModule,
-    pub(super) route: Option<HttpRoute<'app>>,
+    pub(super) route: Option<&'app HttpRoute<'app>>,
     slots: &'app [EntrySlot],
     current: &'app EntrySlot,
 }
@@ -88,7 +88,7 @@ pub fn serve_network(
     }
     let entry = ShardEntry {
         module,
-        route,
+        route: route.as_ref(),
         slots,
         current: &slots[0],
     };
