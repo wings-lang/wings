@@ -12,7 +12,7 @@ macro_rules! serve_usage {
             " [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>",
-            " [--http-route <lookup:Actor:handler,...>]]"
+            " [--http-route <lookup:Actor:handler,...>] [--host-io io.http,...]]"
         )
     };
 }
@@ -76,6 +76,7 @@ pub enum Command {
         entry_instances: usize,
         http_route: Option<String>,
         listen: Option<ListenEndpoint>,
+        host_io: Vec<String>,
     },
 }
 
@@ -129,6 +130,7 @@ impl Startup {
             let mut entry_instances = None;
             let mut http_route = None;
             let mut listen = None;
+            let mut host_io: Vec<String> = Vec::new();
             for option in options.chunks_exact(2) {
                 match option[0] {
                     b"--max-steps" if steps.is_none() => {
@@ -194,6 +196,20 @@ impl Startup {
                             .ok_or("--http must be an <ip:port> socket address")?;
                         listen = Some(ListenEndpoint::Http(addr));
                     }
+                    b"--host-io" if is_serve => {
+                        let spec = std::str::from_utf8(option[1])
+                            .map_err(|_| "--host-io requires a UTF-8 capability list")?;
+                        for name in spec.split(',').map(str::trim) {
+                            if name != wings_vm::HTTP_IO_CAPABILITY {
+                                return Err(format!(
+                                    "unknown host I/O capability '{name}' (available: io.http)"
+                                ));
+                            }
+                            if !host_io.iter().any(|seen| seen == name) {
+                                host_io.push(name.to_owned());
+                            }
+                        }
+                    }
                     _ => return Err("unknown or duplicate execution option".into()),
                 }
             }
@@ -228,6 +244,7 @@ impl Startup {
                     entry_instances,
                     http_route,
                     listen,
+                    host_io,
                 }
             } else {
                 Command::Run {

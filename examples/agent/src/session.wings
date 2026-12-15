@@ -1,0 +1,157 @@
+pub struct SessionStatus {
+  busy: int,
+  completed: int,
+  timed_out: int,
+  cancelled: int,
+  stale: int,
+  failed: int,
+  last_status: int,
+  last_note: int,
+}
+
+pub struct Stats {
+  completed: int,
+  timed_out: int,
+  cancelled: int,
+  stale: int,
+  failed: int,
+  last_status: int,
+  last_note: int,
+}
+
+pub actor Session(service: str, budget: int) {
+  state service_url = service
+  state timeout_ms = budget
+  state lane_a: req? = null
+  state lane_b: req? = null
+  state stats = Stats { completed: 0, timed_out: 0, cancelled: 0, stale: 0, failed: 0, last_status: 0, last_note: 0 }
+  state order = ""
+
+  fn request_bytes(method: str, target: str, body: str) -> bytes {
+    var payload = json::object().set("method", json::str(method)).set("url", json::str(target))
+    if body != "" {
+      payload = payload.set("body", json::str(body))
+    }
+    payload.render().bytes()
+  }
+
+  on create(title: str) -> str {
+    if lane_a != null && lane_b != null { return "busy" }
+    let note = json::object().set("title", json::str(title))
+    let id = hostcall_async("io.http", request_bytes("POST", f"{service_url}/notes", note.render()), timeout_ms, then: http_done)
+    if lane_a == null {
+      lane_a = id
+    } else {
+      lane_b = id
+    }
+    "inflight"
+  }
+
+  on read(note_id: int) -> str {
+    if lane_a != null && lane_b != null { return "busy" }
+    let id = hostcall_async("io.http", request_bytes("GET", f"{service_url}/notes/{note_id}", ""), timeout_ms, then: http_done)
+    if lane_a == null {
+      lane_a = id
+    } else {
+      lane_b = id
+    }
+    "inflight"
+  }
+
+  on update(note_id: int, title: str) -> str {
+    if lane_a != null && lane_b != null { return "busy" }
+    let note = json::object().set("title", json::str(title))
+    let id = hostcall_async("io.http", request_bytes("PUT", f"{service_url}/notes/{note_id}", note.render()), timeout_ms, then: http_done)
+    if lane_a == null {
+      lane_a = id
+    } else {
+      lane_b = id
+    }
+    "inflight"
+  }
+
+  on delete(note_id: int) -> str {
+    if lane_a != null && lane_b != null { return "busy" }
+    let id = hostcall_async("io.http", request_bytes("DELETE", f"{service_url}/notes/{note_id}", ""), timeout_ms, then: http_done)
+    if lane_a == null {
+      lane_a = id
+    } else {
+      lane_b = id
+    }
+    "inflight"
+  }
+
+  on cancel_inflight -> str {
+    var hit = false
+    if let id = lane_a {
+      id.cancel()
+      lane_a = null
+      hit = true
+    }
+    if let id = lane_b {
+      id.cancel()
+      lane_b = null
+      hit = true
+    }
+    if hit { "cancelling" } else { "idle" }
+  }
+
+  on reply http_done(id: req, res: Reply<bytes>) {
+    var mine = false
+    if let current = lane_a {
+      if id == current {
+        lane_a = null
+        mine = true
+      }
+    }
+    if !mine {
+      if let current = lane_b {
+        if id == current {
+          lane_b = null
+          mine = true
+        }
+      }
+    }
+    match res {
+      Reply::Ok(raw) => {
+        if !mine {
+          stats.stale += 1
+        } else {
+          stats.completed += 1
+          if let envelope = json::parse(raw.to_str()) {
+            stats.last_status = (envelope.get("status") ?? json::int(0)).as_int() ?? 0
+            if let body_field = envelope.get("body") {
+              if let text = body_field.as_str() {
+                if let note = json::parse(text) {
+                  stats.last_note = (note.get("id") ?? json::int(0)).as_int() ?? 0
+                  let title = (note.get("title") ?? json::str("")).as_str() ?? ""
+                  if title != "" {
+                    order = f"{order}{title}|"
+                  }
+                }
+              }
+            }
+          } else {
+            stats.failed += 1
+          }
+        }
+      }
+      Reply::Timeout => { stats.timed_out += 1 }
+      Reply::Cancelled => { stats.cancelled += 1 }
+      _ => { stats.failed += 1 }
+    }
+  }
+
+  on status -> SessionStatus => SessionStatus {
+    busy: (if lane_a != null { 1 } else { 0 }) + (if lane_b != null { 1 } else { 0 }),
+    completed: stats.completed,
+    timed_out: stats.timed_out,
+    cancelled: stats.cancelled,
+    stale: stats.stale,
+    failed: stats.failed,
+    last_status: stats.last_status,
+    last_note: stats.last_note,
+  }
+
+  on order -> str => order
+}

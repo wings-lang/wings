@@ -250,10 +250,15 @@ impl Shared {
                 .transpose()?;
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
+            let grant = self
+                .default_capability_grant
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
             Ok::<_, String>((
                 Actor {
                     mailbox: ActorMailbox::new(shared_mailbox),
-                    capability_grant: None,
+                    capability_grant: Some(Box::new(grant)),
                     termination,
                     charge_bytes,
                     stopping: false,
