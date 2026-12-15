@@ -78,6 +78,8 @@ post agent/1/result '[101]'
 
 [房间操作](../examples/rooms.md)使用 `POST /rooms/<id>/<handler>`，[会话操作](../examples/agent.md)使用 `POST /agent/<id>/<handler>`。只有 `/agent/open` 的参数发生变化：只传会话 ID，网关填入回环笔记服务地址和 2500 毫秒超时。两个前缀均支持 `GET healthz` 和 `GET readyz`，不开放 VM 指标和故障记录。网关透传 VM 状态码，不重试写操作。等待 31 秒后返回 504 也不会撤销已提交的操作。
 
+网关为每个后端复用最多 128 条连接，保留最多 32 条空闲连接。收到完整响应后再转发。上游重定向、响应截断或正文超过 1 MiB 时返回 HTTP 502。
+
 ## 按请求 ID 查日志
 
 网关为每次 HTTP 调用生成新的 `X-Request-ID`，从响应头取值即可查询单次调用。通过会话 ID 和业务请求 ID 还能一起查到 Agent 的提交、重试和结果轮询：

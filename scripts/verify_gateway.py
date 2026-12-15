@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, ExitStack
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
@@ -89,6 +90,31 @@ def check_boundary(client):
         get(client, f'/{app}/faults', 404)
         if get(client, f'/{app}/readyz') != {'ready': True}:
             raise AssertionError(f'{app} is not ready')
+
+
+def check_upstream_failures(parent, token):
+    replies = iter([b'302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n',
+                    b'200 OK\r\nContent-Length: 42\r\n\r\n{}',
+                    b'200 OK\r\nContent-Length: 1048577\r\n\r\n',
+                    b'200 OK\r\nContent-Length: 11\r\n\r\n{"ok":true}'])
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.wfile.write(b'HTTP/1.1 ' + next(replies))
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as server, ExitStack() as stack:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        stack.callback(worker.join, 2)
+        stack.callback(server.shutdown)
+        backend = f'127.0.0.1:{server.server_port}'
+        address = stack.enter_context(gateway(backend, backend, f'http://{backend}', token, parent / 'errors.jsonl'))
+        client = stack.enter_context(closing(Client(address, token)))
+        for _ in range(3):
+            if get(client, '/rooms/readyz', 502) != {'error': 'backend_unavailable'}:
+                raise AssertionError('expected rejection of invalid upstream response')
+        if get(client, '/rooms/readyz') != {'ok': True}:
+            raise AssertionError('gateway did not recover after a bad upstream response')
 
 
 def check_logs(log, token, responses, joined):
@@ -177,6 +203,7 @@ def workload(address, token, clients, rounds):
 
 def verify(vm, parent, clients=2, rounds=1):
     token = secrets.token_hex(32)
+    check_upstream_failures(parent, token)
     store = parent / 'journal'
     store.mkdir()
     log = parent / 'access.jsonl'
