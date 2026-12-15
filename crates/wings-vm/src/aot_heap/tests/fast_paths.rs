@@ -3,6 +3,40 @@ use crate::message_values::{TypedBuffer, TypedValue};
 use std::sync::atomic::AtomicU32;
 use wings_abi::{HEAP_CONCAT_BYTES, HEAP_MAP_CONTAINS, HEAP_MAP_EMPTY, HEAP_MAP_GET, HEAP_MAP_SET};
 
+#[test]
+fn json_payload_survives_collection_between_text_and_optional_record() {
+    use wings_abi::{HEAP_JSON_PARSE, RecordSchema, ValueType};
+
+    let (_, mut heap) = named_fixture(&[RecordSchema {
+        name: "$Opt$json".into(),
+        fields: vec![
+            ("present".into(), ValueType::Bool),
+            ("value".into(), ValueType::JsonRef),
+        ],
+    }]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    for _ in 0..14 {
+        unsafe { strings::allocate_short_string(&mut context, b"garbage") }.unwrap();
+    }
+    let input = unsafe { strings::allocate_short_string(&mut context, b"[42]") }.unwrap();
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: &input,
+        count: 1,
+    };
+    context.roots = &frame;
+    let (status, encoded) = unsafe { bytes(&mut context, HEAP_JSON_PARSE, [0, input as i64, 0]) };
+    assert_eq!(status, STATUS_OK);
+    assert!(std::ptr::eq(context.roots, &frame));
+    let optional = heap.heap.import_reference(encoded).unwrap();
+    let RecordValue::Ref(payload) = heap.heap.get(optional, 1).unwrap() else {
+        panic!("missing JSON payload");
+    };
+    assert_eq!(heap.heap.string_bytes(payload).unwrap(), b"[42]");
+}
+
 fn export_one(context: &mut ScalarContext, source: u64) -> TypedValue {
     let mut list = 0;
     assert_eq!(
