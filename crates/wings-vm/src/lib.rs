@@ -19,6 +19,7 @@ mod execution;
 mod heap;
 mod host_values;
 mod hostcall;
+mod http_io;
 mod ingress_requests;
 mod latency;
 mod lazy_table;
@@ -68,6 +69,7 @@ pub use hostcall::{
     CapabilityGrant, ClockCapability, HostCapability, HostCapabilityRegistry, HostcallContext,
     HostcallError, HostcallResponse, MAX_HOSTCALL_PAYLOAD_BYTES,
 };
+pub use http_io::{HTTP_IO_CAPABILITY, HttpIoCapability};
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
 pub use latency::HistogramSnapshot;
 pub use message_values::TypedListReply;

@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 
 import aot_support as aot
+import verify_agent
 import verify_rooms
 
 
@@ -154,6 +155,7 @@ def main():
             pass
         print(aot.command([runner, "--trusted", bundle, vm]).stdout.strip())
         verify_rooms.verify(compiler, vm, parent / "rooms")
+        verify_agent.verify(compiler, vm, parent / "agent")
         verify_executable(compiler, parent)
     print("AOT smoke passed; full AOT and performance acceptance were not run")
 

@@ -565,6 +565,19 @@ impl SchedulerHandle {
         Ok(())
     }
 
+    /// Widens the scheduler-wide default grant copied into every actor at
+    /// spawn or supervision restart. Actors already running keep their frozen
+    /// copy; use [`Self::grant_actor_capability`] for those. Per-actor grants
+    /// accumulate on top of the default.
+    pub fn grant_default_capability(&self, capability: &str) {
+        let mut grant = self
+            .shared
+            .default_capability_grant
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *grant = grant.clone().allow(capability);
+    }
+
     pub fn byte_state_snapshot(
         &self,
         pid: SchedulerPid,

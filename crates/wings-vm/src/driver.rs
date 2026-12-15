@@ -86,6 +86,7 @@ fn start(
             entry_instances,
             http_route,
             listen,
+            host_io,
         } => {
             serve(
                 &account,
@@ -99,6 +100,7 @@ fn start(
                 *entry_instances,
                 http_route.as_deref(),
                 *listen,
+                host_io,
             )?;
         }
     }
@@ -118,6 +120,7 @@ fn serve(
     entry_instances: usize,
     http_route: Option<&str>,
     listen: Option<cli_args::ListenEndpoint>,
+    host_io: &[String],
 ) -> Result<(), String> {
     let actor_cap = actors as u64;
     let app_limits = Resources {
@@ -162,10 +165,19 @@ fn serve(
         .manifest()
         .uses_heap
         .then_some(heap_records.unwrap_or(256));
+    let grants = |handle: &wings_vm::SchedulerHandle| {
+        for capability in host_io {
+            if capability == wings_vm::HTTP_IO_CAPABILITY {
+                handle.register_async_capability(std::sync::Arc::new(wings_vm::HttpIoCapability));
+            }
+            handle.grant_default_capability(capability);
+        }
+    };
     let Some(endpoint) = listen else {
         let scheduler = Scheduler::new(&app_tenant, config)?;
         let handle = scheduler.handle();
         handle.register_modules(&modules)?;
+        grants(&handle);
         let pid = match heap {
             Some(records) => handle.spawn_with_heap(entry_module, actor_limits, records)?,
             None => handle.spawn(entry_module, actor_limits)?,
@@ -175,6 +187,7 @@ fn serve(
     let mut supervisor =
         SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
     supervisor.handle().register_modules(&modules)?;
+    grants(&supervisor.handle());
     cli_serve::serve_network(
         endpoint,
         &app_tenant,
