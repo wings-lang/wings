@@ -36,6 +36,8 @@ post rooms/1/members '[]'
 
 三次查询的 `reply.int_list` 应依次为 `[7]`、`[]`、`[]`。不保证列表顺序。`create`、`join`、`leave` 的 `reply.string` 分别为 `created`、`joined`、`left`。重复操作分别返回 `exists`、`present`、`absent`，状态不变。找不到房间时返回 HTTP 404。
 
+房间在自己的 Actor 内复用不可变成员列表，成功加入或退出后失效。每次查询仍会标记房间活跃，并单独序列化当前列表。注册表不缓存回复，房间之间也不共享成员数据。
+
 ## 重连与回收
 
 在 `join` 后断开连接，再用新连接请求 `/rooms/1/members`。注册表按房间 ID 路由，与连接无关。断线不会移除成员，重复加入返回 `present`。

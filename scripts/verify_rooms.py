@@ -114,7 +114,9 @@ def check_rooms(address):
             expect(client, "/rooms/1/join", [user], "joined")
         expect(client, "/rooms/1/join", [33], "full")
         expect(client, "/rooms/1/members", [], range(1, 33))
+        expect(client, "/rooms/1/members", [], range(1, 33))
         expect(client, "/rooms/1/leave", [32], "left")
+        expect(client, "/rooms/1/members", [], range(1, 32))
         expect(client, "/rooms/1/join", [33], "joined")
         expect(client, "/rooms/1/members", [], [*range(1, 32), 33])
         for room in range(3, 129):

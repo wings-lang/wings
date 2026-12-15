@@ -8,7 +8,7 @@ const rooms = new Map();
 for (let id = 1; id <= roomCount; id++) {
   const users = new Map();
   for (let member = 7; member < 7 + memberCount; member++) users.set(member, true);
-  rooms.set(id, { users, touched: false });
+  rooms.set(id, { users, touched: false, roster: undefined });
 }
 
 const server = createServer((request, response) => {
@@ -31,9 +31,8 @@ const server = createServer((request, response) => {
     const room = route && rooms.get(Number(route[1]));
     if (request.method !== 'POST' || !room) return response.writeHead(404).end();
     room.touched = true;
-    const members = [];
-    for (const member of room.users.keys()) members.push(member);
-    response.end(JSON.stringify({ reply: { int_list: members } }) + '\n');
+    room.roster ??= Array.from(room.users.keys());
+    response.end(JSON.stringify({ reply: { int_list: room.roster } }) + '\n');
   });
 });
 server.listen(0, '127.0.0.1', () => {

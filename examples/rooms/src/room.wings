@@ -3,6 +3,7 @@ const IDLE_WINDOW = 5m
 
 pub actor Room {
   state users: map<int, bool> = #{}
+  state roster: [int] = []
   state touched = false
 
   on start(owner: pid) {
@@ -26,6 +27,7 @@ pub actor Room {
     if users.contains(user_id) { return "present" }
     if users.len() >= MAX_MEMBERS { return "full" }
     users = users.set(user_id, true)
+    roster = []
     "joined"
   }
 
@@ -34,15 +36,18 @@ pub actor Room {
     touched = true
     if !users.contains(user_id) { return "absent" }
     users = users.remove(user_id)
+    roster = []
     "left"
   }
 
   on members -> [int] {
     touched = true
+    if !roster.is_empty() { return roster }
     var result: [int] = []
     for (user_id, _) in users {
       result = [user_id, ..result]
     }
+    roster = result
     result
   }
 }

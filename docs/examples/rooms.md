@@ -36,6 +36,8 @@ post rooms/1/members '[]'
 
 The three `reply.int_list` values should be `[7]`, `[]`, and `[]`. Member order is unspecified. `create`, `join`, and `leave` return `created`, `joined`, and `left` in `reply.string`. Repeating them returns `exists`, `present`, and `absent` without changing state. An unknown room returns HTTP 404.
 
+Each room caches its immutable member list until a successful join or leave. Reads still mark the room active and serialize the current list for each response. The registry does not cache replies or share membership across actors.
+
 ## Reconnect and expire rooms
 
 Close the connection after `join`, then request `/rooms/1/members` on a new connection. The registry routes by room ID, not by socket. The membership survives a disconnect; joining again returns `present`.
