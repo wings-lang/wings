@@ -309,7 +309,11 @@ impl ReplyTable {
                 if fd >= 0 {
                     let byte: u8 = 1;
                     // SAFETY: the write end stays open until this counter drains; EAGAIN is ignored.
-                    let _ = unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) };
+                    while unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) } < 0 {
+                        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                            break;
+                        }
+                    }
                 }
                 self.reactor_wake_writers.fetch_sub(1, Ordering::SeqCst);
             }

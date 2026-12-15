@@ -50,6 +50,7 @@ pub(super) struct PendingResponse {
 
 pub(super) struct ReactorConn {
     pub(super) stream: TcpStream,
+    pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
     pub(super) account: ResourceAccount,
     _ticket: ActiveConnTicket,
     pub(super) buf_charge: Option<wings_vm::Reservation>,
@@ -83,6 +84,7 @@ impl ReactorConn {
     ) -> Self {
         Self {
             stream,
+            local_addr: std::cell::OnceCell::new(),
             account,
             _ticket: ticket,
             buf_charge: None,
@@ -197,7 +199,7 @@ impl ReactorConn {
                 Ok(n) => {
                     self.write_pos += n;
                     self.last_activity = Instant::now();
-                    self.write_progress_at = Some(Instant::now());
+                    self.write_progress_at = Some(self.last_activity);
                 }
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return true,
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -309,6 +311,7 @@ pub(super) fn run_reactor_shard(
     let mut handoff_batch: Vec<ReactorConn> = Vec::new();
     let mut rr_cursor: usize = 0;
     let mut last_idle_sweep = Instant::now();
+    let mut wake_ready = false;
 
     loop {
         if stop_flag.load(Ordering::Acquire)
@@ -322,7 +325,7 @@ pub(super) fn run_reactor_shard(
         }
         // Dekker order: drain pipe + clear pending flag BEFORE polling in-flight
         // requests and incoming handoff queue so concurrent publishes wake again.
-        if let Some(pipe) = reply_wake {
+        if let Some(pipe) = reply_wake.filter(|_| wake_ready) {
             pipe.drain_and_ack();
         }
         if let Some(rx) = handoff_rx {
@@ -356,10 +359,12 @@ pub(super) fn run_reactor_shard(
         poller.wait(wait_timeout, &mut events);
 
         let mut accept_ready = false;
+        wake_ready = events.is_empty();
         for ev in events.iter().copied() {
             match ev.token {
                 TOKEN_LISTENER => accept_ready = true,
-                TOKEN_REPLY_WAKE | TOKEN_SIGNAL_WAKE => {}
+                TOKEN_REPLY_WAKE => wake_ready = true,
+                TOKEN_SIGNAL_WAKE => {}
                 token => {
                     let Some((slot, conn)) = slab.get_mut_by_token(token) else {
                         continue;

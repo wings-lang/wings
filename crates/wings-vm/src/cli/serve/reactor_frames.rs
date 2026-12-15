@@ -196,7 +196,10 @@ pub(super) fn dispatch_http_frame(
     let path = raw_target.split('?').next().unwrap_or(raw_target);
     let is_get = method == "GET";
     let is_post = method == "POST";
-    let Ok(local_addr) = conn.stream.local_addr() else {
+    let Some(local_addr) = *conn
+        .local_addr
+        .get_or_init(|| conn.stream.local_addr().ok())
+    else {
         reject_http_header_request(
             conn,
             bufs,
@@ -442,6 +445,9 @@ pub(super) fn handle_readable(
                 conn.read_buf.extend_from_slice(&read_tmp[..n]);
                 if !conn.sync_buf_quota() {
                     return false;
+                }
+                if n < read_tmp.len() {
+                    break;
                 }
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => break,

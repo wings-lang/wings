@@ -72,7 +72,7 @@ impl<'a> ReplyWakePipe<'a> {
         let mut buf = [0u8; 64];
         loop {
             let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
+            if n < buf.len() as isize {
                 break;
             }
         }
