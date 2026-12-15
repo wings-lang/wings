@@ -610,6 +610,61 @@ fn retired_generation_never_wraps_and_old_publisher_cannot_finish_reused_slot() 
 
 #[cfg(unix)]
 #[test]
+fn prebound_replies_only_wake_the_current_shard_on_slot_reuse() {
+    use std::os::{fd::AsRawFd, unix::net::UnixDatagram};
+    let account = ResourceAccount::vm(Resources {
+        bytes: 16384,
+        requests: 1,
+        ..Resources::default()
+    });
+    let table = ReplyTable::new(&account, 1).unwrap();
+    let sockets = [0, 1].map(|shard| {
+        let (reader, writer) = UnixDatagram::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        writer.set_nonblocking(true).unwrap();
+        table.set_reactor_wake_fd_shard(shard, writer.as_raw_fd());
+        (reader, writer)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for shard in [1, 0, 1] {
+        for outcome in [
+            RequestOutcome::Reply(7),
+            RequestOutcome::Failed,
+            RequestOutcome::Cancelled,
+        ] {
+            let (mut request, publisher) = table
+                .start_on(deadline, &account, ValueType::Int, shard, None)
+                .unwrap();
+            match outcome {
+                RequestOutcome::Reply(value) => publisher.complete(value),
+                RequestOutcome::Failed => drop(publisher),
+                RequestOutcome::Cancelled => {
+                    request.cancel().unwrap();
+                    drop(publisher);
+                }
+                _ => unreachable!(),
+            }
+            for (index, (reader, _)) in sockets.iter().enumerate() {
+                if index == usize::from(shard) {
+                    assert_eq!(reader.recv(&mut [0]).unwrap(), 1);
+                    table.ack_reactor_wake_shard(index);
+                }
+                assert_eq!(
+                    reader.recv(&mut [0]).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+            }
+            assert_eq!(request.try_take().unwrap(), Some(outcome));
+            assert_eq!(account.used().requests, 0);
+        }
+    }
+    for shard in 0..sockets.len() {
+        table.set_reactor_wake_fd_shard(shard, -1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn non_scalar_finish_and_abandon_notify_reactor_wake_fd_immediately() {
     let limits = Resources {
         bytes: 16384,

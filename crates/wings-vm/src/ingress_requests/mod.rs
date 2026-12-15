@@ -65,7 +65,6 @@ impl Deref for AlignedWord {
 }
 
 pub const MAX_REACTOR_SHARDS: usize = 16;
-const NO_REACTOR_SHARD: u8 = u8::MAX;
 
 pub(crate) struct ReplyTable {
     slots: RequestTable<ReplySlot>,
@@ -217,7 +216,7 @@ impl ReplyTable {
             gen_phase: AtomicU64::new(pack_generation_phase(1, PHASE_PENDING)),
             has_waiter: AtomicBool::new(false),
             #[cfg(unix)]
-            reactor_shard: AtomicU8::new(NO_REACTOR_SHARD),
+            reactor_shard: AtomicU8::new(0),
             scalar_value: AtomicI64::new(0),
             deadline_ns: AtomicU64::new(0),
             state: UnsafeCell::new(SlotState {
@@ -322,26 +321,18 @@ impl ReplyTable {
 
     #[inline]
     fn notify_reactor_wake(&self, index: usize) {
-        // Paired with `bind_reactor_shard`'s `reactor_shard.store(SeqCst)`
-        // + `gen_phase.load(SeqCst)` Dekker handshake.
-        let shard = self.slots[index].reactor_shard.load(Ordering::SeqCst);
-        let target = if shard == NO_REACTOR_SHARD {
-            0
-        } else {
-            shard as usize
-        };
-        self.notify_reactor_shard(target);
+        self.notify_reactor_shard(self.slots[index].reactor_shard.load(Ordering::Relaxed) as usize);
     }
 
     #[inline]
-    fn notify_slot_after_seqcst(&self, index: usize) {
+    fn notify_slot_after_seqcst(&self, index: usize, shard: u8) {
         // Paired with the waiter's `has_waiter.store(true, SeqCst)` followed by
         // `phase.load(SeqCst)`: after a `SeqCst` phase store/CAS, a `SeqCst`
         // load of `has_waiter` completes the Dekker pair without an extra fence.
         if self.slots[index].has_waiter.load(Ordering::SeqCst) {
             self.wake_slot_waiter(index);
         }
-        self.notify_reactor_wake(index);
+        self.notify_reactor_shard(usize::from(shard));
     }
 
     #[inline]
@@ -353,32 +344,23 @@ impl ReplyTable {
         self.notify_reactor_wake(index);
     }
 
+    #[cfg(test)]
     pub(crate) fn start(
         self: &Arc<Self>,
         deadline: Instant,
         account: &ResourceAccount,
         reply_type: ValueType,
     ) -> Result<(IngressRequest, ReplyPublisher), String> {
-        if !(self.account.same(account) || account.is_child_of(&self.account))
-            || !reply_type.is_supported_reply()
-        {
-            return Err(
-                "result table requires its owner or direct child and a supported reply".into(),
-            );
-        }
-        let charge = account.reserve(Resources {
-            requests: 1,
-            ..Resources::default()
-        })?;
-        self.start_with_charge(deadline, account, reply_type, charge)
+        self.start_on(deadline, account, reply_type, 0, None)
     }
 
-    pub(crate) fn start_with_charge(
+    pub(crate) fn start_on(
         self: &Arc<Self>,
         deadline: Instant,
         account: &ResourceAccount,
         reply_type: ValueType,
-        charge: Reservation,
+        shard: u8,
+        charge: Option<Reservation>,
     ) -> Result<(IngressRequest, ReplyPublisher), String> {
         if !(self.account.same(account) || account.is_child_of(&self.account))
             || !reply_type.is_supported_reply()
@@ -387,6 +369,14 @@ impl ReplyTable {
                 "result table requires its owner or direct child and a supported reply".into(),
             );
         }
+        debug_assert!(usize::from(shard) < MAX_REACTOR_SHARDS);
+        let charge = match charge {
+            Some(charge) => charge,
+            None => account.reserve(Resources {
+                requests: 1,
+                ..Resources::default()
+            })?,
+        };
         debug_assert!(charge.account().same(account) && charge.amount().requests == 1);
         let mut charge = Some(charge);
         while let Some(index) = self.claim_free_slot()? {
@@ -419,9 +409,7 @@ impl ReplyTable {
                 .deadline_ns
                 .store(self.encode_deadline(deadline), Ordering::Relaxed);
             #[cfg(unix)]
-            slot_ref
-                .reactor_shard
-                .store(NO_REACTOR_SHARD, Ordering::Relaxed);
+            slot_ref.reactor_shard.store(shard, Ordering::Relaxed);
             slot_ref.gen_phase.store(
                 pack_generation_phase(generation, PHASE_PENDING),
                 Ordering::Release,
@@ -476,12 +464,13 @@ impl ReplyTable {
                 )
                 .is_ok()
             {
+                let shard = slot_ref.reactor_shard.load(Ordering::Relaxed);
                 slot_ref.scalar_value.store(value, Ordering::Relaxed);
                 slot_ref.gen_phase.store(
                     pack_generation_phase(generation, PHASE_SCALAR_READY),
                     Ordering::SeqCst,
                 );
-                self.notify_slot_after_seqcst(index);
+                self.notify_slot_after_seqcst(index, shard);
                 return;
             }
         }
@@ -522,13 +511,10 @@ impl ReplyTable {
             });
         }
         pending.publisher = false;
-        // The slot lock validates the generation above, so packing the same
-        // generation here cannot regress a newer generation's word. Use
-        // `SeqCst` so `notify_reactor_wake`'s `SeqCst` load of `reactor_shard`
-        // completes the Dekker pair with `bind_reactor_shard`.
+        let shard = self.slots[index].reactor_shard.load(Ordering::Relaxed);
         self.slots[index].gen_phase.store(
             pack_generation_phase(generation, PHASE_SLOW_READY),
-            Ordering::SeqCst,
+            Ordering::Release,
         );
         let thread = slot.waiter.take();
         self.slots[index].has_waiter.store(false, Ordering::Release);
@@ -541,7 +527,7 @@ impl ReplyTable {
         if let Some(thread) = thread {
             thread.unpark();
         }
-        self.notify_reactor_wake(index);
+        self.notify_reactor_shard(usize::from(shard));
     }
 }
 

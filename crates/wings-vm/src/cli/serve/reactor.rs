@@ -292,6 +292,7 @@ pub(super) fn run_reactor_shard(
     adapter: &cli::Adapter,
     reply_wake: Option<&ReplyWakePipe<'_>>,
 ) -> Result<(), String> {
+    let handle = &handle.for_reactor_shard(shard)?;
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
         poller.register_fixed(l.as_raw_fd(), TOKEN_LISTENER);
@@ -337,7 +338,6 @@ pub(super) fn run_reactor_shard(
             }
         }
         poll_pending_requests(
-            shard,
             protocol,
             adapter,
             entry,
@@ -378,7 +378,7 @@ pub(super) fn run_reactor_shard(
                             && conn.has_unconsumed_read()
                         {
                             alive = drain_buffered_frames(
-                                shard, protocol, conn, adapter, entry, handle, max_steps, &mut bufs,
+                                protocol, conn, adapter, entry, handle, max_steps, &mut bufs,
                             );
                         }
                         if alive
@@ -394,7 +394,6 @@ pub(super) fn run_reactor_shard(
                             conn.mute_read_while_pending = true;
                         } else if !conn.close_after_write && !conn.has_write_pending() {
                             alive = handle_readable(
-                                shard,
                                 protocol,
                                 conn,
                                 &mut read_tmp,
@@ -480,7 +479,6 @@ pub(super) fn run_reactor_shard(
             pipe.drain_and_ack();
         }
         poll_pending_requests(
-            shard,
             protocol,
             adapter,
             entry,
@@ -524,7 +522,6 @@ pub(super) fn run_reactor_shard(
 
 #[allow(clippy::too_many_arguments)]
 fn poll_pending_requests(
-    shard: u8,
     protocol: ServeProtocol,
     adapter: &cli::Adapter,
     entry: Option<ShardEntry<'_>>,
@@ -549,7 +546,7 @@ fn poll_pending_requests(
             pending_slots.swap_remove(i);
             continue;
         };
-        match pending.poll(now, shard, entry, conn, adapter, handle, max_steps, bufs) {
+        match pending.poll(now, entry, conn, adapter, handle, max_steps, bufs) {
             Ok(false) => {
                 conn.pending = Some(pending);
                 i += 1;
@@ -571,9 +568,7 @@ fn poll_pending_requests(
             && !conn.close_after_write
             && conn.has_unconsumed_read()
         {
-            alive = drain_buffered_frames(
-                shard, protocol, conn, adapter, entry, handle, max_steps, bufs,
-            );
+            alive = drain_buffered_frames(protocol, conn, adapter, entry, handle, max_steps, bufs);
         }
         if alive && conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {
             alive = false;

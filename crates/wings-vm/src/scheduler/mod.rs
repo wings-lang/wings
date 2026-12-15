@@ -42,6 +42,7 @@ mod yields;
 
 pub use cpu::SchedulerWorkerCpu;
 use envelope::*;
+pub use handle::SchedulerHandle;
 pub use handler_latency::HandlerLatencySnapshot;
 pub use locks::{
     SchedulerContentionMetrics, SchedulerContentionStatistics, SchedulerLockMetrics,
@@ -189,11 +190,6 @@ pub struct Scheduler {
     threads: Vec<JoinHandle<()>>,
     _shared_timer: crate::timer::SharedDeadlineTimer,
     _threads_charge: Reservation,
-}
-
-#[derive(Clone)]
-pub struct SchedulerHandle {
-    shared: Arc<Shared>,
 }
 
 pub(crate) struct Shared {
@@ -496,7 +492,7 @@ impl Scheduler {
         });
         let shared_timer = crate::timer::SharedDeadlineTimer::new(tenant, config.workers)?;
         let mut scheduler = Self {
-            handle: SchedulerHandle { shared },
+            handle: SchedulerHandle::new(shared),
             threads: Vec::new(),
             _shared_timer: shared_timer,
             _threads_charge: threads_charge,

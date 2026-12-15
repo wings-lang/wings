@@ -233,11 +233,12 @@ impl SchedulerHandle {
                             Ok(charges) => charges,
                             Err(err) => return Some(Err(String::from(err))),
                         };
-                    let (request, publisher) = match self.shared.replies.start_with_charge(
+                    let (request, publisher) = match self.shared.replies.start_on(
                         deadline,
                         &mailbox.inner.account,
                         reply_type,
-                        request_charge,
+                        self.reply_shard,
+                        Some(request_charge),
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -349,18 +350,19 @@ impl SchedulerHandle {
                 envelope.discard(actor.account(), &self.shared.replies);
                 return Err("request requires a reply handler".into());
             };
-            let (request, publisher) =
-                match self
-                    .shared
-                    .replies
-                    .start(deadline, actor.account(), reply_type)
-                {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        envelope.discard(actor.account(), &self.shared.replies);
-                        return Err(err);
-                    }
-                };
+            let (request, publisher) = match self.shared.replies.start_on(
+                deadline,
+                actor.account(),
+                reply_type,
+                self.reply_shard,
+                None,
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    envelope.discard(actor.account(), &self.shared.replies);
+                    return Err(err);
+                }
+            };
             envelope.reply = Reply::external(publisher);
             Some(request)
         } else {
