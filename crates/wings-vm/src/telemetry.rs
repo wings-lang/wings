@@ -36,6 +36,7 @@ pub struct SchedulerLatencies {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SchedulerMetrics {
+    pub reactor_wake_writes: u64,
     pub workers: usize,
     pub draining: bool,
     pub closed: bool,
@@ -69,6 +70,12 @@ impl SchedulerMetrics {
         let mut out = String::with_capacity(1024);
         let _ = writeln!(out, "# TYPE wings_vm_workers gauge");
         let _ = writeln!(out, "wings_vm_workers {}", self.workers);
+        let _ = writeln!(out, "# TYPE wings_vm_reactor_wake_writes_total counter");
+        let _ = writeln!(
+            out,
+            "wings_vm_reactor_wake_writes_total {}",
+            self.reactor_wake_writes
+        );
         let _ = writeln!(out, "# TYPE wings_vm_draining gauge");
         let _ = writeln!(out, "wings_vm_draining {}", u8::from(self.draining));
         let _ = writeln!(out, "# TYPE wings_vm_closed gauge");
@@ -299,6 +306,7 @@ mod tests {
     #[test]
     fn prometheus_text_includes_core_gauges_and_counters() {
         let metrics = SchedulerMetrics {
+            reactor_wake_writes: 2,
             workers: 4,
             draining: false,
             closed: false,
@@ -330,6 +338,7 @@ mod tests {
             process_rss_bytes: Some(4096),
         };
         let text = metrics.to_prometheus_text();
+        assert!(text.contains("wings_vm_reactor_wake_writes_total 2\n"));
         assert!(text.contains("wings_vm_workers 4"));
         assert!(text.contains("wings_vm_completed_messages_total 100"));
         assert!(text.contains("wings_vm_rejected_messages_total 3"));

@@ -99,6 +99,12 @@ impl SchedulerHandle {
         self.shared.replies.ack_reactor_wake_shard(shard);
     }
 
+    pub fn arm_reactor_wait(&self) -> bool {
+        self.shared
+            .replies
+            .arm_reactor_wait(self.reply_shard as usize)
+    }
+
     pub fn register_modules(&self, modules: &[ScalarModule]) -> Result<(), String> {
         if modules.is_empty() || modules.len() > wings_artifact::MAX_BUNDLE_ACTORS {
             return Err("scheduler module registry requires 1..=32 modules".into());

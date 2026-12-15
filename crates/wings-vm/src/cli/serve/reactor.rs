@@ -8,6 +8,7 @@ use super::poller::{
     TOKEN_SIGNAL_WAKE,
 };
 use super::reactor_frames::{drain_buffered_frames, handle_readable};
+use super::reactor_pool::reply_wait_timeout;
 use super::reactor_pool::{ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections};
 use super::*;
 
@@ -315,6 +316,9 @@ pub(super) fn run_reactor_shard(
     let mut wake_ready = false;
 
     loop {
+        if let Some(pipe) = reply_wake {
+            pipe.begin_poll(wake_ready);
+        }
         if stop_flag.load(Ordering::Acquire)
             || shard_stop.load(Ordering::Acquire)
             || handle.is_draining()
@@ -323,11 +327,6 @@ pub(super) fn run_reactor_shard(
         }
         if let (Some(entry), Some(supervisor)) = (entry, supervisor.as_deref_mut()) {
             entry.refresh(supervisor);
-        }
-        // Dekker order: drain pipe + clear pending flag BEFORE polling in-flight
-        // requests and incoming handoff queue so concurrent publishes wake again.
-        if let Some(pipe) = reply_wake.filter(|_| wake_ready) {
-            pipe.drain_and_ack();
         }
         if let Some(rx) = handoff_rx {
             rx.drain_into(&mut handoff_batch);
@@ -351,15 +350,19 @@ pub(super) fn run_reactor_shard(
         );
         bufs.shrink_if_oversized();
 
-        let wait_timeout = if !pending_slots.is_empty() && reply_wake.is_none() {
-            Duration::from_millis(1)
-        } else {
-            Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64)
-        };
+        let wait_timeout = reply_wait_timeout(
+            handle,
+            reply_wake.is_some(),
+            !pending_slots.is_empty(),
+            Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64),
+        );
         poller.wait(wait_timeout, &mut events);
 
         let mut accept_ready = false;
-        wake_ready = events.is_empty();
+        wake_ready = events.is_empty() && !wait_timeout.is_zero();
+        if let Some(pipe) = reply_wake {
+            handle.ack_reply_wake_shard(pipe.shard);
+        }
         for ev in events.iter().copied() {
             match ev.token {
                 TOKEN_LISTENER => accept_ready = true,
@@ -476,7 +479,7 @@ pub(super) fn run_reactor_shard(
     let deadline = Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
     while !slab.is_empty() && Instant::now() < deadline {
         if let Some(pipe) = reply_wake {
-            pipe.drain_and_ack();
+            pipe.begin_poll(true);
         }
         poll_pending_requests(
             protocol,
@@ -508,11 +511,12 @@ pub(super) fn run_reactor_shard(
         if !slab.is_empty() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if !remaining.is_zero() {
-                let wait_timeout = if !pending_slots.is_empty() && reply_wake.is_none() {
-                    remaining.min(Duration::from_millis(1))
-                } else {
-                    remaining.min(Duration::from_millis(10))
-                };
+                let wait_timeout = reply_wait_timeout(
+                    handle,
+                    reply_wake.is_some(),
+                    !pending_slots.is_empty(),
+                    remaining.min(Duration::from_millis(10)),
+                );
                 poller.wait(wait_timeout, &mut events);
             }
         }

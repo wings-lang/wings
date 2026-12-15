@@ -459,6 +459,7 @@ impl SchedulerHandle {
         let alloc = crate::global_allocator_stats();
         let rss = crate::sample_process_memory().map(|m| m.resident_bytes);
         crate::SchedulerMetrics {
+            reactor_wake_writes: self.shared.replies.wake_writes(),
             workers: self.shared.run_queues.worker_count(),
             draining: self.shared.run_queues.draining.load(Ordering::Acquire),
             closed,

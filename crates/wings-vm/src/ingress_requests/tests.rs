@@ -648,6 +648,7 @@ fn prebound_replies_only_wake_the_current_shard_on_slot_reuse() {
                 if index == usize::from(shard) {
                     assert_eq!(reader.recv(&mut [0]).unwrap(), 1);
                     table.ack_reactor_wake_shard(index);
+                    assert!(table.arm_reactor_wait(index));
                 }
                 assert_eq!(
                     reader.recv(&mut [0]).unwrap_err().kind(),
@@ -701,6 +702,7 @@ fn non_scalar_finish_and_abandon_notify_reactor_wake_fd_immediately() {
         1
     );
     table.ack_reactor_wake_shard(0);
+    assert!(table.arm_reactor_wait(0));
     assert!(matches!(
         req1.try_take().unwrap(),
         Some(RequestOutcome::ReplyList(_))
@@ -722,6 +724,11 @@ fn non_scalar_finish_and_abandon_notify_reactor_wake_fd_immediately() {
     );
     table.ack_reactor_wake_shard(0);
     assert_eq!(req2.try_take().unwrap(), Some(RequestOutcome::Failed));
+    table.notify_reactor_shard(0);
+    assert!(!table.arm_reactor_wait(0));
+    assert_eq!(table.wake_writes(), 2);
+    table.ack_reactor_wake_shard(0);
+    assert!(table.arm_reactor_wait(0));
 
     table.set_reactor_wake_fd_shard(0, -1);
     unsafe {
