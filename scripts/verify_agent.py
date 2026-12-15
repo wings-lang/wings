@@ -6,6 +6,7 @@ out-of-order reply correlation, CRUD round trips, timeouts, cancellation and
 the progress of a sibling session, restart recovery and request deduplication.
 """
 
+import argparse
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -130,11 +131,11 @@ class NotesHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def notes_service():
+def notes_service(port=0):
     NotesHandler.committed.clear()
     NotesHandler.release.clear()
     NotesHandler.calls.clear()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), NotesHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), NotesHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -333,5 +334,16 @@ def verify(compiler, vm, bundle):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="wings-agent-") as temporary:
-        verify(aot.COMPILER, aot.VM, Path(temporary) / "agent")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--notes-port", type=int, help="only serve the loopback notes test fixture on this port")
+    arguments = parser.parse_args()
+    if arguments.notes_port is not None:
+        with notes_service(arguments.notes_port) as service:
+            print(service, flush=True)
+            try:
+                threading.Event().wait()
+            except KeyboardInterrupt:
+                pass
+    else:
+        with tempfile.TemporaryDirectory(prefix="wings-agent-") as temporary:
+            verify(aot.COMPILER, aot.VM, Path(temporary) / "agent")

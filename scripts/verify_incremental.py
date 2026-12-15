@@ -119,7 +119,8 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             python = True
             if filename == "scripts/verify_file_sizes.py":
                 file_sizes = True
-            if filename in {"scripts/verify_smoke.py", "scripts/verify_rooms.py", "scripts/verify_agent.py", "scripts/aot_support.py"}:
+            if filename in {"scripts/verify_smoke.py", "scripts/verify_rooms.py", "scripts/verify_agent.py",
+                            "scripts/verify_gateway.py", "scripts/aot_support.py"}:
                 seeds.update({"wings-compile", "wings-vm"} & graph.keys())
                 smoke = True
         elif filename.startswith(("docs/", "site/")) or filename in {"README.md", "README.zh-CN.md"}:
@@ -225,8 +226,11 @@ def execution_context(plan):
         tools.append([*shlex.split(os.environ.get("CXX", "c++")), "--version"])
     if aot_smoke:
         tools.append([os.environ.get("CC", "cc"), "--version"])
-    if any(task["name"] == "site" for task in plan["tasks"]):
-        tools.extend([["node", "--version"], ["npm", "--version"]])
+    site = any(task["name"] == "site" for task in plan["tasks"])
+    if aot_smoke or site:
+        tools.append(["node", "--version"])
+    if site:
+        tools.append(["npm", "--version"])
     configuration = []
     for folder in (ROOT, *ROOT.parents, Path.home() / ".cargo"):
         for filename in ("config", "config.toml"):

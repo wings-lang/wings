@@ -16,10 +16,8 @@ curl -s http://127.0.0.1:8080/faults
 
 Each histogram also reports its exact maximum as `<name>_max`. `SchedulerMetrics.handlers` and `wings_vm_handler_execution_seconds{actor,handler}` give the sampled execution time per actor handler as a count, sum and maximum (about one call in 64, so divide nothing: the mean is `sum / count`). Optional lock contention observation supports power-of-two timing sampling (`SchedulerConfig::lock_statistics_sample_stride`) to skip `Instant::now()` on unsampled acquisitions. Managed actor faults also append structured `FaultReport` records into a bounded 64-entry ring buffer (`recent_faults()` / `drain_faults()`).
 
-`wings-vm serve --http` exposes `GET /healthz` (`503` while draining), `GET /metrics`, `GET /metrics/prometheus`, and `GET /faults`.
+`wings-vm serve --http` exposes `GET /healthz` (`503` while draining), [`GET /readyz`](serve.md), `GET /metrics`, `GET /metrics/prometheus`, and `GET /faults`. To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md).
 
 ## Graceful drain
 
 Stops accepting new host messages and waits up to the supplied timeout for active handlers, queued messages, timers, pending actor requests and ready monitor notifications. Watches of still-live actors do not delay shutdown. Embedders should quiesce submissions that raced with `begin_drain` before calling `drain`. A timed-out drain reports the remaining work rather than cancelling it. On `SIGTERM` or `SIGINT`, TCP/HTTP `serve` drains connections, gives the scheduler up to another 250 ms, and logs an incomplete drain before closing the scheduler.
-
-> TODO: entry actor readiness and automatic replacement. Until then, probe an application handler separately from `/healthz`.
