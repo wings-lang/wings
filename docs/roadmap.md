@@ -10,14 +10,14 @@ Wings is in its `0.0.x` early stage with **zero legacy compatibility baggage**: 
 
 ## Developer Preview Plan (M4)
 
-[Wings Rooms](examples/rooms.md) covers isolation and routing in `0.0.5` and session lifecycle and entry restart in `0.0.6`. The next milestones use an [AI agent session orchestrator](examples/agent.md) to exercise asynchronous I/O and state recovery. These source milestones do not imply publication to crates.io.
+[Wings Rooms](examples/rooms.md) covers isolation and routing in `0.0.5` and session lifecycle and entry restart in `0.0.6`. The [AI agent session orchestrator](examples/agent.md) exercises asynchronous I/O in `0.0.7` and state recovery in `0.0.8`. These source milestones do not imply publication to crates.io.
 
 | Target version | Focus | Acceptance criteria |
 |---|---|---|
 | `0.0.5` | First application (implemented) | HTTP smoke tests cover creating, joining and leaving rooms, listing members, and isolating state between rooms. |
 | `0.0.6` | Application reliability (implemented) | Reconnecting clients reach their original live room by ID. Idle rooms release actor slots, full mailboxes return HTTP 503, and `/readyz` reflects bounded entry restarts. |
 | `0.0.7` | Asynchronous external I/O (implemented) | The AI agent calls a real HTTP service through an asynchronous host capability, encodes and decodes JSON, correlates replies with requests, and handles timeouts and cancellation. |
-| `0.0.8` | State recovery | Applications restore state from snapshots and events after a process restart. Retrying a request does not repeat a completed operation. |
+| `0.0.8` | State recovery (implemented) | Reopening an agent session after a process restart restores its snapshot and subsequent events. Retrying a completed request ID does not repeat the operation. |
 | `0.0.9` | Application testing and deployment | Both projects support gateway deployment, log lookup by request ID, and repeatable end-to-end and workload tests. |
 | `0.0.10` | Developer preview | At least two complete, runnable real-world applications |
 

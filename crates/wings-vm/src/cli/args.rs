@@ -12,7 +12,7 @@ macro_rules! serve_usage {
             " [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>",
-            " [--http-route <lookup:Actor:handler,...>] [--host-io io.http,...]]"
+            " [--http-route <lookup:Actor:handler,...>]] [--host-io io.http] [--journal-dir <directory>]"
         )
     };
 }
@@ -21,7 +21,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 21;
+const MAX_ARGUMENTS: usize = 25;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -77,6 +77,7 @@ pub enum Command {
         http_route: Option<String>,
         listen: Option<ListenEndpoint>,
         host_io: Vec<String>,
+        journal_dir: Option<OsString>,
     },
 }
 
@@ -131,6 +132,7 @@ impl Startup {
             let mut http_route = None;
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
+            let mut journal_dir = None;
             for option in options.chunks_exact(2) {
                 match option[0] {
                     b"--max-steps" if steps.is_none() => {
@@ -196,6 +198,11 @@ impl Startup {
                             .ok_or("--http must be an <ip:port> socket address")?;
                         listen = Some(ListenEndpoint::Http(addr));
                     }
+                    b"--journal-dir"
+                        if is_serve && journal_dir.is_none() && !option[1].is_empty() =>
+                    {
+                        journal_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
+                    }
                     b"--host-io" if is_serve => {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "--host-io requires a UTF-8 capability list")?;
@@ -245,6 +252,7 @@ impl Startup {
                     http_route,
                     listen,
                     host_io,
+                    journal_dir,
                 }
             } else {
                 Command::Run {

@@ -115,7 +115,19 @@ unsafe fn write_opt(
     let layout = unsafe { heap_ref(pointer) }
         .heap
         .layout_for_index(named.layout_index);
-    unsafe { allocate_managed(context, layout, &values) }
+    let RecordValue::Ref(payload) = value_slot else {
+        return unsafe { allocate_managed(context, layout, &values) };
+    };
+    let slot = payload.encoded();
+    let frame = ShadowFrame {
+        previous: context.roots,
+        slots: &slot,
+        count: 1,
+    };
+    context.roots = &frame;
+    let result = unsafe { allocate_managed(context, layout, &values) };
+    context.roots = frame.previous;
+    result
 }
 
 enum OptPayload<'a> {

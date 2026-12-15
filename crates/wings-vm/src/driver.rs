@@ -87,6 +87,7 @@ fn start(
             http_route,
             listen,
             host_io,
+            journal_dir,
         } => {
             serve(
                 &account,
@@ -101,6 +102,7 @@ fn start(
                 http_route.as_deref(),
                 *listen,
                 host_io,
+                journal_dir.as_deref().map(Path::new),
             )?;
         }
     }
@@ -121,6 +123,7 @@ fn serve(
     http_route: Option<&str>,
     listen: Option<cli_args::ListenEndpoint>,
     host_io: &[String],
+    journal_dir: Option<&Path>,
 ) -> Result<(), String> {
     let actor_cap = actors as u64;
     let app_limits = Resources {
@@ -165,7 +168,15 @@ fn serve(
         .manifest()
         .uses_heap
         .then_some(heap_records.unwrap_or(256));
+    let journal = journal_dir
+        .map(wings_vm::JournalCapability::open)
+        .transpose()
+        .map_err(|error| format!("--journal-dir: {error}"))?;
     let grants = |handle: &wings_vm::SchedulerHandle| {
+        if let Some(journal) = journal {
+            handle.register_async_capability(std::sync::Arc::new(journal));
+            handle.grant_default_capability(wings_vm::JOURNAL_CAPABILITY);
+        }
         for capability in host_io {
             if capability == wings_vm::HTTP_IO_CAPABILITY {
                 handle.register_async_capability(std::sync::Arc::new(wings_vm::HttpIoCapability));
