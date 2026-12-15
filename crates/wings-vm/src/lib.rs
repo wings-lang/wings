@@ -21,6 +21,7 @@ mod host_values;
 mod hostcall;
 mod http_io;
 mod ingress_requests;
+mod journal;
 mod latency;
 mod lazy_table;
 mod message_values;
@@ -71,6 +72,7 @@ pub use hostcall::{
 };
 pub use http_io::{HTTP_IO_CAPABILITY, HttpIoCapability};
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
+pub use journal::{JOURNAL_CAPABILITY, JournalCapability};
 pub use latency::HistogramSnapshot;
 pub use message_values::TypedListReply;
 pub use module::{HandlerId, ScalarModule};

@@ -40,6 +40,10 @@ wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
 
 `stdio` 是长驻 JSON Lines 会话：畸形 JSON、非法或未知 handler、背压、超时及 handler 失败都会针对当前输入行返回一条 `{"error": ...}`，随后继续处理下一行；stdin/stdout I/O 故障和本地资源初始化失败仍会终止进程。
 
+## 本地存储
+
+使用 `--journal-dir DIR` 向所有 Actor 授予[本地日志访问权限](hostcall.md)。应用需显式加载快照并回放事件，参见 [AI Agent 会话](../examples/agent.md)。仅靠入口监督不会恢复业务数据。
+
 ## Reactor 路由
 
 - `wings-vm serve --trusted <dir> [--workers N] [--actors 1..=2097152] [--messages 1..=16384] [--requests 1..=16384] [--entry-instances 1..=workers] [--host-io io.http,...] [--tcp ADDR | --http ADDR]`：支持单模块或多 Actor 应用包（`bundle.json`），基于多 `Reactor` 分片池（按调度并发度扩展 `1..=16` 个原生 `kqueue` / `epoll` 事件循环、带代次标签的 Slab 连接表、读游标帧切分、借用切片的零分配 `JsonScratch` 竞技场解码、`O(pending)` 在途回复轮询（每个 Reactor 周期只读取一次时钟）与按分片定向的 `ReplyTable` 唤醒管道及 `sigaction` 自唤醒管道），内置有界连接与请求体限制，支持结构化 JSON 参数自动展开为具名 `struct` / `str` / `bytes` / `[int]` 消息并流式序列化具名记录回复。调度器 Actor 槽位表默认 `256` 槽（`--actors`，最高 `2,097,152`，并同步放大租户进程/字节/消息上限），入口邮箱默认 `256` 槽（`--messages`），全局在途请求表默认 `1024` 槽（`--requests`，Actor 级请求准入同步放大；请求表耗尽统一报告 `request_table_full`，HTTP 返回 503）。`--host-io io.http` 将内置的[异步 HTTP 能力](hostcall.md)注册到驱动池，并授权给之后派生的所有 Actor。`--entry-instances` 会启动多个入口 Actor，并将 Reactor 分片 `i` 永久绑定到实例 `i % count`，使 TCP/HTTP 入口可以利用多个调度 worker；各实例的 `state` 相互独立，因此该选项仅适用于无状态或可按分片划分的处理器，且不得超过 `--workers` 或 `--actors`。

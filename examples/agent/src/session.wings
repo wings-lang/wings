@@ -1,3 +1,5 @@
+import "./history" { Receipt, number, text, requests, receipt, intent, finish, completion, apply_event, recover, append }
+
 pub struct SessionStatus {
   busy: int,
   completed: int,
@@ -9,149 +11,207 @@ pub struct SessionStatus {
   last_note: int,
 }
 
-pub struct Stats {
-  completed: int,
-  timed_out: int,
-  cancelled: int,
-  stale: int,
-  failed: int,
-  last_status: int,
-  last_note: int,
+struct Config { stream: int, url: str, budget: int }
+struct Journal { phase: str, revision: int, writing: json, waiting: json }
+struct Lanes { first: json, second: json, result: str }
+
+fn reserve(lanes: Lanes, phase: str, view: json, event: json) -> Lanes {
+  if phase != "ready" { return Lanes { result: phase, ..lanes } }
+  let key = number(event, "key")
+  if key <= 0 { return Lanes { result: "invalid_id", ..lanes } }
+  if event.render().bytes().len() > 384 { return Lanes { result: "too_large", ..lanes } }
+  let command = event.get("command") ?? fail("missing command")
+  if number(lanes.first, "key") == key || number(lanes.second, "key") == key {
+    let current = if number(lanes.first, "key") == key { lanes.first } else { lanes.second }
+    let result = if (current.get("command") ?? json::null()) == command { "pending" } else { "conflict" }
+    return Lanes { result: result, ..lanes }
+  }
+  let index = requests(view)
+  if let entry = index.get(f"{key}") {
+    let result = if (entry.get("command") ?? json::null()) == command { text(entry, "outcome") } else { "conflict" }
+    return Lanes { result: result, ..lanes }
+  }
+  if lanes.first.len() != 0 && lanes.second.len() != 0 { return Lanes { result: "busy", ..lanes } }
+  let other = if lanes.first.len() != 0 { lanes.first } else { lanes.second }
+  let other_key = number(other, "key")
+  let reserved = if other_key != 0 && index.get(f"{other_key}") == null { 1 } else { 0 }
+  if index.len() + reserved >= 32 { return Lanes { result: "full", ..lanes } }
+  if lanes.first.len() == 0 { Lanes(event, lanes.second, "inflight") } else { Lanes(lanes.first, event, "inflight") }
 }
 
-pub actor Session(service: str, budget: int) {
-  state service_url = service
-  state timeout_ms = budget
+fn request_bytes(service: str, command: json) -> bytes {
+  let method = text(command, "method")
+  let note_id = number(command, "note")
+  let url = if method == "POST" { f"{service}/notes" } else { f"{service}/notes/{note_id}" }
+  var payload = json::object().set("method", json::str(method)).set("url", json::str(url))
+  if method == "POST" || method == "PUT" {
+    let note = json::object().set("title", json::str(text(command, "title")))
+    payload = payload.set("body", json::str(note.render()))
+  }
+  payload.render().bytes()
+}
+
+pub actor Session(stream: int, service: str, budget: int) {
+  state config = Config(stream, service, budget)
+  state journal = Journal("recovering", 0, json::object(), json::object())
+  state view = json::object()
+  state lanes = Lanes(json::object(), json::object(), "")
   state lane_a: req? = null
   state lane_b: req? = null
-  state stats = Stats { completed: 0, timed_out: 0, cancelled: 0, stale: 0, failed: 0, last_status: 0, last_note: 0 }
-  state order = ""
+  state stale = 0
 
-  fn request_bytes(method: str, target: str, body: str) -> bytes {
-    var payload = json::object().set("method", json::str(method)).set("url", json::str(target))
-    if body != "" {
-      payload = payload.set("body", json::str(body))
-    }
-    payload.render().bytes()
+  on start(owner: pid) {
+    owner.monitor(owner_down)
+    let query = json::object().set("stream", json::int(config.stream))
+    hostcall_async("io.journal", query.render().bytes(), 5s, then: loaded);
   }
 
-  on create(title: str) -> str {
-    if lane_a != null && lane_b != null { return "busy" }
-    let note = json::object().set("title", json::str(title))
-    let id = hostcall_async("io.http", request_bytes("POST", f"{service_url}/notes", note.render()), timeout_ms, then: http_done)
-    if lane_a == null {
-      lane_a = id
-    } else {
-      lane_b = id
+  on down owner_down(dead: pid, reason: ExitReason) { self.stop() }
+
+  on reply loaded(id: req, res: Reply<bytes>) {
+    journal.phase = "unavailable"
+    match res {
+      Reply::Ok(raw) => {
+        if let record = json::parse(raw.to_str()) {
+          view = recover(record)
+          journal.revision = number(record, "revision")
+          journal.phase = "ready"
+        }
+      }
+      _ => {}
     }
-    "inflight"
   }
 
-  on read(note_id: int) -> str {
-    if lane_a != null && lane_b != null { return "busy" }
-    let id = hostcall_async("io.http", request_bytes("GET", f"{service_url}/notes/{note_id}", ""), timeout_ms, then: http_done)
-    if lane_a == null {
-      lane_a = id
-    } else {
-      lane_b = id
-    }
-    "inflight"
+  on create(request_id: int, title: str) -> str {
+    if title.len() > 384 { return "too_large" }
+    let event = intent(request_id, "POST", 0, title)
+    lanes = reserve(lanes, journal.phase, view, event)
+    if lanes.result == "inflight" { self.tell(record(event)) }
+    lanes.result
   }
 
-  on update(note_id: int, title: str) -> str {
-    if lane_a != null && lane_b != null { return "busy" }
-    let note = json::object().set("title", json::str(title))
-    let id = hostcall_async("io.http", request_bytes("PUT", f"{service_url}/notes/{note_id}", note.render()), timeout_ms, then: http_done)
-    if lane_a == null {
-      lane_a = id
-    } else {
-      lane_b = id
-    }
-    "inflight"
+  on read(request_id: int, note_id: int) -> str {
+    let event = intent(request_id, "GET", note_id, "")
+    lanes = reserve(lanes, journal.phase, view, event)
+    if lanes.result == "inflight" { self.tell(record(event)) }
+    lanes.result
   }
 
-  on delete(note_id: int) -> str {
-    if lane_a != null && lane_b != null { return "busy" }
-    let id = hostcall_async("io.http", request_bytes("DELETE", f"{service_url}/notes/{note_id}", ""), timeout_ms, then: http_done)
-    if lane_a == null {
-      lane_a = id
-    } else {
-      lane_b = id
+  on update(request_id: int, note_id: int, title: str) -> str {
+    if title.len() > 384 { return "too_large" }
+    let event = intent(request_id, "PUT", note_id, title)
+    lanes = reserve(lanes, journal.phase, view, event)
+    if lanes.result == "inflight" { self.tell(record(event)) }
+    lanes.result
+  }
+
+  on delete(request_id: int, note_id: int) -> str {
+    let event = intent(request_id, "DELETE", note_id, "")
+    lanes = reserve(lanes, journal.phase, view, event)
+    if lanes.result == "inflight" { self.tell(record(event)) }
+    lanes.result
+  }
+
+  on record(event: json) {
+    if journal.phase == "ready" {
+      if journal.writing.len() == 0 {
+        journal.writing = event
+        hostcall_async("io.journal", append(config.stream, journal.revision, view, event), 5s, then: saved);
+      } else {
+        journal.waiting = event
+      }
     }
-    "inflight"
+  }
+
+  on reply saved(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(raw) => {
+        let event = journal.writing
+        view = apply_event(view, event)
+        journal.revision += 1
+        journal.writing = journal.waiting
+        journal.waiting = json::object()
+        if journal.writing.len() != 0 {
+          hostcall_async("io.journal", append(config.stream, journal.revision, view, journal.writing), 5s, then: saved);
+        }
+        let key = number(event, "key")
+        let first = number(lanes.first, "key") == key
+        if let command = event.get("command") {
+          let slot = if first { lanes.first } else { lanes.second }
+          if slot.get("cancel") != null {
+            self.tell(record(finish(key, "cancelled")))
+          } else {
+            let handle = hostcall_async("io.http", request_bytes(config.url, command), config.budget, then: http_done)
+            if first { lane_a = handle } else { lane_b = handle }
+          }
+        } else {
+          if first { lanes.first = json::object() } else { lanes.second = json::object() }
+        }
+      }
+      _ => { journal.phase = "unavailable" }
+    }
   }
 
   on cancel_inflight -> str {
-    var hit = false
-    if let id = lane_a {
-      id.cancel()
-      lane_a = null
-      hit = true
+    if lanes.first.len() == 0 && lanes.second.len() == 0 { return "idle" }
+    if lanes.first.len() != 0 {
+      lanes.first = lanes.first.set("cancel", json::bool(true))
+      if let id = lane_a { id.cancel() }
     }
-    if let id = lane_b {
-      id.cancel()
-      lane_b = null
-      hit = true
+    if lanes.second.len() != 0 {
+      lanes.second = lanes.second.set("cancel", json::bool(true))
+      if let id = lane_b { id.cancel() }
     }
-    if hit { "cancelling" } else { "idle" }
+    "cancelling"
   }
 
   on reply http_done(id: req, res: Reply<bytes>) {
-    var mine = false
+    var key = 0
     if let current = lane_a {
       if id == current {
         lane_a = null
-        mine = true
+        key = number(lanes.first, "key")
       }
     }
-    if !mine {
-      if let current = lane_b {
-        if id == current {
-          lane_b = null
-          mine = true
-        }
+    if let current = lane_b {
+      if id == current {
+        lane_b = null
+        key = number(lanes.second, "key")
       }
     }
-    match res {
-      Reply::Ok(raw) => {
-        if !mine {
-          stats.stale += 1
-        } else {
-          stats.completed += 1
-          if let envelope = json::parse(raw.to_str()) {
-            stats.last_status = (envelope.get("status") ?? json::int(0)).as_int() ?? 0
-            if let body_field = envelope.get("body") {
-              if let text = body_field.as_str() {
-                if let note = json::parse(text) {
-                  stats.last_note = (note.get("id") ?? json::int(0)).as_int() ?? 0
-                  let title = (note.get("title") ?? json::str("")).as_str() ?? ""
-                  if title != "" {
-                    order = f"{order}{title}|"
-                  }
-                }
-              }
-            }
-          } else {
-            stats.failed += 1
-          }
-        }
+    if key == 0 {
+      stale += 1
+    } else {
+      let event = match res {
+        Reply::Ok(raw) => completion(key, raw),
+        Reply::Timeout => finish(key, "timed_out"),
+        Reply::Cancelled => finish(key, "cancelled"),
+        _ => finish(key, "failed"),
       }
-      Reply::Timeout => { stats.timed_out += 1 }
-      Reply::Cancelled => { stats.cancelled += 1 }
-      _ => { stats.failed += 1 }
+      self.tell(record(event))
     }
+  }
+
+  on recovery -> str => journal.phase
+
+  on result(request_id: int) -> Receipt {
+    if journal.phase != "ready" { return Receipt(journal.phase, 0, 0) }
+    if request_id > 0 && (number(lanes.first, "key") == request_id || number(lanes.second, "key") == request_id) {
+      return Receipt("pending", 0, 0)
+    }
+    receipt(view, request_id)
   }
 
   on status -> SessionStatus => SessionStatus {
-    busy: (if lane_a != null { 1 } else { 0 }) + (if lane_b != null { 1 } else { 0 }),
-    completed: stats.completed,
-    timed_out: stats.timed_out,
-    cancelled: stats.cancelled,
-    stale: stats.stale,
-    failed: stats.failed,
-    last_status: stats.last_status,
-    last_note: stats.last_note,
+    busy: (if lanes.first.len() != 0 { 1 } else { 0 }) + (if lanes.second.len() != 0 { 1 } else { 0 }),
+    completed: number(view, "completed"),
+    timed_out: number(view, "timed_out"),
+    cancelled: number(view, "cancelled"),
+    stale: stale,
+    failed: number(view, "failed"),
+    last_status: number(view, "last_status"),
+    last_note: number(view, "last_note"),
   }
 
-  on order -> str => order
+  on order -> str => text(view, "order")
 }

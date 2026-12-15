@@ -13,9 +13,10 @@ Run these commands from the repository root. The service must expose a small CRU
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins
 target/debug/wings-compile build-app examples/agent -o target/agent
+mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
-  --host-io io.http --http 127.0.0.1:8080 \
-  --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order
+  --host-io io.http --journal-dir target/agent-journal --http 127.0.0.1:8080 \
+  --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
 
 Open a session against the service, then drive it by ID:
@@ -23,20 +24,37 @@ Open a session against the service, then drive it by ID:
 ```sh
 post() { curl -sS -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:8080/$1"; }
 post open '[1, "http://127.0.0.1:9000", 2500]'
-post sessions/1/create '["first note"]'
+post sessions/1/recovery '[]'
+```
+
+`opened` means the registry created a session. Wait for `recovery` to change from `recovering` to `ready` before submitting work or reading counters. Unknown sessions return HTTP 404.
+
+```sh
+post sessions/1/create '[101, "first note"]'
+post sessions/1/result '[101]'
 post sessions/1/status '[]'
 ```
 
-`create` returns `inflight` immediately; the result lands in `status` (`last_status`, `last_note`, counters) once the HTTP reply arrives. Unknown sessions return HTTP 404.
+`create` returns `inflight` on admission, not a durable acknowledgment. Poll `result` for the request's outcome, HTTP status and note ID. `status` shows session totals and the latest result. All four methods take a positive request ID first: `create(id, title)`, `read(id, note_id)`, `update(id, note_id, title)` and `delete(id, note_id)`.
+
+## Restart and retry
+
+Stop the VM, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
+
+The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. Each append after four events includes a snapshot of the previous state. [Recovery](../../examples/agent/src/history.wings) applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
+
+- `pending` means the request still occupies a lane. `missing` means the session has no record of it.
+- `uncertain` means recovery found an intent without an outcome. The upstream may have committed. Reconcile there before issuing a fresh ID. Timeouts, cancellations and failures also do not undo external effects. Retrying their IDs returns `timed_out`, `cancelled` or `failed` without resending.
+- `unavailable` blocks submissions after a journal error. Check the directory and restore damaged data before restarting. Keep the directory outside disposable build output for real deployments. Deleting it loses deduplication history.
 
 ## Correlate replies by request ID
 
-Asynchronous completions carry no context arguments, so the session keeps two in-flight lanes (`req?` state slots) and matches each completion's `id` against them with `==`. Only a matching `Ok` advances the result state; an unmatched one increments the `stale` counter instead of corrupting state. A third concurrent operation returns `busy` without faulting. Timeouts and `cancel_inflight` complete the lane as `Reply::Timeout`/`Reply::Cancelled` and free it, so the session accepts new work while the driver's late response is discarded internally. Slow replies can overtake fast ones: the `order` handler exposes the completion sequence (`beta|slow:alpha|`) as direct evidence of out-of-order correlation.
+The two `req?` slots correlate HTTP callbacks within a process. The client request ID survives restarts. HTTP calls can finish out of order (`order` can show `beta|slow:alpha|`), but journal writes are serialized. A third concurrent operation returns `busy`. `cancel_inflight` also covers requests still waiting for their intent to commit. The session releases a lane after recording the outcome. Unmatched callbacks only increment the process-local `stale` counter.
 
 ## Limits and tests
 
-Each session admits at most two in-flight operations and a per-session timeout budget passed to `open`. `io.http` speaks plain HTTP only: keep the upstream on loopback or behind a TLS-terminating proxy. The registry accepts 64 sessions by default.
+The registry accepts 64 sessions with IDs `1..=65535`. Each session retains 32 distinct requests, then returns `full` instead of evicting deduplication keys. The encoded intent must fit in 384 bytes (`too_large`); `order` omits response titles whose JSON strings exceed 384 bytes. `open` sets the HTTP timeout in milliseconds. Keep the plain HTTP service on loopback or behind a TLS-terminating proxy.
 
-Run `python3 scripts/verify_agent.py` after building the binaries to check out-of-order correlation, the CRUD round trip, timeouts, cancellation and sibling-session progress on temporary loopback ports. The verification service stalls requests whose title starts with `slow:` to make scheduling deterministic.
+Run `python3 scripts/verify_agent.py` after building the binaries. It checks CRUD, out-of-order replies, timeouts and cancellation on loopback, kills the VM after an upstream write, reopens sessions, counts upstream calls on retries and verifies that a corrupt journal affects only its own session.
 
 [Preview roadmap](../roadmap.md)

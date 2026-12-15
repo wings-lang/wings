@@ -13,9 +13,10 @@ order: 6
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins
 target/debug/wings-compile build-app examples/agent -o target/agent
+mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
-  --host-io io.http --http 127.0.0.1:8080 \
-  --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order
+  --host-io io.http --journal-dir target/agent-journal --http 127.0.0.1:8080 \
+  --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
 
 打开一个指向该服务的会话，然后按 ID 驱动：
@@ -23,20 +24,37 @@ target/debug/wings-vm serve --trusted target/agent --workers 2 \
 ```sh
 post() { curl -sS -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:8080/$1"; }
 post open '[1, "http://127.0.0.1:9000", 2500]'
-post sessions/1/create '["first note"]'
+post sessions/1/recovery '[]'
+```
+
+`opened` 表示注册表已创建会话。等 `recovery` 从 `recovering` 变成 `ready` 后再提交操作或读取计数器。未知会话返回 HTTP 404。
+
+```sh
+post sessions/1/create '[101, "first note"]'
+post sessions/1/result '[101]'
 post sessions/1/status '[]'
 ```
 
-`create` 立即返回 `inflight`；HTTP 响应到达后结果落在 `status`（`last_status`、`last_note` 与计数器）中。未知会话返回 HTTP 404。
+`create` 返回 `inflight` 只表示已接纳，不表示已落盘。轮询 `result` 可查该请求的结果、HTTP 状态码和笔记 ID。`status` 显示会话计数与最近一次结果。四个方法的首个参数都是正整数请求 ID：`create(id, title)`、`read(id, note_id)`、`update(id, note_id, title)` 和 `delete(id, note_id)`。
+
+## 重启与重试
+
+停止 VM，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
+
+会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](../../../examples/agent/src/history.wings)只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。
+
+- `pending` 表示请求仍占用通道。`missing` 表示会话没有该请求的记录。
+- `uncertain` 表示恢复时只找到意图，没有结果。上游可能已经执行，应先核对再决定是否使用新 ID。超时、取消和失败也不能撤销外部副作用。重试这些 ID 会返回 `timed_out`、`cancelled` 或 `failed`，不会重发。
+- 日志出错时会话进入 `unavailable`，拒绝提交。请检查目录，修复损坏的数据后再重启。实际部署时请将目录放在临时构建产物之外，删除目录会丢失去重记录。
 
 ## 按请求 ID 关联响应
 
-异步完成不携带上下文参数，因此会话保留两个在途泳道（`req?` 状态槽），用 `==` 将每个完成的 `id` 与之匹配。只有匹配的 `Ok` 才推进结果状态；不匹配的完成只增加 `stale` 计数而不污染状态。第三个并发操作返回 `busy` 而不会出错。超时与 `cancel_inflight` 以 `Reply::Timeout`/`Reply::Cancelled` 完成泳道并立即释放，会话可以接受新工作，驱动迟到的响应在内部被丢弃。慢响应可以反超快响应：`order` 处理器暴露完成顺序（`beta|slow:alpha|`），作为乱序关联的直接证据。
+两个 `req?` 状态槽用于关联进程内的 HTTP 回调，客户端请求 ID 则可跨重启使用。HTTP 请求可以乱序完成（`order` 可显示 `beta|slow:alpha|`），日志写入按顺序执行。第三个并发操作返回 `busy`。`cancel_inflight` 也会取消仍在等待意图落盘的请求。结果落盘后会话才释放通道。未匹配的回调只增加进程内的 `stale` 计数。
 
 ## 限制与测试
 
-每个会话最多接纳两个在途操作，超时预算由 `open` 按会话传入。`io.http` 只支持纯 HTTP：上游服务应放在回环地址或 TLS 终止代理之后。注册表默认接受 64 个会话。
+注册表接纳 64 个会话，ID 范围为 `1..=65535`。每个会话保留 32 个不同请求，之后返回 `full`，不淘汰去重记录。编码后的请求意图不得超过 384 字节（`too_large`）；`order` 忽略编码成 JSON 字符串后超过 384 字节的响应标题。`open` 设置 HTTP 超时毫秒数。纯 HTTP 上游服务应放在回环地址或 TLS 终止代理之后。
 
-构建二进制后运行 `python3 scripts/verify_agent.py`，在临时回环端口上检查乱序关联、CRUD 往返、超时、取消与兄弟会话的推进。验证服务会拖延标题以 `slow:` 开头的请求，使调度时序确定。
+构建二进制后运行 `python3 scripts/verify_agent.py`。脚本在回环地址检查 CRUD、乱序回复、超时和取消，在上游写入后强制终止 VM，重开会话并统计重试时的上游调用次数，最后确认损坏的日志只影响对应会话。
 
 [预览路线图](../roadmap.md)

@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ import aot_support as aot
 
 
 @contextmanager
-def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members"):
+def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", kill_on_exit=False):
     command = [vm] if bundle is None else [vm, "serve", "--trusted", bundle]
     command.extend(["--http", "127.0.0.1:0", "--workers", "2", "--requests", str(slots), *options])
     if route:
@@ -24,15 +25,18 @@ def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members"):
             address = aot.tcp_ready(child, timeout=10)["listening"].removeprefix("http://")
             yield address
         finally:
-            child.terminate()
+            if kill_on_exit:
+                child.kill()
+            else:
+                child.terminate()
             try:
                 _, errors = child.communicate(timeout=7)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
                 raise
-        if child.returncode:
-            raise AssertionError(f"Rooms exited with {child.returncode}: {errors!r}")
+        if child.returncode != (-signal.SIGKILL if kill_on_exit else 0):
+            raise AssertionError(f"VM exited with {child.returncode}: {errors!r}")
 
 
 def get(client, path, status=200):

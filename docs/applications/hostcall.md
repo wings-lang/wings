@@ -54,5 +54,17 @@ Rust hosts register implementations with `handle.register_async_capability(...)`
 
 The implementation is deliberately strict: only the `http` scheme (TLS is a deferred boundary — place the service on loopback or behind a terminating proxy), no redirects, no connection reuse, no custom headers, and response bodies must be valid UTF-8 within 48 KiB. `Connection: close` is always sent, so length-less responses are read to end-of-stream. Every stage checks the request's deadline and cancellation between 20 ms socket slices, matching the cooperative rules in the previous section.
 
-The [AI agent sessions](../examples/agent.md) example shows end-to-end usage.
+## Local journal: `io.journal`
+
+`serve --journal-dir DIR` registers and grants this asynchronous capability to all actors. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.http` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.
+
+Send JSON bytes with `hostcall_async`. Actors select a stream number (`1..=65535`), never a filesystem path.
+
+- Read `{"stream":1}`. A new stream returns `{"revision":0,"snapshot":null,"events":[]}`.
+- Append `{"stream":1,"expected":0,"event":{"delta":2}}`. The revision must match. A successful append increments it by one and replies with the bytes `ok`.
+- Compact and append `{"stream":1,"expected":1,"snapshot":{"total":2},"event":{"delta":3}}`. The snapshot describes revision 1. It replaces the previous snapshot and event list; the new event is the first one to replay. The application defines both formats and applies the events in order.
+
+Each record holds at most 32 events and 64 KiB of JSON including its envelope. An event must be non-null. The driver serializes updates, syncs a checksummed temporary file, renames it over the stream file and syncs the directory. A revision conflict, invalid file or exceeded limit fails the call. A lost acknowledgment or timeout does not establish whether the write committed. Reload before continuing. Do not delete stream files: a missing file means a new stream. This is local application storage, not a backup or an atomic transaction with an HTTP service.
+
+The [AI agent sessions](../examples/agent.md) example uses both capabilities.
 

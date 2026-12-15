@@ -54,5 +54,17 @@ Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可�
 
 实现刻意保持严格：仅支持 `http` 方案（TLS 是明确的延后边界——服务应放在回环地址或终止 TLS 的代理之后）、不支持重定向、不复用连接、不支持自定义请求头、响应正文必须是 48 KiB 内的合法 UTF-8。请求始终携带 `Connection: close`，因此无长度响应按连接关闭读取。每个阶段在 20 毫秒粒度之间检查请求的截止时间与取消标记，遵循上一节的协作规则。
 
-端到端用法见 [AI agent 会话](../examples/agent.md) 示例。
+## 本地日志：`io.journal`
+
+`serve --journal-dir DIR` 注册这项异步能力并授权给所有 Actor。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.http` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。
+
+通过 `hostcall_async` 发送 JSON 字节。Actor 只指定流编号（`1..=65535`），不传文件路径。
+
+- 读取 `{"stream":1}`。新流返回 `{"revision":0,"snapshot":null,"events":[]}`。
+- 追加 `{"stream":1,"expected":0,"event":{"delta":2}}`。版本必须匹配。成功后版本加一，返回字节 `ok`。
+- 压缩并追加 `{"stream":1,"expected":1,"snapshot":{"total":2},"event":{"delta":3}}`。快照表示版本 1 的状态，替换旧快照和事件列表；新事件是恢复时要回放的第一条事件。快照和事件的格式由应用定义，事件按顺序回放。
+
+每条记录最多保留 32 个事件，含外层字段的 JSON 不超过 64 KiB。事件不能是 `null`。驱动串行写入，先将带校验和的临时文件刷盘，再原子替换流文件并同步目录。版本冲突、文件损坏或超限会导致调用失败。丢失确认或超时不能说明写入是否生效，应重新读取后再继续。不要删除流文件，文件缺失表示新流。本地应用日志不能替代备份，也无法与外部 HTTP 服务组成原子事务。
+
+[AI Agent 会话](../examples/agent.md)示例组合使用了这两项能力。
 
