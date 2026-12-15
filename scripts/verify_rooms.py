@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from functools import partial
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -13,17 +14,17 @@ import time
 import aot_support as aot
 
 
-def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", kill_on_exit=False):
+def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", kill_on_exit=False, workers=2, cpu_limit=20):
     command = [vm] if bundle is None else [vm, "serve", "--trusted", bundle]
-    command.extend(["--http", "127.0.0.1:0", "--workers", "2", "--requests", str(slots), *options])
+    command.extend(["--http", "127.0.0.1:0", "--workers", str(workers), "--requests", str(slots), *options])
     if route:
         command.extend(["--http-route", route])
-    return http_server(command, kill_on_exit=kill_on_exit)
+    return http_server(command, kill_on_exit=kill_on_exit, cpu_limit=cpu_limit)
 
 
 @contextmanager
-def http_server(command, *, env=None, kill_on_exit=False):
-    with subprocess.Popen(command, cwd=aot.ROOT, env=env, start_new_session=True, preexec_fn=aot.limit_child,
+def http_server(command, *, env=None, kill_on_exit=False, cpu_limit=20, timing=None):
+    with subprocess.Popen(command, cwd=aot.ROOT, env=env, start_new_session=True, preexec_fn=partial(aot.limit_child, cpu_limit),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             address = aot.tcp_ready(child, timeout=10)["listening"].removeprefix("http://")
@@ -34,13 +35,15 @@ def http_server(command, *, env=None, kill_on_exit=False):
             else:
                 child.terminate()
             try:
-                _, errors = child.communicate(timeout=7)
+                output, errors = child.communicate(timeout=7)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
                 raise
         if child.returncode != (-signal.SIGKILL if kill_on_exit else 0):
             raise AssertionError(f"{command[0]} exited with {child.returncode}: {errors!r}")
+        if timing is not None:
+            timing.update(json.loads(output))
 
 
 def get(client, path, status=200):

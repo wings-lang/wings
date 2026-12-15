@@ -18,8 +18,8 @@ VM = TARGET / PROFILE / "wings-vm"
 TIMEOUT_SAMPLE = os.environ.get("WINGS_TIMEOUT_SAMPLE") == "1"
 
 
-def limit_child():
-    resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+def limit_child(cpu_limit=20):
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 

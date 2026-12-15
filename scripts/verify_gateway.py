@@ -25,11 +25,12 @@ OPERATION = 9007199254740993
 TITLE = 'private note for retry'
 
 
-def gateway(rooms, agent, service, token, log):
+def gateway(rooms, agent, service, token, log, *, timing=None, cpu_limit=20):
     environment = dict(os.environ, WINGS_GATEWAY_TOKEN=token, WINGS_ACCESS_LOG=str(log),
                        WINGS_GATEWAY_PORT='0', WINGS_ROOMS_PORT=str(urlsplit('//' + rooms).port),
                        WINGS_AGENT_PORT=str(urlsplit('//' + agent).port), WINGS_NOTES_PORT=str(urlsplit(service).port))
-    return http_server(['node', GATEWAY / 'server.mjs'], env=environment)
+    environment['WINGS_GATEWAY_TIMING'] = '1' if timing is not None else '0'
+    return http_server(['node', GATEWAY / 'server.mjs'], env=environment, cpu_limit=cpu_limit, timing=timing)
 
 
 class Client(HTTPConnection):
@@ -127,6 +128,8 @@ def check_logs(log, token, responses, joined):
         raise AssertionError('Expected one distinct log entry for each HTTP response')
     if any(row['duration_ms'] < 0 or not row['time'] for row in records):
         raise AssertionError('Invalid request timing')
+    if any(not 0 <= row.get('upstream_ms', -1) <= row['duration_ms'] for row in records if row['status'] == 200):
+        raise AssertionError('Invalid upstream timing')
     lookup = ['node', GATEWAY / 'lookup.mjs', log]
     match = json.loads(aot.command([*lookup, joined]).stdout)
     if (match['request_id'], match['app'], match['room_id'], match['handler']) != (joined, 'rooms', '1', 'join'):

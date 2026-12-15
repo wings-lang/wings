@@ -22,6 +22,9 @@ const backends = {
 };
 const notes = `http://127.0.0.1:${port('WINGS_NOTES_PORT', 9000)}`;
 const log = openSync(process.env.WINGS_ACCESS_LOG ?? 'access.jsonl', 'a', 0o600);
+const profile = process.env.WINGS_GATEWAY_TIMING === '1';
+let logWrites = 0;
+let logTime = 0;
 const maxConnections = 128;
 const upstreamPool = new Agent({ keepAlive: true, maxSockets: maxConnections, maxFreeSockets: 32 });
 const maxReplyBytes = 1 << 20;
@@ -68,6 +71,7 @@ function argumentsBody(raw, target, record) {
 }
 
 function relay(request, response, target, record, body, reject) {
+  const started = performance.now();
   const headers = { 'Content-Type': 'application/json', 'X-Request-ID': record.request_id };
   if (body !== undefined) headers['Content-Length'] = Buffer.byteLength(body);
   const upstream = sendRequest({
@@ -103,6 +107,7 @@ function relay(request, response, target, record, body, reject) {
       clearTimeout(deadline);
       if (!reply.complete) return failed();
       if (response.headersSent || response.destroyed) return;
+      record.upstream_ms = Math.round((performance.now() - started) * 1000) / 1000;
       response.statusCode = reply.statusCode;
       response.end(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size));
     });
@@ -154,11 +159,20 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHe
   response.once('close', () => {
     record.status = response.writableFinished ? response.statusCode : 499;
     record.duration_ms = Math.round((performance.now() - started) * 1000) / 1000;
-    writeSync(log, JSON.stringify(record) + '\n');
+    const line = JSON.stringify(record) + '\n';
+    const beforeWrite = profile ? performance.now() : 0;
+    writeSync(log, line);
+    if (profile) {
+      logTime += performance.now() - beforeWrite;
+      logWrites++;
+    }
   });
   forward(request, response, record).catch(() => response.destroy());
 });
 server.maxConnections = maxConnections;
+if (profile) server.once('close', () => {
+  console.log(JSON.stringify({ log_writes: logWrites, log_write_ms: logTime }));
+});
 server.listen(listenPort, '127.0.0.1', () => {
   console.log(JSON.stringify({ listening: `http://127.0.0.1:${server.address().port}` }));
 });
