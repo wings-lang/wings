@@ -1,0 +1,73 @@
+actor JsonDocuments {
+  state doc = json::object()
+
+  on store(text: str) -> str {
+    if let parsed = json::parse(text) {
+      doc = parsed
+      doc.render()
+    } else {
+      "invalid"
+    }
+  }
+  on field(key: str) -> str {
+    if let value = doc.get(key) {
+      value.render()
+    } else {
+      "missing"
+    }
+  }
+  on number(key: str) -> int {
+    if let value = doc.get(key) {
+      value.as_int() ?? -1
+    } else {
+      -2
+    }
+  }
+  on set_field(key: str, value: int) -> str {
+    doc = doc.set(key, json::int(value))
+    doc.render()
+  }
+  on append(value: float) -> str {
+    if let items = doc.get("items") {
+      doc = doc.set("items", items.push(json::float(value)))
+    } else {
+      doc = doc.set("items", json::array([]).push(json::float(value)))
+    }
+    doc.render()
+  }
+  on describe -> str {
+    let entry_count = doc.len()
+    let kind_tag = doc.kind()
+    let first_key = match doc.keys() {
+      [first, .._] => first
+      [] => "none"
+    }
+    f"kind={kind_tag} entries={entry_count} first={first_key}"
+  }
+  on probing(text: str) -> str {
+    if let parsed = json::parse(text) {
+      let as_text = parsed.as_str() ?? "not-str"
+      let as_number = parsed.as_int() ?? -1
+      let as_real = parsed.as_float() ?? -1.0
+      let as_flag = if parsed.as_bool() ?? false { 1 } else { 0 }
+      f"str={as_text} int={as_number} float={as_real} bool={as_flag}"
+    } else {
+      "invalid"
+    }
+  }
+  on same(left: str, right: str) -> bool {
+    if let a = json::parse(left) {
+      if let b = json::parse(right) {
+        return a == b
+      }
+    }
+    false
+  }
+  on build -> str {
+    let tags = json::array([json::str("vm"), json::str("actors")])
+    let named = json::object().set("name", json::str("wings")).set("tags", tags)
+    let tuned = named.set("port", json::int(8080)).set("weight", json::float(1.5))
+    let payload = tuned.set("active", json::bool(true)).set("fallback", json::null())
+    payload.render()
+  }
+}

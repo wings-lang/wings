@@ -302,7 +302,18 @@ pub(super) fn emit_heap_op(
         | Operation::StringFromBytes(_)
         | Operation::StringBytes(_)
         | Operation::StringSlice(_)
-        | Operation::ConcatStrings(_, _) => {
+        | Operation::ConcatStrings(_, _)
+        | Operation::JsonBool(_)
+        | Operation::JsonInt(_)
+        | Operation::JsonFloat(_)
+        | Operation::JsonStr(_)
+        | Operation::JsonArray(_)
+        | Operation::JsonRender(_)
+        | Operation::JsonLen(_)
+        | Operation::JsonKind(_)
+        | Operation::JsonKeys(_)
+        | Operation::JsonSet(_)
+        | Operation::JsonPush(_, _) => {
             let (operation, arguments) =
                 triple_heap_call_args(operation, index, function, analysis, live_after);
             for (index, argument) in arguments.into_iter().enumerate() {
@@ -330,6 +341,25 @@ pub(super) fn emit_heap_op(
                 exit,
             )
         }
+        Operation::JsonNull
+        | Operation::JsonObject
+        | Operation::JsonParse { .. }
+        | Operation::JsonGet { .. }
+        | Operation::JsonAt { .. }
+        | Operation::JsonAsStr { .. }
+        | Operation::JsonAsInt { .. }
+        | Operation::JsonAsFloat { .. }
+        | Operation::JsonAsBool { .. } => super::emit_json::emit_json_op(
+            builder,
+            pointer_type,
+            context,
+            budget,
+            heap_signature,
+            output,
+            operation,
+            registers,
+            exit,
+        ),
         Operation::RecordNew {
             schema,
             ref arguments,

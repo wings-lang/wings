@@ -190,6 +190,7 @@ impl Checker {
                         | Type::List(_)
                         | Type::Bytes
                         | Type::String
+                        | Type::Json
                         | Type::Struct(_)
                         | Type::Enum(_)
                         | Type::ExitReason
@@ -214,6 +215,7 @@ impl Checker {
                     | Type::Bool
                     | Type::String
                     | Type::Bytes
+                    | Type::Json
                     | Type::Pid
                     | Type::ActorPid(_)
                     | Type::Unknown
@@ -221,7 +223,7 @@ impl Checker {
                 self.error(
                     "T018",
                     format!(
-                        "callback context parameter '{ctx_ty}' is not supported (allowed: int, float, bool, str, bytes, pid)"
+                        "callback context parameter '{ctx_ty}' is not supported (allowed: int, float, bool, str, bytes, json, pid)"
                     ),
                     *ctx_span,
                 );

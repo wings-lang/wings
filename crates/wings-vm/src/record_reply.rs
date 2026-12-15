@@ -234,7 +234,7 @@ impl RecordReply {
                         result.bytes.mask |= bit;
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
-                    ValueType::StringRef => {
+                    ValueType::StringRef | ValueType::JsonRef => {
                         result.bytes.mask |= bit;
                         result.bytes.string_mask |= bit;
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
@@ -281,7 +281,7 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
                 let values = self.reply.inner.payload.bytes.segment_slice(index, encoded);
                 return Some(MessageValue::Bytes(values));
             }
-            ValueType::StringRef => {
+            ValueType::StringRef | ValueType::JsonRef => {
                 let values = self.reply.inner.payload.bytes.segment_slice(index, encoded);
                 let text = std::str::from_utf8(values).ok()?;
                 return Some(MessageValue::String(text));
@@ -346,7 +346,7 @@ impl PartialEq for RecordReply {
                             _ => false,
                         }
                     }
-                    ValueType::BytesRef | ValueType::StringRef => {
+                    ValueType::BytesRef | ValueType::StringRef | ValueType::JsonRef => {
                         self.inner.payload.bytes.segment_slice(idx, left)
                             == other.inner.payload.bytes.segment_slice(idx, right)
                     }
@@ -381,7 +381,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
         match ty {
             ValueType::ListRef | ValueType::TypedListRef(_) => list_mask |= bit,
             ValueType::BytesRef => bytes_mask |= bit,
-            ValueType::StringRef => {
+            ValueType::StringRef | ValueType::JsonRef => {
                 bytes_mask |= bit;
                 string_mask |= bit;
             }

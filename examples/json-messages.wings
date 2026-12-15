@@ -1,0 +1,41 @@
+actor Catalog {
+  state merged = json::object()
+
+  on ingest(document: json) {
+    if let tags = document.get("tags") {
+      merged = merged.set("tags", tags)
+    }
+    if let count = document.get("count") {
+      merged = merged.set("count", count)
+    }
+  }
+
+  on report -> json => merged
+}
+
+actor Main {
+  state rendered: str = ""
+  state ready = false
+
+  on dispatch -> int {
+    let catalog: pid<Catalog> = spawn Catalog()
+    let tags = json::array([json::str("vm"), json::str("json")])
+    let document = json::object().set("tags", tags).set("count", json::int(2))
+    catalog.tell(ingest(document))
+    catalog.ask(report, timeout: 1000, then: report_done)
+    1
+  }
+
+  on reply report_done(id: req, res: Reply<json>) {
+    match res {
+      Reply::Ok(document) => {
+        rendered = document.render()
+        ready = true
+      }
+      _ => {}
+    }
+  }
+
+  on result -> str => rendered
+  on is_ready -> bool => ready
+}

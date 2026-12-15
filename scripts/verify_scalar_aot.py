@@ -549,6 +549,16 @@ def load_managed_test_library(directory):
         return ctypes.CDLL(str(destination))
 
 
+
+def expected_abi_version():
+    import re
+
+    source = (ROOT / "crates/wings-abi/src/lib.rs").read_text()
+    match = re.search(r"pub const SCALAR_ABI_VERSION: u32 = (\d+);", source)
+    assert match, "SCALAR_ABI_VERSION missing from wings-abi"
+    return int(match.group(1))
+
+
 def verify_control_abi(directory):
     ctypes, Output, Frame, Context, make_context, prepare, invoke_entry = managed_test_abi()
 
@@ -557,7 +567,7 @@ def verify_control_abi(directory):
 
     library = load_managed_test_library(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
-    assert manifest["abi"] == 34
+    assert manifest["abi"] == expected_abi_version()
     index = next(index for index, handler in enumerate(manifest["handlers"]) if handler["name"] == "inc")
     entry = prepare(getattr(library, f"wings_scalar_handler_{index}"))
     initializer = prepare(library.wings_scalar_init)
@@ -646,7 +656,7 @@ def verify_control_abi(directory):
             assert invoke_entry(function, state, [3], context) == 6
             assert (context.output.state, context.output.reply, context.remaining_steps) == (71, 91, 4)
             assert observations == before
-    print("Scalar ABI v34 verified: stack boundary, polls, budgets, callback, cancellation, output commit")
+    print(f"Scalar ABI v{expected_abi_version()} verified: stack boundary, polls, budgets, callback, cancellation, output commit")
 
 
 def cargo_example(package, name, *arguments):
@@ -886,7 +896,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
 
     library = load_managed_test_library(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
-    assert manifest["abi"] == 34 and manifest["state"] == ("BytesRef" if byte_buffers else ("ListRef" if lists or list_messages else ("Int" if branches or loops else {"RecordRef": 0})))
+    assert manifest["abi"] == expected_abi_version() and manifest["state"] == ("BytesRef" if byte_buffers else ("ListRef" if lists or list_messages else ("Int" if branches or loops else {"RecordRef": 0})))
     if self_send or local_processes or requests or list_messages:
         name = "start"
     elif byte_buffers:
@@ -2013,6 +2023,85 @@ def main():
                 float_serve.kill()
                 float_serve.wait()
         print("Float messages verified: cross-actor record/list transfer, float replies and accumulations")
+        json_single = parent / "json-docs"
+        command([COMPILER, "build", ROOT / "examples/json.wings", "-o", json_single])
+        json_checks = [
+            (message("store", '{"a": 1, "b": [true, null], "a": 2}'), {"string": '{"a":1,"b":[true,null]}'}),
+            (message("field", "a"), {"string": "1"}),
+            (message("field", "nope"), {"string": "missing"}),
+            (message("number", "a"), 1),
+            (message("number", "nope"), -2),
+            (message("set_field", "c", 3), {"string": '{"a":1,"b":[true,null],"c":3}'}),
+            (message("append", 1.5), {"string": '{"a":1,"b":[true,null],"c":3,"items":[1.5]}'}),
+            (message("append", 2.5), {"string": '{"a":1,"b":[true,null],"c":3,"items":[1.5,2.5]}'}),
+            (message("describe"), {"string": "kind=6 entries=4 first=a"}),
+            (message("probing", '"hello"'), {"string": "str=hello int=-1 float=-1.0 bool=0"}),
+            (message("probing", "42"), {"string": "str=not-str int=42 float=42.0 bool=0"}),
+            (message("probing", "4.25"), {"string": "str=not-str int=-1 float=4.25 bool=0"}),
+            (message("probing", "true"), {"string": "str=not-str int=-1 float=-1.0 bool=1"}),
+            (message("probing", "{bad"), {"string": "invalid"}),
+            (message("same", '{"x":1}', '{ "x" : 1 }'), True),
+            (message("same", '{"x":1}', '{"x":1.0}'), False),
+            (message("build"), {"string": '{"name":"wings","tags":["vm","actors"],"port":8080,"weight":1.5,"active":true,"fallback":null}'}),
+            (message("store", "nope"), {"string": "invalid"}),
+            (message("store", "[" * 33 + "1" + "]" * 33), {"string": "invalid"}),
+        ]
+        json_serve = subprocess.Popen(
+            [str(VM), "serve", "--trusted", str(json_single), "--workers", "2", "--heap-records", "64"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=ROOT,
+            preexec_fn=limit_child,
+        )
+        try:
+            json_serve.stdin.write("".join(json.dumps(check) + "\n" for check, _ in json_checks))
+            json_serve.stdin.flush()
+            json_replies = [json.loads(json_serve.stdout.readline())["reply"] for _ in json_checks]
+            assert json_replies == [expected for _, expected in json_checks], json_replies
+            json_serve.stdin.close()
+            assert json_serve.wait(timeout=5) == 0, json_serve.stderr.read()
+        finally:
+            if json_serve.poll() is None:
+                json_serve.kill()
+                json_serve.wait()
+        print("Json verified: canonical parse/render, accessors, equality, rebuilds and invalid input rejection")
+        json_bundle = parent / "json-messages-app"
+        command([COMPILER, "build-app", ROOT / "examples/json-messages.wings", "-o", json_bundle])
+        json_msg_serve = subprocess.Popen(
+            [str(VM), "serve", "--trusted", str(json_bundle), "--workers", "2", "--heap-records", "64"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=ROOT,
+            preexec_fn=limit_child,
+        )
+        try:
+            json_msg_serve.stdin.write(json.dumps(message("dispatch")) + "\n")
+            json_msg_serve.stdin.flush()
+            assert json.loads(json_msg_serve.stdout.readline()) == {"reply": 1}
+            deadline = time.monotonic() + 3.0
+            while True:
+                json_msg_serve.stdin.write(json.dumps(message("is_ready")) + "\n")
+                json_msg_serve.stdin.flush()
+                ready_reply = json.loads(json_msg_serve.stdout.readline())
+                if ready_reply == {"reply": True}:
+                    break
+                assert time.monotonic() < deadline, f"json serve timed out: {ready_reply}"
+                time.sleep(0.005)
+            json_msg_serve.stdin.write(json.dumps(message("result")) + "\n")
+            json_msg_serve.stdin.flush()
+            result_reply = json.loads(json_msg_serve.stdout.readline())
+            assert result_reply == {"reply": {"string": '{"tags":["vm","json"],"count":2}'}}, result_reply
+            json_msg_serve.stdin.close()
+            assert json_msg_serve.wait(timeout=5) == 0, json_msg_serve.stderr.read()
+        finally:
+            if json_msg_serve.poll() is None:
+                json_msg_serve.kill()
+                json_msg_serve.wait()
+        print("Json messages verified: cross-actor json arguments, json replies and reply callbacks")
         for invalid in [message("Missing"), message("add"), message("add", True), message("add", 2**63), message("add", 1, 2)]:
             assert not invoke(arithmetic, [invalid], expected=1).stdout
         assert "--trusted" in command([VM, "run", arithmetic], expected=2).stderr

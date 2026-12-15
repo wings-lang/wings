@@ -174,9 +174,14 @@ pub(super) fn pure_operation_valid(
                 && types.get(right) == Some(&ValueType::StringRef)
         }
         Operation::EqualStrings(left, right) => {
+            // Byte equality of string-layout heap values; json documents ride
+            // the same layout, so canonical json equality shares this op.
             result_ty == ValueType::Bool
-                && types.get(left) == Some(&ValueType::StringRef)
-                && types.get(right) == Some(&ValueType::StringRef)
+                && types.get(left) == types.get(right)
+                && matches!(
+                    types.get(left),
+                    Some(ValueType::StringRef | ValueType::JsonRef)
+                )
         }
         Operation::ByteAt(value, index) | Operation::ReadI64Be(value, index) => {
             result_ty == ValueType::Int
@@ -249,6 +254,68 @@ pub(super) fn pure_operation_valid(
             result_ty != ValueType::RequestId
                 && types.get(map) == Some(&ValueType::MapRef)
                 && types.get(index) == Some(&ValueType::Int)
+        }
+        Operation::JsonParse { schema, text } => {
+            result_ty == ValueType::RecordRef(schema)
+                && types.get(text) == Some(&ValueType::StringRef)
+        }
+        Operation::JsonNull => result_ty == ValueType::JsonRef,
+        Operation::JsonBool(value) => {
+            result_ty == ValueType::JsonRef && types.get(value) == Some(&ValueType::Bool)
+        }
+        Operation::JsonInt(value) => {
+            result_ty == ValueType::JsonRef && types.get(value) == Some(&ValueType::Int)
+        }
+        Operation::JsonFloat(value) => {
+            result_ty == ValueType::JsonRef && types.get(value) == Some(&ValueType::Float)
+        }
+        Operation::JsonStr(value) => {
+            result_ty == ValueType::JsonRef && types.get(value) == Some(&ValueType::StringRef)
+        }
+        Operation::JsonArray(items) => {
+            result_ty == ValueType::JsonRef && types.get(items).is_some_and(|ty| ty.is_list())
+        }
+        Operation::JsonObject => result_ty == ValueType::JsonRef,
+        Operation::JsonRender(value) => {
+            result_ty == ValueType::StringRef && types.get(value) == Some(&ValueType::JsonRef)
+        }
+        Operation::JsonGet { schema, value, key } => {
+            result_ty == ValueType::RecordRef(schema)
+                && types.get(value) == Some(&ValueType::JsonRef)
+                && types.get(key) == Some(&ValueType::StringRef)
+        }
+        Operation::JsonAt {
+            schema,
+            value,
+            index,
+        } => {
+            result_ty == ValueType::RecordRef(schema)
+                && types.get(value) == Some(&ValueType::JsonRef)
+                && types.get(index) == Some(&ValueType::Int)
+        }
+        Operation::JsonAsStr { schema, value }
+        | Operation::JsonAsInt { schema, value }
+        | Operation::JsonAsFloat { schema, value }
+        | Operation::JsonAsBool { schema, value } => {
+            result_ty == ValueType::RecordRef(schema)
+                && types.get(value) == Some(&ValueType::JsonRef)
+        }
+        Operation::JsonLen(value) | Operation::JsonKind(value) => {
+            result_ty == ValueType::Int && types.get(value) == Some(&ValueType::JsonRef)
+        }
+        Operation::JsonSet([value, key, item]) => {
+            result_ty == ValueType::JsonRef
+                && types.get(value) == Some(&ValueType::JsonRef)
+                && types.get(key) == Some(&ValueType::StringRef)
+                && types.get(item) == Some(&ValueType::JsonRef)
+        }
+        Operation::JsonPush(value, item) => {
+            result_ty == ValueType::JsonRef
+                && types.get(value) == Some(&ValueType::JsonRef)
+                && types.get(item) == Some(&ValueType::JsonRef)
+        }
+        Operation::JsonKeys(value) => {
+            result_ty.is_list() && types.get(value) == Some(&ValueType::JsonRef)
         }
         _ => return None,
     })

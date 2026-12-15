@@ -78,7 +78,9 @@ pub(in crate::scheduler) fn build_completion_envelope(
         Some(wings_abi::ValueType::BytesRef) if bytes.mask == 0 => {
             bytes = BytePayload::completion(None);
         }
-        Some(wings_abi::ValueType::StringRef) if bytes.mask == 0 => {
+        Some(wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef)
+            if bytes.mask == 0 =>
+        {
             bytes = BytePayload::string_completion(None);
         }
         _ => {}

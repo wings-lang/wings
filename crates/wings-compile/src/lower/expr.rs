@@ -220,6 +220,7 @@ impl Lowerer<'_> {
                         let byte = self.expression(&arguments[1])?;
                         self.push(ValueType::BytesRef, Operation::FillBytes(len, byte))
                     }
+                    ("json", method_name) => self.lower_json_static(method_name, arguments),
                     _ => Err("unsupported static call".into()),
                 }
             }
@@ -338,6 +339,9 @@ impl Lowerer<'_> {
                     ),
                     (ValueType::StringRef, "bytes") => {
                         self.push(ValueType::BytesRef, Operation::StringBytes(recv))
+                    }
+                    (ValueType::JsonRef, method_name) => {
+                        self.lower_json_method(recv, method_name, &args)
                     }
                     (ValueType::RequestId, "cancel") => {
                         self.push(ValueType::Unit, Operation::CancelRequest(recv))

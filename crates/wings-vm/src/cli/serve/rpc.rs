@@ -308,6 +308,11 @@ pub(super) fn submit_rpc(
                 MessageValue::Bytes(&byte_storage[start..start + len])
             }
             ValueType::RecordRef(_) => unreachable!("records expanded to leaves"),
+            ValueType::JsonRef => {
+                return Err(RpcError::BadRequest(
+                    "json arguments are not supported at the CLI boundary; pass str and parse inside the actor".into(),
+                ));
+            }
             ValueType::TypedListRef(_) => {
                 return Err(RpcError::BadRequest(
                     "generic typed lists are not supported as CLI JSON arguments".into(),

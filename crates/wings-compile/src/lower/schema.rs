@@ -27,6 +27,7 @@ pub(super) fn value_type_key(ty: ValueType) -> String {
         ValueType::RequestId => "req".into(),
         ValueType::RecordRef(idx) => format!("rec{idx}"),
         ValueType::MapRef => "map".into(),
+        ValueType::JsonRef => "json".into(),
     }
 }
 
@@ -481,6 +482,7 @@ pub(super) fn sema_type_to_value_type_mut(
         }
         Type::Bytes => Ok(ValueType::BytesRef),
         Type::String => Ok(ValueType::StringRef),
+        Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
         Type::RequestId => Ok(ValueType::RequestId),
         Type::ExitReason => Ok(ValueType::RecordRef(ensure_exit_reason_record(records)?)),

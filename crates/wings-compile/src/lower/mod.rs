@@ -18,6 +18,7 @@ mod effects;
 mod enum_ops;
 mod expr;
 mod format;
+mod json;
 mod map;
 mod match_ops;
 mod schema;

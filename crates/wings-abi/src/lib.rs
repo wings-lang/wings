@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 40;
+pub const SCALAR_ABI_VERSION: u32 = 41;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -104,6 +104,41 @@ pub const HEAP_MAP_SET: u32 = 38;
 pub const HEAP_MAP_REMOVE: u32 = 39;
 pub const HEAP_MAP_KEY_AT: u32 = 40;
 pub const HEAP_MAP_VAL_AT: u32 = 41;
+/// Parses and canonicalizes a JSON document from a string argument, writing a
+/// `$Opt$json` record: the first packed argument is the opt schema index, the
+/// second is the source string. Parse failure yields the absent record.
+pub const HEAP_JSON_PARSE: u32 = 43;
+/// Canonical object/array/scalar constructors. `HEAP_JSON_INT` / `HEAP_JSON_FLOAT`
+/// take the raw scalar; non-finite floats fault with `STATUS_INVALID_ROOT`.
+pub const HEAP_JSON_NULL: u32 = 44;
+pub const HEAP_JSON_BOOL: u32 = 45;
+pub const HEAP_JSON_INT: u32 = 46;
+pub const HEAP_JSON_FLOAT: u32 = 47;
+/// Wraps string content into a canonical JSON string literal.
+pub const HEAP_JSON_STR: u32 = 48;
+/// Identity conversion exposing the canonical document as a plain string.
+pub const HEAP_JSON_RENDER: u32 = 49;
+/// Object/array construction from a typed json element list.
+pub const HEAP_JSON_ARRAY: u32 = 50;
+pub const HEAP_JSON_OBJECT: u32 = 51;
+/// Nullable container access, writing the `$Opt$` record whose schema index is
+/// packed ahead of the receiver/key/index arguments.
+pub const HEAP_JSON_GET: u32 = 52;
+pub const HEAP_JSON_AT: u32 = 53;
+/// Nullable scalar probes, same `$Opt$` result shape.
+pub const HEAP_JSON_AS_STR: u32 = 54;
+pub const HEAP_JSON_AS_INT: u32 = 55;
+pub const HEAP_JSON_AS_FLOAT: u32 = 56;
+pub const HEAP_JSON_AS_BOOL: u32 = 57;
+/// Total observers: entry count of containers (0 otherwise) and the kind tag
+/// (0 null, 1 bool, 2 int, 3 float, 4 string, 5 array, 6 object).
+pub const HEAP_JSON_LEN: u32 = 58;
+pub const HEAP_JSON_KIND: u32 = 59;
+/// Total combinators returning a new canonical document.
+pub const HEAP_JSON_SET: u32 = 60;
+pub const HEAP_JSON_PUSH: u32 = 61;
+/// Object keys as a typed string list (empty for non-objects).
+pub const HEAP_JSON_KEYS: u32 = 62;
 pub const MAX_FAULT_MESSAGE_BYTES: usize = 256;
 pub const MAX_FORMAT_PIECES: usize = 16;
 pub const FORMAT_PIECE_LITERAL: u64 = 0;
@@ -131,6 +166,7 @@ pub enum ValueType {
     StringRef,
     RecordRef(u16),
     MapRef,
+    JsonRef,
     Pid,
     RequestId,
 }
@@ -147,6 +183,7 @@ impl ValueType {
             | Self::StringRef
             | Self::RecordRef(_)
             | Self::MapRef
+            | Self::JsonRef
             | Self::Pid
             | Self::RequestId => false,
         }
@@ -161,6 +198,7 @@ impl ValueType {
                 | Self::StringRef
                 | Self::RecordRef(_)
                 | Self::MapRef
+                | Self::JsonRef
         )
     }
 
@@ -228,6 +266,7 @@ pub fn completion_reply_with_context(
                 | ValueType::TypedListRef(_)
                 | ValueType::BytesRef
                 | ValueType::StringRef
+                | ValueType::JsonRef
                 | ValueType::Pid),
             ) => Some(ty),
             _ => None,
@@ -243,6 +282,7 @@ pub const fn is_supported_context_type(ty: ValueType) -> bool {
             | ValueType::Bool
             | ValueType::StringRef
             | ValueType::BytesRef
+            | ValueType::JsonRef
             | ValueType::Pid
     )
 }

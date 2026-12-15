@@ -286,9 +286,9 @@ pub(crate) unsafe fn import_typed_value(
             Ok(encoded as i64)
         }
         (
-            ValueType::BytesRef | ValueType::StringRef,
+            ValueType::BytesRef | ValueType::StringRef | ValueType::JsonRef,
             TypedValue::Buffer(TypedBuffer::Shared(data, chars)),
-        ) if chars.is_some() == (ty == ValueType::StringRef) => {
+        ) if chars.is_some() == matches!(ty, ValueType::StringRef | ValueType::JsonRef) => {
             let encoded = unsafe {
                 transfer::import_shared_bytes(
                     context,

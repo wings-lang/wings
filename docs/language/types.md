@@ -15,6 +15,7 @@ Wings checks message signatures and value types before generating native code.
 | `bool` | Boolean `true` / `false` | Supports `!`, short-circuit `&&` / `\|\|`, and `==` / `!=` |
 | `()` | Unit value `()` | Result type of one-way handlers and unit expressions |
 | `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, and Unicode scalar `.len()` / `.at(i)` / `.slice(start, len)` |
+| `json` | Immutable canonical JSON document | See [JSON documents](json.md) |
 
 ## Constants and aliases
 

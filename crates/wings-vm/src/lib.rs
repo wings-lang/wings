@@ -208,6 +208,9 @@ impl ScalarProcess {
         if self.module.manifest().handlers[index].reply == Some(ValueType::StringRef) {
             return Err("string reply requires invoke_string or explicit execution".into());
         }
+        if self.module.manifest().handlers[index].reply == Some(ValueType::JsonRef) {
+            return Err("json reply requires invoke_value or explicit execution".into());
+        }
         if matches!(
             self.module.manifest().handlers[index].reply,
             Some(ValueType::RecordRef(_))
@@ -430,7 +433,7 @@ impl ScalarProcess {
                     Some(ValueType::BytesRef),
                     Some(reply::BufferReply::Bytes(_))
                 ) | (
-                    Some(ValueType::StringRef),
+                    Some(ValueType::StringRef | ValueType::JsonRef),
                     Some(reply::BufferReply::String(_))
                 )
             ) {

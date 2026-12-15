@@ -105,6 +105,26 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::IntToString(_)
             | Operation::FloatToString(_)
             | Operation::BoolToString(_)
+            | Operation::JsonParse { .. }
+            | Operation::JsonNull
+            | Operation::JsonBool(_)
+            | Operation::JsonInt(_)
+            | Operation::JsonFloat(_)
+            | Operation::JsonStr(_)
+            | Operation::JsonArray(_)
+            | Operation::JsonObject
+            | Operation::JsonRender(_)
+            | Operation::JsonGet { .. }
+            | Operation::JsonAt { .. }
+            | Operation::JsonAsStr { .. }
+            | Operation::JsonAsInt { .. }
+            | Operation::JsonAsFloat { .. }
+            | Operation::JsonAsBool { .. }
+            | Operation::JsonLen(_)
+            | Operation::JsonKind(_)
+            | Operation::JsonSet(_)
+            | Operation::JsonPush(_, _)
+            | Operation::JsonKeys(_)
     )
 }
 

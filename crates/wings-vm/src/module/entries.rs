@@ -44,6 +44,7 @@ impl HandlerFastMeta {
                     | wings_abi::ValueType::BytesRef
                     | wings_abi::ValueType::StringRef
                     | wings_abi::ValueType::RecordRef(_)
+                    | wings_abi::ValueType::JsonRef
             )
         ) {
             flags |= HANDLER_FLAG_FAST_SCALAR;

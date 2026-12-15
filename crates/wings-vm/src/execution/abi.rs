@@ -203,7 +203,9 @@ pub(super) fn new_coroutine(
         if status == STATUS_OK
             && matches!(
                 output_types[1],
-                wings_abi::ValueType::BytesRef | wings_abi::ValueType::StringRef
+                wings_abi::ValueType::BytesRef
+                    | wings_abi::ValueType::StringRef
+                    | wings_abi::ValueType::JsonRef
             )
         {
             let roots = [output.reply as u64, output.state as u64];
@@ -214,7 +216,10 @@ pub(super) fn new_coroutine(
             };
             context.roots = &frame;
             let mut arguments = [output.reply];
-            let is_string = output_types[1] == wings_abi::ValueType::StringRef;
+            let is_string = matches!(
+                output_types[1],
+                wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
+            );
             match unsafe {
                 crate::aot_heap::export_buffers(
                     &mut context,

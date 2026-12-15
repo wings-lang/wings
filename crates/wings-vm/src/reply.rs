@@ -59,7 +59,9 @@ impl RequestOutcome {
                 Ok(ReplyValue::TypedList(v))
             }
             (Self::ReplyBytes(v), Some(ValueType::BytesRef)) => Ok(ReplyValue::Bytes(v)),
-            (Self::ReplyString(v), Some(ValueType::StringRef)) => Ok(ReplyValue::String(v)),
+            (Self::ReplyString(v), Some(ValueType::StringRef | ValueType::JsonRef)) => {
+                Ok(ReplyValue::String(v))
+            }
             (Self::ReplyRecord(v), Some(ValueType::RecordRef(_))) => Ok(ReplyValue::Record(v)),
             (other, _) => Err(other),
         }

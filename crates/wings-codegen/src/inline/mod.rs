@@ -317,6 +317,53 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             value: map[value],
             field,
         },
+        Operation::JsonParse { schema, text } => Operation::JsonParse {
+            schema,
+            text: map[text],
+        },
+        Operation::JsonNull => Operation::JsonNull,
+        Operation::JsonBool(v) => Operation::JsonBool(map[v]),
+        Operation::JsonInt(v) => Operation::JsonInt(map[v]),
+        Operation::JsonFloat(v) => Operation::JsonFloat(map[v]),
+        Operation::JsonStr(v) => Operation::JsonStr(map[v]),
+        Operation::JsonArray(v) => Operation::JsonArray(map[v]),
+        Operation::JsonObject => Operation::JsonObject,
+        Operation::JsonRender(v) => Operation::JsonRender(map[v]),
+        Operation::JsonGet { schema, value, key } => Operation::JsonGet {
+            schema,
+            value: map[value],
+            key: map[key],
+        },
+        Operation::JsonAt {
+            schema,
+            value,
+            index,
+        } => Operation::JsonAt {
+            schema,
+            value: map[value],
+            index: map[index],
+        },
+        Operation::JsonAsStr { schema, value } => Operation::JsonAsStr {
+            schema,
+            value: map[value],
+        },
+        Operation::JsonAsInt { schema, value } => Operation::JsonAsInt {
+            schema,
+            value: map[value],
+        },
+        Operation::JsonAsFloat { schema, value } => Operation::JsonAsFloat {
+            schema,
+            value: map[value],
+        },
+        Operation::JsonAsBool { schema, value } => Operation::JsonAsBool {
+            schema,
+            value: map[value],
+        },
+        Operation::JsonLen(v) => Operation::JsonLen(map[v]),
+        Operation::JsonKind(v) => Operation::JsonKind(map[v]),
+        Operation::JsonSet([v, k, item]) => Operation::JsonSet([map[v], map[k], map[item]]),
+        Operation::JsonPush(v, item) => Operation::JsonPush(map[v], map[item]),
+        Operation::JsonKeys(v) => Operation::JsonKeys(map[v]),
         Operation::Call {
             function,
             ref arguments,

@@ -134,9 +134,10 @@ pub(super) fn emit_effect_op(
         .chain(context_args.iter())
         .enumerate()
         .fold(0u64, |mask, (index, register)| {
-            mask | (u64::from(
-                function.instructions[*register].ty == wings_abi::ValueType::StringRef,
-            ) << index)
+            mask | (u64::from(matches!(
+                function.instructions[*register].ty,
+                wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
+            )) << index)
         });
     let string_mask = builder.ins().iconst(types::I64, string_mask as i64);
     builder.ins().store(

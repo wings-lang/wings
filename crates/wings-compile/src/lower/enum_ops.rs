@@ -45,6 +45,7 @@ impl Lowerer<'_> {
             }
             ValueType::RequestId => self.push(ValueType::RequestId, Operation::NullRequestId),
             ValueType::MapRef => self.push(ValueType::MapRef, Operation::MapEmpty(0)),
+            ValueType::JsonRef => self.push(ValueType::JsonRef, Operation::JsonNull),
         }
     }
 
