@@ -220,6 +220,8 @@ def check_message_quota(vm, artifact, option):
         error = post(client, "/lookup/1/next", [], 503)
         if error != "resource_exhausted at Process account":
             raise AssertionError(f"unexpected busy reason: {error}")
+        if get(client, "/metrics")["rejected_messages"] != 1:
+            raise AssertionError("expected exactly one rejected ingress submission")
 
         def recovered():
             result = post(client, "/lookup/1/next", [], (200, 503))

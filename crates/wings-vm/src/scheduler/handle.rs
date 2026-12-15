@@ -277,17 +277,13 @@ impl SchedulerHandle {
 }
 
 impl SchedulerHandle {
-    pub fn send(
+    pub(super) fn send_scalar(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
         arguments: &[i64],
         max_steps: u64,
     ) -> Result<(), String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         if !self.shared.run_queues.closed.load(Ordering::Acquire)
             && self.shared.identity == pid.scheduler
         {
@@ -379,7 +375,7 @@ impl SchedulerHandle {
         Ok(())
     }
 
-    pub fn request(
+    pub(super) fn request_scalar(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
@@ -387,10 +383,6 @@ impl SchedulerHandle {
         max_steps: u64,
         timeout: Duration,
     ) -> Result<IngressRequest, String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(crate::VmError::RequestDeadlineOverflow)?;

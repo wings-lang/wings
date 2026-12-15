@@ -2,6 +2,7 @@ mod async_io;
 mod effect_target;
 mod handle;
 mod handle_ops;
+mod ingress;
 use crate::lazy_table;
 mod requests;
 use std::cell::UnsafeCell;

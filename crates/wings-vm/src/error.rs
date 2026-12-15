@@ -37,6 +37,17 @@ pub enum VmError {
 }
 
 impl VmError {
+    pub fn is_backpressure(message: &str) -> bool {
+        message == Self::RequestTableFull.as_str()
+            || [
+                ResourceLevel::Vm,
+                ResourceLevel::Tenant,
+                ResourceLevel::Process,
+            ]
+            .iter()
+            .any(|level| message == Self::ResourceExhausted(*level).as_str())
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ResourceExhausted(ResourceLevel::Vm) => "resource_exhausted at Vm account",

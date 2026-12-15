@@ -50,7 +50,7 @@ impl RpcError {
 
     pub(super) fn from_dispatch_error(err: String) -> Self {
         use wings_vm::VmError;
-        if err == VmError::RequestTableFull.as_str() || err.starts_with("resource_exhausted") {
+        if VmError::is_backpressure(&err) {
             Self::Backpressure(err)
         } else if [
             VmError::StalePid,

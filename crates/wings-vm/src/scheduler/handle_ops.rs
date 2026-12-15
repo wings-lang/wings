@@ -57,17 +57,13 @@ impl SchedulerHandle {
         Ok(())
     }
 
-    pub fn send_values(
+    pub(super) fn send_typed(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         max_steps: u64,
     ) -> Result<(), String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         if let Some(result) = self.try_send_values_fast(pid, handler, values, max_steps) {
             let to_enqueue = result?;
             if let Some(mailbox) = to_enqueue {
@@ -80,7 +76,7 @@ impl SchedulerHandle {
         Ok(())
     }
 
-    pub fn request_values(
+    pub(super) fn request_typed(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
@@ -88,10 +84,6 @@ impl SchedulerHandle {
         max_steps: u64,
         timeout: Duration,
     ) -> Result<IngressRequest, String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(crate::VmError::RequestDeadlineOverflow)?;

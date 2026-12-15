@@ -11,6 +11,8 @@ curl -s http://127.0.0.1:8080/faults
 
 ## Metrics
 
+`rejected_messages` counts external scheduler submissions refused during drain, on request table exhaustion, or by resource admission. Invalid arguments and unknown routes do not count. HTTP 503 also covers unavailable actors, so compare both counters when investigating overload.
+
 `reactor_wake_writes` (`wings_vm_reactor_wake_writes_total`) counts successful pipe writes to wake network reactors, including connection handoffs. A shard checks for new notifications before sleeping. Replies arriving while it is active can share a poll cycle without a pipe write, so this counter is not a request count.
 
 `SchedulerHandle::metrics()` returns a read-only `SchedulerMetrics` snapshot (workers, draining/closed state, live/active actors, queued/completed/failed/rejected messages, fault count, pending `.ask` requests and their reply/timeout/cancel/failure totals, pending timers, five latency histograms, `WingsAllocator` requested/usable/fragmentation bytes, and process RSS) with Prometheus text export (`to_prometheus_text()`). `queued_messages` is read in O(1) from a thread-sharded gauge that every mailbox updates on push, pop, restore and retirement; it is a sampled sum (shards are read one after another), while `drain()` still confirms completion with an exact scan of the mailboxes.
