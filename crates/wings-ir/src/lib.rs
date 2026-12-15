@@ -40,6 +40,7 @@ pub enum FormatPiece {
     Literal { offset: u32, len: u32 },
     String(usize),
     Int(usize),
+    Float(usize),
     Bool(usize),
 }
 
@@ -54,7 +55,10 @@ pub enum Operation {
     },
     BytesLiteral(Vec<u8>),
     IntToString(Register),
+    FloatToString(Register),
     BoolToString(Register),
+    IntToFloat(Register),
+    FloatToInt(Register),
     RecordNew {
         schema: u16,
         arguments: Vec<Register>,

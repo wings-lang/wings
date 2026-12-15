@@ -184,6 +184,7 @@ impl Checker {
                 matches!(
                     inner,
                     Type::Int
+                        | Type::Float
                         | Type::Bool
                         | Type::Unit
                         | Type::List(_)
@@ -209,6 +210,7 @@ impl Checker {
             if !matches!(
                 ctx_ty,
                 Type::Int
+                    | Type::Float
                     | Type::Bool
                     | Type::String
                     | Type::Bytes
@@ -219,7 +221,7 @@ impl Checker {
                 self.error(
                     "T018",
                     format!(
-                        "callback context parameter '{ctx_ty}' is not supported (allowed: int, bool, str, bytes, pid)"
+                        "callback context parameter '{ctx_ty}' is not supported (allowed: int, float, bool, str, bytes, pid)"
                     ),
                     *ctx_span,
                 );

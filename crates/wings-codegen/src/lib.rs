@@ -3,9 +3,9 @@ use std::path::Path;
 
 use crate::llvm::module::ObjectBuffer;
 use crate::llvm::{
-    AbiParam, Block, DataDescription, DataId, FrameFeedback, FramePolicy, FuncId, FunctionBuilder,
-    FunctionBuilderContext, IntCC, Linkage, MemFlags, Module, ObjectModule, SigRef, StackSlotData,
-    Value, types,
+    AbiParam, Block, DataDescription, DataId, FloatCC, FrameFeedback, FramePolicy, FuncId,
+    FunctionBuilder, FunctionBuilderContext, IntCC, Linkage, MemFlags, Module, ObjectModule,
+    SigRef, StackSlotData, Value, types,
 };
 use wings_abi::{
     HEAP_COLLECT, HEAP_EMPTY_INTS, HEAP_HEAD_INT, HEAP_HEAD_REF, HEAP_IS_EMPTY_INTS,
@@ -24,6 +24,7 @@ mod body;
 mod constfold;
 mod direct;
 mod emit;
+mod emit_float;
 mod emit_heap;
 mod emit_heap_alloc;
 mod emit_heap_reuse;

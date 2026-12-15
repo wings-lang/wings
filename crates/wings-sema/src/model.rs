@@ -7,6 +7,7 @@ pub use wings_syntax::ast::HandlerKind;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Float,
     Bool,
     Unit,
     List(Box<Type>),
@@ -54,6 +55,7 @@ impl std::fmt::Display for Type {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Int => formatter.write_str("int"),
+            Self::Float => formatter.write_str("float"),
             Self::Bool => formatter.write_str("bool"),
             Self::Unit => formatter.write_str("()"),
             Self::List(inner) => write!(formatter, "[{inner}]"),
@@ -127,9 +129,10 @@ pub enum SymbolKind {
     Local,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConstValue {
     Int(i64),
+    Float(f64),
     Bool(bool),
 }
 
@@ -137,6 +140,7 @@ impl ConstValue {
     pub fn ty(self) -> Type {
         match self {
             Self::Int(_) => Type::Int,
+            Self::Float(_) => Type::Float,
             Self::Bool(_) => Type::Bool,
         }
     }

@@ -159,7 +159,10 @@ pub(super) fn emit_inline_arg_check(
     slow_block: Block,
 ) {
     match ty {
-        wings_abi::ValueType::Int | wings_abi::ValueType::Bool | wings_abi::ValueType::Unit => {}
+        wings_abi::ValueType::Int
+        | wings_abi::ValueType::Float
+        | wings_abi::ValueType::Bool
+        | wings_abi::ValueType::Unit => {}
         wings_abi::ValueType::Pid => {
             let valid = builder
                 .ins()

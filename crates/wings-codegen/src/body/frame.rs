@@ -103,6 +103,7 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::FormatString { .. }
             | Operation::BytesLiteral(_)
             | Operation::IntToString(_)
+            | Operation::FloatToString(_)
             | Operation::BoolToString(_)
     )
 }

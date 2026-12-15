@@ -281,6 +281,10 @@ pub(super) fn submit_rpc(
                 view.as_i64(val)
                     .ok_or_else(|| RpcError::BadRequest("expected an i64 argument".into()))?,
             ),
+            ValueType::Float => MessageValue::Float(
+                view.as_f64(val)
+                    .ok_or_else(|| RpcError::BadRequest("expected an f64 argument".into()))?,
+            ),
             ValueType::Bool => MessageValue::Bool(
                 view.as_bool(val)
                     .ok_or_else(|| RpcError::BadRequest("expected a Bool argument".into()))?,

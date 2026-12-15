@@ -16,6 +16,7 @@ pub(super) struct EnumLayout {
 pub(super) fn value_type_key(ty: ValueType) -> String {
     match ty {
         ValueType::Int => "int".into(),
+        ValueType::Float => "float".into(),
         ValueType::Bool => "bool".into(),
         ValueType::Unit => "unit".into(),
         ValueType::ListRef => "list".into(),
@@ -464,6 +465,7 @@ pub(super) fn sema_type_to_value_type_mut(
 ) -> Result<ValueType, String> {
     match ty {
         Type::Int => Ok(ValueType::Int),
+        Type::Float => Ok(ValueType::Float),
         Type::Bool => Ok(ValueType::Bool),
         Type::Unit => Ok(ValueType::Unit),
         Type::EmptyList => Ok(ValueType::ListRef),

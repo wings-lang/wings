@@ -300,7 +300,10 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         },
         Operation::BytesLiteral(ref bytes) => Operation::BytesLiteral(bytes.clone()),
         Operation::IntToString(value) => Operation::IntToString(map[value]),
+        Operation::FloatToString(value) => Operation::FloatToString(map[value]),
         Operation::BoolToString(value) => Operation::BoolToString(map[value]),
+        Operation::IntToFloat(value) => Operation::IntToFloat(map[value]),
+        Operation::FloatToInt(value) => Operation::FloatToInt(map[value]),
         Operation::Collect => Operation::Collect,
         Operation::Fail(message) => Operation::Fail(message.map(|reg| map[reg])),
         Operation::RecordNew {

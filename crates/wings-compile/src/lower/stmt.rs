@@ -61,8 +61,19 @@ impl Lowerer<'_> {
                 self.retype_diverging(right, lt);
             }
         } else {
-            self.retype_diverging(left, ValueType::Int);
-            self.retype_diverging(right, ValueType::Int);
+            // Both operands must share one numeric type (sema enforces it);
+            // diverging registers adopt the other operand's type instead of
+            // always Int so float arithmetic keeps its float typing.
+            let lt = self.instructions[left].ty;
+            let rt = self.instructions[right].ty;
+            if self.is_diverging(left) && !self.is_diverging(right) {
+                self.retype_diverging(left, rt);
+            } else if !self.is_diverging(left) && self.is_diverging(right) {
+                self.retype_diverging(right, lt);
+            } else {
+                self.retype_diverging(left, ValueType::Int);
+                self.retype_diverging(right, ValueType::Int);
+            }
         }
         let operation = match operator {
             BinaryOperator::Add => Operation::Binary(Operator::Add, left, right),
@@ -89,6 +100,8 @@ impl Lowerer<'_> {
         };
         let ty = if matches!(operation, Operation::Compare(..)) {
             ValueType::Bool
+        } else if self.instructions[left].ty == ValueType::Float {
+            ValueType::Float
         } else {
             ValueType::Int
         };

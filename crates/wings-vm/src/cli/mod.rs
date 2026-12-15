@@ -42,6 +42,7 @@ pub struct Arguments {
 #[derive(Clone, Copy)]
 enum Argument {
     Int(i64),
+    Float(f64),
     Bool(bool),
     Unit,
     InvalidNumber,
@@ -58,6 +59,7 @@ enum Response {
 #[serde(untagged)]
 enum Reply {
     Int(i64),
+    Float(f64),
     Bool(bool),
     Unit(()),
 }
@@ -72,6 +74,9 @@ impl Adapter {
             None => self.write_reply(writer, None, None),
             Some(wings_vm::ReplyValue::Int(v)) => {
                 self.write_reply(writer, Some(ValueType::Int), Some(*v))
+            }
+            Some(wings_vm::ReplyValue::Float(v)) => {
+                self.write_reply(writer, Some(ValueType::Float), Some(v.to_bits() as i64))
             }
             Some(wings_vm::ReplyValue::Bool(v)) => {
                 self.write_reply(writer, Some(ValueType::Bool), Some(i64::from(*v)))
@@ -233,6 +238,7 @@ impl Adapter {
             Some(value) => Response::Reply {
                 reply: match reply_type {
                     Some(ValueType::Int) => Reply::Int(value),
+                    Some(ValueType::Float) => Reply::Float(f64::from_bits(value as u64)),
                     Some(ValueType::Bool) => Reply::Bool(value != 0),
                     _ => Reply::Unit(()),
                 },
@@ -268,9 +274,11 @@ impl Arguments {
         {
             *slot = match (kind, value) {
                 (ValueType::Int, Argument::Int(value)) => *value,
+                (ValueType::Float, Argument::Float(value)) => value.to_bits() as i64,
                 (ValueType::Bool, Argument::Bool(value)) => i64::from(*value),
                 (ValueType::Unit, Argument::Unit) => 0,
                 (ValueType::Int, _) => return Err("expected an i64 argument".into()),
+                (ValueType::Float, _) => return Err("expected an f64 argument".into()),
                 (ValueType::Bool, _) => return Err("expected a Bool argument".into()),
                 (ValueType::Unit, _) => return Err("expected null for Unit".into()),
                 _ => return Err("record references are not JSON arguments".into()),
@@ -325,8 +333,8 @@ impl<'de> Deserialize<'de> for Argument {
                 Ok(i64::try_from(value).map_or(Argument::InvalidNumber, Argument::Int))
             }
 
-            fn visit_f64<Error: de::Error>(self, _value: f64) -> Result<Self::Value, Error> {
-                Ok(Argument::InvalidNumber)
+            fn visit_f64<Error: de::Error>(self, value: f64) -> Result<Self::Value, Error> {
+                Ok(Argument::Float(value))
             }
 
             fn visit_bool<Error: de::Error>(self, value: bool) -> Result<Self::Value, Error> {

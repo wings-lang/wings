@@ -35,6 +35,7 @@ impl Checker {
         if !matches!(
             scrutinee_ty,
             Type::Int
+                | Type::Float
                 | Type::Bool
                 | Type::String
                 | Type::List(_)
@@ -51,7 +52,7 @@ impl Checker {
             self.error(
                 "T005",
                 format!(
-                    "match supports int, bool, str, [T], enum, optional and pid, found {scrutinee_ty}"
+                    "match supports int, float, bool, str, [T], enum, optional and pid, found {scrutinee_ty}"
                 ),
                 scrutinee.span,
             );

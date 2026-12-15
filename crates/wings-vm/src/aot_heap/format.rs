@@ -2,6 +2,70 @@ use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
 use super::strings::format_i64_decimal;
 use super::*;
 
+struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for SliceWriter<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        if end > self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// Renders a finite-or-special f64 the way users expect a decimal number:
+/// fixed-point for exponents in [-4, 15] with a mandatory `.0` suffix on
+/// integral values so they cannot be mistaken for integers, and the shortest
+/// scientific form (`{:e}`) outside that range. NaN and infinities use the
+/// lowercase spellings `nan`/`inf`/`-inf`.
+pub(super) fn format_f64(value: f64, out: &mut [u8; 40]) -> &[u8] {
+    if value.is_nan() {
+        out[..3].copy_from_slice(b"nan");
+        return &out[..3];
+    }
+    if value.is_infinite() {
+        let (text, len) = if value.is_sign_negative() {
+            (b"-inf".as_slice(), 4)
+        } else {
+            (b"inf".as_slice(), 3)
+        };
+        out[..len].copy_from_slice(text);
+        return &out[..len];
+    }
+    let mut writer = SliceWriter { buf: out, len: 0 };
+    if core::fmt::write(&mut writer, format_args!("{value:e}")).is_err() {
+        return &out[..0];
+    }
+    let sci_len = writer.len;
+    let exponent: i32 = core::str::from_utf8(&out[..sci_len])
+        .ok()
+        .and_then(|text| text.rsplit_once('e'))
+        .and_then(|(_, exp)| exp.parse().ok())
+        .unwrap_or(0);
+    let mut len = sci_len;
+    if (-4..16).contains(&exponent) {
+        let mut writer = SliceWriter { buf: out, len: 0 };
+        if core::fmt::write(&mut writer, format_args!("{value}")).is_ok() {
+            len = writer.len;
+        }
+    }
+    let integral = !out[..len].iter().any(|ch| matches!(ch, b'.' | b'e' | b'E'));
+    let len = if integral && len + 2 <= out.len() {
+        out[len] = b'.';
+        out[len + 1] = b'0';
+        len + 2
+    } else {
+        len
+    };
+    &out[..len]
+}
+
 #[derive(Clone, Copy)]
 enum ResolvedPiece {
     Empty,
@@ -123,7 +187,7 @@ pub(super) unsafe fn format_string(
 
     let pointer = context.heap_data.cast::<AotHeap>();
     let mut resolved = [ResolvedPiece::Empty; wings_abi::MAX_FORMAT_PIECES];
-    let mut scalar_bufs = [[0u8; 24]; wings_abi::MAX_FORMAT_PIECES];
+    let mut scalar_bufs = [[0u8; 40]; wings_abi::MAX_FORMAT_PIECES];
     let mut total_bytes = 0usize;
     let mut total_chars = 0usize;
 
@@ -178,11 +242,22 @@ pub(super) unsafe fn format_string(
                 )
             }
             wings_abi::FORMAT_PIECE_INT => {
-                let formatted = format_i64_decimal(val, &mut scalar_bufs[idx]);
+                let mut decimal = [0u8; 24];
+                let len = format_i64_decimal(val, &mut decimal).len();
+                scalar_bufs[idx][..len].copy_from_slice(&decimal[24 - len..]);
+                (
+                    len,
+                    len,
+                    ResolvedPiece::Scalar {
+                        slot_idx: idx as u8,
+                        byte_len: len as u8,
+                    },
+                )
+            }
+            wings_abi::FORMAT_PIECE_FLOAT => {
+                let formatted = format_f64(f64::from_bits(val as u64), &mut scalar_bufs[idx]);
                 let len = formatted.len();
-                if len < scalar_bufs[idx].len() {
-                    scalar_bufs[idx].copy_within(24 - len..24, 0);
-                }
+                scalar_bufs[idx].copy_within(..len, 0);
                 (
                     len,
                     len,
@@ -360,4 +435,53 @@ pub(super) unsafe fn format_string(
         }
     }
     Err(STATUS_HEAP_EXHAUSTED)
+}
+
+#[cfg(test)]
+mod float_format_tests {
+    use super::format_f64;
+
+    fn render(value: f64) -> String {
+        let mut buf = [0u8; 40];
+        String::from_utf8(format_f64(value, &mut buf).to_vec()).unwrap()
+    }
+
+    #[test]
+    fn finite_floats_render_fixed_point_with_integral_suffix() {
+        assert_eq!(render(0.0), "0.0");
+        assert_eq!(render(-0.0), "-0.0");
+        assert_eq!(render(1.5), "1.5");
+        assert_eq!(render(4.0), "4.0");
+        assert_eq!(render(-250.0), "-250.0");
+        assert_eq!(render(0.25), "0.25");
+        assert_eq!(render(3.0 + 0.5), "3.5");
+    }
+
+    #[test]
+    fn integral_values_never_look_like_integers() {
+        assert!(render(1e15).ends_with(".0"), "{}", render(1e15));
+    }
+
+    #[test]
+    fn extreme_exponents_render_in_scientific_form() {
+        assert_eq!(render(1e20), "1e20");
+        assert_eq!(render(1e-5), "1e-5");
+        assert_eq!(render(-2.5e300), "-2.5e300");
+    }
+
+    #[test]
+    fn specials_render_lowercase() {
+        assert_eq!(render(f64::NAN), "nan");
+        assert_eq!(render(f64::INFINITY), "inf");
+        assert_eq!(render(f64::NEG_INFINITY), "-inf");
+    }
+
+    #[test]
+    fn rendering_round_trips() {
+        for value in [0.1, 0.30000000000000004, 1.5e-10, -7.25e8, 1e15, 2.0] {
+            let text = render(value);
+            let parsed: f64 = text.parse().unwrap();
+            assert_eq!(parsed.to_bits(), value.to_bits(), "{text}");
+        }
+    }
 }

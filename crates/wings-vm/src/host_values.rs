@@ -3,9 +3,10 @@ use wings_abi::ValueType;
 use crate::message_values::{BytePayload, ListPayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES};
 use crate::{HandlerId, ResourceAccount};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MessageValue<'value> {
     Int(i64),
+    Float(f64),
     Bool(bool),
     Unit,
     Pid(i64),
@@ -45,6 +46,7 @@ impl HostMessage {
         for (index, (value, expected)) in values.iter().zip(types).enumerate() {
             let actual = match value {
                 MessageValue::Int(_) => ValueType::Int,
+                MessageValue::Float(_) => ValueType::Float,
                 MessageValue::Bool(_) => ValueType::Bool,
                 MessageValue::Unit => ValueType::Unit,
                 MessageValue::Pid(pid) => {
@@ -118,6 +120,7 @@ impl HostMessage {
         for (index, value) in values.iter().enumerate() {
             message.arguments[index] = match value {
                 MessageValue::Int(value) => *value,
+                MessageValue::Float(value) => value.to_bits() as i64,
                 MessageValue::Bool(value) => i64::from(*value),
                 MessageValue::Unit => 0,
                 MessageValue::Pid(value) => *value,
@@ -299,6 +302,7 @@ mod tests {
             ] {
                 let actual = match value {
                     MessageValue::Int(_) => ValueType::Int,
+                    MessageValue::Float(_) => ValueType::Float,
                     MessageValue::Bool(_) => ValueType::Bool,
                     MessageValue::Unit => ValueType::Unit,
                     MessageValue::Pid(_) => ValueType::Pid,

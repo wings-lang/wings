@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 39;
+pub const SCALAR_ABI_VERSION: u32 = 40;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -89,6 +89,7 @@ pub const HEAP_INT_TO_STRING: u32 = 24;
 pub const HEAP_BOOL_TO_STRING: u32 = 25;
 pub const HEAP_BYTES_LITERAL: u32 = 26;
 pub const HEAP_FORMAT_STRING: u32 = 27;
+pub const HEAP_FLOAT_TO_STRING: u32 = 42;
 pub const HEAP_FAIL_MESSAGE: u32 = 28;
 pub const HEAP_PREPEND_REF: u32 = 29;
 pub const HEAP_HEAD_REF: u32 = 30;
@@ -109,6 +110,7 @@ pub const FORMAT_PIECE_LITERAL: u64 = 0;
 pub const FORMAT_PIECE_STRING: u64 = 1;
 pub const FORMAT_PIECE_INT: u64 = 2;
 pub const FORMAT_PIECE_BOOL: u64 = 3;
+pub const FORMAT_PIECE_FLOAT: u64 = 4;
 /// Bit flag on `HEAP_REPLACE_BYTE` / `HEAP_REPLACE_I64_BE` indicating the
 /// compiler proved the source reference is linearly consumed (dead after the
 /// operation), permitting FBIP in-place mutation when uniquely owned.
@@ -120,6 +122,7 @@ pub const DEFAULT_MAX_STEPS: u64 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueType {
     Int,
+    Float,
     Bool,
     Unit,
     ListRef,
@@ -135,7 +138,7 @@ pub enum ValueType {
 impl ValueType {
     pub fn accepts(self, value: i64) -> bool {
         match self {
-            Self::Int => true,
+            Self::Int | Self::Float => true,
             Self::Bool => matches!(value, 0 | 1),
             Self::Unit => value == 0,
             Self::ListRef
@@ -218,6 +221,7 @@ pub fn completion_reply_with_context(
                 ValueType::RequestId,
                 ValueType::Int,
                 ty @ (ValueType::Int
+                | ValueType::Float
                 | ValueType::Bool
                 | ValueType::Unit
                 | ValueType::ListRef
@@ -235,6 +239,7 @@ pub const fn is_supported_context_type(ty: ValueType) -> bool {
     matches!(
         ty,
         ValueType::Int
+            | ValueType::Float
             | ValueType::Bool
             | ValueType::StringRef
             | ValueType::BytesRef

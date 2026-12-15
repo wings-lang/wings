@@ -239,7 +239,11 @@ impl RecordReply {
                         result.bytes.string_mask |= bit;
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
-                    ValueType::Int | ValueType::Bool | ValueType::Unit | ValueType::Pid => {}
+                    ValueType::Int
+                    | ValueType::Float
+                    | ValueType::Bool
+                    | ValueType::Unit
+                    | ValueType::Pid => {}
                     ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
                         return Err("invalid record completion leaf type".into());
                     }
@@ -264,6 +268,7 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
         self.index += 1;
         let value = match ty {
             ValueType::Int => MessageValue::Int(encoded),
+            ValueType::Float => MessageValue::Float(f64::from_bits(encoded as u64)),
             ValueType::Bool => MessageValue::Bool(encoded == 1),
             ValueType::Unit => MessageValue::Unit,
             ValueType::Pid => MessageValue::Pid(encoded),
@@ -304,9 +309,11 @@ impl PartialEq for RecordReply {
                 let left = self.inner.payload.arguments[idx];
                 let right = other.inner.payload.arguments[idx];
                 match ty {
-                    ValueType::Int | ValueType::Bool | ValueType::Unit | ValueType::Pid => {
-                        left == right
-                    }
+                    ValueType::Int
+                    | ValueType::Float
+                    | ValueType::Bool
+                    | ValueType::Unit
+                    | ValueType::Pid => left == right,
                     ValueType::ListRef => {
                         let (ls, ll) = ListPayload::segment(left);
                         let (rs, rl) = ListPayload::segment(right);
@@ -383,7 +390,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
                     return Err("record reply pid leaf is invalid".into());
                 }
             }
-            ValueType::Int | ValueType::Bool | ValueType::Unit => {
+            ValueType::Int | ValueType::Float | ValueType::Bool | ValueType::Unit => {
                 if !ty.accepts(payload.arguments[index]) {
                     return Err("record reply scalar leaf is invalid".into());
                 }

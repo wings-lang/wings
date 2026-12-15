@@ -12,6 +12,8 @@ impl Lowerer<'_> {
     pub(super) fn default_value_for(&mut self, ty: ValueType) -> Result<Register, String> {
         match ty {
             ValueType::Int => self.push(ValueType::Int, Operation::Constant(0)),
+            // +0.0's bit pattern is zero, so the integer zero constant covers it.
+            ValueType::Float => self.push(ValueType::Float, Operation::Constant(0)),
             ValueType::Bool => self.push(ValueType::Bool, Operation::Constant(0)),
             ValueType::Unit => self.push(ValueType::Unit, Operation::Constant(0)),
             ValueType::Pid => self.push(ValueType::Pid, Operation::NullPid),

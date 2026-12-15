@@ -1,0 +1,41 @@
+struct Reading {
+  value: float,
+  weight: float,
+}
+
+actor Accumulator {
+  state total: float = 0.0
+
+  on push(r: Reading) {
+    total = total + r.value * r.weight
+  }
+
+  on weights(ws: [float]) {
+    for w in ws {
+      total = total + w
+    }
+  }
+
+  on read -> float => total
+}
+
+actor Main {
+  state result: float = 0.0
+
+  on dispatch -> int {
+    let acc: pid<Accumulator> = spawn Accumulator()
+    acc.tell(push(Reading { value: 1.5, weight: 2.0 }))
+    acc.tell(weights([0.5, 0.25]))
+    acc.ask(read, timeout: 1000, then: read_done)
+    1
+  }
+
+  on reply read_done(id: req, res: Reply<float>) {
+    match res {
+      Reply::Ok(v) => { result = v }
+      _ => {}
+    }
+  }
+
+  on total -> float => result
+}

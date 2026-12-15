@@ -311,6 +311,8 @@ pub(super) fn try_compile_direct_scalar(
     } else {
         io_ptr
     };
+    let register_types: Vec<wings_abi::ValueType> =
+        function.instructions.iter().map(|i| i.ty).collect();
     let mut registers = Vec::with_capacity(function.instructions.len());
     let mut branches: Vec<(Block, Block, Value)> = Vec::new();
     let mut rem_budget = budget;
@@ -400,6 +402,7 @@ pub(super) fn try_compile_direct_scalar(
                         args_ptr,
                     },
                     &registers,
+                    &register_types,
                     fault_exit,
                 );
                 let next_block = builder.create_block();

@@ -9,6 +9,7 @@ impl Lowerer<'_> {
             Lit(String),
             Str(Register),
             Int(Register),
+            Float(Register),
             Bool(Register),
         }
         let mut segs: Vec<RawSeg> = Vec::with_capacity(parts.len());
@@ -29,6 +30,7 @@ impl Lowerer<'_> {
                     match self.instructions[val].ty {
                         ValueType::StringRef => segs.push(RawSeg::Str(val)),
                         ValueType::Int => segs.push(RawSeg::Int(val)),
+                        ValueType::Float => segs.push(RawSeg::Float(val)),
                         ValueType::Bool => segs.push(RawSeg::Bool(val)),
                         _ => return Err("unsupported interpolated value type".into()),
                     }
@@ -46,6 +48,9 @@ impl Lowerer<'_> {
                 RawSeg::Lit(lit) => self.push(ValueType::StringRef, Operation::StringLiteral(lit)),
                 RawSeg::Str(reg) => Ok(reg),
                 RawSeg::Int(reg) => self.push(ValueType::StringRef, Operation::IntToString(reg)),
+                RawSeg::Float(reg) => {
+                    self.push(ValueType::StringRef, Operation::FloatToString(reg))
+                }
                 RawSeg::Bool(reg) => self.push(ValueType::StringRef, Operation::BoolToString(reg)),
             };
         }
@@ -71,6 +76,11 @@ impl Lowerer<'_> {
                         let idx = arguments.len();
                         arguments.push(*reg);
                         pieces.push(FormatPiece::Int(idx));
+                    }
+                    RawSeg::Float(reg) => {
+                        let idx = arguments.len();
+                        arguments.push(*reg);
+                        pieces.push(FormatPiece::Float(idx));
                     }
                     RawSeg::Bool(reg) => {
                         let idx = arguments.len();
@@ -106,6 +116,7 @@ impl Lowerer<'_> {
                     RawSeg::Lit(l) => RawSeg::Lit(l.clone()),
                     RawSeg::Str(r) => RawSeg::Str(*r),
                     RawSeg::Int(r) => RawSeg::Int(*r),
+                    RawSeg::Float(r) => RawSeg::Float(*r),
                     RawSeg::Bool(r) => RawSeg::Bool(*r),
                 });
             }

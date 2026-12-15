@@ -126,6 +126,8 @@ pub(super) fn try_compile_inline_body(
         &analysis.elided,
         prepared.uses_heap,
     );
+    let register_types: Vec<wings_abi::ValueType> =
+        function.instructions.iter().map(|i| i.ty).collect();
     let mut registers = Vec::new();
     let mut branches: Vec<(Block, Block, bool, bool)> = Vec::new();
     let mut loops: Vec<control::LoopState> = Vec::new();
@@ -449,7 +451,9 @@ pub(super) fn try_compile_inline_body(
             | Operation::Argument(_)
             | Operation::Negate(_)
             | Operation::Compare(_, _, _)
-            | Operation::Binary(_, _, _) => emit_pure_scalar(
+            | Operation::Binary(_, _, _)
+            | Operation::IntToFloat(_)
+            | Operation::FloatToInt(_) => emit_pure_scalar(
                 &mut builder,
                 &instruction.operation,
                 match kind {
@@ -463,6 +467,7 @@ pub(super) fn try_compile_inline_body(
                     BodyKind::Procedure { .. } => ScalarParams::Procedure(&parameters),
                 },
                 &registers,
+                &register_types,
                 exit,
             ),
             Operation::StringLiteral(ref value) => literals::emit_literal_op(
@@ -511,11 +516,13 @@ pub(super) fn try_compile_inline_body(
                 value.len(),
                 exit,
             )?,
-            Operation::IntToString(operand) | Operation::BoolToString(operand) => {
-                let op = if matches!(instruction.operation, Operation::IntToString(_)) {
-                    wings_abi::HEAP_INT_TO_STRING
-                } else {
-                    wings_abi::HEAP_BOOL_TO_STRING
+            Operation::IntToString(operand)
+            | Operation::FloatToString(operand)
+            | Operation::BoolToString(operand) => {
+                let op = match instruction.operation {
+                    Operation::IntToString(_) => wings_abi::HEAP_INT_TO_STRING,
+                    Operation::FloatToString(_) => wings_abi::HEAP_FLOAT_TO_STRING,
+                    _ => wings_abi::HEAP_BOOL_TO_STRING,
                 };
                 literals::emit_to_string_op(
                     &mut builder,

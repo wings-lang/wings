@@ -216,9 +216,7 @@ unsafe fn byte_call(
 }
 
 pub(super) use super::strings::string_literal;
-use super::strings::{
-    allocate_short_string, bytes_literal, equal_strings, format_i64_decimal, string_call,
-};
+use super::strings::{bytes_literal, equal_strings, scalar_to_string, string_call};
 
 pub(crate) unsafe extern "C" fn heap_call(
     context: *mut ScalarContext,
@@ -293,7 +291,9 @@ unsafe fn heap_call_inner(
                     RecordValue::Int(encoded)
                 } else if ty.accepts(encoded) {
                     match ty {
-                        wings_abi::ValueType::Int => RecordValue::Int(encoded),
+                        wings_abi::ValueType::Int | wings_abi::ValueType::Float => {
+                            RecordValue::Int(encoded)
+                        }
                         wings_abi::ValueType::Bool => RecordValue::Bool(encoded != 0),
                         _ => RecordValue::Unit,
                     }
@@ -398,25 +398,11 @@ unsafe fn heap_call_inner(
     }
     if matches!(
         operation,
-        wings_abi::HEAP_INT_TO_STRING | wings_abi::HEAP_BOOL_TO_STRING
+        wings_abi::HEAP_INT_TO_STRING
+            | wings_abi::HEAP_BOOL_TO_STRING
+            | wings_abi::HEAP_FLOAT_TO_STRING
     ) {
-        let mut decimal = [0u8; 24];
-        let text: &[u8] = if operation == wings_abi::HEAP_INT_TO_STRING {
-            format_i64_decimal(argument as i64, &mut decimal)
-        } else {
-            match argument {
-                0 => b"false",
-                1 => b"true",
-                _ => return STATUS_INVALID_ROOT,
-            }
-        };
-        return match unsafe { allocate_short_string(context, text) } {
-            Ok(value) => {
-                unsafe { *output = value };
-                STATUS_OK
-            }
-            Err(status) => status,
-        };
+        return unsafe { scalar_to_string(context, operation, argument, output) };
     }
     if (wings_abi::HEAP_FILL_BYTES..=wings_abi::HEAP_REPLACE_I64_BE).contains(&base_op) {
         if argument == 0 {

@@ -1873,6 +1873,37 @@ def main():
             result = invoke(arithmetic, [message("add", 7), failure, message("get")], expected=1)
             assert result.stdout == '{"reply":7}\n'
             assert "managed" in result.stderr
+        floats = parent / "floats"
+        command([COMPILER, "build", ROOT / "examples/float.wings", "-o", floats])
+        float_checks = [
+            (message("average", 1.0, 2.0), 1.5),
+            (message("ops", 2.5, 1.5), {"string": "sum=4.0 diff=1.0 prod=3.75 quot=" + repr(2.5 / 1.5)}),
+            (message("compare", 1.5, 2.5), True),
+            (message("compare", 2.5, 1.5), False),
+            (message("widen", 3), 3.5),
+            (message("truncate", -7.9), -7),
+            (message("truncate", 7.9), 7),
+            (message("classify", -2.5), -1),
+            (message("classify", 0.0), 0),
+            (message("classify", 7.25), 1),
+            (message("add", 0.1), 0.1),
+            (message("add", 0.2), 0.30000000000000004),
+            (message("scaled"), {"string": "consts 3.0 and 0.5"}),
+            (message("precise"), {"string": "0.30000000000000004 and 3.0"}),
+        ]
+        float_record_checks = [
+            (message("sample", 2.5), {"label": {"string": "reading"}, "value": 7.5}),
+        ]
+        result = command([VM, "run", "--trusted", floats, "--heap-records", 64],
+                         "".join(json.dumps(check) + "\n" for check, _ in float_record_checks))
+        record_replies = [json.loads(line)["reply"] for line in result.stdout.splitlines()]
+        assert record_replies == [expected for _, expected in float_record_checks], record_replies
+        result = invoke(floats, [check for check, _ in float_checks])
+        replies = [json.loads(line)["reply"] for line in result.stdout.splitlines()]
+        assert replies == [expected for _, expected in float_checks], replies
+        for failure in (message("truncate", 1e300), message("truncate", -1e300)):
+            result = invoke(floats, [failure], expected=1)
+            assert not result.stdout and "managed" in result.stderr and "overflow" in result.stderr, result.stderr
         showcase = parent / "showcase"
         command([COMPILER, "build", ROOT / "examples/showcase.wings", "-o", showcase])
         showcase_run = [VM, "run", "--trusted", showcase, "--heap-records", 64]
@@ -1950,6 +1981,38 @@ def main():
             if serve_proc.poll() is None:
                 serve_proc.kill()
                 serve_proc.wait()
+        float_bundle = parent / "float-messages-app"
+        command([COMPILER, "build-app", ROOT / "examples/float-messages.wings", "-o", float_bundle])
+        float_serve = subprocess.Popen(
+            [str(VM), "serve", "--trusted", str(float_bundle), "--workers", "2", "--heap-records", "64"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=ROOT,
+            preexec_fn=limit_child,
+        )
+        try:
+            float_serve.stdin.write(json.dumps(message("dispatch")) + "\n")
+            float_serve.stdin.flush()
+            assert json.loads(float_serve.stdout.readline()) == {"reply": 1}
+            deadline = time.monotonic() + 3.0
+            while True:
+                float_serve.stdin.write(json.dumps(message("total")) + "\n")
+                float_serve.stdin.flush()
+                total_reply = json.loads(float_serve.stdout.readline())
+                if total_reply == {"reply": 3.75}:
+                    break
+                assert time.monotonic() < deadline, f"float serve timed out: {total_reply}"
+                assert total_reply == {"reply": 0.0}, total_reply
+                time.sleep(0.005)
+            float_serve.stdin.close()
+            assert float_serve.wait(timeout=5) == 0, float_serve.stderr.read()
+        finally:
+            if float_serve.poll() is None:
+                float_serve.kill()
+                float_serve.wait()
+        print("Float messages verified: cross-actor record/list transfer, float replies and accumulations")
         for invalid in [message("Missing"), message("add"), message("add", True), message("add", 2**63), message("add", 1, 2)]:
             assert not invoke(arithmetic, [invalid], expected=1).stdout
         assert "--trusted" in command([VM, "run", arithmetic], expected=2).stderr

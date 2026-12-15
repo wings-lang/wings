@@ -12,6 +12,7 @@ mod const_eval;
 mod decl;
 mod exhaustiveness;
 mod expr;
+mod expr_binary;
 mod expr_effects;
 mod expr_enum;
 mod expr_list;

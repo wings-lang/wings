@@ -20,6 +20,7 @@ pub(super) const CONTROL_BYTES: usize = std::mem::size_of::<[Frame<'_>; MAX_RECO
 #[serde(untagged)]
 enum Leaf<'value> {
     Int(i64),
+    Float(f64),
     Bool(bool),
     Unit(()),
     IntList { int_list: &'value [i64] },
@@ -92,6 +93,7 @@ impl<'value> From<MessageValue<'value>> for Leaf<'value> {
     fn from(value: MessageValue<'value>) -> Self {
         match value {
             MessageValue::Int(value) => Self::Int(value),
+            MessageValue::Float(value) => Self::Float(value),
             MessageValue::Bool(value) => Self::Bool(value),
             MessageValue::Unit => Self::Unit(()),
             MessageValue::Pid(pid) => Self::Int(pid),

@@ -162,6 +162,9 @@ pub(super) fn emit_format_string_op(
             wings_ir::FormatPiece::Int(arg_i) => {
                 (wings_abi::FORMAT_PIECE_INT, registers[arguments[arg_i]])
             }
+            wings_ir::FormatPiece::Float(arg_i) => {
+                (wings_abi::FORMAT_PIECE_FLOAT, registers[arguments[arg_i]])
+            }
             wings_ir::FormatPiece::Bool(arg_i) => {
                 (wings_abi::FORMAT_PIECE_BOOL, registers[arguments[arg_i]])
             }

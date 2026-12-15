@@ -35,6 +35,8 @@ pub(super) fn try_emit_superblock(
     if !is_superblock_op(index) {
         return None;
     }
+    let register_types: Vec<wings_abi::ValueType> =
+        function.instructions.iter().map(|i| i.ty).collect();
     let max_end = (index + 32).min(function.instructions.len());
     let mut end = index + 1;
     while end < max_end && is_superblock_op(end) {
@@ -87,6 +89,7 @@ pub(super) fn try_emit_superblock(
                     BodyKind::Procedure { .. } => ScalarParams::Procedure(parameters),
                 },
                 registers,
+                &register_types,
                 exit,
             )
         };
