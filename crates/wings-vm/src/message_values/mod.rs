@@ -126,7 +126,7 @@ pub(crate) fn validate_context_payload(
     for (index, (value, ty)) in arguments.iter().zip(types).enumerate() {
         match ty {
             ValueType::BytesRef => expected_bytes |= 1u64 << index,
-            ValueType::StringRef => {
+            ValueType::StringRef | ValueType::JsonRef => {
                 expected_bytes |= 1u64 << index;
                 expected_strings |= 1u64 << index;
             }
@@ -162,7 +162,7 @@ pub(crate) fn validate_message_payload_with_schemas(
         match ty {
             ValueType::ListRef | ValueType::TypedListRef(_) => expected_list |= 1u64 << index,
             ValueType::BytesRef => expected_bytes |= 1u64 << index,
-            ValueType::StringRef => {
+            ValueType::StringRef | ValueType::JsonRef => {
                 expected_bytes |= 1u64 << index;
                 expected_strings |= 1u64 << index;
             }

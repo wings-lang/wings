@@ -92,14 +92,19 @@ pub(crate) unsafe fn export_record_reply(
     for (index, ty) in expansion.fields[..count].iter().enumerate() {
         if !matches!(
             ty,
-            wings_abi::ValueType::BytesRef | wings_abi::ValueType::StringRef
+            wings_abi::ValueType::BytesRef
+                | wings_abi::ValueType::StringRef
+                | wings_abi::ValueType::JsonRef
         ) {
             continue;
         }
         let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
         let reference = heap.typed_reference(*ty, references[index] as i64)?;
         refs[index] = Some(reference);
-        if *ty == wings_abi::ValueType::StringRef {
+        if matches!(
+            ty,
+            wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
+        ) {
             string_mask |= 1u64 << index;
         } else {
             bytes_mask |= 1u64 << index;
@@ -186,7 +191,8 @@ fn collect_record_fields(
                 ty @ (wings_abi::ValueType::ListRef
                 | wings_abi::ValueType::TypedListRef(_)
                 | wings_abi::ValueType::BytesRef
-                | wings_abi::ValueType::StringRef),
+                | wings_abi::ValueType::StringRef
+                | wings_abi::ValueType::JsonRef),
                 RecordValue::Ref(value),
             ) => {
                 unsafe { pointer.as_ref() }

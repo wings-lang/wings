@@ -105,6 +105,53 @@ pub enum Operation {
     StringSlice([Register; 3]),
     ConcatStrings(Register, Register),
     EqualStrings(Register, Register),
+    /// Canonical JSON constructors. `JsonParse` writes the `$Opt$` record of
+    /// the given schema.
+    JsonParse {
+        schema: u16,
+        text: Register,
+    },
+    JsonNull,
+    JsonBool(Register),
+    JsonInt(Register),
+    JsonFloat(Register),
+    JsonStr(Register),
+    JsonArray(Register),
+    JsonObject,
+    JsonRender(Register),
+    /// Nullable object/array access producing the `$Opt$` record of `schema`.
+    JsonGet {
+        schema: u16,
+        value: Register,
+        key: Register,
+    },
+    JsonAt {
+        schema: u16,
+        value: Register,
+        index: Register,
+    },
+    /// Nullable scalar probes producing the `$Opt$` record of `schema`.
+    JsonAsStr {
+        schema: u16,
+        value: Register,
+    },
+    JsonAsInt {
+        schema: u16,
+        value: Register,
+    },
+    JsonAsFloat {
+        schema: u16,
+        value: Register,
+    },
+    JsonAsBool {
+        schema: u16,
+        value: Register,
+    },
+    JsonLen(Register),
+    JsonKind(Register),
+    JsonSet([Register; 3]),
+    JsonPush(Register, Register),
+    JsonKeys(Register),
     SendSelf {
         handler: usize,
         arguments: Vec<Register>,

@@ -30,6 +30,28 @@ impl Lowerer<'_> {
                 _ => return Err("unsupported string binary operator".into()),
             }
         }
+        if self.instructions[left].ty == ValueType::JsonRef
+            || self.instructions[right].ty == ValueType::JsonRef
+        {
+            self.retype_diverging(left, ValueType::JsonRef);
+            self.retype_diverging(right, ValueType::JsonRef);
+            // Canonical documents compare by byte equality, which is exactly
+            // deep structural equality for JSON values.
+            return match operator {
+                BinaryOperator::Equal => {
+                    self.push(ValueType::Bool, Operation::EqualStrings(left, right))
+                }
+                BinaryOperator::NotEqual => {
+                    let equal = self.push(ValueType::Bool, Operation::EqualStrings(left, right))?;
+                    let false_value = self.push(ValueType::Bool, Operation::Constant(0))?;
+                    self.push(
+                        ValueType::Bool,
+                        Operation::Compare(Comparison::Equal, equal, false_value),
+                    )
+                }
+                _ => Err("unsupported json binary operator".into()),
+            };
+        }
         if self.instructions[left].ty == ValueType::BytesRef
             || self.instructions[right].ty == ValueType::BytesRef
         {

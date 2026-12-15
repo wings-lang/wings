@@ -408,6 +408,22 @@ pub(super) fn triple_heap_call_args(
         }
         Operation::MapKeyAt(map, idx) => (wings_abi::HEAP_MAP_KEY_AT, [Some(map), Some(idx), None]),
         Operation::MapValAt(map, idx) => (wings_abi::HEAP_MAP_VAL_AT, [Some(map), Some(idx), None]),
+        Operation::JsonBool(value) => (wings_abi::HEAP_JSON_BOOL, [Some(value), None, None]),
+        Operation::JsonInt(value) => (wings_abi::HEAP_JSON_INT, [Some(value), None, None]),
+        Operation::JsonFloat(value) => (wings_abi::HEAP_JSON_FLOAT, [Some(value), None, None]),
+        Operation::JsonStr(value) => (wings_abi::HEAP_JSON_STR, [Some(value), None, None]),
+        Operation::JsonArray(items) => (wings_abi::HEAP_JSON_ARRAY, [Some(items), None, None]),
+        Operation::JsonRender(value) => (wings_abi::HEAP_JSON_RENDER, [Some(value), None, None]),
+        Operation::JsonLen(value) => (wings_abi::HEAP_JSON_LEN, [Some(value), None, None]),
+        Operation::JsonKind(value) => (wings_abi::HEAP_JSON_KIND, [Some(value), None, None]),
+        Operation::JsonKeys(value) => (wings_abi::HEAP_JSON_KEYS, [Some(value), None, None]),
+        Operation::JsonSet([value, key, item]) => (
+            wings_abi::HEAP_JSON_SET,
+            [Some(value), Some(key), Some(item)],
+        ),
+        Operation::JsonPush(value, item) => {
+            (wings_abi::HEAP_JSON_PUSH, [Some(value), Some(item), None])
+        }
         _ => unreachable!(),
     }
 }

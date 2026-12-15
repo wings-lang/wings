@@ -190,6 +190,62 @@ impl Checker {
                 }
                 Type::Bytes
             }
+            ("json", method_name) => {
+                let signature: Option<(&[Type], Type, &str)> = match method_name {
+                    "parse" => Some((
+                        &[Type::String],
+                        Type::Optional(Box::new(Type::Json)),
+                        "json::parse expects 1 argument (text)",
+                    )),
+                    "null" => Some((&[], Type::Json, "json::null expects no arguments")),
+                    "bool" => Some((
+                        &[Type::Bool],
+                        Type::Json,
+                        "json::bool expects 1 argument (value)",
+                    )),
+                    "int" => Some((
+                        &[Type::Int],
+                        Type::Json,
+                        "json::int expects 1 argument (value)",
+                    )),
+                    "float" => Some((
+                        &[Type::Float],
+                        Type::Json,
+                        "json::float expects 1 argument (value)",
+                    )),
+                    "str" => Some((
+                        &[Type::String],
+                        Type::Json,
+                        "json::str expects 1 argument (content)",
+                    )),
+                    "array" => Some((
+                        &[Type::List(Box::new(Type::Json))],
+                        Type::Json,
+                        "json::array expects 1 argument (items)",
+                    )),
+                    "object" => Some((&[], Type::Json, "json::object expects no arguments")),
+                    _ => None,
+                };
+                let Some((expected, result, arity_message)) = signature else {
+                    self.error(
+                        "T012",
+                        format!("unknown static function 'json::{method_name}'"),
+                        span,
+                    );
+                    return Type::Unknown;
+                };
+                if arguments.len() != expected.len() {
+                    self.error(
+                        "T013",
+                        format!("{arity_message}, found {}", arguments.len()),
+                        span,
+                    );
+                }
+                for ((actual, expected_ty), arg) in arg_types.iter().zip(expected).zip(arguments) {
+                    self.require(actual, expected_ty, arg.span);
+                }
+                result
+            }
             _ => {
                 self.error(
                     "T012",

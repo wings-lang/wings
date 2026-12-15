@@ -295,9 +295,10 @@ impl ExecutionStatus {
             (Self::CompleteBytes(v), Some(wings_abi::ValueType::BytesRef)) => {
                 Ok(Some(ReplyValue::Bytes(v)))
             }
-            (Self::CompleteString(v), Some(wings_abi::ValueType::StringRef)) => {
-                Ok(Some(ReplyValue::String(v)))
-            }
+            (
+                Self::CompleteString(v),
+                Some(wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef),
+            ) => Ok(Some(ReplyValue::String(v))),
             (Self::CompleteRecord(v), Some(wings_abi::ValueType::RecordRef(_))) => {
                 Ok(Some(ReplyValue::Record(v)))
             }

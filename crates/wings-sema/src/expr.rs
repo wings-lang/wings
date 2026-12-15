@@ -230,6 +230,22 @@ impl Checker {
                     (Type::String, "at") => Some((&[Type::Int], Type::Int)),
                     (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
                     (Type::String, "bytes") => Some((&[], Type::Bytes)),
+                    (Type::Json, "len") => Some((&[], Type::Int)),
+                    (Type::Json, "kind") => Some((&[], Type::Int)),
+                    (Type::Json, "get") => {
+                        Some((&[Type::String], Type::Optional(Box::new(Type::Json))))
+                    }
+                    (Type::Json, "at") => {
+                        Some((&[Type::Int], Type::Optional(Box::new(Type::Json))))
+                    }
+                    (Type::Json, "as_str") => Some((&[], Type::Optional(Box::new(Type::String)))),
+                    (Type::Json, "as_int") => Some((&[], Type::Optional(Box::new(Type::Int)))),
+                    (Type::Json, "as_float") => Some((&[], Type::Optional(Box::new(Type::Float)))),
+                    (Type::Json, "as_bool") => Some((&[], Type::Optional(Box::new(Type::Bool)))),
+                    (Type::Json, "render") => Some((&[], Type::String)),
+                    (Type::Json, "set") => Some((&[Type::String, Type::Json], Type::Json)),
+                    (Type::Json, "push") => Some((&[Type::Json], Type::Json)),
+                    (Type::Json, "keys") => Some((&[], Type::List(Box::new(Type::String)))),
                     (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
                         if !self.effects_allowed || !self.in_one_way_handler {
                             self.error(

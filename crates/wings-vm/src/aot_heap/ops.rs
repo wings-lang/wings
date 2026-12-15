@@ -465,6 +465,20 @@ unsafe fn heap_call_inner(
             Err(status) => status,
         };
     }
+    if (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation) {
+        let arguments = if argument == 0 {
+            [0, 0, 0]
+        } else {
+            unsafe { *(argument as usize as *const [i64; 3]) }
+        };
+        return match unsafe { super::json_ops::json_call(context, operation, arguments) } {
+            Ok(value) => {
+                unsafe { *output = value };
+                STATUS_OK
+            }
+            Err(status) => status,
+        };
+    }
     if operation == wings_abi::HEAP_FAIL_MESSAGE {
         let heap = unsafe { heap_mut(pointer) };
         let Ok(reference) = heap.heap.import_reference(argument) else {

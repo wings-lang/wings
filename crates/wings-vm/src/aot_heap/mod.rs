@@ -154,6 +154,11 @@ mod bytes_ops;
 mod collect;
 mod format;
 mod hibernate;
+mod json_codec;
+mod json_ops;
+mod json_query;
+#[cfg(test)]
+mod json_tests;
 mod map_ops;
 mod ops;
 mod record_transfer;
@@ -370,7 +375,10 @@ impl AotHeap {
                 }
             }
             Ok(())
-        } else if ty == wings_abi::ValueType::StringRef {
+        } else if matches!(
+            ty,
+            wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
+        ) {
             let reference = self.heap.import_reference(encoded as u64)?;
             self.heap.string_bytes(reference)?;
             self.heap.shrink_string_slack(reference);
@@ -419,7 +427,9 @@ impl AotHeap {
                     .map_err(|_| STATUS_INVALID_ROOT);
             }
             wings_abi::ValueType::BytesRef => self.heap.bytes(reference).map(|_| true),
-            wings_abi::ValueType::StringRef => self.heap.string_bytes(reference).map(|_| true),
+            wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef => {
+                self.heap.string_bytes(reference).map(|_| true)
+            }
             wings_abi::ValueType::MapRef => self.heap.map(reference).map(|_| true),
             wings_abi::ValueType::RecordRef(index) => self.heap.has_layout(
                 reference,

@@ -1,0 +1,30 @@
+---
+order: 10
+---
+
+# JSON 文档
+
+`json` 是不透明、不可变的文档类型。值以规范形式存储——无多余空白、最小化转义、重复对象键保留首次出现——因此两个 `json` 值的 `==` / `!=` 按规范文本逐字节比较（键的插入顺序与整数/浮点词法区别均参与比较），`.render()` 也能零成本地把规范文本导出为 `str`。
+
+| 类型 | 说明 | 边界与语义 |
+|---|---|---|
+| `json` | 不可变规范 JSON 文档 | 单文档 `0..=64 KiB`，嵌套深度不超过 32；`i64` 范围内的整数保持整数形式，其余数值为 IEEE-754 浮点；非有限数值无法构造，解析时超出范围的数值被拒绝 |
+
+## 解析与构造
+
+```wings
+if let config = json::parse(text) {
+  if let port = config.get("port") {
+    let number = port.as_int() ?? 8080
+  }
+}
+let payload = json::object().set("name", json::str("wings")).set("tags", json::array([json::str("vm")]))
+```
+
+构造函数：`json::parse(text) -> json?`（非法输入返回 `null`）、`json::null()`、`json::bool(b)`、`json::int(i)`、`json::float(f)`（NaN 或无穷会触发故障）、`json::str(s)`、由 `[json]` 列表构造的 `json::array(items)`，以及 `json::object()`。
+
+## 读取与更新
+
+`doc.get(key)` 与 `doc.at(index)` 返回 `json?`——键或下标不存在、或文档不是对应容器形状时返回 `null`。`doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` 返回可空标量（`as_int` 拒绝浮点词法数值，`as_float` 对整数做 widening）。`.len()` 统计对象或数组的条目数（其他类型为 0），`.kind()` 返回小整数标签（0 null、1 bool、2 int、3 float、4 string、5 array、6 object），`.keys()` 按插入顺序返回对象键的 `[str]` 列表（非对象返回空列表）。`doc.set(key, value)` 与 `doc.push(item)` 返回新文档——作用于不匹配的容器形状会触发故障。`.render()` 把规范文本导出为 `str`。
+
+`json` 值与 `str` 一样可以跨越 actor 消息、回复与 `spawn` 边界。CLI JSON-RPC 边界不直接接受 `json` 参数：传入 `str` 并在 actor 内部解析。

@@ -417,7 +417,18 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 let callee = self.name();
                 if self.at(TokenKind::ColonColon) && !self.line_break() {
                     self.bump();
-                    let method = self.name();
+                    // `null` is a hard keyword everywhere else but names the
+                    // `json::null` constructor here, so the member position
+                    // accepts it as a contextual identifier.
+                    let method = if self.at(TokenKind::Null) {
+                        let span = self.bump();
+                        crate::ast::Name {
+                            text: "null".to_owned(),
+                            span,
+                        }
+                    } else {
+                        self.name()
+                    };
                     if self.at(TokenKind::LeftParen) && !self.line_break() {
                         let is_named = self
                             .tokens

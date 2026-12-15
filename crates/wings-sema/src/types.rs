@@ -6,6 +6,7 @@ pub const BUILTIN_TYPES: &[(&str, Type)] = &[
     ("bool", Type::Bool),
     ("str", Type::String),
     ("bytes", Type::Bytes),
+    ("json", Type::Json),
     ("pid", Type::Pid),
     ("req", Type::RequestId),
     ("ExitReason", Type::ExitReason),
@@ -394,7 +395,7 @@ impl Checker {
                     self.error(
                         "T002",
                         format!(
-                            "unknown type '{}'; built-in types are int, bool, (), str, bytes, [T], map<K, V>, pid and req",
+                            "unknown type '{}'; built-in types are int, float, bool, (), str, bytes, json, [T], map<K, V>, pid and req",
                             name.text
                         ),
                         name.span,

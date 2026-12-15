@@ -21,7 +21,25 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::BoolToString(value)
         | Operation::IntToFloat(value)
         | Operation::FloatToInt(value) => ([Some(value), None], &[], &[]),
-        Operation::StringAt(value, index) => ([Some(value), Some(index)], &[], &[]),
+        Operation::StringAt(value, index)
+        | Operation::JsonAt { value, index, .. }
+        | Operation::JsonPush(value, index) => ([Some(value), Some(index)], &[], &[]),
+        Operation::JsonParse { text, .. }
+        | Operation::JsonBool(text)
+        | Operation::JsonInt(text)
+        | Operation::JsonFloat(text)
+        | Operation::JsonStr(text)
+        | Operation::JsonArray(text)
+        | Operation::JsonRender(text)
+        | Operation::JsonAsStr { value: text, .. }
+        | Operation::JsonAsInt { value: text, .. }
+        | Operation::JsonAsFloat { value: text, .. }
+        | Operation::JsonAsBool { value: text, .. }
+        | Operation::JsonLen(text)
+        | Operation::JsonKind(text)
+        | Operation::JsonKeys(text) => ([Some(text), None], &[], &[]),
+        Operation::JsonGet { value, key, .. } => ([Some(value), Some(key)], &[], &[]),
+        Operation::JsonSet(ref arguments) => ([None, None], arguments.as_slice(), &[]),
         Operation::Else(ref values)
         | Operation::EndIf(ref values)
         | Operation::Loop(ref values)

@@ -84,9 +84,10 @@ impl TypedValue {
             (ValueType::Unit, Self::Unit) => Ok(()),
             (ValueType::Unit, Self::Int(0)) => Ok(()),
             (ValueType::Pid, Self::Pid(v)) | (ValueType::Pid, Self::Int(v)) if *v >= 0 => Ok(()),
-            (ValueType::BytesRef | ValueType::StringRef, Self::Buffer(buffer))
-                if buffer.is_string() == (ty == ValueType::StringRef) =>
-            {
+            (
+                ValueType::BytesRef | ValueType::StringRef | ValueType::JsonRef,
+                Self::Buffer(buffer),
+            ) if buffer.is_string() == matches!(ty, ValueType::StringRef | ValueType::JsonRef) => {
                 *total_bytes = total_bytes.saturating_add(buffer.data().len());
                 if *total_bytes > MAX_MESSAGE_BYTES {
                     return Err("typed list byte limit exceeded");
