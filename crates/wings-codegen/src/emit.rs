@@ -1,6 +1,8 @@
 use super::*;
 use crate::llvm::Variable;
 
+pub(crate) use crate::emit_float::is_pure_scalar;
+
 /// Register-resident effective step budget (`min(remaining_steps, slice_remaining)`).
 ///
 /// Both `ScalarContext::remaining_steps` and `ScalarContext::slice_remaining`
@@ -105,20 +107,6 @@ pub(super) fn flush_budget(
     next_remaining
 }
 
-pub(super) fn is_pure_scalar(operation: &Operation) -> bool {
-    matches!(
-        operation,
-        Operation::Constant(_)
-            | Operation::NullPid
-            | Operation::NullRequestId
-            | Operation::State
-            | Operation::Argument(_)
-            | Operation::Negate(_)
-            | Operation::Compare(_, _, _)
-            | Operation::Binary(_, _, _)
-    )
-}
-
 /// Operations that fold their step charge forward into the next polling
 /// instruction instead of emitting a standalone safepoint each.
 ///
@@ -177,6 +165,7 @@ pub(super) fn emit_pure_scalar(
     operation: &Operation,
     parameters: ScalarParams<'_>,
     registers: &[Value],
+    register_types: &[wings_abi::ValueType],
     exit: Block,
 ) -> Value {
     match *operation {
@@ -203,26 +192,45 @@ pub(super) fn emit_pure_scalar(
             ScalarParams::Procedure(args) => args[index],
         },
         Operation::Negate(value) => {
-            let zero = builder.ins().iconst(types::I64, 0);
-            let (result, overflow) = builder.ins().ssub_overflow(zero, registers[value]);
-            fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
-            result
+            if register_types[value] == wings_abi::ValueType::Float {
+                crate::emit_float::negate(builder, registers[value])
+            } else {
+                let zero = builder.ins().iconst(types::I64, 0);
+                let (result, overflow) = builder.ins().ssub_overflow(zero, registers[value]);
+                fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
+                result
+            }
         }
+        Operation::IntToFloat(value) => crate::emit_float::from_int(builder, registers[value]),
+        Operation::FloatToInt(value) => crate::emit_float::to_int(builder, registers[value], exit),
+
         Operation::Compare(comparison, left, right) => {
-            let condition = match comparison {
-                Comparison::Equal => IntCC::Equal,
-                Comparison::NotEqual => IntCC::NotEqual,
-                Comparison::Less => IntCC::SignedLessThan,
-                Comparison::LessEqual => IntCC::SignedLessThanOrEqual,
-                Comparison::Greater => IntCC::SignedGreaterThan,
-                Comparison::GreaterEqual => IntCC::SignedGreaterThanOrEqual,
-            };
-            let result = builder
-                .ins()
-                .icmp(condition, registers[left], registers[right]);
-            builder.ins().uextend(types::I64, result)
+            if register_types[left] == wings_abi::ValueType::Float {
+                crate::emit_float::compare(builder, comparison, registers[left], registers[right])
+            } else {
+                let condition = match comparison {
+                    Comparison::Equal => IntCC::Equal,
+                    Comparison::NotEqual => IntCC::NotEqual,
+                    Comparison::Less => IntCC::SignedLessThan,
+                    Comparison::LessEqual => IntCC::SignedLessThanOrEqual,
+                    Comparison::Greater => IntCC::SignedGreaterThan,
+                    Comparison::GreaterEqual => IntCC::SignedGreaterThanOrEqual,
+                };
+                let result = builder
+                    .ins()
+                    .icmp(condition, registers[left], registers[right]);
+                builder.ins().uextend(types::I64, result)
+            }
         }
         Operation::Binary(operator, left, right) => {
+            if register_types[left] == wings_abi::ValueType::Float {
+                return crate::emit_float::binary(
+                    builder,
+                    operator,
+                    registers[left],
+                    registers[right],
+                );
+            }
             let left = registers[left];
             let right = registers[right];
             match operator {
@@ -523,7 +531,7 @@ pub(super) fn call_heap(
     builder.ins().load(types::I64, MemFlags::new(), output, 0)
 }
 
-pub(super) fn fail_if_to(
+pub(crate) fn fail_if_to(
     builder: &mut FunctionBuilder<'_>,
     condition: Value,
     status: u32,

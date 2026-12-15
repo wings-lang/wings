@@ -4,6 +4,7 @@ use wings_source::{Diagnostic, MAX_DIAGNOSTICS, Span};
 pub enum TokenKind {
     Identifier,
     Integer,
+    Float,
     String,
     FormatString,
     Bytes,
@@ -265,25 +266,71 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     break;
                 }
             }
-            // Duration literal suffixes: `ms`, `s`, `m`, `h` (when not followed by an ident char).
-            let suffix_len = if bytes.get(offset..offset + 2) == Some(b"ms") {
-                2
-            } else if matches!(bytes.get(offset), Some(b's' | b'm' | b'h')) {
-                1
-            } else {
-                0
-            };
-            if suffix_len > 0 {
-                let after = offset + suffix_len;
-                let continues_ident = text[after..]
-                    .chars()
-                    .next()
-                    .is_some_and(|ch| ch == '_' || ch.is_alphanumeric());
-                if !continues_ident {
-                    offset = after;
+            // Float literal: a fraction requires digits after the dot so
+            // method calls (`1.at(0)`) and ranges (`1..5`) stay integers, and
+            // an exponent requires digits after `e`/`E` (with an optional
+            // sign) so `1e` or `1send` never become floats.
+            let mut is_float = false;
+            if bytes.get(offset) == Some(&b'.')
+                && bytes.get(offset + 1).is_some_and(u8::is_ascii_digit)
+            {
+                is_float = true;
+                offset += 2;
+                while let Some(&byte) = bytes.get(offset) {
+                    if byte.is_ascii_digit() {
+                        offset += 1;
+                    } else if byte == b'_' && bytes.get(offset + 1).is_some_and(u8::is_ascii_digit)
+                    {
+                        offset += 2;
+                    } else {
+                        break;
+                    }
                 }
             }
-            TokenKind::Integer
+            if matches!(bytes.get(offset), Some(b'e' | b'E')) {
+                let mut scan = offset + 1;
+                if matches!(bytes.get(scan), Some(b'+' | b'-')) {
+                    scan += 1;
+                }
+                if bytes.get(scan).is_some_and(u8::is_ascii_digit) {
+                    is_float = true;
+                    offset = scan + 1;
+                    while let Some(&byte) = bytes.get(offset) {
+                        if byte.is_ascii_digit() {
+                            offset += 1;
+                        } else if byte == b'_'
+                            && bytes.get(offset + 1).is_some_and(u8::is_ascii_digit)
+                        {
+                            offset += 2;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            if is_float {
+                TokenKind::Float
+            } else {
+                // Duration literal suffixes: `ms`, `s`, `m`, `h` (when not followed by an ident char).
+                let suffix_len = if bytes.get(offset..offset + 2) == Some(b"ms") {
+                    2
+                } else if matches!(bytes.get(offset), Some(b's' | b'm' | b'h')) {
+                    1
+                } else {
+                    0
+                };
+                if suffix_len > 0 {
+                    let after = offset + suffix_len;
+                    let continues_ident = text[after..]
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch == '_' || ch.is_alphanumeric());
+                    if !continues_ident {
+                        offset = after;
+                    }
+                }
+                TokenKind::Integer
+            }
         } else if character == '_' || character.is_alphabetic() {
             while let Some(next) = text[offset..].chars().next() {
                 if next != '_' && !next.is_alphanumeric() {

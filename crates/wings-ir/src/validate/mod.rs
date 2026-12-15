@@ -1,6 +1,7 @@
 mod calls;
 mod function;
 mod operands;
+mod pure_ops;
 mod supervisor;
 use calls::compute_static_call_paths;
 pub use operands::operands;

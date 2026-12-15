@@ -21,7 +21,7 @@ pub(super) enum JNode {
     Bool(bool),
     Int(i64),
     Uint(u64),
-    Float,
+    Float(f64),
     Str(StrSpan),
     Array { start: u32, len: u32 },
     Object { start: u32, len: u32 },
@@ -249,6 +249,14 @@ impl<'a> JsonView<'a> {
     }
 
     #[inline]
+    pub(super) fn as_f64(self, node: JNode) -> Option<f64> {
+        match node {
+            JNode::Float(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(super) fn as_bool(self, node: JNode) -> Option<bool> {
         match node {
             JNode::Bool(v) => Some(v),
@@ -370,8 +378,8 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
         Ok(JNode::Uint(v))
     }
 
-    fn visit_f64<E: de::Error>(self, _v: f64) -> Result<Self::Value, E> {
-        Ok(JNode::Float)
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(JNode::Float(v))
     }
 
     fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {

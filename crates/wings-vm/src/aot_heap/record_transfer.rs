@@ -172,7 +172,9 @@ fn collect_record_fields(
         }
         let index = *count;
         match (*ty, value) {
-            (wings_abi::ValueType::Int, RecordValue::Int(value)) => arguments[index] = value,
+            (wings_abi::ValueType::Int | wings_abi::ValueType::Float, RecordValue::Int(value)) => {
+                arguments[index] = value
+            }
             (wings_abi::ValueType::Pid, RecordValue::Int(value)) if value >= 0 => {
                 arguments[index] = value
             }

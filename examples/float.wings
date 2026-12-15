@@ -1,0 +1,53 @@
+struct Sample { label: str, value: float }
+
+actor FloatAccumulator {
+  state acc: float = 0.0
+
+  on add(x: float) -> float {
+    acc = acc + x
+    acc
+  }
+
+  on average(x: float, y: float) -> float {
+    (x + y) / 2.0
+  }
+
+  on ops(x: float, y: float) -> str {
+    let sum = x + y
+    let diff = x - y
+    let prod = x * y
+    let quot = x / y
+    f"sum={sum} diff={diff} prod={prod} quot={quot}"
+  }
+
+  on compare(x: float, y: float) -> bool {
+    x < y && x != y
+  }
+
+  on widen(i: int) -> float {
+    i.to_float() + 0.5
+  }
+
+  on truncate(x: float) -> int {
+    x.to_int()
+  }
+
+  on classify(x: float) -> int {
+    match x {
+      v if v < 0.0 => 0 - 1,
+      v if v == 0.0 => 0,
+      _ => 1
+    }
+  }
+
+  on scaled() -> str {
+    f"consts {SCALE} and {OFFSET}"
+  }
+
+  on sample(x: float) -> Sample => Sample { label: "reading", value: x * SCALE }
+
+  on precise -> str => f"{0.1 + 0.2} and {1.5 * 2.0}"
+}
+
+const SCALE = 1.5 * 2.0
+const OFFSET = 0.25 + 0.25

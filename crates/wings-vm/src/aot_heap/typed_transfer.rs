@@ -236,7 +236,7 @@ unsafe fn export_ref_value(
             .get(reference, field_idx)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let val = match (field_ty, raw) {
-            (ValueType::Int, RecordValue::Int(v)) => TypedValue::Int(v),
+            (ValueType::Int | ValueType::Float, RecordValue::Int(v)) => TypedValue::Int(v),
             (ValueType::Bool, RecordValue::Bool(v)) => TypedValue::Bool(v),
             (ValueType::Unit, RecordValue::Unit) => TypedValue::Unit,
             (ValueType::Pid, RecordValue::Int(v)) if v >= 0 => TypedValue::Pid(v),
@@ -268,7 +268,7 @@ pub(crate) unsafe fn import_typed_value(
     }
     crate::execution::runtime_checkpoint(context, true)?;
     match (ty, value) {
-        (ValueType::Int, TypedValue::Int(v)) => Ok(*v),
+        (ValueType::Int | ValueType::Float, TypedValue::Int(v)) => Ok(*v),
         (ValueType::Bool, TypedValue::Bool(v)) => Ok(i64::from(*v)),
         (ValueType::Bool, TypedValue::Int(v)) if matches!(*v, 0 | 1) => Ok(*v),
         (ValueType::Unit, TypedValue::Unit) => Ok(0),

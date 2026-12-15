@@ -19,6 +19,10 @@ impl Lowerer<'_> {
     fn expression_inner(&mut self, expression: &Expr) -> Result<Register, String> {
         match &expression.kind {
             ExprKind::Integer(value) => self.push(ValueType::Int, Operation::Constant(*value)),
+            ExprKind::Float(value) => self.push(
+                ValueType::Float,
+                Operation::Constant(value.to_bits() as i64),
+            ),
             ExprKind::String(value) => self.push(
                 ValueType::StringRef,
                 Operation::StringLiteral(value.clone()),
@@ -264,6 +268,15 @@ impl Lowerer<'_> {
                     (ValueType::Int, "to_str") => {
                         self.push(ValueType::StringRef, Operation::IntToString(recv))
                     }
+                    (ValueType::Int, "to_float") => {
+                        self.push(ValueType::Float, Operation::IntToFloat(recv))
+                    }
+                    (ValueType::Float, "to_str") => {
+                        self.push(ValueType::StringRef, Operation::FloatToString(recv))
+                    }
+                    (ValueType::Float, "to_int") => {
+                        self.push(ValueType::Int, Operation::FloatToInt(recv))
+                    }
                     (ValueType::Bool, "to_str") => {
                         self.push(ValueType::StringRef, Operation::BoolToString(recv))
                     }
@@ -414,8 +427,13 @@ impl Lowerer<'_> {
             }
             ExprKind::Negate(value) => {
                 let register = self.expression(value)?;
-                self.retype_diverging(register, ValueType::Int);
-                self.push(ValueType::Int, Operation::Negate(register))
+                let ty = if self.instructions[register].ty == ValueType::Float {
+                    ValueType::Float
+                } else {
+                    self.retype_diverging(register, ValueType::Int);
+                    ValueType::Int
+                };
+                self.push(ty, Operation::Negate(register))
             }
             ExprKind::Not(value) => {
                 let register = self.expression(value)?;

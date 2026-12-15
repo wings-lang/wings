@@ -1,3 +1,4 @@
+use super::format::format_f64;
 use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
 use super::*;
 
@@ -528,6 +529,48 @@ pub(super) unsafe fn equal_strings(
         start = end;
     }
     Ok(1)
+}
+
+/// Converts a scalar to a freshly allocated short string: decimal integers,
+/// `true`/`false`, or the canonical float rendering. Returns the heap
+/// reference through `output` like every heap operation.
+pub(super) unsafe fn scalar_to_string(
+    context: &mut ScalarContext,
+    operation: u32,
+    argument: u64,
+    output: *mut u64,
+) -> u32 {
+    if matches!(
+        operation,
+        wings_abi::HEAP_INT_TO_STRING | wings_abi::HEAP_BOOL_TO_STRING
+    ) {
+        let mut decimal = [0u8; 24];
+        let text: &[u8] = if operation == wings_abi::HEAP_INT_TO_STRING {
+            format_i64_decimal(argument as i64, &mut decimal)
+        } else {
+            match argument {
+                0 => b"false",
+                1 => b"true",
+                _ => return STATUS_INVALID_ROOT,
+            }
+        };
+        return match unsafe { allocate_short_string(context, text) } {
+            Ok(value) => {
+                unsafe { *output = value };
+                STATUS_OK
+            }
+            Err(status) => status,
+        };
+    }
+    let mut rendered = [0u8; 40];
+    let text = format_f64(f64::from_bits(argument), &mut rendered);
+    match unsafe { allocate_short_string(context, text) } {
+        Ok(value) => {
+            unsafe { *output = value };
+            STATUS_OK
+        }
+        Err(status) => status,
+    }
 }
 
 #[cfg(test)]

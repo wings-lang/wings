@@ -121,6 +121,17 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     _ => MatchPattern::Wildcard(span),
                 }
             }
+            TokenKind::Float => {
+                let span = self.bump();
+                if self.diagnostics.len() < MAX_DIAGNOSTICS {
+                    self.diagnostics.push(Diagnostic::error(
+                        "S006",
+                        "float literals are not supported in match patterns; use a guard",
+                        span,
+                    ));
+                }
+                MatchPattern::Wildcard(span)
+            }
             TokenKind::Minus if self.next_is(TokenKind::Integer) => {
                 let minus = self.bump();
                 let num = self.bump();

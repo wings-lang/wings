@@ -78,7 +78,7 @@ impl TypedValue {
             return Err("typed list node limit exceeded");
         }
         match (ty, self) {
-            (ValueType::Int, Self::Int(_)) => Ok(()),
+            (ValueType::Int | ValueType::Float, Self::Int(_)) => Ok(()),
             (ValueType::Bool, Self::Bool(_)) => Ok(()),
             (ValueType::Bool, Self::Int(v)) if matches!(*v, 0 | 1) => Ok(()),
             (ValueType::Unit, Self::Unit) => Ok(()),
@@ -129,7 +129,7 @@ impl TypedValue {
                 }
                 for &v in vals {
                     let ok = match elem_ty {
-                        ValueType::Int => true,
+                        ValueType::Int | ValueType::Float => true,
                         ValueType::Bool => matches!(v, 0 | 1),
                         ValueType::Unit => v == 0,
                         ValueType::Pid => v >= 0,

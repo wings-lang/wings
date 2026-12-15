@@ -317,6 +317,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
                 self.integer(&self.text[span.start..span.end], span)
             }
+            TokenKind::Float => {
+                self.bump();
+                self.float(&self.text[span.start..span.end], span)
+            }
             TokenKind::String => {
                 self.bump();
                 match crate::string::decode(&self.text[span.start..span.end]) {
@@ -367,6 +371,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     let number = self.bump();
                     span = Span::new(start, number.end);
                     self.integer(&format!("-{}", &self.text[number.start..number.end]), span)
+                } else if self.at(TokenKind::Float) {
+                    let number = self.bump();
+                    span = Span::new(start, number.end);
+                    self.float(&format!("-{}", &self.text[number.start..number.end]), span)
                 } else {
                     let value = self.expression(12, multiline, allow_struct_init);
                     span = Span::new(start, value.span.end);
@@ -524,6 +532,23 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
         };
         Expr { kind, span }
+    }
+
+    pub(super) fn float(&mut self, text: &str, span: Span) -> ExprKind {
+        let cleaned: String = text.chars().filter(|&ch| ch != '_').collect();
+        match cleaned.parse::<f64>() {
+            Ok(value) if value.is_finite() => ExprKind::Float(value),
+            _ => {
+                if self.diagnostics.len() < MAX_DIAGNOSTICS {
+                    self.diagnostics.push(Diagnostic::error(
+                        "S004",
+                        "float literal is outside the finite 64-bit range",
+                        span,
+                    ));
+                }
+                ExprKind::Error
+            }
+        }
     }
 
     pub(super) fn integer(&mut self, text: &str, span: Span) -> ExprKind {

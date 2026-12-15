@@ -1,8 +1,8 @@
 use llvm_sys::core::*;
-use llvm_sys::{LLVMIntPredicate, LLVMOpcode};
+use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use super::{FunctionBuilder, Value};
-use crate::llvm::{IntCC, Type};
+use crate::llvm::{FloatCC, IntCC, Type};
 
 impl FunctionBuilder<'_> {
     pub fn iconst(&mut self, ty: Type, value: i64) -> Value {
@@ -97,6 +97,97 @@ impl FunctionBuilder<'_> {
     pub fn icmp_imm(&mut self, condition: IntCC, left: Value, immediate: i64) -> Value {
         let right = self.iconst(left.ty, immediate);
         self.icmp(condition, left, right)
+    }
+
+    pub fn fconst(&mut self, value: f64) -> Value {
+        Value::new(
+            unsafe { LLVMConstReal(Type::F64.llvm(self.context), value) },
+            Type::F64,
+        )
+    }
+
+    pub fn fadd(&mut self, left: Value, right: Value) -> Value {
+        self.binary(LLVMOpcode::LLVMFAdd, left, right)
+    }
+
+    pub fn fsub(&mut self, left: Value, right: Value) -> Value {
+        self.binary(LLVMOpcode::LLVMFSub, left, right)
+    }
+
+    pub fn fmul(&mut self, left: Value, right: Value) -> Value {
+        self.binary(LLVMOpcode::LLVMFMul, left, right)
+    }
+
+    pub fn fdiv(&mut self, left: Value, right: Value) -> Value {
+        self.binary(LLVMOpcode::LLVMFDiv, left, right)
+    }
+
+    pub fn fneg(&mut self, value: Value) -> Value {
+        let result = unsafe { LLVMBuildFNeg(self.builder, value.value, c"".as_ptr()) };
+        Value::new(result, Type::F64)
+    }
+
+    pub fn fcmp(&mut self, condition: FloatCC, left: Value, right: Value) -> Value {
+        let predicate = match condition {
+            FloatCC::Equal => LLVMRealPredicate::LLVMRealOEQ,
+            FloatCC::NotEqual => LLVMRealPredicate::LLVMRealONE,
+            FloatCC::LessThan => LLVMRealPredicate::LLVMRealOLT,
+            FloatCC::LessThanOrEqual => LLVMRealPredicate::LLVMRealOLE,
+            FloatCC::GreaterThan => LLVMRealPredicate::LLVMRealOGT,
+            FloatCC::GreaterThanOrEqual => LLVMRealPredicate::LLVMRealOGE,
+        };
+        let result = unsafe {
+            LLVMBuildFCmp(
+                self.builder,
+                predicate,
+                left.value,
+                right.value,
+                c"".as_ptr(),
+            )
+        };
+        Value::new(result, Type::I1)
+    }
+
+    /// Reinterprets the bits of a same-width value (i64 <-> f64) without any
+    /// numeric conversion.
+    pub fn bitcast(&mut self, ty: Type, value: Value) -> Value {
+        assert_eq!(value.ty.bits(), ty.bits());
+        let result = unsafe {
+            LLVMBuildBitCast(
+                self.builder,
+                value.value,
+                ty.llvm(self.context),
+                c"".as_ptr(),
+            )
+        };
+        Value::new(result, ty)
+    }
+
+    /// Truncating float-to-signed-int conversion; the caller must guard NaN,
+    /// infinities and out-of-range inputs because the raw instruction is
+    /// undefined for them.
+    pub fn fptosi(&mut self, value: Value) -> Value {
+        let result = unsafe {
+            LLVMBuildFPToSI(
+                self.builder,
+                value.value,
+                Type::I64.llvm(self.context),
+                c"".as_ptr(),
+            )
+        };
+        Value::new(result, Type::I64)
+    }
+
+    pub fn sitofp(&mut self, value: Value) -> Value {
+        let result = unsafe {
+            LLVMBuildSIToFP(
+                self.builder,
+                value.value,
+                Type::F64.llvm(self.context),
+                c"".as_ptr(),
+            )
+        };
+        Value::new(result, Type::F64)
     }
 
     pub fn uextend(&mut self, ty: Type, value: Value) -> Value {

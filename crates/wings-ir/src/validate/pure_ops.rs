@@ -1,0 +1,255 @@
+use super::*;
+
+/// Typing rules for pure operations: constants, literals, scalar arithmetic
+/// and conversions, record/list/bytes/string and map access. These never
+/// inspect or mutate control-flow validation state, unlike the effect and
+/// control-flow operations that stay in `function.rs`.
+pub(super) fn pure_operation_valid(
+    operation: &Operation,
+    result_ty: ValueType,
+    state: ValueType,
+    types: &[ValueType],
+    allow_state: bool,
+    seen_proc_gc_point: bool,
+    parameters: &[(String, ValueType)],
+) -> Option<bool> {
+    Some(match operation.clone() {
+        Operation::Constant(value) => result_ty.accepts(value),
+        Operation::StringLiteral(ref value) => {
+            result_ty == ValueType::StringRef && value.len() <= 65536
+        }
+        Operation::FormatString {
+            ref blob,
+            ref pieces,
+            ref arguments,
+        } => {
+            result_ty == ValueType::StringRef
+                && !pieces.is_empty()
+                && pieces.len() <= wings_abi::MAX_FORMAT_PIECES
+                && arguments.len() <= pieces.len()
+                && blob.len() <= 65536
+                && pieces.iter().all(|piece| match *piece {
+                    FormatPiece::Literal { offset, len } => (offset as usize)
+                        .checked_add(len as usize)
+                        .is_some_and(|end| {
+                            end <= blob.len()
+                                && blob.is_char_boundary(offset as usize)
+                                && blob.is_char_boundary(end)
+                        }),
+                    FormatPiece::String(idx) => {
+                        arguments.get(idx).and_then(|&r| types.get(r))
+                            == Some(&ValueType::StringRef)
+                    }
+                    FormatPiece::Int(idx) => {
+                        arguments.get(idx).and_then(|&r| types.get(r)) == Some(&ValueType::Int)
+                    }
+                    FormatPiece::Float(idx) => {
+                        arguments.get(idx).and_then(|&r| types.get(r)) == Some(&ValueType::Float)
+                    }
+                    FormatPiece::Bool(idx) => {
+                        arguments.get(idx).and_then(|&r| types.get(r)) == Some(&ValueType::Bool)
+                    }
+                })
+        }
+        Operation::BytesLiteral(ref value) => {
+            result_ty == ValueType::BytesRef && value.len() <= 65536
+        }
+        Operation::IntToString(value) => {
+            result_ty == ValueType::StringRef && types.get(value) == Some(&ValueType::Int)
+        }
+        Operation::FloatToString(value) => {
+            result_ty == ValueType::StringRef && types.get(value) == Some(&ValueType::Float)
+        }
+        Operation::IntToFloat(value) => {
+            result_ty == ValueType::Float && types.get(value) == Some(&ValueType::Int)
+        }
+        Operation::FloatToInt(value) => {
+            result_ty == ValueType::Int && types.get(value) == Some(&ValueType::Float)
+        }
+        Operation::BoolToString(value) => {
+            result_ty == ValueType::StringRef && types.get(value) == Some(&ValueType::Bool)
+        }
+        Operation::RecordNew { .. } | Operation::RecordField { .. } => true,
+        Operation::State => allow_state && result_ty == state,
+        Operation::Argument(index) => {
+            (!result_ty.is_reference() || allow_state || !seen_proc_gc_point)
+                && parameters
+                    .get(index)
+                    .is_some_and(|parameter| parameter.1 == result_ty)
+        }
+        Operation::Negate(value) => {
+            matches!(result_ty, ValueType::Int | ValueType::Float)
+                && types.get(value) == Some(&result_ty)
+        }
+        Operation::Binary(operator, left, right) => {
+            let float_valid = result_ty == ValueType::Float
+                && matches!(
+                    operator,
+                    Operator::Add | Operator::Subtract | Operator::Multiply | Operator::Divide
+                );
+            (result_ty == ValueType::Int || float_valid)
+                && types.get(left) == Some(&result_ty)
+                && types.get(right) == Some(&result_ty)
+        }
+        Operation::Compare(comparison, left, right) => {
+            result_ty == ValueType::Bool
+                && types.get(left) == types.get(right)
+                && match comparison {
+                    Comparison::Equal | Comparison::NotEqual => matches!(
+                        types.get(left),
+                        Some(
+                            ValueType::Int
+                                | ValueType::Float
+                                | ValueType::Bool
+                                | ValueType::Unit
+                                | ValueType::Pid
+                                | ValueType::RequestId
+                        )
+                    ),
+                    _ => matches!(types.get(left), Some(ValueType::Int | ValueType::Float)),
+                }
+        }
+        Operation::Collect => result_ty == ValueType::Unit,
+        Operation::Fail(message) => {
+            message.is_none_or(|reg| types.get(reg) == Some(&ValueType::StringRef))
+        }
+        Operation::EmptyInts => result_ty.is_list(),
+        Operation::PrependInt(value, tail) => {
+            result_ty.is_list()
+                && types
+                    .get(value)
+                    .is_some_and(|ty| !ty.is_reference() && *ty != ValueType::RequestId)
+                && types.get(tail).is_some_and(|ty| ty.is_list())
+        }
+        Operation::HeadInt(value) => {
+            !result_ty.is_reference()
+                && result_ty != ValueType::RequestId
+                && types.get(value).is_some_and(|ty| ty.is_list())
+        }
+        Operation::PrependRef(value, tail) => {
+            result_ty.is_list()
+                && types.get(value).is_some_and(|ty| ty.is_reference())
+                && types.get(tail).is_some_and(|ty| ty.is_list())
+        }
+        Operation::HeadRef(value) => {
+            result_ty.is_reference() && types.get(value).is_some_and(|ty| ty.is_list())
+        }
+        Operation::TailInts(value) | Operation::TailRefs(value) => {
+            result_ty.is_list() && types.get(value).is_some_and(|ty| ty.is_list())
+        }
+        Operation::IsEmptyInts(value) => {
+            result_ty == ValueType::Bool && types.get(value).is_some_and(|ty| ty.is_list())
+        }
+        Operation::FillBytes(length, value) => {
+            result_ty == ValueType::BytesRef
+                && types.get(length) == Some(&ValueType::Int)
+                && types.get(value) == Some(&ValueType::Int)
+        }
+        Operation::BytesLen(value) => {
+            result_ty == ValueType::Int && types.get(value) == Some(&ValueType::BytesRef)
+        }
+        Operation::StringFromBytes(value) => {
+            result_ty == ValueType::StringRef && types.get(value) == Some(&ValueType::BytesRef)
+        }
+        Operation::StringBytes(value) => {
+            result_ty == ValueType::BytesRef && types.get(value) == Some(&ValueType::StringRef)
+        }
+        Operation::StringLen(value) => {
+            result_ty == ValueType::Int && types.get(value) == Some(&ValueType::StringRef)
+        }
+        Operation::StringAt(value, index) => {
+            result_ty == ValueType::Int
+                && types.get(value) == Some(&ValueType::StringRef)
+                && types.get(index) == Some(&ValueType::Int)
+        }
+        Operation::StringSlice([value, start, length]) => {
+            result_ty == ValueType::StringRef
+                && types.get(value) == Some(&ValueType::StringRef)
+                && types.get(start) == Some(&ValueType::Int)
+                && types.get(length) == Some(&ValueType::Int)
+        }
+        Operation::ConcatStrings(left, right) => {
+            result_ty == ValueType::StringRef
+                && types.get(left) == Some(&ValueType::StringRef)
+                && types.get(right) == Some(&ValueType::StringRef)
+        }
+        Operation::EqualStrings(left, right) => {
+            result_ty == ValueType::Bool
+                && types.get(left) == Some(&ValueType::StringRef)
+                && types.get(right) == Some(&ValueType::StringRef)
+        }
+        Operation::ByteAt(value, index) | Operation::ReadI64Be(value, index) => {
+            result_ty == ValueType::Int
+                && types.get(value) == Some(&ValueType::BytesRef)
+                && types.get(index) == Some(&ValueType::Int)
+        }
+        Operation::ReplaceByte([value, index, byte])
+        | Operation::ReplaceI64Be([value, index, byte]) => {
+            result_ty == ValueType::BytesRef
+                && types.get(value) == Some(&ValueType::BytesRef)
+                && types.get(index) == Some(&ValueType::Int)
+                && types.get(byte) == Some(&ValueType::Int)
+        }
+        Operation::BytesSlice([value, start, length]) => {
+            result_ty == ValueType::BytesRef
+                && types.get(value) == Some(&ValueType::BytesRef)
+                && types.get(start) == Some(&ValueType::Int)
+                && types.get(length) == Some(&ValueType::Int)
+        }
+        Operation::ConcatBytes(left, right) => {
+            result_ty == ValueType::BytesRef
+                && types.get(left) == Some(&ValueType::BytesRef)
+                && types.get(right) == Some(&ValueType::BytesRef)
+        }
+        Operation::MapEmpty(flags) => result_ty == ValueType::MapRef && flags <= 3,
+        Operation::MapLen(map) => {
+            result_ty == ValueType::Int && types.get(map) == Some(&ValueType::MapRef)
+        }
+        Operation::MapContains(map, key) => {
+            result_ty == ValueType::Bool
+                && types.get(map) == Some(&ValueType::MapRef)
+                && matches!(
+                    types.get(key),
+                    Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                )
+        }
+        Operation::MapGet(map, key) => {
+            result_ty != ValueType::RequestId
+                && types.get(map) == Some(&ValueType::MapRef)
+                && matches!(
+                    types.get(key),
+                    Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                )
+        }
+        Operation::MapSet([map, key, val]) => {
+            result_ty == ValueType::MapRef
+                && types.get(map) == Some(&ValueType::MapRef)
+                && matches!(
+                    types.get(key),
+                    Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                )
+                && types.get(val).is_some_and(|ty| *ty != ValueType::RequestId)
+        }
+        Operation::MapRemove(map, key) => {
+            result_ty == ValueType::MapRef
+                && types.get(map) == Some(&ValueType::MapRef)
+                && matches!(
+                    types.get(key),
+                    Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
+                )
+        }
+        Operation::MapKeyAt(map, index) => {
+            matches!(
+                result_ty,
+                ValueType::Int | ValueType::StringRef | ValueType::Pid
+            ) && types.get(map) == Some(&ValueType::MapRef)
+                && types.get(index) == Some(&ValueType::Int)
+        }
+        Operation::MapValAt(map, index) => {
+            result_ty != ValueType::RequestId
+                && types.get(map) == Some(&ValueType::MapRef)
+                && types.get(index) == Some(&ValueType::Int)
+        }
+        _ => return None,
+    })
+}

@@ -211,3 +211,48 @@ fn compiles_single_actor_with_self_parameterized_spawn() {
     assert!(manifest_json.contains("\"depth\""));
     assert!(manifest_json.contains("\"label\""));
 }
+
+#[test]
+fn compiles_cross_actor_float_messages_records_and_lists() {
+    let directory = TempArtifactDir::new();
+    let source = r#"
+    struct Point { x: float, y: float }
+
+    actor Sink {
+      state total: float = 0.0
+      on push(p: Point) { total = total + p.x + p.y }
+      on weights(ws: [float]) {
+        for w in ws { total = total + w }
+      }
+      on read -> float => total
+    }
+
+    actor Main {
+      state out: float = 0.0
+      on run -> int {
+        let s: pid<Sink> = spawn Sink()
+        s.tell(push(Point { x: 1.5, y: 2.25 }))
+        s.tell(weights([0.5, 0.25]))
+        s.ask(read, timeout: 1000, then: total)
+        1
+      }
+      on reply total(id: req, res: Reply<float>) {
+        match res {
+          Reply::Ok(v) => { out = v }
+          _ => {}
+        }
+      }
+      on result -> float => out
+    }
+    "#;
+    let analysis = check(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        analysis.diagnostics
+    );
+    let output = directory.artifact();
+    build_app(&analysis, &output).unwrap();
+    let manifest_json = fs::read_to_string(output.join("bundle.json")).unwrap();
+    assert!(manifest_json.contains("\"Float\""), "{manifest_json}");
+}

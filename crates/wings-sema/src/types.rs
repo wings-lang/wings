@@ -2,6 +2,7 @@ use super::*;
 
 pub const BUILTIN_TYPES: &[(&str, Type)] = &[
     ("int", Type::Int),
+    ("float", Type::Float),
     ("bool", Type::Bool),
     ("str", Type::String),
     ("bytes", Type::Bytes),

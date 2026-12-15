@@ -25,6 +25,8 @@ mod stmt;
 mod supervisor;
 
 #[cfg(test)]
+mod float_tests;
+#[cfg(test)]
 mod hostcall_tests;
 #[cfg(test)]
 mod lowering_tests;

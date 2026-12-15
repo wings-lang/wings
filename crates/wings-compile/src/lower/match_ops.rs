@@ -252,7 +252,14 @@ impl Lowerer<'_> {
         match pattern {
             MatchPattern::Wildcard(_) => self.push(ValueType::Bool, Operation::Constant(1)),
             MatchPattern::Binding(_) => {
-                if is_top_level {
+                // A top-level binding pattern is a non-null presence test for
+                // nullable scrutinees (T?); for every other type it is
+                // irrefutable, so the test constant-folds to true.
+                let ty = self.instructions[scrutinee].ty;
+                let nullable = matches!(ty, ValueType::Pid | ValueType::RequestId)
+                    || self.null_regs.contains(&scrutinee)
+                    || self.opt_inner_type(ty).is_some();
+                if is_top_level && nullable {
                     self.lower_opt_is_present(scrutinee)
                 } else {
                     self.push(ValueType::Bool, Operation::Constant(1))

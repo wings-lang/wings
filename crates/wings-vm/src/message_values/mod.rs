@@ -205,7 +205,7 @@ pub(crate) fn validate_message_payload_with_schemas(
                     }
                     for &v in &lists.values[start..start + length] {
                         let ok = match elem_ty {
-                            ValueType::Int => true,
+                            ValueType::Int | ValueType::Float => true,
                             ValueType::Bool => matches!(v, 0 | 1),
                             ValueType::Unit => v == 0,
                             ValueType::Pid => v >= 0,

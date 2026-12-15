@@ -8,9 +8,10 @@ use wings_abi::{STATUS_HEAP_EXHAUSTED, STATUS_INVALID_STRING, ValueType};
 use crate::message_values::{BytePayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES, TypedListReply};
 use crate::{RecordReply, Reservation, ResourceAccount, ResourceLevel, Resources};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ReplyValue {
     Int(i64),
+    Float(f64),
     Bool(bool),
     Unit,
     Pid(i64),
@@ -25,6 +26,7 @@ impl ReplyValue {
     pub fn from_scalar(reply_type: ValueType, raw: i64) -> Result<Self, &'static str> {
         match reply_type {
             ValueType::Int => Ok(Self::Int(raw)),
+            ValueType::Float => Ok(Self::Float(f64::from_bits(raw as u64))),
             ValueType::Bool if matches!(raw, 0 | 1) => Ok(Self::Bool(raw != 0)),
             ValueType::Unit if raw == 0 => Ok(Self::Unit),
             ValueType::Pid if raw >= 0 => Ok(Self::Pid(raw)),

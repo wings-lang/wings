@@ -17,7 +17,10 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::StringBytes(value)
         | Operation::StringLen(value)
         | Operation::IntToString(value)
-        | Operation::BoolToString(value) => ([Some(value), None], &[], &[]),
+        | Operation::FloatToString(value)
+        | Operation::BoolToString(value)
+        | Operation::IntToFloat(value)
+        | Operation::FloatToInt(value) => ([Some(value), None], &[], &[]),
         Operation::StringAt(value, index) => ([Some(value), Some(index)], &[], &[]),
         Operation::Else(ref values)
         | Operation::EndIf(ref values)

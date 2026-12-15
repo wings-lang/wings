@@ -16,6 +16,7 @@ pub enum Type {
     I16,
     I32,
     I64,
+    F64,
 }
 
 pub mod types {
@@ -26,12 +27,18 @@ pub mod types {
     pub const I16: Type = Type::I16;
     pub const I32: Type = Type::I32;
     pub const I64: Type = Type::I64;
+    pub const F64: Type = Type::F64;
 }
 
 impl Type {
     pub(crate) fn llvm(self, context: LLVMContextRef) -> LLVMTypeRef {
-        let bits = self.bits();
-        unsafe { llvm_sys::core::LLVMIntTypeInContext(context, bits) }
+        unsafe {
+            if self == Self::F64 {
+                llvm_sys::core::LLVMDoubleTypeInContext(context)
+            } else {
+                llvm_sys::core::LLVMIntTypeInContext(context, self.bits())
+            }
+        }
     }
 
     pub(crate) fn bits(self) -> u32 {
@@ -41,6 +48,7 @@ impl Type {
             Self::I16 => 16,
             Self::I32 => 32,
             Self::I64 => 64,
+            Self::F64 => 64,
         }
     }
 
@@ -88,7 +96,16 @@ impl Default for MemFlags {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
+pub enum FloatCC {
+    Equal,
+    NotEqual,
+    LessThan,
+    LessThanOrEqual,
+    GreaterThan,
+    GreaterThanOrEqual,
+}
+
 pub enum IntCC {
     Equal,
     NotEqual,

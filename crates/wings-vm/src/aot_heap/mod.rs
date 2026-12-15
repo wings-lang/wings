@@ -75,6 +75,7 @@ impl SharedAotLayouts {
                 } else {
                     match ty {
                         wings_abi::ValueType::Int
+                        | wings_abi::ValueType::Float
                         | wings_abi::ValueType::Pid
                         | wings_abi::ValueType::RequestId => FieldType::Int,
                         wings_abi::ValueType::Bool => FieldType::Bool,
