@@ -365,7 +365,9 @@ fn scalar_status_codes_and_version_remain_wire_compatible() {
             wings_abi::HEAP_JSON_PUSH,
             wings_abi::HEAP_JSON_KEYS,
         ],
-        [43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62]
+        [
+            43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62
+        ]
     );
     assert!(ValueType::JsonRef.is_reference());
     for value in [0, 1, -1, i64::MIN, i64::MAX] {
