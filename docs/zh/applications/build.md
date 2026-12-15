@@ -29,6 +29,22 @@ target/release/wings-compile build-exe examples/rooms -o target/rooms-server
 
 构建时可用 `CC` 指定 C 编译器可执行文件（默认 `cc`）。编译器先在 `wings-compile` 同级目录查找 `libwings_runtime.a`，再查找该目录下的 `examples/`。静态库位于其他位置时，用 `WINGS_RUNTIME_LIB` 指定配套静态库的路径。
 
+## 二进制体积与性能优化
+
+Release 构建默认启用 thin LTO、单编译单元与符号裁剪（workspace 清单中的 `[profile.release]`）。thin LTO 保证运行时静态链接进单文件应用时的正确性；release 版 `wings-vm` 是约 1.6 MiB 的单文件，只链接系统库；`build-exe` 产物尺寸在同一量级，因为内嵌同一份运行时静态库。
+
+脚本 `scripts/build_pgo.py` 在单机上自动化完整的 PGO（按画像优化）流水线：先用 `-Cprofile-generate` 构建插桩二进制，用代表性运行时负载训练（消息传递、分配与 GC 搅动、定时器、ask/reply 流量、HTTP 接入），再用 rustup `llvm-tools` 的 `llvm-profdata` 合并画像并以 `-Cprofile-use` 重建。产物以 cargo target 目录结构落在 `target/pgo-dist/release`，并附带经 PGO 的 `libwings_runtime.a`——在旁边构建的单文件应用同样继承优化：
+
+```sh
+rustup component add llvm-tools
+python3 scripts/build_pgo.py
+target/pgo-dist/release/wings-compile build-exe examples/rooms -o target/rooms-server
+```
+
+PGO 只优化原生运行时（调度器、邮箱、GC、网络接入）；Actor 代码由 `build` 时 LLVM 按产物独立编译，不受影响。训练流量须代表生产形态——画像质量取决于覆盖率。
+
+对二进制不离开构建机型的裸金属或自托管部署，`RUSTFLAGS="-Ctarget-cpu=native" cargo build --release ...` 可启用宿主机全部指令集，代价是失去可移植性。分发的二进制保持平台基线。
+
 ## 单 Actor
 
 ```sh
