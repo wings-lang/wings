@@ -199,19 +199,35 @@ pub(super) fn submit_rpc(
     if raw_args.is_empty() {
         return dispatch(&[]);
     }
+    let parameter = |index: usize| {
+        schema
+            .source_parameters
+            .as_ref()
+            .map_or_else(|| schema.parameters[index].1, |types| types[index])
+    };
+    if raw_args.len() <= 4
+        && (0..arg_count).all(|index| {
+            matches!(
+                parameter(index),
+                ValueType::Int | ValueType::Float | ValueType::Bool | ValueType::Unit
+            )
+        })
+    {
+        let mut values = [MessageValue::Unit; 4];
+        for (index, &node) in raw_args.iter().enumerate() {
+            values[index] = scalar_arg(view, parameter(index), node)?;
+        }
+        return dispatch(&values[..arg_count]);
+    }
     let records = &entry_module.manifest().records;
     let mut leaves: [(ValueType, JNode); 64] = [(ValueType::Unit, JNode::Null); 64];
     let mut leaf_count = 0usize;
     let mut node_budget = MAX_RECORD_REPLY_NODES;
     for (index, &val) in raw_args.iter().enumerate() {
-        let ty = schema
-            .source_parameters
-            .as_ref()
-            .map_or_else(|| schema.parameters[index].1, |types| types[index]);
         expand_json_param(
             view,
             records,
-            ty,
+            parameter(index),
             val,
             &mut leaves,
             &mut leaf_count,
@@ -311,23 +327,8 @@ pub(super) fn submit_rpc(
     let mut message_values = [MessageValue::Unit; 64];
     for (idx, &(ty, val)) in leaves[..leaf_count].iter().enumerate() {
         message_values[idx] = match ty {
-            ValueType::Int => MessageValue::Int(
-                view.as_i64(val)
-                    .ok_or_else(|| RpcError::BadRequest("expected an i64 argument".into()))?,
-            ),
-            ValueType::Float => MessageValue::Float(
-                view.as_f64(val)
-                    .ok_or_else(|| RpcError::BadRequest("expected an f64 argument".into()))?,
-            ),
-            ValueType::Bool => MessageValue::Bool(
-                view.as_bool(val)
-                    .ok_or_else(|| RpcError::BadRequest("expected a Bool argument".into()))?,
-            ),
-            ValueType::Unit => {
-                if !view.is_null(val) {
-                    return Err(RpcError::BadRequest("expected null for Unit".into()));
-                }
-                MessageValue::Unit
+            ValueType::Int | ValueType::Float | ValueType::Bool | ValueType::Unit => {
+                scalar_arg(view, ty, val)?
             }
             ValueType::StringRef => MessageValue::String(
                 view.as_str(val)
@@ -361,4 +362,58 @@ pub(super) fn submit_rpc(
     }
 
     dispatch(&message_values[..leaf_count])
+}
+
+fn scalar_arg(
+    view: JsonView<'_>,
+    ty: ValueType,
+    node: JNode,
+) -> Result<MessageValue<'static>, RpcError> {
+    match ty {
+        ValueType::Int => view
+            .as_i64(node)
+            .map(MessageValue::Int)
+            .ok_or("expected an i64 argument"),
+        ValueType::Float => view
+            .as_f64(node)
+            .map(MessageValue::Float)
+            .ok_or("expected an f64 argument"),
+        ValueType::Bool => view
+            .as_bool(node)
+            .map(MessageValue::Bool)
+            .ok_or("expected a Bool argument"),
+        ValueType::Unit => view
+            .is_null(node)
+            .then_some(MessageValue::Unit)
+            .ok_or("expected null for Unit"),
+        _ => unreachable!("non-scalar parameter"),
+    }
+    .map_err(|message| RpcError::BadRequest(message.into()))
+}
+
+#[test]
+fn scalar_json_arguments_preserve_types_and_integer_bounds() {
+    let mut scratch = super::json_arena::JsonScratch::default();
+    let Ok((view, _, args)) = scratch.parse_http_route(
+        "/check",
+        b"[9223372036854775807,1.5,true,null,9223372036854775808]",
+    ) else {
+        panic!("invalid fixture")
+    };
+    for (index, (ty, expected)) in [
+        (ValueType::Int, MessageValue::Int(i64::MAX)),
+        (ValueType::Float, MessageValue::Float(1.5)),
+        (ValueType::Bool, MessageValue::Bool(true)),
+        (ValueType::Unit, MessageValue::Unit),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(scalar_arg(view, ty, args[index]).ok(), Some(expected));
+        assert!(matches!(
+            scalar_arg(view, ty, args[index + 1]),
+            Err(RpcError::BadRequest(_))
+        ));
+    }
+    assert!(scalar_arg(view, ValueType::Int, args[4]).is_err());
 }
