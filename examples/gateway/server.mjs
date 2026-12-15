@@ -25,6 +25,8 @@ const log = openSync(process.env.WINGS_ACCESS_LOG ?? 'access.jsonl', 'a', 0o600)
 const profile = process.env.WINGS_GATEWAY_TIMING === '1';
 let logWrites = 0;
 let logTime = 0;
+let upstreamReplies = 0;
+let upstreamTime = 0;
 const maxConnections = 128;
 const upstreamPool = new Agent({ keepAlive: true, maxSockets: maxConnections, maxFreeSockets: 32 });
 const maxReplyBytes = 1 << 20;
@@ -108,6 +110,10 @@ function relay(request, response, target, record, body, reject) {
       if (!reply.complete) return failed();
       if (response.headersSent || response.destroyed) return;
       record.upstream_ms = Math.round((performance.now() - started) * 1000) / 1000;
+      if (profile) {
+        upstreamReplies++;
+        upstreamTime += record.upstream_ms;
+      }
       response.statusCode = reply.statusCode;
       response.end(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size));
     });
@@ -171,7 +177,8 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHe
 });
 server.maxConnections = maxConnections;
 if (profile) server.once('close', () => {
-  console.log(JSON.stringify({ log_writes: logWrites, log_write_ms: logTime }));
+  console.log(JSON.stringify({ log_writes: logWrites, log_write_ms: logTime,
+    upstream_replies: upstreamReplies, upstream_ms: upstreamTime }));
 });
 server.listen(listenPort, '127.0.0.1', () => {
   console.log(JSON.stringify({ listening: `http://127.0.0.1:${server.address().port}` }));

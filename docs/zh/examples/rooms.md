@@ -52,4 +52,26 @@ post rooms/1/members '[]'
 
 构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收、过载和入口重启。只有测试副本会缩短空闲窗口。
 
+## 对比 HTTP 路径
+
+按 [Release 构建说明](../applications/build.md)生成 `target/rooms-server`。单阶段对照把同一个 Room Actor 编译为入口。需要支持成功响应分组统计的 `oha` 和 Python `psutil`，Node 对照和[网关](../applications/gateway.md)需要 Node.js 22 或更高版本。
+
+```sh
+target/release/wings-compile build-exe examples/rooms/src/room.wings -o target/room-entry
+python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
+python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
+python3 scripts/benchmark_rooms.py --mode node --concurrency 14
+python3 scripts/benchmark_rooms.py --mode gateway --concurrency 14
+python3 scripts/benchmark_rooms.py --members 32 --concurrency 14 --workers 1
+python3 scripts/benchmark_rooms.py --concurrency 64 --route-messages 128
+python3 scripts/benchmark_rooms.py --concurrency 64 --rooms 8
+python3 scripts/benchmark_rooms.py --concurrency 14 --qps 5000 --spin-us 8 --seconds 30
+```
+
+每档启动新进程，预热 0.5 秒，默认测 3 秒（可选 1 到 60 秒）。HTTP/1.1 长连接向 `/rooms/1/members` 提交 `[]`。`entry` 直接请求 `/members`，不经过注册表，也不启动监控和空闲回收。Node 对照只查询预置的房间。两种实现都复用成员列表并逐次序列化回复。8 房间模式随机选择房间 ID。`--qps` 指定总目标到达率并启用延迟校正，还要核对实际达到的吞吐。
+
+在相同并发、人数和错误率下比较多轮中位数。`ok_qps` 只统计 200，需同时报告成功 P99、各状态码和传输错误。压测前后校验成员列表，不逐个检查压测响应。`recovery_probe_ms` 从压测器等完在途请求后开始测一次新查询，包含遇到 503 时的重试，不重试写操作。扩大队列可能减少拒绝，但会延长等待。
+
+`cpu_us_per_ok` 包含所有服务端线程，网关模式也计入网关进程。峰值 RSS 约每 50 毫秒采样一次，跨进程求和可能重复计算共享页。VM 指标差值包含恢复探测。处理器和 GC 的计时是经过时间，不是 CPU 时间。网关计时覆盖包含预热的整个进程周期。Linux 上的 `--cpu-quota-us 20000 --cpu-period-us 10000` 检查预先设置的独占 cgroup v2 配额，范围包括压测器在内的整个任务。相同 worker 数不等于相同 CPU 配额。本地读请求的结果不适用于 TLS、其他代理和 Agent 恢复。
+
 [开发者预览计划](../roadmap.md)

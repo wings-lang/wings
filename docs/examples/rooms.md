@@ -52,4 +52,26 @@ Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body
 
 Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, idle cleanup, overload and entry restart on temporary loopback ports. Only the test copy uses a shorter idle window.
 
+## Compare HTTP paths
+
+Build `target/rooms-server` using the [release build instructions](../applications/build.md). For the one-stage control, compile the same Room actor as the entry. Install `oha` with JSON success statistics and Python `psutil`. The Node reference and the [gateway](../applications/gateway.md) require Node.js 22 or newer.
+
+```sh
+target/release/wings-compile build-exe examples/rooms/src/room.wings -o target/room-entry
+python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
+python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
+python3 scripts/benchmark_rooms.py --mode node --concurrency 14
+python3 scripts/benchmark_rooms.py --mode gateway --concurrency 14
+python3 scripts/benchmark_rooms.py --members 32 --concurrency 14 --workers 1
+python3 scripts/benchmark_rooms.py --concurrency 64 --route-messages 128
+python3 scripts/benchmark_rooms.py --concurrency 64 --rooms 8
+python3 scripts/benchmark_rooms.py --concurrency 14 --qps 5000 --spin-us 8 --seconds 30
+```
+
+Each point starts fresh processes, warms up for 0.5 seconds, then runs for 3 seconds by default (1 to 60). HTTP/1.1 keep-alive clients post `[]` to `/rooms/1/members`. `entry` posts to `/members` without registry lookup, monitoring or expiry. The Node reference only serves reads from preloaded rooms. Both implementations reuse the member list and serialize each reply. Eight-room runs randomize the room ID. `--qps` sets an aggregate target with latency correction; compare the achieved rate too.
+
+Compare medians at the same concurrency, membership and error rate. `ok_qps` counts 200s only. Report success P99, all statuses and transport errors together. Lists are checked before and after load, not on every response. `recovery_probe_ms` measures a fresh read after the driver finishes outstanding requests, including any 503 retries. No write is retried. Larger queues can trade rejections for longer waits.
+
+`cpu_us_per_ok` includes all server threads and the gateway when enabled. Peak RSS is sampled about every 50 ms and summed across servers; shared pages can count twice. VM deltas include the recovery probe. Handler and GC timings are elapsed time, not CPU. Gateway timing covers its entire lifetime including warmup. On Linux, `--cpu-quota-us 20000 --cpu-period-us 10000` checks an existing dedicated cgroup v2 budget for the entire job including the load generator. Worker counts alone do not equalize CPU budgets. These local reads do not measure TLS, arbitrary proxies or Agent recovery.
+
 [Preview roadmap](../roadmap.md)
