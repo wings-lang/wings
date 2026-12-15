@@ -206,6 +206,25 @@ def check_idle(compiler, vm, parent):
         expect(client, "/rooms/2/members", [], [])
 
 
+def check_message_quota(vm, artifact, option):
+    with serve(vm, artifact, 8, option, "1", route="lookup:Probe:next") as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        post(client, "/occupy", [])
+        error = post(client, "/lookup/1/next", [], 503)
+        if error != "resource_exhausted at Process account":
+            raise AssertionError(f"unexpected busy reason: {error}")
+
+        def recovered():
+            result = post(client, "/lookup/1/next", [], (200, 503))
+            if result == error:
+                return False
+            if result != 1:
+                raise AssertionError(f"unexpected reply after backpressure: {result}")
+            return True
+
+        wait_for("message quota refund", recovered)
+
+
 def check_reliability(compiler, vm, parent):
     source = parent / "probe.wings"
     source.write_text('''
@@ -227,22 +246,13 @@ actor Probe {
 ''')
     artifact = parent / "probe"
     aot.command([compiler, "build", source, "-o", artifact])
-    with serve(vm, artifact, 8, "--messages", "1", route="lookup:Probe:next") as address, \
+    for option in ("--messages", "--route-messages"):
+        check_message_quota(vm, artifact, option)
+    with serve(vm, artifact, 8, "--messages", "1", "--route-messages", "2", route="lookup:Probe:next") as address, \
             closing(HTTPConnection(address, timeout=3)) as client:
         post(client, "/occupy", [])
-        error = post(client, "/lookup/1/next", [], 503)
-        if error != "resource_exhausted at Process account":
-            raise AssertionError(f"unexpected busy reason: {error}")
-
-        def recovered():
-            result = post(client, "/lookup/1/next", [], (200, 503))
-            if result == error:
-                return False
-            if result != 1:
-                raise AssertionError(f"unexpected reply after backpressure: {result}")
-            return True
-
-        wait_for("message quota refund", recovered)
+        if post(client, "/lookup/1/next", []) != 1:
+            raise AssertionError("target quota should admit a call alongside the timer")
     with serve(vm, artifact, 8, "--entry-instances", "2", route=None) as address, \
             closing(HTTPConnection(address, timeout=3)) as client, \
             closing(HTTPConnection(address, timeout=3)) as peer:

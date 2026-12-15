@@ -12,7 +12,8 @@ macro_rules! serve_usage {
             " [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>",
-            " [--http-route <lookup:Actor:handler,...>]] [--host-io io.http] [--journal-dir <directory>]"
+            " [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
+            " [--host-io io.http] [--journal-dir <directory>]"
         )
     };
 }
@@ -21,7 +22,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 25;
+const MAX_ARGUMENTS: usize = 27;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -75,6 +76,7 @@ pub enum Command {
         requests: usize,
         entry_instances: usize,
         http_route: Option<String>,
+        route_messages: Option<usize>,
         listen: Option<ListenEndpoint>,
         host_io: Vec<String>,
         journal_dir: Option<OsString>,
@@ -130,6 +132,7 @@ impl Startup {
             let mut requests = None;
             let mut entry_instances = None;
             let mut http_route = None;
+            let mut route_messages = None;
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
             let mut journal_dir = None;
@@ -184,6 +187,13 @@ impl Startup {
                             .map_err(|_| "--http-route requires a UTF-8 route")?;
                         http_route = Some(spec.to_owned());
                     }
+                    b"--route-messages" if is_serve && route_messages.is_none() => {
+                        route_messages = Some(parse_bounded(
+                            option[1],
+                            1..=MAX_ENTRY_MESSAGES,
+                            "--route-messages",
+                        )?);
+                    }
                     b"--tcp" if is_serve && listen.is_none() => {
                         let addr = std::str::from_utf8(option[1])
                             .ok()
@@ -224,6 +234,9 @@ impl Startup {
                 let workers = workers.unwrap_or(2);
                 let actors = actors.unwrap_or(DEFAULT_ACTORS);
                 let entry_instances = entry_instances.unwrap_or(1);
+                if route_messages.is_some() && http_route.is_none() {
+                    return Err("--route-messages requires --http-route".into());
+                }
                 if http_route.is_some()
                     && (!matches!(listen, Some(ListenEndpoint::Http(_))) || entry_instances != 1)
                 {
@@ -250,6 +263,7 @@ impl Startup {
                     requests: requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
                     entry_instances,
                     http_route,
+                    route_messages,
                     listen,
                     host_io,
                     journal_dir,
@@ -748,6 +762,29 @@ mod tests {
         ] {
             assert!(parse(&account, &[base, options].concat()).is_err());
         }
+    }
+
+    #[test]
+    fn route_messages_requires_a_route_and_a_single_bounded_value() {
+        let (_, _, account) = accounts();
+        let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle", b"--http", b"127.0.0.1:0"];
+        let route: &[&[u8]] = &[b"--http-route", b"rooms:Room:join"];
+        let quota: &[&[u8]] = &[b"--route-messages", b"128"];
+        assert!(parse(&account, &[base, quota].concat()).is_err());
+        assert!(parse(&account, &[base, route, quota, quota].concat()).is_err());
+        for invalid in [b"0".as_slice(), b"16385", b"-1", b""] {
+            let options = [base, route, &[b"--route-messages", invalid]].concat();
+            assert!(parse(&account, &options).is_err());
+        }
+        let startup = parse(&account, &[base, quota, route].concat()).unwrap();
+        assert!(matches!(
+            startup.command(),
+            Command::Serve {
+                route_messages: Some(128),
+                messages: DEFAULT_ENTRY_MESSAGES,
+                ..
+            }
+        ));
     }
 
     #[test]

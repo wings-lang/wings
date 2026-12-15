@@ -85,6 +85,7 @@ fn start(
             requests,
             entry_instances,
             http_route,
+            route_messages,
             listen,
             host_io,
             journal_dir,
@@ -100,6 +101,7 @@ fn start(
                 *requests,
                 *entry_instances,
                 http_route.as_deref(),
+                *route_messages,
                 *listen,
                 host_io,
                 journal_dir.as_deref().map(Path::new),
@@ -121,6 +123,7 @@ fn serve(
     requests: usize,
     entry_instances: usize,
     http_route: Option<&str>,
+    route_messages: Option<usize>,
     listen: Option<cli_args::ListenEndpoint>,
     host_io: &[String],
     journal_dir: Option<&Path>,
@@ -197,8 +200,21 @@ fn serve(
     };
     let mut supervisor =
         SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
-    supervisor.handle().register_modules(&modules)?;
-    grants(&supervisor.handle());
+    let handle = supervisor.handle();
+    handle.register_modules(&modules)?;
+    if let (Some(route), Some(messages)) = (route, route_messages) {
+        handle.set_actor_policy(
+            route.target,
+            wings_vm::ActorSpawnPolicy {
+                heap_records: None,
+                limits: Some(Resources {
+                    messages: messages as u64,
+                    ..wings_vm::ActorSpawnPolicy::bounded_child_limits(actor_limits)
+                }),
+            },
+        )?;
+    }
+    grants(&handle);
     cli_serve::serve_network(
         endpoint,
         &app_tenant,

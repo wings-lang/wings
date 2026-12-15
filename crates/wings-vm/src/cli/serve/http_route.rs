@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub struct HttpRoute<'app> {
     pub(super) lookup: &'app str,
-    target: &'app ScalarModule,
+    pub target: &'app ScalarModule,
     actions: &'app str,
 }
 
