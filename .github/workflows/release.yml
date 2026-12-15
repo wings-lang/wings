@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install LLVM 23
         run: ./scripts/install_llvm.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt, llvm-tools

@@ -6,9 +6,11 @@ order: 6
 
 The [registry](../../examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](../../examples/agent/src/session.wings). Every session drives a plain-HTTP notes service through the asynchronous [`io.http` capability](../applications/hostcall.md): CRUD operations build the request document with the `json` type, submissions go to the driver pool with `hostcall_async`, and replies arrive out of order on one completion handler.
 
+For a fixed upstream, access logs and concurrent tests, see [gateway deployment](../applications/gateway.md). Only trusted clients should use the direct endpoint below: `open` accepts a caller-supplied service URL.
+
 ## Run from source
 
-Run these commands from the repository root. The service must expose a small CRUD API (`POST/GET/PUT/DELETE /notes`); `scripts/verify_agent.py` starts a suitable in-memory one on loopback. The bundle directory must not exist on the first build.
+Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. Then run these commands from the repository root. The bundle directory must not exist on the first build.
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins

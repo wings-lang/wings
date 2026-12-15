@@ -6,9 +6,11 @@ order: 6
 
 [注册表](../../../examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](../../../examples/agent/src/session.wings)。每个会话通过异步 [`io.http` 能力](../applications/hostcall.md)驱动一个纯 HTTP 的笔记服务：CRUD 操作用 `json` 类型构造请求文档，`hostcall_async` 把提交送入驱动池，响应乱序抵达同一个完成处理器。
 
+如需固定上游地址、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。下方的直连接口只适合可信客户端，`open` 接受调用者提供的服务地址。
+
 ## 从源码运行
 
-在仓库根目录执行以下命令。服务端需提供一个小型 CRUD API（`POST/GET/PUT/DELETE /notes`）；`scripts/verify_agent.py` 会在回环地址启动一个合适的内存实现。首次构建时产物目录必须不存在。
+在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。然后在仓库根目录执行以下命令。首次构建时产物目录必须不存在。
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins

@@ -13,13 +13,17 @@ import time
 import aot_support as aot
 
 
-@contextmanager
 def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", kill_on_exit=False):
     command = [vm] if bundle is None else [vm, "serve", "--trusted", bundle]
     command.extend(["--http", "127.0.0.1:0", "--workers", "2", "--requests", str(slots), *options])
     if route:
         command.extend(["--http-route", route])
-    with subprocess.Popen(command, cwd=aot.ROOT, start_new_session=True, preexec_fn=aot.limit_child,
+    return http_server(command, kill_on_exit=kill_on_exit)
+
+
+@contextmanager
+def http_server(command, *, env=None, kill_on_exit=False):
+    with subprocess.Popen(command, cwd=aot.ROOT, env=env, start_new_session=True, preexec_fn=aot.limit_child,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             address = aot.tcp_ready(child, timeout=10)["listening"].removeprefix("http://")
@@ -36,7 +40,7 @@ def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", ki
                 child.wait()
                 raise
         if child.returncode != (-signal.SIGKILL if kill_on_exit else 0):
-            raise AssertionError(f"VM exited with {child.returncode}: {errors!r}")
+            raise AssertionError(f"{command[0]} exited with {child.returncode}: {errors!r}")
 
 
 def get(client, path, status=200):

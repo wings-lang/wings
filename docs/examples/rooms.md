@@ -6,6 +6,8 @@ order: 5
 
 The [registry](../../examples/rooms/src/main.wings) maps each room ID to a distinct [Room actor](../../examples/rooms/src/room.wings). Only that actor owns the membership map. The HTTP caller gets the room's reply on the original request.
 
+For authenticated access, request logs and concurrent tests, see [gateway deployment](../applications/gateway.md).
+
 ## Run from source
 
 Run these commands from the repository root. The published `0.0.4` CLI lacks [HTTP routing](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.

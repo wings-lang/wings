@@ -6,6 +6,8 @@ order: 5
 
 [注册表](../../../examples/rooms/src/main.wings)将每个房间 ID 映射到独立的 [Room Actor](../../../examples/rooms/src/room.wings)。只有这个 Actor 维护该房间的成员表。客户端在原 HTTP 请求中直接收到房间的处理结果。
 
+如需鉴权、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。
+
 ## 从源码运行
 
 在仓库根目录执行以下命令。已发布的 `0.0.4` 工具不支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。

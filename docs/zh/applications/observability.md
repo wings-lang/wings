@@ -15,10 +15,8 @@ curl -s http://127.0.0.1:8080/faults
 
 每个直方图还以 `<name>_max` 给出精确最大值。`SchedulerMetrics.handlers` 与 `wings_vm_handler_execution_seconds{actor,handler}` 给出各 Actor handler 的采样执行时间（计数、总和与最大值，约每 64 次调用采样一次，均值为 `sum / count`）；可选锁竞争观测支持 2 的幂次采样步长（`SchedulerConfig::lock_statistics_sample_stride`）在非采样路径跳过 `Instant::now()` 开销；Actor 异常退出同时写入有界 64 条环形缓冲 `FaultReport`（`recent_faults()` / `drain_faults()`）。
 
-`wings-vm serve --http` 暴露 `GET /healthz`（排水时返回 `503`）、`GET /metrics`、`GET /metrics/prometheus` 与 `GET /faults`。
+`wings-vm serve --http` 暴露 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics`、`GET /metrics/prometheus` 与 `GET /faults`。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。
 
 ## 优雅排水
 
 停止接收新的宿主消息，并在指定时限内等待活跃 handler、排队消息、定时器、在途 Actor 请求和待投递的监控通知。仍在监听存活 Actor 的监控不会阻碍停机。嵌入方应先让与 `begin_drain` 并发的提交返回，再调用 `drain`。超时只报告剩余工作，不会取消它们。收到 `SIGTERM` 或 `SIGINT` 后，TCP/HTTP `serve` 先排空连接，再给调度器最多 250 ms；未排空时会记日志，再关闭调度器。
-
-> TODO：入口 Actor 就绪检查和故障重建。当前需在 `/healthz` 之外单独检查业务处理器。
