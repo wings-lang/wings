@@ -29,6 +29,22 @@ Deploy just the executable. It loads the embedded bundle in memory without extra
 
 At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings-compile` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
 
+## Binary size and performance optimization
+
+Release binaries are built with thin LTO, one codegen unit and stripped symbols (`[profile.release]` in the workspace manifest). A release `wings-vm` is a single file of about 1.6 MiB linked only against system libraries; standalone `build-exe` outputs stay in the same range because they embed the same runtime archive.
+
+For profile-guided optimization, `scripts/build_pgo.py` automates the full pipeline on one host: it builds instrumented binaries with `-Cprofile-generate`, trains them on representative runtime workloads (message passing, allocation and GC churn, timers, ask/reply traffic, HTTP ingress, and the io.http outbound capability), merges the profiles with the rustup `llvm-tools` `llvm-profdata`, and rebuilds with `-Cprofile-use`. The result mirrors a cargo target directory in `target/pgo-dist/release` together with a PGO'd `libwings_runtime.a`, so standalone executables built beside those binaries inherit the optimization:
+
+```sh
+rustup component add llvm-tools
+python3 scripts/build_pgo.py
+target/pgo-dist/release/wings-compile build-exe examples/rooms -o target/rooms-server
+```
+
+PGO only optimizes the native runtime (scheduler, mailboxes, GC, ingress); actor code is compiled per artifact by LLVM at `build` time and is unaffected. Keep training traffic representative of production — the profile is only as good as its coverage.
+
+For bare-metal or self-hosted deployments where the binary never leaves the machine class it was built on, `RUSTFLAGS="-Ctarget-cpu=native" cargo build --release ...` unlocks the host's full instruction set at the cost of portability. The distributed binaries target the platform baseline.
+
 ## Single actor
 
 ```sh

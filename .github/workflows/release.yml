@@ -27,7 +27,7 @@ jobs:
         run: ./scripts/install_llvm.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools
       - uses: Swatinem/rust-cache@v2
       - run: python3 -m unittest discover -s scripts/tests -t scripts -p "*_tests.py"
       - name: Verify runner architecture
@@ -56,6 +56,10 @@ jobs:
         run: python3 scripts/verify_scalar_aot.py
       - name: Verify bounded end-to-end native AOT runtime (Release)
         run: python3 scripts/verify_smoke.py --target-dir "$PWD/target" --profile release
+      - name: Build and verify PGO binaries
+        run: |
+          python3 scripts/build_pgo.py --train-seconds 8
+          python3 scripts/verify_smoke.py --target-dir "$PWD/target/pgo-dist" --profile release
       - name: Check source and execute native AOT Counter
         shell: bash
         run: |
