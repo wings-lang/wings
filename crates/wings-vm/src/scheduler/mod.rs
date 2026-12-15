@@ -95,6 +95,7 @@ static NEXT_SCHEDULER: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerConfig {
     pub workers: usize,
+    pub max_spin: Duration,
     pub capacity: usize,
     pub requests: usize,
     pub slice_steps: u64,
@@ -117,6 +118,7 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             workers: 2,
+            max_spin: Duration::from_micros(1500),
             capacity: 64,
             requests: 64,
             slice_steps: 64,

@@ -9,7 +9,7 @@ macro_rules! serve_usage {
     ($prefix:literal) => {
         concat!(
             $prefix,
-            " [--workers <1..=16>] [--max-steps <u64>] [--heap-records <1..=1024>]",
+            " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>",
             " [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
@@ -22,7 +22,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 27;
+const MAX_ARGUMENTS: usize = 29;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -69,6 +69,7 @@ pub enum Command {
     Serve {
         application: Application,
         workers: usize,
+        max_spin: std::time::Duration,
         max_steps: u64,
         heap_records: Option<usize>,
         actors: usize,
@@ -127,6 +128,7 @@ impl Startup {
             let mut steps = None;
             let mut heap_records = None;
             let mut workers = None;
+            let mut max_spin = None;
             let mut actors = None;
             let mut messages = None;
             let mut requests = None;
@@ -157,6 +159,10 @@ impl Startup {
                     }
                     b"--workers" if is_serve && workers.is_none() => {
                         workers = Some(parse_bounded(option[1], 1..=16, "--workers")?);
+                    }
+                    b"--spin-us" if is_serve && max_spin.is_none() => {
+                        let micros = parse_bounded(option[1], 0..=1500, "--spin-us")?;
+                        max_spin = Some(std::time::Duration::from_micros(micros as u64));
                     }
                     b"--actors" if is_serve && actors.is_none() => {
                         actors = Some(parse_bounded(option[1], 1..=MAX_ACTORS, "--actors")?);
@@ -256,6 +262,8 @@ impl Startup {
                         }
                     },
                     workers,
+                    max_spin: max_spin
+                        .unwrap_or_else(|| wings_vm::SchedulerConfig::default().max_spin),
                     max_steps: steps.unwrap_or(DEFAULT_MAX_STEPS),
                     heap_records,
                     actors,
@@ -762,6 +770,17 @@ mod tests {
         ] {
             assert!(parse(&account, &[base, options].concat()).is_err());
         }
+    }
+
+    #[test]
+    fn spin_limit_accepts_zero_and_rejects_duplicates_and_overflow() {
+        let (_, _, account) = accounts();
+        let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+        let disabled: &[&[u8]] = &[b"--spin-us", b"0"];
+        let startup = parse(&account, &[base, disabled].concat()).unwrap();
+        assert!(matches!(startup.command(), Command::Serve { max_spin, .. } if max_spin.is_zero()));
+        assert!(parse(&account, &[base, disabled, disabled].concat()).is_err());
+        assert!(parse(&account, &[base, &[b"--spin-us", b"1501"]].concat()).is_err());
     }
 
     #[test]

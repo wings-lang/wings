@@ -78,6 +78,7 @@ fn start(
         cli_args::Command::Serve {
             application,
             workers,
+            max_spin,
             max_steps,
             heap_records,
             actors,
@@ -94,6 +95,7 @@ fn start(
                 &account,
                 application,
                 *workers,
+                *max_spin,
                 *max_steps,
                 *heap_records,
                 *actors,
@@ -116,6 +118,7 @@ fn serve(
     cli_account: &ResourceAccount,
     application: &cli_args::Application,
     workers: usize,
+    max_spin: std::time::Duration,
     max_steps: u64,
     heap_records: Option<usize>,
     actors: usize,
@@ -153,6 +156,7 @@ fn serve(
     };
     let config = SchedulerConfig {
         workers,
+        max_spin,
         capacity: actors,
         requests,
         ..SchedulerConfig::default()

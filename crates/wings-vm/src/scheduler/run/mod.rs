@@ -156,7 +156,9 @@ pub(super) fn worker(
     // path does not pay a clock read. `spin_window` adapts BEAM-style between
     // `MIN_SPIN_WINDOW` (idle) and `MAX_SPIN_WINDOW` (steady medium traffic).
     let mut hot = false;
-    let mut spin_window = INITIAL_SPIN_WINDOW;
+    let max_spin = shared.config.max_spin.min(MAX_SOLO_SPIN_WINDOW);
+    let min_spin = MIN_SPIN_WINDOW.min(max_spin);
+    let mut spin_window = INITIAL_SPIN_WINDOW.min(max_spin);
     // A `finish_process` fused continuation carries the already-claimed next
     // message for the same actor; it is dispatched before touching the state
     // lock on the next iteration.
@@ -374,7 +376,7 @@ pub(super) fn worker(
             }
         }
         let bit = 1u32 << index;
-        if !attempted && hot {
+        if !attempted && hot && !spin_window.is_zero() {
             let mut solo = shared.run_queues.is_solo_awake(index);
             let spin_start = Instant::now();
             let window = if solo {
@@ -469,19 +471,19 @@ pub(super) fn worker(
                     || shared.run_queues.closed.load(Ordering::Acquire);
                 if woke_for_work || attempted {
                     let parked = park_start.elapsed();
-                    if woke_for_work && parked < MAX_SOLO_SPIN_WINDOW {
+                    if woke_for_work && parked < max_spin {
                         spin_window = spin_window
                             .saturating_add(SOLO_SPIN_GROW_STEP)
-                            .min(MAX_SOLO_SPIN_WINDOW);
+                            .min(max_spin);
                     } else if parked >= SOLO_SPIN_DECAY_IDLE {
-                        spin_window = (spin_window / 2).max(MIN_SPIN_WINDOW);
+                        spin_window = (spin_window / 2).max(min_spin);
                     }
                     break;
                 }
                 // Fallback timeout with no work: decay spin window and stay
                 // parked without clearing `parked_mask` so we never disturb a
                 // solo-awake sibling worker.
-                spin_window = (spin_window / 2).max(MIN_SPIN_WINDOW);
+                spin_window = (spin_window / 2).max(min_spin);
                 match shared.run_queues.next_timer_wait(IDLE_PARK_TIMEOUT) {
                     Some(next) if !next.is_zero() => duration = next,
                     _ => break,

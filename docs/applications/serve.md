@@ -24,6 +24,8 @@ Both stages use nonblocking requests with one 30-second deadline. A timeout does
 
 Use `--route-messages 128` with `--http-route` to set a per-instance message limit for children spawned with the target actor type, including messages not sent through HTTP. The range is 1–16,384. Without this flag, children inherit at most 16 messages from their parent. `--messages` controls the entry actor; `--requests` controls the shared ingress table.
 
+`--spin-us 0..=1500` caps adaptive idle polling by scheduler workers after processing work (default ceiling: 1,500 µs). `0` skips the spin loop. A smaller ceiling can save CPU between bursts but increase wake-up latency. Compare CPU per successful request and P99 at the same arrival rate. This is neither a CPU quota nor a request timeout.
+
 Budget for the running message as well as timers and monitors. For example, a `Room` needs at least three slots during `start` and retains two for its monitor and idle timer. A larger queue can absorb bursts but may increase tail latency. It does not raise the tenant or VM limit.
 
 ## Readiness, restart and overload
