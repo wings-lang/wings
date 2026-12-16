@@ -32,14 +32,19 @@ impl Drop for Staging {
     }
 }
 
-pub fn build_exe(programs: &[Program], output: &Path, runtime: &Path) -> Result<(), String> {
+pub fn build_exe(
+    programs: &[Program],
+    output: &Path,
+    runtime: &Path,
+    start: Option<&str>,
+) -> Result<(), String> {
     if output.symlink_metadata().is_ok() {
         return Err(format!("output already exists: {}", output.display()));
     }
     let runtime = runtime
         .canonicalize()
         .map_err(|error| format!("open runtime archive {}: {error}", runtime.display()))?;
-    let (object, manifest) = super::compile_app(programs)?;
+    let (object, manifest) = super::compile_app(programs, start)?;
     let object = object.as_ref();
     if object.len() as u64 > MAX_LIBRARY_BYTES {
         return Err("module object exceeds 64 MiB".into());

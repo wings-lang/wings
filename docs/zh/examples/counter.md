@@ -9,8 +9,8 @@ order: 1
 ## 运行示例
 
 ```sh
-wings-compile check examples/counter.wings
-wings-compile build examples/counter.wings -o target/counter-aot
+wings check examples/counter.wings
+wings build examples/counter.wings -o target/counter-aot
 wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
 ```
 

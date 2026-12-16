@@ -122,7 +122,7 @@ fn frame_limit_at_the_maximum_is_accepted() {
 #[test]
 fn bundle_with_no_actors_is_rejected() {
     let directory = Directory::new();
-    let error = build_app(&[], &directory.artifact()).unwrap_err();
+    let error = build_app(&[], &directory.artifact(), None).unwrap_err();
     assert!(error.contains("1..=32"), "unexpected error: {error}");
     assert!(!directory.artifact().exists());
 }
@@ -133,7 +133,7 @@ fn bundle_with_more_than_32_actors_is_rejected() {
     let programs: Vec<Program> = (0..33)
         .map(|index| program_named(&format!("A{index}")))
         .collect();
-    let error = build_app(&programs, &directory.artifact()).unwrap_err();
+    let error = build_app(&programs, &directory.artifact(), None).unwrap_err();
     assert!(error.contains("1..=32"), "unexpected error: {error}");
     assert!(!directory.artifact().exists());
 }
@@ -142,7 +142,7 @@ fn bundle_with_more_than_32_actors_is_rejected() {
 fn bundle_entry_prefers_the_main_actor() {
     let directory = Directory::new();
     let programs = vec![program_named("Worker"), program_named("Main")];
-    build_app(&programs, &directory.artifact()).unwrap();
+    build_app(&programs, &directory.artifact(), None).unwrap();
     let bundle = BundleManifest::read(&directory.artifact()).unwrap();
     assert_eq!(bundle.entry, "Main");
     assert_eq!(bundle.actors.len(), 2);
@@ -152,7 +152,7 @@ fn bundle_entry_prefers_the_main_actor() {
 fn bundle_entry_falls_back_to_the_last_actor_without_main() {
     let directory = Directory::new();
     let programs = vec![program_named("First"), program_named("Last")];
-    build_app(&programs, &directory.artifact()).unwrap();
+    build_app(&programs, &directory.artifact(), None).unwrap();
     let bundle = BundleManifest::read(&directory.artifact()).unwrap();
     assert_eq!(bundle.entry, "Last");
 }
@@ -161,7 +161,7 @@ fn bundle_entry_falls_back_to_the_last_actor_without_main() {
 fn single_actor_bundle_uses_its_only_actor_as_entry() {
     let directory = Directory::new();
     let programs = vec![program_named("Solo")];
-    build_app(&programs, &directory.artifact()).unwrap();
+    build_app(&programs, &directory.artifact(), None).unwrap();
     let bundle = BundleManifest::read(&directory.artifact()).unwrap();
     assert_eq!(bundle.entry, "Solo");
 }

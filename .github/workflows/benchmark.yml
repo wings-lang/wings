@@ -102,8 +102,8 @@ jobs:
           rm -rf target/bench-artifacts target/bench-results-*
           cargo build --release --locked -p wings-compile -p wings-vm --bins --examples
           mkdir -p target/bench-artifacts
-          target/release/wings-compile build examples/beam-multi-counter.wings -o target/bench-artifacts/counter
-          target/release/wings-compile build examples/beam-fairness.wings -o target/bench-artifacts/fairness
+          target/release/wings build examples/beam-multi-counter.wings -o target/bench-artifacts/counter
+          target/release/wings build examples/beam-fairness.wings -o target/bench-artifacts/fairness
 
       - name: Run paired Wings vs BEAM benchmarks under Linux cgroup v2 hard CPU quota
         if: matrix.os == 'linux'

@@ -14,7 +14,7 @@ Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal f
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings-compile build-app examples/agent -o target/agent
+target/debug/wings build-app examples/agent -o target/agent
 mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.http --journal-dir target/agent-journal --http 127.0.0.1:8080 \

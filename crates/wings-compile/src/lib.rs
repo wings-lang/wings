@@ -2,6 +2,7 @@ mod lower;
 
 use std::path::Path;
 
+use wings_sema::project::Target;
 use wings_sema::{Analysis, ModuleAnalysis, analyze, analyze_file};
 use wings_source::{SourceFile, SourceId};
 
@@ -17,15 +18,28 @@ pub fn check_file(path: &Path) -> ModuleAnalysis {
 /// never pay for a second lex+parse+sema pass. Dirty analyses are rejected by
 /// the lowering layer instead of being silently re-checked.
 pub fn build(analysis: &Analysis, directory: &Path) -> Result<(), String> {
+    app_start(analysis)?;
     wings_codegen::build(&lower::lower(analysis)?, directory)
 }
 
+fn app_start(analysis: &Analysis) -> Result<Option<&str>, String> {
+    match &analysis.target {
+        Some(Target::Lib) => {
+            Err("cannot build a library as an application; use wings check".into())
+        }
+        Some(Target::App(start)) => Ok(Some(start)),
+        None => Ok(None),
+    }
+}
+
 pub fn build_app(analysis: &Analysis, directory: &Path) -> Result<(), String> {
-    wings_codegen::build_app(&lower::lower_app(analysis)?, directory)
+    let start = app_start(analysis)?;
+    wings_codegen::build_app(&lower::lower_app(analysis)?, directory, start)
 }
 
 pub fn build_exe(analysis: &Analysis, output: &Path, runtime: &Path) -> Result<(), String> {
-    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime)
+    let start = app_start(analysis)?;
+    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime, start)
 }
 
 pub fn build_with_frame_limit(
@@ -33,6 +47,7 @@ pub fn build_with_frame_limit(
     directory: &Path,
     max_frame_bytes: u32,
 ) -> Result<(), String> {
+    app_start(analysis)?;
     wings_codegen::build_with_frame_limit(&lower::lower(analysis)?, directory, max_frame_bytes)
 }
 

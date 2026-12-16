@@ -307,6 +307,7 @@ dependencies = [
 name = "wings-compile"
 version = "0.0.6"
 dependencies = [
+ "serde_json",
  "wings-abi",
  "wings-codegen",
  "wings-ir",

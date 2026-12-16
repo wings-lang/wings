@@ -22,8 +22,8 @@ actor Counter {
 Use the CLI from [Installation](install.md). The output directory must not exist.
 
 ```sh
-wings-compile check hello.wings
-wings-compile build hello.wings -o hello-aot
+wings check hello.wings
+wings build hello.wings -o hello-aot
 printf '%s\n' '{"message":"inc","args":[3]}' '{"message":"inc","args":[4]}' | wings-vm run --trusted hello-aot
 ```
 

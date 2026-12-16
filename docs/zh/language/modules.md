@@ -13,7 +13,11 @@ import "./worker.wings" { SessionWorker }
 
 ## 本地依赖
 
-在根目录执行 `wings-compile check .` 或 `wings-compile build-app . -o app`。`check`、`build`、`build-app`、`build-exe` 都接受工程目录、`wings.json` 或源文件。直接传源文件时，仍以该文件为入口，向上查找最近的配置来解析别名。配置中的路径相对于配置文件，必须以 `.wings` 结尾。可选的 `dependencies` 仅将别名映射到本地文件。普通导入相对于导入方文件解析，可省略 `.wings`。不访问包仓库、不下载依赖、不解析版本。
+`wings check` 接受目录、`wings.json` 或源文件。直接传源文件时，仍以该文件为入口，向上查找最近的清单来解析别名。每个包声明 `name`、`kind`（`app` 或 `lib`）、`wings`（精确匹配编译器版本）和 `entry`（相对 `.wings` 文件路径）。应用还需用 `start` 指定入口文件中声明的无参 Actor，库不写 `start`。
+
+在使用方包根执行 `wings add math ../arithmetic` 会添加 `"dependencies": {"math": {"path": "../arithmetic"}}`，只能依赖库目录。`import "@math" { twice }` 从导入文件所属包的直接依赖中查找库入口。普通导入相对于导入方文件解析，可省略 `.wings`，不可跨包。编译器和编辑器加载模块前检查本地包图，最多 128 个包、512 条依赖边、深度 32，拒绝循环依赖。
+
+旧文件别名需改为相对导入，或将文件移入独立库包。参与编译的各模块仍要求顶层声明全局不重名，包括私有声明（`M008`）。**TODO：** 模块级声明身份、转导出和远程依赖。
 
 [创建多文件工程](../getting-started/project.md)
 

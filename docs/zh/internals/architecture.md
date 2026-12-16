@@ -37,7 +37,7 @@ Workspace 固定拆分为 11 个包，按依赖方向严格单向组织，不把
 | `wings-ir` | lib | 结构化受管 IR、栈帧/步数校验、基于内部 CFG 的反向活跃引用根计算 | 仅依赖 `wings-abi` 与 `wings-analysis` |
 | `wings-artifact` | lib | 单模块 `manifest.json` 与多模块应用包 `bundle.json` 的有界读写与校验 | 仅依赖 `wings-abi`、`serde` |
 | `wings-codegen` | lib | IR 优化、LLVM O3 可重定位目标码生成、PEI 最终帧大小反馈与 safepoint/shadow stack 插桩 | 隔离 LLVM 及其 C++ 目标码发射垫片 |
-| `wings-compile` | bin + lib | 前端到后端编排、HIR 降级（`lower`）、`check` / `build` / `build-app` / `build-exe` 命令 | 编译期工具链入口 |
+| `wings-compile` | bin + lib | `wings` 命令：离线模板、本地依赖、静态检查、HIR 降级（`lower`）、构建及通过独立 VM 进程执行 `run` | 编译期工具链入口 |
 | `wings-vm` | bin + lib | 模块装载、协程执行、精确 GC、M:N 调度、三级账本与 `run` / `serve` 命令 | **严禁依赖** 前端、IR、`wings-codegen` 或 `wings-compile`（含测试依赖） |
 
 CI 自动校验依赖树隔离，确保 `wings-lsp` 保持轻量响应，且 `wings-vm` 不引入任何编译器依赖或跨 C ABI 的栈展开（`corosensei` 显式关闭 `unwind` / `asm-unwind`）。

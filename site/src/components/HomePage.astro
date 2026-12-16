@@ -26,7 +26,7 @@ const demos = await Promise.all(samples.map(async ({ name, slug, message, args, 
   const code = entry?.rendered?.metadata?.frontmatter?.example;
   if (!code) throw new Error(`Missing Wings example in ${slug}`);
   const input = JSON.stringify({ message, args });
-  const command = `wings-compile build ${name}.wings -o ${name}-aot\necho '${input}' | wings-vm run --trusted ${name}-aot`;
+  const command = `echo '${input}' | wings run ${name}.wings`;
   return { name, code, command, slug, output: JSON.stringify({ reply }) };
 }));
 const guides = zh ? [
@@ -51,7 +51,7 @@ const guides = zh ? [
       </div>
       <div class="install">
         <a href={doc('contributing/releases')}>{zh ? '已发布' : 'Release'} {version}</a>
-        <pre data-copy><code>{`cargo install wings-compile wings-vm wings-lsp --version ${version} --locked`}</code></pre>
+        <pre data-copy><code>{`cargo build --locked -p wings-compile -p wings-vm --bins\nexport PATH="$PWD/target/debug:$PATH"`}</code></pre>
       </div>
     </div>
   </section>

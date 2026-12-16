@@ -24,8 +24,11 @@ git clone https://github.com/wsafight/wings.git
 cd wings
 cargo build --locked -p wings-compile -p wings-vm -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"
+wings --version
 wings-vm --help
 ```
+
+The `wings-compile` Cargo package builds the `wings` command. Keep `wings-vm` beside it for `wings run`. Use this source build for the [project templates](project.md); the release below predates the unified CLI.
 
 ## Install the published release instead
 

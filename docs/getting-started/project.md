@@ -4,37 +4,43 @@ order: 4
 
 # Create a project
 
-With the source build, create `lib/math.wings` and `src/main.wings` in an empty project directory.
+Use the [source build](install.md) with `wings` and `wings-vm` in the same directory. Templates ship inside `wings`; initialization needs no network access. Use a new or empty directory. `wings init .` uses the current directory.
 
-## Export a function
-
-`lib/math.wings`
-
-```wings
-pub fn square(x: int) -> int => x * x
-```
-
-## Set the entry point
-
-`wings.json`
-
-```json
-{ "entry": "src/main.wings", "dependencies": { "math": "lib/math.wings" } }
-```
-
-`src/main.wings`
-
-```wings
-import "@math" { square }
-actor Main { on run -> int => square(4) }
-```
-
-## Call the handler
+## Create an app and a library
 
 ```sh
-wings-compile check .
-wings-compile build-app . -o app
-echo '{"message":"run","args":[]}' | wings-vm serve --trusted app
+wings init arithmetic --lib
+wings check arithmetic
+wings init service
+cd service
+wings add math ../arithmetic
 ```
 
-Expect `{"reply":16}`. For path resolution and visibility, see [Modules](../language/modules.md).
+The library exports `twice` from `src/lib.wings`. `add` records its directory under the alias `math` in the application's `wings.json`. The generated compiler version must match `wings --version`.
+
+## Use the library
+
+Replace the counter in `service/src/main.wings` with:
+
+```wings
+import "@math" { twice }
+actor Main { on calculate(value: int) -> int => twice(value) }
+```
+
+From `service/`, check the application and send a message:
+
+```sh
+wings check
+echo '{"message":"calculate","args":[21]}' | wings run
+```
+
+Expect `{"reply":42}`. Libraries can be checked on their own, but need an application to run. See [Modules](../language/modules.md) for dependency rules.
+
+## Start an HTTP API
+
+```sh
+wings init api --template api
+wings run api -- --http 127.0.0.1:8080
+```
+
+In another terminal, run `curl -s -H 'Content-Type: application/json' -d '[20,22]' http://127.0.0.1:8080/add`. The handler returns `42`. For deployment, see [Build and bundle](../applications/build.md).

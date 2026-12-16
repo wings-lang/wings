@@ -171,14 +171,49 @@ fn references_and_rename_deduplicate_across_roots_and_detect_conflicts() {
 }
 
 #[test]
+fn package_definition_uses_the_library_entry_and_its_overlay() {
+    let project = Project::new();
+    fs::create_dir(project.0.join("math")).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    project.write(
+        "wings.json",
+        &json!({"name":"example", "kind":"app", "wings":version,
+        "entry":"main.wings", "start":"Main", "dependencies":{"util":{"path":"math"}}})
+        .to_string(),
+    );
+    project.write(
+        "math/wings.json",
+        &json!({"name":"math", "kind":"lib", "wings":version,
+        "entry":"lib.wings"})
+        .to_string(),
+    );
+    let text = PROGRAM.replace("./math", "@util");
+    project.write("main.wings", &text);
+    project.write("math/lib.wings", LIB);
+    let main = project.uri("main.wings");
+    let math = project.uri("math/lib.wings");
+    let mut server = server();
+    assert_eq!(
+        diagnostics(&open(&mut server, &main, 1, &text), &main),
+        &json!([])
+    );
+    let column = text.find("square").unwrap() as u32;
+    let definition = query(&mut server, "textDocument/definition", &main, 0, column);
+    assert_eq!(definition["result"]["uri"], math);
+    let changed = open(&mut server, &math, 1, "");
+    assert!(has_code(diagnostics(&changed, &main), "M004"));
+}
+
+#[test]
 fn project_indexes_unopened_importers_and_reloads_disk_dependencies() {
     let project = Project::new();
     project.write(
         "wings.json",
-        r#"{"entry":"main.wings","dependencies":{"math":"math.wings"}}"#,
+        &json!({"name":"test", "kind":"app", "wings":env!("CARGO_PKG_VERSION"),
+            "entry":"main.wings", "start":"Main"})
+        .to_string(),
     );
-    let program = PROGRAM.replace("./math", "@math");
-    project.write("main.wings", &program);
+    project.write("main.wings", PROGRAM);
     project.write("math.wings", LIB);
     let main = project.uri("main.wings");
     let math = project.uri("math.wings");
@@ -190,7 +225,7 @@ fn project_indexes_unopened_importers_and_reloads_disk_dependencies() {
         Some(2),
         "{edits}"
     );
-    open(&mut server, &main, 1, &program);
+    open(&mut server, &main, 1, PROGRAM);
     project.write("math.wings", "");
     let refresh = notification(
         "workspace/didChangeWatchedFiles",

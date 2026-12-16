@@ -24,8 +24,8 @@ python3 scripts/verify_gateway.py --clients 4 --rounds 2
 手动部署时，首次构建所需的应用包，输出目录不能已存在。Agent 恢复日志放在构建目录之外，只允许一个 VM 写入。
 
 ```sh
-target/debug/wings-compile build-app examples/rooms -o target/rooms
-target/debug/wings-compile build-app examples/agent -o target/agent
+target/debug/wings build-app examples/rooms -o target/rooms
+target/debug/wings build-app examples/agent -o target/agent
 mkdir -p -m 700 "$HOME/.wings/agent-journal"
 ```
 

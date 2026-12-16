@@ -1,0 +1,46 @@
+use std::path::Path;
+
+use wings_source::{Diagnostic, Span};
+
+use super::{LoaderState, ModuleDiagnostic, merge_and_analyze};
+use crate::Analysis;
+use crate::project::Target;
+
+impl LoaderState<'_> {
+    pub(super) fn analyze_target(&mut self, entry: &Path) -> Option<Analysis> {
+        if !self.diagnostics.is_empty() {
+            return None;
+        }
+        let target = self
+            .project
+            .target
+            .as_ref()
+            .filter(|_| self.project.entry.as_deref() == Some(entry));
+        if let Some(Target::App(start)) = target {
+            let program = &self.modules.get(entry)?.parsed.program;
+            if !program
+                .actors
+                .iter()
+                .any(|actor| actor.name.text == *start && actor.parameters.is_empty())
+            {
+                self.diagnostics.push(ModuleDiagnostic {
+                    path: entry.to_owned(),
+                    diagnostic: Diagnostic::error(
+                        "M010",
+                        format!("wings.json start '{start}' must name an actor declared here without parameters"),
+                        Span::default(),
+                    ),
+                });
+                return None;
+            }
+        }
+        let mut analysis = merge_and_analyze(
+            &self.order,
+            &self.modules,
+            &self.source_paths,
+            &mut self.diagnostics,
+        )?;
+        analysis.target = target.cloned();
+        Some(analysis)
+    }
+}

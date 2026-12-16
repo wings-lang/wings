@@ -511,6 +511,7 @@ fn analyze_parsed_with_context(
         .sort_by_key(|r| (r.span.start, r.span.end));
 
     Analysis {
+        target: None,
         parsed,
         diagnostics: checker.diagnostics,
         symbols: checker.symbols,
