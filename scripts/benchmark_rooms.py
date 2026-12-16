@@ -121,6 +121,7 @@ def measure(args, concurrency, quota):
         client = stack.enter_context(closing(Client(address, token) if token else HTTPConnection(address, timeout=3)))
         for room in room_ids:
             expect(client, endpoint(room, 'members'), [], members)
+        client.close()
         servers = {('node' if args.mode == 'node' else 'gateway' if token and server.name() == 'node' else 'vm'): server
                    for server in psutil.Process().children()}
         if len(servers) != (2 if token else 1):
@@ -129,6 +130,7 @@ def measure(args, concurrency, quota):
         load(address, path, concurrency, token, '500ms', args, servers)
         if args.mode != 'node':
             before = get(metrics, '/metrics')
+            metrics.close()
         if quota:
             quota.snapshot()
         start = {name: sum(server.cpu_times()[:2]) for name, server in servers.items()}
