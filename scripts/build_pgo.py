@@ -3,7 +3,7 @@
 Three phases, each in an isolated target directory so the shared cargo cache
 is not invalidated:
 
-1. instrumented build (`-Cprofile-generate`) of wings-vm/wings-compile
+1. instrumented build (`-Cprofile-generate`) of wings-vm/wings
 2. training: drive the instrumented runtime with representative workloads —
    actor message churn, allocation/GC pressure, HTTP ingress, timers,
    cross-actor ask/reply traffic and async host I/O
@@ -238,7 +238,7 @@ def main():
     print("==> building instrumented binaries")
     instrumented = cargo_build(instrumented_dir, f"-Cprofile-generate={profiles}")
     vm = instrumented / "wings-vm"
-    compiler = instrumented / "wings-compile"
+    compiler = instrumented / "wings"
 
     print(f"==> training for ~{arguments.train_seconds}s of representative traffic")
     with tempfile.TemporaryDirectory(prefix="wings-pgo-train-") as temporary:
@@ -260,17 +260,17 @@ def main():
     release_out = arguments.output / "release"
     examples_out = release_out / "examples"
     examples_out.mkdir(parents=True, exist_ok=True)
-    for binary in ("wings-vm", "wings-compile"):
+    for binary in ("wings-vm", "wings"):
         shutil.copy2(optimized / binary, release_out / binary)
     for example in ("libwings_runtime.a", "mvp_runtime"):
         source = optimized / "examples" / example
         if source.is_file():
-            # build-exe looks for the runtime archive beside wings-compile and
+            # build-exe looks for the runtime archive beside wings and
             # in its examples/ subdirectory; shipping it under examples/ means
             # standalone applications built from this distribution are PGO'd too.
             shutil.copy2(source, examples_out / example)
-    sizes = {binary: (release_out / binary).stat().st_size // 1024 for binary in ("wings-vm", "wings-compile")}
-    print(f"PGO distribution in {release_out}: wings-vm {sizes['wings-vm']} KiB, wings-compile {sizes['wings-compile']} KiB")
+    sizes = {binary: (release_out / binary).stat().st_size // 1024 for binary in ("wings-vm", "wings")}
+    print(f"PGO distribution in {release_out}: wings-vm {sizes['wings-vm']} KiB, wings {sizes['wings']} KiB")
 
 
 if __name__ == "__main__":

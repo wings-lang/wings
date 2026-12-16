@@ -52,7 +52,10 @@ pub fn build(program: &Program, directory: &Path) -> Result<(), String> {
     build_with_frame_limit(program, directory, MAX_SCALAR_FRAME_BYTES)
 }
 
-fn compile_app(programs: &[Program]) -> Result<(ObjectBuffer, Vec<u8>), String> {
+fn compile_app(
+    programs: &[Program],
+    start: Option<&str>,
+) -> Result<(ObjectBuffer, Vec<u8>), String> {
     if programs.is_empty() || programs.len() > wings_artifact::MAX_BUNDLE_ACTORS {
         return Err("application bundle requires 1..=32 actors".into());
     }
@@ -65,10 +68,10 @@ fn compile_app(programs: &[Program]) -> Result<(ObjectBuffer, Vec<u8>), String> 
     let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
     let entry = manifests
         .iter()
-        .find(|m| m.process.as_str() == "Main")
-        .or_else(|| manifests.last())
+        .find(|m| m.process.as_str() == start.unwrap_or("Main"))
+        .or_else(|| manifests.last().filter(|_| start.is_none()))
         .map(|m| m.process.clone())
-        .ok_or_else(|| "application bundle requires 1..=32 actors".to_string())?;
+        .ok_or_else(|| "start actor not found in application bundle".to_string())?;
     let bundle_bytes = BundleManifest {
         format: BUNDLE_FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
@@ -80,8 +83,12 @@ fn compile_app(programs: &[Program]) -> Result<(ObjectBuffer, Vec<u8>), String> 
     Ok((bytes, bundle_bytes))
 }
 
-pub fn build_app(programs: &[Program], directory: &Path) -> Result<(), String> {
-    let (bytes, bundle_bytes) = compile_app(programs)?;
+pub fn build_app(
+    programs: &[Program],
+    directory: &Path,
+    start: Option<&str>,
+) -> Result<(), String> {
+    let (bytes, bundle_bytes) = compile_app(programs, start)?;
     fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;

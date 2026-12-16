@@ -34,7 +34,7 @@ impl Drop for Directory {
 }
 
 fn cli(arguments: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+    Command::new(env!("CARGO_BIN_EXE_wings"))
         .args(arguments)
         .output()
         .unwrap()

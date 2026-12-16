@@ -24,8 +24,8 @@ Each concurrent client owns a room and a session. A round checks join, list, lea
 For manual use, build the desired bundles once into new directories. Keep the Agent journal outside the build tree and give it a single writer.
 
 ```sh
-target/debug/wings-compile build-app examples/rooms -o target/rooms
-target/debug/wings-compile build-app examples/agent -o target/agent
+target/debug/wings build-app examples/rooms -o target/rooms
+target/debug/wings build-app examples/agent -o target/agent
 mkdir -p -m 700 "$HOME/.wings/agent-journal"
 ```
 

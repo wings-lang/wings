@@ -13,7 +13,11 @@ import "./worker.wings" { SessionWorker }
 
 ## Local dependencies
 
-Run `wings-compile check .` or `wings-compile build-app . -o app` at the root. `check`, `build`, `build-app`, and `build-exe` accept a project directory, `wings.json`, or a source file. A source file remains the entry and uses the nearest ancestor manifest for aliases. Manifest paths are relative to the manifest and must end in `.wings`. The optional `dependencies` table maps names to local files only. Ordinary imports resolve from the importing file, with an optional `.wings` suffix. No registry, downloads, or version resolution are involved.
+`wings check` accepts a directory, `wings.json` or a source file. A source file remains the entry and uses the nearest manifest for aliases. Each package declares `name`, `kind` (`app` or `lib`), `wings` (exact compiler version) and `entry` (a relative `.wings` file). Apps also specify `start`, a parameterless actor declared in the entry file. Libraries omit `start`.
+
+From the consuming package root, `wings add math ../arithmetic` adds `"dependencies": {"math": {"path": "../arithmetic"}}`. Only library directories are accepted. `import "@math" { twice }` resolves through the importing package's direct dependencies to the library entry. Ordinary imports are relative to the importing file, may omit `.wings`, and must stay inside the same package. The compiler and editor validate the local graph before loading modules, with limits of 128 packages, 512 edges and depth 32. Cycles are rejected.
+
+Replace old file aliases with relative imports or move the file into a library package. Top-level names must still be unique across the compiled modules, including private declarations (`M008`). **TODO:** per-module declaration identities, re-exports and remote dependencies.
 
 [Create a project](../getting-started/project.md)
 

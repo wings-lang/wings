@@ -1366,7 +1366,7 @@ fn build_app_writes_single_dylib_bundle_with_embedded_actor_manifests() {
     main_program.name = "Main".into();
     let mut helper = program();
     helper.name = "Helper".into();
-    build_app(&[main_program, helper], &bundle).unwrap();
+    build_app(&[main_program, helper], &bundle, None).unwrap();
     let manifest = BundleManifest::read(&bundle).unwrap();
     assert_eq!(manifest.entry, "Main");
     let actor_names: Vec<&str> = manifest.actors.iter().map(|a| a.process.as_str()).collect();
@@ -1384,7 +1384,7 @@ fn build_app_uses_last_actor_as_entry_without_main() {
     alpha.name = "Alpha".into();
     let mut omega = program();
     omega.name = "Omega".into();
-    build_app(&[alpha, omega], &bundle).unwrap();
+    build_app(&[alpha, omega], &bundle, None).unwrap();
     let manifest = BundleManifest::read(&bundle).unwrap();
     assert_eq!(manifest.entry, "Omega");
 }
@@ -1393,7 +1393,7 @@ fn build_app_uses_last_actor_as_entry_without_main() {
 fn build_app_rejects_empty_and_oversized_bundles_without_output() {
     let directory = Directory::new();
     let bundle = directory.0.join("empty");
-    let error = build_app(&[], &bundle).unwrap_err();
+    let error = build_app(&[], &bundle, None).unwrap_err();
     assert!(error.contains("1..=32 actors"), "{error}");
     assert!(!bundle.exists());
 
@@ -1405,7 +1405,7 @@ fn build_app_rejects_empty_and_oversized_bundles_without_output() {
         })
         .collect();
     let bundle = directory.0.join("many");
-    let error = build_app(&many, &bundle).unwrap_err();
+    let error = build_app(&many, &bundle, None).unwrap_err();
     assert!(error.contains("1..=32 actors"), "{error}");
     assert!(!bundle.exists());
 }
@@ -1416,7 +1416,7 @@ fn build_app_rejects_duplicate_actor_names_before_writing() {
     let bundle = directory.0.join("dupes");
     let first = program();
     let second = program();
-    let error = build_app(&[first, second], &bundle).unwrap_err();
+    let error = build_app(&[first, second], &bundle, None).unwrap_err();
     assert!(error.contains("duplicate actor name"), "{error}");
     assert!(!bundle.exists());
 }
@@ -1445,7 +1445,7 @@ fn build_app_cleans_up_bundle_directory_when_an_actor_fails() {
     ));
     let mut healthy = program();
     healthy.name = "Main".into();
-    let error = build_app(&[broken, healthy], &bundle).unwrap_err();
+    let error = build_app(&[broken, healthy], &bundle, None).unwrap_err();
     assert!(!error.is_empty());
     // The whole bundle directory must be rolled back, including the actors
     // subdirectory that was created before the failure.
@@ -1463,7 +1463,7 @@ fn build_app_at_maximum_actor_count() {
             actor
         })
         .collect();
-    build_app(&actors, &bundle).unwrap();
+    build_app(&actors, &bundle, None).unwrap();
     let manifest = BundleManifest::read(&bundle).unwrap();
     assert_eq!(manifest.actors.len(), 32);
 }
@@ -1474,7 +1474,7 @@ fn build_app_refuses_existing_bundle_directory() {
     let bundle = directory.0.join("occupied");
     fs::create_dir(&bundle).unwrap();
     fs::write(bundle.join("bundle.json"), b"original").unwrap();
-    let error = build_app(&[program()], &bundle).unwrap_err();
+    let error = build_app(&[program()], &bundle, None).unwrap_err();
     assert!(error.contains("create new bundle directory"), "{error}");
     assert_eq!(fs::read(bundle.join("bundle.json")).unwrap(), b"original");
 }

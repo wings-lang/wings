@@ -1,26 +1,34 @@
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::Read;
+mod manifest;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::module_support::resolve_import_path;
 pub use crate::module_support::{normalize_path, read_source_bounded};
+pub use manifest::{Dependency, MANIFEST, Manifest, PackageKind};
 
-pub const MANIFEST: &str = "wings.json";
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_PACKAGES: usize = 128;
+const MAX_EDGES: usize = 512;
+const MAX_DEPTH: usize = 32;
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    App(String),
+    Lib,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Package {
     entry: PathBuf,
-    #[serde(default)]
     dependencies: BTreeMap<String, PathBuf>,
+    depth: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
     pub entry: Option<PathBuf>,
-    dependencies: BTreeMap<String, PathBuf>,
+    pub target: Option<Target>,
+    packages: BTreeMap<PathBuf, Package>,
 }
 
 impl Project {
@@ -46,63 +54,144 @@ impl Project {
     pub fn discover(source: &Path) -> Result<Self, String> {
         let source = normalize_path(&std::path::absolute(source).map_err(|err| err.to_string())?);
         for directory in source.ancestors().skip(1) {
-            let manifest = directory.join(MANIFEST);
-            if manifest.try_exists().map_err(|err| err.to_string())? {
-                return Self::load(&manifest);
+            let path = directory.join(MANIFEST);
+            if path.try_exists().map_err(|err| err.to_string())? {
+                return Self::load(&path);
             }
         }
         Ok(Self::default())
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        Self::read(path).map_err(|err| format!("failed to load {}: {err}", path.display()))
+        Self::from_manifest(path, Manifest::read(path)?)
     }
 
-    fn read(path: &Path) -> Result<Self, String> {
-        if !path.metadata().map_err(|err| err.to_string())?.is_file() {
-            return Err("expected a regular project manifest".into());
-        }
-        let mut data = Vec::new();
-        fs::File::open(path)
-            .map_err(|err| err.to_string())?
-            .take(MAX_MANIFEST_BYTES + 1)
-            .read_to_end(&mut data)
-            .map_err(|err| err.to_string())?;
-        if data.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err("manifest exceeds 64 KiB".into());
-        }
-        let manifest: Manifest = serde_json::from_slice(&data).map_err(|err| err.to_string())?;
-        let root = path.parent().unwrap_or(Path::new(""));
-        let resolve = |file: &Path| {
-            if file.is_absolute() || file.extension().is_none_or(|ext| ext != "wings") {
-                return Err(format!(
-                    "expected a relative .wings path, got '{}'",
-                    file.display()
-                ));
-            }
-            Ok(normalize_path(&root.join(file)))
-        };
-        let mut dependencies = BTreeMap::new();
-        for (alias, file) in manifest.dependencies {
-            if alias.is_empty()
-                || !alias
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-            {
-                return Err(format!("invalid local dependency name '{alias}'"));
-            }
-            dependencies.insert(alias, resolve(&file)?);
-        }
+    pub fn from_manifest(path: &Path, manifest: Manifest) -> Result<Self, String> {
+        manifest.validate()?;
+        let path = std::path::absolute(path).map_err(|err| err.to_string())?;
+        let root = normalize_path(path.parent().ok_or("missing package directory")?);
+        let target = manifest.start.clone().map_or(Target::Lib, Target::App);
+        let mut graph = Graph::default();
+        graph.visit(&root, Some(manifest))?;
         Ok(Self {
-            entry: Some(resolve(&manifest.entry)?),
-            dependencies,
+            entry: Some(graph.packages[&root].entry.clone()),
+            target: Some(target),
+            packages: graph.packages,
         })
     }
 
-    pub(crate) fn resolve(&self, from: &Path, spec: &str) -> Option<PathBuf> {
-        match spec.strip_prefix('@') {
-            Some(alias) => self.dependencies.get(alias).cloned(),
-            None => Some(resolve_import_path(from, spec)),
+    pub(crate) fn resolve(&self, from: &Path, spec: &str) -> Result<PathBuf, String> {
+        let owner = from
+            .ancestors()
+            .find_map(|root| self.packages.get_key_value(root));
+        if let Some(alias) = spec.strip_prefix('@') {
+            return owner
+                .and_then(|(_, package)| package.dependencies.get(alias))
+                .cloned()
+                .ok_or_else(|| format!("unknown local dependency '{spec}'"));
         }
+        let path = resolve_import_path(from, spec);
+        if let Some((root, _)) = owner {
+            if Path::new(spec).is_absolute() {
+                return Err("package imports must be relative".into());
+            }
+            check_source(root, &path)?;
+        }
+        Ok(path)
+    }
+}
+
+fn check_source(root: &Path, path: &Path) -> Result<(), String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| format!("source outside package: {}", path.display()))?;
+    if relative.starts_with("vendor") || path.extension().is_none_or(|ext| ext != "wings") {
+        return Err(format!(
+            "expected a package .wings source: {}",
+            path.display()
+        ));
+    }
+    for parent in path.ancestors().take_while(|parent| *parent != root) {
+        if parent.is_symlink()
+            || (parent != path
+                && parent
+                    .join(MANIFEST)
+                    .try_exists()
+                    .map_err(|err| err.to_string())?)
+        {
+            return Err(format!(
+                "source crosses a package boundary or symlink: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Graph {
+    packages: BTreeMap<PathBuf, Package>,
+    visiting: BTreeSet<PathBuf>,
+    edges: usize,
+}
+
+impl Graph {
+    fn visit(&mut self, root: &Path, initial: Option<Manifest>) -> Result<usize, String> {
+        if let Some(package) = self.packages.get(root) {
+            return Ok(package.depth);
+        }
+        if !self.visiting.insert(root.to_owned()) {
+            return Err(format!("cyclic package dependency at {}", root.display()));
+        }
+        if self.visiting.len() > MAX_DEPTH + 1
+            || self.visiting.len() + self.packages.len() > MAX_PACKAGES
+        {
+            return Err("package graph exceeds 32 levels or 128 packages".into());
+        }
+        let manifest = match initial {
+            Some(manifest) => manifest,
+            None => {
+                let manifest = Manifest::read(&root.join(MANIFEST))?;
+                if manifest.kind != PackageKind::Lib {
+                    return Err(format!(
+                        "{} is an app; dependencies must be libraries",
+                        root.display()
+                    ));
+                }
+                manifest
+            }
+        };
+        let entry = normalize_path(&root.join(&manifest.entry));
+        check_source(root, &entry)?;
+        if !entry.is_file() {
+            return Err(format!("missing package entry: {}", entry.display()));
+        }
+        self.edges += manifest.dependencies.len();
+        if self.edges > MAX_EDGES {
+            return Err("package graph exceeds 512 dependencies".into());
+        }
+        let mut dependencies = BTreeMap::new();
+        let mut depth = 0;
+        for (alias, dependency) in manifest.dependencies {
+            let directory = normalize_path(&root.join(dependency.path));
+            let child_depth = self
+                .visit(&directory, None)
+                .map_err(|err| format!("@{alias}: {err}"))?;
+            depth = depth.max(child_depth + 1);
+            if depth > MAX_DEPTH {
+                return Err("package depth exceeds 32".into());
+            }
+            dependencies.insert(alias, self.packages[&directory].entry.clone());
+        }
+        self.visiting.remove(root);
+        self.packages.insert(
+            root.to_owned(),
+            Package {
+                entry,
+                dependencies,
+                depth,
+            },
+        );
+        Ok(depth)
     }
 }

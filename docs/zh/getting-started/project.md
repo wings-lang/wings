@@ -4,37 +4,43 @@ order: 4
 
 # 创建多文件工程
 
-使用源码版工具链，在一个空工程目录中创建 `lib/math.wings` 和 `src/main.wings`。
+使用[源码版工具链](install.md)，将 `wings` 和 `wings-vm` 放在同一目录。模板内嵌在 `wings` 中，初始化不需要联网。目标目录必须为空或尚不存在。`wings init .` 使用当前目录。
 
-## 导出函数
-
-`lib/math.wings`
-
-```wings
-pub fn square(x: int) -> int => x * x
-```
-
-## 指定入口
-
-`wings.json`
-
-```json
-{ "entry": "src/main.wings", "dependencies": { "math": "lib/math.wings" } }
-```
-
-`src/main.wings`
-
-```wings
-import "@math" { square }
-actor Main { on run -> int => square(4) }
-```
-
-## 调用入口
+## 创建应用和库
 
 ```sh
-wings-compile check .
-wings-compile build-app . -o app
-echo '{"message":"run","args":[]}' | wings-vm serve --trusted app
+wings init arithmetic --lib
+wings check arithmetic
+wings init service
+cd service
+wings add math ../arithmetic
 ```
 
-预期回复 `{"reply":16}`。路径解析和可见性规则见[模块与导入](../language/modules.md)。
+库从 `src/lib.wings` 导出 `twice`。`add` 将库目录以别名 `math` 写入应用的 `wings.json`。自动填写的编译器版本必须与 `wings --version` 一致。
+
+## 调用库函数
+
+将 `service/src/main.wings` 中的计数器替换为：
+
+```wings
+import "@math" { twice }
+actor Main { on calculate(value: int) -> int => twice(value) }
+```
+
+在 `service/` 中检查应用并发送消息：
+
+```sh
+wings check
+echo '{"message":"calculate","args":[21]}' | wings run
+```
+
+预期回复 `{"reply":42}`。库可单独检查，运行时需要应用入口。依赖规则见[模块与导入](../language/modules.md)。
+
+## 启动 HTTP API
+
+```sh
+wings init api --template api
+wings run api -- --http 127.0.0.1:8080
+```
+
+另开终端执行 `curl -s -H 'Content-Type: application/json' -d '[20,22]' http://127.0.0.1:8080/add`，处理器返回 `42`。部署步骤见[构建与应用打包](../applications/build.md)。

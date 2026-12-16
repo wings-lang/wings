@@ -14,7 +14,7 @@ Run these commands from the repository root. The published `0.0.4` CLI lacks [HT
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings-compile build-app examples/rooms -o target/rooms
+target/debug/wings build-app examples/rooms -o target/rooms
 target/debug/wings-vm serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
@@ -67,7 +67,7 @@ Run `python3 scripts/verify_rooms.py` after building the binaries to check isola
 Build `target/rooms-server` using the [release build instructions](../applications/build.md). For the one-stage control, compile the same Room actor as the entry. Install `oha` with JSON success statistics and Python `psutil`. The Node reference and the [gateway](../applications/gateway.md) require Node.js 22 or newer.
 
 ```sh
-target/release/wings-compile build-exe examples/rooms/src/room.wings -o target/room-entry
+target/release/wings build-exe examples/rooms/src/room.wings -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14

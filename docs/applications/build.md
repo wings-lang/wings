@@ -6,20 +6,22 @@ order: 2
 
 Use `build-exe` to deploy one executable. To run with a separate `wings-vm`, use `build` for one actor or `build-app` for an application bundle. The output file or directory must not already exist.
 
+The input defaults to the working directory. Without `-o`, `build`, `build-app` and `build-exe` write `target/actor`, `target/app` and `target/service` respectively under the working directory. For repeated development runs, `wings run` builds a temporary bundle and starts the matching `wings-vm` next to `wings`. Pass service options after `--`. Only run trusted source.
+
 ## Standalone executable
 
 From the repository root, build the compiler and matching runtime archive once. This requires the [source build prerequisites](../getting-started/install.md) and a host C compiler and linker.
 
 ```sh
 cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
-target/release/wings-compile build-exe examples/counter.wings -o target/counter
+target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-The input can be a `.wings` source file, `wings.json`, or a project directory. As with `build-app`, the entry actor is `Main` if present, otherwise the last actor in the bundle. For example, build and serve the multi-actor Rooms project:
+The input can be a `.wings` source file, `wings.json`, or a project directory. Both `build-app` and `build-exe` use the application's `start` actor for the configured entry module. For other source files, `Main` takes precedence over the last actor in the bundle. For example, build and serve the multi-actor Rooms project:
 
 ```sh
-target/release/wings-compile build-exe examples/rooms -o target/rooms-server
+target/release/wings build-exe examples/rooms -o target/rooms-server
 ./target/rooms-server --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
@@ -27,7 +29,7 @@ The executable reads JSON Lines from stdin by default. Pass [service options](se
 
 Deploy just the executable. It loads the embedded bundle in memory without extracting files and needs neither LLVM nor a separate VM. Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
 
-At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings-compile` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
+At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
 
 ## Binary size and performance optimization
 
@@ -38,7 +40,7 @@ For profile-guided optimization, `scripts/build_pgo.py` automates the full pipel
 ```sh
 rustup component add llvm-tools
 python3 scripts/build_pgo.py
-target/pgo-dist/release/wings-compile build-exe examples/rooms -o target/rooms-server
+target/pgo-dist/release/wings build-exe examples/rooms -o target/rooms-server
 ```
 
 PGO only optimizes the native runtime (scheduler, mailboxes, GC, ingress); actor code is compiled per artifact by LLVM at `build` time and is unaffected. Keep training traffic representative of production — the profile is only as good as its coverage.
@@ -48,15 +50,15 @@ For bare-metal or self-hosted deployments where the binary never leaves the mach
 ## Single actor
 
 ```sh
-wings-compile check examples/counter.wings
-wings-compile build examples/counter.wings -o target/counter-aot
+wings check examples/counter.wings
+wings build examples/counter.wings -o target/counter-aot
 wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
 ```
 
 ## Application bundle
 
 ```sh
-wings-compile build-app examples/session-service.wings -o target/session-bundle
+wings build-app examples/session-service.wings -o target/session-bundle
 wings-vm serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 ```
 

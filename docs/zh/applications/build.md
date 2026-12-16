@@ -6,20 +6,22 @@ order: 2
 
 只部署一个可执行文件时使用 `build-exe`。需要用独立的 `wings-vm` 运行时，单 Actor 使用 `build`，应用包使用 `build-app`。输出文件或目录须不存在。
 
+输入默认为当前目录。省略 `-o` 时，`build`、`build-app` 和 `build-exe` 分别写入当前目录下的 `target/actor`、`target/app` 和 `target/service`。开发中反复运行时，`wings run` 会构建临时应用包并启动 `wings` 同目录下的配套 `wings-vm`，服务选项写在 `--` 后。仅运行可信源码。
+
 ## 单文件可执行程序
 
 在仓库根目录构建一次编译器和配套运行时静态库。除了[源码构建环境](../getting-started/install.md)，还需宿主机的 C 编译器和链接器。
 
 ```sh
 cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
-target/release/wings-compile build-exe examples/counter.wings -o target/counter
+target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-输入可以是 `.wings` 源文件、`wings.json` 或工程目录。入口规则与 `build-app` 一致：优先选择 `Main`，否则使用应用包中的最后一个 Actor。例如，构建并启动多 Actor 的 Rooms 工程：
+输入可以是 `.wings` 源文件、`wings.json` 或工程目录。`build-app` 和 `build-exe` 构建配置的入口模块时均使用应用的 `start`。其他源文件优先选择 `Main`，否则使用应用包中的最后一个 Actor。例如，构建并启动多 Actor 的 Rooms 工程：
 
 ```sh
-target/release/wings-compile build-exe examples/rooms -o target/rooms-server
+target/release/wings build-exe examples/rooms -o target/rooms-server
 ./target/rooms-server --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
@@ -27,7 +29,7 @@ target/release/wings-compile build-exe examples/rooms -o target/rooms-server
 
 部署时只需可执行文件。程序在内存中装载内嵌的应用包，不解包到磁盘，不依赖 LLVM 或独立 VM。构建目标为宿主平台（macOS AArch64 或使用 glibc 的 Linux x86-64），运行仍需兼容的系统库。不同平台需分别构建。
 
-构建时可用 `CC` 指定 C 编译器可执行文件（默认 `cc`）。编译器先在 `wings-compile` 同级目录查找 `libwings_runtime.a`，再查找该目录下的 `examples/`。静态库位于其他位置时，用 `WINGS_RUNTIME_LIB` 指定配套静态库的路径。
+构建时可用 `CC` 指定 C 编译器可执行文件（默认 `cc`）。编译器先在 `wings` 同级目录查找 `libwings_runtime.a`，再查找该目录下的 `examples/`。静态库位于其他位置时，用 `WINGS_RUNTIME_LIB` 指定配套静态库的路径。
 
 ## 二进制体积与性能优化
 
@@ -38,7 +40,7 @@ Release 构建默认启用 thin LTO、单编译单元与符号裁剪（workspace
 ```sh
 rustup component add llvm-tools
 python3 scripts/build_pgo.py
-target/pgo-dist/release/wings-compile build-exe examples/rooms -o target/rooms-server
+target/pgo-dist/release/wings build-exe examples/rooms -o target/rooms-server
 ```
 
 PGO 只优化原生运行时（调度器、邮箱、GC、网络接入）；Actor 代码由 `build` 时 LLVM 按产物独立编译，不受影响。训练流量须代表生产形态——画像质量取决于覆盖率。
@@ -48,15 +50,15 @@ PGO 只优化原生运行时（调度器、邮箱、GC、网络接入）；Actor
 ## 单 Actor
 
 ```sh
-wings-compile check examples/counter.wings
-wings-compile build examples/counter.wings -o target/counter-aot
+wings check examples/counter.wings
+wings build examples/counter.wings -o target/counter-aot
 wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
 ```
 
 ## 多 Actor 应用包
 
 ```sh
-wings-compile build-app examples/session-service.wings -o target/session-bundle
+wings build-app examples/session-service.wings -o target/session-bundle
 wings-vm serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 ```
 

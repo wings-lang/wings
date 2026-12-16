@@ -1,4 +1,5 @@
 mod editor;
+mod target;
 mod visibility;
 
 pub use editor::{EditorIndex, ModuleSymbols};
@@ -166,17 +167,7 @@ where
         append_analysis_diagnostics(&mut state.diagnostics, analysis, path, &state.source_paths);
     }
 
-    let analysis = if state.diagnostics.is_empty() {
-        merge_and_analyze(
-            &state.order,
-            &state.modules,
-            &state.source_paths,
-            &mut state.diagnostics,
-        )
-    } else {
-        None
-    };
-
+    let analysis = state.analyze_target(&entry_path);
     ModuleAnalysis {
         entry: entry_path,
         sources: state
@@ -317,17 +308,16 @@ impl LoaderState<'_> {
                 resolved_imports.push(None);
                 continue;
             }
-            let Some(target) = self.project.resolve(&normalized, &import.path) else {
-                self.diagnostics.push(ModuleDiagnostic {
-                    path: normalized.clone(),
-                    diagnostic: Diagnostic::error(
-                        "M011",
-                        format!("unknown local dependency '{}'", import.path),
-                        import.path_span,
-                    ),
-                });
-                resolved_imports.push(None);
-                continue;
+            let target = match self.project.resolve(&normalized, &import.path) {
+                Ok(path) => path,
+                Err(message) => {
+                    self.diagnostics.push(ModuleDiagnostic {
+                        path: normalized.clone(),
+                        diagnostic: Diagnostic::error("M011", message, import.path_span),
+                    });
+                    resolved_imports.push(None);
+                    continue;
+                }
             };
             self.load_recursive(
                 &target,

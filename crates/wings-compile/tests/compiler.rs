@@ -42,7 +42,7 @@ impl Drop for Directory {
 }
 
 fn cli(arguments: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+    Command::new(env!("CARGO_BIN_EXE_wings"))
         .args(arguments)
         .output()
         .unwrap()
@@ -169,7 +169,7 @@ fn cli_help_succeeds_without_reading_source() {
     for option in ["--help", "-h"] {
         let output = cli(&[OsStr::new(option)]);
         assert_exit(&output, 0);
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: wings-compile"));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: wings"));
         assert!(output.stderr.is_empty());
     }
 }
@@ -178,9 +178,9 @@ fn cli_help_succeeds_without_reading_source() {
 fn cli_rejects_invalid_argument_shapes_with_exit_code_two() {
     for arguments in [
         &[][..],
-        &[OsStr::new("check")],
+        &[OsStr::new("check"), OsStr::new("--unknown")],
         &[OsStr::new("check"), OsStr::new("a"), OsStr::new("b")],
-        &[OsStr::new("build"), OsStr::new("a")],
+        &[OsStr::new("build"), OsStr::new("-o")],
         &[
             OsStr::new("build"),
             OsStr::new("a"),
@@ -192,7 +192,7 @@ fn cli_rejects_invalid_argument_shapes_with_exit_code_two() {
         let output = cli(arguments);
         assert_exit(&output, 2);
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: wings-compile"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: wings"));
     }
 }
 
@@ -302,7 +302,7 @@ fn cli_build_does_not_invoke_external_cc_linker() {
     let directory = Directory::new();
     let source = directory.source(SOURCE);
     let artifact = directory.artifact();
-    let output = Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+    let output = Command::new(env!("CARGO_BIN_EXE_wings"))
         .args([
             OsStr::new("build"),
             source.as_os_str(),

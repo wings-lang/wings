@@ -22,8 +22,8 @@ actor Counter {
 使用[安装步骤](install.md)中的工具链。输出目录必须尚不存在。
 
 ```sh
-wings-compile check hello.wings
-wings-compile build hello.wings -o hello-aot
+wings check hello.wings
+wings build hello.wings -o hello-aot
 printf '%s\n' '{"message":"inc","args":[3]}' '{"message":"inc","args":[4]}' | wings-vm run --trusted hello-aot
 ```
 

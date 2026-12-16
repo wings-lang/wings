@@ -7,7 +7,7 @@ order: 5
 Use the [session example](../examples/session-service.md) in the source tree. Build the bundle once in the repository root, then start the listener.
 
 ```sh
-wings-compile build-app examples/session-service.wings -o target/session-bundle
+wings build-app examples/session-service.wings -o target/session-bundle
 wings-vm serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 ```
 

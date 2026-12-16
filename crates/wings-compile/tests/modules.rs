@@ -4,11 +4,30 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use wings_sema::project::{Dependency, Manifest, PackageKind};
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir(PathBuf);
 
 impl TempDir {
+    fn cli(&self, directory: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_wings"))
+            .current_dir(self.0.join(directory))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn success(&self, directory: &str, args: &[&str]) {
+        let result = self.cli(directory, args);
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
     fn new() -> Self {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -28,23 +47,144 @@ impl Drop for TempDir {
 }
 
 fn run_cli(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+    Command::new(env!("CARGO_BIN_EXE_wings"))
         .args(args)
         .output()
-        .expect("run wings-compile")
+        .expect("run wings")
+}
+
+fn app(entry: &str) -> Manifest {
+    let mut manifest = Manifest::new("test".into(), PackageKind::App);
+    manifest.entry = entry.into();
+    manifest
+}
+
+#[test]
+fn embedded_templates_are_checkable_and_never_overwrite_files() {
+    let dir = TempDir::new();
+    for (name, args) in [
+        ("app", &["init", "app"][..]),
+        ("library", &["init", "library", "--lib"]),
+        ("web", &["init", "web", "--template", "api"]),
+    ] {
+        dir.success(".", args);
+        let root = dir.0.join(name);
+        let manifest = Manifest::read(&root.join("wings.json")).unwrap();
+        assert_eq!(manifest.name, name);
+        assert_eq!(manifest.wings, env!("CARGO_PKG_VERSION"));
+        assert_eq!(manifest.kind == PackageKind::Lib, name == "library");
+        for file in ["README.md", ".gitignore", manifest.entry.to_str().unwrap()] {
+            assert!(root.join(file).is_file());
+        }
+        dir.success(name, &["check"]);
+        let entry = root.join(manifest.entry);
+        fs::write(&entry, "keep this").unwrap();
+        assert!(!dir.cli(".", args).status.success());
+        assert_eq!(fs::read_to_string(entry).unwrap(), "keep this");
+    }
+    assert!(
+        !dir.cli(".", &["init", "other", "--template", "bad"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("other").exists());
+}
+
+#[test]
+fn local_packages_scope_aliases_and_validate_changes_before_writing() {
+    let dir = TempDir::new();
+    dir.success(".", &["init", "service"]);
+    for name in ["codec", "library", "other"] {
+        dir.success(".", &["init", name, "--lib"]);
+    }
+    dir.success("library", &["add", "math", "../codec"]);
+    dir.success("service", &["add", "tools", "../library"]);
+    dir.success("service", &["add", "math", "../other"]);
+    fs::write(
+        dir.0.join("other/src/lib.wings"),
+        "pub fn extra() -> int => 1",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("library/src/lib.wings"),
+        "import \"@math\" { twice }\npub fn scale(value: int) -> int => twice(value)",
+    )
+    .unwrap();
+    let entry = dir.0.join("service/src/main.wings");
+    fs::write(&entry, "import \"@tools\" { scale }\nimport \"@math\" { extra }\nactor Main { on result -> int => scale(20) + extra() }").unwrap();
+    dir.success("service", &["check"]);
+    dir.success("service", &["build"]);
+    assert!(dir.0.join("service/target/actor/manifest.json").is_file());
+    for (name, path) in [
+        ("math", "../other"),
+        ("bad", "../missing"),
+        ("loop", "../library"),
+        ("app", "../service"),
+        ("!", "../other"),
+    ] {
+        let manifest = dir.0.join("library/wings.json");
+        let before = fs::read(&manifest).unwrap();
+        assert!(!dir.cli("library", &["add", name, path]).status.success());
+        assert_eq!(fs::read(manifest).unwrap(), before);
+    }
+    for spec in ["@codec", "@tools/src/lib", "../../codec/src/lib"] {
+        fs::write(
+            &entry,
+            format!("import \"{spec}\" {{ twice }}\nactor Main {{ on get -> int => twice(2) }}"),
+        )
+        .unwrap();
+        let result = dir.cli("service", &["check"]);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("M011"));
+    }
+    assert!(!dir.cli("library", &["build-app"]).status.success());
+}
+
+#[test]
+fn configured_start_selects_a_local_parameterless_actor() {
+    let dir = TempDir::new();
+    dir.success(".", &["init", "."]);
+    let entry = dir.0.join("src/main.wings");
+    fs::write(
+        &entry,
+        "actor Registry { on get -> int => 1 }\nactor Main { on get -> int => 2 }",
+    )
+    .unwrap();
+    let mut manifest = app("src/main.wings");
+    manifest.start = Some("Registry".into());
+    fs::write(dir.0.join("wings.json"), manifest.encode().unwrap()).unwrap();
+    dir.success(".", &["build-app"]);
+    let bundle: serde_json::Value =
+        serde_json::from_reader(fs::File::open(dir.0.join("target/app/bundle.json")).unwrap())
+            .unwrap();
+    assert_eq!(bundle["entry"], "Registry");
+    fs::write(
+        &entry,
+        "actor Registry(value: int) { on get -> int => value }",
+    )
+    .unwrap();
+    assert!(!dir.cli(".", &["check"]).status.success());
+    manifest.wings = "9.9.9".into();
+    let wrong = serde_json::to_vec(&manifest).unwrap();
+    fs::write(dir.0.join("wings.json"), wrong).unwrap();
+    let result = dir.cli(".", &["check"]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires Wings 9.9.9"));
 }
 
 #[test]
 fn standalone_link_failure_cleans_up_and_preserves_existing_output() {
     let dir = TempDir::new();
-    fs::write(dir.0.join("wings.json"), r#"{"entry":"main.wings"}"#).unwrap();
+    fs::write(
+        dir.0.join("wings.json"),
+        app("main.wings").encode().unwrap(),
+    )
+    .unwrap();
     fs::write(
         dir.0.join("main.wings"),
         "actor Main { on get -> int => 7 }",
     )
     .unwrap();
     let build = || {
-        Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+        Command::new(env!("CARGO_BIN_EXE_wings"))
             .current_dir(&dir.0)
             .env("WINGS_RUNTIME_LIB", "main.wings")
             .env("CC", "/usr/bin/false")
@@ -70,13 +210,19 @@ fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
     let entry = dir.0.join("src/main.wings");
     let manifest = dir.0.join("wings.json");
     fs::create_dir(dir.0.join("src")).unwrap();
+    let mut service = app("src/main.wings");
+    service.dependencies.insert(
+        "math".into(),
+        Dependency {
+            path: "math".into(),
+        },
+    );
+    fs::write(&manifest, service.encode().unwrap()).unwrap();
+    fs::create_dir_all(dir.0.join("math/src")).unwrap();
+    let library = Manifest::new("arithmetic".into(), PackageKind::Lib);
+    fs::write(dir.0.join("math/wings.json"), library.encode().unwrap()).unwrap();
     fs::write(
-        &manifest,
-        r#"{"entry":"src/main.wings","dependencies":{"math":"math.wings"}}"#,
-    )
-    .unwrap();
-    fs::write(
-        dir.0.join("math.wings"),
+        dir.0.join("math/src/lib.wings"),
         "pub fn square(x: int) -> int => x * x",
     )
     .unwrap();
@@ -93,7 +239,7 @@ fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
-    let nested = Command::new(env!("CARGO_BIN_EXE_wings-compile"))
+    let nested = Command::new(env!("CARGO_BIN_EXE_wings"))
         .current_dir(dir.0.join("src"))
         .args(["check", "main.wings"])
         .output()
@@ -116,7 +262,7 @@ fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(bundle.join("bundle.json").is_file());
-    fs::write(&manifest, r#"{"entry":"src/main.wings"}"#).unwrap();
+    fs::write(&manifest, app("src/main.wings").encode().unwrap()).unwrap();
     let result = run_cli(&[OsStr::new("check"), dir.0.as_os_str()]);
     assert_eq!(result.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&result.stderr).contains("M011"));

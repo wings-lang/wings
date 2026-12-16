@@ -265,6 +265,7 @@ pub struct SupervisorSchema {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub target: Option<crate::project::Target>,
     pub parsed: Parse,
     pub diagnostics: Vec<Diagnostic>,
     pub symbols: Vec<Symbol>,

@@ -12,7 +12,7 @@ class IncrementalSmoke(unittest.TestCase):
     def test_smoke_uses_built_binaries_trusted_bundle_and_expected_counter_replies(self):
         with tempfile.TemporaryDirectory(prefix="wings-smoke-test-") as temporary:
             target = Path(temporary).resolve()
-            for filename in ("wings-compile", "wings-vm", "examples/mvp_runtime"):
+            for filename in ("wings", "wings-vm", "examples/mvp_runtime"):
                 executable = target / "debug" / filename
                 executable.parent.mkdir(parents=True, exist_ok=True)
                 executable.touch()
@@ -43,8 +43,8 @@ class IncrementalSmoke(unittest.TestCase):
             rooms.assert_called_once()
             agent.assert_called_once()
             gateway.assert_called_once_with(target / "debug/wings-vm", rooms.call_args.args[2].parent)
-            self.assertEqual(rooms.call_args.args[:2], (target / "debug/wings-compile", target / "debug/wings-vm"))
-            standalone.assert_called_once_with(target / "debug/wings-compile", rooms.call_args.args[2].parent)
+            self.assertEqual(rooms.call_args.args[:2], (target / "debug/wings", target / "debug/wings-vm"))
+            standalone.assert_called_once_with(target / "debug/wings", rooms.call_args.args[2].parent)
             self.assertEqual(command.call_count, 11)
             for call, mode in zip(command.call_args_list[3:5], ("run", "serve")):
                 self.assertEqual(call.args[0][1], mode)

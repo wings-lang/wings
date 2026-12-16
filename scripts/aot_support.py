@@ -11,7 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = os.environ.get("WINGS_PROFILE", "debug")
 TARGET = Path(os.environ.get("WINGS_TARGET_DIR", ROOT / "target"))
-COMPILER = TARGET / PROFILE / "wings-compile"
+COMPILER = TARGET / PROFILE / "wings"
 VM = TARGET / PROFILE / "wings-vm"
 
 # Opt-in bounded native sampling of processes that already exceeded a deadline.

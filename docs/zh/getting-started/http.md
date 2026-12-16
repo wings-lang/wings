@@ -7,7 +7,7 @@ order: 5
 在仓库根目录构建[会话示例](../examples/session-service.md)的应用包，然后启动监听。重复启动时可跳过构建。
 
 ```sh
-wings-compile build-app examples/session-service.wings -o target/session-bundle
+wings build-app examples/session-service.wings -o target/session-bundle
 wings-vm serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 ```
 

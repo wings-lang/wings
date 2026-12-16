@@ -27,6 +27,12 @@ def verify_scalar_gc(compiler, vm, parent):
 
 
 def verify_executable(compiler, parent):
+    project = parent / "sample api"
+    aot.command([compiler, "init", project, "--template", "api"])
+    result = aot.command([compiler, "run", project, "--", "--workers", "1"], '{"message":"add","args":[20,22]}\n')
+    if json.loads(result.stdout) != {"reply": 42}:
+        raise ValueError(f"unexpected API template reply: {result.stdout}")
+
     build = parent / "standalone build"
     build.mkdir()
     source = build / "counter.wings"
@@ -63,7 +69,7 @@ def main():
     parser.add_argument("--target-dir", type=Path, default=aot.ROOT / "target")
     parser.add_argument("--profile", default="debug")
     arguments = parser.parse_args()
-    compiler = arguments.target_dir.resolve() / arguments.profile / "wings-compile"
+    compiler = arguments.target_dir.resolve() / arguments.profile / "wings"
     vm = compiler.with_name("wings-vm")
     runner = compiler.parent / "examples" / "mvp_runtime"
     for executable in (compiler, vm, runner):

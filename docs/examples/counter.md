@@ -9,8 +9,8 @@ Read, increment and reset state in a single actor.
 ## Run the example
 
 ```sh
-wings-compile check examples/counter.wings
-wings-compile build examples/counter.wings -o target/counter-aot
+wings check examples/counter.wings
+wings build examples/counter.wings -o target/counter-aot
 wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
 ```
 
