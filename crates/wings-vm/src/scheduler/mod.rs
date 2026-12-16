@@ -35,6 +35,7 @@ mod shared;
 mod slices;
 mod slot_pool;
 mod spawn;
+mod startup;
 mod state;
 mod sup_tree;
 mod supervisor;
@@ -52,6 +53,7 @@ pub use locks::{
 };
 use mailbox::*;
 use monitors::{MonitorArena, MonitorEntry, NO_MONITOR, clear_monitors};
+pub use run::LocalWorker;
 pub use slices::{SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics};
 pub use supervisor::{
     SchedulerChildId, SchedulerRestartStatus, SchedulerSupervisor, SchedulerSupervisorEvent,
@@ -337,11 +339,7 @@ impl Scheduler {
         Self::new_with_stack_check(tenant, config, crate::native_stack::check_worker_current)
     }
 
-    fn new_with_stack_check(
-        tenant: &ResourceAccount,
-        config: SchedulerConfig,
-        stack_check: fn(usize) -> Result<(), &'static str>,
-    ) -> Result<Self, String> {
+    fn prepare(tenant: &ResourceAccount, config: SchedulerConfig) -> Result<Self, String> {
         if tenant.level() != ResourceLevel::Tenant
             || !(1..=16).contains(&config.workers)
             || !(1..=MAX_ACTORS).contains(&config.capacity)
@@ -495,40 +493,12 @@ impl Scheduler {
             _charge: charge,
         });
         let shared_timer = crate::timer::SharedDeadlineTimer::new(tenant, config.workers)?;
-        let mut scheduler = Self {
+        Ok(Self {
             handle: SchedulerHandle::new(shared),
             threads: Vec::new(),
             _shared_timer: shared_timer,
             _threads_charge: threads_charge,
-        };
-        scheduler
-            .threads
-            .try_reserve_exact(config.workers)
-            .map_err(|error| error.to_string())?;
-        let (ready_sender, ready_receiver) = mpsc::sync_channel(config.workers);
-        for index in 0..config.workers {
-            let shared = scheduler.handle.shared.clone();
-            let preemption = shared
-                .observations
-                .get(index)
-                .map(|observer| observer.token.clone())
-                .unwrap_or_default();
-            let timer = scheduler._shared_timer.handle(index, preemption.clone());
-            let ready = ready_sender.clone();
-            let thread = std::thread::Builder::new()
-                .name(format!("wings-worker-{index}"))
-                .stack_size(THREAD_STACK)
-                .spawn(move || run::worker(shared, index, preemption, timer, ready, stack_check))
-                .map_err(|error| format!("scheduler thread startup: {error}"))?;
-            scheduler.threads.push(thread);
-        }
-        drop(ready_sender);
-        for _ in 0..config.workers {
-            ready_receiver
-                .recv()
-                .map_err(|_| "scheduler worker failed during startup")??;
-        }
-        Ok(scheduler)
+        })
     }
 
     pub fn handle(&self) -> SchedulerHandle {

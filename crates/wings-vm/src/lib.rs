@@ -89,7 +89,6 @@ pub use request_trace::{
     RequestTraceSnapshot,
 };
 pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
-pub use scheduler::HandlerLatencySnapshot;
 pub use scheduler::{
     ActorSpawnPolicy, Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
     SchedulerContentionStatistics, SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle,
@@ -98,6 +97,7 @@ pub use scheduler::{
     SchedulerSupervisor, SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu,
     SchedulerYieldSample, SchedulerYieldStatistics,
 };
+pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
 pub use stack_pool::{StackPool, StackPoolStats};
 pub use supervision::RestartPolicy;
 pub use telemetry::{
