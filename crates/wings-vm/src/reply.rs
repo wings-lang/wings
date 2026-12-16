@@ -264,8 +264,18 @@ pub struct IntListReply {
 }
 
 struct ListContents {
-    values: Vec<i64>,
+    values: ListStorage,
     _charge: Reservation,
+}
+
+const INLINE_REPLY_INTS: usize = 2;
+
+enum ListStorage {
+    Inline {
+        len: u8,
+        data: [i64; INLINE_REPLY_INTS],
+    },
+    Heap(Vec<i64>),
 }
 
 impl IntListReply {
@@ -273,29 +283,47 @@ impl IntListReply {
         if account.level() != ResourceLevel::Process || values.len() > MAX_LIST_ELEMENTS {
             return Err("list reply requires a process account and at most 64 integers".into());
         }
+        let inline = values.len() <= INLINE_REPLY_INTS;
+        let extra = if inline {
+            0
+        } else {
+            std::mem::size_of_val(values)
+        };
         let charge = account.reserve(Resources {
-            bytes: (std::mem::size_of::<ListContents>() + 128 + std::mem::size_of_val(values))
-                as u64,
+            bytes: (std::mem::size_of::<ListContents>() + 128 + extra) as u64,
             ..Resources::default()
         })?;
-        let mut owned = Vec::new();
-        owned
-            .try_reserve_exact(values.len())
-            .map_err(|_| "list reply storage allocation failed")?;
-        if owned.capacity() != values.len() {
-            return Err("allocator changed list reply capacity".into());
-        }
-        owned.extend_from_slice(values);
+        let values = if inline {
+            let mut data = [0; INLINE_REPLY_INTS];
+            data[..values.len()].copy_from_slice(values);
+            ListStorage::Inline {
+                len: values.len() as u8,
+                data,
+            }
+        } else {
+            let mut owned = Vec::new();
+            owned
+                .try_reserve_exact(values.len())
+                .map_err(|_| "list reply storage allocation failed")?;
+            if owned.capacity() != values.len() {
+                return Err("allocator changed list reply capacity".into());
+            }
+            owned.extend_from_slice(values);
+            ListStorage::Heap(owned)
+        };
         Ok(Self {
             inner: Arc::new(ListContents {
-                values: owned,
+                values,
                 _charge: charge,
             }),
         })
     }
 
     pub fn as_slice(&self) -> &[i64] {
-        &self.inner.values
+        match &self.inner.values {
+            ListStorage::Inline { len, data } => &data[..usize::from(*len)],
+            ListStorage::Heap(values) => values,
+        }
     }
 }
 
@@ -565,11 +593,17 @@ mod tests {
         let vm = ResourceAccount::vm(limits(1 << 20));
         let tenant = vm.tenant(limits(1 << 20)).unwrap();
         let process = tenant.process(limits(1 << 20)).unwrap();
-        for count in [0, 1, 64] {
-            let source = [i64::MIN; 64];
+        for count in [0, 1, 2, 3, 64] {
+            let mut source = [i64::MIN; 64];
+            source[1] = i64::MAX;
             let reply = IntListReply::copy(&process, &source[..count]).unwrap();
             assert_eq!(reply.as_slice(), &source[..count]);
-            let expected = (std::mem::size_of::<ListContents>() + 128 + count * 8) as u64;
+            assert_eq!(
+                matches!(reply.inner.values, ListStorage::Inline { .. }),
+                count <= 2
+            );
+            let extra = if count <= 2 { 0 } else { count * 8 };
+            let expected = (std::mem::size_of::<ListContents>() + 128 + extra) as u64;
             assert_eq!(process.used(), limits(expected));
             assert_eq!(tenant.used(), limits(expected));
             assert_eq!(vm.used(), limits(expected));
