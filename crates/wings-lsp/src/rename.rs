@@ -57,6 +57,9 @@ pub(super) fn edits(
         return Ok(json!({(document.uri.clone()): []}));
     }
     let (target, _) = graph.definition(symbol);
+    if graph.project.is_remote(target) {
+        return Err("package sources are read-only; use an import alias");
+    }
     let affected: Vec<_> = workspace
         .graphs
         .values()

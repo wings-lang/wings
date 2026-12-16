@@ -121,6 +121,13 @@ impl AsyncDriver {
         }
     }
 
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.inner
+            .capabilities
+            .read()
+            .is_ok_and(|items| items.contains_key(name))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn submit(
         &self,

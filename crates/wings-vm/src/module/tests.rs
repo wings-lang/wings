@@ -139,6 +139,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
             completion: None,
         }],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     let module = ScalarModule {
@@ -253,6 +254,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
             completion: None,
         }],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     let module = ScalarModule {
@@ -376,6 +378,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
                 init_source_parameters: None,
                 handlers: vec![],
                 uses_heap: false,
+                capabilities: vec![],
                 supervisor: None,
             },
             initializer: entry,

@@ -31,7 +31,23 @@ pub import "./model" { Row as SearchRow }
 
 库入口必须导出公开函数签名、字段、枚举载荷、Actor 构造参数与公开消息中用到的具名类型（`M012`），转导出时可以改名。只用于 Actor 状态或局部变量的类型可以保持私有。
 
-**TODO：** 远程依赖。
+## 固定依赖与离线镜像
+
+只有 `wings fetch` 会下载依赖。将 `URL` 设为 `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`，其中 `COMMIT` 是完整的 40 位十六进制提交号。仓库根目录必须有库清单 `wings.json`。下载使用 `curl` 及其代理环境变量，直接访问对应的 `codeload.github.com` HTTPS 端点，不跟随重定向，不执行包内脚本。
+
+```sh
+wings fetch . --add math "$URL"
+wings fetch .
+wings fetch . --vendor
+wings check . --frozen
+wings build-exe . --frozen -o service
+```
+
+已有别名（包括 `path` 依赖）用 `wings fetch . --update math "$URL"` 替代 `--add`。这两个命令会显式接受新内容，提交 `wings.json` 前请检查输出的依赖和能力变化。每个依赖记录 `url` 和 `hash`（`sha256:` 加压缩文件字节的 64 位小写十六进制摘要）。首次下载不能证明来源可信。普通 `fetch` 只补齐缺失项，不修改摘要。远程库只能依赖固定摘要的归档。
+
+默认先读 `vendor/sha256/<摘要>.tar.gz`，再读 `$WINGS_CACHE_DIR/packages/sha256`（`WINGS_CACHE_DIR` 默认为 `$XDG_CACHE_HOME/wings` 或 `~/.cache/wings`）。已有文件损坏时报错，不回退。离线 CI 需要一起提交根源码、清单和 `vendor/sha256`。`--vendor` 和 `--frozen` 均拒绝所有 `path` 依赖。检查、运行和三种构建命令加上 `--frozen` 后不读全局缓存。运行时不再使用包图。
+
+每个归档只允许一个顶层目录，仅接受普通文件和目录。单包上限为压缩 8 MiB、展开 32 MiB、4,096 个条目；按摘要去重后整张图上限为压缩 64 MiB、展开 128 MiB。加载器直接使用校验过的字节。LSP 返回只读的 `wings-pkg:` 位置，客户端可用 `wings/packageSource` 请求和 `{ "uri": "..." }` 参数获取文本。重命名导入时请使用显式本地别名。
 
 [创建多文件工程](../getting-started/project.md)
 

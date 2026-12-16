@@ -186,6 +186,7 @@ fn manifest() -> Manifest {
             completion: None,
         }],
         uses_heap: true,
+        capabilities: vec![],
         supervisor: None,
     }
 }
@@ -563,7 +564,15 @@ fn rejects_unknown_fields_including_attempted_library_path_override() {
 #[test]
 fn rejects_malformed_schema_missing_fields_and_unknown_value_types() {
     let directory = Directory::new();
-    for field in ["format", "abi", "target", "process", "state", "handlers"] {
+    for field in [
+        "capabilities",
+        "format",
+        "abi",
+        "target",
+        "process",
+        "state",
+        "handlers",
+    ] {
         let mut value = serde_json::to_value(manifest()).unwrap();
         value.as_object_mut().unwrap().remove(field);
         assert!(
@@ -812,7 +821,7 @@ fn reader_preserves_utf8_name_boundaries_and_bounds_short_type_errors() {
 #[test]
 fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
     let directory = Directory::new();
-    let value = json!([FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
+    let value = json!([[["clock.now_ms", false]], FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
                        [["Add", "Request", [["amount", {"Int": null}]], {"Int": null}]]]);
     let expected: Manifest = serde_json::from_value(value.clone()).unwrap();
     let decoded = directory.read_json(&value).unwrap();

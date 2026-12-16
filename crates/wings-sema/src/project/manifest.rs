@@ -16,9 +16,10 @@ pub enum PackageKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Dependency {
-    pub path: PathBuf,
+#[serde(untagged, deny_unknown_fields)]
+pub enum Dependency {
+    Local { path: PathBuf },
+    Remote { url: String, hash: String },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -36,6 +37,8 @@ pub struct Manifest {
         deserialize_with = "dependencies"
     )]
     pub dependencies: BTreeMap<String, Dependency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
 }
 
 fn dependencies<'de, D: serde::Deserializer<'de>>(
@@ -46,7 +49,7 @@ fn dependencies<'de, D: serde::Deserializer<'de>>(
         type Value = BTreeMap<String, Dependency>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a map of dependency aliases to local packages")
+            formatter.write_str("a map of dependency aliases to packages")
         }
 
         fn visit_map<M: serde::de::MapAccess<'de>>(
@@ -78,11 +81,16 @@ impl Manifest {
             entry: entry.into(),
             start,
             dependencies: BTreeMap::new(),
+            requires: Vec::new(),
         }
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
-        let read = || -> Result<Self, String> {
+        Self::snapshot(path).map(|(manifest, _)| manifest)
+    }
+
+    pub fn snapshot(path: &Path) -> Result<(Self, Vec<u8>), String> {
+        let read = || -> Result<_, String> {
             if !path
                 .symlink_metadata()
                 .map_err(|err| err.to_string())?
@@ -96,14 +104,18 @@ impl Manifest {
                 .take(MAX_MANIFEST_BYTES + 1)
                 .read_to_end(&mut data)
                 .map_err(|err| err.to_string())?;
-            if data.len() as u64 > MAX_MANIFEST_BYTES {
-                return Err("manifest exceeds 64 KiB".into());
-            }
-            let manifest: Self = serde_json::from_slice(&data).map_err(|err| err.to_string())?;
-            manifest.validate()?;
-            Ok(manifest)
+            Ok((Self::parse(&data)?, data))
         };
         read().map_err(|err| format!("failed to load {}: {err}", path.display()))
+    }
+
+    pub(super) fn parse(data: &[u8]) -> Result<Self, String> {
+        if data.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("manifest exceeds 64 KiB".into());
+        }
+        let manifest: Self = serde_json::from_slice(data).map_err(|err| err.to_string())?;
+        manifest.validate()?;
+        Ok(manifest)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
@@ -136,6 +148,14 @@ impl Manifest {
             (PackageKind::App, _) => return Err("app requires a start actor".into()),
             (PackageKind::Lib, _) => return Err("lib cannot declare a start actor".into()),
         }
+        let mut seen = std::collections::BTreeSet::new();
+        for name in &self.requires {
+            if !super::valid_capability(name) || !seen.insert(name) {
+                return Err(format!(
+                    "invalid or duplicate capability '{name}' in requires"
+                ));
+            }
+        }
         for (alias, dependency) in &self.dependencies {
             if alias.is_empty()
                 || !alias
@@ -144,8 +164,16 @@ impl Manifest {
             {
                 return Err(format!("invalid dependency alias '{alias}'"));
             }
-            if dependency.path.is_absolute() || dependency.path.as_os_str().is_empty() {
-                return Err(format!("@{alias} requires a relative package directory"));
+            match dependency {
+                Dependency::Local { path } => {
+                    if path.is_absolute() || path.as_os_str().is_empty() {
+                        return Err(format!("@{alias} requires a relative package directory"));
+                    }
+                }
+                Dependency::Remote { url, hash } => {
+                    super::archive::endpoint(url).map_err(|err| format!("@{alias}: {err}"))?;
+                    super::archive::digest(hash).map_err(|err| format!("@{alias}: {err}"))?;
+                }
             }
         }
         Ok(())

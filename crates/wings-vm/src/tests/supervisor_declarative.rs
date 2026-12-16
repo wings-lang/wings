@@ -110,6 +110,7 @@ fn worker_module(name: &str) -> ScalarModule {
         records: vec![],
         list_schemas: vec![],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     manifest.validate().unwrap();
@@ -287,6 +288,7 @@ fn make_supervisor(
         records: vec![],
         list_schemas: vec![],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: Some(SupervisorSpec {
             strategy,
             max_restarts,
@@ -799,6 +801,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
         records: vec![],
         list_schemas: vec![],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     watcher_manifest.validate().unwrap();

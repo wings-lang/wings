@@ -3,5 +3,6 @@
   "kind": "app",
   "wings": "0.0.6",
   "entry": "src/main.wings",
-  "start": "Registry"
+  "start": "Registry",
+  "requires": ["io.http", "io.journal"]
 }

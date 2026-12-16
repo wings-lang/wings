@@ -21,10 +21,6 @@ actor AsyncIo {
     id.cancel()
   }
 
-  on ungranted_case {
-    first = hostcall_async("io.missing", b"", 1000, then: io_done)
-  }
-
   on reply io_done(id: req, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {

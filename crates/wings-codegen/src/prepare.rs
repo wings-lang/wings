@@ -49,6 +49,7 @@ impl PreparedActor {
     pub fn new(program: &Program, index: Option<usize>) -> Result<Self, String> {
         program.validate()?;
         let manifest = Manifest {
+            capabilities: program.capabilities.clone(),
             records: program.records.clone(),
             list_schemas: program.list_schemas.clone(),
             format: FORMAT_VERSION,

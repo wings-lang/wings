@@ -19,8 +19,13 @@ impl StackRange {
 }
 
 pub(crate) fn check_current(maximum: usize) -> Result<(), &'static str> {
+    measured_current(maximum).map(|_| ())
+}
+
+pub(crate) fn measured_current(maximum: usize) -> Result<usize, &'static str> {
     let range = current()?;
-    range.validate(maximum, std::ptr::from_ref(&range) as usize)
+    range.validate(maximum, std::ptr::from_ref(&range) as usize)?;
+    Ok(range.bytes)
 }
 
 /// Validates a scheduler worker thread's native stack bounds. On Linux, glibc's
@@ -129,13 +134,12 @@ mod tests {
                     println!("requested={requested}, reported_usable={}", range.bytes);
                     assert!(range.bytes > 0);
                     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-                    let original_stack_charge = requested
-                        + if requested == 256 << 10 {
-                            2 * page
-                        } else {
-                            65536
-                        };
-                    check_current(original_stack_charge).unwrap();
+                    if requested == 256 << 10 {
+                        let limit = crate::timer::stack_limit(page);
+                        assert_eq!(measured_current(limit).unwrap(), range.bytes);
+                    } else {
+                        check_worker_current(requested + 65536).unwrap();
+                    }
                     check_current(range.bytes).unwrap();
                     assert!(check_current(range.bytes - 1).is_err());
                     assert!(check_current(0).is_err());

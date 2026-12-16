@@ -119,9 +119,11 @@ fn main() {
         )
         .unwrap();
         let handle = scheduler.handle();
+        assert!(handle.validate_capabilities(&module).is_err());
         handle.register_async_capability(Arc::new(DelayedEcho));
+        assert!(handle.spawn_with_heap(&module, limits(), 32).is_err());
+        handle.grant_default_capability("io.echo");
         let actor = handle.spawn_with_heap(&module, limits(), 32).unwrap();
-        handle.grant_actor_capability(actor, "io.echo").unwrap();
 
         // 1. Two overlapping requests complete out of order and correlate by id:
         //    the longer first job (50ms) finishes after the shorter second (5ms).
@@ -156,32 +158,6 @@ fn main() {
         // 3. Cancelling the request inside the same handler chain completes it
         //    as Cancelled; the in-flight driver job completes but is dropped.
         send(&handle, actor, &module, "cancel_case");
-        wait_stats(&handle, actor, &module, deadline, &[2, 1, 1, 0]);
-
-        // 4. A capability outside the actor's grant is rejected at the effect
-        //    boundary: the calling handler faults (killing its actor) and no
-        //    completion ever arrives. Verified on a dedicated actor so the
-        //    main actor's correlation state stays observable.
-        let ungranted = handle.spawn_with_heap(&module, limits(), 32).unwrap();
-        handle.grant_actor_capability(ungranted, "io.echo").unwrap();
-        send(&handle, ungranted, &module, "ungranted_case");
-        loop {
-            remaining(deadline);
-            if let Some(exit) = handle.last_exit() {
-                if exit.pid == ungranted {
-                    assert_eq!(exit.handler(), "ungranted_case");
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let faults = handle.recent_faults();
-        assert!(
-            faults
-                .iter()
-                .any(|f| f.fault.as_deref() == Some("HostcallRejected")),
-            "ungranted capability must be recorded as HostcallRejected: {faults:?}"
-        );
         wait_stats(&handle, actor, &module, deadline, &[2, 1, 1, 0]);
 
         // Every request slot, completion charge, and payload reservation is

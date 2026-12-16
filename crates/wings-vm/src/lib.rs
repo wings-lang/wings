@@ -1,3 +1,5 @@
+extern crate self as wings_vm;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -12,8 +14,10 @@ use wings_artifact::Manifest;
 mod allocator;
 mod aot_heap;
 mod async_driver;
+mod cli;
 mod control_flag;
 mod detached;
+mod driver;
 mod error;
 mod execution;
 mod heap;
@@ -55,7 +59,9 @@ pub use allocator::{
     NativeAllocatorStats, WingsAllocator, allocator_usable_size, global_allocator_stats,
 };
 pub use async_driver::{AsyncDriverConfig, AsyncHostCapability};
+pub use cli::args::Embedded;
 pub use detached::DetachedProcess;
+pub use driver::execute;
 pub use error::VmError;
 pub use execution::{
     ExecutionFault, ExecutionPhase, ExecutionSnapshot, ExecutionStatus, INVOCATION_OVERHEAD,

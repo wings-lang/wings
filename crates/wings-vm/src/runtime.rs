@@ -1,5 +1,5 @@
-mod cli;
-mod driver;
+#[global_allocator]
+static ALLOCATOR: wings_vm::WingsAllocator = wings_vm::WingsAllocator::new();
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn wings_start(
@@ -8,9 +8,9 @@ unsafe extern "C" fn wings_start(
     object: *const u8,
     object_len: usize,
 ) -> libc::c_int {
-    let embedded = cli::args::Embedded {
+    let embedded = wings_vm::Embedded {
         manifest: unsafe { std::slice::from_raw_parts(manifest, manifest_len) },
         object: unsafe { std::slice::from_raw_parts(object, object_len) },
     };
-    driver::execute(Some(embedded)).into()
+    wings_vm::execute(Some(embedded), &[]).into()
 }

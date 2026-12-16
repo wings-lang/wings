@@ -18,8 +18,10 @@ mod expr_enum;
 mod expr_list;
 mod expr_map;
 mod init;
+mod model;
 pub mod module;
 mod module_support;
+mod names;
 mod pattern;
 pub mod project;
 mod source_map;
@@ -28,12 +30,10 @@ mod supervisor;
 mod types;
 
 pub use module::{ModuleAnalysis, ModuleDiagnostic, analyze_file, analyze_file_with};
-pub use types::BUILTIN_TYPES;
-
-mod model;
-
+pub use names::{is_pascal_case, is_snake_case};
 pub use source_map::ProgramSources;
 use source_map::SourceContext;
+pub use types::BUILTIN_TYPES;
 
 pub use model::{
     ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
@@ -41,14 +41,6 @@ pub use model::{
     SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind, Type,
     TypeDeclKind,
 };
-pub fn is_pascal_case(text: &str) -> bool {
-    text.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && !text.contains('_')
-}
-
-pub fn is_snake_case(text: &str) -> bool {
-    !text.chars().any(|ch| ch.is_ascii_uppercase())
-}
-
 type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 
 pub(crate) struct ModuleVisibility {
@@ -165,6 +157,7 @@ fn analyze_parsed_with_context(
         reply_inner_types: HashMap::new(),
         reply_expr_types: HashMap::new(),
         current_actor: String::new(),
+        capabilities: Default::default(),
         functions: HashMap::new(),
         current_call_targets: Vec::new(),
         handlers: HashMap::new(),
@@ -431,6 +424,7 @@ fn analyze_parsed_with_context(
             })
             .collect();
         actor_tables.push(ActorTables {
+            capabilities: Default::default(),
             init_parameters: init_params,
             structs,
             enums,
@@ -495,7 +489,9 @@ fn analyze_parsed_with_context(
             checker.check_actor_states(actor, &actor_tables[actor_index].init_parameters);
         actor_states.push(resolved_states);
 
+        checker.capabilities.clear();
         checker.check_actor_handlers(actor, handler_types, &state_scope);
+        actor_tables[actor_index].capabilities = std::mem::take(&mut checker.capabilities);
     }
 
     checker.check_supervisor_bodies(
@@ -576,6 +572,7 @@ struct Checker {
     reply_inner_types: HashMap<(SourceId, Span), Type>,
     reply_expr_types: HashMap<(SourceId, Span), Type>,
     current_actor: String,
+    capabilities: std::collections::BTreeMap<(String, bool), Span>,
     functions: HashMap<String, (usize, usize)>,
     current_call_targets: Vec<usize>,
     handlers: HashMap<String, usize>,

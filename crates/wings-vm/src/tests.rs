@@ -1,7 +1,6 @@
 //! Runtime unit tests use small trusted Rust ABI entries, not generated native code.
 //! Compiler safepoint coverage and real AOT execution remain in verify_scalar_aot.py.
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 use wings_abi::{
@@ -450,6 +449,7 @@ pub(crate) fn module() -> ScalarModule {
             })
             .collect(),
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     manifest.validate().unwrap();

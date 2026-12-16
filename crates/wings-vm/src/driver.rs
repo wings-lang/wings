@@ -2,15 +2,14 @@ use std::path::Path;
 
 use wings_vm::{
     ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig, SchedulerSupervisor,
-    StackPool, WingsAllocator,
+    StackPool,
 };
 
-#[global_allocator]
-static GLOBAL_ALLOCATOR: WingsAllocator = WingsAllocator::new();
+type Extensions = [std::sync::Arc<dyn wings_vm::AsyncHostCapability>];
 
 use crate::cli::{self, args as cli_args, io as cli_io, report as cli_report, serve as cli_serve};
 
-pub fn execute(embedded: Option<cli_args::Embedded>) -> u8 {
+pub fn execute(embedded: Option<cli_args::Embedded>, extensions: &Extensions) -> u8 {
     let limits = Resources {
         bytes: 16 << 20,
         processes: 1,
@@ -31,7 +30,7 @@ pub fn execute(embedded: Option<cli_args::Embedded>) -> u8 {
             return 1;
         }
     };
-    match start(&vm, &mut reporter, embedded) {
+    match start(&vm, &mut reporter, embedded, extensions) {
         Ok(code) => code,
         Err(error) => {
             reporter.report(format_args!("wings-vm: {error}"));
@@ -44,6 +43,7 @@ fn start(
     vm: &ResourceAccount,
     reporter: &mut cli_report::Reporter,
     embedded: Option<cli_args::Embedded>,
+    extensions: &Extensions,
 ) -> Result<u8, String> {
     let limits = vm.limit();
     let tenant = vm.tenant_accounted(limits)?;
@@ -107,6 +107,7 @@ fn start(
                 *listen,
                 host_io,
                 journal_dir.as_deref().map(Path::new),
+                extensions,
             )?;
         }
     }
@@ -130,6 +131,7 @@ fn serve(
     listen: Option<cli_args::Network>,
     host_io: &[String],
     journal_dir: Option<&Path>,
+    extensions: &Extensions,
 ) -> Result<(), String> {
     let actor_cap = actors as u64;
     let app_limits = Resources {
@@ -179,7 +181,20 @@ fn serve(
         .map(wings_vm::JournalCapability::open)
         .transpose()
         .map_err(|error| format!("--journal-dir: {error}"))?;
-    let grants = |handle: &wings_vm::SchedulerHandle| {
+    let grants = |handle: &wings_vm::SchedulerHandle| -> Result<(), String> {
+        let mut names = std::collections::HashSet::new();
+        for extension in extensions {
+            let name = extension.name();
+            if matches!(
+                name,
+                wings_vm::HTTP_IO_CAPABILITY | wings_vm::JOURNAL_CAPABILITY | "clock.now_ms"
+            ) || !names.insert(name)
+            {
+                return Err(format!("reserved or duplicate extension: {name}"));
+            }
+            handle.register_async_capability(extension.clone());
+            handle.grant_default_capability(name);
+        }
         if let Some(journal) = journal {
             handle.register_async_capability(std::sync::Arc::new(journal));
             handle.grant_default_capability(wings_vm::JOURNAL_CAPABILITY);
@@ -190,12 +205,16 @@ fn serve(
             }
             handle.grant_default_capability(capability);
         }
+        for module in &modules {
+            handle.validate_capabilities(module)?;
+        }
+        Ok(())
     };
     let Some(network) = listen else {
         let scheduler = Scheduler::new(&app_tenant, config)?;
         let handle = scheduler.handle();
         handle.register_modules(&modules)?;
-        grants(&handle);
+        grants(&handle)?;
         let pid = match heap {
             Some(records) => handle.spawn_with_heap(entry_module, actor_limits, records)?,
             None => handle.spawn(entry_module, actor_limits)?,
@@ -217,7 +236,7 @@ fn serve(
                 },
             )?;
         }
-        grants(&handle);
+        grants(&handle)?;
         cli_serve::serve_network(
             network,
             &app_tenant,
@@ -252,6 +271,12 @@ fn run(
 ) -> Result<(), String> {
     let pool = StackPool::new_accounted(tenant, 1, 0)?.for_process(account)?;
     let module = unsafe { ScalarModule::load_accounted(directory, vm) }?;
+    if let Some((name, _)) = module.manifest().capabilities.first() {
+        return Err(format!(
+            "{} needs {name}; use serve with an explicit host grant",
+            module.manifest().process
+        ));
+    }
     let mut adapter = cli::Adapter::new(account)?;
     let mut stdio = cli_io::Stdio::new(account)?;
     // Heap-using modules must never execute without a heap: codegen null-checks

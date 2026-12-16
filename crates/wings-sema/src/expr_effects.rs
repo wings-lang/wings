@@ -1,6 +1,18 @@
 use super::*;
 
 impl Checker {
+    pub(crate) fn host_requirement(&mut self, capability: &Expr, asynchronous: bool) {
+        if let ExprKind::String(name) = &capability.kind {
+            if crate::project::valid_capability(name) {
+                self.capabilities
+                    .entry((name.clone(), asynchronous))
+                    .or_insert(capability.span);
+                return;
+            }
+        }
+        self.error("T019", "host capability must be a literal name (1..128 ASCII letters, digits, '.', '-' or '_')", capability.span);
+    }
+
     pub(super) fn check_effect_expr(
         &mut self,
         expression: &Expr,
@@ -459,6 +471,7 @@ impl Checker {
                 }
                 let capability_ty = self.expression(capability, scope);
                 self.require(&capability_ty, &Type::String, capability.span);
+                self.host_requirement(capability, true);
                 let payload_ty = self.expression(payload, scope);
                 self.require(&payload_ty, &Type::Bytes, payload.span);
                 let timeout_ty = self.expression(timeout, scope);

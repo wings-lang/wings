@@ -547,25 +547,6 @@ impl SchedulerHandle {
         self.shared.host_capabilities.register(capability);
     }
 
-    pub fn grant_actor_capability(
-        &self,
-        pid: SchedulerPid,
-        capability: &str,
-    ) -> Result<(), String> {
-        let mut state = self.shared.lock();
-        state.open()?;
-        let actor = state.actor_mut(self.shared.identity, pid)?;
-        let grant = actor
-            .capability_grant
-            .get_or_insert_with(|| Box::new(crate::CapabilityGrant::default()));
-        **grant = grant.as_ref().clone().allow(capability);
-        Ok(())
-    }
-
-    /// Widens the scheduler-wide default grant copied into every actor at
-    /// spawn or supervision restart. Actors already running keep their frozen
-    /// copy; use [`Self::grant_actor_capability`] for those. Per-actor grants
-    /// accumulate on top of the default.
     pub fn grant_default_capability(&self, capability: &str) {
         let mut grant = self
             .shared

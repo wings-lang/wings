@@ -31,7 +31,23 @@ From the consuming package root, `wings add math ../arithmetic` adds `"dependenc
 
 The library entry must export the named types used in its public function signatures, fields, enum payloads, actor constructors and public messages (`M012`). Re-export them under any suitable name. Types used only in actor state or local variables can stay private.
 
-**TODO:** remote dependencies.
+## Pin and vendor dependencies
+
+Only `wings fetch` downloads packages. Set `URL` to `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`, replacing `COMMIT` with all 40 hexadecimal digits. The package must be a library with `wings.json` at the repository root. Fetch uses `curl` and its proxy environment to contact the matching HTTPS `codeload.github.com` endpoint directly, without following redirects. It does not run package scripts.
+
+```sh
+wings fetch . --add math "$URL"
+wings fetch .
+wings fetch . --vendor
+wings check . --frozen
+wings build-exe . --frozen -o service
+```
+
+For an existing alias, including a `path` dependency, use `wings fetch . --update math "$URL"` instead of `--add`. Both commands accept new bytes explicitly. Review the reported dependency and capability changes before committing `wings.json`. Each pin stores `url` and `hash` (`sha256:` plus 64 lowercase hexadecimal digits over the compressed bytes). A first download does not establish trust. Plain `fetch` restores missing pins, never changes them. Remote libraries may depend only on pinned archives.
+
+Resolution checks `vendor/sha256/<digest>.tar.gz` first, then `$WINGS_CACHE_DIR/packages/sha256` (default: `$XDG_CACHE_HOME/wings` or `~/.cache/wings` for `WINGS_CACHE_DIR`). A corrupt file is an error, not a cache miss. Commit `vendor/sha256` with the root sources and manifest for offline CI. `--vendor` and `--frozen` reject all `path` dependencies. Frozen checks, runs and all three builds ignore the global cache. Runtime binaries do not use the package graph.
+
+Archives have one enclosing directory, regular files and directories only. Limits are 8 MiB compressed, 32 MiB expanded and 4,096 entries per archive; the graph allows 64 MiB compressed and 128 MiB expanded after digest deduplication. The loader reads verified bytes directly. The LSP returns read-only `wings-pkg:` locations; clients can request `wings/packageSource` with `{ "uri": "..." }` for the text. Use an explicit local alias to rename an import.
 
 [Create a project](../getting-started/project.md)
 

@@ -243,7 +243,7 @@ fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
     let mut service = app("src/main.wings");
     service.dependencies.insert(
         "math".into(),
-        Dependency {
+        Dependency::Local {
             path: "math".into(),
         },
     );

@@ -10,8 +10,8 @@ pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 mod preflight;
 mod supervisor;
 
-pub const FORMAT_VERSION: u32 = 7;
-pub const BUNDLE_FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 8;
+pub const BUNDLE_FORMAT_VERSION: u32 = 9;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -220,6 +220,7 @@ impl Handler {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    pub capabilities: Vec<(String, bool)>,
     pub format: u32,
     pub abi: u32,
     pub target: String,
@@ -278,6 +279,19 @@ pub fn library_name() -> &'static str {
 
 impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
+        let mut capabilities = HashSet::new();
+        for requirement in &self.capabilities {
+            let name = &requirement.0;
+            if name.is_empty()
+                || name.len() > 128
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+                || !capabilities.insert(requirement)
+            {
+                return Err("invalid or duplicate actor capability".into());
+            }
+        }
         wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
         let bad_list = |ty: ValueType| matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= self.list_schemas.len());
         let has_map =
@@ -635,6 +649,7 @@ mod tests {
             records: vec![],
             list_schemas: vec![],
             uses_heap: true,
+            capabilities: vec![],
             supervisor: None,
         };
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {

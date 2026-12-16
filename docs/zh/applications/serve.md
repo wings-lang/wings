@@ -71,6 +71,6 @@ HTTP 默认使用 `--http-mode split`，网络线程与 Actor 调度线程分开
 
 连接按轮转方式分配。未启用 `--http-partition` 时，网络分片 `i` 使用入口 Actor `i % count`。各实例的 `state` 互相独立，因此多实例只适用于无状态或可分片的处理器，实例数也不能超过 `--actors`。每个分片使用带代次标签的连接槽、读游标帧切分、借用切片的 `JsonScratch` 解码和定向 `ReplyTable` 唤醒。在途回复轮询耗时为 `O(pending)`，每轮只读取一次时钟。
 
-单 Actor 产物和应用包都限制连接数与请求体大小，支持将 JSON 参数展开为 `struct`、`str`、`bytes` 和 `[int]`，并流式序列化 JSON-RPC 回复。`--host-io io.http` 向之后派生的 Actor 授予[异步 HTTP 能力](hostcall.md)。Actor 槽位默认 `256` 个（`--actors`，最多 `2,097,152`，同步放大租户进程、字节与消息上限），入口邮箱默认 `256` 槽（`--messages`），在途请求表默认 `1024` 槽（`--requests`，同时用于 Actor 级请求准入）。请求表满时返回 `request_table_full`，HTTP 状态码为 503。
+单 Actor 产物和应用包都限制连接数与请求体大小，支持将 JSON 参数展开为 `struct`、`str`、`bytes` 和 `[int]`，并流式序列化 JSON-RPC 回复。`--host-io io.http` 只向调用该能力的 Actor 授予[异步 HTTP 能力](hostcall.md)。Actor 槽位默认 `256` 个（`--actors`，最多 `2,097,152`，同步放大租户进程、字节与消息上限），入口邮箱默认 `256` 槽（`--messages`），在途请求表默认 `1024` 槽（`--requests`，同时用于 Actor 级请求准入）。请求表满时返回 `request_table_full`，HTTP 状态码为 503。
 
 [容量限制](limits.md)

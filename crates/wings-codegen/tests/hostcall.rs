@@ -59,6 +59,7 @@ fn program() -> Program {
         list_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        capabilities: vec![],
         supervisor: None,
         external_actors: Vec::new(),
         name: "Counter".into(),
