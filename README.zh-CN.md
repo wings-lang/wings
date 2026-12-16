@@ -22,6 +22,8 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 - **源码包**：编译器与 `wings-lsp` 共用[离线包解析与模块作用域](docs/zh/language/modules.md)。用 `as` 区分同名声明，用 `pub import` 转导出。`wings fetch` 用 SHA-256 固定 GitHub 源码归档，`--vendor` 为 `--frozen` 构建准备项目镜像。
 - **配对基准与当前边界**：手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。最新 CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/benchmarks/method.md)。Rust 分配器之外的系统装载器元数据按进程计量；`map<K, V>` 当前仅限 Actor 内部使用，元组 / `protocol` / 原始字符串等能力保留在后续[路线图](docs/zh/roadmap.md)中。
 
+可信包可用 Wings 声明[原生函数与外部进程端口](docs/zh/applications/hostcall.md)。每个 Actor 的每个别名独占一个子进程，部署时通过 `--native` 或 `--port` 显式授权。
+
 ## 快速开始
 
 环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM。目录构建直接生成 `program.o`，单文件构建还需宿主机的 C 编译器和链接器。

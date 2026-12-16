@@ -51,6 +51,7 @@ impl State {
             for &local_idx in &candidates[ready..] {
                 if let Some(pending) = inner.slots[local_idx].pending.as_mut() {
                     if RequestShardInner::is_armed(pending) && now >= pending.deadline {
+                        pending.cancel_io();
                         pending.outcome = Some(RequestOutcome::TimedOut);
                         requests
                             .record_timeout_lag(now.saturating_duration_since(pending.deadline));
@@ -65,6 +66,7 @@ impl State {
                 };
                 let owner = pending.owner;
                 let Ok(actor) = self.actor(identity, owner) else {
+                    pending.cancel_io();
                     let pending_mut = inner.slots[local_idx]
                         .pending
                         .as_mut()
@@ -80,6 +82,7 @@ impl State {
                     continue;
                 };
                 if actor.stopping {
+                    pending.cancel_io();
                     let pending_mut = inner.slots[local_idx]
                         .pending
                         .as_mut()

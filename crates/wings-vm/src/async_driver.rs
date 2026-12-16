@@ -73,6 +73,7 @@ impl Drop for JobInflightGuard {
 }
 
 struct DriverInner {
+    ports: RwLock<BTreeMap<String, crate::port::PortConfig>>,
     config: AsyncDriverConfig,
     capabilities: RwLock<BTreeMap<String, Arc<dyn AsyncHostCapability>>>,
     queue: Mutex<QueueState>,
@@ -95,6 +96,7 @@ impl AsyncDriver {
         let max_inflight = config.max_inflight.clamp(1, 65536);
         Self {
             inner: Arc::new(DriverInner {
+                ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
                     max_inflight,
@@ -128,6 +130,32 @@ impl AsyncDriver {
             .is_ok_and(|items| items.contains_key(name))
     }
 
+    pub(crate) fn register_port(&self, config: crate::port::PortConfig) -> Result<(), String> {
+        let mut ports = self
+            .inner
+            .ports
+            .write()
+            .map_err(|_| "port registry unavailable")?;
+        if ports.contains_key(&config.name) || self.contains(&config.name) {
+            return Err(format!("duplicate port {}", config.name));
+        }
+        ports.insert(config.name.clone(), config);
+        Ok(())
+    }
+
+    pub(crate) fn bind(&self, name: &str, grant: &mut CapabilityGrant) -> bool {
+        if let Ok(ports) = self.inner.ports.read() {
+            if let Some(config) = ports.get(name) {
+                grant.ports.insert(
+                    name.into(),
+                    Arc::new(crate::port::Port::new(config.clone())),
+                );
+                return true;
+            }
+        }
+        self.contains(name)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn submit(
         &self,
@@ -148,13 +176,16 @@ impl AsyncDriver {
         if !grant.allows(capability) {
             return Err(HostcallError::Unauthorized(capability.to_string()));
         }
-        let handler = self
-            .inner
-            .capabilities
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(capability).cloned())
-            .ok_or_else(|| HostcallError::UnknownCapability(capability.to_string()))?;
+        let handler: Arc<dyn AsyncHostCapability> = match grant.ports.get(capability) {
+            Some(port) => port.clone(),
+            None => self
+                .inner
+                .capabilities
+                .read()
+                .ok()
+                .and_then(|guard| guard.get(capability).cloned())
+                .ok_or_else(|| HostcallError::UnknownCapability(capability.to_string()))?,
+        };
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(HostcallError::Timeout)?;

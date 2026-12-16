@@ -561,6 +561,7 @@ fn ask_accepts_labeled_and_reordered_timeout_then_arguments() {
 #[test]
 fn hostcall_async_parses_positional_arguments_and_then_handler() {
     let ExprKind::HostcallAsync {
+        native: false,
         capability,
         payload,
         timeout,

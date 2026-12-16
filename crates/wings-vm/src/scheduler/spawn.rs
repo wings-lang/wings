@@ -27,7 +27,7 @@ impl Shared {
             .map_err(|_| "capability policy unavailable")?;
         for (name, asynchronous) in &manifest.capabilities {
             let registered = if *asynchronous {
-                self.async_driver.contains(name)
+                self.async_driver.bind(name, &mut grant)
             } else {
                 self.host_capabilities.contains(name)
             };
@@ -35,6 +35,12 @@ impl Shared {
                 let option = match name.as_str() {
                     "io.journal" => "--journal-dir <directory>".to_owned(),
                     "io.http" | "clock.now_ms" => format!("--host-io {name}"),
+                    _ if name.starts_with("native.") => {
+                        format!("--native {}[=<config>]", &name[7..])
+                    }
+                    _ if name.starts_with("port.") => {
+                        format!("--port {}=<absolute-executable>", &name[5..])
+                    }
                     _ => "register and grant a matching host driver".into(),
                 };
                 let mode = if *asynchronous { "async" } else { "sync" };

@@ -10,6 +10,7 @@ fn test_completion(
     charge: Reservation,
 ) -> Option<Completion> {
     Some(Completion {
+        io_cancel: None,
         owner_account,
         handler,
         max_steps: 32,
@@ -385,6 +386,7 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                         delivering: false,
                         owner_retired: false,
                         completion: Some(Completion {
+                            io_cancel: None,
                             owner_account: account.clone(),
                             handler: module.handler("Done").unwrap(),
                             max_steps: 128,

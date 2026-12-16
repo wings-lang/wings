@@ -36,6 +36,7 @@ impl std::error::Error for HostcallError {}
 #[derive(Clone, Debug)]
 pub struct CapabilityGrant {
     allowed: BTreeSet<String>,
+    pub(crate) ports: BTreeMap<String, Arc<crate::port::Port>>,
     max_response_bytes: usize,
 }
 
@@ -49,6 +50,7 @@ impl CapabilityGrant {
     pub fn new(capabilities: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             allowed: capabilities.into_iter().map(Into::into).collect(),
+            ports: BTreeMap::new(),
             max_response_bytes: MAX_HOSTCALL_PAYLOAD_BYTES,
         }
     }
@@ -78,6 +80,32 @@ pub struct HostcallResponse {
 }
 
 impl HostcallResponse {
+    pub(crate) fn read_bounded(
+        context: &HostcallContext<'_>,
+        length: usize,
+        read: impl FnOnce(&mut [u8]) -> Result<(), HostcallError>,
+    ) -> Result<Self, HostcallError> {
+        if length > context.max_response_bytes || length > MAX_HOSTCALL_PAYLOAD_BYTES {
+            return Err(HostcallError::PayloadTooLarge);
+        }
+        let charge = context
+            .account
+            .reserve(Resources {
+                bytes: length as u64,
+                ..Resources::default()
+            })
+            .map_err(HostcallError::ResourceExhausted)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(length)
+            .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+        data.resize(length, 0);
+        read(&mut data)?;
+        Ok(Self {
+            data,
+            _charge: charge,
+        })
+    }
+
     pub fn from_bytes(
         account: &ResourceAccount,
         max_bytes: usize,

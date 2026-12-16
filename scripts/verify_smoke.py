@@ -2,6 +2,8 @@ import argparse
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+import select
+import time
 from pathlib import Path
 import subprocess
 import tempfile
@@ -78,6 +80,37 @@ actor Main {
                      "--http-route", f"caches:{name}:get"], expected=1)
 
 
+def verify_native(compiler, vm, parent):
+    source = aot.ROOT / "examples/native.wings"
+    for action in ("build", "build-app", "build-exe"):
+        output = parent / ("native-" + action)
+        aot.command([compiler, action, source, "-o", output])
+        command = [output] if action == "build-exe" else [vm, "serve", "--trusted", output]
+        aot.command(command, expected=1)
+        with subprocess.Popen([*command, "--native", "numbers", "--native", "strings"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              start_new_session=True, preexec_fn=aot.limit_child) as child:
+            try:
+                deadline = time.monotonic() + 15
+                for message in ("start", "status"):
+                    while True:
+                        print(json.dumps({"message": message, "args": []}), file=child.stdin, flush=True)
+                        if not select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                            raise TimeoutError(f"{action} native {message} timed out")
+                        response = json.loads(child.stdout.readline())
+                        if message == "start" or response == {"reply": 5}:
+                            break
+                        if response != {"reply": 0} or time.monotonic() >= deadline:
+                            raise ValueError(f"{action} native call failed: {response}")
+                        time.sleep(0.01)
+                child.stdin.close()
+                if child.wait(timeout=5):
+                    raise ValueError(f"{action} failed to stop cleanly")
+            finally:
+                if child.returncode is None:
+                    aot.kill_group(child)
+
+
 def verify_executable(compiler, parent):
     project = parent / "sample api"
     aot.command([compiler, "init", project, "--template", "api"])
@@ -137,6 +170,7 @@ def main():
         if [json.loads(line) for line in result.stdout.splitlines()] != expected:
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, vm, parent)
+        verify_native(compiler, vm, parent)
         verify_module_identities(compiler, vm, parent)
         schema_source = parent / "message-schema.wings"
         schema_source.write_text(

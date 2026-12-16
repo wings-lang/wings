@@ -544,6 +544,7 @@ impl RequestHub {
                             continue;
                         }
                         if pending.owner == pid {
+                            pending.cancel_io();
                             if pending.completion.take().is_some() {
                                 self.completions_pending.fetch_sub(1, Ordering::AcqRel);
                             }

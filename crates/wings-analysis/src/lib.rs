@@ -2,3 +2,4 @@
 //! validator without pulling either one across the workspace isolation lines.
 
 pub mod calls;
+pub mod native;

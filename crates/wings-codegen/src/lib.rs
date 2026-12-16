@@ -33,6 +33,7 @@ mod emit_string;
 mod executable;
 mod inline;
 mod llvm;
+mod native;
 mod prepare;
 mod sra;
 mod sra_alias;
@@ -118,6 +119,7 @@ pub fn build_app(
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
         fs::write(directory.join("bundle.json"), bundle_bytes)
             .map_err(|error| error.to_string())?;
+        native::build_port(programs, directory)?;
         Ok(())
     })();
     if write_inner.is_err() {
@@ -146,6 +148,7 @@ pub fn build_with_frame_limit(
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
         fs::write(directory.join("manifest.json"), manifest_bytes)
             .map_err(|error| error.to_string())?;
+        native::build_port(std::slice::from_ref(program), directory)?;
         Ok(())
     })();
     if write_inner.is_err() {
@@ -601,6 +604,7 @@ mod frame_feedback_tests {
             state: ValueType::Int,
             init_parameters: Vec::new(),
             init_source_parameters: None,
+            native: vec![],
             capabilities: vec![],
             supervisor: None,
             functions: Vec::new(),

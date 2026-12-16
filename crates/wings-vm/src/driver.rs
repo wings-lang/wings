@@ -200,6 +200,27 @@ fn serve(
             handle.grant_default_capability(wings_vm::JOURNAL_CAPABILITY);
         }
         for capability in host_io {
+            if capability.starts_with("native.") || capability.starts_with("port.") {
+                let requested = capability.split('=').next().unwrap_or_default();
+                if !modules.iter().any(|module| {
+                    module
+                        .manifest()
+                        .capabilities
+                        .iter()
+                        .any(|(name, asynchronous)| *asynchronous && name == requested)
+                }) {
+                    return Err(format!("application does not require {requested}"));
+                }
+                let directory = match application {
+                    cli_args::Application::Directory(path) => Some(Path::new(path)),
+                    cli_args::Application::Embedded(_) => None,
+                };
+                let config = crate::port::PortConfig::new(capability, directory)?;
+                let name = config.name.clone();
+                handle.register_port(config)?;
+                handle.grant_default_capability(&name);
+                continue;
+            }
             if capability == wings_vm::HTTP_IO_CAPABILITY {
                 handle.register_async_capability(std::sync::Arc::new(wings_vm::HttpIoCapability));
             }

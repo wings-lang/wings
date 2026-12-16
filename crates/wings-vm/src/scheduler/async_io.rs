@@ -75,6 +75,12 @@ impl Shared {
         let Some(deadline) = Instant::now().checked_add(timeout) else {
             return Err(io_denied(crate::HostcallError::Timeout));
         };
+        let io_cancel = grant
+            .ports
+            .get(capability)
+            .map(|port| port.request(&account))
+            .transpose()
+            .map_err(crate::HostcallError::ResourceExhausted)?;
         let Some((req_index, req_gen)) = self.requests.claim_slot(thread_request_hint()) else {
             return Err(io_denied(crate::HostcallError::ResourceExhausted(
                 "request table is full".into(),
@@ -121,6 +127,7 @@ impl Shared {
             delivering: false,
             owner_retired: false,
             completion: Some(envelope::Completion {
+                io_cancel: io_cancel.clone(),
                 owner_account: account.clone(),
                 handler: handler_id.clone(),
                 max_steps,
@@ -136,7 +143,9 @@ impl Shared {
         let submitted = self.async_driver.submit(
             &grant,
             &account,
-            &cancellation,
+            io_cancel
+                .as_ref()
+                .map_or(&cancellation, |request| &request.token),
             timeout,
             capability,
             payload,

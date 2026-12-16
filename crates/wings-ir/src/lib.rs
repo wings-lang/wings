@@ -352,6 +352,7 @@ pub struct ExternalActor {
 
 #[derive(Clone, Debug)]
 pub struct Program {
+    pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: Vec<(String, bool)>,
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,

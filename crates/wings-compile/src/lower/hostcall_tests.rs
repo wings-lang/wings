@@ -4,6 +4,38 @@
 use super::*;
 use crate::check;
 
+#[test]
+fn native_bindings_are_declared_by_the_actor_and_lowered_as_async_calls() {
+    let source = r#"actor Client {
+        native trig(m, math) { fn power(float, float) -> float = pow }
+        on submit { native_async(trig::power(2.0, 3.0), 1s, then: done); }
+        on reply done(id: req, res: Reply<bytes>) {}
+    }"#;
+    let program = lower_ok(source);
+    assert_eq!(program.capabilities, [("native.trig".to_string(), true)]);
+    assert_eq!(program.native[0].functions[0].symbol, "pow");
+    let calls = positions(&handler(&program, "submit").function, |op| {
+        matches!(op, Operation::AsyncHostcall { .. })
+    });
+    assert_eq!(calls.len(), 1);
+    for invalid in [
+        source.replace("trig::power", "trig::missing"),
+        source.replace("2.0, 3.0", "2.0"),
+        source.replace("3.0", "false"),
+        source.replace("float, float", "out<Missing>, float, float"),
+        source.replace("float, float", "len, float, float"),
+        source.replace(
+            "native_async(trig::power(2.0, 3.0)",
+            "hostcall_async(\"native.trig\", b\"\"",
+        ),
+    ] {
+        assert!(
+            !check(&invalid).diagnostics.is_empty(),
+            "accepted: {invalid}"
+        );
+    }
+}
+
 fn handler<'a>(program: &'a Program, name: &str) -> &'a Handler {
     program
         .handlers

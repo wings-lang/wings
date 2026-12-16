@@ -1,5 +1,6 @@
 mod expr;
 mod item;
+mod native;
 mod pattern;
 mod primary;
 mod stmt;

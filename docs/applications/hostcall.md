@@ -50,6 +50,38 @@ The `then:` handler must be a context-free `on reply` completion handler `(id: r
 
 Rust hosts register implementations with `handle.register_async_capability(...)` and can submit jobs directly through `handle.submit_async_io(pid, callback, capability, payload, timeout, max_steps)`, which returns the encoded request capability. Registered capabilities are still per-actor grants: an actor calling an unregistered or ungranted capability faults with `HostcallRejected` at the submission boundary and no completion is delivered.
 
+## Native functions and process ports
+
+Use `native alias(link, header)` inside an actor to bind a trusted system library. The declaration below includes `<math.h>` and links `-lm`. The package lists `"requires": ["native.numbers"]` in `wings.json`. Only aliases used by calls are linked. Aliases, library names, header stems and symbols must be simple ASCII identifiers starting with a letter. Declarations sharing an alias must match across the application.
+
+```wings
+actor Calculator {
+  native numbers(m, math) {
+    fn power(float, float) -> float = pow
+  }
+  state result = "idle"
+  on start { native_async(numbers::power(2.0, 3.0), 5s, then: done); }
+  on reply done(id: req, reply: Reply<bytes>) {
+    result = match reply { Reply::Ok(data) => data.to_str(), _ => "failed" }
+  }
+  on status -> str => result
+}
+```
+
+`wings run examples/native.wings -- --native numbers --native strings` runs the two-library example. Send `{"message":"start","args":[]}` then poll `{"message":"status","args":[]}` for `5`. Builds require a host C compiler, development headers and linkable libraries. Deploy the generated `native-port` alongside directory artifacts. `build-exe` links the entry point into the executable and starts another instance of it. System shared libraries must still be available on the target.
+
+| Declaration | Meaning |
+|---|---|
+| `int`, `i32`, `float`, `str`, `bytes` | Wings arguments: signed 64-bit integer, range-checked signed 32-bit integer, finite double, NUL-free UTF-8 or raw buffer. Buffers live only during the call. |
+| `len`, `config`, `nil`, `constant<NAME>` | Implicit arguments: byte length of the preceding string or buffer, deployment text from `--native alias=value` (empty if omitted), null pointer or header constant. Configuration is visible in process arguments; do not put secrets there. |
+| `resource<T>`, `out<T>`, `borrow<T>`, `take<T>` | Declare one empty pointer slot per C typedef. Pass its address to initialize it, borrow the live pointer, or consume it in a release call. No raw pointers enter Wings. The package must declare the correct lifetime and release operation. |
+| `tail` | Supply a `const char **` end pointer for a string parser. Non-whitespace remainder fails the call and closes the session. |
+| Results | `Reply<bytes>` carries an eight-byte big-endian `int`, decimal `float`, NUL-terminated `str` without the terminator, `bytes<size_fn>` using the same non-consuming arguments for the size function, or empty `void`. |
+
+For an existing trusted executable, declare `port.echo`, invoke `hostcall_async("port.echo", payload, 5s, then: done)` and grant `--port echo=/absolute/program`. The program receives stdin/stdout frames with a four-byte unsigned big-endian length followed by at most 64 KiB of data in each direction. No shell is involved. The same frame limit includes encoding overhead for generated native calls.
+
+Ports run on the async driver pool. Each actor has a separate lazy child per alias. Serialize calls to that child: concurrent calls may fail. An interrupted, malformed or disconnected exchange discards the session; reopen resources after failure. Cancellation cannot undo committed side effects. Actor exit releases the session. Each registration admits up to 32 children, reserving 2 MiB per child against the actor account. This reservation is not an OS memory limit. Only build and run trusted code: the compiler checks declarations, not foreign ABI correctness or behavior. A subprocess is not a security sandbox. General callbacks, arbitrary pointer arithmetic and custom compiler flags are not supported.
+
 ## The built-in `io.http` capability
 
 `io.http` is a bounded plain-HTTP/1.1 client registered on the driver pool by the CLI when `--host-io io.http` is passed to `serve`. Rust hosts can wire it manually with `register_async_capability(Arc::new(HttpIoCapability))` plus a grant. Payload and response are canonical-shaped JSON text:

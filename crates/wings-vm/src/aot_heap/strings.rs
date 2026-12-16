@@ -395,31 +395,12 @@ pub(super) unsafe fn allocate_short_string(
     context: &mut ScalarContext,
     text: &[u8],
 ) -> Result<u64, u32> {
-    let length = text.len();
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut buffer = unsafe { acquire_managed_buffer(context, length) }?;
-    crate::execution::runtime_checkpoint(context, true)?;
-    buffer.as_mut_vec().extend_from_slice(text);
-    let mut buffer = Some(buffer);
-    for attempt in 0..2 {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            match unsafe { heap_mut(pointer) }.heap.allocate_string_chunk(
-                &mut buffer,
-                length,
-                &mut cursor,
-            ) {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
-        }
+    unsafe {
+        string_literal(
+            context,
+            [text.as_ptr() as usize as i64, text.len() as i64, 0],
+        )
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn bytes_literal(

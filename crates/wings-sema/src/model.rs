@@ -223,6 +223,7 @@ pub struct FunctionSignature {
 /// and consumers reject dirty analyses before reading these tables.
 #[derive(Clone, Debug, Default)]
 pub struct ActorTables {
+    pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: std::collections::BTreeMap<(String, bool), Span>,
     pub init_parameters: Vec<(String, Type)>,
     pub structs: Vec<StructSchema>,

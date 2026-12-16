@@ -22,6 +22,8 @@ Wings implements its runtime in Rust and compiles `wings-lang` business logic ah
 - **Source packages**: The compiler and `wings-lsp` share [offline package resolution and module scopes](docs/language/modules.md). Use `as` for aliases and `pub import` for re-exports. `wings fetch` pins GitHub source archives by SHA-256; `--vendor` prepares a project for `--frozen` builds.
 - **Paired BEAM Benchmarks & Known Boundaries**: The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64. See [Evaluation & Acceptance](docs/benchmarks/method.md) for the latest CI results, methodology, and bare-metal sign-off. OS loader metadata outside the Rust allocator is measured at process scope; `map<K, V>` is currently actor-local only, and tuples / `protocol` / raw strings remain deferred on the [roadmap](docs/roadmap.md).
 
+Trusted packages can declare [native functions and process ports](docs/applications/hostcall.md) in Wings. Calls run in a child process per actor and alias, with explicit `--native` or `--port` grants.
+
 ## Quick Start
 
 Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM. Directory builds emit `program.o` directly; standalone builds also need a host C compiler and linker.

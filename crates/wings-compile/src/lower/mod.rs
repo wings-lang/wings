@@ -459,6 +459,7 @@ fn lower_actor(
     }
 
     let program = Program {
+        native: tables.native.clone(),
         capabilities: tables.capabilities.keys().cloned().collect(),
         records,
         list_schemas,

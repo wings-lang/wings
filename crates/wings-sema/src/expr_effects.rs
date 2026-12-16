@@ -457,6 +457,7 @@ impl Checker {
                 Type::RequestId
             }
             ExprKind::HostcallAsync {
+                native,
                 capability,
                 payload,
                 timeout,
@@ -472,8 +473,20 @@ impl Checker {
                 let capability_ty = self.expression(capability, scope);
                 self.require(&capability_ty, &Type::String, capability.span);
                 self.host_requirement(capability, true);
-                let payload_ty = self.expression(payload, scope);
-                self.require(&payload_ty, &Type::Bytes, payload.span);
+                if *native {
+                    self.check_native_call(payload, scope);
+                } else {
+                    if matches!(&capability.kind, ExprKind::String(name) if name.starts_with("native."))
+                    {
+                        self.error(
+                            "T019",
+                            "native capabilities require native_async",
+                            capability.span,
+                        );
+                    }
+                    let payload_ty = self.expression(payload, scope);
+                    self.require(&payload_ty, &Type::Bytes, payload.span);
+                }
                 let timeout_ty = self.expression(timeout, scope);
                 self.require(&timeout_ty, &Type::Int, timeout.span);
 

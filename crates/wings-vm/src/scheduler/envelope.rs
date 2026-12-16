@@ -381,7 +381,29 @@ pub(super) struct Pending {
     pub(super) _charge: Reservation,
 }
 
+impl Pending {
+    pub(super) fn cancel_io(&self) {
+        if let Some(token) = self
+            .completion
+            .as_ref()
+            .and_then(|entry| entry.io_cancel.as_ref())
+        {
+            token.cancel();
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.cancel_io();
+        self.outcome = Some(if Instant::now() >= self.deadline {
+            crate::RequestOutcome::TimedOut
+        } else {
+            crate::RequestOutcome::Cancelled
+        });
+    }
+}
+
 pub(super) struct Completion {
+    pub(super) io_cancel: Option<crate::port::PortRequest>,
     pub(super) owner_account: ResourceAccount,
     pub(super) handler: HandlerId,
     pub(super) max_steps: u64,

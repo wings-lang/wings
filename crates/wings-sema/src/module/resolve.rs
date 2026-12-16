@@ -361,13 +361,17 @@ impl Resolver<'_> {
                 self.arguments(then_args);
             }
             ExprKind::HostcallAsync {
+                native,
                 capability,
                 payload,
                 timeout,
                 ..
             } => {
                 self.expr(capability);
-                self.expr(payload);
+                match &mut payload.kind {
+                    ExprKind::StaticCall { arguments, .. } if *native => self.arguments(arguments),
+                    _ => self.expr(payload),
+                }
                 self.expr(timeout);
             }
             ExprKind::If {

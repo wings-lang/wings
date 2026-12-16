@@ -69,14 +69,29 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    pub(super) fn hostcall_async_call(&mut self, start: usize) -> Expr {
+    pub(super) fn hostcall_async_call(&mut self, start: usize, native: bool) -> Expr {
         self.bump(); // '('
-        let capability = self.expression(0, true, true);
-        self.expect(
-            TokenKind::Comma,
-            "expected ',' after capability in hostcall_async",
-        );
-        let payload = self.expression(0, true, true);
+        let first = self.expression(0, true, true);
+        let (capability, payload) = if native {
+            let ExprKind::StaticCall { namespace, .. } = &first.kind else {
+                self.error_at(
+                    "native_async expects library::function(arguments)",
+                    first.span,
+                );
+                return first;
+            };
+            let capability = Expr {
+                kind: ExprKind::String(format!("native.{}", namespace.text)),
+                span: namespace.span,
+            };
+            (capability, first)
+        } else {
+            self.expect(
+                TokenKind::Comma,
+                "expected ',' after capability in hostcall_async",
+            );
+            (first, self.expression(0, true, true))
+        };
         self.expect(
             TokenKind::Comma,
             "expected ',' after payload in hostcall_async",
@@ -125,6 +140,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         });
         Expr {
             kind: ExprKind::HostcallAsync {
+                native,
                 capability: Box::new(capability),
                 payload: Box::new(payload),
                 timeout: Box::new(timeout),

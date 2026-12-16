@@ -132,8 +132,15 @@ impl RequestHub {
         if let Some(pending) = &mut slot.pending {
             if pending.outcome.is_none() {
                 pending.outcome = Some(if Instant::now() >= pending.deadline {
+                    pending.cancel_io();
                     RequestOutcome::TimedOut
                 } else {
+                    if matches!(
+                        outcome,
+                        RequestOutcome::Cancelled | RequestOutcome::TimedOut
+                    ) {
+                        pending.cancel_io();
+                    }
                     outcome
                 });
             }
@@ -253,11 +260,7 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok(None);
             }
-            pending.outcome = Some(if Instant::now() >= pending.deadline {
-                RequestOutcome::TimedOut
-            } else {
-                RequestOutcome::Cancelled
-            });
+            pending.cancel();
             let item = if !pending.owner_retired {
                 pending.completion.take().map(|completion| {
                     pending.delivering = true;
@@ -308,11 +311,7 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok(());
             }
-            pending.outcome = Some(if Instant::now() >= pending.deadline {
-                RequestOutcome::TimedOut
-            } else {
-                RequestOutcome::Cancelled
-            });
+            pending.cancel();
             inner.refresh_slot_bits_indexed(self, local_idx);
             self.sync_shard_counts(shard, &inner);
             return Ok(());
@@ -377,6 +376,7 @@ impl RequestHub {
                         && !pending.owner_retired
                         && now >= pending.deadline
                     {
+                        pending.cancel_io();
                         pending.outcome = Some(RequestOutcome::TimedOut);
                         self.record_timeout_lag(now.saturating_duration_since(pending.deadline));
                         let completion = pending.completion.take().expect("armed completion");
@@ -429,6 +429,7 @@ pub(super) fn restore_completion_from_envelope(
         None
     };
     Completion {
+        io_cancel: None,
         owner_account,
         handler,
         max_steps,
