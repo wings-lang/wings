@@ -58,7 +58,7 @@ cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --htt
 cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
 ```
 
-`serve` 还支持 `--actors <1..=2097152>`（默认 `256`）、`--messages <1..=16384>` 与 `--requests <1..=16384>`，分别调整调度器 Actor 槽位表、入口 Actor 的消息配额（即其邮箱上界）与在途请求表容量；`--entry-instances <1..=workers>`（且不超过 `--actors`）将各网络分片绑定到独立的入口 Actor 实例，以利用多个 worker。各实例的 `state` 相互独立，仅适用于无状态或可按分片划分的处理器。
+`serve` 还支持 `--actors <1..=2097152>`（默认 `256`）、`--messages <1..=16384>` 与 `--requests <1..=16384>`，分别调整调度器 Actor 槽位表、入口 Actor 的消息配额（即其邮箱上界）与在途请求表容量。`--entry-instances` 创建的多个入口各自保存 `state`。默认按网络分片选择入口；要让不同连接按业务 ID 找到同一入口，可加 `--http-partition first-int`，示例见 [Rooms](docs/zh/examples/rooms.md)。
 
 ### 3. 构建单文件可执行程序
 
@@ -72,7 +72,7 @@ target/release/wings-compile build-exe examples/counter.wings -o target/counter
 
 部署到兼容主机时只需 `target/counter`。程序已内置运行时，默认读取 JSON Lines，也支持 `--tcp` 和 `--http`。多 Actor 工程示例和平台要求见[单文件构建](docs/zh/applications/build.md)。
 
-对于执行时间短的 HTTP 处理器，可用 `target/counter --http 127.0.0.1:8080 --http-mode local` 让网络循环与 Actor 调度共用一个线程。默认仍采用[分离执行](docs/zh/applications/serve.md)。
+对于执行时间短的 HTTP 处理器，可试用 `target/counter --http 127.0.0.1:8080 --http-mode local`。每个 worker 同时轮询自己的套接字并调度 Actor，此模式默认启动一个 worker，可用 `--workers` 调整。默认仍采用[分离执行](docs/zh/applications/serve.md)。
 
 ### 4. 开发与验证命令
 
