@@ -151,6 +151,7 @@ pub(super) fn serve_reactor(
     app_tenant: &ResourceAccount,
     entry: ShardEntry<'_>,
     supervisor: &mut SchedulerSupervisor,
+    local: Option<&mut wings_vm::LocalWorker>,
     max_steps: u64,
 ) -> Result<(), String> {
     let (protocol, addr) = match network.endpoint {
@@ -172,6 +173,7 @@ pub(super) fn serve_reactor(
         Some(signal_guard.wake_fd()),
         app_tenant,
         Some((entry, supervisor)),
+        local,
         &handle,
         max_steps,
     )
@@ -186,6 +188,7 @@ pub(super) fn serve_reactor_on_listener(
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
     entries: Option<(ShardEntry<'_>, &mut SchedulerSupervisor)>,
+    mut local: Option<&mut wings_vm::LocalWorker>,
     handle: &SchedulerHandle,
     max_steps: u64,
 ) -> Result<(), String> {
@@ -196,6 +199,9 @@ pub(super) fn serve_reactor_on_listener(
     })?;
     let adapter = cli::Adapter::new(&adapter_account)?;
     let reply_wake_0 = ReplyWakePipe::install_shard(handle, 0);
+    if local.is_some() && (desired_shards != 1 || reply_wake_0.is_none()) {
+        return Err("local HTTP requires one reactor with a wake pipe".into());
+    }
 
     let active_conns = Arc::new(AtomicUsize::new(0));
     let shard_stop = AtomicBool::new(false);
@@ -252,6 +258,7 @@ pub(super) fn serve_reactor_on_listener(
                         max_steps,
                         &worker_adapter,
                         Some(&wake),
+                        None,
                     );
                 });
             match spawned {
@@ -288,6 +295,7 @@ pub(super) fn serve_reactor_on_listener(
                 max_steps,
                 &adapter,
                 reply_wake_0.as_ref(),
+                local.as_deref_mut(),
             )
         })();
 
@@ -300,7 +308,12 @@ pub(super) fn serve_reactor_on_listener(
         }
         res?;
 
-        let report = handle.drain(GRACEFUL_DRAIN_TIMEOUT.min(Duration::from_millis(250)));
+        let timeout = GRACEFUL_DRAIN_TIMEOUT.min(Duration::from_millis(250));
+        let report = if let Some(worker) = local {
+            worker.drain(timeout)?
+        } else {
+            handle.drain(timeout)
+        };
         if !report.drained {
             eprintln!("wings-vm: scheduler drain incomplete: {report:?}");
         }
@@ -320,7 +333,7 @@ pub(super) fn accept_connections(
     poller: &mut ReactorPoller,
 ) {
     let total_shards = 1 + handoff_tx.len();
-    loop {
+    for _ in 0..super::poller::MAX_BATCH_EVENTS {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(err) if err.kind() == ErrorKind::WouldBlock => break,

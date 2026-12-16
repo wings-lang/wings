@@ -119,7 +119,7 @@ pub(super) struct PollerEvent {
     pub(super) error: bool,
 }
 
-const MAX_BATCH_EVENTS: usize = 128;
+pub(super) const MAX_BATCH_EVENTS: usize = 128;
 
 #[cfg(any(
     target_os = "macos",

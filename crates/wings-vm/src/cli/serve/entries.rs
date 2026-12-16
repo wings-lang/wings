@@ -71,6 +71,7 @@ pub fn serve_network(
     heap: Option<usize>,
     route: Option<HttpRoute<'_>>,
     supervisor: &mut SchedulerSupervisor,
+    local: Option<&mut wings_vm::LocalWorker>,
     max_steps: u64,
 ) -> Result<(), String> {
     let mut storage: [EntrySlot; MAX_ENTRY_INSTANCES] = Default::default();
@@ -88,5 +89,5 @@ pub fn serve_network(
         slots,
         current: &slots[0],
     };
-    reactor_pool::serve_reactor(network, tenant, entry, supervisor, max_steps)
+    reactor_pool::serve_reactor(network, tenant, entry, supervisor, local, max_steps)
 }

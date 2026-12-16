@@ -72,6 +72,8 @@ target/release/wings-compile build-exe examples/counter.wings -o target/counter
 
 Deploy just `target/counter` to a compatible host. It includes the runtime, reads JSON Lines by default and accepts `--tcp` or `--http`. See [standalone builds](docs/applications/build.md) for multi-actor projects and platform requirements.
 
+For short HTTP handlers, try `target/counter --http 127.0.0.1:8080 --http-mode local` to run the network loop and actor scheduling on one thread. [Split execution](docs/applications/serve.md) remains the default.
+
 ### 4. Development & Verification Commands
 
 ```sh

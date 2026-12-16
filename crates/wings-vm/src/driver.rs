@@ -202,34 +202,44 @@ fn serve(
         };
         return cli_serve::serve_stdio(cli_account, entry_module, pid, &handle, max_steps);
     };
-    let mut supervisor =
-        SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
-    let handle = supervisor.handle();
-    handle.register_modules(&modules)?;
-    if let (Some(route), Some(messages)) = (&route, route_messages) {
-        handle.set_actor_policy(
-            route.target,
-            wings_vm::ActorSpawnPolicy {
-                heap_records: None,
-                limits: Some(Resources {
-                    messages: messages as u64,
-                    ..wings_vm::ActorSpawnPolicy::bounded_child_limits(actor_limits)
-                }),
-            },
-        )?;
+    let run = |supervisor: &mut SchedulerSupervisor, local: Option<&mut wings_vm::LocalWorker>| {
+        let handle = supervisor.handle();
+        handle.register_modules(&modules)?;
+        if let (Some(route), Some(messages)) = (&route, route_messages) {
+            handle.set_actor_policy(
+                route.target,
+                wings_vm::ActorSpawnPolicy {
+                    heap_records: None,
+                    limits: Some(Resources {
+                        messages: messages as u64,
+                        ..wings_vm::ActorSpawnPolicy::bounded_child_limits(actor_limits)
+                    }),
+                },
+            )?;
+        }
+        grants(&handle);
+        cli_serve::serve_network(
+            network,
+            &app_tenant,
+            entry_module,
+            entry_instances,
+            actor_limits,
+            heap,
+            route,
+            supervisor,
+            local,
+            max_steps,
+        )
+    };
+    if network.local {
+        SchedulerSupervisor::run_local(&app_tenant, config, entry_instances, |supervisor, local| {
+            run(supervisor, Some(local))
+        })
+    } else {
+        let mut supervisor =
+            SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
+        run(&mut supervisor, None)
     }
-    grants(&handle);
-    cli_serve::serve_network(
-        network,
-        &app_tenant,
-        entry_module,
-        entry_instances,
-        actor_limits,
-        heap,
-        route,
-        &mut supervisor,
-        max_steps,
-    )
 }
 
 fn run(

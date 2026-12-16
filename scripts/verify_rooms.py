@@ -188,6 +188,14 @@ def check_idle(compiler, vm, parent):
     room.write_text(room.read_text().replace("const IDLE_WINDOW = 5m", "const IDLE_WINDOW = 500ms"))
     bundle = parent / "idle"
     aot.command([compiler, "build-app", source, "-o", bundle])
+    with serve(vm, bundle, 1, "--http-mode", "local", workers=1) as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        expect(client, "/create", [1], "created")
+        time.sleep(0.8)
+        wait_for("local idle cleanup", lambda: post(client, "/rooms/1/members", [], (404, 503)) == "not_found")
+        post(client, "/crash", [], 500)
+        wait_for("local entry replacement", lambda: ready(client))
+        expect(client, "/create", [1], "created")
     with serve(vm, bundle, 16, "--actors", "3") as address, closing(HTTPConnection(address, timeout=3)) as client:
         for key in (1, 2):
             expect(client, "/create", [key], "created")
@@ -292,6 +300,12 @@ def verify(compiler, vm, bundle):
     with serve(vm, bundle, 1) as address:
         check_rooms(address)
         check_pipeline(address)
+    with serve(vm, bundle, 1, "--http-mode", "local", workers=1) as address:
+        check_rooms(address)
+        check_pipeline(address)
+    with serve(vm, bundle, 16, "--http-mode", "local", workers=1) as address:
+        check_reconnect(address)
+        check_concurrent(address)
     with serve(vm, bundle, 16, "--reactors", "1") as address:
         check_reconnect(address)
         check_concurrent(address)
