@@ -381,11 +381,9 @@ impl SchedulerHandle {
         handler: &HandlerId,
         arguments: &[i64],
         max_steps: u64,
-        timeout: Duration,
+        deadline: Instant,
+        forward: Option<&HandlerId>,
     ) -> Result<IngressRequest, String> {
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or(crate::VmError::RequestDeadlineOverflow)?;
         if !self.shared.run_queues.closed.load(Ordering::Acquire)
             && self.shared.identity == pid.scheduler
         {
@@ -423,12 +421,14 @@ impl SchedulerHandle {
                                 Ok(charges) => charges,
                                 Err(error) => return Some(Err(String::from(error))),
                             };
+                            let forward = forward.filter(|_| !self.shared.replies.request_trace_enabled());
                             let (request, publisher) = match self.shared.replies.start_on(
                                 deadline,
                                 &mailbox.inner.account,
                                 reply,
                                 self.reply_shard,
                                 Some(request_charge),
+                                forward.map(|target| (target, max_steps)),
                             ) {
                                 Ok(pair) => pair,
                                 Err(error) => {
@@ -443,7 +443,10 @@ impl SchedulerHandle {
                             self.shared
                                 .replies
                                 .select_request_trace(&request, arguments);
-                            let reply_handle = Reply::external(publisher);
+                            let mut reply_handle = Reply::external(publisher);
+                            if forward.is_some() {
+                                reply_handle.mark_lookup();
+                            }
                             let message = match Envelope::from_parts(
                                 handler.index as u16,
                                 meta.fast_scalar(),
@@ -457,7 +460,6 @@ impl SchedulerHandle {
                             ) {
                                 Ok(message) => message,
                                 Err(error) => {
-                                    let mut reply_handle = reply_handle;
                                     reply_handle.abandon_external(&self.shared.replies);
                                     mailbox.inner.account.release_envelope_raw(
                                         u64::from(charge_bytes),
@@ -540,6 +542,7 @@ impl SchedulerHandle {
             actor.account(),
             reply,
             self.reply_shard,
+            None,
             None,
         ) {
             Ok(pair) => pair,

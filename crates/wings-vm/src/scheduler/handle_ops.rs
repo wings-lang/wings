@@ -231,6 +231,7 @@ impl SchedulerHandle {
                         reply_type,
                         self.reply_shard,
                         Some(request_charge),
+                        None,
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -347,6 +348,7 @@ impl SchedulerHandle {
                 actor.account(),
                 reply_type,
                 self.reply_shard,
+                None,
                 None,
             ) {
                 Ok(pair) => pair,

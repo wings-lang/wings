@@ -314,7 +314,7 @@ pub(super) fn finish_process(
                             Ok(Some(value)) => value,
                             _ => RequestOutcome::Failed,
                         };
-                        reply.complete_fast(shared, Some(index), outcome);
+                        reply.complete_fast(shared, &mailbox, Some(index), outcome);
                     }
                     return Some(Claim {
                         image: claim_image,
@@ -350,7 +350,7 @@ pub(super) fn finish_process(
                     Ok(Some(value)) => value,
                     _ => RequestOutcome::Failed,
                 };
-                reply.complete_fast(shared, Some(index), outcome);
+                reply.complete_fast(shared, &mailbox, Some(index), outcome);
             }
             shared.run_queues.dec_active(index);
             if let Some(worker) = reenqueued_worker {

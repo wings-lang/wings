@@ -311,7 +311,7 @@ pub(super) fn run_fast_claim(
                                 Ok(Some(value)) => value,
                                 _ => RequestOutcome::Failed,
                             };
-                            reply.complete_fast(shared, Some(index), outcome);
+                            reply.complete_fast(shared, &mailbox, Some(index), outcome);
                         } else {
                             batch_bytes += u64::from(raw_charge.0);
                             batch_msgs += raw_charge.1;
@@ -358,7 +358,7 @@ pub(super) fn run_fast_claim(
                                 Ok(Some(value)) => value,
                                 _ => RequestOutcome::Failed,
                             };
-                            reply.complete_fast(shared, Some(index), outcome);
+                            reply.complete_fast(shared, &mailbox, Some(index), outcome);
                         } else {
                             batch_bytes += u64::from(raw_charge.0);
                             batch_msgs += raw_charge.1;

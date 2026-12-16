@@ -23,6 +23,7 @@ use crate::{
 
 mod cpu;
 mod envelope;
+mod forward;
 mod handler_latency;
 pub(crate) mod locks;
 mod mailbox;

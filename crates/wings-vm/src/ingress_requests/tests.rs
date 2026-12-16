@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn forwarding_holds_one_request_and_rolls_back_before_publication() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        requests: 1,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant(limits).unwrap();
+    let registry = tenant.process(limits).unwrap();
+    let room = tenant.process(limits).unwrap();
+    let table = ReplyTable::new(&tenant, 1).unwrap();
+    let handler = crate::tests::module().handler("Get").unwrap();
+    let start = |deadline| {
+        table
+            .start_on(
+                deadline,
+                &registry,
+                ValueType::Pid,
+                0,
+                None,
+                Some((&handler, 32)),
+            )
+            .unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut request, publisher) = start(deadline);
+    let old = request.generation;
+    let rejected = table.try_forward(0, old, &room, |_, steps| {
+        assert_eq!(steps, 32);
+        assert_eq!(vm.used().requests, 1);
+        None::<()>
+    });
+    assert_eq!(rejected, None);
+    assert_eq!(room.used().requests, 0);
+    assert_eq!(registry.used().requests, 1);
+    publisher.complete(7);
+    assert_eq!(request.try_take().unwrap(), Some(RequestOutcome::Reply(7)));
+    assert_eq!(request.reply_type(), ValueType::Pid);
+    for cancelled in [false, true] {
+        let (mut request, publisher) = start(if cancelled { deadline } else { Instant::now() });
+        if cancelled {
+            request.cancel().unwrap();
+        }
+        let result = table.try_forward(0, request.generation, &room, |_, _| Some(()));
+        assert_eq!(result, None);
+        publisher.complete(8);
+        let expected = if cancelled {
+            RequestOutcome::Cancelled
+        } else {
+            RequestOutcome::TimedOut
+        };
+        assert_eq!(request.try_take().unwrap(), Some(expected));
+        assert_eq!(vm.used().requests, 0);
+    }
+    let (mut request, publisher) = start(deadline);
+    let submit = |generation| table.try_forward(0, generation, &room, |_, _| Some(()));
+    assert_eq!(submit(old), None);
+    assert_eq!(submit(request.generation), Some(()));
+    assert_eq!(submit(request.generation), None);
+    assert_eq!(registry.used().requests, 0);
+    assert_eq!(room.used().requests, 1);
+    assert_eq!(tenant.used().requests, 1);
+    request.cancel().unwrap();
+    assert_eq!(request.try_take().unwrap(), Some(RequestOutcome::Cancelled));
+    assert_eq!(request.reply_type(), ValueType::Int);
+    assert_eq!(room.used().requests, 1);
+    publisher.complete(9);
+    assert_eq!(room.used().requests, 0);
+    assert_eq!(vm.used().requests, 0);
+}
+
+#[test]
 fn unready_result_poll_does_not_lock_slots_and_reuse_clears_readiness() {
     let account = ResourceAccount::vm(Resources {
         bytes: 8192,
@@ -634,7 +706,7 @@ fn prebound_replies_only_wake_the_current_shard_on_slot_reuse() {
             RequestOutcome::Cancelled,
         ] {
             let (mut request, publisher) = table
-                .start_on(deadline, &account, ValueType::Int, shard, None)
+                .start_on(deadline, &account, ValueType::Int, shard, None, None)
                 .unwrap();
             match outcome {
                 RequestOutcome::Reply(value) => publisher.complete(value),
