@@ -191,10 +191,15 @@ pub(super) fn submit_rpc(
                 .ok_or(RpcError::TimedOut)?,
             None => SOCKET_IO_TIMEOUT,
         };
-        handle
-            .request_values(entry_pid, handler, values, max_steps, timeout)
-            .map(RpcSubmission::Pending)
-            .map_err(RpcError::from_dispatch_error)
+        match values {
+            [] => handle.request(entry_pid, handler, &[], max_steps, timeout),
+            [MessageValue::Int(value)] => {
+                handle.request(entry_pid, handler, &[*value], max_steps, timeout)
+            }
+            _ => handle.request_values(entry_pid, handler, values, max_steps, timeout),
+        }
+        .map(RpcSubmission::Pending)
+        .map_err(RpcError::from_dispatch_error)
     };
     if raw_args.is_empty() {
         return dispatch(&[]);

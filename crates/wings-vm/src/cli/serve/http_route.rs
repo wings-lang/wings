@@ -101,13 +101,7 @@ impl<'app> HttpRoute<'app> {
         let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
         let registry = entry.pid()?;
         let request = handle
-            .request_values(
-                registry,
-                &self.lookup,
-                &[MessageValue::Int(key)],
-                max_steps,
-                SOCKET_IO_TIMEOUT,
-            )
+            .request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
             .map_err(RpcError::from_dispatch_error)?;
         Ok(Some(PendingResponse {
             request,
