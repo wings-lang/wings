@@ -287,7 +287,7 @@ actor Probe {
 ''')
     artifact = parent / "probe"
     aot.command([compiler, "build", source, "-o", artifact])
-    with serve(vm, artifact, 8, "--entry-instances", "3", "--http-partition", "first-int",
+    with serve(vm, artifact, 8, "--entry-instances", "3", "--http-partition", "first-int", "--http-mode", "local",
                workers=3, route=None) as address, closing(HTTPConnection(address, timeout=3)) as client, \
             closing(HTTPConnection(address, timeout=3)) as peer:
         post(client, "/next", [], 400)
@@ -334,6 +334,7 @@ def verify(compiler, vm, bundle):
         check_rooms(address)
         check_pipeline(address)
     check_partitions(vm, bundle, "split")
+    check_partitions(vm, bundle, "local")
     with serve(vm, bundle, 1, "--http-mode", "local", workers=1) as address:
         check_rooms(address)
         check_pipeline(address)

@@ -273,8 +273,10 @@ impl Startup {
                 }
                 let local = http_local.unwrap_or(false);
                 let workers = workers.unwrap_or(if local { 1 } else { 2 });
-                if local && (workers != 1 || max_spin.is_some()) {
-                    return Err("--http-mode local requires one worker and no --spin-us".into());
+                if local && (reactors.is_some_and(|count| count != workers) || max_spin.is_some()) {
+                    return Err(
+                        "--http-mode local requires one reactor per worker and no --spin-us".into(),
+                    );
                 }
                 let actors = actors.unwrap_or(DEFAULT_ACTORS);
                 let entry_instances = entry_instances.unwrap_or(1);

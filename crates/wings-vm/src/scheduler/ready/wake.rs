@@ -151,7 +151,7 @@ impl WorkerWakeHub {
         if let Some(thread) = self.threads.get(worker).and_then(OnceLock::get) {
             thread.unpark();
         } else if let Some(replies) = self.local.get().and_then(std::sync::Weak::upgrade) {
-            replies.notify_reactor_shard(0);
+            replies.notify_reactor_shard(worker);
         }
     }
 

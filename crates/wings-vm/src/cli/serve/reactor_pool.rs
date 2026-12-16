@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use super::poller::{ConnSlab, ReactorPoller};
 use super::reactor::{MAX_REACTOR_CONNECTIONS, ReactorConn, run_reactor_shard};
@@ -179,6 +179,20 @@ pub(super) fn serve_reactor(
     )
 }
 
+struct ReactorGroup<'worker> {
+    local: Option<&'worker mut wings_vm::LocalWorker>,
+    stop: &'worker AtomicBool,
+}
+
+impl Drop for ReactorGroup<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.local.as_ref() {
+            worker.close();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn serve_reactor_on_listener(
     protocol: ServeProtocol,
@@ -188,7 +202,7 @@ pub(super) fn serve_reactor_on_listener(
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
     entries: Option<(ShardEntry<'_>, &mut SchedulerSupervisor)>,
-    mut local: Option<&mut wings_vm::LocalWorker>,
+    local: Option<&mut wings_vm::LocalWorker>,
     handle: &SchedulerHandle,
     max_steps: u64,
 ) -> Result<(), String> {
@@ -199,26 +213,36 @@ pub(super) fn serve_reactor_on_listener(
     })?;
     let adapter = cli::Adapter::new(&adapter_account)?;
     let reply_wake_0 = ReplyWakePipe::install_shard(handle, 0);
-    if local.is_some() && (desired_shards != 1 || reply_wake_0.is_none()) {
-        return Err("local HTTP requires one reactor with a wake pipe".into());
+    if local.is_some() && (supervisor.is_none() || reply_wake_0.is_none()) {
+        return Err("local HTTP requires a supervisor and a wake pipe".into());
     }
 
     let active_conns = Arc::new(AtomicUsize::new(0));
     let shard_stop = AtomicBool::new(false);
 
     thread::scope(|scope| -> Result<(), String> {
+        let mut group = ReactorGroup {
+            local,
+            stop: &shard_stop,
+        };
+        let (running, finished) = mpsc::channel::<()>();
         let mut handoff_tx: Vec<Arc<HandoffQueue>> = Vec::new();
         let mut worker_handles = Vec::new();
 
         for shard_idx in 1..desired_shards {
+            let stack_bytes = if group.local.is_some() {
+                0
+            } else {
+                (REACTOR_THREAD_STACK + 65536) as u64
+            };
             let Ok(worker_account) = app_tenant.process_accounted(Resources {
-                bytes: CONNECTION_QUOTA_BYTES + (REACTOR_THREAD_STACK + 65536) as u64,
+                bytes: CONNECTION_QUOTA_BYTES + stack_bytes,
                 ..Resources::default()
             }) else {
                 break;
             };
             let Ok(stack_charge) = worker_account.reserve(Resources {
-                bytes: (REACTOR_THREAD_STACK + 65536) as u64,
+                bytes: stack_bytes,
                 ..Resources::default()
             }) else {
                 break;
@@ -234,49 +258,62 @@ pub(super) fn serve_reactor_on_listener(
             let active_clone = Arc::clone(&active_conns);
             let shard_stop_ref = &shard_stop;
 
-            let spawned = thread::Builder::new()
-                .name(format!("wings-reactor-{shard_idx}"))
-                .stack_size(REACTOR_THREAD_STACK)
-                .spawn_scoped(scope, move || {
-                    let _account = worker_account;
-                    let _stack = stack_charge;
-                    let wake = worker_wake;
-                    let _ = run_reactor_shard(
-                        shard_idx as u8,
-                        protocol,
-                        None,
-                        Some(&queue_rx),
-                        &[],
-                        &active_clone,
-                        stop_flag,
-                        shard_stop_ref,
-                        None,
-                        app_tenant,
-                        entry.map(|entry| entry.for_shard(shard_idx as u8)),
-                        None,
-                        handle,
-                        max_steps,
-                        &worker_adapter,
-                        Some(&wake),
-                        None,
-                    );
-                });
-            match spawned {
-                Ok(join_handle) => {
-                    handoff_tx.push(queue);
-                    worker_handles.push(join_handle);
+            let (ready, startup) = mpsc::channel();
+            let active = running.clone();
+            let run = move |worker: Option<&mut wings_vm::LocalWorker>| {
+                let _active = active;
+                let _account = worker_account;
+                let _stack = stack_charge;
+                let wake = worker_wake;
+                let result = run_reactor_shard(
+                    shard_idx as u8,
+                    protocol,
+                    None,
+                    Some(&queue_rx),
+                    &[],
+                    &active_clone,
+                    stop_flag,
+                    shard_stop_ref,
+                    None,
+                    app_tenant,
+                    entry.map(|entry| entry.for_shard(shard_idx as u8)),
+                    None,
+                    handle,
+                    max_steps,
+                    &worker_adapter,
+                    Some(&wake),
+                    worker,
+                    Some(ready),
+                );
+                if result.is_err() {
+                    shard_stop_ref.store(true, Ordering::Release);
+                    handle.notify_reactor_shard(0);
                 }
-                Err(_) => break,
+                result
+            };
+            let spawned = match (group.local.as_deref_mut(), supervisor.as_deref()) {
+                (Some(primary), Some(supervisor)) => {
+                    primary.spawn_peer(scope, supervisor, shard_idx, move |worker| {
+                        run(Some(worker))
+                    })
+                }
+                _ => thread::Builder::new()
+                    .name(format!("wings-reactor-{shard_idx}"))
+                    .stack_size(REACTOR_THREAD_STACK)
+                    .spawn_scoped(scope, move || run(None))
+                    .map_err(|error| error.to_string()),
+            };
+            worker_handles.push(spawned?);
+            if startup.recv().is_err() {
+                break;
             }
+            handoff_tx.push(queue);
         }
+        drop(running);
 
         let res = (|| {
             if handoff_tx.len() + 1 != desired_shards {
                 return Err(format!("could not start {desired_shards} network reactors"));
-            }
-            if entry.is_some() {
-                let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-                announce_listening(protocol.scheme(), local_addr)?;
             }
             run_reactor_shard(
                 0,
@@ -295,7 +332,8 @@ pub(super) fn serve_reactor_on_listener(
                 max_steps,
                 &adapter,
                 reply_wake_0.as_ref(),
-                local.as_deref_mut(),
+                group.local.as_deref_mut(),
+                None,
             )
         })();
 
@@ -303,17 +341,25 @@ pub(super) fn serve_reactor_on_listener(
         for tx in &handoff_tx {
             tx.wake();
         }
+        let timeout = GRACEFUL_DRAIN_TIMEOUT.min(Duration::from_millis(250));
+        let local_report = if let Some(worker) = group.local.as_deref_mut().filter(|_| res.is_ok())
+        {
+            while matches!(
+                finished.recv_timeout(Duration::from_micros(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                worker.drive()?;
+            }
+            Some(worker.drain(timeout)?)
+        } else {
+            None
+        };
+        drop(group);
         for join_handle in worker_handles {
-            let _ = join_handle.join();
+            join_handle.join().map_err(|_| "network reactor failed")??;
         }
         res?;
-
-        let timeout = GRACEFUL_DRAIN_TIMEOUT.min(Duration::from_millis(250));
-        let report = if let Some(worker) = local {
-            worker.drain(timeout)?
-        } else {
-            handle.drain(timeout)
-        };
+        let report = local_report.unwrap_or_else(|| handle.drain(timeout));
         if !report.drained {
             eprintln!("wings-vm: scheduler drain incomplete: {report:?}");
         }
