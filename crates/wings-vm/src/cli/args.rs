@@ -262,8 +262,10 @@ impl Startup {
                         }
                     },
                     workers,
-                    max_spin: max_spin
-                        .unwrap_or_else(|| wings_vm::SchedulerConfig::default().max_spin),
+                    max_spin: max_spin.unwrap_or_else(|| match listen {
+                        Some(ListenEndpoint::Http(_)) => std::time::Duration::from_micros(8),
+                        _ => wings_vm::SchedulerConfig::default().max_spin,
+                    }),
                     max_steps: steps.unwrap_or(DEFAULT_MAX_STEPS),
                     heap_records,
                     actors,
@@ -777,6 +779,17 @@ mod tests {
         let (_, _, account) = accounts();
         let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
         let disabled: &[&[u8]] = &[b"--spin-us", b"0"];
+        let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+        for (options, micros) in [
+            (base.to_vec(), 1500),
+            ([base, http].concat(), 8),
+            ([base, disabled, http].concat(), 0),
+        ] {
+            let startup = parse(&account, &options).unwrap();
+            assert!(
+                matches!(startup.command(), Command::Serve { max_spin, .. } if max_spin.as_micros() == micros)
+            );
+        }
         let startup = parse(&account, &[base, disabled].concat()).unwrap();
         assert!(matches!(startup.command(), Command::Serve { max_spin, .. } if max_spin.is_zero()));
         assert!(parse(&account, &[base, disabled, disabled].concat()).is_err());
