@@ -60,9 +60,13 @@ impl Graph {
             .files
             .into_iter()
             .map(|(path, analysis)| {
-                let uri = buffers
-                    .get(&path)
-                    .map_or_else(|| uri::file_uri(&path), |buffer| buffer.uri.clone());
+                let uri = if project.is_remote(&path) {
+                    uri::file_uri(&path).replacen("file:", "wings-pkg:", 1)
+                } else {
+                    buffers
+                        .get(&path)
+                        .map_or_else(|| uri::file_uri(&path), |buffer| buffer.uri.clone())
+                };
                 let source = SourceFile::new(
                     analysis.source,
                     result.sources.remove(&path).unwrap_or_default(),
@@ -102,6 +106,15 @@ pub(super) struct Workspace {
 
 impl Workspace {
     pub fn get(&self, uri: &str) -> Option<(&Graph, &Document)> {
+        if uri.starts_with("wings-pkg:") {
+            return self.graphs.values().find_map(|graph| {
+                graph
+                    .documents
+                    .values()
+                    .find(|document| document.uri == uri)
+                    .map(|document| (graph, document))
+            });
+        }
         let path = uri::path(uri);
         if self.buffers.get(&path)?.uri != uri {
             return None;

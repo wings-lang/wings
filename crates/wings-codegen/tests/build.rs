@@ -77,6 +77,7 @@ fn program() -> Program {
         state: ValueType::Int,
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        capabilities: vec![],
         supervisor: None,
         functions: Vec::new(),
         initializer: Function {

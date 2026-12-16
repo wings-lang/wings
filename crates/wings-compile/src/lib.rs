@@ -28,6 +28,7 @@ fn app_start(analysis: &Analysis) -> Result<Option<&str>, String> {
             Err("cannot build a library as an application; use wings check".into())
         }
         Some(Target::App(start)) => Ok(Some(start)),
+        Some(Target::Internal) => Err("build requires the package entry from wings.json".into()),
         None => Ok(None),
     }
 }

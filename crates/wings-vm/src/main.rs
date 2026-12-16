@@ -1,6 +1,6 @@
-mod cli;
-mod driver;
+#[global_allocator]
+static ALLOCATOR: wings_vm::WingsAllocator = wings_vm::WingsAllocator::new();
 
 fn main() -> std::process::ExitCode {
-    driver::execute(None).into()
+    wings_vm::execute(None, &[]).into()
 }

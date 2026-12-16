@@ -1,3 +1,4 @@
+mod fetch;
 mod package;
 
 use std::env;
@@ -9,11 +10,12 @@ use std::process::{Command, ExitCode};
 
 const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|api]
        wings add <alias> <relative-library-directory>
-       wings check [input]
-       wings run [input] [-- <serve-options>...]
-       wings build [input] [-o <new-directory>]
-       wings build-app [input] [-o <new-directory>]
-       wings build-exe [input] [-o <new-file>]
+       wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
+       wings check [input] [--frozen]
+       wings run [input] [--frozen] [-- <serve-options>...]
+       wings build [input] [--frozen] [-o <new-directory>]
+       wings build-app [input] [--frozen] [-o <new-directory>]
+       wings build-exe [input] [--frozen] [-o <new-file>]
        wings --version
 
 Input defaults to . and accepts a source file, wings.json or project directory.
@@ -89,24 +91,32 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             };
             package::add(alias.to_str().ok_or(USAGE)?, Path::new(path))?;
         }
-        "check" => return compile(action, input(args)?, None, &[]),
-        "run" => {
-            let (paths, options) = args
-                .iter()
-                .position(|arg| arg == "--")
-                .map_or((args, &[][..]), |index| {
-                    (&args[..index], &args[index + 1..])
-                });
-            return compile(action, input(paths)?, None, options);
-        }
-        "build" | "build-app" | "build-exe" => {
-            let (paths, output) = match args {
-                [paths @ .., flag, path] if flag == "-o" && !path.is_empty() => {
-                    (paths, Some(Path::new(path)))
+        "fetch" => fetch::command(args)?,
+        "check" | "run" | "build" | "build-app" | "build-exe" => {
+            let mut frozen = false;
+            let mut output = None;
+            let mut path = None;
+            let mut args = args.iter();
+            while let Some(arg) = args.next() {
+                match arg.to_str() {
+                    Some("--frozen") if !frozen => frozen = true,
+                    Some("--") if action == "run" => break,
+                    Some("-o") if action.starts_with("build") && output.is_none() => {
+                        output = Some(Path::new(
+                            args.next().filter(|value| !value.is_empty()).ok_or(USAGE)?,
+                        ));
+                    }
+                    _ if path.is_none() => path = Some(input(std::slice::from_ref(arg))?),
+                    _ => return Err(USAGE.into()),
                 }
-                _ => (args, None),
-            };
-            return compile(action, input(paths)?, output, &[]);
+            }
+            return compile(
+                action,
+                path.unwrap_or(Path::new(".")),
+                output,
+                args.as_slice(),
+                frozen,
+            );
         }
         _ => return Err(USAGE.into()),
     }
@@ -118,8 +128,9 @@ fn compile(
     path: &Path,
     output: Option<&Path>,
     options: &[OsString],
+    frozen: bool,
 ) -> Result<ExitCode, String> {
-    let result = wings_compile::check_file(path);
+    let result = wings_sema::module::analyze_input(path, frozen);
     if !result.sources.contains_key(&result.entry) {
         if let Some(diag) = result.diagnostics.first() {
             eprintln!("{}: {}", path.display(), diag.diagnostic.message);
@@ -139,6 +150,18 @@ fn compile(
         }
         if action == "run" {
             return run(analysis, options);
+        }
+        for (actor, table) in analysis
+            .parsed
+            .program
+            .actors
+            .iter()
+            .zip(&analysis.actor_tables)
+        {
+            for (name, asynchronous) in table.capabilities.keys() {
+                let mode = if *asynchronous { "async" } else { "sync" };
+                eprintln!("{} requires {mode} {name}", actor.name.text);
+            }
         }
         let output = match output {
             Some(path) => path,

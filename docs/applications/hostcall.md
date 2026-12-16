@@ -8,8 +8,13 @@ Actors invoke explicitly granted host capabilities via `hostcall(capability, pay
 
 ## Grant a capability
 
+Use literal names for both hostcall forms. In each package list the capabilities it calls directly, for example `"requires": ["clock.now_ms"]` in `wings.json`. Missing declarations give `M013`. A standalone source infers requirements. Each actor records its own names and driver modes; extra declarations grant nothing. Build output reports these requirements.
+
+Before spawning, register the driver and set the scheduler policy. The CLI checks every bundled actor before serving. Spawn and restart bind only the target actor's requirements. Use `--host-io clock.now_ms` with `serve`, `wings run . --` or a standalone binary. The scalar `wings-vm run` command has no driver grants.
+
 ```rust
-handle.grant_actor_capability(pid, "clock.now_ms")?;
+handle.grant_default_capability("clock.now_ms");
+handle.validate_capabilities(&module)?;
 ```
 
 ```wings
@@ -47,7 +52,7 @@ Rust hosts register implementations with `handle.register_async_capability(...)`
 
 ## The built-in `io.http` capability
 
-`io.http` is a bounded plain-HTTP/1.1 client registered on the driver pool by the CLI when `--host-io io.http` is passed to `serve` (the same flag grants it scheduler-wide; actors spawned before the grant keep their frozen copy). Rust hosts can wire it manually with `register_async_capability(Arc::new(HttpIoCapability))` plus a grant. Payload and response are canonical-shaped JSON text:
+`io.http` is a bounded plain-HTTP/1.1 client registered on the driver pool by the CLI when `--host-io io.http` is passed to `serve`. Rust hosts can wire it manually with `register_async_capability(Arc::new(HttpIoCapability))` plus a grant. Payload and response are canonical-shaped JSON text:
 
 - payload: `{"method": "POST", "url": "http://host/path", "body": "..."}` — `method` (one of `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`) and `body` are optional and default to `GET` and empty; `url` is limited to 2,048 bytes and the body to 48 KiB.
 - response: `{"status": 200, "body": "..."}` — the body is a JSON string; decode a JSON document body with a nested `json::parse` of that string.
@@ -56,7 +61,7 @@ The implementation is deliberately strict: only the `http` scheme (TLS is a defe
 
 ## Local journal: `io.journal`
 
-`serve --journal-dir DIR` registers and grants this asynchronous capability to all actors. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.http` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.
+`serve --journal-dir DIR` enables this asynchronous capability for actors that require it. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.http` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.
 
 Send JSON bytes with `hostcall_async`. Actors select a stream number (`1..=65535`), never a filesystem path.
 

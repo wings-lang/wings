@@ -14,6 +14,8 @@ name = "wings"
 path = "src/main.rs"
 
 [dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+tempfile = "3"
 wings-source.workspace = true
 wings-sema.workspace = true
 wings-syntax.workspace = true
@@ -22,4 +24,6 @@ wings-ir.workspace = true
 wings-codegen.workspace = true
 
 [dev-dependencies]
+flate2 = "1.1"
+tar = { version = "0.4.46", default-features = false }
 serde_json.workspace = true

@@ -40,7 +40,11 @@ impl LoaderState<'_> {
             &self.source_paths,
             &mut self.diagnostics,
         )?;
-        analysis.target = target.cloned();
+        analysis.target = self
+            .project
+            .target
+            .as_ref()
+            .map(|_| target.cloned().unwrap_or(Target::Internal));
         analysis.actor_exports = self.modules[entry]
             .bindings
             .iter()

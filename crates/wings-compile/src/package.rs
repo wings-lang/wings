@@ -88,27 +88,42 @@ pub fn init(directory: &Path, template: &str) -> Result<(), String> {
 
 pub fn add(alias: &str, path: &Path) -> Result<(), String> {
     let file = Path::new(MANIFEST);
-    let mut manifest = Manifest::read(file)?;
+    let (mut manifest, original) = Manifest::snapshot(file)?;
     if manifest.dependencies.contains_key(alias) {
         return Err(format!("dependency '@{alias}' already exists"));
     }
     manifest.dependencies.insert(
         alias.into(),
-        Dependency {
+        Dependency::Local {
             path: path.to_owned(),
         },
     );
     let bytes = manifest.encode()?;
     Project::from_manifest(file, manifest)?;
-    let temporary = format!(".wings.json-{}", std::process::id());
-    let mut output = fs::File::create_new(&temporary).map_err(|err| err.to_string())?;
-    if let Err(error) = output
-        .write_all(&bytes)
-        .and_then(|()| fs::rename(&temporary, file))
-    {
-        let _ = fs::remove_file(temporary);
-        return Err(format!("update {MANIFEST}: {error}"));
-    }
+    replace(Path::new("."), &original, &bytes)?;
     println!("Added @{alias} from {}", path.display());
+    Ok(())
+}
+
+pub fn lock(root: &Path, original: &[u8]) -> Result<fs::File, String> {
+    let directory = fs::File::open(root).map_err(|err| err.to_string())?;
+    rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|err| err.to_string())?;
+    if Manifest::snapshot(&root.join(MANIFEST))?.1 != original {
+        return Err("wings.json changed during resolution; retry".into());
+    }
+    Ok(directory)
+}
+
+pub fn replace(root: &Path, original: &[u8], bytes: &[u8]) -> Result<(), String> {
+    let mut output = tempfile::NamedTempFile::new_in(root).map_err(|err| err.to_string())?;
+    output
+        .write_all(bytes)
+        .and_then(|()| output.as_file().sync_all())
+        .map_err(|err| err.to_string())?;
+    let _lock = lock(root, original)?;
+    output
+        .persist(root.join(MANIFEST))
+        .map_err(|err| format!("update {MANIFEST}: {err}"))?;
     Ok(())
 }

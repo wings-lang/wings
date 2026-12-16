@@ -459,6 +459,7 @@ fn lower_actor(
     }
 
     let program = Program {
+        capabilities: tables.capabilities.keys().cloned().collect(),
         records,
         list_schemas,
         external_actors: external_actors.to_vec(),

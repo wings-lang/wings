@@ -92,6 +92,18 @@ impl Server {
                 .unwrap_or_default();
         }
         match method {
+            "wings/packageSource" => {
+                let Some(id) = id else {
+                    return Vec::new();
+                };
+                let text = params
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .filter(|uri| uri.starts_with("wings-pkg:"))
+                    .and_then(|uri| self.workspace.get(uri))
+                    .map(|(_, document)| document.source.text());
+                vec![response(id, json!(text))]
+            }
             "textDocument/didOpen" | "textDocument/didChange" => self.update(method, params),
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
                 self.workspace.refresh(None)
@@ -211,6 +223,7 @@ impl Server {
                     "textDocument/prepareRename" => find_symbol_index(&document.analysis, offset)
                         .and_then(|sym_idx| {
                             let symbol = document.analysis.symbols.get(sym_idx)?;
+                            if graph.project.is_remote(graph.definition(symbol).0) { return None; }
                             let hit_span = document
                                 .analysis
                                 .references
@@ -345,6 +358,9 @@ impl Server {
         let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
             return Vec::new();
         };
+        if uri.starts_with("wings-pkg:") {
+            return Vec::new();
+        }
         let Some(version) = params
             .pointer("/textDocument/version")
             .and_then(Value::as_i64)

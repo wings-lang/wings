@@ -8,8 +8,13 @@ Actor 通过 `hostcall(capability, payload, timeout_ms) -> bytes`（`EFFECT_HOST
 
 ## 授权能力
 
+两种宿主调用都使用字符串字面量指定能力。在每个包的 `wings.json` 中仅声明直接调用的能力，例如 `"requires": ["clock.now_ms"]`，缺少声明时报 `M013`。无清单的独立源码直接推导需求。产物按 Actor 记录能力名和驱动类型，构建时逐项报告。多写声明不会额外授权。
+
+派生前先注册驱动并配置调度器策略。CLI 在开始服务前检查包内所有 Actor，派生和重启只绑定目标 Actor 所需的能力。在 `serve`、`wings run . --` 或独立程序后加 `--host-io clock.now_ms` 即可允许使用时钟。标量 `wings-vm run` 不提供驱动授权。
+
 ```rust
-handle.grant_actor_capability(pid, "clock.now_ms")?;
+handle.grant_default_capability("clock.now_ms");
+handle.validate_capabilities(&module)?;
 ```
 
 ```wings
@@ -47,7 +52,7 @@ Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可�
 
 ## 内置 `io.http` 能力
 
-`io.http` 是一个有界的纯 HTTP/1.1 客户端；CLI 在 `serve` 传入 `--host-io io.http` 时将其注册到异步驱动池（同一标志在调度器范围授权；授权之前已派生的 Actor 保留其冻结副本）。Rust 宿主可以用 `register_async_capability(Arc::new(HttpIoCapability))` 加授权手动接线。载荷与响应均为规范化 JSON 文本：
+`io.http` 是一个有界的纯 HTTP/1.1 客户端；CLI 在 `serve` 传入 `--host-io io.http` 时将其注册到异步驱动池。Rust 宿主可以用 `register_async_capability(Arc::new(HttpIoCapability))` 加授权手动接线。载荷与响应均为规范化 JSON 文本：
 
 - 载荷：`{"method": "POST", "url": "http://host/path", "body": "..."}`——`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD` 之一）与 `body` 可选，默认 `GET` 与空串；`url` 上限 2,048 字节，body 上限 48 KiB。
 - 响应：`{"status": 200, "body": "..."}`——body 是 JSON 字符串；JSON 文档正文需要对该字符串再执行一次 `json::parse` 嵌套解码。
@@ -56,7 +61,7 @@ Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可�
 
 ## 本地日志：`io.journal`
 
-`serve --journal-dir DIR` 注册这项异步能力并授权给所有 Actor。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.http` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。
+`serve --journal-dir DIR` 为实际需要日志的 Actor 启用这项异步能力。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.http` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。
 
 通过 `hostcall_async` 发送 JSON 字节。Actor 只指定流编号（`1..=65535`），不传文件路径。
 

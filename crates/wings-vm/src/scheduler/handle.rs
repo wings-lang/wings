@@ -18,6 +18,10 @@ impl SchedulerPid {
 }
 
 impl SchedulerHandle {
+    pub fn validate_capabilities(&self, module: &ScalarModule) -> Result<(), String> {
+        self.shared.module_grant(module).map(drop)
+    }
+
     pub(super) fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,

@@ -208,6 +208,12 @@ impl HostCapabilityRegistry {
         }
     }
 
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.capabilities
+            .read()
+            .is_ok_and(|items| items.contains_key(name))
+    }
+
     pub fn call(
         &self,
         grant: &CapabilityGrant,

@@ -18,7 +18,7 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-输入可以是 `.wings` 源文件、`wings.json` 或工程目录。`build-app` 和 `build-exe` 构建配置的入口模块时均使用应用的 `start`。其他源文件优先选择 `Main`，否则使用应用包中的最后一个 Actor。例如，构建并启动多 Actor 的 Rooms 工程：
+输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_vm::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 8、应用包格式 9。例如，构建并启动多 Actor 的 Rooms 工程：
 
 ```sh
 target/release/wings build-exe examples/rooms -o target/rooms-server

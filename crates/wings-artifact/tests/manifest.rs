@@ -186,6 +186,7 @@ fn manifest() -> Manifest {
             completion: None,
         }],
         uses_heap: true,
+        capabilities: vec![],
         supervisor: None,
     }
 }

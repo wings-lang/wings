@@ -519,6 +519,7 @@ pub(super) fn module() -> ScalarModule {
             h("Read", Request, &[], Some(Int)),
         ],
         uses_heap: true,
+        capabilities: vec![],
         supervisor: None,
     };
     ScalarModule {
@@ -2156,6 +2157,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             completion: None,
         }],
         uses_heap: true,
+        capabilities: vec![("clock.now_ms".into(), false)],
         supervisor: None,
     };
     let module = ScalarModule {
@@ -2199,14 +2201,15 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
         requests: 16,
     };
 
-    // 1. Unauthorized actor is rejected and recorded in FaultLog + metrics.
+    assert!(handle.spawn_with_heap(&module, actor_limit, 64).is_err());
+    handle.grant_default_capability("clock.now_ms");
     let denied_pid = handle.spawn_with_heap(&module, actor_limit, 64).unwrap();
     let mut denied_req = handle
         .request_values(
             denied_pid,
             &call_handler,
             &[
-                crate::MessageValue::String("clock.now_ms"),
+                crate::MessageValue::String("denied"),
                 crate::MessageValue::Bytes(&[]),
             ],
             10_000,
@@ -2225,9 +2228,6 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
 
     // 2. Authorized actor calls built-in `clock.now_ms` and receives 8-byte epoch ms.
     let ok_pid = handle.spawn_with_heap(&module, actor_limit, 64).unwrap();
-    handle
-        .grant_actor_capability(ok_pid, "clock.now_ms")
-        .unwrap();
     let mut ok_req = handle
         .request_values(
             ok_pid,

@@ -132,6 +132,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         records: vec![],
         list_schemas: vec![],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     child_manifest.validate().unwrap();
@@ -170,6 +171,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         records: vec![],
         list_schemas: vec![],
         uses_heap: false,
+        capabilities: vec![],
         supervisor: None,
     };
     parent_manifest.validate().unwrap();

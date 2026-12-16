@@ -12,6 +12,42 @@ impl ActorSpawnPolicy {
 }
 
 impl Shared {
+    pub(super) fn module_grant(
+        &self,
+        module: &ScalarModule,
+    ) -> Result<crate::CapabilityGrant, String> {
+        let manifest = module.manifest();
+        let mut grant = crate::CapabilityGrant::default();
+        if manifest.capabilities.is_empty() {
+            return Ok(grant);
+        }
+        let policy = self
+            .default_capability_grant
+            .read()
+            .map_err(|_| "capability policy unavailable")?;
+        for (name, asynchronous) in &manifest.capabilities {
+            let registered = if *asynchronous {
+                self.async_driver.contains(name)
+            } else {
+                self.host_capabilities.contains(name)
+            };
+            if !registered || !policy.allows(name) {
+                let option = match name.as_str() {
+                    "io.journal" => "--journal-dir <directory>".to_owned(),
+                    "io.http" | "clock.now_ms" => format!("--host-io {name}"),
+                    _ => "register and grant a matching host driver".into(),
+                };
+                let mode = if *asynchronous { "async" } else { "sync" };
+                return Err(format!(
+                    "{} requires {mode} capability {name}: {option}",
+                    manifest.process
+                ));
+            }
+            grant = grant.allow(name);
+        }
+        Ok(grant)
+    }
+
     /// Looks up an explicit per-actor spawn policy for `target`, if registered.
     fn actor_policy(&self, target: &ScalarModule) -> Option<ActorSpawnPolicy> {
         self.actor_policies
@@ -172,6 +208,7 @@ impl Shared {
             return Err(crate::VmError::SchedulerClosed.into());
         }
         module.validate_vm(&self.tenant)?;
+        let grant = self.module_grant(module)?;
         let (index, generation) = self.slot_pool.claim_slot()?;
         let pid = SchedulerPid {
             scheduler: self.identity,
@@ -255,11 +292,6 @@ impl Shared {
                 .transpose()?;
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
-            let grant = self
-                .default_capability_grant
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
             Ok::<_, String>((
                 Actor {
                     mailbox: ActorMailbox::new(shared_mailbox),

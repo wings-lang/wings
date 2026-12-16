@@ -67,7 +67,11 @@ struct LoadedModule {
 }
 
 pub fn analyze_file(entry: &Path) -> ModuleAnalysis {
-    match Project::input(entry) {
+    analyze_input(entry, false)
+}
+
+pub fn analyze_input(entry: &Path, frozen: bool) -> ModuleAnalysis {
+    match Project::input(entry, frozen) {
         Ok((path, project)) => analyze_project_with(&path, &project, read_source_bounded, None),
         Err(message) => ModuleAnalysis {
             entry: entry.to_owned(),
@@ -158,6 +162,22 @@ where
             module.source,
         );
         let names = editor::DisplayNames::new(module);
+        if let Some(declared) = project.declared(path) {
+            for actor in analysis.actor_tables.iter().take(local_actor_count) {
+                for ((name, _), span) in &actor.capabilities {
+                    if !declared.contains(name) {
+                        state.diagnostics.push(ModuleDiagnostic {
+                            path: path.clone(),
+                            diagnostic: Diagnostic::error(
+                                "M013",
+                                format!("declare '{name}' in this package's wings.json requires"),
+                                *span,
+                            ),
+                        });
+                    }
+                }
+            }
+        }
         for diagnostic in &mut analysis.diagnostics {
             diagnostic.message = names.render(std::mem::take(&mut diagnostic.message));
         }
@@ -257,7 +277,11 @@ impl LoaderState<'_> {
             return;
         }
 
-        let text = match loader(&normalized) {
+        let text = match self
+            .project
+            .source(&normalized)
+            .unwrap_or_else(|| loader(&normalized))
+        {
             Ok(text) => text,
             Err(error) => {
                 let (diag_path, span, message) = match origin {

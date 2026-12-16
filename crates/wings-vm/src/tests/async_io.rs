@@ -57,6 +57,7 @@ fn submit_async_io_rejects_invalid_callbacks_and_ungranted_capabilities_without_
     let scheduler = io_scheduler(&tenant);
     let handle = scheduler.handle();
     handle.register_async_capability(Arc::new(BlockingEcho));
+    handle.grant_default_capability("io.echo");
     let module = completion_module();
     let actor = handle.spawn(&module, io_quota()).unwrap();
     let callback = module.handler("IoDone").unwrap();
@@ -76,21 +77,20 @@ fn submit_async_io_rejects_invalid_callbacks_and_ungranted_capabilities_without_
     assert_eq!(tenant.used().requests, 0);
     assert_eq!(tenant.used().messages, 0);
 
-    // Unknown capability: granted by name but never registered on the driver,
-    // so submission fails after the grant check and refunds the staged slot.
-    handle.grant_actor_capability(actor, "io.echo").unwrap();
-    handle.grant_actor_capability(actor, "io.missing").unwrap();
-    let err = handle
-        .submit_async_io(
-            actor,
-            &callback,
-            "io.missing",
-            b"payload",
-            Duration::from_secs(1),
-            1024,
-        )
-        .unwrap_err();
-    assert!(matches!(err, crate::HostcallError::UnknownCapability(_)));
+    let mut missing = completion_module();
+    let requirements = &mut Arc::get_mut(&mut missing.inner)
+        .unwrap()
+        .manifest
+        .capabilities;
+    requirements.push(("io.echo".into(), false));
+    assert!(handle.validate_capabilities(&missing).is_err());
+    handle.grant_default_capability("io.missing");
+    Arc::get_mut(&mut missing.inner)
+        .unwrap()
+        .manifest
+        .capabilities = vec![("io.missing".into(), true)];
+    assert!(handle.spawn(&missing, io_quota()).is_err());
+    drop(missing);
     assert_eq!(tenant.used().requests, 0);
 
     // Non-completion handlers and wrong payload shapes are invalid callbacks.
@@ -137,9 +137,14 @@ fn shutdown_completes_a_queued_async_job_exactly_once_without_leaking() {
     let scheduler = io_scheduler(&tenant);
     let handle = scheduler.handle();
     handle.register_async_capability(Arc::new(BlockingEcho));
-    let module = completion_module();
+    handle.grant_default_capability("io.echo");
+    let mut module = completion_module();
+    Arc::get_mut(&mut module.inner)
+        .unwrap()
+        .manifest
+        .capabilities
+        .push(("io.echo".into(), true));
     let actor = handle.spawn(&module, io_quota()).unwrap();
-    handle.grant_actor_capability(actor, "io.echo").unwrap();
     let callback = module.handler("IoDone").unwrap();
 
     let capability = handle

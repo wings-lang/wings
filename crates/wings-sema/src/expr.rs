@@ -416,6 +416,7 @@ impl Checker {
                             );
                         } else {
                             self.require(&arg_types[0], &Type::String, arguments[0].span);
+                            self.host_requirement(&arguments[0], false);
                             self.require(&arg_types[1], &Type::Bytes, arguments[1].span);
                             self.require(&arg_types[2], &Type::Int, arguments[2].span);
                         }

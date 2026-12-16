@@ -1,7 +1,9 @@
+pub mod archive;
 mod manifest;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::module_support::resolve_import_path;
 pub use crate::module_support::{normalize_path, read_source_bounded};
@@ -11,14 +13,25 @@ const MAX_PACKAGES: usize = 128;
 const MAX_EDGES: usize = 512;
 const MAX_DEPTH: usize = 32;
 
+pub fn valid_capability(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     App(String),
     Lib,
+    Internal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Package {
+    requires: Vec<String>,
+    archive: Option<Arc<archive::Archive>>,
     entry: PathBuf,
     dependencies: BTreeMap<String, PathBuf>,
     depth: usize,
@@ -32,13 +45,16 @@ pub struct Project {
 }
 
 impl Project {
-    pub(crate) fn input(path: &Path) -> Result<(PathBuf, Self), String> {
+    pub(crate) fn input(path: &Path, frozen: bool) -> Result<(PathBuf, Self), String> {
         let manifest = if path.is_dir() {
             path.join(MANIFEST)
         } else if path.file_name().is_some_and(|name| name == MANIFEST) {
             path.to_owned()
         } else {
-            let project = Self::discover(path)?;
+            let project = Self::discover_with(path, frozen)?;
+            if frozen && project.entry.is_none() {
+                return Err("--frozen requires a package".into());
+            }
             let entry = if project.entry.is_some() {
                 std::path::absolute(path).map_err(|err| err.to_string())?
             } else {
@@ -46,17 +62,21 @@ impl Project {
             };
             return Ok((entry, project));
         };
-        let project = Self::load(&manifest)?;
+        let project = Self::offline(&manifest, Manifest::read(&manifest)?, frozen)?;
         let entry = project.entry.clone().ok_or("missing project entry")?;
         Ok((entry, project))
     }
 
     pub fn discover(source: &Path) -> Result<Self, String> {
+        Self::discover_with(source, false)
+    }
+
+    fn discover_with(source: &Path, frozen: bool) -> Result<Self, String> {
         let source = normalize_path(&std::path::absolute(source).map_err(|err| err.to_string())?);
         for directory in source.ancestors().skip(1) {
             let path = directory.join(MANIFEST);
             if path.try_exists().map_err(|err| err.to_string())? {
-                return Self::load(&path);
+                return Self::offline(&path, Manifest::read(&path)?, frozen);
             }
         }
         Ok(Self::default())
@@ -67,17 +87,97 @@ impl Project {
     }
 
     pub fn from_manifest(path: &Path, manifest: Manifest) -> Result<Self, String> {
+        Self::offline(path, manifest, false)
+    }
+
+    fn offline(path: &Path, manifest: Manifest, frozen: bool) -> Result<Self, String> {
+        let root = path.parent().ok_or("missing package directory")?;
+        Self::resolve_with(path, manifest, frozen, &mut |_, hash| {
+            archive::cached(root, hash, frozen)?
+                .ok_or_else(|| {
+                    format!(
+                        "missing {hash}; run `wings fetch {}{}`",
+                        root.display(),
+                        if frozen { " --vendor" } else { "" }
+                    )
+                })
+                .map(Arc::from)
+        })
+    }
+
+    pub fn resolve_with(
+        path: &Path,
+        manifest: Manifest,
+        frozen: bool,
+        load: &mut LoadArchive<'_>,
+    ) -> Result<Self, String> {
         manifest.validate()?;
         let path = std::path::absolute(path).map_err(|err| err.to_string())?;
         let root = normalize_path(path.parent().ok_or("missing package directory")?);
         let target = manifest.start.clone().map_or(Target::Lib, Target::App);
-        let mut graph = Graph::default();
-        graph.visit(&root, Some(manifest))?;
+        let mut graph = Graph {
+            packages: BTreeMap::new(),
+            visiting: BTreeSet::new(),
+            edges: 0,
+            root: &root,
+            frozen,
+            load,
+            budget: archive::Budget::default(),
+        };
+        graph.visit(&root, Some(manifest), None)?;
         Ok(Self {
             entry: Some(graph.packages[&root].entry.clone()),
             target: Some(target),
             packages: graph.packages,
         })
+    }
+
+    pub fn requirements(&self) -> impl Iterator<Item = &str> {
+        self.packages
+            .values()
+            .flat_map(|package| package.requires.iter().map(String::as_str))
+    }
+
+    pub fn hashes(&self) -> impl Iterator<Item = &str> {
+        self.packages.values().filter_map(|package| {
+            package
+                .archive
+                .as_ref()
+                .map(|archive| archive.hash.as_str())
+        })
+    }
+
+    fn owner(&self, path: &Path) -> Option<(&PathBuf, &Package)> {
+        path.ancestors()
+            .find_map(|root| self.packages.get_key_value(root))
+    }
+
+    pub(crate) fn declared(&self, path: &Path) -> Option<&[String]> {
+        self.owner(path)
+            .map(|(_, package)| package.requires.as_slice())
+    }
+
+    pub fn is_remote(&self, path: &Path) -> bool {
+        self.owner(path)
+            .is_some_and(|(_, package)| package.archive.is_some())
+    }
+
+    pub(crate) fn source(&self, path: &Path) -> Option<Result<String, String>> {
+        let (root, package) = self.owner(path)?;
+        let archive = package.archive.as_ref()?;
+        let relative = path.strip_prefix(root).ok()?;
+        Some(
+            archive
+                .files
+                .get(relative)
+                .ok_or_else(|| format!("missing {} in {}", relative.display(), archive.hash))
+                .and_then(|data| {
+                    if data.len() > wings_syntax::MAX_SOURCE_BYTES {
+                        return Err("source exceeds size limit".into());
+                    }
+                    String::from_utf8(data.clone()).map_err(|err| err.to_string())
+                }),
+        )
     }
 
     pub(crate) fn library_entries(&self) -> impl Iterator<Item = &Path> {
@@ -113,15 +213,19 @@ impl Project {
                 path.push(alias.as_str());
                 queue.push_back((child, path));
             }
-            keys.insert(root, aliases);
+            keys.insert(
+                root,
+                package
+                    .archive
+                    .as_ref()
+                    .map_or(aliases, |archive| vec![archive.hash.as_str()]),
+            );
         }
         keys
     }
 
     pub(crate) fn resolve(&self, from: &Path, spec: &str) -> Result<PathBuf, String> {
-        let owner = from
-            .ancestors()
-            .find_map(|root| self.packages.get_key_value(root));
+        let owner = self.owner(from);
         if let Some(alias) = spec.strip_prefix('@') {
             return owner
                 .and_then(|(_, package)| package.dependencies.get(alias))
@@ -129,17 +233,21 @@ impl Project {
                 .ok_or_else(|| format!("unknown local dependency '{spec}'"));
         }
         let path = resolve_import_path(from, spec);
-        if let Some((root, _)) = owner {
+        if let Some((root, package)) = owner {
             if Path::new(spec).is_absolute() {
                 return Err("package imports must be relative".into());
             }
-            check_source(root, &path)?;
+            check_source(root, &path, package.archive.as_deref())?;
         }
         Ok(path)
     }
 }
 
-fn check_source(root: &Path, path: &Path) -> Result<(), String> {
+fn check_source(
+    root: &Path,
+    path: &Path,
+    archive: Option<&archive::Archive>,
+) -> Result<(), String> {
     let relative = path
         .strip_prefix(root)
         .map_err(|_| format!("source outside package: {}", path.display()))?;
@@ -150,6 +258,19 @@ fn check_source(root: &Path, path: &Path) -> Result<(), String> {
         ));
     }
     for parent in path.ancestors().take_while(|parent| *parent != root) {
+        if let Some(archive) = archive {
+            if parent != path
+                && archive
+                    .files
+                    .contains_key(&parent.strip_prefix(root).unwrap().join(MANIFEST))
+            {
+                return Err(format!(
+                    "source crosses a package boundary: {}",
+                    path.display()
+                ));
+            }
+            continue;
+        }
         if parent.is_symlink()
             || (parent != path
                 && parent
@@ -166,16 +287,29 @@ fn check_source(root: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Graph {
+type LoadArchive<'loader> = dyn FnMut(&str, &str) -> Result<Arc<[u8]>, String> + 'loader;
+
+struct Graph<'graph> {
+    root: &'graph Path,
+    frozen: bool,
+    load: &'graph mut LoadArchive<'graph>,
+    budget: archive::Budget,
     packages: BTreeMap<PathBuf, Package>,
     visiting: BTreeSet<PathBuf>,
     edges: usize,
 }
 
-impl Graph {
-    fn visit(&mut self, root: &Path, initial: Option<Manifest>) -> Result<usize, String> {
+impl Graph<'_> {
+    fn visit(
+        &mut self,
+        root: &Path,
+        initial: Option<Manifest>,
+        remote: Option<(&str, &str)>,
+    ) -> Result<usize, String> {
         if let Some(package) = self.packages.get(root) {
+            if package.archive.is_some() != remote.is_some() {
+                return Err("local and remote package roots overlap".into());
+            }
             return Ok(package.depth);
         }
         if !self.visiting.insert(root.to_owned()) {
@@ -186,10 +320,21 @@ impl Graph {
         {
             return Err("package graph exceeds 32 levels or 128 packages".into());
         }
+        let mut archive = None;
         let manifest = match initial {
             Some(manifest) => manifest,
             None => {
-                let manifest = Manifest::read(&root.join(MANIFEST))?;
+                let manifest = if let Some((url, hash)) = remote {
+                    let bytes = (self.load)(url, hash)?;
+                    let (contents, manifest) = self
+                        .budget
+                        .decode(&bytes, hash)
+                        .map_err(|err| format!("{url} ({hash}): {err}"))?;
+                    archive = Some(Arc::new(contents));
+                    manifest
+                } else {
+                    Manifest::read(&root.join(MANIFEST))?
+                };
                 if manifest.kind != PackageKind::Lib {
                     return Err(format!(
                         "{} is an app; dependencies must be libraries",
@@ -200,8 +345,15 @@ impl Graph {
             }
         };
         let entry = normalize_path(&root.join(&manifest.entry));
-        check_source(root, &entry)?;
-        if !entry.is_file() {
+        check_source(root, &entry, archive.as_deref())?;
+        if !archive.as_ref().map_or_else(
+            || entry.is_file(),
+            |contents| {
+                contents
+                    .files
+                    .contains_key(entry.strip_prefix(root).unwrap())
+            },
+        ) {
             return Err(format!("missing package entry: {}", entry.display()));
         }
         self.edges += manifest.dependencies.len();
@@ -211,9 +363,22 @@ impl Graph {
         let mut dependencies = BTreeMap::new();
         let mut depth = 0;
         for (alias, dependency) in manifest.dependencies {
-            let directory = normalize_path(&root.join(dependency.path));
+            let (directory, source) = match &dependency {
+                Dependency::Local { path } => {
+                    if self.frozen || remote.is_some() {
+                        return Err(format!(
+                            "@{alias}: path dependencies forbidden in remote or frozen packages"
+                        ));
+                    }
+                    (normalize_path(&root.join(path)), None)
+                }
+                Dependency::Remote { url, hash } => (
+                    self.root.join("vendor/sha256").join(archive::digest(hash)?),
+                    Some((url.as_str(), hash.as_str())),
+                ),
+            };
             let child_depth = self
-                .visit(&directory, None)
+                .visit(&directory, None, source)
                 .map_err(|err| format!("@{alias}: {err}"))?;
             depth = depth.max(child_depth + 1);
             if depth > MAX_DEPTH {
@@ -225,6 +390,8 @@ impl Graph {
         self.packages.insert(
             root.to_owned(),
             Package {
+                archive,
+                requires: manifest.requires,
                 entry,
                 dependencies,
                 depth,

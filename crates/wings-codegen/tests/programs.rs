@@ -3,9 +3,8 @@
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 
-use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{fs, path::PathBuf};
 
 use wings_abi::{HandlerKind, RecordSchema, ValueType};
 use wings_artifact::{BundleManifest, Manifest, direct_handler_symbol, library_name};
@@ -59,6 +58,7 @@ fn program() -> Program {
         list_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        capabilities: vec![],
         supervisor: None,
         external_actors: Vec::new(),
         name: "Counter".into(),

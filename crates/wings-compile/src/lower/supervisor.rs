@@ -358,6 +358,7 @@ pub(super) fn lower_supervisor(
     };
 
     let program = Program {
+        capabilities: vec![],
         records,
         list_schemas,
         external_actors: external_actors.to_vec(),
