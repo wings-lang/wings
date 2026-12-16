@@ -161,7 +161,10 @@ def check_pipeline(address):
     host, port = address.rsplit(":", 1)
     with socket.create_connection((host, int(port)), timeout=3) as client, client.makefile("rb") as reader:
         requests = [("/rooms/999/join", "[5]", 404), ("/rooms/2/join", "[", 400),
-                    ("/rooms/2/join", "[5]", 200), ("/rooms/2/members", "[]", 200)]
+                    ("/rooms/2/join", "[5]", 200), ("/rooms/2/members", "[]", 200),
+                    ("/rooms/999/members", "[]", 404), ("/rooms/999/members", "[", 404),
+                    ("/rooms/2/members", "[]x", 400), ("/rooms/2/members", " {} ", 200),
+                    ("/rooms/2/members", "", 200), ("/rooms/2/members", '{"args":[]}', 200)]
         client.sendall("".join(
             f"POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n"
             f"Content-Length: {len(body)}\r\n\r\n{body}" for path, body, _ in requests
@@ -172,8 +175,8 @@ def check_pipeline(address):
                 raise AssertionError(f"{path}: unexpected pipeline response: {line!r}")
             headers = dict(line.lower().split(b": ", 1) for line in iter(reader.readline, b"\r\n"))
             response = json.loads(reader.read(int(headers[b"content-length"])))
-        if response != {"reply": {"int_list": [5]}}:
-            raise AssertionError(f"pipeline lost the routed join: {response}")
+            if status == 200 and path.endswith("/members") and response != {"reply": {"int_list": [5]}}:
+                raise AssertionError(f"pipeline lost the routed join: {response}")
 
 
 def check_idle(compiler, vm, parent):

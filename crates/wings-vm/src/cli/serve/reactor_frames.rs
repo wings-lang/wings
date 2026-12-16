@@ -17,13 +17,16 @@ impl PendingResponse {
         let result = outcome.map_err(RpcError::Backpressure);
         bufs.out.clear();
         if let Some(route) = self.route.take() {
-            let next = result.and_then(|outcome| {
-                let entry = entry.ok_or(RpcError::HandlerFailed)?;
-                route.forward(outcome, entry, conn, adapter, handle, max_steps, bufs)
-            });
+            if self.request.reply_type() == ValueType::Pid {
+                let next = result.and_then(|outcome| {
+                    let entry = entry.ok_or(RpcError::HandlerFailed)?;
+                    route.forward(outcome, entry, conn, adapter, handle, max_steps, bufs)
+                });
+                conn.advance_read(route.body_len);
+                self.request = next?;
+                return Ok(false);
+            }
             conn.advance_read(route.body_len);
-            self.request = next?;
-            return Ok(false);
         }
         finish_rpc_outcome(
             adapter,
@@ -278,7 +281,7 @@ pub(super) fn dispatch_http_frame(
             match route.start(
                 entry,
                 path,
-                headers.content_length,
+                &unconsumed[header_end..total_len],
                 handle,
                 max_steps,
                 close_conn,
