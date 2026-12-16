@@ -63,6 +63,8 @@ python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14
 python3 scripts/benchmark_rooms.py --mode gateway --concurrency 14
 python3 scripts/benchmark_rooms.py --members 32 --concurrency 14 --workers 1
+python3 scripts/benchmark_rooms.py --workers 2 --reactors 1 --concurrency 14 --qps 50000 --repeat 3
+python3 scripts/benchmark_rooms.py --workers 2 --reactors 2 --concurrency 14 --qps 50000 --repeat 3
 python3 scripts/benchmark_rooms.py --concurrency 64 --route-messages 128
 python3 scripts/benchmark_rooms.py --concurrency 64 --rooms 8
 python3 scripts/benchmark_rooms.py --concurrency 14 --qps 5000 --spin-us 8 --seconds 30

@@ -127,7 +127,7 @@ fn serve(
     entry_instances: usize,
     http_route: Option<&str>,
     route_messages: Option<usize>,
-    listen: Option<cli_args::ListenEndpoint>,
+    listen: Option<cli_args::Network>,
     host_io: &[String],
     journal_dir: Option<&Path>,
 ) -> Result<(), String> {
@@ -191,7 +191,7 @@ fn serve(
             handle.grant_default_capability(capability);
         }
     };
-    let Some(endpoint) = listen else {
+    let Some(network) = listen else {
         let scheduler = Scheduler::new(&app_tenant, config)?;
         let handle = scheduler.handle();
         handle.register_modules(&modules)?;
@@ -220,7 +220,7 @@ fn serve(
     }
     grants(&handle);
     cli_serve::serve_network(
-        endpoint,
+        network,
         &app_tenant,
         entry_module,
         entry_instances,

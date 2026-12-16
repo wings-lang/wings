@@ -153,6 +153,7 @@ fn reactor_handles_64_concurrent_keepalive_http_connections_without_blocking() {
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::Http,
             listener,
+            1,
             &stop_reactor,
             None,
             &tenant_reactor,
@@ -240,6 +241,7 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::Http,
             listener,
+            2,
             &stop_reactor,
             None,
             &tenant_reactor,
@@ -388,6 +390,7 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::Tcp,
             tcp_listener,
+            4,
             &stop_tcp,
             None,
             &tenant_tcp,
@@ -563,6 +566,7 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::Http,
             listener,
+            2,
             &stop_reactor,
             None,
             &tenant_reactor,

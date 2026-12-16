@@ -1,7 +1,7 @@
 use std::sync::RwLock;
 
 use super::*;
-use cli::args::{ListenEndpoint, MAX_ENTRY_INSTANCES};
+use cli::args::{MAX_ENTRY_INSTANCES, Network};
 use wings_vm::{RestartPolicy, SchedulerRestartStatus};
 
 const POLICY: RestartPolicy = RestartPolicy::OnFailure {
@@ -63,7 +63,7 @@ impl ShardEntry<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn serve_network(
-    endpoint: ListenEndpoint,
+    network: Network,
     tenant: &ResourceAccount,
     module: &ScalarModule,
     instances: usize,
@@ -73,10 +73,6 @@ pub fn serve_network(
     supervisor: &mut SchedulerSupervisor,
     max_steps: u64,
 ) -> Result<(), String> {
-    let (protocol, addr) = match endpoint {
-        ListenEndpoint::Tcp(addr) => (ServeProtocol::Tcp, addr),
-        ListenEndpoint::Http(addr) => (ServeProtocol::Http, addr),
-    };
     let mut storage: [EntrySlot; MAX_ENTRY_INSTANCES] = Default::default();
     let slots = &mut storage[..instances];
     for slot in slots.iter_mut() {
@@ -92,5 +88,5 @@ pub fn serve_network(
         slots,
         current: &slots[0],
     };
-    reactor_pool::serve_reactor(protocol, addr, tenant, entry, supervisor, max_steps)
+    reactor_pool::serve_reactor(network, tenant, entry, supervisor, max_steps)
 }

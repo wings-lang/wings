@@ -10,7 +10,9 @@ class RoomsBenchmark(unittest.TestCase):
     def test_modes_reject_inapplicable_options_and_unbounded_load(self):
         args = rooms.parse_args(['--mode', 'entry', '--spin-us', '0', '--workers', '1'])
         self.assertEqual((args.binary.name, args.spin_us, args.workers), ('room-entry', 0, 1))
+        self.assertEqual(rooms.parse_args(['--workers', '4', '--reactors', '2']).reactors, 2)
         for flags in ['--mode entry --rooms 8', '--mode entry --route-messages 4',
+                      '--mode node --reactors 1', '--reactors 0', '--workers 1 --reactors 2',
                       '--mode node --spin-us 0', '--mode node --workers 1', '--workers 17',
                       '--qps 0', '--seconds 61', '--repeat 11', '--concurrency 65']:
             with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
