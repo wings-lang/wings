@@ -2370,13 +2370,13 @@ fn lifo_slot_prioritizes_woken_peer_and_bounds_fifo_starvation() {
     // - 4th pop is forced to FIFO (pids[0]) by MAX_LIFO_STREAK = 3,
     // - 5th pop resumes LIFO (pids[4]).
     queues.push_deferred(0, mailboxes[0].clone());
-    queues.enqueue_request_pushed(mailboxes[1].clone());
+    queues.enqueue_request_pushed(mailboxes[1].clone(), None);
     assert_eq!(queues.pop_ready_slot(0), Some(pids[1].slot as usize));
     queues.enqueue_lifo_pushed(0, mailboxes[2].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[2].slot as usize));
     queues.enqueue_lifo_pushed(0, mailboxes[3].clone());
     assert_eq!(queues.pop_ready_slot(0), Some(pids[3].slot as usize));
-    queues.enqueue_request_pushed(mailboxes[4].clone());
+    queues.enqueue_request_pushed(mailboxes[4].clone(), None);
     assert_eq!(queues.pop_ready_slot(0), Some(pids[0].slot as usize));
     assert_eq!(queues.pop_ready_slot(0), Some(pids[4].slot as usize));
     assert_eq!(queues.pop_ready_slot(0), None);
@@ -2390,7 +2390,7 @@ fn lifo_slot_prioritizes_woken_peer_and_bounds_fifo_starvation() {
 
     queues.push_deferred(0, mailboxes[0].clone());
     queues.enqueue_lifo_pushed(0, mailboxes[1].clone());
-    queues.enqueue_request_pushed(mailboxes[2].clone());
+    queues.enqueue_request_pushed(mailboxes[2].clone(), None);
     for index in [1, 0, 2] {
         assert_eq!(queues.pop_ready_slot(0), Some(pids[index].slot as usize));
     }
