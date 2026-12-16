@@ -19,8 +19,16 @@ const DEADLINE_SHIFT: u32 = 2;
 const PACKED_DEADLINE_MAX: u64 = u64::MAX >> DEADLINE_SHIFT;
 
 struct State {
-    startup: Option<Result<(), &'static str>>,
+    startup: Option<Result<usize, &'static str>>,
     stopped: bool,
+}
+
+pub(crate) fn stack_limit(page_bytes: usize) -> usize {
+    if cfg!(target_os = "linux") {
+        4 * TIMER_STACK_BYTES
+    } else {
+        TIMER_STACK_BYTES + 2 * page_bytes
+    }
 }
 
 fn offset_ns(base: Instant, target: Instant) -> u64 {

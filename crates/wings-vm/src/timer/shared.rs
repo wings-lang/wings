@@ -17,7 +17,7 @@ pub(super) struct SharedControl {
 pub(crate) struct SharedDeadlineTimer {
     thread: Option<JoinHandle<()>>,
     pub(super) control: Arc<SharedControl>,
-    _charge: Reservation,
+    charge: Reservation,
 }
 
 pub(crate) struct SharedTimerHandle {
@@ -32,13 +32,13 @@ pub(crate) struct SharedTimerHandle {
 
 impl SharedDeadlineTimer {
     pub(crate) fn new(tenant: &ResourceAccount, workers: usize) -> Result<Self, String> {
-        Self::new_with_stack_check(tenant, workers, crate::native_stack::check_current)
+        Self::new_with_stack_check(tenant, workers, crate::native_stack::measured_current)
     }
 
     fn new_with_stack_check(
         tenant: &ResourceAccount,
         workers: usize,
-        stack_check: impl FnOnce(usize) -> Result<(), &'static str> + Send + 'static,
+        stack_check: impl FnOnce(usize) -> Result<usize, &'static str> + Send + 'static,
     ) -> Result<Self, String> {
         let page_bytes = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .map_err(|_| "failed to query timer OS page size")?;
@@ -48,10 +48,25 @@ impl SharedDeadlineTimer {
         let slots_bytes = workers
             .checked_mul(std::mem::size_of::<SharedWorkerSlot>())
             .ok_or("shared timer slot charge overflow")?;
-        let charge = tenant.reserve(Resources {
-            bytes: (TIMER_STACK_BYTES + 2 * page_bytes + TIMER_CONTROL_BYTES + slots_bytes) as u64,
+        let overhead = slots_bytes
+            .checked_add(TIMER_CONTROL_BYTES)
+            .ok_or("shared timer charge overflow")?;
+        let requested = TIMER_STACK_BYTES + 2 * page_bytes;
+        let mut stack_bytes = stack_limit(page_bytes);
+        let mut charge = tenant.reserve(Resources {
+            bytes: overhead
+                .checked_add(requested)
+                .ok_or("shared timer charge overflow")? as u64,
             ..Resources::default()
         })?;
+        if cfg!(target_os = "linux") {
+            let maximum = overhead
+                .checked_add(stack_bytes + 2 * page_bytes)
+                .ok_or("shared timer charge overflow")?;
+            if charge.resize_bytes(maximum as u64).is_err() {
+                stack_bytes = requested;
+            }
+        }
         let mut slots = Vec::new();
         slots
             .try_reserve_exact(workers)
@@ -73,7 +88,6 @@ impl SharedDeadlineTimer {
             changed: crate::native_sync::condvar(),
         });
         let shared = control.clone();
-        let stack_bytes = TIMER_STACK_BYTES + 2 * page_bytes;
         let thread = thread::Builder::new()
             .name("wings-deadline-shared".into())
             .stack_size(TIMER_STACK_BYTES)
@@ -91,10 +105,10 @@ impl SharedDeadlineTimer {
                 }
             })
             .map_err(|error| format!("failed to create shared scheduler timer: {error}"))?;
-        let timer = Self {
+        let mut timer = Self {
             thread: Some(thread),
             control,
-            _charge: charge,
+            charge,
         };
         let status = {
             let mut state = timer
@@ -113,7 +127,10 @@ impl SharedDeadlineTimer {
                     .unwrap_or_else(|error| error.into_inner());
             }
         };
-        status?;
+        let usable = status?;
+        timer
+            .charge
+            .shrink_bytes((overhead + usable.max(TIMER_STACK_BYTES) + 2 * page_bytes) as u64);
         Ok(timer)
     }
 
@@ -346,5 +363,65 @@ fn run_shared(control: Arc<SharedControl>) {
             );
             control.sleeping_until_ns.store(0, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timer_bytes(stack: usize) -> u64 {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        (TIMER_CONTROL_BYTES + size_of::<SharedWorkerSlot>() + 2 * page + stack) as u64
+    }
+
+    #[test]
+    fn startup_reserves_the_stack_bound_and_refunds_unused_bytes() {
+        let usable = if cfg!(target_os = "linux") {
+            512 << 10
+        } else {
+            TIMER_STACK_BYTES
+        };
+        let vm = ResourceAccount::vm(Resources {
+            bytes: 2 << 20,
+            ..Resources::default()
+        });
+        let tenant = vm.tenant(vm.limit()).unwrap();
+        let account = tenant.clone();
+        let timer = SharedDeadlineTimer::new_with_stack_check(&tenant, 1, move |maximum| {
+            if maximum < usable || account.used().bytes < timer_bytes(usable) {
+                return Err("timer stack not reserved before startup");
+            }
+            Ok(usable)
+        })
+        .unwrap();
+        assert_eq!(vm.used().bytes, timer_bytes(usable));
+        drop(timer);
+        assert_eq!(vm.used(), Resources::default());
+    }
+
+    #[test]
+    fn tight_quota_rejects_oversized_stacks_and_admits_requested_size() {
+        let bound = timer_bytes(TIMER_STACK_BYTES);
+        let vm = ResourceAccount::vm(Resources {
+            bytes: bound,
+            ..Resources::default()
+        });
+        let tenant = vm.tenant(vm.limit()).unwrap();
+        let rejected = SharedDeadlineTimer::new_with_stack_check(&tenant, 1, |maximum| {
+            if maximum < 512 << 10 {
+                Err("oversized stack")
+            } else {
+                Ok(512 << 10)
+            }
+        });
+        assert!(matches!(rejected, Err(ref reason) if reason == "oversized stack"));
+        assert_eq!(vm.used(), Resources::default());
+        let timer =
+            SharedDeadlineTimer::new_with_stack_check(&tenant, 1, |_| Ok(TIMER_STACK_BYTES))
+                .unwrap();
+        assert_eq!(vm.used().bytes, bound);
+        drop(timer);
+        assert_eq!(vm.used(), Resources::default());
     }
 }
