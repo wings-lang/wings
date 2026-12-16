@@ -105,6 +105,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let name = self.name();
         let parameters = self.parameter_list();
         self.expect(TokenKind::LeftBrace, "expected '{' after actor name");
+        let mut native = Vec::new();
         let mut states = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
@@ -116,6 +117,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         ) && !self.is_supervisor_start()
         {
             match self.current().kind {
+                TokenKind::Identifier if self.current_text() == "native" => {
+                    native.push(self.native_library());
+                }
                 TokenKind::Struct => structs.push(self.struct_decl()),
                 TokenKind::Enum => enums.push(self.enum_decl()),
                 TokenKind::State => states.push(self.state()),
@@ -143,6 +147,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         Actor {
             is_pub: false,
             name,
+            native,
             parameters,
             structs,
             enums,

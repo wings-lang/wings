@@ -50,6 +50,38 @@ actor Agent {
 
 Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可以直接调用 `handle.submit_async_io(pid, callback, capability, payload, timeout, max_steps)` 提交任务，返回编码后的请求能力值。注册不等于授权：Actor 调用未注册或未授权的能力会在提交边界以 `HostcallRejected` 失败，且不会投递完成消息。
 
+## 原生函数与外部进程端口
+
+在 Actor 内用 `native 别名(链接库, 头文件名)` 绑定可信系统库。下面的声明使用 `<math.h>` 和 `-lm`。包须在 `wings.json` 写入 `"requires": ["native.numbers"]`。只有实际调用的别名才会参与链接。别名、库名、头文件名（不含 `.h`）和符号必须是以字母开头的简单 ASCII 标识符。应用内同名别名的声明必须一致。
+
+```wings
+actor Calculator {
+  native numbers(m, math) {
+    fn power(float, float) -> float = pow
+  }
+  state result = "idle"
+  on start { native_async(numbers::power(2.0, 3.0), 5s, then: done); }
+  on reply done(id: req, reply: Reply<bytes>) {
+    result = match reply { Reply::Ok(data) => data.to_str(), _ => "failed" }
+  }
+  on status -> str => result
+}
+```
+
+运行双库示例：`wings run examples/native.wings -- --native numbers --native strings`。发送 `{"message":"start","args":[]}`，再用 `{"message":"status","args":[]}` 轮询，完成后返回 `5`。构建机需要宿主 C 编译器、开发头文件和可链接的库。部署目录产物时一并复制生成的 `native-port`。`build-exe` 将入口链接进可执行文件并启动自身的另一个进程。目标机仍须提供所需系统动态库。
+
+| 声明 | 含义 |
+|---|---|
+| `int`、`i32`、`float`、`str`、`bytes` | Wings 实参：64 位有符号整数、检查范围的 32 位有符号整数、有限双精度浮点数、不含 NUL 的 UTF-8 字符串、原始缓冲区。缓冲区仅在调用期间有效。 |
+| `len`、`config`、`nil`、`constant<NAME>` | 隐式参数：前一个字符串或缓冲区的字节数、`--native alias=value` 传入的部署文本（省略时为空）、空指针或头文件常量。配置在进程参数中可见，不要放入密钥。 |
+| `resource<T>`、`out<T>`、`borrow<T>`、`take<T>` | 每个 C 类型声明一个初始为空的指针槽。可传出地址初始化、借用已有指针，或在释放调用中取走指针。裸指针不进入 Wings，生命周期和释放操作由包作者声明。 |
+| `tail` | 给字符串解析函数传入 `const char **` 结束指针。有非空白残余时调用失败并关闭会话。 |
+| 返回值 | `Reply<bytes>` 携带八字节大端 `int`、十进制文本 `float`、去掉终止符的 `str`、用同一组非消耗性参数调用长度函数得到的 `bytes<size_fn>`，或 `void` 的空载荷。 |
+
+已有可信程序可声明 `port.echo`，调用 `hostcall_async("port.echo", payload, 5s, then: done)`，并授权 `--port echo=/绝对路径/程序`。不经过 shell，子进程通过标准输入输出收发帧，每帧为四字节无符号大端长度加最多 64 KiB 数据。生成的原生调用也受此限制，编码开销计入上限。
+
+端口使用异步驱动池，每个 Actor 的每个别名按需启动独立子进程。同一子进程应串行调用，并发调用可能失败。交换中断、帧异常或连接断开时丢弃会话，失败后需重新打开资源。取消不能撤销已提交的副作用。Actor 退出会释放会话。每项注册最多 32 个子进程，每个子进程在 Actor 账本预留 2 MiB；这不是操作系统内存上限。只构建和运行可信代码：编译器校验声明，不保证外部 ABI 正确或行为安全，子进程也不是安全沙箱。暂不支持通用回调、任意指针运算或自定义编译参数。
+
 ## 内置 `io.http` 能力
 
 `io.http` 是一个有界的纯 HTTP/1.1 客户端；CLI 在 `serve` 传入 `--host-io io.http` 时将其注册到异步驱动池。Rust 宿主可以用 `register_async_capability(Arc::new(HttpIoCapability))` 加授权手动接线。载荷与响应均为规范化 JSON 文本：

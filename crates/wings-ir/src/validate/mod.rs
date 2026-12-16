@@ -10,6 +10,16 @@ use super::*;
 
 impl Program {
     pub fn validate(&self) -> Result<(), String> {
+        for library in &self.native {
+            library.validate()?;
+        }
+        for (name, asynchronous) in &self.capabilities {
+            if let Some(alias) = name.strip_prefix("native.") {
+                if !asynchronous || !self.native.iter().any(|library| library.name == alias) {
+                    return Err("native capability requires an async binding".into());
+                }
+            }
+        }
         wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
         let bad_type = |ty: ValueType| {
             matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())

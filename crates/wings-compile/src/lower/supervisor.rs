@@ -358,6 +358,7 @@ pub(super) fn lower_supervisor(
     };
 
     let program = Program {
+        native: vec![],
         capabilities: vec![],
         records,
         list_schemas,

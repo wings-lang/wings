@@ -13,7 +13,8 @@ macro_rules! serve_usage {
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
-            " [--host-io io.http,clock.now_ms] [--journal-dir <directory>]"
+            " [--host-io io.http,clock.now_ms] [--journal-dir <directory>]",
+            " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
     };
 }
@@ -249,6 +250,16 @@ impl Startup {
                         if is_serve && journal_dir.is_none() && !option[1].is_empty() =>
                     {
                         journal_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
+                    }
+                    b"--native" | b"--port" if is_serve && host_io.len() < 16 => {
+                        let spec = std::str::from_utf8(option[1])
+                            .map_err(|_| "expected UTF-8 port configuration")?;
+                        let prefix = if option[0] == b"--native" {
+                            "native"
+                        } else {
+                            "port"
+                        };
+                        host_io.push(format!("{prefix}.{spec}"));
                     }
                     b"--host-io" if is_serve => {
                         let spec = std::str::from_utf8(option[1])

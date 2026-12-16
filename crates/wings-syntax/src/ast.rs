@@ -99,6 +99,7 @@ pub struct SupervisorChild {
 pub struct Actor {
     pub is_pub: bool,
     pub name: Name,
+    pub native: Vec<NativeLibrary>,
     pub parameters: Vec<Parameter>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
@@ -106,6 +107,29 @@ pub struct Actor {
     pub handlers: Vec<Handler>,
     pub functions: Vec<Function>,
     pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeLibrary {
+    pub name: Name,
+    pub link: Name,
+    pub header: Name,
+    pub resources: Vec<Name>,
+    pub functions: Vec<NativeFunction>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeFunction {
+    pub name: Name,
+    pub parameters: Vec<NativeType>,
+    pub result: NativeType,
+    pub symbol: Name,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeType {
+    pub name: Name,
+    pub detail: Option<Name>,
 }
 
 #[derive(Clone, Debug)]
@@ -398,6 +422,7 @@ pub enum ExprKind {
         then_args: Vec<Expr>,
     },
     HostcallAsync {
+        native: bool,
         capability: Box<Expr>,
         payload: Box<Expr>,
         timeout: Box<Expr>,

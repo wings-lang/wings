@@ -62,16 +62,13 @@ pub fn build_exe(
             )
         })
         .map_err(|error| format!("write link inputs: {error}"))?;
-    let mut cc = PathBuf::from(env::var_os("CC").unwrap_or_else(|| "cc".into()));
-    if cc.is_relative() && cc.components().count() > 1 {
-        cc = std::path::absolute(cc).map_err(|error| format!("resolve CC: {error}"))?;
-    }
-    let mut link = Command::new(cc);
+    let mut link = host_cc()?;
     link.current_dir(directory)
         .arg(format!("-DMANIFEST_LENGTH={}", manifest.len()))
         .arg(format!("-DOBJECT_LENGTH={}", object.len()))
         .args(["-o", "application", "main.c", "app.S"])
         .arg(runtime);
+    super::native::link_port(programs, directory, &mut link)?;
     #[cfg(target_os = "macos")]
     link.arg("-Wl,-dead_strip");
     #[cfg(all(target_os = "macos", not(debug_assertions)))]
@@ -99,4 +96,12 @@ pub fn build_exe(
     }
     fs::hard_link(directory.join("application"), output)
         .map_err(|error| format!("create executable {}: {error}", output.display()))
+}
+
+pub(super) fn host_cc() -> Result<Command, String> {
+    let mut cc = PathBuf::from(env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    if cc.is_relative() && cc.components().count() > 1 {
+        cc = std::path::absolute(cc).map_err(|error| format!("resolve CC: {error}"))?;
+    }
+    Ok(Command::new(cc))
 }

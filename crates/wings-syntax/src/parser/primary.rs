@@ -490,8 +490,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         }
                     }
                 } else if self.at(TokenKind::LeftParen) && !self.line_break() {
-                    if callee.text == "hostcall_async" {
-                        return self.hostcall_async_call(start);
+                    if matches!(callee.text.as_str(), "hostcall_async" | "native_async") {
+                        return self.hostcall_async_call(start, callee.text == "native_async");
                     }
                     let (arguments, close) = self.arguments();
                     span = Span::new(start, close.end);

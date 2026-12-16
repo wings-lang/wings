@@ -22,6 +22,7 @@ mod model;
 pub mod module;
 mod module_support;
 mod names;
+mod native;
 mod pattern;
 pub mod project;
 mod source_map;
@@ -158,6 +159,7 @@ fn analyze_parsed_with_context(
         reply_expr_types: HashMap::new(),
         current_actor: String::new(),
         capabilities: Default::default(),
+        native: Default::default(),
         functions: HashMap::new(),
         current_call_targets: Vec::new(),
         handlers: HashMap::new(),
@@ -424,6 +426,7 @@ fn analyze_parsed_with_context(
             })
             .collect();
         actor_tables.push(ActorTables {
+            native: Vec::new(),
             capabilities: Default::default(),
             init_parameters: init_params,
             structs,
@@ -490,6 +493,7 @@ fn analyze_parsed_with_context(
         actor_states.push(resolved_states);
 
         checker.capabilities.clear();
+        actor_tables[actor_index].native = checker.check_native_libraries(&actor.native);
         checker.check_actor_handlers(actor, handler_types, &state_scope);
         actor_tables[actor_index].capabilities = std::mem::take(&mut checker.capabilities);
     }
@@ -573,6 +577,7 @@ struct Checker {
     reply_expr_types: HashMap<(SourceId, Span), Type>,
     current_actor: String,
     capabilities: std::collections::BTreeMap<(String, bool), Span>,
+    native: HashMap<(String, String), Vec<Type>>,
     functions: HashMap<String, (usize, usize)>,
     current_call_targets: Vec<usize>,
     handlers: HashMap<String, usize>,

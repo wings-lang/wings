@@ -41,12 +41,11 @@ fn int(operation: Operation) -> Instruction {
     instruction(ValueType::Int, operation)
 }
 fn unit_function() -> Function {
-    let instructions = vec![
-        int(Operation::Constant(0)),
-        instruction(ValueType::Unit, Operation::Constant(0)),
-    ];
     Function {
-        instructions,
+        instructions: vec![
+            int(Operation::Constant(0)),
+            instruction(ValueType::Unit, Operation::Constant(0)),
+        ],
         state: 0,
         reply: 1,
     }
@@ -58,6 +57,7 @@ fn program() -> Program {
         list_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        native: vec![],
         capabilities: vec![],
         supervisor: None,
         external_actors: Vec::new(),

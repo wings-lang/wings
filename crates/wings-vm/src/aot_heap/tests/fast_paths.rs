@@ -4,6 +4,26 @@ use std::sync::atomic::AtomicU32;
 use wings_abi::{HEAP_CONCAT_BYTES, HEAP_MAP_CONTAINS, HEAP_MAP_EMPTY, HEAP_MAP_GET, HEAP_MAP_SET};
 
 #[test]
+fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limits);
+    let account = vm.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new(&account, 8).unwrap();
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx = context(&mut heap, &flag);
+    ctx.slow_path = Some(resume_one_step);
+    let text = format!("\"{}中文\"", "a".repeat(254));
+    let encoded = unsafe { strings::allocate_short_string(&mut ctx, text.as_bytes()) }.unwrap();
+    let reference = heap.heap.import_reference(encoded).unwrap();
+    assert_eq!(
+        heap.heap.string_view(reference).unwrap(),
+        (text.as_bytes(), text.chars().count())
+    );
+}
+#[test]
 fn json_payload_survives_collection_between_text_and_optional_record() {
     use wings_abi::{HEAP_JSON_PARSE, RecordSchema, ValueType};
 

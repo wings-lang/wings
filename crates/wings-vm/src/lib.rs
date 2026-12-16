@@ -35,6 +35,7 @@ mod module_path;
 mod native_memory;
 mod native_stack;
 mod native_sync;
+mod port;
 mod preemption;
 mod record_reply;
 mod reply;

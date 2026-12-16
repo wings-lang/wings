@@ -18,6 +18,10 @@ impl SchedulerPid {
 }
 
 impl SchedulerHandle {
+    pub(crate) fn register_port(&self, config: crate::port::PortConfig) -> Result<(), String> {
+        self.shared.async_driver.register_port(config)
+    }
+
     pub fn validate_capabilities(&self, module: &ScalarModule) -> Result<(), String> {
         self.shared.module_grant(module).map(drop)
     }

@@ -241,13 +241,18 @@ impl Lowerer<'_> {
                 }
             }
             ExprKind::HostcallAsync {
+                native,
                 capability,
                 payload,
                 timeout,
                 then,
             } => {
                 let cap_reg = self.expression(capability)?;
-                let payload_reg = self.expression(payload)?;
+                let payload_reg = if *native {
+                    self.native_payload(payload)?
+                } else {
+                    self.expression(payload)?
+                };
                 let timeout_reg = self.expression(timeout)?;
                 let callback = *self
                     .handlers
@@ -264,5 +269,54 @@ impl Lowerer<'_> {
             }
             _ => unreachable!("non-effect expression passed to lower_effect_expr"),
         }
+    }
+
+    fn native_payload(&mut self, payload: &Expr) -> Result<Register, String> {
+        let ExprKind::StaticCall {
+            method, arguments, ..
+        } = &payload.kind
+        else {
+            return Err("expected a native call".into());
+        };
+        let mut frame = self.push(
+            ValueType::BytesRef,
+            Operation::BytesLiteral(format!("{}\0", method.text).into_bytes()),
+        )?;
+        for argument in arguments {
+            let value = self.expression(argument)?;
+            let encoded = match self.instructions[value].ty {
+                ValueType::Int => {
+                    let bytes = self.native_integer(value)?;
+                    frame = self.push(ValueType::BytesRef, Operation::ConcatBytes(frame, bytes))?;
+                    continue;
+                }
+                ValueType::Float => {
+                    let json = self.push(ValueType::JsonRef, Operation::JsonFloat(value))?;
+                    let text = self.push(ValueType::StringRef, Operation::JsonRender(json))?;
+                    self.push(ValueType::BytesRef, Operation::StringBytes(text))?
+                }
+                ValueType::StringRef => {
+                    self.push(ValueType::BytesRef, Operation::StringBytes(value))?
+                }
+                ValueType::BytesRef => value,
+                _ => return Err("invalid native argument type".into()),
+            };
+            let len = self.push(ValueType::Int, Operation::BytesLen(encoded))?;
+            let length = self.native_integer(len)?;
+            frame = self.push(ValueType::BytesRef, Operation::ConcatBytes(frame, length))?;
+            frame = self.push(ValueType::BytesRef, Operation::ConcatBytes(frame, encoded))?;
+            let nul = self.push(ValueType::BytesRef, Operation::BytesLiteral(vec![0]))?;
+            frame = self.push(ValueType::BytesRef, Operation::ConcatBytes(frame, nul))?;
+        }
+        Ok(frame)
+    }
+
+    fn native_integer(&mut self, value: Register) -> Result<Register, String> {
+        let empty = self.push(ValueType::BytesRef, Operation::BytesLiteral(vec![0; 8]))?;
+        let offset = self.push(ValueType::Int, Operation::Constant(0))?;
+        self.push(
+            ValueType::BytesRef,
+            Operation::ReplaceI64Be([empty, offset, value]),
+        )
     }
 }

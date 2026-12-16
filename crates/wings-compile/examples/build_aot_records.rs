@@ -45,6 +45,7 @@ fn main() {
         state: ValueType::Int,
         init_parameters: Vec::new(),
         init_source_parameters: None,
+        native: vec![],
         capabilities: vec![],
         supervisor: None,
         functions: Vec::new(),

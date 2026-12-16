@@ -1,0 +1,29 @@
+actor Native {
+  native numbers(m, math) {
+    fn power(float, float) -> float = pow
+  }
+  native strings(c, string) {
+    fn length(str) -> int = strlen
+  }
+
+  state result = 0
+
+  on start {
+    native_async(numbers::power(2.0, 3.0), 5s, then: powered);
+  }
+
+  on reply powered(id: req, response: Reply<bytes>) {
+    let Reply::Ok(value) = response else { result = -1; return }
+    if value.to_str() != "8" { result = -2; return }
+    native_async(strings::length("hello"), 5s, then: counted);
+  }
+
+  on reply counted(id: req, response: Reply<bytes>) {
+    result = match response {
+      Reply::Ok(value) => value.i64_at(0)
+      _ => -3
+    }
+  }
+
+  on status -> int => result
+}

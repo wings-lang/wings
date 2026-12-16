@@ -373,6 +373,7 @@ impl Shared {
             delivering: false,
             owner_retired: false,
             completion: Some(Completion {
+                io_cancel: None,
                 owner_account: owner_account.clone(),
                 handler: callback.clone(),
                 max_steps: budget,
