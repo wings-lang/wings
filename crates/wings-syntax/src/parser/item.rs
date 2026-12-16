@@ -1,5 +1,5 @@
 use super::*;
-use crate::ast::HandlerKind;
+use crate::ast::{HandlerKind, ImportItem};
 
 const MAX_TYPE_DEPTH: usize = 64;
 const MAX_LIST_TYPE_DEPTH: usize = 16;
@@ -44,8 +44,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    pub(super) fn import_decl(&mut self) -> ImportDecl {
-        let start = self.bump().start; // 'import'
+    pub(super) fn import_decl(&mut self, public: Option<usize>) -> ImportDecl {
+        let start = public.unwrap_or(self.bump().start);
         let (path, path_span) = if self.at(TokenKind::String) {
             let span = self.bump();
             match crate::string::decode(&self.text[span.start..span.end]) {
@@ -68,7 +68,14 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 continue;
             }
             let prev = self.cursor;
-            items.push(self.name());
+            let name = self.name();
+            let alias = if self.at(TokenKind::Identifier) && self.current_text() == "as" {
+                self.bump();
+                Some(self.name())
+            } else {
+                None
+            };
+            items.push(ImportItem { name, alias });
             if self.at(TokenKind::Comma) {
                 self.bump();
             } else if !self.at(TokenKind::RightBrace) && !self.line_break() {
@@ -85,6 +92,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             self.error_at("import list cannot be empty", Span::new(start, end));
         }
         ImportDecl {
+            is_pub: public.is_some(),
             path,
             path_span,
             items,

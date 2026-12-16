@@ -52,10 +52,18 @@ pub fn build(program: &Program, directory: &Path) -> Result<(), String> {
     build_with_frame_limit(program, directory, MAX_SCALAR_FRAME_BYTES)
 }
 
+#[derive(Default)]
+pub struct BundleOptions<'app> {
+    pub start: Option<&'app str>,
+    pub exports: &'app [(String, String)],
+    pub pid_replies: Vec<(&'app str, &'app str, &'app str)>,
+}
+
 fn compile_app(
     programs: &[Program],
-    start: Option<&str>,
+    options: BundleOptions<'_>,
 ) -> Result<(ObjectBuffer, Vec<u8>), String> {
+    let start = options.start;
     if programs.is_empty() || programs.len() > wings_artifact::MAX_BUNDLE_ACTORS {
         return Err("application bundle requires 1..=32 actors".into());
     }
@@ -72,11 +80,27 @@ fn compile_app(
         .or_else(|| manifests.last().filter(|_| start.is_none()))
         .map(|m| m.process.clone())
         .ok_or_else(|| "start actor not found in application bundle".to_string())?;
+    let mut exports = options.exports.to_vec();
+    if !exports
+        .iter()
+        .any(|(name, actor)| *name == entry && *actor == entry)
+    {
+        exports.push((entry.clone(), entry.clone()));
+    }
+    exports.sort();
+    let pid_targets = options
+        .pid_replies
+        .into_iter()
+        .filter(|(owner, _, _)| *owner == entry)
+        .map(|(_, handler, target)| (handler.to_owned(), target.to_owned()))
+        .collect();
     let bundle_bytes = BundleManifest {
         format: BUNDLE_FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
         entry,
+        exports,
+        pid_targets,
         actors: manifests,
     }
     .encode()?;
@@ -86,9 +110,9 @@ fn compile_app(
 pub fn build_app(
     programs: &[Program],
     directory: &Path,
-    start: Option<&str>,
+    options: Option<BundleOptions<'_>>,
 ) -> Result<(), String> {
-    let (bytes, bundle_bytes) = compile_app(programs, start)?;
+    let (bytes, bundle_bytes) = compile_app(programs, options.unwrap_or_default())?;
     fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;

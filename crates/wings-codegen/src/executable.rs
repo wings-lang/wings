@@ -36,7 +36,7 @@ pub fn build_exe(
     programs: &[Program],
     output: &Path,
     runtime: &Path,
-    start: Option<&str>,
+    options: super::BundleOptions<'_>,
 ) -> Result<(), String> {
     if output.symlink_metadata().is_ok() {
         return Err(format!("output already exists: {}", output.display()));
@@ -44,7 +44,7 @@ pub fn build_exe(
     let runtime = runtime
         .canonicalize()
         .map_err(|error| format!("open runtime archive {}: {error}", runtime.display()))?;
-    let (object, manifest) = super::compile_app(programs, start)?;
+    let (object, manifest) = super::compile_app(programs, options)?;
     let object = object.as_ref();
     if object.len() as u64 > MAX_LIBRARY_BYTES {
         return Err("module object exceeds 64 MiB".into());

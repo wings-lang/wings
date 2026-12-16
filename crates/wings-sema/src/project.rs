@@ -1,6 +1,6 @@
 mod manifest;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::module_support::resolve_import_path;
@@ -78,6 +78,44 @@ impl Project {
             target: Some(target),
             packages: graph.packages,
         })
+    }
+
+    pub(crate) fn library_entries(&self) -> impl Iterator<Item = &Path> {
+        self.packages
+            .values()
+            .map(|package| package.entry.as_path())
+            .filter(|entry| {
+                !matches!(self.target, Some(Target::App(_)))
+                    || Some(*entry) != self.entry.as_deref()
+            })
+    }
+
+    pub(crate) fn package_keys(&self) -> BTreeMap<&Path, Vec<&str>> {
+        let mut keys = BTreeMap::new();
+        let Some(entry) = self.entry.as_deref() else {
+            return keys;
+        };
+        let by_entry: BTreeMap<_, _> = self
+            .packages
+            .iter()
+            .map(|(root, package)| (package.entry.as_path(), (root.as_path(), package)))
+            .collect();
+        let mut queue = VecDeque::from([(entry, Vec::new())]);
+        while let Some((entry, aliases)) = queue.pop_front() {
+            let Some(&(root, package)) = by_entry.get(entry) else {
+                continue;
+            };
+            if keys.contains_key(root) {
+                continue;
+            }
+            for (alias, child) in &package.dependencies {
+                let mut path = aliases.clone();
+                path.push(alias.as_str());
+                queue.push_back((child, path));
+            }
+            keys.insert(root, aliases);
+        }
+        keys
     }
 
     pub(crate) fn resolve(&self, from: &Path, spec: &str) -> Result<PathBuf, String> {

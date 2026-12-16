@@ -4,7 +4,8 @@ use wings_syntax::ast::Program;
 use super::{Checker, TypeDeclKind};
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ProgramSources {
+pub struct ProgramSources {
+    pub(crate) order: std::collections::HashMap<SourceId, usize>,
     pub consts: Vec<SourceId>,
     pub type_aliases: Vec<SourceId>,
     pub structs: Vec<SourceId>,
@@ -18,6 +19,7 @@ pub(crate) struct ProgramSources {
 impl ProgramSources {
     pub fn local(program: &Program, source: SourceId) -> Self {
         Self {
+            order: Default::default(),
             consts: vec![source; program.consts.len()],
             type_aliases: vec![source; program.type_aliases.len()],
             structs: vec![source; program.structs.len()],

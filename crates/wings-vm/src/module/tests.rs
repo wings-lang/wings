@@ -143,6 +143,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: entry,
             entries: vec![entry as ScalarEntry].into_boxed_slice(),
@@ -256,6 +257,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: entry,
             entries: vec![entry as ScalarEntry].into_boxed_slice(),
@@ -361,6 +363,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
     }
     let module = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest: Manifest {
                 format: wings_artifact::FORMAT_VERSION,
                 abi: wings_abi::SCALAR_ABI_VERSION,

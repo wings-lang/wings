@@ -24,7 +24,7 @@ impl Checker {
                     self.require(&actual, &expected, expr.span);
                     if let Type::List(ref elem) = expected {
                         self.list_elem_types
-                            .insert((expr.span.start, expr.span.end), elem.as_ref().clone());
+                            .insert((self.source_id(), expr.span), elem.as_ref().clone());
                     }
                 }
                 None => {
@@ -192,7 +192,7 @@ impl Checker {
                     let elem_ty = match &list_ty {
                         Type::List(elem) => {
                             self.list_elem_types
-                                .insert((list.span.start, list.span.end), elem.as_ref().clone());
+                                .insert((self.source_id(), list.span), elem.as_ref().clone());
                             elem.as_ref().clone()
                         }
                         Type::EmptyList | Type::Unknown => Type::Unknown,
@@ -244,7 +244,7 @@ impl Checker {
                     let (key_ty, val_ty) = match &map_ty {
                         Type::Map(k, v) => {
                             self.map_types.insert(
-                                (map.span.start, map.span.end),
+                                (self.source_id(), map.span),
                                 (k.as_ref().clone(), v.as_ref().clone()),
                             );
                             (k.as_ref().clone(), v.as_ref().clone())
@@ -300,10 +300,8 @@ impl Checker {
                         None => {
                             self.require(&actual, &target_ty, value.span);
                             if let Type::List(ref elem) = target_ty {
-                                self.list_elem_types.insert(
-                                    (value.span.start, value.span.end),
-                                    elem.as_ref().clone(),
-                                );
+                                self.list_elem_types
+                                    .insert((self.source_id(), value.span), elem.as_ref().clone());
                             }
                         }
                         Some(BinaryOperator::Add) => {
@@ -342,7 +340,7 @@ impl Checker {
                         self.require(&actual, &declared, value.span);
                         if let Type::List(ref elem) = declared {
                             self.list_elem_types
-                                .insert((value.span.start, value.span.end), elem.as_ref().clone());
+                                .insert((self.source_id(), value.span), elem.as_ref().clone());
                         }
                         declared
                     } else if actual == Type::Null {
@@ -371,7 +369,7 @@ impl Checker {
                     };
                     if matches!(bound_ty, Type::Optional(_)) {
                         self.optional_expr_types
-                            .insert((name.span.start, name.span.end), bound_ty.clone());
+                            .insert((self.source_id(), name.span), bound_ty.clone());
                     }
                     let before = self.symbols.len();
                     self.bind(

@@ -265,6 +265,8 @@ pub struct SupervisorSchema {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub sources: crate::ProgramSources,
+    pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,
     pub parsed: Parse,
     pub diagnostics: Vec<Diagnostic>,
@@ -275,19 +277,19 @@ pub struct Analysis {
     pub actor_tables: Vec<ActorTables>,
     pub supervisor_schemas: Vec<SupervisorSchema>,
     pub functions: Vec<FunctionSignature>,
-    pub target_actors: HashMap<(usize, usize), String>,
-    pub optional_expr_types: HashMap<(usize, usize), Type>,
-    pub list_elem_types: HashMap<(usize, usize), Type>,
-    pub map_types: HashMap<(usize, usize), (Type, Type)>,
+    pub target_actors: HashMap<(SourceId, Span), String>,
+    pub optional_expr_types: HashMap<(SourceId, Span), Type>,
+    pub list_elem_types: HashMap<(SourceId, Span), Type>,
+    pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
     pub const_values: HashMap<String, ConstValue>,
     /// Resolved `Reply<T>` inner types for constructor expressions whose own
     /// arguments cannot determine the payload type (`Reply::Failed` and the
     /// unit variants), keyed by the constructor expression span.
-    pub reply_inner_types: HashMap<(usize, usize), Type>,
+    pub reply_inner_types: HashMap<(SourceId, Span), Type>,
     /// Joined concrete `Reply<T>` types of expressions, mirroring
     /// `optional_expr_types`: lowering coerces every branch of `if`/`match`
     /// expressions into this single record schema.
-    pub reply_expr_types: HashMap<(usize, usize), Type>,
+    pub reply_expr_types: HashMap<(SourceId, Span), Type>,
 }
 
 impl Analysis {

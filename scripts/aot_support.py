@@ -53,7 +53,7 @@ def kill_group(child):
     return before_cleanup
 
 
-def command(arguments, text="", expected=0, timeout=30):
+def command(arguments, text="", expected=0, timeout=30, *, cwd=ROOT):
     arguments = [str(argument) for argument in arguments]
     started = time.monotonic()
     with subprocess.Popen(
@@ -62,7 +62,7 @@ def command(arguments, text="", expected=0, timeout=30):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        cwd=ROOT,
+        cwd=cwd,
         start_new_session=True,
         preexec_fn=limit_child,
     ) as child:

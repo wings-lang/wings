@@ -18,6 +18,8 @@ Direct HTTP serving validates `Host` against the accepted socket's local IP/port
 
 `--http-route lookup:Actor:handler,other` enables `POST /lookup/<integer>/<handler>`. For example, [Wings Rooms](../examples/rooms.md) uses `rooms:Room:join,leave,members`. A POST to `/rooms/42/join` with `[7]` calls `rooms(42)` on the entry actor, then `join(7)` on the resolved `Room`. The client receives the second reply directly. Other entry methods keep their normal paths.
 
+In a bundle, route targets are public names from the application entry file. The entry actor is exported automatically. To expose another actor, declare it with `pub` or use `pub import "./room" { Room }`. With `Room as ChatRoom`, use `ChatRoom` in the route. Ordinary imports do not expose a target. The lookup must return `pid<T>` or `pid<T>?` for the selected actor. A mismatch fails before the server listens. Rebuild older bundles and standalone binaries for bundle format 8.
+
 With multiple entries, `--http-route` requires `--http-partition first-int`. You can also use partitioning without PID routes. Set `--entry-instances N` with `N >= 2`. Each request selects entry `key.rem_euclid(N)`, even on a reused connection. For example, `-1` selects entry `N - 1`.
 
 - PID routes use the path key, not the target's arguments. In `/rooms/42/join` the key is `42`, not user `7`.

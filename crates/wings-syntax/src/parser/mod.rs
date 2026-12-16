@@ -40,10 +40,12 @@ pub fn parse(
     let mut program = Program::default();
     while !parser.at(TokenKind::Eof) {
         if parser.at(TokenKind::Import) {
-            program.imports.push(parser.import_decl());
+            program.imports.push(parser.import_decl(None));
         } else if parser.at(TokenKind::Pub) {
             let pub_start = parser.bump().start;
-            if parser.at(TokenKind::Actor) {
+            if parser.at(TokenKind::Import) {
+                program.imports.push(parser.import_decl(Some(pub_start)));
+            } else if parser.at(TokenKind::Actor) {
                 let mut actor = parser.actor();
                 actor.is_pub = true;
                 actor.span = Span::new(pub_start, actor.span.end);
@@ -80,7 +82,7 @@ pub fn parse(
                 program.supervisors.push(sup);
             } else {
                 parser.error(
-                    "expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn' after 'pub'",
+                    "expected 'import', 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn' after 'pub'",
                 );
             }
         } else if parser.at(TokenKind::Actor) {

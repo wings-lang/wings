@@ -102,7 +102,7 @@ impl Checker {
                     self.require(&actual, &decl, state.default.span);
                     if let Type::List(ref elem) = decl {
                         self.list_elem_types.insert(
-                            (state.default.span.start, state.default.span.end),
+                            (self.source_id(), state.default.span),
                             elem.as_ref().clone(),
                         );
                     }
@@ -199,7 +199,7 @@ impl Checker {
                 self.check_cross_actor_struct(&actor_name.text, expected, arg.span);
                 if let Type::List(ref elem) = *expected {
                     self.list_elem_types
-                        .insert((arg.span.start, arg.span.end), elem.as_ref().clone());
+                        .insert((self.source_id(), arg.span), elem.as_ref().clone());
                 }
             }
         }

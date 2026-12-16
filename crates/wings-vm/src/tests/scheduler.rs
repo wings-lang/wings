@@ -451,6 +451,7 @@ fn spinning_module() -> ScalarModule {
     entries.push(spin);
     ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: initialize,
             entries: entries.into_boxed_slice(),

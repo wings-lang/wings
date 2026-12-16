@@ -44,10 +44,8 @@ impl Checker {
                     .map(|arg| self.expression(arg, scope))
                     .collect();
                 if let Some(target_actor) = resolved_target {
-                    self.target_actors.insert(
-                        (expression.span.start, expression.span.end),
-                        target_actor.clone(),
-                    );
+                    self.target_actors
+                        .insert((self.source_id(), expression.span), target_actor.clone());
                     let msg_sym = if target_actor == self.current_actor {
                         self.handlers.get(&message.text).copied()
                     } else {
@@ -156,10 +154,8 @@ impl Checker {
                     .map(|arg| self.expression(arg, scope))
                     .collect();
                 if let Some(target_actor) = resolved_target {
-                    self.target_actors.insert(
-                        (expression.span.start, expression.span.end),
-                        target_actor.clone(),
-                    );
+                    self.target_actors
+                        .insert((self.source_id(), expression.span), target_actor.clone());
                     let msg_sym = if target_actor == self.current_actor {
                         self.handlers.get(&message.text).copied()
                     } else {
@@ -324,10 +320,8 @@ impl Checker {
 
                 let mut target_reply: Option<Type> = None;
                 if let Some(target_actor) = resolved_target {
-                    self.target_actors.insert(
-                        (expression.span.start, expression.span.end),
-                        target_actor.clone(),
-                    );
+                    self.target_actors
+                        .insert((self.source_id(), expression.span), target_actor.clone());
                     let msg_sym = if target_actor == self.current_actor {
                         self.handlers.get(&message.text).copied()
                     } else {

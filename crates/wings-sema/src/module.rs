@@ -1,9 +1,13 @@
 mod editor;
+mod resolve;
+mod scope;
+mod signature;
 mod target;
 mod visibility;
 
 pub use editor::{EditorIndex, ModuleSymbols};
-use visibility::build_visible_program;
+use scope::{Binding, DefId};
+use visibility::{build_visible_program, merge_and_analyze};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,7 +44,7 @@ impl ModuleAnalysis {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ExportKind {
     Const(usize),
     TypeAlias(usize),
@@ -56,7 +60,9 @@ struct LoadedModule {
     source: SourceId,
     text: String,
     parsed: Parse,
-    exports: HashMap<String, (ExportKind, bool, Span)>,
+    bindings: HashMap<String, Binding>,
+    import_error: bool,
+    rank: usize,
     resolved_imports: Vec<Option<PathBuf>>,
 }
 
@@ -104,6 +110,7 @@ where
     };
 
     state.load_recursive(&entry_path, None, 0, &mut loader);
+    let definitions = state.resolve_scopes(&entry_path);
     if let Some(index) = index.as_deref_mut() {
         index.paths.clone_from(&state.source_paths);
         index.files.clear();
@@ -118,15 +125,11 @@ where
         if parse_failed && index.is_none() {
             continue;
         }
-        let before = state.diagnostics.len();
-        let Some((visible_program, layout_only_names, sources)) = build_visible_program(
-            module,
-            &state.modules,
-            &mut state.diagnostics,
-            index.is_some(),
-        ) else {
+        if module.import_error && index.is_none() {
             continue;
-        };
+        }
+        let (visible_program, layout_only_names, sources) =
+            build_visible_program(module, &state, &definitions);
         let local_const_count = module.parsed.program.consts.len();
         let local_type_alias_count = module.parsed.program.type_aliases.len();
         let local_struct_count = module.parsed.program.structs.len();
@@ -154,19 +157,22 @@ where
             sources,
             module.source,
         );
+        let names = editor::DisplayNames::new(module);
+        for diagnostic in &mut analysis.diagnostics {
+            diagnostic.message = names.render(std::mem::take(&mut diagnostic.message));
+        }
         if let Some(index) = index.as_deref_mut() {
-            index.insert(module, &state.modules, &mut analysis);
-            if parse_failed {
-                state.diagnostics.truncate(before);
-                continue;
-            }
-            if before != state.diagnostics.len() || module.resolved_imports.contains(&None) {
+            index.insert(module, &state, &mut analysis, names);
+            if parse_failed || module.import_error {
                 continue;
             }
         }
         append_analysis_diagnostics(&mut state.diagnostics, analysis, path, &state.source_paths);
     }
 
+    if state.diagnostics.is_empty() {
+        state.check_library_interfaces(&definitions);
+    }
     let analysis = state.analyze_target(&entry_path);
     ModuleAnalysis {
         entry: entry_path,
@@ -332,7 +338,6 @@ impl LoaderState<'_> {
             }
         }
 
-        let exports = collect_exports(&parsed.program);
         self.visiting.remove(&normalized);
         self.visited.insert(normalized.clone());
         self.order.push(normalized.clone());
@@ -343,7 +348,9 @@ impl LoaderState<'_> {
                 source,
                 text,
                 parsed,
-                exports,
+                bindings: HashMap::new(),
+                import_error: false,
+                rank: self.order.len(),
                 resolved_imports,
             },
         );
@@ -404,31 +411,6 @@ fn collect_exports(program: &Program) -> HashMap<String, (ExportKind, bool, Span
     exports
 }
 
-fn record_unique_item(
-    name: &str,
-    span: Span,
-    path: &Path,
-    seen: &mut HashMap<String, PathBuf>,
-    diagnostics: &mut Vec<ModuleDiagnostic>,
-) -> bool {
-    if let Some(prev) = seen.insert(name.to_string(), path.to_path_buf()) {
-        diagnostics.push(ModuleDiagnostic {
-            path: path.to_path_buf(),
-            diagnostic: Diagnostic::error(
-                "M008",
-                format!(
-                    "duplicate top-level item '{name}' (already defined in '{}')",
-                    prev.display()
-                ),
-                span,
-            ),
-        });
-        false
-    } else {
-        true
-    }
-}
-
 fn append_analysis_diagnostics(
     output: &mut Vec<ModuleDiagnostic>,
     analysis: Analysis,
@@ -443,147 +425,4 @@ fn append_analysis_diagnostics(
             .unwrap_or_else(|| fallback.to_path_buf());
         output.push(ModuleDiagnostic { path, diagnostic });
     }
-}
-
-fn merge_and_analyze(
-    order: &[PathBuf],
-    modules: &HashMap<PathBuf, LoadedModule>,
-    source_paths: &[PathBuf],
-    diagnostics: &mut Vec<ModuleDiagnostic>,
-) -> Option<Analysis> {
-    let mut merged = Program::default();
-    let mut sources = ProgramSources::default();
-    let mut seen_names: HashMap<String, PathBuf> = HashMap::new();
-    let mut has_collision = false;
-
-    for path in order {
-        let Some(module) = modules.get(path) else {
-            continue;
-        };
-        let source = module.source;
-        for decl in &module.parsed.program.consts {
-            if record_unique_item(
-                &decl.name.text,
-                decl.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.consts.push(decl.clone());
-                sources.consts.push(source);
-            } else {
-                has_collision = true;
-            }
-        }
-        for decl in &module.parsed.program.type_aliases {
-            if record_unique_item(
-                &decl.name.text,
-                decl.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.type_aliases.push(decl.clone());
-                sources.type_aliases.push(source);
-            } else {
-                has_collision = true;
-            }
-        }
-        for decl in &module.parsed.program.structs {
-            if record_unique_item(
-                &decl.name.text,
-                decl.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.structs.push(decl.clone());
-                sources.structs.push(source);
-            } else {
-                has_collision = true;
-            }
-        }
-        for decl in &module.parsed.program.enums {
-            if record_unique_item(
-                &decl.name.text,
-                decl.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.enums.push(decl.clone());
-                sources.enums.push(source);
-            } else {
-                has_collision = true;
-            }
-        }
-        for func in &module.parsed.program.functions {
-            if record_unique_item(
-                &func.name.text,
-                func.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.functions.push(func.clone());
-                sources.functions.push(source);
-            } else {
-                has_collision = true;
-            }
-        }
-        for actor in &module.parsed.program.actors {
-            if record_unique_item(
-                &actor.name.text,
-                actor.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.actors.push(actor.clone());
-                sources.actors.push(source);
-                sources
-                    .actor_functions
-                    .push(vec![source; actor.functions.len()]);
-            } else {
-                has_collision = true;
-            }
-        }
-        for sup in &module.parsed.program.supervisors {
-            if record_unique_item(
-                &sup.name.text,
-                sup.name.span,
-                path,
-                &mut seen_names,
-                diagnostics,
-            ) {
-                merged.supervisors.push(sup.clone());
-                sources.supervisors.push(source);
-            } else {
-                has_collision = true;
-            }
-        }
-    }
-
-    if has_collision {
-        return None;
-    }
-
-    let fallback_path = order.last().cloned().unwrap_or_default();
-    let fallback_source = modules
-        .get(&fallback_path)
-        .map(|module| module.source)
-        .unwrap_or(SourceId(0));
-    let analysis = analyze_merged_parsed(
-        Parse {
-            program: merged,
-            diagnostics: Vec::new(),
-        },
-        sources,
-        fallback_source,
-    );
-    if !analysis.diagnostics.is_empty() {
-        append_analysis_diagnostics(diagnostics, analysis, &fallback_path, source_paths);
-        return None;
-    }
-    Some(analysis)
 }

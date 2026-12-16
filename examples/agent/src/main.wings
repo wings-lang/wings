@@ -1,4 +1,4 @@
-import "./session" { Session }
+pub import "./session" { Session }
 
 const MAX_SESSIONS = 64
 

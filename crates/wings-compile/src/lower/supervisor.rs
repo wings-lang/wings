@@ -77,12 +77,13 @@ pub(super) fn lower_supervisor(
         .collect::<Result<_, String>>()?;
 
     let mut procedures = Vec::new();
-    for (function, signature) in analysis
+    for (index, (function, signature)) in analysis
         .parsed
         .program
         .functions
         .iter()
         .zip(&analysis.functions)
+        .enumerate()
     {
         let parameters = signature
             .parameters
@@ -107,6 +108,7 @@ pub(super) fn lower_supervisor(
             &mut opt_schemas,
         )?;
         let mut lowerer = Lowerer {
+            source: analysis.sources.functions[index],
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
@@ -244,6 +246,7 @@ pub(super) fn lower_supervisor(
                 )
             })?;
         let mut lowerer = Lowerer {
+            source: analysis.sources.supervisors[sup_idx],
             actor_name: sup.name.text.as_str(),
             external_actors,
             target_actors: Some(&analysis.target_actors),

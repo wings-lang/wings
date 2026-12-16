@@ -523,6 +523,7 @@ pub(super) fn module() -> ScalarModule {
     };
     ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: entry,
             entries: vec![entry as wings_abi::ScalarEntry; 4].into_boxed_slice(),
@@ -2159,6 +2160,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: entry,
             entries: vec![hostcall_entry as wings_abi::ScalarEntry].into_boxed_slice(),

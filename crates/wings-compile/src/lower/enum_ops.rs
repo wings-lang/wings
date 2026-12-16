@@ -121,7 +121,7 @@ impl Lowerer<'_> {
     ) -> Result<Option<ValueType>, String> {
         let Some(ty) = self
             .optional_expr_types
-            .and_then(|map| map.get(&(span.start, span.end)))
+            .and_then(|map| map.get(&(self.source, span)))
             .cloned()
         else {
             return Ok(None);
@@ -148,7 +148,7 @@ impl Lowerer<'_> {
         }
         let Some(ty) = self
             .reply_expr_types
-            .and_then(|map| map.get(&(span.start, span.end)))
+            .and_then(|map| map.get(&(self.source, span)))
             .cloned()
         else {
             return Ok(None);
@@ -168,7 +168,7 @@ impl Lowerer<'_> {
     ) -> Result<ValueType, String> {
         let Some(ty) = self
             .list_elem_types
-            .and_then(|map| map.get(&(span.start, span.end)))
+            .and_then(|map| map.get(&(self.source, span)))
             .cloned()
         else {
             return Ok(ValueType::Int);
@@ -198,7 +198,7 @@ impl Lowerer<'_> {
     ) -> Result<ValueType, String> {
         let Some(ty) = self
             .reply_inner_types
-            .and_then(|map| map.get(&(span.start, span.end)))
+            .and_then(|map| map.get(&(self.source, span)))
             .cloned()
         else {
             return Ok(ValueType::Int);

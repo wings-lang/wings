@@ -2,7 +2,7 @@ use std::path::Path;
 
 use wings_source::{Diagnostic, Span};
 
-use super::{LoaderState, ModuleDiagnostic, merge_and_analyze};
+use super::{ExportKind, LoaderState, ModuleDiagnostic, merge_and_analyze};
 use crate::Analysis;
 use crate::project::Target;
 
@@ -41,6 +41,19 @@ impl LoaderState<'_> {
             &mut self.diagnostics,
         )?;
         analysis.target = target.cloned();
+        analysis.actor_exports = self.modules[entry]
+            .bindings
+            .iter()
+            .filter(|(_, binding)| {
+                binding.public
+                    && matches!(
+                        binding.id.kind,
+                        ExportKind::Actor(_) | ExportKind::Supervisor(_)
+                    )
+            })
+            .map(|(name, binding)| (name.clone(), binding.internal.clone()))
+            .collect();
+        analysis.actor_exports.sort();
         Some(analysis)
     }
 }

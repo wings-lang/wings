@@ -137,6 +137,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
     child_manifest.validate().unwrap();
     let child_mod = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest: child_manifest,
             initializer: child_init,
             entries: vec![child_read as ScalarEntry].into_boxed_slice(),
@@ -174,6 +175,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
     parent_manifest.validate().unwrap();
     let parent_mod = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest: parent_manifest,
             initializer: initialize,
             entries: vec![parent_spawn as ScalarEntry].into_boxed_slice(),

@@ -169,7 +169,7 @@ impl Checker {
             };
             if matches!(left_type, Type::Optional(_)) {
                 self.optional_expr_types
-                    .insert((expr_span.start, expr_span.end), left_type.clone());
+                    .insert((self.source_id(), expr_span), left_type.clone());
             }
         }
         left_type

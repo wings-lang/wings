@@ -136,6 +136,44 @@ fn queries_resolve_imports_without_exposing_other_declarations() {
 }
 
 #[test]
+fn rename_stops_at_explicit_aliases_and_completion_uses_local_names() {
+    let mut server = server();
+    let api = "file:///wings-lsp-test/api.wings";
+    let exports = r#"pub import "./math" { square as calculate }"#;
+    let program =
+        "import \"./api\" { calculate as run_it }\nactor Main { on run -> int => run_it(3) }";
+    open(&mut server, MATH, 1, LIB);
+    open(&mut server, api, 1, exports);
+    assert_eq!(
+        diagnostics(&open(&mut server, MAIN, 1, program), MAIN),
+        &json!([])
+    );
+    let definition = query(&mut server, "textDocument/definition", MAIN, 0, 19);
+    assert_eq!(definition["result"]["uri"], api, "{definition}");
+    let items = query(&mut server, "textDocument/completion", MAIN, 1, 30);
+    let items = items["result"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["label"] == "run_it"));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item["label"].as_str(), Some("square" | "calculate")))
+    );
+    for (uri, source, old, expected) in [
+        (MATH, LIB, "square", [1, 1, 0]),
+        (api, exports, "calculate", [0, 1, 1]),
+        (MAIN, program, "run_it", [0, 0, 2]),
+    ] {
+        let response = rename(&mut server, uri, source, old, "renamed");
+        let changes = &response["result"]["changes"];
+        assert_eq!(
+            [MATH, api, MAIN].map(|file| changes[file].as_array().map_or(0, Vec::len)),
+            expected,
+            "{response}"
+        );
+    }
+}
+
+#[test]
 fn references_and_rename_deduplicate_across_roots_and_detect_conflicts() {
     let mut server = server();
     let other = "file:///wings-lsp-test/second.wings";

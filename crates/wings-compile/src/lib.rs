@@ -3,7 +3,7 @@ mod lower;
 use std::path::Path;
 
 use wings_sema::project::Target;
-use wings_sema::{Analysis, ModuleAnalysis, analyze, analyze_file};
+use wings_sema::{Analysis, ModuleAnalysis, Type, analyze, analyze_file};
 use wings_source::{SourceFile, SourceId};
 
 pub fn check(text: &str) -> Analysis {
@@ -33,13 +33,45 @@ fn app_start(analysis: &Analysis) -> Result<Option<&str>, String> {
 }
 
 pub fn build_app(analysis: &Analysis, directory: &Path) -> Result<(), String> {
-    let start = app_start(analysis)?;
-    wings_codegen::build_app(&lower::lower_app(analysis)?, directory, start)
+    let options = bundle_options(analysis)?;
+    wings_codegen::build_app(&lower::lower_app(analysis)?, directory, Some(options))
+}
+
+fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_>, String> {
+    let mut pid_replies = Vec::new();
+    for (actor, tables) in analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .zip(&analysis.actor_tables)
+    {
+        for (handler, signature) in actor.handlers.iter().zip(&tables.handlers) {
+            let Some(ty) = &signature.reply else { continue };
+            let ty = if let Type::Optional(inner) = ty {
+                inner.as_ref()
+            } else {
+                ty
+            };
+            if let Type::ActorPid(target) = ty {
+                pid_replies.push((
+                    actor.name.text.as_str(),
+                    handler.name.text.as_str(),
+                    target.as_str(),
+                ));
+            }
+        }
+    }
+    Ok(wings_codegen::BundleOptions {
+        start: app_start(analysis)?,
+        exports: &analysis.actor_exports,
+        pid_replies,
+    })
 }
 
 pub fn build_exe(analysis: &Analysis, output: &Path, runtime: &Path) -> Result<(), String> {
-    let start = app_start(analysis)?;
-    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime, start)
+    let options = bundle_options(analysis)?;
+    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime, options)
 }
 
 pub fn build_with_frame_limit(

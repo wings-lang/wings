@@ -32,7 +32,8 @@ pub use types::BUILTIN_TYPES;
 
 mod model;
 
-use source_map::{ProgramSources, SourceContext};
+pub use source_map::ProgramSources;
+use source_map::SourceContext;
 
 pub use model::{
     ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
@@ -508,9 +509,19 @@ fn analyze_parsed_with_context(
 
     checker
         .references
-        .sort_by_key(|r| (r.span.start, r.span.end));
+        .sort_by_key(|reference| (reference.span.start, reference.span.end));
 
     Analysis {
+        actor_exports: parsed
+            .program
+            .actors
+            .iter()
+            .filter(|actor| actor.is_pub)
+            .map(|actor| (actor.name.text.clone(), actor.name.text.clone()))
+            .collect(),
+        sources: checker
+            .source_map
+            .unwrap_or_else(|| ProgramSources::local(&parsed.program, SourceId(0))),
         target: None,
         parsed,
         diagnostics: checker.diagnostics,
@@ -553,17 +564,17 @@ struct Checker {
     actor_handlers: HashMap<String, HashMap<String, usize>>,
     actor_structs: HashMap<String, StructMap>,
     actor_enums: HashMap<String, EnumMap>,
-    target_actors: HashMap<(usize, usize), String>,
-    optional_expr_types: HashMap<(usize, usize), Type>,
-    list_elem_types: HashMap<(usize, usize), Type>,
-    map_types: HashMap<(usize, usize), (Type, Type)>,
+    target_actors: HashMap<(SourceId, Span), String>,
+    optional_expr_types: HashMap<(SourceId, Span), Type>,
+    list_elem_types: HashMap<(SourceId, Span), Type>,
+    map_types: HashMap<(SourceId, Span), (Type, Type)>,
     const_symbols: HashMap<String, usize>,
     const_values: HashMap<String, ConstValue>,
     pending_type_aliases: HashMap<String, (usize, usize, wings_syntax::ast::TypeAliasDecl)>,
     resolving_type_aliases: HashSet<String>,
     type_aliases: HashMap<String, (usize, Type)>,
-    reply_inner_types: HashMap<(usize, usize), Type>,
-    reply_expr_types: HashMap<(usize, usize), Type>,
+    reply_inner_types: HashMap<(SourceId, Span), Type>,
+    reply_expr_types: HashMap<(SourceId, Span), Type>,
     current_actor: String,
     functions: HashMap<String, (usize, usize)>,
     current_call_targets: Vec<usize>,
