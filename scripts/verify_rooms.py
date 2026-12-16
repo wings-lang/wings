@@ -157,7 +157,7 @@ def check_concurrent(address):
         expect(client, "/rooms/1/members", [], range(2, 10))
 
 
-def check_pipeline(address):
+def check_pipeline(address, *, keyed=False):
     host, port = address.rsplit(":", 1)
     with socket.create_connection((host, int(port)), timeout=3) as client, client.makefile("rb") as reader:
         requests = [("/rooms/999/join", "[5]", 404), ("/rooms/2/join", "[", 400),
@@ -165,6 +165,10 @@ def check_pipeline(address):
                     ("/rooms/999/members", "[]", 404), ("/rooms/999/members", "[", 404),
                     ("/rooms/2/members", "[]x", 400), ("/rooms/2/members", " {} ", 200),
                     ("/rooms/2/members", "", 200), ("/rooms/2/members", '{"args":[]}', 200)]
+        if keyed:
+            requests.extend([("/", '{"message":"create","args":[11]}', 200),
+                             ("/rooms/11/join", "[5]", 200), ("/rooms/2/members", "[]", 200),
+                             ("/rooms/11/members", "[]", 200)])
         client.sendall("".join(
             f"POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n"
             f"Content-Length: {len(body)}\r\n\r\n{body}" for path, body, _ in requests
@@ -177,6 +181,21 @@ def check_pipeline(address):
             response = json.loads(reader.read(int(headers[b"content-length"])))
             if status == 200 and path.endswith("/members") and response != {"reply": {"int_list": [5]}}:
                 raise AssertionError(f"pipeline lost the routed join: {response}")
+
+
+def check_partitions(vm, bundle, mode):
+    with serve(vm, bundle, 16, "--http-mode", mode, "--entry-instances", "2",
+               "--http-partition", "first-int") as address:
+        check_reconnect(address)
+        check_concurrent(address)
+        with closing(HTTPConnection(address, timeout=3)) as client:
+            expect(client, "/rooms/2/leave", [20], "left")
+            post(client, "/create", ["2"], 400)
+            post(client, "/", {"message": "rooms", "args": [1]}, 404)
+        check_pipeline(address, keyed=True)
+        with closing(HTTPConnection(address, timeout=3)) as peer:
+            expect(peer, "/create", [11], "exists")
+            expect(peer, "/rooms/11/members", [], [5])
 
 
 def check_idle(compiler, vm, parent):
@@ -253,6 +272,8 @@ actor Probe {
   state child: pid<Probe>? = null
 
   on next -> int { count += 1; count }
+  on bump(key: int) -> int { count += 1; count }
+  on reset(key: int) -> int { fail("test failure") }
   on crash -> int { fail("test failure") }
   on occupy -> int {
     let target = spawn Probe()
@@ -266,6 +287,18 @@ actor Probe {
 ''')
     artifact = parent / "probe"
     aot.command([compiler, "build", source, "-o", artifact])
+    with serve(vm, artifact, 8, "--entry-instances", "3", "--http-partition", "first-int",
+               workers=3, route=None) as address, closing(HTTPConnection(address, timeout=3)) as client, \
+            closing(HTTPConnection(address, timeout=3)) as peer:
+        post(client, "/next", [], 400)
+        for connection, key, expected in [(client, -1, 1), (peer, 2, 2), (client, -(2**63), 1),
+                                          (peer, 1, 2), (peer, 0, 1)]:
+            if post(connection, "/bump", [key]) != expected:
+                raise AssertionError(f"unexpected partition for {key}")
+        post(peer, "/reset", [-1], 500)
+        wait_for("keyed entry replacement", lambda: ready(client))
+        if post(client, "/bump", [2]) != 1 or post(peer, "/bump", [1]) != 3:
+            raise AssertionError("restart affected the wrong partition")
     for option in ("--messages", "--route-messages"):
         check_message_quota(vm, artifact, option)
     with serve(vm, artifact, 8, "--messages", "1", "--route-messages", "2", route="lookup:Probe:next") as address, \
@@ -300,6 +333,7 @@ def verify(compiler, vm, bundle):
     with serve(vm, bundle, 1) as address:
         check_rooms(address)
         check_pipeline(address)
+    check_partitions(vm, bundle, "split")
     with serve(vm, bundle, 1, "--http-mode", "local", workers=1) as address:
         check_rooms(address)
         check_pipeline(address)

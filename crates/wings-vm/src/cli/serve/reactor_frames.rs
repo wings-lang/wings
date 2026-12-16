@@ -1,5 +1,5 @@
 use super::reactor::{PendingResponse, REACTOR_READ_CHUNK, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcMethod, RpcSubmission, finish_rpc_outcome, submit_rpc};
+use super::rpc::{RpcMethod, RpcSubmission, RpcTarget, finish_rpc_outcome, submit_rpc};
 use super::*;
 
 impl PendingResponse {
@@ -78,21 +78,19 @@ pub(super) fn dispatch_tcp_frame(
         Err(err) => Err(RpcError::BadRequest(err)),
         Ok((view, msg_name, args)) => match entry {
             None => Err(RpcError::UnknownHandler(msg_name.to_string())),
-            Some(entry) => entry.pid().and_then(|pid| {
-                submit_rpc(
-                    &conn.account,
-                    adapter,
-                    entry.module,
-                    pid,
-                    handle,
-                    max_steps,
-                    RpcMethod::Named(msg_name),
-                    view,
-                    args,
-                    &mut bufs.byte_args,
-                    &mut bufs.out,
-                )
-            }),
+            Some(entry) => submit_rpc(
+                &conn.account,
+                adapter,
+                entry.module,
+                RpcTarget::Entry(entry),
+                handle,
+                max_steps,
+                RpcMethod::Named(msg_name),
+                view,
+                args,
+                &mut bufs.byte_args,
+                &mut bufs.out,
+            ),
         },
     };
     conn.advance_read(frame_len);
@@ -319,21 +317,19 @@ pub(super) fn dispatch_http_frame(
             {
                 PostResult::NotFound
             }
-            Some(entry) => PostResult::Submitted(entry.pid().and_then(|pid| {
-                submit_rpc(
-                    &conn.account,
-                    adapter,
-                    entry.module,
-                    pid,
-                    handle,
-                    max_steps,
-                    RpcMethod::Named(msg_name),
-                    view,
-                    args,
-                    &mut bufs.byte_args,
-                    &mut bufs.out,
-                )
-            })),
+            Some(entry) => PostResult::Submitted(submit_rpc(
+                &conn.account,
+                adapter,
+                entry.module,
+                RpcTarget::Entry(entry),
+                handle,
+                max_steps,
+                RpcMethod::Named(msg_name),
+                view,
+                args,
+                &mut bufs.byte_args,
+                &mut bufs.out,
+            )),
         },
     };
     conn.advance_read(total_len);

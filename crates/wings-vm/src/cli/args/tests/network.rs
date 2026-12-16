@@ -11,7 +11,7 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
         startup.command(),
         Command::Serve {
             workers: 4,
-            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false }),
+            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false, keyed: false }),
             ..
         } if addr.port() == 9001
     ));
@@ -33,7 +33,7 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
             workers: 2,
             max_steps: 5000,
             heap_records: Some(128),
-            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false }),
+            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false, keyed: false }),
             ..
         } if addr.port() == 0
     ));
@@ -51,6 +51,34 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
         [base, http, &[b"--reactors", b"0"]].concat(),
         [base, http, &[b"--reactors", b"3"]].concat(),
         [base, tcp, single, &[b"--entry-instances", b"2"]].concat(),
+    ] {
+        assert!(parse(&account, &invalid).is_err());
+    }
+}
+
+#[test]
+fn partitioning_requires_multiple_http_entries_and_a_known_key() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+    let entries: &[&[u8]] = &[b"--entry-instances", b"2"];
+    let partition: &[&[u8]] = &[b"--http-partition", b"first-int"];
+    let route: &[&[u8]] = &[b"--http-route", b"rooms:Room:join"];
+    let startup = parse(&account, &[base, http, entries, partition, route].concat()).unwrap();
+    assert!(matches!(
+        startup.command(),
+        Command::Serve {
+            entry_instances: 2,
+            listen: Some(Network { keyed: true, .. }),
+            ..
+        }
+    ));
+    for invalid in [
+        [base, http, partition].concat(),
+        [base, entries, partition].concat(),
+        [base, entries, partition, &[b"--tcp", b"127.0.0.1:0"]].concat(),
+        [base, http, entries, partition, partition].concat(),
+        [base, http, entries, &[b"--http-partition", b"random"]].concat(),
     ] {
         assert!(parse(&account, &invalid).is_err());
     }

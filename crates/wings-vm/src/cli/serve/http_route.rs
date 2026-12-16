@@ -1,5 +1,5 @@
 use super::reactor::{PendingResponse, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcMethod, RpcSubmission, submit_rpc};
+use super::rpc::{RpcMethod, RpcSubmission, RpcTarget, submit_rpc};
 use super::*;
 use wings_vm::HandlerId;
 
@@ -12,6 +12,7 @@ pub struct HttpRoute<'app> {
 
 pub(super) struct PendingRoute {
     registry: SchedulerPid,
+    key: i64,
     handler: usize,
     pub(super) body_len: usize,
     deadline: Instant,
@@ -99,7 +100,7 @@ impl<'app> HttpRoute<'app> {
             .parse::<i64>()
             .map_err(|_| RpcError::BadRequest("expected an integer route key".into()))?;
         let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
-        let registry = entry.pid()?;
+        let registry = entry.pid_for_key(key)?;
         let target = &self.actions[handler];
         let schema = target.schema();
         let request = if schema.parameters.is_empty()
@@ -116,6 +117,7 @@ impl<'app> HttpRoute<'app> {
             http_close,
             route: Some(PendingRoute {
                 registry,
+                key,
                 handler,
                 body_len: body.len(),
                 deadline,
@@ -139,7 +141,7 @@ impl PendingRoute {
         let pid = match outcome {
             RequestOutcome::Reply(0) => return Err(RpcError::TargetNotFound),
             RequestOutcome::Reply(cap) => {
-                if entry.pid()? != self.registry {
+                if entry.pid_for_key(self.key)? != self.registry {
                     return Err(RpcError::Unavailable);
                 }
                 self.registry
@@ -165,7 +167,7 @@ impl PendingRoute {
             &conn.account,
             adapter,
             route.target,
-            pid,
+            RpcTarget::Fixed(pid),
             handle,
             max_steps,
             RpcMethod::Routed(handler, self.deadline),
