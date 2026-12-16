@@ -20,7 +20,7 @@ llvm-config --version
 教程使用仓库中的示例和源码版功能。在同一终端执行以下命令，后续操作均以仓库根目录为工作目录。
 
 ```sh
-git clone https://github.com/wsafight/wings.git
+git clone https://github.com/wings-lang/wings.git
 cd wings
 cargo build --locked -p wings-compile -p wings-vm -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"

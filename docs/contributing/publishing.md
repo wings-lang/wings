@@ -6,7 +6,7 @@ order: 3
 
 ## Release Policy & Compatibility
 
-- Source repository: <https://github.com/wsafight/wings>, licensed under `Apache-2.0` (see [LICENSE](../../LICENSE)) and published exclusively to crates.io.
+- Source repository: <https://github.com/wings-lang/wings>, licensed under `Apache-2.0` (see [LICENSE](../../LICENSE)) and published exclusively to crates.io.
 - **No Backward Compatibility in `0.x` / `0.0.x`**: Early releases may introduce breaking changes to syntax, ABI layouts, artifact manifests, and Rust APIs without deprecation shims.
 - Because an unrelated third-party crate named `wings` already exists on crates.io, Wings publishes the 11 explicit workspace crates listed below rather than an umbrella `wings` or `wings-lang` package.
 

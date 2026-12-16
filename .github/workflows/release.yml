@@ -110,6 +110,5 @@ jobs:
           cache-dependency-path: site/package-lock.json
       - run: npm ci
       - env:
-          ASTRO_SITE: https://wsafight.github.io
           ASTRO_BASE: /wings
         run: npm run build

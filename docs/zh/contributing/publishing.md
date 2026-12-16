@@ -6,7 +6,7 @@ order: 3
 
 ## 发布策略与兼容性声明
 
-- 源码仓库：<https://github.com/wsafight/wings>，统一采用 `Apache-2.0` 许可证（见根目录 [LICENSE](../../../LICENSE)），仅向 crates.io 发布。
+- 源码仓库：<https://github.com/wings-lang/wings>，统一采用 `Apache-2.0` 许可证（见根目录 [LICENSE](../../../LICENSE)），仅向 crates.io 发布。
 - **早期阶段不承诺兼容**：在 `0.x` / `0.0.x` 阶段，新版本允许直接包含破坏性的语法、ABI、产物格式与 Rust API 变更，不为旧版本保留兼容垫片。
 - crates.io 已存在第三方同名 `wings` 包（WASM 插件库，与本项目无关）；本项目固定发布下述 11 个具名 Crate，不发布 `wings` 或 `wings-lang` 聚合占位包。
 

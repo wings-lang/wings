@@ -14,7 +14,7 @@ Full workspace upgrade across all 10 crates featuring modern `wings-lang` v2 syn
   `cargo install wings-compile wings-vm wings-lsp --version 0.0.3 --locked`
 ## `0.0.2` (2026-11-12)
 
-First full publication of all 10 workspace crates (commit `58dc907`, [GitHub Release v0.0.2](https://github.com/wsafight/wings/releases/tag/v0.0.2)), covering the initial frontend, `wings-lsp`, and single-actor scalar AOT prototype.
+First full publication of all 10 workspace crates (commit `58dc907`, [GitHub Release v0.0.2](https://github.com/wings-lang/wings/releases/tag/v0.0.2)), covering the initial frontend, `wings-lsp`, and single-actor scalar AOT prototype.
 ## `0.0.1` (2026-11-12)
 
-Initial publication of the 5 frontend and language-server crates (`wings-source`, `wings-syntax`, `wings-sema`, `wings-compile`, `wings-lsp`, commit `247cf72`, [GitHub Release v0.0.1](https://github.com/wsafight/wings/releases/tag/v0.0.1)).
+Initial publication of the 5 frontend and language-server crates (`wings-source`, `wings-syntax`, `wings-sema`, `wings-compile`, `wings-lsp`, commit `247cf72`, [GitHub Release v0.0.1](https://github.com/wings-lang/wings/releases/tag/v0.0.1)).
