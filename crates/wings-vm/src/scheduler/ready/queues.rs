@@ -2,7 +2,7 @@ use super::*;
 
 enum WakeSource {
     Send,
-    Request,
+    Request(Option<usize>),
     Worker(usize),
 }
 
@@ -394,8 +394,13 @@ impl RunQueues {
         self.enqueue_pushed_inner(WakeSource::Send, mailbox);
     }
 
-    pub(in crate::scheduler) fn enqueue_request_pushed(&self, mailbox: SharedMailbox) {
-        self.enqueue_pushed_inner(WakeSource::Request, mailbox);
+    pub(in crate::scheduler) fn enqueue_request_pushed(
+        &self,
+        mailbox: SharedMailbox,
+        lookup: Option<&SharedMailbox>,
+    ) {
+        let origin = LocalWorker::request_origin(mailbox.inner.pid, lookup);
+        self.enqueue_pushed_inner(WakeSource::Request(origin), mailbox);
     }
 
     /// Lock-free enqueue for an in-VM actor-to-actor send originating from
@@ -444,12 +449,15 @@ impl RunQueues {
             exec.last_worker()
         };
         let slot_index = mailbox.inner.pid.slot as usize;
-        let worker = self.select_worker(slot_index, last_worker);
+        let worker = match source {
+            WakeSource::Request(Some(origin)) => origin,
+            _ => self.select_worker(slot_index, last_worker),
+        };
         match source {
             WakeSource::Worker(origin) if origin == worker => {
                 self.push_lifo_and_wake(worker, mailbox, true);
             }
-            WakeSource::Request if !self.queues[worker].is_empty() => {
+            WakeSource::Request(_) if !self.queues[worker].is_empty() => {
                 self.push_lifo_and_wake(worker, mailbox, false);
             }
             _ => self.push_and_wake(worker, mailbox),

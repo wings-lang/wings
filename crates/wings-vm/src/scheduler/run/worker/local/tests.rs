@@ -4,6 +4,71 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
 #[test]
+fn local_requests_prefer_the_submitting_worker_but_busy_lookups_allow_balancing() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 32,
+        requests: 8,
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let config = SchedulerConfig {
+        workers: 2,
+        capacity: 4,
+        requests: 8,
+        ..SchedulerConfig::default()
+    };
+    SchedulerSupervisor::run_local(&tenant, config, 1, |supervisor, primary| {
+        let handle = supervisor.handle();
+        let module = crate::tests::module();
+        let get = module.handler("Get")?;
+        let pid = handle.spawn(&module, limits)?;
+        let foreign = SchedulerPid {
+            scheduler: pid.scheduler ^ 1,
+            ..pid
+        };
+        assert_eq!(LocalWorker::request_origin(foreign, None), None);
+        assert_eq!(LocalWorker::request_origin(pid, None), Some(0));
+        let timeout = Duration::from_secs(5);
+        let (done, finished) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let peer = primary.spawn_peer(scope, supervisor, 1, move |local| {
+                let queues = &handle.shared.run_queues;
+                let mailbox = handle
+                    .shared
+                    .lock()
+                    .actor(pid.scheduler, pid)?
+                    .mailbox
+                    .clone();
+                assert_eq!(LocalWorker::request_origin(pid, Some(&mailbox)), Some(1));
+                let mut request = handle.request(pid, &get, &[], 64, timeout)?;
+                assert_eq!(queues.local_len(1), 1);
+                assert_eq!(queues.local_len(0), 0);
+                assert_eq!(LocalWorker::request_origin(pid, Some(&mailbox)), None);
+                local.poll_io(timeout, |wait| {
+                    assert!(wait.is_zero());
+                    assert_eq!(queues.changed.parked_mask(), 0);
+                });
+                local.drive()?;
+                assert_eq!(request.try_take()?, Some(RequestOutcome::Reply(0)));
+                assert_eq!(handle.snapshot(pid)?.last_worker, Some(1));
+                assert_eq!(LocalWorker::request_origin(pid, Some(&mailbox)), Some(1));
+                done.send(()).unwrap();
+                Ok(())
+            })?;
+            let completion = finished.recv_timeout(timeout);
+            primary.close();
+            peer.join().unwrap()?;
+            completion.map_err(|error| error.to_string())
+        })
+    })
+    .unwrap();
+    drop(tenant);
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn local_peer_wakes_its_own_pipe_and_refunds_resources_on_shutdown() {
     let limits = Resources {
         bytes: 32 << 20,

@@ -27,6 +27,7 @@ fn forwarding_holds_one_request_and_rolls_back_before_publication() {
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     let (mut request, publisher) = start(deadline);
+    assert_eq!(Arc::strong_count(&table), 2);
     let old = request.generation;
     let rejected = table.try_forward(0, old, &room, |_, steps| {
         assert_eq!(steps, 32);
@@ -249,7 +250,8 @@ fn reply_segments_restore_free_bits_and_request_quota_on_denial() {
         account.used().bytes,
         baseline + std::mem::size_of::<ReplySlot>() as u64
     );
-    drop((tail, active, table));
+    drop((tail, active));
+    drop(table);
     assert_eq!(account.used(), Resources::default());
 }
 

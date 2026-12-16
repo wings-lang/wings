@@ -324,23 +324,22 @@ impl Drop for IngressRequest {
     }
 }
 
-impl ReplyPublisher {
+impl ReplyPublisher<'_> {
     #[inline]
-    pub(crate) fn into_parts(self) -> (Arc<ReplyTable>, u32, u16) {
+    pub(crate) fn into_parts(self) -> (u16, u32) {
         let me = std::mem::ManuallyDrop::new(self);
-        let table = unsafe { std::ptr::read(&me.table) };
-        (table, me.generation, me.slot)
+        (me.slot, me.generation)
     }
 
     #[cfg(test)]
     pub(crate) fn complete(self, value: i64) {
         let me = std::mem::ManuallyDrop::new(self);
-        let table = unsafe { std::ptr::read(&me.table) };
-        table.finish_scalar(me.slot as usize, me.generation, value);
+        me.table
+            .finish_scalar(me.slot as usize, me.generation, value);
     }
 }
 
-impl Drop for ReplyPublisher {
+impl Drop for ReplyPublisher<'_> {
     fn drop(&mut self) {
         self.table
             .finish(self.slot as usize, self.generation, RequestOutcome::Failed);

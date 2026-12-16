@@ -3,10 +3,20 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+thread_local! {
+    static LOCAL_WORKER: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 pub struct LocalWorker {
     worker: Worker,
     next_peer: usize,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Drop for LocalWorker {
+    fn drop(&mut self) {
+        LOCAL_WORKER.set(None);
+    }
 }
 
 impl SchedulerSupervisor {
@@ -45,6 +55,17 @@ impl SchedulerSupervisor {
 }
 
 impl LocalWorker {
+    pub(in crate::scheduler) fn request_origin(
+        pid: SchedulerPid,
+        lookup: Option<&SharedMailbox>,
+    ) -> Option<usize> {
+        let (scheduler, index) = LOCAL_WORKER.get()?;
+        if scheduler != pid.scheduler || lookup.is_some_and(SharedMailbox::is_active_or_queued) {
+            return None;
+        }
+        Some(index)
+    }
+
     fn prepare(
         scheduler: &Scheduler,
         index: usize,
@@ -57,14 +78,16 @@ impl LocalWorker {
             .unwrap_or_default();
         let timer = scheduler._shared_timer.handle(index, preemption.clone());
         move || {
+            let worker = Worker::new(
+                shared,
+                index,
+                preemption,
+                timer,
+                crate::native_stack::check_worker_current,
+            )?;
+            LOCAL_WORKER.set(Some((worker.shared.identity, index)));
             Ok(Self {
-                worker: Worker::new(
-                    shared,
-                    index,
-                    preemption,
-                    timer,
-                    crate::native_stack::check_worker_current,
-                )?,
+                worker,
                 next_peer: 1,
                 _thread: std::marker::PhantomData,
             })
@@ -163,10 +186,14 @@ impl LocalWorker {
     /// The worker's reply pipe must be installed and armed before a blocking poll.
     pub fn poll_io(&mut self, limit: Duration, poll: impl FnOnce(Duration)) {
         let worker = &self.worker;
-        if limit.is_zero() || worker.pending_claim.is_some() || !worker.local.is_empty() {
+        let queues = &worker.shared.run_queues;
+        if limit.is_zero()
+            || worker.pending_claim.is_some()
+            || !worker.local.is_empty()
+            || !queues.is_empty(worker.index)
+        {
             return poll(Duration::ZERO);
         }
-        let queues = &worker.shared.run_queues;
         let bit = 1u32 << worker.index;
         queues.changed.mark_parked(bit);
         // Pair with wake_bits after publishing the parked bit, including work
