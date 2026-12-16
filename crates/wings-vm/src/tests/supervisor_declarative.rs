@@ -115,6 +115,7 @@ fn worker_module(name: &str) -> ScalarModule {
     manifest.validate().unwrap();
     ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: worker_init,
             entries: vec![worker_read as ScalarEntry, worker_crash as ScalarEntry]
@@ -296,6 +297,7 @@ fn make_supervisor(
     manifest.validate().unwrap();
     ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: initialize,
             entries: entries.into_boxed_slice(),
@@ -802,6 +804,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
     watcher_manifest.validate().unwrap();
     let watcher_mod = ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest: watcher_manifest,
             initializer: initialize,
             entries: vec![

@@ -140,6 +140,36 @@ fn local_packages_scope_aliases_and_validate_changes_before_writing() {
 }
 
 #[test]
+fn library_entry_must_expose_types_used_by_public_signatures() {
+    let dir = TempDir::new();
+    dir.success(".", &["init", "store", "--lib"]);
+    let source = dir.0.join("store/src");
+    fs::write(source.join("rows.wings"), "pub struct Row { id: int }").unwrap();
+    for api in [
+        "pub fn id(row: Row) -> int => row.id",
+        "pub enum Result { Found(Row), Missing }",
+        "pub struct Page { items: [Row] }",
+        "pub actor Store { on get -> Row => Row { id: 1 } }",
+    ] {
+        let entry = source.join("lib.wings");
+        let text = format!("import \"./rows\" {{ Row }}\n{api}");
+        fs::write(&entry, &text).unwrap();
+        let failed = wings_compile::check_file(&dir.0.join("store"));
+        let error = failed
+            .diagnostics
+            .iter()
+            .find(|error| error.diagnostic.code == "M012")
+            .unwrap_or_else(|| panic!("{:?}", failed.diagnostics));
+        let span = error.diagnostic.span;
+        assert_eq!(&text[span.start..span.end], "Row");
+        fs::write(entry, format!("pub {text}")).unwrap();
+        dir.success("store", &["check"]);
+    }
+    fs::write(source.join("lib.wings"), "struct Data { id: int } pub actor Store { state data = Data { id: 1 } on read -> int => data.id }").unwrap();
+    dir.success("store", &["check"]);
+}
+
+#[test]
 fn configured_start_selects_a_local_parameterless_actor() {
     let dir = TempDir::new();
     dir.success(".", &["init", "."]);

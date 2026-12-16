@@ -26,10 +26,23 @@ pub enum TypeKind {
 
 #[derive(Clone, Debug)]
 pub struct ImportDecl {
+    pub is_pub: bool,
     pub path: String,
     pub path_span: Span,
-    pub items: Vec<Name>,
+    pub items: Vec<ImportItem>,
     pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportItem {
+    pub name: Name,
+    pub alias: Option<Name>,
+}
+
+impl ImportItem {
+    pub fn binding(&self) -> &Name {
+        self.alias.as_ref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, Default)]

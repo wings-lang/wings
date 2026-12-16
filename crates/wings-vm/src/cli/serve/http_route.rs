@@ -45,8 +45,13 @@ impl<'app> HttpRoute<'app> {
         }
         let target = modules
             .iter()
-            .find(|module| module.manifest().process == actor)
-            .ok_or_else(|| format!("unknown --http-route actor {actor}"))?;
+            .find(|module| module.accepts_route(actor, &schema.name))
+            .ok_or_else(|| {
+                format!(
+                    "unknown --http-route actor {actor} or incompatible PID lookup {}",
+                    schema.name
+                )
+            })?;
         let count = actions.split(',').count();
         let charge = account.reserve(Resources {
             bytes: (count * std::mem::size_of::<HandlerId>()) as u64,

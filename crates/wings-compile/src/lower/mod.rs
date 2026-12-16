@@ -6,6 +6,7 @@ use wings_ir::{
     MAX_OPERATIONS, Operation, Operator, Procedure, Program, Register,
 };
 use wings_sema::{Analysis, Type};
+use wings_source::{SourceId, Span};
 use wings_syntax::ast::{
     BinaryOperator, Block, Expr, ExprKind, InterpolatedPart, MatchArm, MatchPattern, Name,
     Statement,
@@ -150,7 +151,7 @@ fn lower_actor(
         .collect::<Result<_, String>>()?;
 
     let mut procedures = Vec::new();
-    for (function, signature) in &all_functions {
+    for (index, (function, signature)) in all_functions.iter().enumerate() {
         let parameters = signature
             .parameters
             .iter()
@@ -174,6 +175,12 @@ fn lower_actor(
             &mut opt_schemas,
         )?;
         let mut lowerer = Lowerer {
+            source: analysis
+                .sources
+                .functions
+                .get(index)
+                .copied()
+                .unwrap_or(analysis.sources.actors[actor_idx]),
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
@@ -235,6 +242,7 @@ fn lower_actor(
         .iter()
         .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
     let mut init_lowerer = Lowerer {
+        source: analysis.sources.actors[actor_idx],
         functions: functions.clone(),
         records: std::mem::take(&mut records),
         list_schemas: std::mem::take(&mut list_schemas),
@@ -327,6 +335,7 @@ fn lower_actor(
             })
             .transpose()?;
         let mut lowerer = Lowerer {
+            source: analysis.sources.actors[actor_idx],
             actor_name: actor.name.text.as_str(),
             external_actors,
             target_actors: Some(&analysis.target_actors),
@@ -486,19 +495,20 @@ struct LoopContext {
     shadow_depth: usize,
 }
 
-type MapTypeTable = HashMap<(usize, usize), (Type, Type)>;
+type MapTypeTable = HashMap<(SourceId, Span), (Type, Type)>;
 
 #[derive(Default)]
 struct Lowerer<'program> {
+    source: SourceId,
     actor_name: &'program str,
     external_actors: &'program [ExternalActor],
-    target_actors: Option<&'program HashMap<(usize, usize), String>>,
-    optional_expr_types: Option<&'program HashMap<(usize, usize), Type>>,
-    list_elem_types: Option<&'program HashMap<(usize, usize), Type>>,
+    target_actors: Option<&'program HashMap<(SourceId, Span), String>>,
+    optional_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    list_elem_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     map_types: Option<&'program MapTypeTable>,
     const_values: Option<&'program HashMap<String, wings_sema::ConstValue>>,
-    reply_inner_types: Option<&'program HashMap<(usize, usize), Type>>,
-    reply_expr_types: Option<&'program HashMap<(usize, usize), Type>>,
+    reply_inner_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    reply_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     records: Vec<wings_abi::RecordSchema>,
     list_schemas: Vec<ValueType>,
     opt_schemas: Vec<(ValueType, u16)>,

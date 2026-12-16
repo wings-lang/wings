@@ -264,9 +264,34 @@ fn import_declarations_capture_decoded_path_and_items() {
     let result = parsed("import \"lib/types\" { Item, Status }\nactor P { state n = 0 }");
     let import = &result.program.imports[0];
     assert_eq!(import.path, "lib/types");
-    let items: Vec<_> = import.items.iter().map(|item| item.text.as_str()).collect();
+    assert!(!import.is_pub);
+    let items: Vec<_> = import
+        .items
+        .iter()
+        .map(|item| item.binding().text.as_str())
+        .collect();
     assert_eq!(items, vec!["Item", "Status"]);
     assert_eq!(result.program.actors.len(), 1);
+}
+
+#[test]
+fn public_imports_keep_source_and_alias_spans() {
+    let text = r#"pub import "@cache" { Client as CacheClient, as }"#;
+    let result = parsed(text);
+    let import = &result.program.imports[0];
+    assert!(import.is_pub);
+    assert_eq!(import.span.start, 0);
+    assert_eq!(import.items[0].name.text, "Client");
+    let alias = import.items[0].binding();
+    assert_eq!(&text[alias.span.start..alias.span.end], "CacheClient");
+    assert_eq!(import.items[1].name.text, "as");
+    for item in ["*", "Name as", "Name as A as B"] {
+        assert!(
+            !parse(&format!("pub import \"./lib\" {{ {item} }}"))
+                .diagnostics
+                .is_empty()
+        );
+    }
 }
 
 #[test]
@@ -328,7 +353,7 @@ fn pub_before_invalid_item_is_diagnosed() {
             .diagnostics
             .iter()
             .any(|d| d.message
-                == "expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn' after 'pub'"),
+                == "expected 'import', 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn' after 'pub'"),
         "{:?}",
         parsed.diagnostics
     );

@@ -59,7 +59,7 @@ impl Lowerer<'_> {
     ) -> Result<(ValueType, ValueType), String> {
         let Some((k_ty, v_ty)) = self
             .map_types
-            .and_then(|map| map.get(&(span.start, span.end)))
+            .and_then(|map| map.get(&(self.source, span)))
             .cloned()
         else {
             return Err("unresolved map type".into());

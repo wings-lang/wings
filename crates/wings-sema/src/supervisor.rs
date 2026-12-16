@@ -331,7 +331,7 @@ impl Checker {
                     self.check_cross_actor_struct(&child.actor.text, expected, arg.span);
                     if let Type::List(ref elem) = *expected {
                         self.list_elem_types
-                            .insert((arg.span.start, arg.span.end), elem.as_ref().clone());
+                            .insert((self.source_id(), arg.span), elem.as_ref().clone());
                     }
                 }
             }

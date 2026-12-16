@@ -11,7 +11,7 @@ mod preflight;
 mod supervisor;
 
 pub const FORMAT_VERSION: u32 = 7;
-pub const BUNDLE_FORMAT_VERSION: u32 = 7;
+pub const BUNDLE_FORMAT_VERSION: u32 = 8;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -26,6 +26,8 @@ pub struct BundleManifest {
     pub abi: u32,
     pub target: String,
     pub entry: String,
+    pub exports: Vec<(String, String)>,
+    pub pid_targets: Vec<(String, String)>,
     pub actors: Vec<Manifest>,
 }
 
@@ -50,8 +52,38 @@ impl BundleManifest {
                 return Err("invalid or duplicate actor name in bundle".into());
             }
         }
-        if !seen.contains(self.entry.as_str()) {
-            return Err("bundle entry actor is not listed in bundle actors".into());
+        let entry = self
+            .actors
+            .iter()
+            .find(|actor| actor.process == self.entry)
+            .ok_or("bundle entry actor is not listed in bundle actors")?;
+        let mut methods = HashSet::new();
+        for (method, actor) in &self.pid_targets {
+            if !seen.contains(actor.as_str())
+                || !methods.insert(method)
+                || !entry
+                    .handlers
+                    .iter()
+                    .any(|handler| handler.name == *method && handler.reply == Some(ValueType::Pid))
+            {
+                return Err("invalid or duplicate bundle PID target".into());
+            }
+        }
+        let mut names = HashSet::new();
+        for (name, actor) in &self.exports {
+            if !valid_name(name) || name.contains(['/', '\\', '.', ':']) || !names.insert(name) {
+                return Err("invalid or duplicate bundle export name".into());
+            }
+            if !seen.contains(actor.as_str()) {
+                return Err("bundle export refers to an unknown actor".into());
+            }
+        }
+        if !self
+            .exports
+            .iter()
+            .any(|(name, actor)| name == &self.entry && actor == &self.entry)
+        {
+            return Err("bundle entry must be exported under its own name".into());
         }
         supervisor::validate_bundle_supervisors(&self.actors)?;
         Ok(())
@@ -611,6 +643,8 @@ mod tests {
                 abi: wings_abi::SCALAR_ABI_VERSION,
                 target: target.clone(),
                 entry: hostile_actor.into(),
+                exports: vec![],
+                pid_targets: vec![],
                 actors: vec![make_actor(hostile_actor)],
             };
             assert!(bundle.validate().is_err());
@@ -624,6 +658,8 @@ mod tests {
             abi: wings_abi::SCALAR_ABI_VERSION,
             target: target.clone(),
             entry: "Actor0".into(),
+            exports: vec![],
+            pid_targets: vec![],
             actors: too_many_actors,
         };
         assert!(invalid_bundle.encode().is_err());

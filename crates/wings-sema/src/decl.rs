@@ -24,7 +24,16 @@ impl Checker {
         for (idx, decl) in program.enums.iter().enumerate() {
             top_order.push((decl.span.start, TypeDeclKind::Enum(idx)));
         }
-        top_order.sort_by_key(|(start, _)| *start);
+        top_order.sort_by_key(|(start, kind)| {
+            let rank = self.source_map.as_ref().map(|sources| {
+                let source = match kind {
+                    TypeDeclKind::Struct(index) => sources.structs[*index],
+                    TypeDeclKind::Enum(index) => sources.enums[*index],
+                };
+                sources.order[&source]
+            });
+            (rank, *start)
+        });
         for (_, kind) in &top_order {
             self.set_top_type_source(*kind);
             match *kind {

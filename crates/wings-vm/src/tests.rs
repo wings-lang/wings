@@ -455,6 +455,7 @@ pub(crate) fn module() -> ScalarModule {
     manifest.validate().unwrap();
     ScalarModule {
         inner: Arc::new(ModuleData {
+            routes: Default::default(),
             manifest,
             initializer: initialize,
             entries: handlers.into_iter().map(|(_, _, _, entry)| entry).collect(),

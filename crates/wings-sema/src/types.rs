@@ -533,14 +533,14 @@ impl Checker {
             if matches!(inner.as_ref(), Type::Unknown) && !matches!(inner2.as_ref(), Type::Unknown)
             {
                 self.reply_inner_types
-                    .insert((span.start, span.end), inner2.as_ref().clone());
+                    .insert((self.source_id(), span), inner2.as_ref().clone());
                 self.reply_expr_types
-                    .insert((span.start, span.end), expected.clone());
+                    .insert((self.source_id(), span), expected.clone());
             }
         }
         if let Type::Map(k, v) = expected {
             self.map_types.insert(
-                (span.start, span.end),
+                (self.source_id(), span),
                 (k.as_ref().clone(), v.as_ref().clone()),
             );
         }

@@ -96,7 +96,7 @@ impl Checker {
             return Type::Unknown;
         }
         self.map_types
-            .insert((span.start, span.end), (key_ty.clone(), val_ty.clone()));
+            .insert((self.source_id(), span), (key_ty.clone(), val_ty.clone()));
         Type::Map(Box::new(key_ty), Box::new(val_ty))
     }
 
@@ -112,7 +112,7 @@ impl Checker {
         match recv_ty {
             Type::Map(k_ty, v_ty) => {
                 self.map_types.insert(
-                    (expr_span.start, expr_span.end),
+                    (self.source_id(), expr_span),
                     (k_ty.as_ref().clone(), v_ty.as_ref().clone()),
                 );
                 match method.text.as_str() {
@@ -225,9 +225,9 @@ impl Checker {
                         return Some(Type::Unknown);
                     }
                     self.map_types
-                        .insert((recv_span.start, recv_span.end), (kt.clone(), vt.clone()));
+                        .insert((self.source_id(), recv_span), (kt.clone(), vt.clone()));
                     self.map_types
-                        .insert((expr_span.start, expr_span.end), (kt.clone(), vt.clone()));
+                        .insert((self.source_id(), expr_span), (kt.clone(), vt.clone()));
                     Some(Type::Map(Box::new(kt), Box::new(vt)))
                 }
                 "get" | "contains" | "remove" => {

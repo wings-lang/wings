@@ -157,7 +157,7 @@ impl Server {
                         let sym_range = range(&document.source, symbol.span);
                         json!({
                             "name": symbol.name,
-                            "detail": symbol.ty.to_string(),
+                            "detail": document.analysis.type_detail(symbol),
                             "kind": lsp_kind,
                             "range": sym_range,
                             "selectionRange": sym_range,
@@ -184,7 +184,7 @@ impl Server {
                 };
                 let result = match method {
                     "textDocument/hover" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| json!({
-                        "contents": { "kind": "plaintext", "value": format!("{}: {}", symbol.name, symbol.ty) }
+                        "contents": { "kind": "plaintext", "value": format!("{}: {}", symbol.name, document.analysis.type_detail(symbol)) }
                     })),
                     "textDocument/definition" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| {
                         let (_, target) = graph.definition(symbol);
@@ -318,7 +318,7 @@ impl Server {
                             };
                             labels.insert(
                                 symbol.name.clone(),
-                                json!({ "label": symbol.name, "kind": kind, "detail": symbol.ty.to_string() }),
+                                json!({ "label": symbol.name, "kind": kind, "detail": document.analysis.type_detail(symbol) }),
                             );
                         }
                         if expects_reply_modifier(&document.source.text()[..offset]) {

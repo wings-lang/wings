@@ -334,7 +334,7 @@ actor Main { on run { } }
 }
 
 #[test]
-fn cross_module_duplicate_top_level_item_reports_m008() {
+fn private_helpers_are_isolated_across_files() {
     let result = analyze_virtual(
         "main.wings",
         &[
@@ -362,15 +362,155 @@ actor Main {
             ),
         ],
     );
-    assert!(!result.is_ok());
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|d| d.diagnostic.code == "M008" && d.diagnostic.message.contains("Helper")),
-        "diagnostics: {:?}",
-        result.diagnostics
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    assert_eq!(result.analysis.unwrap().parsed.program.structs.len(), 4);
+}
+
+#[test]
+fn reexports_preserve_identity_but_identical_modules_do_not() {
+    let library = "pub struct Row { id: int }\npub fn read(row: Row) -> int => row.id";
+    let files = [
+        ("left.wings", library),
+        ("right.wings", library),
+        (
+            "inner.wings",
+            r#"pub import "./left" { Row as Record, read }"#,
+        ),
+        (
+            "api.wings",
+            r#"pub import "./inner" { Record, read as get }"#,
+        ),
+    ];
+    let main = r#"
+import "./api" { Record as Item, get as lookup }
+import "./left" { Row, Row as Same }
+import "./right" { Row as Other, read }
+fn check(value: Item) -> int {
+    let row: Same = value
+    lookup(row) + read(Other { id: 2 })
+}
+actor Main { on run -> int => check(Row { id: 40 }) }
+"#;
+    for (code, success) in [
+        (main.to_owned(), true),
+        (main.replace("lookup(row)", "read(row)"), false),
+    ] {
+        let mut graph = files.to_vec();
+        graph.push(("main.wings", &code));
+        let result = analyze_virtual("main.wings", &graph);
+        if success {
+            assert!(result.is_ok(), "{:?}", result.diagnostics);
+            assert_eq!(result.analysis.unwrap().parsed.program.structs.len(), 2);
+        } else {
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|error| error.diagnostic.code == "T005"
+                        && error.diagnostic.message == "expected Other, found Item"),
+                "{:?}",
+                result.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
+fn aliases_do_not_open_other_bindings_or_private_exports() {
+    for (api, main, code) in [
+        (
+            r#"pub import "./data" { private as get }"#,
+            r#"import "./api" { get }"#,
+            "M005",
+        ),
+        (
+            r#"import "./data" { read }"#,
+            r#"import "./api" { read }"#,
+            "M005",
+        ),
+        (
+            r#"pub import "./data" { read as get }"#,
+            r#"import "./api" { get as call, get as call }"#,
+            "M006",
+        ),
+        (
+            r#"pub import "./data" { read }"#,
+            r#"import "./api" { read as local } fn local() {}"#,
+            "M007",
+        ),
+    ] {
+        let result = analyze_virtual(
+            "main.wings",
+            &[
+                ("data.wings", "fn private() {} pub fn read() {}"),
+                ("api.wings", api),
+                ("main.wings", main),
+            ],
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|error| error.diagnostic.code == code),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+    let result = analyze_virtual(
+        "main.wings",
+        &[
+            ("data.wings", "pub fn read() {}"),
+            (
+                "main.wings",
+                r#"import "./data" { read as call } fn run() { read() }"#,
+            ),
+        ],
     );
+    assert!(!result.is_ok());
+}
+
+#[test]
+fn reexported_signatures_resolve_in_the_declaring_module() {
+    let result = analyze_virtual(
+        "main.wings",
+        &[
+            ("data.wings", "pub struct Row { id: int }"),
+            (
+                "lib.wings",
+                r#"
+            import "./data" { Row as Record }
+            pub enum Result { Found(Record), Missing }
+            pub fn make() -> Result => Result::Found(Record { id: 42 })
+        "#,
+            ),
+            (
+                "main.wings",
+                r#"
+            import "./lib" { Result as Outcome, make }
+            struct Row { value: bool }
+            actor App { on run -> int {
+                match make() {
+                    Outcome::Found(row) => row.id
+                    Outcome::Missing => 0
+                }
+            } }
+        "#,
+            ),
+        ],
+    );
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn duplicate_local_names_still_fail() {
+    let result = analyze_virtual(
+        "main.wings",
+        &[(
+            "main.wings",
+            "struct Row { id: int } struct Row { id: int }",
+        )],
+    );
+    assert!(!result.is_ok());
 }
 
 #[test]

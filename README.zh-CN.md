@@ -19,7 +19,7 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 - **Actor 交互与容错**：支持参数化 `spawn Actor(args...)`、单向消息（`.tell(...)`）、带超时、回调上下文与幂等取消的异步请求（`.ask(..., timeout: ..., then: cb(ctx...))`、`req.cancel()`）、延时消息（`target.send_after(...)`）、显式退出监听（`on down` 与 `.monitor(...)`）以及声明式 `supervisor` 监督树（`one_for_one` / `one_for_all` / `rest_for_one`）。
 - **编译与运行时**：支持精确 CFG GC 根计算、进程内分块位图非移动 mark-sweep GC 与单缓冲内联（`BufferStorage::One`）、基于分段进程表与 `SlotPool` 的 O(1) `slot + generation` 能力寻址（`Slot <= 64 B`）、按 64 槽分段增长的请求表、可复用协程栈池与零栈直建、可回收空闲分块的无锁快速邮箱（304 B `SharedMailboxInner`、64 B `Envelope`）、带零分配侵入式就绪链表的抢占式 `Scheduler`、`VM -> Tenant -> Process`（`AccountNode <= 96 B`）三级资源准入，以及热路径无全局 RMW 分配器与 OS 物理内存对账（`WingsAllocator` / `native_memory_ledger`）。
 - **应用打包与网络接入**：支持 `wings build-app` 打包多 Actor 应用，并通过 `wings-vm serve` 提供事件驱动非阻塞 `Reactor`（原生 `kqueue`/`epoll` + 固定槽位 Slab 连接索引 + 回复唤醒管道 + `Condvar` 优雅排水）的 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `/healthz`、`/metrics`、`/faults`）服务入口。异步宿主能力（`hostcall_async`）在独立驱动池执行并支持超时与取消；内置有界纯 HTTP 客户端 `io.http` 通过 `--host-io io.http` 授权（见 [AI agent 会话](docs/zh/examples/agent.md)）。
-- **多文件工程（源码版）**：`wings-lsp` 从打开的文件和可选的 `wings.json` 入口沿导入关系分析。编译器与编辑器共用[本地依赖别名](docs/zh/language/modules.md)，不解析或下载远程包。
+- **多文件工程（源码版）**：编译器与 `wings-lsp` 共用[本地包解析与模块作用域](docs/zh/language/modules.md)。用 `as` 区分同名声明，用 `pub import` 转导出。不解析或下载远程包。
 - **配对基准与当前边界**：手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。最新 CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/benchmarks/method.md)。Rust 分配器之外的系统装载器元数据按进程计量；`map<K, V>` 当前仅限 Actor 内部使用，元组 / `protocol` / 原始字符串等能力保留在后续[路线图](docs/zh/roadmap.md)中。
 
 ## 快速开始

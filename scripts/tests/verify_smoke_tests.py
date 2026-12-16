@@ -37,10 +37,13 @@ class IncrementalSmoke(unittest.TestCase):
             ) as agent, patch.object(
                 smoke.verify_gateway, "verify"
             ) as gateway, patch.object(
+                smoke, "verify_module_identities"
+            ) as identities, patch.object(
                 smoke, "verify_executable"
             ) as standalone:
                 smoke.main()
             rooms.assert_called_once()
+            identities.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", rooms.call_args.args[2].parent)
             agent.assert_called_once()
             gateway.assert_called_once_with(target / "debug/wings-vm", rooms.call_args.args[2].parent)
             self.assertEqual(rooms.call_args.args[:2], (target / "debug/wings", target / "debug/wings-vm"))

@@ -1,4 +1,6 @@
 import argparse
+from contextlib import closing
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import subprocess
@@ -24,6 +26,56 @@ def verify_scalar_gc(compiler, vm, parent):
         result = aot.command([vm, mode, "--trusted", artifact], '{"message":"tick","args":[]}\n' * 2)
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 1}, {"reply": 2}]:
             raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
+
+
+def verify_module_identities(compiler, vm, parent):
+    project = parent / "clients"
+    aot.command([compiler, "init", project])
+    for library, value in [("cache", 17), ("search", 25)]:
+        directory = parent / library
+        aot.command([compiler, "init", directory, "--lib"])
+        (directory / "src/lib.wings").write_text('pub import "./client" { Client }\n')
+        (directory / "src/client.wings").write_text('''
+struct Helper { value: int }
+fn read() -> int {
+    let helper = Helper { value: VALUE }
+    helper.value
+}
+pub actor Client {
+    on get -> int => read()
+    on notify { self.send_after(1ms, received) }
+    on received {}
+}
+'''.replace("VALUE", str(value)))
+        aot.command([compiler, "add", library, f"../{library}"], cwd=project)
+    (project / "src/main.wings").write_text('''
+pub import "@cache" { Client as CacheClient }
+pub import "@search" { Client as SearchClient }
+import "@cache" { Client as Hidden }
+actor Main {
+    state cache: pid<CacheClient>? = null
+    state search: pid<SearchClient>? = null
+    on start -> int {
+        cache = spawn CacheClient()
+        search = spawn SearchClient()
+        1
+    }
+    on caches(key: int) -> pid<CacheClient>? => cache
+    on searches(key: int) -> pid<SearchClient>? => search
+}
+''')
+    bundle = parent / "client-bundle"
+    aot.command([compiler, "build-app", project, "-o", bundle])
+    for lookup, name, expected in [("caches", "CacheClient", 17), ("searches", "SearchClient", 25)]:
+        with verify_rooms.serve(vm, bundle, 8, route=f"{lookup}:{name}:get") as address, \
+                closing(HTTPConnection(address, timeout=3)) as client:
+            verify_rooms.post(client, "/start", [])
+            reply = verify_rooms.post(client, f"/{lookup}/1/get", [])
+            if reply != expected:
+                raise ValueError(f"{name} replied {reply!r}, expected {expected}")
+    for name in ("Client", "Hidden", "SearchClient"):
+        aot.command([vm, "serve", "--trusted", bundle, "--http", "127.0.0.1:0",
+                     "--http-route", f"caches:{name}:get"], expected=1)
 
 
 def verify_executable(compiler, parent):
@@ -85,6 +137,7 @@ def main():
         if [json.loads(line) for line in result.stdout.splitlines()] != expected:
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, vm, parent)
+        verify_module_identities(compiler, vm, parent)
         schema_source = parent / "message-schema.wings"
         schema_source.write_text(
             "struct Pair { left: int; right: int }\n"

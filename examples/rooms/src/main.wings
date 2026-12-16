@@ -1,4 +1,4 @@
-import "./room" { Room }
+pub import "./room" { Room }
 
 const MAX_ROOMS = 128
 

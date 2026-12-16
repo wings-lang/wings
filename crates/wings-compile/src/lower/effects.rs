@@ -10,7 +10,7 @@ impl Lowerer<'_> {
             } => {
                 let target_actor = self
                     .target_actors
-                    .and_then(|map| map.get(&(expression.span.start, expression.span.end)))
+                    .and_then(|map| map.get(&(self.source, expression.span)))
                     .map(String::as_str)
                     .ok_or("unresolved message target")?;
                 if target_actor == self.actor_name {
@@ -84,7 +84,7 @@ impl Lowerer<'_> {
             } => {
                 let target_actor = self
                     .target_actors
-                    .and_then(|map| map.get(&(expression.span.start, expression.span.end)))
+                    .and_then(|map| map.get(&(self.source, expression.span)))
                     .map(String::as_str)
                     .ok_or("unresolved message target")?;
                 if target_actor == self.actor_name {
@@ -180,7 +180,7 @@ impl Lowerer<'_> {
             } => {
                 let target_actor = self
                     .target_actors
-                    .and_then(|map| map.get(&(expression.span.start, expression.span.end)))
+                    .and_then(|map| map.get(&(self.source, expression.span)))
                     .map(String::as_str)
                     .ok_or("unresolved message target")?;
                 let target_reg = self.expression(target)?;

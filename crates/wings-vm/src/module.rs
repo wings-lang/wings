@@ -1,5 +1,8 @@
 mod entries;
 mod lease;
+mod routes;
+
+use routes::ActorRoutes;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -25,6 +28,7 @@ pub struct ScalarModule {
 
 pub(crate) struct ModuleData {
     pub manifest: Manifest,
+    pub routes: ActorRoutes,
     pub initializer: ScalarEntry,
     pub entries: Box<[ScalarEntry]>,
     pub direct_entries: Box<[Option<DirectScalarEntry>]>,
@@ -134,9 +138,12 @@ impl ScalarModule {
             .try_reserve_exact(bundle.actors.len())
             .map_err(|error| error.to_string())?;
         for (actor_idx, manifest) in bundle.actors.into_iter().enumerate() {
+            let routes =
+                ActorRoutes::bundle(&manifest.process, &bundle.exports, &bundle.pid_targets);
             let module = unsafe {
                 Self::resolve_symbols(
                     manifest,
+                    routes,
                     Arc::clone(&library),
                     lease.clone(),
                     Some(actor_idx),
@@ -150,7 +157,8 @@ impl ScalarModule {
     unsafe fn load(directory: &Path, vm: Option<&ResourceAccount>) -> Result<Self, String> {
         let (resolved, library, lease) = unsafe { Self::open_library(directory, vm)? };
         let manifest = Manifest::read(&resolved)?;
-        unsafe { Self::resolve_symbols(manifest, library, lease, None) }
+        let routes = ActorRoutes::single(&manifest.process);
+        unsafe { Self::resolve_symbols(manifest, routes, library, lease, None) }
     }
 
     unsafe fn open_library(
@@ -185,6 +193,7 @@ impl ScalarModule {
 
     unsafe fn resolve_symbols(
         manifest: Manifest,
+        routes: ActorRoutes,
         image: Arc<LoadedCodeImage>,
         lease: Option<Arc<ModuleLease>>,
         actor_index: Option<usize>,
@@ -259,6 +268,7 @@ impl ScalarModule {
         Ok(Self {
             inner: Arc::new(ModuleData {
                 manifest,
+                routes,
                 initializer,
                 entries: entries.into_boxed_slice(),
                 direct_entries: direct_entries.into_boxed_slice(),

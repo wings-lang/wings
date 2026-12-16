@@ -15,11 +15,11 @@ impl Checker {
         self.expr_depth -= 1;
         if matches!(ty, Type::Optional(_)) {
             self.optional_expr_types
-                .insert((expression.span.start, expression.span.end), ty.clone());
+                .insert((self.source_id(), expression.span), ty.clone());
         }
         if let Type::Map(ref k, ref v) = ty {
             self.map_types.insert(
-                (expression.span.start, expression.span.end),
+                (self.source_id(), expression.span),
                 (k.as_ref().clone(), v.as_ref().clone()),
             );
         }
@@ -29,7 +29,7 @@ impl Checker {
         // arm can be coerced into one consistent record layout.
         if matches!(&ty, Type::Reply(inner) if !matches!(inner.as_ref(), Type::Unknown)) {
             self.reply_expr_types
-                .insert((expression.span.start, expression.span.end), ty.clone());
+                .insert((self.source_id(), expression.span), ty.clone());
         }
         ty
     }

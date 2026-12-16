@@ -81,6 +81,8 @@ fn bundle() -> BundleManifest {
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         entry: "Main".into(),
+        exports: vec![("Main".into(), "Main".into())],
+        pid_targets: vec![],
         actors: vec![actor("Main")],
     }
 }
@@ -161,12 +163,31 @@ fn entry_must_be_a_listed_actor_and_actor_names_must_be_unique() {
 }
 
 #[test]
+fn exports_must_be_unique_and_reference_listed_actors() {
+    let mut pair = bundle();
+    pair.pid_targets.push(("missing".into(), "Main".into()));
+    rejects(&pair, "bundle PID target");
+    pair.pid_targets.clear();
+    pair.actors.push(actor("Internal"));
+    pair.exports.push(("Client".into(), "Internal".into()));
+    pair.validate().unwrap();
+    pair.exports.push(("Client".into(), "Main".into()));
+    rejects(&pair, "duplicate bundle export");
+    pair.exports.pop();
+    pair.exports[1].1 = "Missing".into();
+    rejects(&pair, "unknown actor");
+    pair.exports.clear();
+    rejects(&pair, "entry must be exported");
+}
+
+#[test]
 fn actor_count_limits_are_inclusive() {
     let mut maximal = bundle();
     maximal.actors = (0..MAX_BUNDLE_ACTORS)
         .map(|index| actor(&format!("Actor{index}")))
         .collect();
     maximal.entry = "Actor0".into();
+    maximal.exports = vec![(maximal.entry.clone(), maximal.entry.clone())];
     maximal.validate().unwrap();
     maximal.actors.push(actor("OneTooMany"));
     rejects(&maximal, "1..=32 actors");
@@ -205,7 +226,7 @@ fn read_applies_validation_and_rejects_malformed_json() {
         fs::write(directory.path().join("bundle.json"), bytes).unwrap();
         assert!(BundleManifest::read(directory.path()).is_err());
     }
-    for field in ["format", "abi", "target", "entry", "actors"] {
+    for field in ["format", "abi", "target", "entry", "exports", "actors"] {
         let mut value = serde_json::to_value(bundle()).unwrap();
         value.as_object_mut().unwrap().remove(field);
         assert!(

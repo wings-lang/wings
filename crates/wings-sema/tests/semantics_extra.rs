@@ -2251,8 +2251,8 @@ fn target_actors_record_message_destinations() {
         analysis.target_actors
     );
     // spans point into the source
-    for (start, end) in analysis.target_actors.keys() {
-        assert!(text.get(*start..*end).is_some());
+    for (_, span) in analysis.target_actors.keys() {
+        assert!(text.get(span.start..span.end).is_some());
     }
 }
 

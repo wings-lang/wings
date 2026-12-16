@@ -14,7 +14,7 @@ impl Checker {
                 return match &tail_ty {
                     Type::List(elem) => {
                         self.list_elem_types
-                            .insert((span.start, span.end), elem.as_ref().clone());
+                            .insert((self.source_id(), span), elem.as_ref().clone());
                         tail_ty
                     }
                     Type::EmptyList | Type::Unknown => tail_ty,
@@ -64,7 +64,7 @@ impl Checker {
             }
         }
         self.list_elem_types
-            .insert((span.start, span.end), elem_ty.clone());
+            .insert((self.source_id(), span), elem_ty.clone());
         Type::List(Box::new(elem_ty))
     }
 
@@ -76,7 +76,7 @@ impl Checker {
         match scrutinee_ty {
             Type::List(elem) => {
                 self.list_elem_types
-                    .insert((pat_span.start, pat_span.end), elem.as_ref().clone());
+                    .insert((self.source_id(), pat_span), elem.as_ref().clone());
                 (elem.as_ref().clone(), scrutinee_ty.clone())
             }
             Type::EmptyList | Type::Unknown => (Type::Unknown, scrutinee_ty.clone()),
