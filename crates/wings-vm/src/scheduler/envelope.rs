@@ -234,8 +234,8 @@ impl Reply {
     pub(super) const NONE: Self = Self(0);
 
     #[inline]
-    pub(super) fn external(publisher: ReplyPublisher) -> Self {
-        let (_table, generation, slot) = publisher.into_parts();
+    pub(super) fn external(publisher: ReplyPublisher<'_>) -> Self {
+        let (slot, generation) = publisher.into_parts();
         Self(REPLY_EXTERNAL_BIT | (u64::from(generation) << REPLY_GEN_SHIFT) | u64::from(slot))
     }
 

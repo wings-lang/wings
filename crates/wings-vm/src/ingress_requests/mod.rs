@@ -45,8 +45,8 @@ pub struct IngressRequest {
     deadline: Instant,
 }
 
-pub(crate) struct ReplyPublisher {
-    table: Arc<ReplyTable>,
+pub(crate) struct ReplyPublisher<'table> {
+    table: &'table ReplyTable,
     generation: u32,
     slot: u16,
 }
@@ -386,7 +386,7 @@ impl ReplyTable {
         deadline: Instant,
         account: &ResourceAccount,
         reply_type: ValueType,
-    ) -> Result<(IngressRequest, ReplyPublisher), String> {
+    ) -> Result<(IngressRequest, ReplyPublisher<'_>), String> {
         self.start_on(deadline, account, reply_type, 0, None, None)
     }
 
@@ -398,7 +398,7 @@ impl ReplyTable {
         shard: u8,
         charge: Option<Reservation>,
         target: Option<(&crate::HandlerId, u64)>,
-    ) -> Result<(IngressRequest, ReplyPublisher), String> {
+    ) -> Result<(IngressRequest, ReplyPublisher<'_>), String> {
         if !(self.account.same(account) || account.is_child_of(&self.account))
             || !reply_type.is_supported_reply()
         {
@@ -465,7 +465,7 @@ impl ReplyTable {
                     deadline,
                 },
                 ReplyPublisher {
-                    table: self.clone(),
+                    table: self,
                     generation,
                     slot: index as u16,
                 },
