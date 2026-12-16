@@ -102,6 +102,6 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 | Benchmarks | [Benchmark methodology](docs/benchmarks/method.md) · [Linux results](docs/benchmarks/linux.md) · [macOS results](docs/benchmarks/macos.md) · [Memory and actor density](docs/benchmarks/memory.md) · [Performance analysis](docs/benchmarks/profiling.md) |
 | Contributing | [Development environment](docs/contributing/setup.md) · [Testing and verification](docs/contributing/testing.md) · [Publishing crates](docs/contributing/publishing.md) · [Release history](docs/contributing/releases.md) · [Known limits](docs/contributing/limitations.md) |
 
-[Roadmap](docs/roadmap.md): the `0.0.10` developer preview requires at least two complete, runnable real-world applications.
+The `0.0.10` [developer preview](docs/roadmap.md) includes two independently runnable applications: [Rooms with HTTP workload comparisons](docs/examples/rooms.md) and [Agent with restart recovery](docs/examples/agent.md). This is a source milestone, not a package release.
 
 Before contributing code or documentation, please review [AGENTS.md](AGENTS.md).

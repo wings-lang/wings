@@ -19,7 +19,7 @@ Wings is in its `0.0.x` early stage with **zero legacy compatibility baggage**: 
 | `0.0.7` | Asynchronous external I/O (implemented) | The AI agent calls a real HTTP service through an asynchronous host capability, encodes and decodes JSON, correlates replies with requests, and handles timeouts and cancellation. |
 | `0.0.8` | State recovery (implemented) | Reopening an agent session after a process restart restores its snapshot and subsequent events. Retrying a completed request ID does not repeat the operation. |
 | `0.0.9` | Application testing and deployment (implemented) | Both applications run behind a [loopback gateway](applications/gateway.md) with log lookup by request ID and repeatable end-to-end and concurrent workload tests. |
-| `0.0.10` | Developer preview | At least two complete, runnable real-world applications |
+| `0.0.10` | Developer preview (implemented in source) | [Rooms](examples/rooms.md) and [Agent](examples/agent.md) run as standalone executables. Rooms includes repeatable HTTP comparisons for entry calls, routed calls, the gateway and a Node reference. |
 
 Each project must include instructions to build and run it independently and end-to-end tests covering its main workflow and at least one failure recovery scenario.
 
