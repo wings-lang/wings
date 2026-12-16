@@ -65,13 +65,21 @@ impl Deref for AlignedWord {
 }
 
 pub const MAX_REACTOR_SHARDS: usize = 16;
-const NO_REACTOR_SHARD: u8 = u8::MAX;
+const REACTOR_WAITING: u8 = 0;
+const REACTOR_ACTIVE: u8 = 1;
+const REACTOR_NOTIFIED: u8 = 2;
+
+struct ReactorWake {
+    fd: AtomicI32,
+    state: AtomicU8,
+    writes: AtomicU64,
+}
 
 pub(crate) struct ReplyTable {
     slots: RequestTable<ReplySlot>,
     free: Box<[AlignedWord]>,
     #[cfg(unix)]
-    reactor_wakes: [(AtomicI32, AtomicBool); MAX_REACTOR_SHARDS],
+    reactor_wakes: [ReactorWake; MAX_REACTOR_SHARDS],
     /// Counts writers currently inside `notify_reactor_shard`. A pipe owner
     /// tearing its shard down stores -1 and then waits for this counter to
     /// drain before closing the descriptor, so a wake byte can never land in
@@ -217,7 +225,7 @@ impl ReplyTable {
             gen_phase: AtomicU64::new(pack_generation_phase(1, PHASE_PENDING)),
             has_waiter: AtomicBool::new(false),
             #[cfg(unix)]
-            reactor_shard: AtomicU8::new(NO_REACTOR_SHARD),
+            reactor_shard: AtomicU8::new(0),
             scalar_value: AtomicI64::new(0),
             deadline_ns: AtomicU64::new(0),
             state: UnsafeCell::new(SlotState {
@@ -248,7 +256,11 @@ impl ReplyTable {
             slots,
             free: free.into_boxed_slice(),
             #[cfg(unix)]
-            reactor_wakes: std::array::from_fn(|_| (AtomicI32::new(-1), AtomicBool::new(false))),
+            reactor_wakes: std::array::from_fn(|_| ReactorWake {
+                fd: AtomicI32::new(-1),
+                state: AtomicU8::new(REACTOR_WAITING),
+                writes: AtomicU64::new(0),
+            }),
             #[cfg(unix)]
             reactor_wake_writers: AtomicUsize::new(0),
             account: account.clone(),
@@ -272,9 +284,9 @@ impl ReplyTable {
     }
 
     pub(crate) fn set_reactor_wake_fd_shard(&self, shard: usize, fd: i32) {
-        if let Some((wake_fd, pending)) = self.reactor_wakes.get(shard) {
-            wake_fd.store(fd, Ordering::SeqCst);
-            pending.store(false, Ordering::Release);
+        if let Some(wake) = self.reactor_wakes.get(shard) {
+            wake.state.store(REACTOR_WAITING, Ordering::Release);
+            wake.fd.store(fd, Ordering::SeqCst);
             if fd < 0 {
                 // A notifier that registered as a writer before this store
                 // may still be writing to the descriptor the owner is about
@@ -289,27 +301,56 @@ impl ReplyTable {
 
     #[cfg(unix)]
     pub(crate) fn ack_reactor_wake_shard(&self, shard: usize) {
-        if let Some((_, pending)) = self.reactor_wakes.get(shard) {
-            pending.store(false, Ordering::SeqCst);
+        if let Some(wake) = self.reactor_wakes.get(shard) {
+            wake.state.swap(REACTOR_ACTIVE, Ordering::AcqRel);
         }
+    }
+
+    pub(crate) fn arm_reactor_wait(&self, shard: usize) -> bool {
+        self.reactor_wakes.get(shard).is_some_and(|wake| {
+            wake.state
+                .compare_exchange(
+                    REACTOR_ACTIVE,
+                    REACTOR_WAITING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        })
+    }
+
+    pub(crate) fn wake_writes(&self) -> u64 {
+        self.reactor_wakes
+            .iter()
+            .map(|wake| wake.writes.load(Ordering::Relaxed))
+            .sum()
     }
 
     #[cfg(unix)]
     #[inline]
     pub(crate) fn notify_reactor_shard(&self, shard: usize) {
-        if let Some((wake_fd, pending)) = self.reactor_wakes.get(shard) {
-            let fd = wake_fd.load(Ordering::Acquire);
-            if fd >= 0 && !pending.swap(true, Ordering::AcqRel) {
+        if let Some(wake) = self.reactor_wakes.get(shard) {
+            if wake.fd.load(Ordering::Acquire) >= 0
+                && wake.state.swap(REACTOR_NOTIFIED, Ordering::AcqRel) == REACTOR_WAITING
+            {
                 // Register as a writer and revalidate: teardown stores -1
                 // before waiting for this counter to drain, so a writer that
                 // still observes a live descriptor after the revalidation
                 // provably finishes its write before the owner may close it.
                 self.reactor_wake_writers.fetch_add(1, Ordering::SeqCst);
-                let fd = wake_fd.load(Ordering::SeqCst);
+                let fd = wake.fd.load(Ordering::SeqCst);
                 if fd >= 0 {
                     let byte: u8 = 1;
                     // SAFETY: the write end stays open until this counter drains; EAGAIN is ignored.
-                    let _ = unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) };
+                    loop {
+                        if unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) } == 1 {
+                            wake.writes.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                            break;
+                        }
+                    }
                 }
                 self.reactor_wake_writers.fetch_sub(1, Ordering::SeqCst);
             }
@@ -318,26 +359,18 @@ impl ReplyTable {
 
     #[inline]
     fn notify_reactor_wake(&self, index: usize) {
-        // Paired with `bind_reactor_shard`'s `reactor_shard.store(SeqCst)`
-        // + `gen_phase.load(SeqCst)` Dekker handshake.
-        let shard = self.slots[index].reactor_shard.load(Ordering::SeqCst);
-        let target = if shard == NO_REACTOR_SHARD {
-            0
-        } else {
-            shard as usize
-        };
-        self.notify_reactor_shard(target);
+        self.notify_reactor_shard(self.slots[index].reactor_shard.load(Ordering::Relaxed) as usize);
     }
 
     #[inline]
-    fn notify_slot_after_seqcst(&self, index: usize) {
+    fn notify_slot_after_seqcst(&self, index: usize, shard: u8) {
         // Paired with the waiter's `has_waiter.store(true, SeqCst)` followed by
         // `phase.load(SeqCst)`: after a `SeqCst` phase store/CAS, a `SeqCst`
         // load of `has_waiter` completes the Dekker pair without an extra fence.
         if self.slots[index].has_waiter.load(Ordering::SeqCst) {
             self.wake_slot_waiter(index);
         }
-        self.notify_reactor_wake(index);
+        self.notify_reactor_shard(usize::from(shard));
     }
 
     #[inline]
@@ -349,32 +382,23 @@ impl ReplyTable {
         self.notify_reactor_wake(index);
     }
 
+    #[cfg(test)]
     pub(crate) fn start(
         self: &Arc<Self>,
         deadline: Instant,
         account: &ResourceAccount,
         reply_type: ValueType,
     ) -> Result<(IngressRequest, ReplyPublisher), String> {
-        if !(self.account.same(account) || account.is_child_of(&self.account))
-            || !reply_type.is_supported_reply()
-        {
-            return Err(
-                "result table requires its owner or direct child and a supported reply".into(),
-            );
-        }
-        let charge = account.reserve(Resources {
-            requests: 1,
-            ..Resources::default()
-        })?;
-        self.start_with_charge(deadline, account, reply_type, charge)
+        self.start_on(deadline, account, reply_type, 0, None)
     }
 
-    pub(crate) fn start_with_charge(
+    pub(crate) fn start_on(
         self: &Arc<Self>,
         deadline: Instant,
         account: &ResourceAccount,
         reply_type: ValueType,
-        charge: Reservation,
+        shard: u8,
+        charge: Option<Reservation>,
     ) -> Result<(IngressRequest, ReplyPublisher), String> {
         if !(self.account.same(account) || account.is_child_of(&self.account))
             || !reply_type.is_supported_reply()
@@ -383,6 +407,14 @@ impl ReplyTable {
                 "result table requires its owner or direct child and a supported reply".into(),
             );
         }
+        debug_assert!(usize::from(shard) < MAX_REACTOR_SHARDS);
+        let charge = match charge {
+            Some(charge) => charge,
+            None => account.reserve(Resources {
+                requests: 1,
+                ..Resources::default()
+            })?,
+        };
         debug_assert!(charge.account().same(account) && charge.amount().requests == 1);
         let mut charge = Some(charge);
         while let Some(index) = self.claim_free_slot()? {
@@ -415,9 +447,7 @@ impl ReplyTable {
                 .deadline_ns
                 .store(self.encode_deadline(deadline), Ordering::Relaxed);
             #[cfg(unix)]
-            slot_ref
-                .reactor_shard
-                .store(NO_REACTOR_SHARD, Ordering::Relaxed);
+            slot_ref.reactor_shard.store(shard, Ordering::Relaxed);
             slot_ref.gen_phase.store(
                 pack_generation_phase(generation, PHASE_PENDING),
                 Ordering::Release,
@@ -472,12 +502,13 @@ impl ReplyTable {
                 )
                 .is_ok()
             {
+                let shard = slot_ref.reactor_shard.load(Ordering::Relaxed);
                 slot_ref.scalar_value.store(value, Ordering::Relaxed);
                 slot_ref.gen_phase.store(
                     pack_generation_phase(generation, PHASE_SCALAR_READY),
                     Ordering::SeqCst,
                 );
-                self.notify_slot_after_seqcst(index);
+                self.notify_slot_after_seqcst(index, shard);
                 return;
             }
         }
@@ -518,13 +549,10 @@ impl ReplyTable {
             });
         }
         pending.publisher = false;
-        // The slot lock validates the generation above, so packing the same
-        // generation here cannot regress a newer generation's word. Use
-        // `SeqCst` so `notify_reactor_wake`'s `SeqCst` load of `reactor_shard`
-        // completes the Dekker pair with `bind_reactor_shard`.
+        let shard = self.slots[index].reactor_shard.load(Ordering::Relaxed);
         self.slots[index].gen_phase.store(
             pack_generation_phase(generation, PHASE_SLOW_READY),
-            Ordering::SeqCst,
+            Ordering::Release,
         );
         let thread = slot.waiter.take();
         self.slots[index].has_waiter.store(false, Ordering::Release);
@@ -537,7 +565,7 @@ impl ReplyTable {
         if let Some(thread) = thread {
             thread.unpark();
         }
-        self.notify_reactor_wake(index);
+        self.notify_reactor_shard(usize::from(shard));
     }
 }
 

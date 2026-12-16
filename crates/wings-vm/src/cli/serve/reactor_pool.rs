@@ -7,6 +7,21 @@ use super::*;
 
 const REACTOR_THREAD_STACK: usize = 512 << 10;
 
+pub(super) fn reply_wait_timeout(
+    handle: &SchedulerHandle,
+    pipe: bool,
+    pending: bool,
+    limit: Duration,
+) -> Duration {
+    if pipe && !handle.arm_reactor_wait() {
+        Duration::ZERO
+    } else if !pipe && pending {
+        limit.min(Duration::from_millis(1))
+    } else {
+        limit
+    }
+}
+
 /// Binds reactor shard `shard` to one entry instance for the shard's lifetime.
 #[inline]
 pub(super) fn entry_for_shard<T>(entries: &[T], shard: u8) -> &T {
@@ -68,15 +83,21 @@ impl<'a> ReplyWakePipe<'a> {
         })
     }
 
-    pub(super) fn drain_and_ack(&self) {
+    pub(super) fn begin_poll(&self, ready: bool) {
+        if ready {
+            self.drain();
+        }
+        self.handle.ack_reply_wake_shard(self.shard);
+    }
+
+    fn drain(&self) {
         let mut buf = [0u8; 64];
         loop {
             let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
+            if n < buf.len() as isize {
                 break;
             }
         }
-        self.handle.ack_reply_wake_shard(self.shard);
     }
 }
 

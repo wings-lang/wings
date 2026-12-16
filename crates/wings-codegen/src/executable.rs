@@ -69,6 +69,10 @@ pub fn build_exe(programs: &[Program], output: &Path, runtime: &Path) -> Result<
         .arg(runtime);
     #[cfg(target_os = "macos")]
     link.arg("-Wl,-dead_strip");
+    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+    link.arg("-Wl,-x");
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    link.arg("-Wl,--strip-all");
     #[cfg(target_os = "linux")]
     link.args([
         "-Wl,--gc-sections",

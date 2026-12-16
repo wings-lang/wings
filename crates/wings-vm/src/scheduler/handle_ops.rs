@@ -57,17 +57,13 @@ impl SchedulerHandle {
         Ok(())
     }
 
-    pub fn send_values(
+    pub(super) fn send_typed(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         max_steps: u64,
     ) -> Result<(), String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         if let Some(result) = self.try_send_values_fast(pid, handler, values, max_steps) {
             let to_enqueue = result?;
             if let Some(mailbox) = to_enqueue {
@@ -80,7 +76,7 @@ impl SchedulerHandle {
         Ok(())
     }
 
-    pub fn request_values(
+    pub(super) fn request_typed(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
@@ -88,10 +84,6 @@ impl SchedulerHandle {
         max_steps: u64,
         timeout: Duration,
     ) -> Result<IngressRequest, String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(crate::VmError::RequestDeadlineOverflow)?;
@@ -233,11 +225,12 @@ impl SchedulerHandle {
                             Ok(charges) => charges,
                             Err(err) => return Some(Err(String::from(err))),
                         };
-                    let (request, publisher) = match self.shared.replies.start_with_charge(
+                    let (request, publisher) = match self.shared.replies.start_on(
                         deadline,
                         &mailbox.inner.account,
                         reply_type,
-                        request_charge,
+                        self.reply_shard,
+                        Some(request_charge),
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -349,18 +342,19 @@ impl SchedulerHandle {
                 envelope.discard(actor.account(), &self.shared.replies);
                 return Err("request requires a reply handler".into());
             };
-            let (request, publisher) =
-                match self
-                    .shared
-                    .replies
-                    .start(deadline, actor.account(), reply_type)
-                {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        envelope.discard(actor.account(), &self.shared.replies);
-                        return Err(err);
-                    }
-                };
+            let (request, publisher) = match self.shared.replies.start_on(
+                deadline,
+                actor.account(),
+                reply_type,
+                self.reply_shard,
+                None,
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    envelope.discard(actor.account(), &self.shared.replies);
+                    return Err(err);
+                }
+            };
             envelope.reply = Reply::external(publisher);
             Some(request)
         } else {
@@ -457,6 +451,7 @@ impl SchedulerHandle {
         let alloc = crate::global_allocator_stats();
         let rss = crate::sample_process_memory().map(|m| m.resident_bytes);
         crate::SchedulerMetrics {
+            reactor_wake_writes: self.shared.replies.wake_writes(),
             workers: self.shared.run_queues.worker_count(),
             draining: self.shared.run_queues.draining.load(Ordering::Acquire),
             closed,

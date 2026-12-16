@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { openSync, writeSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { Agent, createServer, request as sendRequest } from 'node:http';
 
 function port(name, fallback) {
   const value = process.env[name] ?? fallback;
@@ -22,6 +22,15 @@ const backends = {
 };
 const notes = `http://127.0.0.1:${port('WINGS_NOTES_PORT', 9000)}`;
 const log = openSync(process.env.WINGS_ACCESS_LOG ?? 'access.jsonl', 'a', 0o600);
+const profile = process.env.WINGS_GATEWAY_TIMING === '1';
+let logWrites = 0;
+let logTime = 0;
+let upstreamReplies = 0;
+let upstreamTime = 0;
+const maxConnections = 128;
+const upstreamPool = new Agent({ keepAlive: true, maxSockets: maxConnections, maxFreeSockets: 32 });
+const maxReplyBytes = 1 << 20;
+const decoder = new TextDecoder('utf-8', { fatal: true });
 
 function route(method, path) {
   if (method === 'GET') {
@@ -44,7 +53,7 @@ function rpcPath(target) {
 }
 
 function argumentsBody(raw, target, record) {
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  const text = decoder.decode(raw);
   const args = JSON.parse(text, (key, value, context) =>
     typeof value === 'number' && /^[1-9]\d{0,18}$/.test(context.source) ? BigInt(context.source) : value);
   if (!Array.isArray(args)) throw new Error('Expected an argument array');
@@ -61,6 +70,55 @@ function argumentsBody(raw, target, record) {
     }
   }
   return raw;
+}
+
+function relay(request, response, target, record, body, reject) {
+  const started = performance.now();
+  const headers = { 'Content-Type': 'application/json', 'X-Request-ID': record.request_id };
+  if (body !== undefined) headers['Content-Length'] = Buffer.byteLength(body);
+  const upstream = sendRequest({
+    agent: upstreamPool, host: '127.0.0.1', port: backends[target.app],
+    path: rpcPath(target), method: request.method, headers,
+  });
+  const deadline = setTimeout(() => {
+    if (!response.destroyed) reject(504, 'backend_timeout');
+    upstream.destroy();
+  }, 31000);
+  const failed = () => {
+    clearTimeout(deadline);
+    if (!response.headersSent && !response.destroyed) reject(502, 'backend_unavailable');
+  };
+  upstream.once('error', failed);
+  upstream.once('response', reply => {
+    reply.once('error', failed);
+    if ([301, 302, 303, 307, 308].includes(reply.statusCode) || Number(reply.headers['content-length']) > maxReplyBytes) {
+      reply.destroy();
+      return failed();
+    }
+    let size = 0;
+    const chunks = [];
+    reply.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxReplyBytes) {
+        reply.destroy();
+        return failed();
+      }
+      chunks.push(chunk);
+    });
+    reply.once('end', () => {
+      clearTimeout(deadline);
+      if (!reply.complete) return failed();
+      if (response.headersSent || response.destroyed) return;
+      record.upstream_ms = Math.round((performance.now() - started) * 1000) / 1000;
+      if (profile) {
+        upstreamReplies++;
+        upstreamTime += record.upstream_ms;
+      }
+      response.statusCode = reply.statusCode;
+      response.end(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size));
+    });
+  });
+  upstream.end(body);
 }
 
 async function forward(request, response, record) {
@@ -90,24 +148,12 @@ async function forward(request, response, record) {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     try {
-      body = argumentsBody(Buffer.concat(chunks), target, record);
+      body = argumentsBody(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks), target, record);
     } catch {
       return reject(400, 'invalid_arguments');
     }
   }
-  const deadline = AbortSignal.timeout(31000);
-  try {
-    const upstream = await fetch(`http://127.0.0.1:${backends[target.app]}${rpcPath(target)}`, {
-      method: request.method,
-      headers: { 'Content-Type': 'application/json', 'X-Request-ID': record.request_id },
-      body, redirect: 'error', signal: deadline,
-    });
-    const payload = Buffer.from(await upstream.arrayBuffer());
-    response.writeHead(upstream.status);
-    response.end(payload);
-  } catch {
-    reject(deadline.aborted ? 504 : 502, deadline.aborted ? 'backend_timeout' : 'backend_unavailable');
-  }
+  relay(request, response, target, record, body, reject);
 }
 
 const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHeaderSize: 8192 }, (request, response) => {
@@ -119,11 +165,21 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHe
   response.once('close', () => {
     record.status = response.writableFinished ? response.statusCode : 499;
     record.duration_ms = Math.round((performance.now() - started) * 1000) / 1000;
-    writeSync(log, JSON.stringify(record) + '\n');
+    const line = JSON.stringify(record) + '\n';
+    const beforeWrite = profile ? performance.now() : 0;
+    writeSync(log, line);
+    if (profile) {
+      logTime += performance.now() - beforeWrite;
+      logWrites++;
+    }
   });
   forward(request, response, record).catch(() => response.destroy());
 });
-server.maxConnections = 128;
+server.maxConnections = maxConnections;
+if (profile) server.once('close', () => {
+  console.log(JSON.stringify({ log_writes: logWrites, log_write_ms: logTime,
+    upstream_replies: upstreamReplies, upstream_ms: upstreamTime }));
+});
 server.listen(listenPort, '127.0.0.1', () => {
   console.log(JSON.stringify({ listening: `http://127.0.0.1:${server.address().port}` }));
 });

@@ -2,6 +2,7 @@ mod async_io;
 mod effect_target;
 mod handle;
 mod handle_ops;
+mod ingress;
 use crate::lazy_table;
 mod requests;
 use std::cell::UnsafeCell;
@@ -42,6 +43,7 @@ mod yields;
 
 pub use cpu::SchedulerWorkerCpu;
 use envelope::*;
+pub use handle::SchedulerHandle;
 pub use handler_latency::HandlerLatencySnapshot;
 pub use locks::{
     SchedulerContentionMetrics, SchedulerContentionStatistics, SchedulerLockMetrics,
@@ -94,6 +96,7 @@ static NEXT_SCHEDULER: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerConfig {
     pub workers: usize,
+    pub max_spin: Duration,
     pub capacity: usize,
     pub requests: usize,
     pub slice_steps: u64,
@@ -116,6 +119,7 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             workers: 2,
+            max_spin: Duration::from_micros(1500),
             capacity: 64,
             requests: 64,
             slice_steps: 64,
@@ -189,11 +193,6 @@ pub struct Scheduler {
     threads: Vec<JoinHandle<()>>,
     _shared_timer: crate::timer::SharedDeadlineTimer,
     _threads_charge: Reservation,
-}
-
-#[derive(Clone)]
-pub struct SchedulerHandle {
-    shared: Arc<Shared>,
 }
 
 pub(crate) struct Shared {
@@ -496,7 +495,7 @@ impl Scheduler {
         });
         let shared_timer = crate::timer::SharedDeadlineTimer::new(tenant, config.workers)?;
         let mut scheduler = Self {
-            handle: SchedulerHandle { shared },
+            handle: SchedulerHandle::new(shared),
             threads: Vec::new(),
             _shared_timer: shared_timer,
             _threads_charge: threads_charge,

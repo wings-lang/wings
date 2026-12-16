@@ -78,7 +78,11 @@ post agent/1/result '[101]'
 
 Use `POST /rooms/<id>/<handler>` for [room operations](../examples/rooms.md) and `POST /agent/<id>/<handler>` for [session operations](../examples/agent.md). Only `/agent/open` changes the argument list: send just the session ID. The gateway sets the loopback notes URL and a 2500 ms budget. Each prefix also exposes `GET healthz` and `GET readyz`. VM metrics and faults stay private. The gateway forwards VM status codes and never retries writes. A 504 after 31 seconds does not undo a submitted operation.
 
+The gateway reuses up to 128 connections per backend, keeping at most 32 idle. It verifies the full reply before forwarding it. A redirect, truncated response or body over 1 MiB returns HTTP 502.
+
 ## Look up a request
+
+For complete backend replies, `upstream_ms` measures the time from starting the relay through reading the full response, including any connection-pool wait. `duration_ms` covers the gateway request until the client connection or response closes, before writing the access log. Neither measures backend CPU time. Set `WINGS_GATEWAY_TIMING=1` to print cumulative synchronous log write time and count on clean shutdown.
 
 Every gateway response has a fresh `X-Request-ID`. Use that value for a single HTTP call, or the pair of session ID and operation ID for Agent submissions, retries and result polls:
 

@@ -1,12 +1,13 @@
 use super::reactor::{PendingResponse, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcSubmission, submit_rpc};
+use super::rpc::{RpcMethod, RpcSubmission, submit_rpc};
 use super::*;
+use wings_vm::HandlerId;
 
-#[derive(Clone, Copy)]
 pub struct HttpRoute<'app> {
-    pub(super) lookup: &'app str,
-    target: &'app ScalarModule,
-    actions: &'app str,
+    pub(super) lookup: HandlerId,
+    pub target: &'app ScalarModule,
+    actions: Vec<HandlerId>,
+    _charge: wings_vm::Reservation,
 }
 
 pub(super) struct PendingRoute {
@@ -18,9 +19,10 @@ pub(super) struct PendingRoute {
 
 impl<'app> HttpRoute<'app> {
     pub fn resolve(
-        spec: &'app str,
+        spec: &str,
         entry: &ScalarModule,
         modules: &'app [ScalarModule],
+        account: &ResourceAccount,
     ) -> Result<Self, String> {
         let mut fields = spec.split(':');
         let (Some(lookup), Some(actor), Some(actions), None) =
@@ -28,8 +30,8 @@ impl<'app> HttpRoute<'app> {
         else {
             return Err("--http-route requires lookup:Actor:handler,...".into());
         };
-        let handler = entry.handler(lookup)?;
-        let schema = handler.schema();
+        let lookup = entry.handler(lookup)?;
+        let schema = lookup.schema();
         if schema.is_system()
             || schema.reply != Some(ValueType::Pid)
             || !matches!(schema.parameters.as_slice(), [(_, ValueType::Int)])
@@ -44,6 +46,15 @@ impl<'app> HttpRoute<'app> {
             .iter()
             .find(|module| module.manifest().process == actor)
             .ok_or_else(|| format!("unknown --http-route actor {actor}"))?;
+        let count = actions.split(',').count();
+        let charge = account.reserve(Resources {
+            bytes: (count * std::mem::size_of::<HandlerId>()) as u64,
+            ..Resources::default()
+        })?;
+        let mut handlers = Vec::new();
+        handlers
+            .try_reserve_exact(count)
+            .map_err(|err| err.to_string())?;
         for action in actions.split(',') {
             let handler = target.handler(action)?;
             let schema = handler.schema();
@@ -52,16 +63,18 @@ impl<'app> HttpRoute<'app> {
                     "--http-route requires a public RPC reply from {action}"
                 ));
             }
+            handlers.push(handler);
         }
         Ok(Self {
             lookup,
             target,
-            actions,
+            actions: handlers,
+            _charge: charge,
         })
     }
 
     pub(super) fn start(
-        self,
+        &self,
         entry: ShardEntry<'_>,
         path: &str,
         body_len: usize,
@@ -71,39 +84,24 @@ impl<'app> HttpRoute<'app> {
     ) -> Result<Option<PendingResponse>, RpcError> {
         let Some(rest) = path
             .strip_prefix('/')
-            .and_then(|path| path.strip_prefix(self.lookup))
+            .and_then(|path| path.strip_prefix(self.lookup.schema().name.as_str()))
             .and_then(|path| path.strip_prefix('/'))
         else {
             return Ok(None);
         };
         let (key, action) = rest.split_once('/').ok_or(RpcError::TargetNotFound)?;
-        if !self.actions.split(',').any(|name| name == action) {
-            return Err(RpcError::TargetNotFound);
-        }
         let handler = self
-            .target
-            .manifest()
-            .handlers
+            .actions
             .iter()
-            .position(|handler| handler.name == action)
+            .position(|handler| handler.schema().name == action)
             .ok_or(RpcError::TargetNotFound)?;
         let key = key
             .parse::<i64>()
             .map_err(|_| RpcError::BadRequest("expected an integer route key".into()))?;
-        let lookup = entry
-            .module
-            .handler(self.lookup)
-            .map_err(|_| RpcError::HandlerFailed)?;
         let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
         let registry = entry.pid()?;
         let request = handle
-            .request_values(
-                registry,
-                &lookup,
-                &[MessageValue::Int(key)],
-                max_steps,
-                SOCKET_IO_TIMEOUT,
-            )
+            .request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
             .map_err(RpcError::from_dispatch_error)?;
         Ok(Some(PendingResponse {
             request,
@@ -144,8 +142,9 @@ impl PendingRoute {
             RequestOutcome::Cancelled => return Err(RpcError::Cancelled),
             _ => return Err(RpcError::HandlerFailed),
         };
-        let target = entry.route.ok_or(RpcError::HandlerFailed)?.target;
-        let name = &target.manifest().handlers[self.handler].name;
+        let route = entry.route.ok_or(RpcError::HandlerFailed)?;
+        let handler = &route.actions[self.handler];
+        let name = &handler.schema().name;
         let body = &conn.read_buf[conn.read_pos..][..self.body_len];
         let (view, _, args) =
             bufs.json
@@ -157,13 +156,12 @@ impl PendingRoute {
         match submit_rpc(
             &conn.account,
             adapter,
-            target,
+            route.target,
             pid,
             handle,
             max_steps,
-            Some(self.deadline),
+            RpcMethod::Routed(handler, self.deadline),
             view,
-            name,
             args,
             &mut bufs.byte_args,
             &mut bufs.out,

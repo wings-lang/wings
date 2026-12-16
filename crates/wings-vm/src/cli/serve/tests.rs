@@ -628,6 +628,13 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
     let health = exchange(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     assert!(health.starts_with("HTTP/1.1 200 OK"), "got: {health}");
 
+    let changed_host = exchange(
+        b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n\
+          GET /healthz HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n",
+    );
+    assert!(changed_host.starts_with("HTTP/1.1 200 OK"));
+    assert!(changed_host.contains("HTTP/1.1 403 Forbidden"));
+
     let dns_rebinding =
         exchange(b"GET /metrics HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n");
     assert!(

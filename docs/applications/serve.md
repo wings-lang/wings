@@ -22,6 +22,12 @@ The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup
 
 Both stages use nonblocking requests with one 30-second deadline. A timeout does not undo a delivered message. This is an HTTP feature; it does not change the language's `ask` or automatic reply rules.
 
+Use `--route-messages 128` with `--http-route` to set a per-instance message limit for children spawned with the target actor type, including messages not sent through HTTP. The range is 1–16,384. Without this flag, children inherit at most 16 messages from their parent. `--messages` controls the entry actor; `--requests` controls the shared ingress table.
+
+`--spin-us 0..=1500` caps adaptive idle polling by scheduler workers after processing work. The default ceiling is 8 µs for HTTP and 1,500 µs for TCP and standard input. `0` skips the spin loop. A smaller ceiling can save CPU between bursts but increase wake-up latency. Compare CPU per successful request and P99 at the same arrival rate. This is neither a CPU quota nor a request timeout.
+
+Budget for the running message as well as timers and monitors. For example, a `Room` needs at least three slots during `start` and retains two for its monitor and idle timer. A larger queue can absorb bursts but may increase tail latency. It does not raise the tenant or VM limit.
+
 ## Readiness, restart and overload
 
 `GET /healthz` checks the HTTP listener. `GET /readyz` returns HTTP 200 and `{"ready":true}` only when every entry instance is live and the scheduler is not draining. Otherwise it returns HTTP 503 and `{"ready":false}`. Readiness does not guarantee mailbox space.

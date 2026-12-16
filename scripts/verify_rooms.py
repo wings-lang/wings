@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from functools import partial
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -13,17 +14,17 @@ import time
 import aot_support as aot
 
 
-def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", kill_on_exit=False):
+def serve(vm, bundle, slots, *options, route="rooms:Room:join,leave,members", kill_on_exit=False, workers=2, cpu_limit=20):
     command = [vm] if bundle is None else [vm, "serve", "--trusted", bundle]
-    command.extend(["--http", "127.0.0.1:0", "--workers", "2", "--requests", str(slots), *options])
+    command.extend(["--http", "127.0.0.1:0", "--workers", str(workers), "--requests", str(slots), *options])
     if route:
         command.extend(["--http-route", route])
-    return http_server(command, kill_on_exit=kill_on_exit)
+    return http_server(command, kill_on_exit=kill_on_exit, cpu_limit=cpu_limit)
 
 
 @contextmanager
-def http_server(command, *, env=None, kill_on_exit=False):
-    with subprocess.Popen(command, cwd=aot.ROOT, env=env, start_new_session=True, preexec_fn=aot.limit_child,
+def http_server(command, *, env=None, kill_on_exit=False, cpu_limit=20, timing=None):
+    with subprocess.Popen(command, cwd=aot.ROOT, env=env, start_new_session=True, preexec_fn=partial(aot.limit_child, cpu_limit),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             address = aot.tcp_ready(child, timeout=10)["listening"].removeprefix("http://")
@@ -34,13 +35,15 @@ def http_server(command, *, env=None, kill_on_exit=False):
             else:
                 child.terminate()
             try:
-                _, errors = child.communicate(timeout=7)
+                output, errors = child.communicate(timeout=7)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
                 raise
         if child.returncode != (-signal.SIGKILL if kill_on_exit else 0):
             raise AssertionError(f"{command[0]} exited with {child.returncode}: {errors!r}")
+        if timing is not None:
+            timing.update(json.loads(output))
 
 
 def get(client, path, status=200):
@@ -100,6 +103,8 @@ def check_rooms(address):
         post(client, "/rooms/3/join", [9], 404)
         post(client, "/rooms/invalid/join", [7], 400)
         post(client, "/rooms/1/join", ["invalid"], 400)
+        post(client, "/rooms/1/join", [], 400)
+        post(client, "/rooms/1/members", [7], 400)
         post(client, "/rooms/1/create", [1], 404)
         post(client, "/rooms", [1], 404)
         post(client, "/", {"message": "rooms", "args": [1]}, 404)
@@ -112,7 +117,9 @@ def check_rooms(address):
             expect(client, "/rooms/1/join", [user], "joined")
         expect(client, "/rooms/1/join", [33], "full")
         expect(client, "/rooms/1/members", [], range(1, 33))
+        expect(client, "/rooms/1/members", [], range(1, 33))
         expect(client, "/rooms/1/leave", [32], "left")
+        expect(client, "/rooms/1/members", [], range(1, 32))
         expect(client, "/rooms/1/join", [33], "joined")
         expect(client, "/rooms/1/members", [], [*range(1, 32), 33])
         for room in range(3, 129):
@@ -206,6 +213,27 @@ def check_idle(compiler, vm, parent):
         expect(client, "/rooms/2/members", [], [])
 
 
+def check_message_quota(vm, artifact, option):
+    with serve(vm, artifact, 8, option, "1", route="lookup:Probe:next") as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        post(client, "/occupy", [])
+        error = post(client, "/lookup/1/next", [], 503)
+        if error != "resource_exhausted at Process account":
+            raise AssertionError(f"unexpected busy reason: {error}")
+        if get(client, "/metrics")["rejected_messages"] != 1:
+            raise AssertionError("expected exactly one rejected ingress submission")
+
+        def recovered():
+            result = post(client, "/lookup/1/next", [], (200, 503))
+            if result == error:
+                return False
+            if result != 1:
+                raise AssertionError(f"unexpected reply after backpressure: {result}")
+            return True
+
+        wait_for("message quota refund", recovered)
+
+
 def check_reliability(compiler, vm, parent):
     source = parent / "probe.wings"
     source.write_text('''
@@ -227,22 +255,13 @@ actor Probe {
 ''')
     artifact = parent / "probe"
     aot.command([compiler, "build", source, "-o", artifact])
-    with serve(vm, artifact, 8, "--messages", "1", route="lookup:Probe:next") as address, \
+    for option in ("--messages", "--route-messages"):
+        check_message_quota(vm, artifact, option)
+    with serve(vm, artifact, 8, "--messages", "1", "--route-messages", "2", route="lookup:Probe:next") as address, \
             closing(HTTPConnection(address, timeout=3)) as client:
         post(client, "/occupy", [])
-        error = post(client, "/lookup/1/next", [], 503)
-        if error != "resource_exhausted at Process account":
-            raise AssertionError(f"unexpected busy reason: {error}")
-
-        def recovered():
-            result = post(client, "/lookup/1/next", [], (200, 503))
-            if result == error:
-                return False
-            if result != 1:
-                raise AssertionError(f"unexpected reply after backpressure: {result}")
-            return True
-
-        wait_for("message quota refund", recovered)
+        if post(client, "/lookup/1/next", []) != 1:
+            raise AssertionError("target quota should admit a call alongside the timer")
     with serve(vm, artifact, 8, "--entry-instances", "2", route=None) as address, \
             closing(HTTPConnection(address, timeout=3)) as client, \
             closing(HTTPConnection(address, timeout=3)) as peer:
@@ -273,6 +292,12 @@ def verify(compiler, vm, bundle):
     with serve(vm, bundle, 16) as address:
         check_reconnect(address)
         check_concurrent(address)
+    with serve(vm, bundle, 16, route="rooms:Room:members,join") as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        expect(client, "/create", [1], "created")
+        expect(client, "/rooms/1/join", [7], "joined")
+        post(client, "/rooms/1/leave", [7], 404)
+        expect(client, "/rooms/1/members", [], [7])
     check_idle(compiler, vm, bundle.parent)
     check_reliability(compiler, vm, bundle.parent)
     print("Rooms HTTP routing, capacity, concurrency, reconnect, idle retirement, backpressure and restart passed")

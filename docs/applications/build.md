@@ -31,7 +31,7 @@ At build time, `CC` selects the C compiler executable (default `cc`). The compil
 
 ## Binary size and performance optimization
 
-Release binaries are built with thin LTO, one codegen unit and stripped symbols (`[profile.release]` in the workspace manifest). A release `wings-vm` is a single file of about 1.6 MiB linked only against system libraries; standalone `build-exe` outputs stay in the same range because they embed the same runtime archive.
+Release binaries use thin LTO, one codegen unit and stripped symbols (`[profile.release]` in the workspace manifest). `build-exe` links the runtime archive and application in a separate step. The release compiler also strips local symbols on macOS and the regular symbol table on Linux at final link time. For native debugging, use a debug compiler and runtime archive. File size depends on the application and does not measure resident memory.
 
 For profile-guided optimization, `scripts/build_pgo.py` automates the full pipeline on one host: it builds instrumented binaries with `-Cprofile-generate`, trains them on representative runtime workloads (message passing, allocation and GC churn, timers, ask/reply traffic, HTTP ingress, and the io.http outbound capability), merges the profiles with the rustup `llvm-tools` `llvm-profdata`, and rebuilds with `-Cprofile-use`. The result mirrors a cargo target directory in `target/pgo-dist/release` together with a PGO'd `libwings_runtime.a`, so standalone executables built beside those binaries inherit the optimization:
 

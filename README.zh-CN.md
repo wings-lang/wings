@@ -102,6 +102,6 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 | 性能与评测 | [评测方法](docs/zh/benchmarks/method.md) · [Linux 评测结果](docs/zh/benchmarks/linux.md) · [macOS 评测结果](docs/zh/benchmarks/macos.md) · [内存与 Actor 密度](docs/zh/benchmarks/memory.md) · [性能分析工具](docs/zh/benchmarks/profiling.md) |
 | 项目开发 | [开发环境](docs/zh/contributing/setup.md) · [测试与验证](docs/zh/contributing/testing.md) · [发布流程](docs/zh/contributing/publishing.md) · [版本记录](docs/zh/contributing/releases.md) · [已知限制](docs/zh/contributing/limitations.md) |
 
-[路线图](docs/zh/roadmap.md)：`0.0.10` 开发者预览要求至少两个完整可运行的真实项目。
+`0.0.10` [开发者预览](docs/zh/roadmap.md)包含两个可独立运行的应用：[Rooms 与 HTTP 负载对照](docs/zh/examples/rooms.md)和[支持重启恢复的 Agent](docs/zh/examples/agent.md)。这是源码里程碑，不代表已发布软件包。
 
 参与代码或文档贡献前请阅读 [协作约定](AGENTS.md)。

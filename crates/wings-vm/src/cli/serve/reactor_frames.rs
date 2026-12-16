@@ -1,5 +1,5 @@
 use super::reactor::{PendingResponse, REACTOR_READ_CHUNK, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcSubmission, finish_rpc_outcome, submit_rpc};
+use super::rpc::{RpcMethod, RpcSubmission, finish_rpc_outcome, submit_rpc};
 use super::*;
 
 impl PendingResponse {
@@ -7,7 +7,6 @@ impl PendingResponse {
     pub(super) fn poll(
         &mut self,
         now: Instant,
-        shard: u8,
         entry: Option<ShardEntry<'_>>,
         conn: &mut ReactorConn,
         adapter: &cli::Adapter,
@@ -28,7 +27,6 @@ impl PendingResponse {
             });
             conn.advance_read(route.body_len);
             self.request = next?;
-            self.request.bind_reactor_shard(shard);
             return Ok(false);
         }
         finish_rpc_outcome(
@@ -41,9 +39,7 @@ impl PendingResponse {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_tcp_frame(
-    shard: u8,
     conn: &mut ReactorConn,
     adapter: &cli::Adapter,
     entry: Option<ShardEntry<'_>>,
@@ -91,9 +87,8 @@ pub(super) fn dispatch_tcp_frame(
                     pid,
                     handle,
                     max_steps,
-                    None,
+                    RpcMethod::Named(msg_name),
                     view,
-                    msg_name,
                     args,
                     &mut bufs.byte_args,
                     &mut bufs.out,
@@ -105,7 +100,6 @@ pub(super) fn dispatch_tcp_frame(
     match outcome {
         Ok(RpcSubmission::Immediate) => conn.write_buf.extend_from_slice(&bufs.out),
         Ok(RpcSubmission::Pending(request)) => {
-            request.bind_reactor_shard(shard);
             conn.pending = Some(PendingResponse {
                 request,
                 http_close: false,
@@ -130,9 +124,7 @@ fn reject_http_header_request(
     conn.queue_http_json(status, reason, &bufs.out, true);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_http_frame(
-    shard: u8,
     conn: &mut ReactorConn,
     adapter: &cli::Adapter,
     entry: Option<ShardEntry<'_>>,
@@ -196,7 +188,10 @@ pub(super) fn dispatch_http_frame(
     let path = raw_target.split('?').next().unwrap_or(raw_target);
     let is_get = method == "GET";
     let is_post = method == "POST";
-    let Ok(local_addr) = conn.stream.local_addr() else {
+    let Some(local_addr) = *conn
+        .local_addr
+        .get_or_init(|| conn.stream.local_addr().ok())
+    else {
         reject_http_header_request(
             conn,
             bufs,
@@ -293,7 +288,6 @@ pub(super) fn dispatch_http_frame(
                 close_conn,
             ) {
                 Ok(Some(pending)) => {
-                    pending.request.bind_reactor_shard(shard);
                     conn.advance_read(header_end);
                     conn.pending = Some(pending);
                     return true;
@@ -319,7 +313,11 @@ pub(super) fn dispatch_http_frame(
         Err(RouteError::BadRequest(err)) => PostResult::BadRoute(err),
         Ok((view, msg_name, args)) => match entry {
             None => PostResult::Submitted(Err(RpcError::UnknownHandler(msg_name.to_string()))),
-            Some(entry) if entry.route.is_some_and(|route| route.lookup == msg_name) => {
+            Some(entry)
+                if entry
+                    .route
+                    .is_some_and(|route| route.lookup.schema().name == msg_name) =>
+            {
                 PostResult::NotFound
             }
             Some(entry) => PostResult::Submitted(entry.pid().and_then(|pid| {
@@ -330,9 +328,8 @@ pub(super) fn dispatch_http_frame(
                     pid,
                     handle,
                     max_steps,
-                    None,
+                    RpcMethod::Named(msg_name),
                     view,
-                    msg_name,
                     args,
                     &mut bufs.byte_args,
                     &mut bufs.out,
@@ -356,7 +353,6 @@ pub(super) fn dispatch_http_frame(
             conn.queue_http_json(200, "OK", &bufs.out, close_conn);
         }
         PostResult::Submitted(Ok(RpcSubmission::Pending(request))) => {
-            request.bind_reactor_shard(shard);
             conn.pending = Some(PendingResponse {
                 request,
                 http_close: close_conn,
@@ -370,9 +366,7 @@ pub(super) fn dispatch_http_frame(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn drain_buffered_frames(
-    shard: u8,
     protocol: ServeProtocol,
     conn: &mut ReactorConn,
     adapter: &cli::Adapter,
@@ -387,11 +381,9 @@ pub(super) fn drain_buffered_frames(
             break;
         }
         let ok = match protocol {
-            ServeProtocol::Tcp => {
-                dispatch_tcp_frame(shard, conn, adapter, entry, handle, max_steps, bufs)
-            }
+            ServeProtocol::Tcp => dispatch_tcp_frame(conn, adapter, entry, handle, max_steps, bufs),
             ServeProtocol::Http => {
-                dispatch_http_frame(shard, conn, adapter, entry, handle, max_steps, bufs)
+                dispatch_http_frame(conn, adapter, entry, handle, max_steps, bufs)
             }
         };
         if !ok {
@@ -410,7 +402,6 @@ pub(super) fn drain_buffered_frames(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_readable(
-    shard: u8,
     protocol: ServeProtocol,
     conn: &mut ReactorConn,
     read_tmp: &mut [u8; REACTOR_READ_CHUNK],
@@ -443,15 +434,16 @@ pub(super) fn handle_readable(
                 if !conn.sync_buf_quota() {
                     return false;
                 }
+                if n < read_tmp.len() {
+                    break;
+                }
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => break,
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
     }
-    if !drain_buffered_frames(
-        shard, protocol, conn, adapter, entry, handle, max_steps, bufs,
-    ) {
+    if !drain_buffered_frames(protocol, conn, adapter, entry, handle, max_steps, bufs) {
         return false;
     }
     if conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {

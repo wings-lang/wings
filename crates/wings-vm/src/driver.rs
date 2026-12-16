@@ -78,6 +78,7 @@ fn start(
         cli_args::Command::Serve {
             application,
             workers,
+            max_spin,
             max_steps,
             heap_records,
             actors,
@@ -85,6 +86,7 @@ fn start(
             requests,
             entry_instances,
             http_route,
+            route_messages,
             listen,
             host_io,
             journal_dir,
@@ -93,6 +95,7 @@ fn start(
                 &account,
                 application,
                 *workers,
+                *max_spin,
                 *max_steps,
                 *heap_records,
                 *actors,
@@ -100,6 +103,7 @@ fn start(
                 *requests,
                 *entry_instances,
                 http_route.as_deref(),
+                *route_messages,
                 *listen,
                 host_io,
                 journal_dir.as_deref().map(Path::new),
@@ -114,6 +118,7 @@ fn serve(
     cli_account: &ResourceAccount,
     application: &cli_args::Application,
     workers: usize,
+    max_spin: std::time::Duration,
     max_steps: u64,
     heap_records: Option<usize>,
     actors: usize,
@@ -121,6 +126,7 @@ fn serve(
     requests: usize,
     entry_instances: usize,
     http_route: Option<&str>,
+    route_messages: Option<usize>,
     listen: Option<cli_args::ListenEndpoint>,
     host_io: &[String],
     journal_dir: Option<&Path>,
@@ -150,13 +156,14 @@ fn serve(
     };
     let config = SchedulerConfig {
         workers,
+        max_spin,
         capacity: actors,
         requests,
         ..SchedulerConfig::default()
     };
     let entry_module = &modules[entry_idx];
     let route = http_route
-        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules))
+        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules, cli_account))
         .transpose()?;
     let actor_limits = Resources {
         bytes: 16 << 20,
@@ -197,8 +204,21 @@ fn serve(
     };
     let mut supervisor =
         SchedulerSupervisor::with_child_capacity(&app_tenant, config, entry_instances)?;
-    supervisor.handle().register_modules(&modules)?;
-    grants(&supervisor.handle());
+    let handle = supervisor.handle();
+    handle.register_modules(&modules)?;
+    if let (Some(route), Some(messages)) = (&route, route_messages) {
+        handle.set_actor_policy(
+            route.target,
+            wings_vm::ActorSpawnPolicy {
+                heap_records: None,
+                limits: Some(Resources {
+                    messages: messages as u64,
+                    ..wings_vm::ActorSpawnPolicy::bounded_child_limits(actor_limits)
+                }),
+            },
+        )?;
+    }
+    grants(&handle);
     cli_serve::serve_network(
         endpoint,
         &app_tenant,

@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone)]
+pub struct SchedulerHandle {
+    pub(super) shared: Arc<Shared>,
+    pub(super) reply_shard: u8,
+}
+
 impl SchedulerPid {
     pub fn decode_peer(&self, cap: i64) -> Option<Self> {
         let (slot, generation) = wings_abi::decode_capability(self.scheduler, cap)?;
@@ -12,6 +18,13 @@ impl SchedulerPid {
 }
 
 impl SchedulerHandle {
+    pub(super) fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            reply_shard: 0,
+        }
+    }
+
     #[inline]
     pub fn register_async_capability(&self, capability: Arc<dyn crate::AsyncHostCapability>) {
         self.shared.async_driver.register(capability);
@@ -58,6 +71,16 @@ impl SchedulerHandle {
         self.shared.replies.request_trace_snapshot()
     }
 
+    pub fn for_reactor_shard(&self, shard: u8) -> Result<Self, String> {
+        if usize::from(shard) >= crate::MAX_REACTOR_SHARDS {
+            return Err("reactor shard out of range".into());
+        }
+        Ok(Self {
+            shared: self.shared.clone(),
+            reply_shard: shard,
+        })
+    }
+
     pub fn set_reply_wake_fd_shard(&self, shard: usize, fd: i32) {
         self.shared.replies.set_reactor_wake_fd_shard(shard, fd);
     }
@@ -74,6 +97,12 @@ impl SchedulerHandle {
     #[cfg(unix)]
     pub fn ack_reply_wake_shard(&self, shard: usize) {
         self.shared.replies.ack_reactor_wake_shard(shard);
+    }
+
+    pub fn arm_reactor_wait(&self) -> bool {
+        self.shared
+            .replies
+            .arm_reactor_wait(self.reply_shard as usize)
     }
 
     pub fn register_modules(&self, modules: &[ScalarModule]) -> Result<(), String> {
@@ -248,17 +277,13 @@ impl SchedulerHandle {
 }
 
 impl SchedulerHandle {
-    pub fn send(
+    pub(super) fn send_scalar(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
         arguments: &[i64],
         max_steps: u64,
     ) -> Result<(), String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         if !self.shared.run_queues.closed.load(Ordering::Acquire)
             && self.shared.identity == pid.scheduler
         {
@@ -350,7 +375,7 @@ impl SchedulerHandle {
         Ok(())
     }
 
-    pub fn request(
+    pub(super) fn request_scalar(
         &self,
         pid: SchedulerPid,
         handler: &HandlerId,
@@ -358,10 +383,6 @@ impl SchedulerHandle {
         max_steps: u64,
         timeout: Duration,
     ) -> Result<IngressRequest, String> {
-        if self.shared.run_queues.draining.load(Ordering::Acquire) {
-            self.shared.run_queues.inc_rejected();
-            return Err(crate::VmError::SchedulerDraining.into());
-        }
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(crate::VmError::RequestDeadlineOverflow)?;
@@ -402,11 +423,12 @@ impl SchedulerHandle {
                                 Ok(charges) => charges,
                                 Err(error) => return Some(Err(String::from(error))),
                             };
-                            let (request, publisher) = match self.shared.replies.start_with_charge(
+                            let (request, publisher) = match self.shared.replies.start_on(
                                 deadline,
                                 &mailbox.inner.account,
                                 reply,
-                                request_charge,
+                                self.reply_shard,
+                                Some(request_charge),
                             ) {
                                 Ok(pair) => pair,
                                 Err(error) => {
@@ -513,8 +535,13 @@ impl SchedulerHandle {
             );
         };
         let mut message = envelope_precopied(actor, handler, arguments, max_steps, Reply::NONE)?;
-        let (request, publisher) = match self.shared.replies.start(deadline, actor.account(), reply)
-        {
+        let (request, publisher) = match self.shared.replies.start_on(
+            deadline,
+            actor.account(),
+            reply,
+            self.reply_shard,
+            None,
+        ) {
             Ok(pair) => pair,
             Err(error) => {
                 message.discard(actor.account(), &self.shared.replies);

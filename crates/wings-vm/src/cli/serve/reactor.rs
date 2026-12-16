@@ -8,6 +8,7 @@ use super::poller::{
     TOKEN_SIGNAL_WAKE,
 };
 use super::reactor_frames::{drain_buffered_frames, handle_readable};
+use super::reactor_pool::reply_wait_timeout;
 use super::reactor_pool::{ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections};
 use super::*;
 
@@ -50,6 +51,7 @@ pub(super) struct PendingResponse {
 
 pub(super) struct ReactorConn {
     pub(super) stream: TcpStream,
+    pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
     pub(super) account: ResourceAccount,
     _ticket: ActiveConnTicket,
     pub(super) buf_charge: Option<wings_vm::Reservation>,
@@ -83,6 +85,7 @@ impl ReactorConn {
     ) -> Self {
         Self {
             stream,
+            local_addr: std::cell::OnceCell::new(),
             account,
             _ticket: ticket,
             buf_charge: None,
@@ -197,7 +200,7 @@ impl ReactorConn {
                 Ok(n) => {
                     self.write_pos += n;
                     self.last_activity = Instant::now();
-                    self.write_progress_at = Some(Instant::now());
+                    self.write_progress_at = Some(self.last_activity);
                 }
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return true,
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -290,6 +293,7 @@ pub(super) fn run_reactor_shard(
     adapter: &cli::Adapter,
     reply_wake: Option<&ReplyWakePipe<'_>>,
 ) -> Result<(), String> {
+    let handle = &handle.for_reactor_shard(shard)?;
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
         poller.register_fixed(l.as_raw_fd(), TOKEN_LISTENER);
@@ -309,8 +313,12 @@ pub(super) fn run_reactor_shard(
     let mut handoff_batch: Vec<ReactorConn> = Vec::new();
     let mut rr_cursor: usize = 0;
     let mut last_idle_sweep = Instant::now();
+    let mut wake_ready = false;
 
     loop {
+        if let Some(pipe) = reply_wake {
+            pipe.begin_poll(wake_ready);
+        }
         if stop_flag.load(Ordering::Acquire)
             || shard_stop.load(Ordering::Acquire)
             || handle.is_draining()
@@ -319,11 +327,6 @@ pub(super) fn run_reactor_shard(
         }
         if let (Some(entry), Some(supervisor)) = (entry, supervisor.as_deref_mut()) {
             entry.refresh(supervisor);
-        }
-        // Dekker order: drain pipe + clear pending flag BEFORE polling in-flight
-        // requests and incoming handoff queue so concurrent publishes wake again.
-        if let Some(pipe) = reply_wake {
-            pipe.drain_and_ack();
         }
         if let Some(rx) = handoff_rx {
             rx.drain_into(&mut handoff_batch);
@@ -334,7 +337,6 @@ pub(super) fn run_reactor_shard(
             }
         }
         poll_pending_requests(
-            shard,
             protocol,
             adapter,
             entry,
@@ -348,18 +350,24 @@ pub(super) fn run_reactor_shard(
         );
         bufs.shrink_if_oversized();
 
-        let wait_timeout = if !pending_slots.is_empty() && reply_wake.is_none() {
-            Duration::from_millis(1)
-        } else {
-            Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64)
-        };
+        let wait_timeout = reply_wait_timeout(
+            handle,
+            reply_wake.is_some(),
+            !pending_slots.is_empty(),
+            Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64),
+        );
         poller.wait(wait_timeout, &mut events);
 
         let mut accept_ready = false;
+        wake_ready = events.is_empty() && !wait_timeout.is_zero();
+        if let Some(pipe) = reply_wake {
+            handle.ack_reply_wake_shard(pipe.shard);
+        }
         for ev in events.iter().copied() {
             match ev.token {
                 TOKEN_LISTENER => accept_ready = true,
-                TOKEN_REPLY_WAKE | TOKEN_SIGNAL_WAKE => {}
+                TOKEN_REPLY_WAKE => wake_ready = true,
+                TOKEN_SIGNAL_WAKE => {}
                 token => {
                     let Some((slot, conn)) = slab.get_mut_by_token(token) else {
                         continue;
@@ -373,7 +381,7 @@ pub(super) fn run_reactor_shard(
                             && conn.has_unconsumed_read()
                         {
                             alive = drain_buffered_frames(
-                                shard, protocol, conn, adapter, entry, handle, max_steps, &mut bufs,
+                                protocol, conn, adapter, entry, handle, max_steps, &mut bufs,
                             );
                         }
                         if alive
@@ -389,7 +397,6 @@ pub(super) fn run_reactor_shard(
                             conn.mute_read_while_pending = true;
                         } else if !conn.close_after_write && !conn.has_write_pending() {
                             alive = handle_readable(
-                                shard,
                                 protocol,
                                 conn,
                                 &mut read_tmp,
@@ -472,10 +479,9 @@ pub(super) fn run_reactor_shard(
     let deadline = Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
     while !slab.is_empty() && Instant::now() < deadline {
         if let Some(pipe) = reply_wake {
-            pipe.drain_and_ack();
+            pipe.begin_poll(true);
         }
         poll_pending_requests(
-            shard,
             protocol,
             adapter,
             entry,
@@ -505,11 +511,12 @@ pub(super) fn run_reactor_shard(
         if !slab.is_empty() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if !remaining.is_zero() {
-                let wait_timeout = if !pending_slots.is_empty() && reply_wake.is_none() {
-                    remaining.min(Duration::from_millis(1))
-                } else {
-                    remaining.min(Duration::from_millis(10))
-                };
+                let wait_timeout = reply_wait_timeout(
+                    handle,
+                    reply_wake.is_some(),
+                    !pending_slots.is_empty(),
+                    remaining.min(Duration::from_millis(10)),
+                );
                 poller.wait(wait_timeout, &mut events);
             }
         }
@@ -519,7 +526,6 @@ pub(super) fn run_reactor_shard(
 
 #[allow(clippy::too_many_arguments)]
 fn poll_pending_requests(
-    shard: u8,
     protocol: ServeProtocol,
     adapter: &cli::Adapter,
     entry: Option<ShardEntry<'_>>,
@@ -544,7 +550,7 @@ fn poll_pending_requests(
             pending_slots.swap_remove(i);
             continue;
         };
-        match pending.poll(now, shard, entry, conn, adapter, handle, max_steps, bufs) {
+        match pending.poll(now, entry, conn, adapter, handle, max_steps, bufs) {
             Ok(false) => {
                 conn.pending = Some(pending);
                 i += 1;
@@ -566,9 +572,7 @@ fn poll_pending_requests(
             && !conn.close_after_write
             && conn.has_unconsumed_read()
         {
-            alive = drain_buffered_frames(
-                shard, protocol, conn, adapter, entry, handle, max_steps, bufs,
-            );
+            alive = drain_buffered_frames(protocol, conn, adapter, entry, handle, max_steps, bufs);
         }
         if alive && conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {
             alive = false;

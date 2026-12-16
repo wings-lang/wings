@@ -36,6 +36,8 @@ post rooms/1/members '[]'
 
 三次查询的 `reply.int_list` 应依次为 `[7]`、`[]`、`[]`。不保证列表顺序。`create`、`join`、`leave` 的 `reply.string` 分别为 `created`、`joined`、`left`。重复操作分别返回 `exists`、`present`、`absent`，状态不变。找不到房间时返回 HTTP 404。
 
+房间在自己的 Actor 内复用不可变成员列表，成功加入或退出后失效。每次查询仍会标记房间活跃，并单独序列化当前列表。注册表不缓存回复，房间之间也不共享成员数据。
+
 ## 重连与回收
 
 在 `join` 后断开连接，再用新连接请求 `/rooms/1/members`。注册表按房间 ID 路由，与连接无关。断线不会移除成员，重复加入返回 `present`。
@@ -49,5 +51,27 @@ post rooms/1/members '[]'
 房间 ID 和用户 ID 均为正整数。JSON 请求体中的非正 ID 会得到 `invalid_id`。使用 VM 默认配置时，示例允许创建 128 个房间，每个房间最多 32 人，超出后返回 `full`。人数上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
 
 构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收、过载和入口重启。只有测试副本会缩短空闲窗口。
+
+## 对比 HTTP 路径
+
+按 [Release 构建说明](../applications/build.md)生成 `target/rooms-server`。单阶段对照把同一个 Room Actor 编译为入口。需要支持成功响应分组统计的 `oha` 和 Python `psutil`，Node 对照和[网关](../applications/gateway.md)需要 Node.js 22 或更高版本。
+
+```sh
+target/release/wings-compile build-exe examples/rooms/src/room.wings -o target/room-entry
+python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
+python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
+python3 scripts/benchmark_rooms.py --mode node --concurrency 14
+python3 scripts/benchmark_rooms.py --mode gateway --concurrency 14
+python3 scripts/benchmark_rooms.py --members 32 --concurrency 14 --workers 1
+python3 scripts/benchmark_rooms.py --concurrency 64 --route-messages 128
+python3 scripts/benchmark_rooms.py --concurrency 64 --rooms 8
+python3 scripts/benchmark_rooms.py --concurrency 14 --qps 5000 --spin-us 8 --seconds 30
+```
+
+每档启动新进程，预热 0.5 秒，默认测 3 秒（可选 1 到 60 秒）。HTTP/1.1 长连接向 `/rooms/1/members` 提交 `[]`。`entry` 直接请求 `/members`，不经过注册表，也不启动监控和空闲回收。Node 对照只查询预置的房间。两种实现都复用成员列表并逐次序列化回复。8 房间模式随机选择房间 ID。`--qps` 指定总目标到达率并启用延迟校正，还要核对实际达到的吞吐。
+
+在相同并发、人数和错误率下比较多轮中位数。`ok_qps` 只统计 200，需同时报告成功 P99、各状态码和传输错误。压测前后校验成员列表，不逐个检查压测响应。`recovery_probe_ms` 从压测器等完在途请求后开始测一次新查询，包含遇到 503 时的重试，不重试写操作。扩大队列可能减少拒绝，但会延长等待。
+
+`cpu_us_per_ok` 包含所有服务端线程，网关模式也计入网关进程。峰值 RSS 约每 50 毫秒采样一次，跨进程求和可能重复计算共享页。VM 指标差值包含恢复探测。处理器和 GC 的计时是经过时间，不是 CPU 时间。网关计时覆盖包含预热的整个进程周期。Linux 上的 `--cpu-quota-us 20000 --cpu-period-us 10000` 检查预先设置的独占 cgroup v2 配额，范围包括压测器在内的整个任务。相同 worker 数不等于相同 CPU 配额。本地读请求的结果不适用于 TLS、其他代理和 Agent 恢复。
 
 [开发者预览计划](../roadmap.md)

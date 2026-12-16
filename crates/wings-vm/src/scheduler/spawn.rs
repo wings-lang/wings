@@ -1,5 +1,16 @@
 use super::*;
 
+impl ActorSpawnPolicy {
+    pub fn bounded_child_limits(parent: Resources) -> Resources {
+        Resources {
+            bytes: parent.bytes.min(CHILD_DEFAULT_BYTES),
+            processes: 1,
+            messages: parent.messages.min(CHILD_DEFAULT_MESSAGES),
+            requests: parent.requests.min(CHILD_DEFAULT_REQUESTS),
+        }
+    }
+}
+
 impl Shared {
     /// Looks up an explicit per-actor spawn policy for `target`, if registered.
     fn actor_policy(&self, target: &ScalarModule) -> Option<ActorSpawnPolicy> {
@@ -74,19 +85,13 @@ impl Shared {
                     })
             })
         });
-        let parent_limits = parent.inner.account.limit();
         let limits = if let Some(custom) = policy.and_then(|p| p.limits) {
             Resources {
                 processes: 1,
                 ..custom
             }
         } else {
-            Resources {
-                bytes: parent_limits.bytes.min(CHILD_DEFAULT_BYTES),
-                processes: 1,
-                messages: parent_limits.messages.min(CHILD_DEFAULT_MESSAGES),
-                requests: parent_limits.requests.min(CHILD_DEFAULT_REQUESTS),
-            }
+            ActorSpawnPolicy::bounded_child_limits(parent.inner.account.limit())
         };
         self.spawn_actor_with_args_at_depth(
             target,
