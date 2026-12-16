@@ -618,6 +618,7 @@ fn prebound_replies_only_wake_the_current_shard_on_slot_reuse() {
         ..Resources::default()
     });
     let table = ReplyTable::new(&account, 1).unwrap();
+    let mut writes = [0_u64; 2];
     let sockets = [0, 1].map(|shard| {
         let (reader, writer) = UnixDatagram::pair().unwrap();
         reader.set_nonblocking(true).unwrap();
@@ -644,7 +645,12 @@ fn prebound_replies_only_wake_the_current_shard_on_slot_reuse() {
                 }
                 _ => unreachable!(),
             }
+            writes[usize::from(shard)] += 1;
+            assert_eq!(table.wake_writes(), writes[0] + writes[1]);
             for (index, (reader, _)) in sockets.iter().enumerate() {
+                let wake = &table.reactor_wakes[index];
+                assert_eq!(wake.writes.load(Ordering::Relaxed), writes[index]);
+                assert_eq!(wake.writers.load(Ordering::SeqCst), 0);
                 if index == usize::from(shard) {
                     assert_eq!(reader.recv(&mut [0]).unwrap(), 1);
                     table.ack_reactor_wake_shard(index);

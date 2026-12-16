@@ -69,10 +69,13 @@ const REACTOR_WAITING: u8 = 0;
 const REACTOR_ACTIVE: u8 = 1;
 const REACTOR_NOTIFIED: u8 = 2;
 
+#[cfg_attr(target_arch = "aarch64", repr(align(128)))]
+#[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
 struct ReactorWake {
     fd: AtomicI32,
     state: AtomicU8,
     writes: AtomicU64,
+    writers: AtomicUsize,
 }
 
 pub(crate) struct ReplyTable {
@@ -80,12 +83,6 @@ pub(crate) struct ReplyTable {
     free: Box<[AlignedWord]>,
     #[cfg(unix)]
     reactor_wakes: [ReactorWake; MAX_REACTOR_SHARDS],
-    /// Counts writers currently inside `notify_reactor_shard`. A pipe owner
-    /// tearing its shard down stores -1 and then waits for this counter to
-    /// drain before closing the descriptor, so a wake byte can never land in
-    /// a file descriptor the OS has since reused for an unrelated socket.
-    #[cfg(unix)]
-    reactor_wake_writers: AtomicUsize,
     account: ResourceAccount,
     epoch: Instant,
     request_trace: Option<Arc<RequestTrace>>,
@@ -260,9 +257,8 @@ impl ReplyTable {
                 fd: AtomicI32::new(-1),
                 state: AtomicU8::new(REACTOR_WAITING),
                 writes: AtomicU64::new(0),
+                writers: AtomicUsize::new(0),
             }),
-            #[cfg(unix)]
-            reactor_wake_writers: AtomicUsize::new(0),
             account: account.clone(),
             epoch: Instant::now(),
             request_trace,
@@ -292,7 +288,7 @@ impl ReplyTable {
                 // may still be writing to the descriptor the owner is about
                 // to close. Wait for every in-flight writer to finish so the
                 // close cannot race a write into a since-reused descriptor.
-                while self.reactor_wake_writers.load(Ordering::SeqCst) != 0 {
+                while wake.writers.load(Ordering::SeqCst) != 0 {
                     std::hint::spin_loop();
                 }
             }
@@ -337,7 +333,7 @@ impl ReplyTable {
                 // before waiting for this counter to drain, so a writer that
                 // still observes a live descriptor after the revalidation
                 // provably finishes its write before the owner may close it.
-                self.reactor_wake_writers.fetch_add(1, Ordering::SeqCst);
+                wake.writers.fetch_add(1, Ordering::SeqCst);
                 let fd = wake.fd.load(Ordering::SeqCst);
                 if fd >= 0 {
                     let byte: u8 = 1;
@@ -352,7 +348,7 @@ impl ReplyTable {
                         }
                     }
                 }
-                self.reactor_wake_writers.fetch_sub(1, Ordering::SeqCst);
+                wake.writers.fetch_sub(1, Ordering::SeqCst);
             }
         }
     }

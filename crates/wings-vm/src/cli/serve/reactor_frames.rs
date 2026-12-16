@@ -4,9 +4,9 @@ use super::*;
 
 impl PendingResponse {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn poll(
+    pub(super) fn finish(
         &mut self,
-        now: Instant,
+        outcome: Result<RequestOutcome, String>,
         entry: Option<ShardEntry<'_>>,
         conn: &mut ReactorConn,
         adapter: &cli::Adapter,
@@ -14,11 +14,7 @@ impl PendingResponse {
         max_steps: u64,
         bufs: &mut ReactorBuffers,
     ) -> Result<bool, RpcError> {
-        let result = match self.request.poll(now) {
-            Ok(None) => return Ok(false),
-            Ok(Some(outcome)) => Ok(outcome),
-            Err(err) => Err(RpcError::Backpressure(err)),
-        };
+        let result = outcome.map_err(RpcError::Backpressure);
         bufs.out.clear();
         if let Some(route) = self.route.take() {
             let next = result.and_then(|outcome| {
