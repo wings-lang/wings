@@ -77,7 +77,7 @@ impl<'app> HttpRoute<'app> {
         &self,
         entry: ShardEntry<'_>,
         path: &str,
-        body_len: usize,
+        body: &[u8],
         handle: &SchedulerHandle,
         max_steps: u64,
         http_close: bool,
@@ -100,16 +100,24 @@ impl<'app> HttpRoute<'app> {
             .map_err(|_| RpcError::BadRequest("expected an integer route key".into()))?;
         let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
         let registry = entry.pid()?;
-        let request = handle
-            .request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
-            .map_err(RpcError::from_dispatch_error)?;
+        let target = &self.actions[handler];
+        let schema = target.schema();
+        let request = if schema.parameters.is_empty()
+            && schema.source_parameters.as_ref().is_none_or(Vec::is_empty)
+            && matches!(body.trim_ascii(), b"" | b"[]" | b"{}")
+        {
+            handle.request_lookup(registry, &self.lookup, key, target, max_steps, deadline)
+        } else {
+            handle.request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
+        }
+        .map_err(RpcError::from_dispatch_error)?;
         Ok(Some(PendingResponse {
             request,
             http_close,
             route: Some(PendingRoute {
                 registry,
                 handler,
-                body_len,
+                body_len: body.len(),
                 deadline,
             }),
         }))

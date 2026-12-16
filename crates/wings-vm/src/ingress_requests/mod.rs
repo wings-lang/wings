@@ -1,4 +1,5 @@
 mod claim;
+mod forward;
 mod handle;
 mod trace;
 
@@ -177,6 +178,7 @@ impl ReplySlot {
 struct Pending {
     deadline: Instant,
     outcome: Option<RequestOutcome>,
+    forward: Option<forward::Forward>,
     caller: bool,
     publisher: bool,
     charge: Reservation,
@@ -385,7 +387,7 @@ impl ReplyTable {
         account: &ResourceAccount,
         reply_type: ValueType,
     ) -> Result<(IngressRequest, ReplyPublisher), String> {
-        self.start_on(deadline, account, reply_type, 0, None)
+        self.start_on(deadline, account, reply_type, 0, None, None)
     }
 
     pub(crate) fn start_on(
@@ -395,6 +397,7 @@ impl ReplyTable {
         reply_type: ValueType,
         shard: u8,
         charge: Option<Reservation>,
+        target: Option<(&crate::HandlerId, u64)>,
     ) -> Result<(IngressRequest, ReplyPublisher), String> {
         if !(self.account.same(account) || account.is_child_of(&self.account))
             || !reply_type.is_supported_reply()
@@ -433,6 +436,10 @@ impl ReplyTable {
                 slot.pending = Some(Pending {
                     deadline,
                     outcome: None,
+                    forward: target.map(|(handler, max_steps)| forward::Forward::Lookup {
+                        target: handler.clone(),
+                        max_steps,
+                    }),
                     caller: true,
                     publisher: true,
                     charge,

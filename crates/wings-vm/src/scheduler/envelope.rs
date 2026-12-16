@@ -213,6 +213,7 @@ pub(super) fn envelope_fast_eligible(
 }
 
 const REPLY_EXTERNAL_BIT: u64 = 1u64 << 63;
+const REPLY_LOOKUP_BIT: u64 = 1u64 << 62;
 const REPLY_SLOT_MASK: u64 = 0xFFFF;
 const REPLY_GEN_SHIFT: u32 = 16;
 const REPLY_GEN_MASK_47: u64 = (1u64 << 47) - 1;
@@ -221,7 +222,7 @@ const REPLY_GEN_MASK_47: u64 = (1u64 << 47) - 1;
 ///
 /// Encoding:
 /// - `0`: `None`
-/// - `bit63 == 1`: `External { slot: u16 (bits 0..16), generation: u32 (bits 16..48) }`
+/// - `bit63 == 1`: `External { slot: u16 (bits 0..16), generation: u32 (bits 16..48), lookup: bit62 }`
 /// - `bit63 == 0 && != 0`: `Language { slot: u16 (bits 0..16), generation: u47 (bits 16..63) }`
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -236,6 +237,10 @@ impl Reply {
     pub(super) fn external(publisher: ReplyPublisher) -> Self {
         let (_table, generation, slot) = publisher.into_parts();
         Self(REPLY_EXTERNAL_BIT | (u64::from(generation) << REPLY_GEN_SHIFT) | u64::from(slot))
+    }
+
+    pub(super) fn mark_lookup(&mut self) {
+        self.0 |= REPLY_LOOKUP_BIT;
     }
 
     #[inline]
@@ -256,7 +261,7 @@ impl Reply {
     }
 
     #[inline]
-    fn external_parts(&self) -> Option<(u16, u32)> {
+    pub(super) fn external_parts(&self) -> Option<(u16, u32)> {
         if (self.0 & REPLY_EXTERNAL_BIT) != 0 {
             let bits = self.0;
             let slot = (bits & REPLY_SLOT_MASK) as u16;
@@ -302,9 +307,20 @@ impl Reply {
     pub(super) fn complete_fast(
         &mut self,
         shared: &Shared,
+        source: &SharedMailbox,
         worker_index: Option<usize>,
         outcome: RequestOutcome,
     ) {
+        if self.0 & (REPLY_EXTERNAL_BIT | REPLY_LOOKUP_BIT) == REPLY_EXTERNAL_BIT | REPLY_LOOKUP_BIT
+        {
+            if let RequestOutcome::Reply(cap) = outcome {
+                let target_reply = Self(self.0 & !REPLY_LOOKUP_BIT);
+                if shared.try_forward_lookup(source, cap, target_reply) {
+                    *self = Self::NONE;
+                    return;
+                }
+            }
+        }
         if let Some((slot, generation)) = self.take_external_parts() {
             // Record before waking the driver so `observed` cannot precede the
             // reply-publish boundary due to a concurrent polling thread.

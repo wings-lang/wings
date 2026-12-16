@@ -374,6 +374,29 @@ impl Reservation {
         self.transfer_checked(target).map_err(String::from)
     }
 
+    pub(crate) fn forward_request<T>(
+        &mut self,
+        target: &ResourceAccount,
+        submit: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        debug_assert_eq!(self.amount.single_dimension(), Some((3, 1)));
+        if self.account.same(target) {
+            return submit();
+        }
+        // Keep the shared tenant/VM charge and the source slot until publication succeeds.
+        let tenant = self.account.node.parent.as_ref()?;
+        if !target.is_child_of(tenant) || !target.try_add_node(self.amount) {
+            return None;
+        }
+        let Some(result) = submit() else {
+            target.sub_node(self.amount);
+            return None;
+        };
+        self.account.sub_node(self.amount);
+        self.account = target.clone();
+        Some(result)
+    }
+
     pub(crate) fn transfer_checked(
         &mut self,
         target: &ResourceAccount,

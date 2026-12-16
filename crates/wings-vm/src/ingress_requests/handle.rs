@@ -35,7 +35,7 @@ impl IngressRequest {
     }
 
     #[inline]
-    fn retire_scalar_ready(&self) -> i64 {
+    fn retire_scalar_ready(&mut self) -> i64 {
         let slot_ref = &self.table.slots[self.slot];
         let value = slot_ref.scalar_value.load(Ordering::Relaxed);
         // The publisher already transitioned `PHASE_PENDING -> PHASE_SCALAR_READY`
@@ -45,7 +45,10 @@ impl IngressRequest {
         // word so publisher compare-exchanges stop matching immediately.
         let (retired, reusable) = {
             let mut slot = slot_ref.lock();
-            let charge = slot.pending.take().map(|pending| pending.charge);
+            let charge = slot.pending.take().map(|pending| {
+                self.reply_type = pending.resolved_type(self.reply_type);
+                pending.charge
+            });
             slot.generation = slot.generation.checked_add(1).unwrap_or(0);
             slot_ref.gen_phase.store(
                 pack_generation_phase(slot.generation, PHASE_SLOW_READY),
@@ -125,6 +128,7 @@ impl IngressRequest {
             pending.outcome.clone()
         };
         if outcome.is_some() {
+            self.reply_type = pending.resolved_type(self.reply_type);
             // Record before `retire` advances the generation and releases the
             // slot; otherwise a reused slot can drop the observation event.
             self.table

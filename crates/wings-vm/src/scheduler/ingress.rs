@@ -34,7 +34,39 @@ impl SchedulerHandle {
         max_steps: u64,
         timeout: Duration,
     ) -> Result<IngressRequest, String> {
-        self.admit_ingress(|| self.request_scalar(pid, handler, arguments, max_steps, timeout))
+        self.admit_ingress(|| {
+            let deadline = Instant::now()
+                .checked_add(timeout)
+                .ok_or(crate::VmError::RequestDeadlineOverflow)?;
+            self.request_scalar(pid, handler, arguments, max_steps, deadline, None)
+        })
+    }
+
+    /// Runs a PID lookup and attempts a no-argument request on the returned peer.
+    /// After consumption, `reply_type()` is the target type if submitted, or
+    /// `Pid` if the caller must handle the original lookup result itself.
+    pub fn request_lookup(
+        &self,
+        registry: SchedulerPid,
+        lookup: &HandlerId,
+        key: i64,
+        target: &HandlerId,
+        max_steps: u64,
+        deadline: Instant,
+    ) -> Result<IngressRequest, String> {
+        use wings_abi::ValueType;
+        let meta = target.fast_meta();
+        if lookup.fast_meta().reply != Some(ValueType::Pid)
+            || meta.is_system()
+            || meta.param_count != 0
+            || !meta.has_supported_reply()
+            || matches!(meta.reply, None | Some(ValueType::Pid))
+        {
+            return Err("expected PID lookup and zero-argument non-PID target".into());
+        }
+        self.admit_ingress(|| {
+            self.request_scalar(registry, lookup, &[key], max_steps, deadline, Some(target))
+        })
     }
 
     pub fn send_values(

@@ -20,7 +20,7 @@ With one entry instance, `--http-route lookup:Actor:handler,other` enables `POST
 
 The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup itself is hidden from direct HTTP calls. Only listed request handlers are reachable on the target. The VM checks the PID generation and target module before delivery. Keep the lookup read-only: the target arguments are decoded after lookup.
 
-Both stages use nonblocking requests with one 30-second deadline. A timeout does not undo a delivered message. This is an HTTP feature; it does not change the language's `ask` or automatic reply rules.
+Both stages use nonblocking requests with one 30-second deadline. For a zero-argument target and an empty body, `[]` or `{}`, the lookup worker can submit the second message directly using the same request slot. The lookup still runs on every request. Each actor needs its own message quota. A timeout does not undo a delivered message. This is an HTTP feature; it does not change the language's `ask` or automatic reply rules.
 
 Use `--route-messages 128` with `--http-route` to set a per-instance message limit for children spawned with the target actor type, including messages not sent through HTTP. The range is 1–16,384. Without this flag, children inherit at most 16 messages from their parent. `--messages` controls the entry actor; `--requests` controls the shared ingress table.
 
