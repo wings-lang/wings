@@ -58,7 +58,7 @@ cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --htt
 cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
 ```
 
-`serve` also accepts `--actors <1..=2097152>` (default `256`), `--messages <1..=16384>`, and `--requests <1..=16384>` to size the scheduler actor slot table, the entry actor's message quota (its mailbox bound), and in-flight request table. `--entry-instances <1..=workers>` (and `<= --actors`) binds each network shard to its own entry actor instance for multi-worker scaling; instances have independent `state`, so use it only for stateless or shardable handlers.
+`serve` also accepts `--actors <1..=2097152>` (default `256`), `--messages <1..=16384>`, and `--requests <1..=16384>` to size the scheduler actor slot table, the entry actor's message quota (its mailbox bound), and in-flight request table. Multiple `--entry-instances` have independent `state`. By default the network shard selects the entry. Add `--http-partition first-int` to select it by business ID across connections, as in [Rooms](docs/examples/rooms.md).
 
 ### 3. Build a Standalone Executable
 
@@ -72,7 +72,7 @@ target/release/wings-compile build-exe examples/counter.wings -o target/counter
 
 Deploy just `target/counter` to a compatible host. It includes the runtime, reads JSON Lines by default and accepts `--tcp` or `--http`. See [standalone builds](docs/applications/build.md) for multi-actor projects and platform requirements.
 
-For short HTTP handlers, try `target/counter --http 127.0.0.1:8080 --http-mode local` to run the network loop and actor scheduling on one thread. [Split execution](docs/applications/serve.md) remains the default.
+For short HTTP handlers, try `target/counter --http 127.0.0.1:8080 --http-mode local`. Each worker polls its own sockets and runs actors. This mode starts one worker unless you set `--workers`. [Split execution](docs/applications/serve.md) remains the default.
 
 ### 4. Development & Verification Commands
 

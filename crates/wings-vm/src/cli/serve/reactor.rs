@@ -295,6 +295,7 @@ pub(super) fn run_reactor_shard(
     adapter: &cli::Adapter,
     reply_wake: Option<&ReplyWakePipe<'_>>,
     mut local: Option<&mut wings_vm::LocalWorker>,
+    ready: Option<std::sync::mpsc::Sender<()>>,
 ) -> Result<(), String> {
     let handle = &handle.for_reactor_shard(shard)?;
     let mut poller = ReactorPoller::new()?;
@@ -317,6 +318,13 @@ pub(super) fn run_reactor_shard(
     let mut rr_cursor: usize = 0;
     let mut last_idle_sweep = Instant::now();
     let mut wake_ready = false;
+
+    if let Some(ready) = ready {
+        ready.send(()).map_err(|_| "reactor startup cancelled")?;
+    } else if let Some(listener) = listener.filter(|_| entry.is_some()) {
+        let address = listener.local_addr().map_err(|error| error.to_string())?;
+        announce_listening(protocol.scheme(), address)?;
+    }
 
     loop {
         if let Some(worker) = local.as_deref_mut() {

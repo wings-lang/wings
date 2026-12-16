@@ -11,7 +11,7 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
         startup.command(),
         Command::Serve {
             workers: 4,
-            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false }),
+            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false, keyed: false }),
             ..
         } if addr.port() == 9001
     ));
@@ -33,7 +33,7 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
             workers: 2,
             max_steps: 5000,
             heap_records: Some(128),
-            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false }),
+            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false, keyed: false }),
             ..
         } if addr.port() == 0
     ));
@@ -57,7 +57,35 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
 }
 
 #[test]
-fn local_http_owns_exactly_one_worker_and_does_not_spin() {
+fn partitioning_requires_multiple_http_entries_and_a_known_key() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+    let entries: &[&[u8]] = &[b"--entry-instances", b"2"];
+    let partition: &[&[u8]] = &[b"--http-partition", b"first-int"];
+    let route: &[&[u8]] = &[b"--http-route", b"rooms:Room:join"];
+    let startup = parse(&account, &[base, http, entries, partition, route].concat()).unwrap();
+    assert!(matches!(
+        startup.command(),
+        Command::Serve {
+            entry_instances: 2,
+            listen: Some(Network { keyed: true, .. }),
+            ..
+        }
+    ));
+    for invalid in [
+        [base, http, partition].concat(),
+        [base, entries, partition].concat(),
+        [base, entries, partition, &[b"--tcp", b"127.0.0.1:0"]].concat(),
+        [base, http, entries, partition, partition].concat(),
+        [base, http, entries, &[b"--http-partition", b"random"]].concat(),
+    ] {
+        assert!(parse(&account, &invalid).is_err());
+    }
+}
+
+#[test]
+fn local_http_owns_one_worker_per_reactor_and_does_not_spin() {
     let (_, _, account) = accounts();
     let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle", b"--http-mode", b"local"];
     let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
@@ -65,11 +93,16 @@ fn local_http_owns_exactly_one_worker_and_does_not_spin() {
     assert!(matches!(startup.command(), Command::Serve {
         workers: 1, max_spin, listen: Some(Network { reactors: 1, local: true, .. }), ..
     } if max_spin.is_zero()));
+    let workers: &[&[u8]] = &[b"--workers", b"2"];
+    let startup = parse(&account, &[base, http, workers].concat()).unwrap();
+    assert!(matches!(startup.command(), Command::Serve {
+        workers: 2, max_spin, listen: Some(Network { reactors: 2, local: true, .. }), ..
+    } if max_spin.is_zero()));
     for invalid in [
         base.to_vec(),
         [base, &[b"--tcp", b"127.0.0.1:0"]].concat(),
         [base, http, &[b"--http-mode", b"split"]].concat(),
-        [base, http, &[b"--workers", b"2"]].concat(),
+        [base, http, workers, &[b"--reactors", b"1"]].concat(),
         [base, http, &[b"--reactors", b"2"]].concat(),
         [base, http, &[b"--spin-us", b"0"]].concat(),
         [base, http, &[b"--entry-instances", b"2"]].concat(),

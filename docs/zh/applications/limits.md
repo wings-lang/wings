@@ -8,16 +8,17 @@ order: 7
 
 | 参数 | 默认值 | 可用范围 |
 |---|---|---|
-| `--workers` | 2 | 1–16 |
+| `--workers` | 2（local HTTP 为 1） | 1–16 |
+| `--reactors` | workers | entry-instances 到 workers；local HTTP 须等于 workers |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
 | `--requests` | 1,024 | 1–16,384 |
-| `--entry-instances` | 1 | 1–min(workers, actors) |
+| `--entry-instances` | 1 | 1–min(reactors, actors) |
 | `--heap-records` | 256 | 1–1,024 |
 
 ## 网络限制
 
-Reactor 同时接入最多 1,024 个连接，HTTP 请求体和 JSON 单行上限为 64 KiB。多个入口实例各自保存状态，连接不按业务 ID 路由。
+所有 Reactor 合计最多同时接入 1,024 个连接，HTTP 请求体和 JSON 单行上限为 64 KiB。多个入口实例各自保存状态。[按键路由](serve.md) 为每个 HTTP 请求选择入口，不会成倍增加共享的 Actor、请求或连接上限。
 
 ## 调度器限制
 

@@ -50,6 +50,16 @@ Rooms monitor the registry too. When it exits, its rooms stop. Restarting the se
 
 Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body return `invalid_id`. With default VM settings, the example accepts 128 rooms and 32 users per room. Additional entries return `full`. The user limit leaves heap space to build the list reply with `[user_id, ..result]`.
 
+To split the registry by room ID, use two entries and two local workers:
+
+```sh
+target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
+  --entry-instances 2 --http-partition first-int --actors 512 \
+  --http-route rooms:Room:join,leave,members --route-messages 128
+```
+
+Even IDs use registry 0, odd IDs registry 1. Each registry holds at most 128 rooms and restarts independently. `--actors` must cover the registries and their rooms together. Keys concentrated on one partition can fill it while the other is empty. A single busy room still has one mailbox.
+
 Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, idle cleanup, overload and entry restart on temporary loopback ports. Only the test copy uses a shorter idle window.
 
 ## Compare HTTP paths
@@ -65,6 +75,7 @@ python3 scripts/benchmark_rooms.py --mode gateway --concurrency 14
 python3 scripts/benchmark_rooms.py --members 32 --concurrency 14 --workers 1
 python3 scripts/benchmark_rooms.py --http-mode split --workers 1 --concurrency 14 64 --route-messages 128 --repeat 3
 python3 scripts/benchmark_rooms.py --http-mode local --concurrency 14 64 --route-messages 128 --repeat 3
+python3 scripts/benchmark_rooms.py --http-mode local --workers 2 --partitions 2 --rooms 8 --concurrency 64 --route-messages 128 --repeat 3
 python3 scripts/benchmark_rooms.py --workers 2 --reactors 1 --concurrency 14 --qps 50000 --repeat 3
 python3 scripts/benchmark_rooms.py --workers 2 --reactors 2 --concurrency 14 --qps 50000 --repeat 3
 python3 scripts/benchmark_rooms.py --concurrency 64 --route-messages 128

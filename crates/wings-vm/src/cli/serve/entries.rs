@@ -22,6 +22,7 @@ impl EntrySlot {
 pub(super) struct ShardEntry<'app> {
     pub(super) module: &'app ScalarModule,
     pub(super) route: Option<&'app HttpRoute<'app>>,
+    pub(super) keyed: bool,
     slots: &'app [EntrySlot],
     current: &'app EntrySlot,
 }
@@ -36,6 +37,14 @@ impl ShardEntry<'_> {
 
     pub(super) fn pid(self) -> Result<SchedulerPid, RpcError> {
         self.current.pid().ok_or(RpcError::Unavailable)
+    }
+
+    pub(super) fn pid_for_key(self, key: i64) -> Result<SchedulerPid, RpcError> {
+        if !self.keyed {
+            return self.pid();
+        }
+        let index = key.rem_euclid(self.slots.len() as i64) as usize;
+        self.slots[index].pid().ok_or(RpcError::Unavailable)
     }
 
     pub(super) fn ready(self, handle: &SchedulerHandle) -> bool {
@@ -86,6 +95,7 @@ pub fn serve_network(
     let entry = ShardEntry {
         module,
         route: route.as_ref(),
+        keyed: network.keyed,
         slots,
         current: &slots[0],
     };

@@ -50,6 +50,16 @@ post rooms/1/members '[]'
 
 房间 ID 和用户 ID 均为正整数。JSON 请求体中的非正 ID 会得到 `invalid_id`。使用 VM 默认配置时，示例允许创建 128 个房间，每个房间最多 32 人，超出后返回 `full`。人数上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
 
+要按房间号拆分目录，可启动两个入口和两个 local worker：
+
+```sh
+target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
+  --entry-instances 2 --http-partition first-int --actors 512 \
+  --http-route rooms:Room:join,leave,members --route-messages 128
+```
+
+偶数房间号由 0 号目录管理，奇数由 1 号目录管理。每个目录最多容纳 128 个房间，独立重启。`--actors` 要同时容纳目录和房间。键分布不均时，一个分片可能已满而另一个仍为空。单个热门房间仍只有一个邮箱。
+
 构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收、过载和入口重启。只有测试副本会缩短空闲窗口。
 
 ## 对比 HTTP 路径
@@ -65,6 +75,7 @@ python3 scripts/benchmark_rooms.py --mode gateway --concurrency 14
 python3 scripts/benchmark_rooms.py --members 32 --concurrency 14 --workers 1
 python3 scripts/benchmark_rooms.py --http-mode split --workers 1 --concurrency 14 64 --route-messages 128 --repeat 3
 python3 scripts/benchmark_rooms.py --http-mode local --concurrency 14 64 --route-messages 128 --repeat 3
+python3 scripts/benchmark_rooms.py --http-mode local --workers 2 --partitions 2 --rooms 8 --concurrency 64 --route-messages 128 --repeat 3
 python3 scripts/benchmark_rooms.py --workers 2 --reactors 1 --concurrency 14 --qps 50000 --repeat 3
 python3 scripts/benchmark_rooms.py --workers 2 --reactors 2 --concurrency 14 --qps 50000 --repeat 3
 python3 scripts/benchmark_rooms.py --concurrency 64 --route-messages 128

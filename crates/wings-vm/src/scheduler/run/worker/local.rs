@@ -5,11 +5,12 @@ mod tests;
 
 pub struct LocalWorker {
     worker: Worker,
+    next_peer: usize,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl SchedulerSupervisor {
-    /// Runs the supervisor and its only worker on a single stack-checked thread.
+    /// Runs the supervisor and primary worker on a stack-checked thread.
     /// The callback must drive the worker between I/O polls; it cannot block on replies.
     pub fn run_local(
         tenant: &ResourceAccount,
@@ -17,9 +18,6 @@ impl SchedulerSupervisor {
         children: usize,
         run: impl FnOnce(&mut Self, &mut LocalWorker) -> Result<(), String> + Send,
     ) -> Result<(), String> {
-        if config.workers != 1 {
-            return Err("local execution requires exactly one worker".into());
-        }
         let mut supervisor = Self::build(tenant, config, children, Scheduler::prepare)?;
         std::thread::scope(|scope| {
             std::thread::Builder::new()
@@ -32,25 +30,10 @@ impl SchedulerSupervisor {
                         .lock_observations
                         .first()
                         .map(|observer| observer.cpu.begin());
-                    let preemption = shared
-                        .observations
-                        .first()
-                        .map(|observer| observer.token.clone())
-                        .unwrap_or_default();
-                    let timer = scheduler._shared_timer.handle(0, preemption.clone());
                     shared.run_queues.changed.register_local(&shared.replies);
-                    let mut local = LocalWorker {
-                        worker: Worker::new(
-                            shared.clone(),
-                            0,
-                            preemption,
-                            timer,
-                            crate::native_stack::check_worker_current,
-                        )?,
-                        _thread: std::marker::PhantomData,
-                    };
+                    let mut local = LocalWorker::prepare(scheduler, 0)()?;
                     let result = run(&mut supervisor, &mut local);
-                    shared.close();
+                    local.close();
                     while !matches!(local.worker.turn(1), Turn::Closed) {}
                     result
                 })
@@ -62,6 +45,82 @@ impl SchedulerSupervisor {
 }
 
 impl LocalWorker {
+    fn prepare(
+        scheduler: &Scheduler,
+        index: usize,
+    ) -> impl FnOnce() -> Result<Self, String> + Send + 'static {
+        let shared = scheduler.handle.shared.clone();
+        let preemption = shared
+            .observations
+            .get(index)
+            .map(|observer| observer.token.clone())
+            .unwrap_or_default();
+        let timer = scheduler._shared_timer.handle(index, preemption.clone());
+        move || {
+            Ok(Self {
+                worker: Worker::new(
+                    shared,
+                    index,
+                    preemption,
+                    timer,
+                    crate::native_stack::check_worker_current,
+                )?,
+                next_peer: 1,
+                _thread: std::marker::PhantomData,
+            })
+        }
+    }
+
+    /// Start peers in ascending order. After I/O returns, peers keep driving
+    /// admitted work until the primary calls `close`, before joining the scope.
+    pub fn spawn_peer<'scope, 'env: 'scope>(
+        &mut self,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        supervisor: &SchedulerSupervisor,
+        index: usize,
+        run: impl FnOnce(&mut Self) -> Result<(), String> + Send + 'scope,
+    ) -> Result<std::thread::ScopedJoinHandle<'scope, Result<(), String>>, String> {
+        let shared = self.worker.shared.clone();
+        if self.worker.index != 0
+            || index != self.next_peer
+            || index >= shared.config.workers
+            || !Arc::ptr_eq(&shared, &supervisor.scheduler.handle.shared)
+        {
+            return Err("invalid local worker assignment".into());
+        }
+        let init = Self::prepare(&supervisor.scheduler, index);
+        self.next_peer += 1;
+        std::thread::Builder::new()
+            .name(format!("wings-local-{index}"))
+            .stack_size(THREAD_STACK)
+            .spawn_scoped(scope, move || {
+                let _exit = WorkerExit(shared.clone());
+                let _cpu = shared
+                    .lock_observations
+                    .get(index)
+                    .map(|observer| observer.cpu.begin());
+                let mut peer = init()?;
+                let result = run(&mut peer);
+                shared.run_queues.changed.register(index);
+                loop {
+                    match peer.worker.turn(1) {
+                        Turn::Progress => {}
+                        Turn::Idle { .. } => {
+                            peer.poll_io(IDLE_PARK_TIMEOUT, std::thread::park_timeout)
+                        }
+                        Turn::Closed => return result,
+                    }
+                }
+            })
+            .map_err(|error| format!("local worker startup: {error}"))
+    }
+
+    pub fn close(&self) {
+        if !self.worker.shared.run_queues.closed.load(Ordering::Acquire) {
+            self.worker.shared.close();
+        }
+    }
+
     /// Check the I/O budget between individual claims, including fused continuations.
     pub fn drive(&mut self) -> Result<(), String> {
         self.drive_batch().map(|_| ())
@@ -101,18 +160,20 @@ impl LocalWorker {
         }
     }
 
-    /// Shard zero's reply pipe must be installed and armed before a blocking poll.
+    /// The worker's reply pipe must be installed and armed before a blocking poll.
     pub fn poll_io(&mut self, limit: Duration, poll: impl FnOnce(Duration)) {
         let worker = &self.worker;
         if limit.is_zero() || worker.pending_claim.is_some() || !worker.local.is_empty() {
             return poll(Duration::ZERO);
         }
         let queues = &worker.shared.run_queues;
-        queues.changed.mark_parked(1);
+        let bit = 1u32 << worker.index;
+        queues.changed.mark_parked(bit);
         // Pair with wake_bits after publishing the parked bit, including work
         // submitted by a pipelined request between drive() and this wait.
-        let wait = if !queues.is_empty_seqcst(0)
-            || queues.ready_mask.load(Ordering::SeqCst) != 0
+        let wait = if !queues.is_empty_seqcst(worker.index)
+            || queues.ready_mask.load(Ordering::SeqCst) & (bit | WAKE_GLOBAL_BIT) != 0
+            || queues.has_stealable(worker.index)
             || queues.closed.load(Ordering::SeqCst)
             || worker.shared.has_stealable_suspended()
         {
@@ -121,6 +182,6 @@ impl LocalWorker {
             queues.next_timer_wait(limit).unwrap_or_default()
         };
         poll(wait);
-        queues.changed.clear_parked(1);
+        queues.changed.clear_parked(bit);
     }
 }

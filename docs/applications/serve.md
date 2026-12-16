@@ -16,7 +16,14 @@ Direct HTTP serving validates `Host` against the accepted socket's local IP/port
 
 ## Route by business ID
 
-With one entry instance, `--http-route lookup:Actor:handler,other` enables `POST /lookup/<integer>/<handler>`. For example, [Wings Rooms](../examples/rooms.md) uses `rooms:Room:join,leave,members`. A POST to `/rooms/42/join` with `[7]` calls `rooms(42)` on the entry actor, then `join(7)` on the resolved `Room`. The client receives the second reply directly. Other entry methods keep their normal paths.
+`--http-route lookup:Actor:handler,other` enables `POST /lookup/<integer>/<handler>`. For example, [Wings Rooms](../examples/rooms.md) uses `rooms:Room:join,leave,members`. A POST to `/rooms/42/join` with `[7]` calls `rooms(42)` on the entry actor, then `join(7)` on the resolved `Room`. The client receives the second reply directly. Other entry methods keep their normal paths.
+
+With multiple entries, `--http-route` requires `--http-partition first-int`. You can also use partitioning without PID routes. Set `--entry-instances N` with `N >= 2`. Each request selects entry `key.rem_euclid(N)`, even on a reused connection. For example, `-1` selects entry `N - 1`.
+
+- PID routes use the path key, not the target's arguments. In `/rooms/42/join` the key is `42`, not user `7`.
+- Direct entry calls, including JSON envelopes, require a first parameter declared as `int` and a signed 64-bit integer argument. Missing or invalid keys return HTTP 400. `POST /create` with `[42]` reaches the same entry as `/rooms/42/join`.
+
+An unavailable partition returns 503 without falling back to another entry. Changing `N` remaps keys and does not migrate state. This selects an actor, not a CPU: the scheduler can move work between workers, and requests to the same actor still run serially.
 
 The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup itself is hidden from direct HTTP calls. Only listed request handlers are reachable on the target. The VM checks the PID generation and target module before delivery. Keep the lookup read-only: the target arguments are decoded after lookup.
 
@@ -54,11 +61,11 @@ Use `--journal-dir DIR` to grant [local journal access](hostcall.md) to all acto
 
 TCP and HTTP use native `kqueue` / `epoll` loops. `--reactors N` sets the network shard count, defaulting to the scheduler worker count. Use `1 <= entry-instances <= reactors <= workers <= 16`. For example, `--workers 2 --reactors 1` keeps two workers for actor execution but handles all connections on one network thread. This can reduce wakeups, but a busy network thread can increase P99. Compare both at the same arrival rate using [Rooms](../examples/rooms.md).
 
-HTTP defaults to `--http-mode split`: network threads run separately from actor workers. With `--http-mode local`, one worker also polls the sockets. Worker, reactor and entry counts default to one in this mode and cannot be increased. Omit `--spin-us`. The deadline thread and asynchronous host drivers remain separate. This is not a process-wide CPU limit.
+HTTP defaults to `--http-mode split`: network threads run separately from actor workers. With `--http-mode local`, each worker also polls its own sockets. This mode defaults to one worker and one entry. Set `--workers N` to start `N` such threads. Omit `--spin-us` and either omit `--reactors` or set it to `N`. All workers share one scheduler and request table. The deadline thread and asynchronous host drivers remain separate. This is not a process-wide CPU limit.
 
 Local execution returns to I/O after at most 64 scheduler turns or when it observes 100 µs elapsed between turns. A turn can exceed that time; preemption still uses the normal slice budget and safepoints. The poll wait accounts for the next timer and external work wakes the network loop. Mailboxes, resource checks, routing and supervisor restarts are unchanged. Try local execution for short handlers with little parallel work; compare split execution for CPU-heavy handlers or many independently busy actors.
 
-Connections are assigned round-robin. `--entry-instances` permanently binds shard `i` to entry actor `i % count`. These actors have independent `state`, so use multiple instances only for stateless or shardable handlers. The count cannot exceed `--actors`. Each shard uses generation-tagged connection slots, read-cursor framing, borrowed `JsonScratch` decoding and targeted `ReplyTable` wakeups. It polls pending replies in `O(pending)` time with one clock reading per cycle.
+Connections are assigned round-robin. Without `--http-partition`, shard `i` uses entry actor `i % count`. These actors have independent `state`, so use multiple instances only for stateless or shardable handlers. The count cannot exceed `--actors`. Each shard uses generation-tagged connection slots, read-cursor framing, borrowed `JsonScratch` decoding and targeted `ReplyTable` wakeups. It polls pending replies in `O(pending)` time with one clock reading per cycle.
 
 Single-actor artifacts and application bundles support bounded connections and request bodies, JSON arguments for `struct`, `str`, `bytes` and `[int]`, and streaming JSON-RPC responses. `--host-io io.http` grants the [asynchronous HTTP capability](hostcall.md) to subsequently spawned actors. Defaults are `256` actor slots (`--actors`, up to `2,097,152`, scaling tenant process/byte/message ceilings), `256` entry mailbox slots (`--messages`) and `1024` ingress requests (`--requests`, also used for actor-level request admission). A full request table returns `request_table_full` / HTTP 503.
 

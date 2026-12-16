@@ -8,16 +8,17 @@ The following flags configure `wings-vm serve`. Actor slots, sockets and request
 
 | Flag | Default | Range |
 |---|---|---|
-| `--workers` | 2 | 1–16 |
+| `--workers` | 2 (1 for local HTTP) | 1–16 |
+| `--reactors` | workers | entry-instances–workers; equal to workers for local HTTP |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
 | `--requests` | 1,024 | 1–16,384 |
-| `--entry-instances` | 1 | 1–min(workers, actors) |
+| `--entry-instances` | 1 | 1–min(reactors, actors) |
 | `--heap-records` | 256 | 1–1,024 |
 
 ## Network limits
 
-The reactor admits up to 1,024 simultaneous connections. HTTP bodies and JSON lines are limited to 64 KiB. Multiple entry instances have separate state; connections do not follow a business ID.
+All reactors together admit up to 1,024 simultaneous connections. HTTP bodies and JSON lines are limited to 64 KiB. Multiple entries have separate state. [Keyed HTTP routing](serve.md) selects an entry per request without multiplying the shared actor, request or connection limits.
 
 ## Scheduler limits
 

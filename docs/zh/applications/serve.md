@@ -16,7 +16,14 @@ order: 3
 
 ## 按业务 ID 路由
 
-单入口实例可通过 `--http-route lookup:Actor:handler,other` 启用 `POST /lookup/<整数>/<handler>`。例如，[Wings Rooms](../examples/rooms.md) 使用 `rooms:Room:join,leave,members`。向 `/rooms/42/join` 提交 `[7]` 时，入口 Actor 先执行 `rooms(42)`，查到的 `Room` 再执行 `join(7)`。客户端直接收到第二次调用的回复。入口的其他方法仍使用原路径。
+通过 `--http-route lookup:Actor:handler,other` 启用 `POST /lookup/<整数>/<handler>`。例如，[Wings Rooms](../examples/rooms.md) 使用 `rooms:Room:join,leave,members`。向 `/rooms/42/join` 提交 `[7]` 时，入口 Actor 先执行 `rooms(42)`，查到的 `Room` 再执行 `join(7)`。客户端直接收到第二次调用的回复。入口的其他方法仍使用原路径。
+
+多入口使用 `--http-route` 时必须加 `--http-partition first-int`，没有 PID 路由时也能单独启用分片。设置 `--entry-instances N`（`N >= 2`）后，每个请求按 `key.rem_euclid(N)` 选择入口，复用连接也一样。例如 `-1` 选择第 `N - 1` 号入口。
+
+- PID 路由取路径中的键，不取目标方法的参数。`/rooms/42/join` 的键是房间号 `42`，不是用户号 `7`。
+- 直接调用入口方法（包括 JSON 信封）时，首个形参必须声明为 `int`，实参须为有符号 64 位整数。缺少键或键无效返回 HTTP 400。向 `/create` 提交 `[42]` 与访问 `/rooms/42/join` 会命中同一入口。
+
+分片不可用时返回 503，不会改投其他入口。改变 `N` 会重新映射键，不迁移状态。键只决定入口 Actor，不绑定 CPU。调度器可在 worker 之间迁移任务，同一 Actor 仍串行处理请求。
 
 查找方法只接受一个 `int` 并返回 PID（`null` 对应 HTTP 404），不能通过 HTTP 直接调用。目标 Actor 仅开放列出的请求方法。VM 在投递前校验 PID 代次和目标模块。目标参数在查找后才解码，所以查找方法应只读。
 
@@ -54,11 +61,11 @@ wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
 
 TCP 和 HTTP 使用原生 `kqueue` / `epoll` 事件循环。`--reactors N` 指定网络分片数，默认与调度 worker 数相同。数量须满足 `1 <= entry-instances <= reactors <= workers <= 16`。例如 `--workers 2 --reactors 1` 保留两个 worker 执行 Actor，用一个网络线程处理所有连接。这样可能减少唤醒次数，但网络线程繁忙时也可能增加 P99。可用 [Rooms](../examples/rooms.md) 在相同到达率下对比。
 
-HTTP 默认使用 `--http-mode split`，网络线程与 Actor 调度线程分开运行。使用 `--http-mode local` 时，由同一个 worker 轮询套接字并调度 Actor。此模式的 worker、网络分片和入口实例数量均默认为 1，不能增加，也不接受 `--spin-us`。截止时间线程和异步宿主驱动仍独立运行，因此该模式不等于进程级单核配额。
+HTTP 默认使用 `--http-mode split`，网络线程与 Actor 调度线程分开运行。使用 `--http-mode local` 时，每个 worker 同时轮询自己的套接字并调度 Actor。此模式默认一个 worker、一个入口，用 `--workers N` 启动 `N` 个这样的线程。不要传 `--spin-us`，`--reactors` 须省略或设为 `N`。所有 worker 共用一个调度器和请求表。截止时间线程和异步宿主驱动仍独立运行，因此该模式不等于进程级 CPU 配额。
 
 本地模式每轮最多执行 64 次调度，或在两次调度之间观察到已用时 100 微秒时返回网络循环。单次调度可能超过这个时间，抢占仍依赖原有切片预算和安全点。轮询等待会考虑下一个定时器，外部投递也会唤醒网络循环。邮箱、资源准入、路由和监督重启语义不变。处理时间短、并行工作少时可以尝试本地模式；计算密集或多个 Actor 同时繁忙时，建议对比分离模式。
 
-连接按轮转方式分配。`--entry-instances` 将分片 `i` 永久绑定到入口 Actor `i % count`。各实例的 `state` 互相独立，因此多实例只适用于无状态或可分片的处理器，实例数也不能超过 `--actors`。每个分片使用带代次标签的连接槽、读游标帧切分、借用切片的 `JsonScratch` 解码和定向 `ReplyTable` 唤醒。在途回复轮询耗时为 `O(pending)`，每轮只读取一次时钟。
+连接按轮转方式分配。未启用 `--http-partition` 时，网络分片 `i` 使用入口 Actor `i % count`。各实例的 `state` 互相独立，因此多实例只适用于无状态或可分片的处理器，实例数也不能超过 `--actors`。每个分片使用带代次标签的连接槽、读游标帧切分、借用切片的 `JsonScratch` 解码和定向 `ReplyTable` 唤醒。在途回复轮询耗时为 `O(pending)`，每轮只读取一次时钟。
 
 单 Actor 产物和应用包都限制连接数与请求体大小，支持将 JSON 参数展开为 `struct`、`str`、`bytes` 和 `[int]`，并流式序列化 JSON-RPC 回复。`--host-io io.http` 向之后派生的 Actor 授予[异步 HTTP 能力](hostcall.md)。Actor 槽位默认 `256` 个（`--actors`，最多 `2,097,152`，同步放大租户进程、字节与消息上限），入口邮箱默认 `256` 槽（`--messages`），在途请求表默认 `1024` 槽（`--requests`，同时用于 Actor 级请求准入）。请求表满时返回 `request_table_full`，HTTP 状态码为 503。
 

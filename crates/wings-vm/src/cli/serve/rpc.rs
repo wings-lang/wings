@@ -83,6 +83,11 @@ pub(super) enum RpcMethod<'method> {
     Routed(&'method wings_vm::HandlerId, Instant),
 }
 
+pub(super) enum RpcTarget<'app> {
+    Fixed(SchedulerPid),
+    Entry(ShardEntry<'app>),
+}
+
 pub(super) fn finish_rpc_outcome(
     adapter: &cli::Adapter,
     reply_type: Option<ValueType>,
@@ -117,7 +122,7 @@ pub(super) fn execute_rpc(
         account,
         adapter,
         entry_module,
-        entry_pid,
+        RpcTarget::Fixed(entry_pid),
         handle,
         max_steps,
         RpcMethod::Named(message_name),
@@ -142,7 +147,7 @@ pub(super) fn submit_rpc(
     account: &ResourceAccount,
     adapter: &cli::Adapter,
     entry_module: &ScalarModule,
-    entry_pid: SchedulerPid,
+    target: RpcTarget<'_>,
     handle: &SchedulerHandle,
     max_steps: u64,
     method: RpcMethod<'_>,
@@ -174,6 +179,28 @@ pub(super) fn submit_rpc(
             "handler argument count mismatch".into(),
         ));
     }
+    let parameter = |index: usize| {
+        schema
+            .source_parameters
+            .as_ref()
+            .map_or_else(|| schema.parameters[index].1, |types| types[index])
+    };
+    let entry_pid = match target {
+        RpcTarget::Fixed(pid) => pid,
+        RpcTarget::Entry(entry) if entry.keyed => {
+            let key = raw_args
+                .first()
+                .filter(|_| parameter(0) == ValueType::Int)
+                .and_then(|node| view.as_i64(*node))
+                .ok_or_else(|| {
+                    RpcError::BadRequest(
+                        "expected an int partition key as the first argument".into(),
+                    )
+                })?;
+            entry.pid_for_key(key)?
+        }
+        RpcTarget::Entry(entry) => entry.pid()?,
+    };
     let mut dispatch = |values: &[MessageValue<'_>]| {
         if schema.reply.is_none() {
             handle
@@ -204,12 +231,6 @@ pub(super) fn submit_rpc(
     if raw_args.is_empty() {
         return dispatch(&[]);
     }
-    let parameter = |index: usize| {
-        schema
-            .source_parameters
-            .as_ref()
-            .map_or_else(|| schema.parameters[index].1, |types| types[index])
-    };
     if raw_args.len() <= 4
         && (0..arg_count).all(|index| {
             matches!(

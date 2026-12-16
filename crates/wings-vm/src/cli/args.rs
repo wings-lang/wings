@@ -12,7 +12,7 @@ macro_rules! serve_usage {
             " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>",
-            " [--http-mode <split|local>] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
+            " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
             " [--host-io io.http] [--journal-dir <directory>]"
         )
     };
@@ -22,7 +22,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 33;
+const MAX_ARGUMENTS: usize = 35;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -48,6 +48,7 @@ pub struct Network {
     pub endpoint: ListenEndpoint,
     pub reactors: usize,
     pub local: bool,
+    pub keyed: bool,
 }
 
 pub struct Startup {
@@ -143,6 +144,7 @@ impl Startup {
             let mut entry_instances = None;
             let mut http_route = None;
             let mut http_local = None;
+            let mut keyed = false;
             let mut route_messages = None;
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
@@ -211,6 +213,12 @@ impl Startup {
                             _ => return Err("--http-mode must be split or local".into()),
                         });
                     }
+                    b"--http-partition" if is_serve && !keyed => {
+                        if option[1] != b"first-int" {
+                            return Err("--http-partition must be first-int".into());
+                        }
+                        keyed = true;
+                    }
                     b"--http-route" if is_serve && http_route.is_none() => {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "--http-route requires a UTF-8 route")?;
@@ -265,18 +273,30 @@ impl Startup {
                 }
                 let local = http_local.unwrap_or(false);
                 let workers = workers.unwrap_or(if local { 1 } else { 2 });
-                if local && (workers != 1 || max_spin.is_some()) {
-                    return Err("--http-mode local requires one worker and no --spin-us".into());
+                if local && (reactors.is_some_and(|count| count != workers) || max_spin.is_some()) {
+                    return Err(
+                        "--http-mode local requires one reactor per worker and no --spin-us".into(),
+                    );
                 }
                 let actors = actors.unwrap_or(DEFAULT_ACTORS);
                 let entry_instances = entry_instances.unwrap_or(1);
                 if route_messages.is_some() && http_route.is_none() {
                     return Err("--route-messages requires --http-route".into());
                 }
-                if http_route.is_some()
-                    && (!matches!(listen, Some(ListenEndpoint::Http(_))) || entry_instances != 1)
+                if keyed
+                    && (!matches!(listen, Some(ListenEndpoint::Http(_))) || entry_instances < 2)
                 {
-                    return Err("--http-route requires --http and a single entry instance".into());
+                    return Err(
+                        "--http-partition requires --http and multiple entry instances".into(),
+                    );
+                }
+                if http_route.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
+                    return Err("--http-route requires --http".into());
+                }
+                if http_route.is_some() && entry_instances > 1 && !keyed {
+                    return Err(
+                        "multiple --http-route entries require --http-partition first-int".into(),
+                    );
                 }
                 if entry_instances > workers {
                     return Err("--entry-instances must not exceed --workers".into());
@@ -314,6 +334,7 @@ impl Startup {
                         endpoint,
                         reactors: reactors.unwrap_or(workers),
                         local,
+                        keyed,
                     }),
                     host_io,
                     journal_dir,
@@ -709,7 +730,7 @@ mod tests {
     mod network;
 
     #[test]
-    fn http_route_requires_a_single_http_entry() {
+    fn http_route_requires_http_and_explicit_partitioning_for_multiple_entries() {
         let (_, _, account) = accounts();
         let base: &[&[u8]] = &[
             b"serve",
