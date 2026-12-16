@@ -10,7 +10,7 @@ const moved = {
 };
 
 export default defineConfig({
-  site: process.env.ASTRO_SITE || 'https://wsafight.github.io',
+  site: process.env.ASTRO_SITE || 'https://wings-lang.github.io',
   base: normalizedBase,
   trailingSlash: 'always',
   redirects: Object.fromEntries(['', '/zh'].flatMap(prefix => Object.entries(moved).map(([from, to]) => [

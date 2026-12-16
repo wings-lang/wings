@@ -33,7 +33,7 @@ export function remarkWingsDocs({ base = '/' } = {}) {
       if (doc) node.url = `${base}${doc[1] ?? ''}docs/${doc[2]}/${hash}`;
       else if (relative === 'README.md') node.url = base + hash;
       else if (relative === 'README.zh-CN.md') node.url = `${base}zh/${hash}`;
-      else node.url = `https://github.com/wsafight/wings/blob/main/${relative}${hash}`;
+      else node.url = `https://github.com/wings-lang/wings/blob/main/${relative}${hash}`;
     });
   };
 }

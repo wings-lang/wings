@@ -35,11 +35,12 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
       - uses: actions/configure-pages@v5
+        id: pages
       - run: npm ci
       - name: Build Astro static site
         env:
-          ASTRO_SITE: https://wsafight.github.io
-          ASTRO_BASE: /wings
+          ASTRO_SITE: ${{ steps.pages.outputs.origin }}
+          ASTRO_BASE: ${{ steps.pages.outputs.base_path }}
         run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

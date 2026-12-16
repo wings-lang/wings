@@ -4,7 +4,7 @@ order: 2
 
 # Linux results
 
-[Run #48770397166](https://github.com/wsafight/wings/actions/runs/48770397166) · `a4888a7` · 5 pairs, bounded CI windows.
+[Run #48770397166](https://github.com/wings-lang/wings/actions/runs/48770397166) · `a4888a7` · 5 pairs, bounded CI windows.
 
 All memory values below use binary mebibytes (`MiB`, `1024²` bytes). Process-tree memory (`PSS` on Linux, `physical footprint` on macOS) includes the Python benchmark driver (~19 MiB baseline); standalone VM numbers come from `WingsAllocator` peak usable heap and `native_memory_ledger` OS footprint.
 

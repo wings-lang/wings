@@ -14,7 +14,7 @@ order: 4
   `cargo install wings-compile wings-vm wings-lsp --version 0.0.3 --locked`
 ## `0.0.2`（2026-11-12）
 
-首次全量发布上述全部 10 个包（对应提交 `58dc907`，[GitHub Release v0.0.2](https://github.com/wsafight/wings/releases/tag/v0.0.2)），覆盖早期前端、`wings-lsp` 与单 Actor 标量 AOT 原型。
+首次全量发布上述全部 10 个包（对应提交 `58dc907`，[GitHub Release v0.0.2](https://github.com/wings-lang/wings/releases/tag/v0.0.2)），覆盖早期前端、`wings-lsp` 与单 Actor 标量 AOT 原型。
 ## `0.0.1`（2026-11-12）
 
-首次发布前端与语言服务器 5 个包（`wings-source`、`wings-syntax`、`wings-sema`、`wings-compile`、`wings-lsp`，对应提交 `247cf72`，[GitHub Release v0.0.1](https://github.com/wsafight/wings/releases/tag/v0.0.1)）。
+首次发布前端与语言服务器 5 个包（`wings-source`、`wings-syntax`、`wings-sema`、`wings-compile`、`wings-lsp`，对应提交 `247cf72`，[GitHub Release v0.0.1](https://github.com/wings-lang/wings/releases/tag/v0.0.1)）。

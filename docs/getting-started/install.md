@@ -20,7 +20,7 @@ llvm-config --version
 The tutorials use examples and features from the source tree. Run the following commands in one terminal and keep the repository root as the working directory.
 
 ```sh
-git clone https://github.com/wsafight/wings.git
+git clone https://github.com/wings-lang/wings.git
 cd wings
 cargo build --locked -p wings-compile -p wings-vm -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"
