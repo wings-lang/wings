@@ -92,7 +92,7 @@ impl Drop for ExitPublisher {
 }
 
 pub struct SchedulerSupervisor {
-    scheduler: Scheduler,
+    pub(super) scheduler: Scheduler,
     children: Box<[ChildSlot]>,
     free: Option<usize>,
     cursor: usize,
@@ -128,6 +128,15 @@ impl SchedulerSupervisor {
         config: SchedulerConfig,
         children: usize,
     ) -> Result<Self, String> {
+        Self::build(tenant, config, children, Scheduler::new)
+    }
+
+    pub(super) fn build(
+        tenant: &ResourceAccount,
+        config: SchedulerConfig,
+        children: usize,
+        start: fn(&ResourceAccount, SchedulerConfig) -> Result<Scheduler, String>,
+    ) -> Result<Self, String> {
         if tenant.level() != ResourceLevel::Tenant
             || !(1..=MAX_ACTORS).contains(&config.capacity)
             || !(1..=config.capacity).contains(&children)
@@ -149,7 +158,7 @@ impl SchedulerSupervisor {
                 next: (next_slot < children).then_some(next_slot),
             }
         })?;
-        let scheduler = Scheduler::new(tenant, config)?;
+        let scheduler = start(tenant, config)?;
         Ok(Self {
             scheduler,
             children,

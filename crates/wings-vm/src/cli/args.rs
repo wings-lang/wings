@@ -12,7 +12,7 @@ macro_rules! serve_usage {
             " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>",
-            " [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
+            " [--http-mode <split|local>] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
             " [--host-io io.http] [--journal-dir <directory>]"
         )
     };
@@ -22,7 +22,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 31;
+const MAX_ARGUMENTS: usize = 33;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -47,6 +47,7 @@ pub enum ListenEndpoint {
 pub struct Network {
     pub endpoint: ListenEndpoint,
     pub reactors: usize,
+    pub local: bool,
 }
 
 pub struct Startup {
@@ -141,6 +142,7 @@ impl Startup {
             let mut requests = None;
             let mut entry_instances = None;
             let mut http_route = None;
+            let mut http_local = None;
             let mut route_messages = None;
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
@@ -202,6 +204,13 @@ impl Startup {
                             "--entry-instances",
                         )?);
                     }
+                    b"--http-mode" if is_serve && http_local.is_none() => {
+                        http_local = Some(match option[1] {
+                            b"local" => true,
+                            b"split" => false,
+                            _ => return Err("--http-mode must be split or local".into()),
+                        });
+                    }
                     b"--http-route" if is_serve && http_route.is_none() => {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "--http-route requires a UTF-8 route")?;
@@ -251,7 +260,14 @@ impl Startup {
                 }
             }
             if is_serve {
-                let workers = workers.unwrap_or(2);
+                if http_local.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
+                    return Err("--http-mode requires --http".into());
+                }
+                let local = http_local.unwrap_or(false);
+                let workers = workers.unwrap_or(if local { 1 } else { 2 });
+                if local && (workers != 1 || max_spin.is_some()) {
+                    return Err("--http-mode local requires one worker and no --spin-us".into());
+                }
                 let actors = actors.unwrap_or(DEFAULT_ACTORS);
                 let entry_instances = entry_instances.unwrap_or(1);
                 if route_messages.is_some() && http_route.is_none() {
@@ -282,6 +298,7 @@ impl Startup {
                     },
                     workers,
                     max_spin: max_spin.unwrap_or_else(|| match listen {
+                        Some(ListenEndpoint::Http(_)) if local => std::time::Duration::ZERO,
                         Some(ListenEndpoint::Http(_)) => std::time::Duration::from_micros(8),
                         _ => wings_vm::SchedulerConfig::default().max_spin,
                     }),
@@ -296,6 +313,7 @@ impl Startup {
                     listen: listen.map(|endpoint| Network {
                         endpoint,
                         reactors: reactors.unwrap_or(workers),
+                        local,
                     }),
                     host_io,
                     journal_dir,
@@ -688,61 +706,7 @@ mod tests {
         assert!(arguments.length <= MAX_ARGUMENTS);
     }
 
-    #[test]
-    fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
-        let (_, _, account) = accounts();
-        let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
-        let tcp: &[&[u8]] = &[b"--tcp", b"127.0.0.1:9001"];
-        let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
-        let startup = parse(&account, &[base, tcp, &[b"--workers", b"4"]].concat()).unwrap();
-        assert!(matches!(
-            startup.command(),
-            Command::Serve {
-                workers: 4,
-                listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4 }),
-                ..
-            } if addr.port() == 9001
-        ));
-
-        let flags: &[&[u8]] = &[
-            b"--reactors",
-            b"1",
-            b"--workers",
-            b"2",
-            b"--max-steps",
-            b"5000",
-            b"--heap-records",
-            b"128",
-        ];
-        let startup = parse(&account, &[base, flags, http].concat()).unwrap();
-        assert!(matches!(
-            startup.command(),
-            Command::Serve {
-                workers: 2,
-                max_steps: 5000,
-                heap_records: Some(128),
-                listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1 }),
-                ..
-            } if addr.port() == 0
-        ));
-
-        let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
-        let single: &[&[u8]] = &[b"--reactors", b"1"];
-        for invalid in [
-            [base, tcp, http].concat(),
-            [base, &[b"--http", b"not-an-addr"]].concat(),
-            [run, tcp].concat(),
-            [run, http].concat(),
-            [run, single].concat(),
-            [base, single].concat(),
-            [base, tcp, single, single].concat(),
-            [base, http, &[b"--reactors", b"0"]].concat(),
-            [base, http, &[b"--reactors", b"3"]].concat(),
-            [base, tcp, single, &[b"--entry-instances", b"2"]].concat(),
-        ] {
-            assert!(parse(&account, &invalid).is_err());
-        }
-    }
+    mod network;
 
     #[test]
     fn http_route_requires_a_single_http_entry() {

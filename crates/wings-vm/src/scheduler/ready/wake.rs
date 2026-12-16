@@ -125,6 +125,7 @@ impl RunQueues {
 pub(in crate::scheduler) struct WorkerWakeHub {
     parked_mask: CachePadded<AtomicU32>,
     threads: [OnceLock<Thread>; 16],
+    local: OnceLock<std::sync::Weak<ReplyTable>>,
 }
 
 impl WorkerWakeHub {
@@ -132,12 +133,25 @@ impl WorkerWakeHub {
         Self {
             parked_mask: CachePadded(AtomicU32::new(0)),
             threads: std::array::from_fn(|_| OnceLock::new()),
+            local: OnceLock::new(),
         }
     }
 
     pub(in crate::scheduler) fn register(&self, worker: usize) {
         if let Some(slot) = self.threads.get(worker) {
             let _ = slot.set(std::thread::current());
+        }
+    }
+
+    pub(in crate::scheduler) fn register_local(&self, replies: &Arc<ReplyTable>) {
+        let _ = self.local.set(Arc::downgrade(replies));
+    }
+
+    fn wake(&self, worker: usize) {
+        if let Some(thread) = self.threads.get(worker).and_then(OnceLock::get) {
+            thread.unpark();
+        } else if let Some(replies) = self.local.get().and_then(std::sync::Weak::upgrade) {
+            replies.notify_reactor_shard(0);
         }
     }
 
@@ -160,9 +174,7 @@ impl WorkerWakeHub {
         while mask != 0 {
             let worker = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if let Some(thread) = self.threads.get(worker).and_then(OnceLock::get) {
-                thread.unpark();
-            }
+            self.wake(worker);
         }
     }
 
@@ -171,9 +183,7 @@ impl WorkerWakeHub {
         let mask = self.parked_mask.load(Ordering::Relaxed) & !exclude_bit;
         if mask != 0 {
             let worker = mask.trailing_zeros() as usize;
-            if let Some(thread) = self.threads.get(worker).and_then(OnceLock::get) {
-                thread.unpark();
-            }
+            self.wake(worker);
         }
     }
 

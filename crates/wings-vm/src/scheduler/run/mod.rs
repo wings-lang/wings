@@ -1,5 +1,8 @@
 mod fast;
 mod lifecycle;
+mod worker;
+pub use worker::LocalWorker;
+use worker::{Turn, Worker};
 
 use fast::run_fast_claim;
 use lifecycle::{finish, finish_process, rollback_failed_start, start};
@@ -121,30 +124,11 @@ pub(super) fn worker(
         .get(index)
         .map(|observer| observer.cpu.begin());
     let _exit = WorkerExit(shared.clone());
-    let setup = (|| {
-        stack_check(THREAD_STACK + 65536)?;
-        let native_stack_limit = crate::native_stack::current_managed_limit()?;
-        shared.run_queues.changed.register(index);
-        let pool = StackPool::new_on_demand(
-            &shared.tenant,
-            shared.config.capacity.min(MAX_SUSPENDED_PER_WORKER),
-            2.min(shared.config.capacity),
-        )?;
-        let initial_local_cap = shared.config.capacity.min(64);
-        let mut local = VecDeque::new();
-        local
-            .try_reserve_exact(initial_local_cap)
-            .map_err(|_| "scheduler active queue allocation failed")?;
-        if local.capacity() != initial_local_cap {
-            return Err("allocator changed scheduler active queue capacity".into());
-        }
-        let fibers = WorkerFibers::new(&pool, &preemption, native_stack_limit);
-        Ok::<_, String>((pool, local, fibers))
-    })();
-    let (pool, mut local, mut fibers): (_, VecDeque<Running>, _) = match setup {
-        Ok(value) => {
+    shared.run_queues.changed.register(index);
+    let mut worker = match Worker::new(shared.clone(), index, preemption, timer, stack_check) {
+        Ok(worker) => {
             let _ = ready.send(Ok(()));
-            value
+            worker
         }
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -155,228 +139,18 @@ pub(super) fn worker(
     // is computed lazily when the loop actually goes idle so the per-message
     // path does not pay a clock read. `spin_window` adapts BEAM-style between
     // `MIN_SPIN_WINDOW` (idle) and `MAX_SPIN_WINDOW` (steady medium traffic).
-    let mut hot = false;
     let max_spin = shared.config.max_spin.min(MAX_SOLO_SPIN_WINDOW);
     let min_spin = MIN_SPIN_WINDOW.min(max_spin);
     let mut spin_window = INITIAL_SPIN_WINDOW.min(max_spin);
-    // A `finish_process` fused continuation carries the already-claimed next
-    // message for the same actor; it is dispatched before touching the state
-    // lock on the next iteration.
-    let mut pending_claim: Option<Claim> = None;
-    // Strict 1:1 interleaving between suspended tasks in `local` and newly
-    // ready actors in `run_queues[index]`: after running a `run_queues` claim
-    // while `local` is non-empty, `prefer_local` forces the next turn to serve
-    // `local.pop_front()` so an unbounded fast-message stream can never starve
-    // suspended tasks, while newly woken interactive actors wait at most one
-    // slice instead of an entire round of `local.len()` slices.
-    let mut prefer_local = false;
     let watch = (1u32 << index) | WAKE_GLOBAL_BIT;
-    let yield_observed = !shared.observations.is_empty();
     loop {
-        let timer_due = shared.run_queues.timer_due();
-        if timer_due {
-            shared.drain_due_timers(Instant::now());
-        }
-        let had_local = !local.is_empty();
-        if !had_local {
-            prefer_local = false;
-        } else if prefer_local && pending_claim.is_none() {
-            let mask = shared.run_queues.ready_mask.load(Ordering::Acquire);
-            let closed = shared.run_queues.closed.load(Ordering::Acquire);
-            if closed || (mask & WAKE_GLOBAL_BIT) != 0 {
-                let (wake, should_exit) = {
-                    let mut state = shared.worker_lock(index, LockPhase::Claim);
-                    let wake = state.maintain(shared.identity);
-                    let should_exit = state.closed && local.is_empty();
-                    (wake, should_exit)
-                };
-                wake.fire(&shared.run_queues.changed);
-                if should_exit {
-                    break;
-                }
-            }
-            if let Some(active) = local.pop_front() {
-                let allow_continue = local.is_empty() && shared.run_queues.local_len(index) == 0;
-                if let Some(fused) = run_active_slice(
-                    &shared,
-                    index,
-                    active,
-                    &pool,
-                    &timer,
-                    &mut fibers,
-                    &mut local,
-                    allow_continue,
-                ) {
-                    pending_claim = Some(fused);
-                }
-                prefer_local = false;
-                hot = true;
-                continue;
-            }
-        }
-        let (mut claim, wake, should_exit) = if let Some(fused) = pending_claim.take() {
-            (Some(fused), WakeSignal::NONE, false)
-        } else {
-            let mask = shared.run_queues.ready_mask.load(Ordering::Acquire);
-            let can_steal = (mask & !watch) != 0 && shared.run_queues.has_stealable(index);
-            if !had_local
-                && hot
-                && shared.run_queues.is_empty(index)
-                && (mask & watch) == 0
-                && !can_steal
-                && !shared.has_stealable_suspended()
-                && !timer_due
-            {
-                // Nothing is queued for this worker and no global maintenance bit
-                // is set. Skip the empty `Claim` lock and go straight into the
-                // bounded hot spin; if the spin expires without work, `hot` clears
-                // and the park path checks timers and shutdown under the lock.
-                (None, WakeSignal::NONE, false)
-            } else {
-                let closed = shared.run_queues.closed.load(Ordering::Acquire);
-                let (acquired, wake, should_exit) = if !closed && (mask & WAKE_GLOBAL_BIT) == 0 {
-                    // BEAM-style per-worker run-queue claim with work stealing:
-                    // pop from this worker's queue or steal from a congested peer
-                    // without touching the global mutex.
-                    (
-                        shared.run_queues.claim_or_steal(index),
-                        WakeSignal::NONE,
-                        false,
-                    )
-                } else {
-                    let (wake, closed_now, should_exit) = {
-                        let mut state = shared.worker_lock(index, LockPhase::Claim);
-                        let wake = state.maintain(shared.identity);
-                        let closed_now = state.closed;
-                        let should_exit =
-                            closed_now && local.is_empty() && !shared.has_stealable_suspended();
-                        (wake, closed_now, should_exit)
-                    };
-                    let acquired = if closed_now {
-                        None
-                    } else {
-                        shared.run_queues.claim_or_steal(index)
-                    };
-                    (acquired, wake, should_exit)
-                };
-                // Pop from the lock-free mailbox, check direct eligibility, and
-                // reserve the direct lease *after* claiming ownership: once
-                // `exec.owner() = Some(index)` is published, this worker is the
-                // exclusive consumer of `mailbox`.
-                let claim = acquired.map(|acquired| {
-                    if acquired.mailbox.inner.ready_at_us.load(Ordering::Relaxed) != 0 {
-                        let ready_at = acquired
-                            .mailbox
-                            .inner
-                            .ready_at_us
-                            .swap(0, Ordering::Relaxed);
-                        if ready_at != 0 {
-                            let micros = crate::latency::monotonic_us32().wrapping_sub(ready_at);
-                            shared
-                                .latency
-                                .schedule_delay
-                                .record_ns(u64::from(micros) * 1000);
-                        }
-                    }
-                    let message = acquired.mailbox.pop_for_claim();
-                    Claim {
-                        image: acquired.image,
-                        message,
-                        mailbox: acquired.mailbox,
-                    }
-                });
-                (claim, wake, should_exit)
-            }
+        let attempted = match worker.turn(MAX_BACKLOG_BATCH) {
+            Turn::Progress => continue,
+            Turn::Closed => break,
+            Turn::Idle { attempted } => attempted,
         };
-        wake.fire(&shared.run_queues.changed);
-        if should_exit {
-            break;
-        }
-        let attempted = claim.is_some();
-        if let Some(fast_claim) = claim.take_if(|claim| claim.message.fast_eligible()) {
-            let max_batch = if had_local { 1 } else { MAX_BACKLOG_BATCH };
-            let (progressed, continued) = run_fast_claim(
-                &shared,
-                index,
-                fast_claim,
-                &pool,
-                &timer,
-                &mut fibers,
-                &mut local,
-                yield_observed,
-                max_batch,
-            );
-            pending_claim = continued;
-            if had_local {
-                prefer_local = true;
-                hot = true;
-                continue;
-            }
-            if !local.is_empty() {
-                prefer_local = false;
-                hot = true;
-                continue;
-            }
-            if progressed {
-                hot = true;
-                continue;
-            }
-        } else {
-            let next_active = match claim {
-                Some(claim) => {
-                    let started = start(&shared, index, claim, &pool, &preemption, &mut fibers);
-                    if had_local {
-                        if let Some(started) = started {
-                            assert!(local.len() < shared.config.capacity);
-                            local.push_back(started);
-                        }
-                        prefer_local = true;
-                        hot = true;
-                        continue;
-                    }
-                    started
-                }
-                None => {
-                    prefer_local = false;
-                    local.pop_front().or_else(|| {
-                        let stolen = shared.try_steal_suspended(index)?;
-                        {
-                            let mut exec = stolen.mailbox.exec_lock();
-                            if exec.owner() != Some(index) {
-                                if exec.owner().is_some() {
-                                    exec.migrations = exec.migrations.saturating_add(1);
-                                }
-                                exec.set_owner(Some(index));
-                                exec.set_last_worker(Some(index));
-                            }
-                        }
-                        Some(stolen)
-                    })
-                }
-            };
-            if let Some(active) = next_active {
-                let allow_continue = pending_claim.is_none()
-                    && local.is_empty()
-                    && shared.run_queues.local_len(index) == 0;
-                if let Some(fused) = run_active_slice(
-                    &shared,
-                    index,
-                    active,
-                    &pool,
-                    &timer,
-                    &mut fibers,
-                    &mut local,
-                    allow_continue,
-                ) {
-                    pending_claim = Some(fused);
-                }
-                prefer_local = false;
-                hot = true;
-                continue;
-            }
-        }
         let bit = 1u32 << index;
-        if !attempted && hot && !spin_window.is_zero() {
+        if !attempted && worker.hot && !spin_window.is_zero() {
             let mut solo = shared.run_queues.is_solo_awake(index);
             let spin_start = Instant::now();
             let window = if solo {
@@ -385,7 +159,7 @@ pub(super) fn worker(
                 PEER_SPIN_WINDOW.min(spin_window)
             };
             let Some(mut spin_deadline) = spin_start.checked_add(window) else {
-                hot = false;
+                worker.hot = false;
                 continue;
             };
             let has_work = || {
@@ -417,7 +191,7 @@ pub(super) fn worker(
                     }
                 }
                 if now >= spin_deadline {
-                    hot = false;
+                    worker.hot = false;
                     break;
                 }
             }
@@ -444,7 +218,7 @@ pub(super) fn worker(
             }
         } else {
             let mut state = shared.lock();
-            if state.closed && local.is_empty() && !shared.has_stealable_suspended() {
+            if state.closed && worker.local.is_empty() && !shared.has_stealable_suspended() {
                 shared.publish_signal(&mut state);
                 (true, None)
             } else {

@@ -1,0 +1,79 @@
+use super::*;
+
+#[test]
+fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let tcp: &[&[u8]] = &[b"--tcp", b"127.0.0.1:9001"];
+    let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+    let startup = parse(&account, &[base, tcp, &[b"--workers", b"4"]].concat()).unwrap();
+    assert!(matches!(
+        startup.command(),
+        Command::Serve {
+            workers: 4,
+            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false }),
+            ..
+        } if addr.port() == 9001
+    ));
+
+    let flags: &[&[u8]] = &[
+        b"--reactors",
+        b"1",
+        b"--workers",
+        b"2",
+        b"--max-steps",
+        b"5000",
+        b"--heap-records",
+        b"128",
+    ];
+    let startup = parse(&account, &[base, flags, http].concat()).unwrap();
+    assert!(matches!(
+        startup.command(),
+        Command::Serve {
+            workers: 2,
+            max_steps: 5000,
+            heap_records: Some(128),
+            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false }),
+            ..
+        } if addr.port() == 0
+    ));
+
+    let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
+    let single: &[&[u8]] = &[b"--reactors", b"1"];
+    for invalid in [
+        [base, tcp, http].concat(),
+        [base, &[b"--http", b"not-an-addr"]].concat(),
+        [run, tcp].concat(),
+        [run, http].concat(),
+        [run, single].concat(),
+        [base, single].concat(),
+        [base, tcp, single, single].concat(),
+        [base, http, &[b"--reactors", b"0"]].concat(),
+        [base, http, &[b"--reactors", b"3"]].concat(),
+        [base, tcp, single, &[b"--entry-instances", b"2"]].concat(),
+    ] {
+        assert!(parse(&account, &invalid).is_err());
+    }
+}
+
+#[test]
+fn local_http_owns_exactly_one_worker_and_does_not_spin() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle", b"--http-mode", b"local"];
+    let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+    let startup = parse(&account, &[base, http].concat()).unwrap();
+    assert!(matches!(startup.command(), Command::Serve {
+        workers: 1, max_spin, listen: Some(Network { reactors: 1, local: true, .. }), ..
+    } if max_spin.is_zero()));
+    for invalid in [
+        base.to_vec(),
+        [base, &[b"--tcp", b"127.0.0.1:0"]].concat(),
+        [base, http, &[b"--http-mode", b"split"]].concat(),
+        [base, http, &[b"--workers", b"2"]].concat(),
+        [base, http, &[b"--reactors", b"2"]].concat(),
+        [base, http, &[b"--spin-us", b"0"]].concat(),
+        [base, http, &[b"--entry-instances", b"2"]].concat(),
+    ] {
+        assert!(parse(&account, &invalid).is_err());
+    }
+}

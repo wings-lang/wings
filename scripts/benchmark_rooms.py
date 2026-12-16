@@ -100,6 +100,8 @@ def measure(args, concurrency, quota):
                 'node', aot.ROOT / 'scripts/rooms_reference.mjs', str(args.rooms), str(args.members)], cpu_limit=args.cpu_limit))
         else:
             options = ['--route-messages', str(args.route_messages)] if args.route_messages else []
+            if args.http_mode:
+                options.extend(['--http-mode', args.http_mode])
             if args.reactors is not None:
                 options.extend(['--reactors', str(args.reactors)])
             if args.spin_us is not None:
@@ -160,6 +162,7 @@ def measure(args, concurrency, quota):
     percentiles = result['latencyPercentilesSuccessful']
     return dict(mode=args.mode, rooms=args.rooms, members=args.members, concurrency=concurrency,
                 workers=args.workers if args.mode != 'node' else None,
+                http_mode=(args.http_mode or 'split') if args.mode != 'node' else None,
                 reactors=(args.reactors or args.workers) if args.mode != 'node' else None,
                 spin_us=args.spin_us, target_qps=args.qps,
                 duration_s=seconds, job_cpu_quota_us=args.cpu_quota_us, job_cpu_period_us=args.cpu_period_us,
@@ -179,6 +182,7 @@ def parse_args(argv=None):
     parser.add_argument('--seconds', type=int, default=3)
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--workers', type=int)
+    parser.add_argument('--http-mode', choices=['split', 'local'])
     parser.add_argument('--reactors', type=int, help='network shards (defaults to worker count)')
     parser.add_argument('--spin-us', type=int)
     measure_cpu.add_arguments(parser)
@@ -187,14 +191,17 @@ def parse_args(argv=None):
     parser.add_argument('--route-messages', type=int)
     parser.add_argument('--concurrency', nargs='+', type=int, default=[1, 8, 14, 16, 32, 64])
     args = parser.parse_args(argv)
-    if args.mode == 'node' and any(value is not None for value in (args.workers, args.reactors, args.spin_us, args.binary)):
+    if args.mode == 'node' and any(value is not None for value in (args.workers, args.reactors, args.spin_us, args.binary, args.http_mode)):
         parser.error('Node does not accept Wings runtime options')
     if args.mode == 'entry' and args.rooms != 1:
         parser.error('single-stage entry requires one room')
     if args.route_messages is not None and (args.mode not in ('direct', 'gateway') or not 3 <= args.route_messages <= 16384):
         parser.error('--route-messages requires a Wings backend and 3..=16384 slots for Rooms')
     args.binary = args.binary or aot.ROOT / ('target/room-entry' if args.mode == 'entry' else 'target/rooms-server')
-    args.workers = 2 if args.workers is None else args.workers
+    if args.http_mode == 'local' and (args.workers not in (None, 1) or args.spin_us is not None):
+        parser.error('local HTTP requires one worker and no --spin-us')
+    if args.workers is None:
+        args.workers = 1 if args.http_mode == 'local' else 2
     if args.reactors is not None and not 1 <= args.reactors <= args.workers:
         parser.error('reactors must be 1..=workers')
     if not 1 <= args.workers <= 16 or (args.spin_us is not None and not 0 <= args.spin_us <= 1500):

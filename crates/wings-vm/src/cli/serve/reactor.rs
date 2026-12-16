@@ -11,6 +11,8 @@ use super::reactor_frames::{drain_buffered_frames, handle_readable};
 use super::reactor_pool::reply_wait_timeout;
 use super::reactor_pool::{ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections};
 use super::*;
+mod pending;
+use pending::poll_pending_requests;
 
 pub(super) const MAX_REACTOR_CONNECTIONS: usize = 1024;
 pub(super) const REACTOR_READ_CHUNK: usize = 4096;
@@ -292,6 +294,7 @@ pub(super) fn run_reactor_shard(
     max_steps: u64,
     adapter: &cli::Adapter,
     reply_wake: Option<&ReplyWakePipe<'_>>,
+    mut local: Option<&mut wings_vm::LocalWorker>,
 ) -> Result<(), String> {
     let handle = &handle.for_reactor_shard(shard)?;
     let mut poller = ReactorPoller::new()?;
@@ -316,6 +319,9 @@ pub(super) fn run_reactor_shard(
     let mut wake_ready = false;
 
     loop {
+        if let Some(worker) = local.as_deref_mut() {
+            worker.drive()?;
+        }
         if let Some(pipe) = reply_wake {
             pipe.begin_poll(wake_ready);
         }
@@ -356,7 +362,11 @@ pub(super) fn run_reactor_shard(
             !pending_slots.is_empty(),
             Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64),
         );
-        poller.wait(wait_timeout, &mut events);
+        if let Some(worker) = local.as_deref_mut() {
+            worker.poll_io(wait_timeout, |wait| poller.wait(wait, &mut events));
+        } else {
+            poller.wait(wait_timeout, &mut events);
+        }
 
         let mut accept_ready = false;
         wake_ready = events.is_empty() && !wait_timeout.is_zero();
@@ -478,6 +488,9 @@ pub(super) fn run_reactor_shard(
 
     let deadline = Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
     while !slab.is_empty() && Instant::now() < deadline {
+        if let Some(worker) = local.as_deref_mut() {
+            worker.drive()?;
+        }
         if let Some(pipe) = reply_wake {
             pipe.begin_poll(true);
         }
@@ -517,82 +530,13 @@ pub(super) fn run_reactor_shard(
                     !pending_slots.is_empty(),
                     remaining.min(Duration::from_millis(10)),
                 );
-                poller.wait(wait_timeout, &mut events);
+                if let Some(worker) = local.as_deref_mut() {
+                    worker.poll_io(wait_timeout, |wait| poller.wait(wait, &mut events));
+                } else {
+                    poller.wait(wait_timeout, &mut events);
+                }
             }
         }
     }
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn poll_pending_requests(
-    protocol: ServeProtocol,
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
-    draining: bool,
-    slab: &mut ConnSlab,
-    pending_slots: &mut Vec<usize>,
-    poller: &mut ReactorPoller,
-    bufs: &mut ReactorBuffers,
-) {
-    let now = Instant::now();
-    let mut i = 0;
-    while i < pending_slots.len() {
-        let slot = pending_slots[i];
-        let Some((conn, token)) = slab.get_mut(slot) else {
-            pending_slots.swap_remove(i);
-            continue;
-        };
-        let Some(pending) = conn.pending.as_mut() else {
-            conn.in_pending_list = false;
-            pending_slots.swap_remove(i);
-            continue;
-        };
-        let Some(outcome) = pending.request.poll(now).transpose() else {
-            i += 1;
-            continue;
-        };
-        let mut pending = conn.pending.take().expect("polled a pending response");
-        match pending.finish(outcome, entry, conn, adapter, handle, max_steps, bufs) {
-            Ok(false) => {
-                conn.pending = Some(pending);
-                i += 1;
-                continue;
-            }
-            Ok(true) => match protocol {
-                ServeProtocol::Tcp => conn.write_buf.extend_from_slice(&bufs.out),
-                ServeProtocol::Http => {
-                    conn.queue_http_json(200, "OK", &bufs.out, pending.http_close);
-                }
-            },
-            Err(err) => conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out),
-        }
-        conn.mute_read_while_pending = false;
-        let mut alive = conn.flush_write();
-        if alive
-            && !draining
-            && !conn.has_write_pending()
-            && !conn.close_after_write
-            && conn.has_unconsumed_read()
-        {
-            alive = drain_buffered_frames(protocol, conn, adapter, entry, handle, max_steps, bufs);
-        }
-        if alive && conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {
-            alive = false;
-        }
-        if !alive {
-            conn.in_pending_list = false;
-            pending_slots.swap_remove(i);
-            slab.close_slot(slot, poller);
-        } else if conn.pending.is_some() {
-            conn.sync_poller(token, poller);
-            i += 1;
-        } else {
-            conn.in_pending_list = false;
-            pending_slots.swap_remove(i);
-            conn.sync_poller(token, poller);
-        }
-    }
 }

@@ -72,6 +72,8 @@ target/release/wings-compile build-exe examples/counter.wings -o target/counter
 
 部署到兼容主机时只需 `target/counter`。程序已内置运行时，默认读取 JSON Lines，也支持 `--tcp` 和 `--http`。多 Actor 工程示例和平台要求见[单文件构建](docs/zh/applications/build.md)。
 
+对于执行时间短的 HTTP 处理器，可用 `target/counter --http 127.0.0.1:8080 --http-mode local` 让网络循环与 Actor 调度共用一个线程。默认仍采用[分离执行](docs/zh/applications/serve.md)。
+
 ### 4. 开发与验证命令
 
 ```sh
