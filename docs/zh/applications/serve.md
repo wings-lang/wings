@@ -52,6 +52,10 @@ wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
 
 ## Reactor 路由
 
-- `wings-vm serve --trusted <dir> [--workers N] [--actors 1..=2097152] [--messages 1..=16384] [--requests 1..=16384] [--entry-instances 1..=workers] [--host-io io.http,...] [--tcp ADDR | --http ADDR]`：支持单模块或多 Actor 应用包（`bundle.json`），基于多 `Reactor` 分片池（按调度并发度扩展 `1..=16` 个原生 `kqueue` / `epoll` 事件循环、带代次标签的 Slab 连接表、读游标帧切分、借用切片的零分配 `JsonScratch` 竞技场解码、`O(pending)` 在途回复轮询（每个 Reactor 周期只读取一次时钟）与按分片定向的 `ReplyTable` 唤醒管道及 `sigaction` 自唤醒管道），内置有界连接与请求体限制，支持结构化 JSON 参数自动展开为具名 `struct` / `str` / `bytes` / `[int]` 消息并流式序列化具名记录回复。调度器 Actor 槽位表默认 `256` 槽（`--actors`，最高 `2,097,152`，并同步放大租户进程/字节/消息上限），入口邮箱默认 `256` 槽（`--messages`），全局在途请求表默认 `1024` 槽（`--requests`，Actor 级请求准入同步放大；请求表耗尽统一报告 `request_table_full`，HTTP 返回 503）。`--host-io io.http` 将内置的[异步 HTTP 能力](hostcall.md)注册到驱动池，并授权给之后派生的所有 Actor。`--entry-instances` 会启动多个入口 Actor，并将 Reactor 分片 `i` 永久绑定到实例 `i % count`，使 TCP/HTTP 入口可以利用多个调度 worker；各实例的 `state` 相互独立，因此该选项仅适用于无状态或可按分片划分的处理器，且不得超过 `--workers` 或 `--actors`。
+TCP 和 HTTP 使用原生 `kqueue` / `epoll` 事件循环。`--reactors N` 指定网络分片数，默认与调度 worker 数相同。数量须满足 `1 <= entry-instances <= reactors <= workers <= 16`。例如 `--workers 2 --reactors 1` 保留两个 worker 执行 Actor，用一个网络线程处理所有连接。这样可能减少唤醒次数，但网络线程繁忙时也可能增加 P99。可用 [Rooms](../examples/rooms.md) 在相同到达率下对比。
+
+连接按轮转方式分配。`--entry-instances` 将分片 `i` 永久绑定到入口 Actor `i % count`。各实例的 `state` 互相独立，因此多实例只适用于无状态或可分片的处理器，实例数也不能超过 `--actors`。每个分片使用带代次标签的连接槽、读游标帧切分、借用切片的 `JsonScratch` 解码和定向 `ReplyTable` 唤醒。在途回复轮询耗时为 `O(pending)`，每轮只读取一次时钟。
+
+单 Actor 产物和应用包都限制连接数与请求体大小，支持将 JSON 参数展开为 `struct`、`str`、`bytes` 和 `[int]`，并流式序列化 JSON-RPC 回复。`--host-io io.http` 向之后派生的 Actor 授予[异步 HTTP 能力](hostcall.md)。Actor 槽位默认 `256` 个（`--actors`，最多 `2,097,152`，同步放大租户进程、字节与消息上限），入口邮箱默认 `256` 槽（`--messages`），在途请求表默认 `1024` 槽（`--requests`，同时用于 Actor 级请求准入）。请求表满时返回 `request_table_full`，HTTP 状态码为 503。
 
 [容量限制](limits.md)

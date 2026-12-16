@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use super::poller::{ConnSlab, ReactorPoller};
 use super::reactor::{MAX_REACTOR_CONNECTIONS, ReactorConn, run_reactor_shard};
 use super::*;
+use cli::args::{ListenEndpoint, Network};
 
 const REACTOR_THREAD_STACK: usize = 512 << 10;
 
@@ -146,25 +147,27 @@ impl HandoffQueue {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn serve_reactor(
-    protocol: ServeProtocol,
-    addr: SocketAddr,
+    network: Network,
     app_tenant: &ResourceAccount,
     entry: ShardEntry<'_>,
     supervisor: &mut SchedulerSupervisor,
     max_steps: u64,
 ) -> Result<(), String> {
+    let (protocol, addr) = match network.endpoint {
+        ListenEndpoint::Tcp(addr) => (ServeProtocol::Tcp, addr),
+        ListenEndpoint::Http(addr) => (ServeProtocol::Http, addr),
+    };
     let listener = TcpListener::bind(addr)
         .map_err(|e| format!("failed to bind {} {addr}: {e}", protocol.label()))?;
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("failed to configure {} listener: {e}", protocol.label()))?;
     let signal_guard = ShutdownSignalGuard::install();
-    let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    announce_listening(protocol.scheme(), local_addr)?;
     let handle = supervisor.handle();
     serve_reactor_on_listener(
         protocol,
         listener,
+        network.reactors,
         &SHUTDOWN_REQUESTED,
         Some(signal_guard.wake_fd()),
         app_tenant,
@@ -178,6 +181,7 @@ pub(super) fn serve_reactor(
 pub(super) fn serve_reactor_on_listener(
     protocol: ServeProtocol,
     listener: TcpListener,
+    desired_shards: usize,
     stop_flag: &AtomicBool,
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
@@ -193,7 +197,6 @@ pub(super) fn serve_reactor_on_listener(
     let adapter = cli::Adapter::new(&adapter_account)?;
     let reply_wake_0 = ReplyWakePipe::install_shard(handle, 0);
 
-    let desired_shards = handle.worker_count().clamp(1, wings_vm::MAX_REACTOR_SHARDS);
     let active_conns = Arc::new(AtomicUsize::new(0));
     let shard_stop = AtomicBool::new(false);
 
@@ -260,24 +263,33 @@ pub(super) fn serve_reactor_on_listener(
             }
         }
 
-        let res = run_reactor_shard(
-            0,
-            protocol,
-            Some(&listener),
-            None,
-            &handoff_tx,
-            &active_conns,
-            stop_flag,
-            &shard_stop,
-            wake_fd,
-            app_tenant,
-            entry,
-            supervisor,
-            handle,
-            max_steps,
-            &adapter,
-            reply_wake_0.as_ref(),
-        );
+        let res = (|| {
+            if handoff_tx.len() + 1 != desired_shards {
+                return Err(format!("could not start {desired_shards} network reactors"));
+            }
+            if entry.is_some() {
+                let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
+                announce_listening(protocol.scheme(), local_addr)?;
+            }
+            run_reactor_shard(
+                0,
+                protocol,
+                Some(&listener),
+                None,
+                &handoff_tx,
+                &active_conns,
+                stop_flag,
+                &shard_stop,
+                wake_fd,
+                app_tenant,
+                entry,
+                supervisor,
+                handle,
+                max_steps,
+                &adapter,
+                reply_wake_0.as_ref(),
+            )
+        })();
 
         shard_stop.store(true, Ordering::Release);
         for tx in &handoff_tx {

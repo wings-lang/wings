@@ -262,7 +262,7 @@ actor Probe {
         post(client, "/occupy", [])
         if post(client, "/lookup/1/next", []) != 1:
             raise AssertionError("target quota should admit a call alongside the timer")
-    with serve(vm, artifact, 8, "--entry-instances", "2", route=None) as address, \
+    with serve(vm, artifact, 8, "--entry-instances", "2", "--reactors", "2", workers=3, route=None) as address, \
             closing(HTTPConnection(address, timeout=3)) as client, \
             closing(HTTPConnection(address, timeout=3)) as peer:
         if get(client, "/readyz") != {"ready": True} or post(peer, "/next", []) != 1:
@@ -289,7 +289,7 @@ def verify(compiler, vm, bundle):
     with serve(vm, bundle, 1) as address:
         check_rooms(address)
         check_pipeline(address)
-    with serve(vm, bundle, 16) as address:
+    with serve(vm, bundle, 16, "--reactors", "1") as address:
         check_reconnect(address)
         check_concurrent(address)
     with serve(vm, bundle, 16, route="rooms:Room:members,join") as address, \

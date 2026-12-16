@@ -11,7 +11,7 @@ macro_rules! serve_usage {
             $prefix,
             " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
-            " [--entry-instances <1..=16>] [--tcp <ip:port> | --http <ip:port>",
+            " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>",
             " [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
             " [--host-io io.http] [--journal-dir <directory>]"
         )
@@ -22,7 +22,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 29;
+const MAX_ARGUMENTS: usize = 31;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -41,6 +41,12 @@ const STARTUP_BYTES: u64 = (MAX_BYTES + CONTROL_BYTES) as u64;
 pub enum ListenEndpoint {
     Tcp(SocketAddr),
     Http(SocketAddr),
+}
+
+#[derive(Clone, Copy)]
+pub struct Network {
+    pub endpoint: ListenEndpoint,
+    pub reactors: usize,
 }
 
 pub struct Startup {
@@ -78,7 +84,7 @@ pub enum Command {
         entry_instances: usize,
         http_route: Option<String>,
         route_messages: Option<usize>,
-        listen: Option<ListenEndpoint>,
+        listen: Option<Network>,
         host_io: Vec<String>,
         journal_dir: Option<OsString>,
     },
@@ -128,6 +134,7 @@ impl Startup {
             let mut steps = None;
             let mut heap_records = None;
             let mut workers = None;
+            let mut reactors = None;
             let mut max_spin = None;
             let mut actors = None;
             let mut messages = None;
@@ -159,6 +166,13 @@ impl Startup {
                     }
                     b"--workers" if is_serve && workers.is_none() => {
                         workers = Some(parse_bounded(option[1], 1..=16, "--workers")?);
+                    }
+                    b"--reactors" if is_serve && reactors.is_none() => {
+                        reactors = Some(parse_bounded(
+                            option[1],
+                            1..=wings_vm::MAX_REACTOR_SHARDS,
+                            "--reactors",
+                        )?);
                     }
                     b"--spin-us" if is_serve && max_spin.is_none() => {
                         let micros = parse_bounded(option[1], 0..=1500, "--spin-us")?;
@@ -254,6 +268,11 @@ impl Startup {
                 if entry_instances > actors {
                     return Err("--entry-instances must not exceed --actors".into());
                 }
+                if let Some(count) = reactors {
+                    if listen.is_none() || !(entry_instances..=workers).contains(&count) {
+                        return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
+                    }
+                }
                 Command::Serve {
                     application: match embedded {
                         Some(data) => Application::Embedded(data),
@@ -274,7 +293,10 @@ impl Startup {
                     entry_instances,
                     http_route,
                     route_messages,
-                    listen,
+                    listen: listen.map(|endpoint| Network {
+                        endpoint,
+                        reactors: reactors.unwrap_or(workers),
+                    }),
                     host_io,
                     journal_dir,
                 }
@@ -669,81 +691,54 @@ mod tests {
     #[test]
     fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
         let (_, _, account) = accounts();
-        let tcp = parse(
-            &account,
-            &[
-                b"serve",
-                b"--trusted",
-                b"bundle",
-                b"--workers",
-                b"4",
-                b"--tcp",
-                b"127.0.0.1:9001",
-            ],
-        )
-        .unwrap();
+        let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+        let tcp: &[&[u8]] = &[b"--tcp", b"127.0.0.1:9001"];
+        let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+        let startup = parse(&account, &[base, tcp, &[b"--workers", b"4"]].concat()).unwrap();
         assert!(matches!(
-            tcp.command(),
+            startup.command(),
             Command::Serve {
                 workers: 4,
-                listen: Some(ListenEndpoint::Tcp(addr)),
+                listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4 }),
                 ..
             } if addr.port() == 9001
         ));
 
-        let http = parse(
-            &account,
-            &[
-                b"serve",
-                b"--trusted",
-                b"bundle",
-                b"--workers",
-                b"2",
-                b"--max-steps",
-                b"5000",
-                b"--heap-records",
-                b"128",
-                b"--http",
-                b"127.0.0.1:0",
-            ],
-        )
-        .unwrap();
+        let flags: &[&[u8]] = &[
+            b"--reactors",
+            b"1",
+            b"--workers",
+            b"2",
+            b"--max-steps",
+            b"5000",
+            b"--heap-records",
+            b"128",
+        ];
+        let startup = parse(&account, &[base, flags, http].concat()).unwrap();
         assert!(matches!(
-            http.command(),
+            startup.command(),
             Command::Serve {
                 workers: 2,
                 max_steps: 5000,
                 heap_records: Some(128),
-                listen: Some(ListenEndpoint::Http(addr)),
+                listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1 }),
                 ..
             } if addr.port() == 0
         ));
 
+        let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
+        let single: &[&[u8]] = &[b"--reactors", b"1"];
         for invalid in [
-            vec![
-                b"serve".as_slice(),
-                b"--trusted",
-                b"bundle",
-                b"--tcp",
-                b"127.0.0.1:8080",
-                b"--http",
-                b"127.0.0.1:8081",
-            ],
-            vec![b"serve", b"--trusted", b"bundle", b"--http", b"not-an-addr"],
-            vec![
-                b"run",
-                b"--trusted",
-                b"artifact",
-                b"--http",
-                b"127.0.0.1:8080",
-            ],
-            vec![
-                b"run",
-                b"--trusted",
-                b"artifact",
-                b"--tcp",
-                b"127.0.0.1:8080",
-            ],
+            [base, tcp, http].concat(),
+            [base, &[b"--http", b"not-an-addr"]].concat(),
+            [run, tcp].concat(),
+            [run, http].concat(),
+            [run, single].concat(),
+            [base, single].concat(),
+            [base, tcp, single, single].concat(),
+            [base, http, &[b"--reactors", b"0"]].concat(),
+            [base, http, &[b"--reactors", b"3"]].concat(),
+            [base, tcp, single, &[b"--entry-instances", b"2"]].concat(),
         ] {
             assert!(parse(&account, &invalid).is_err());
         }

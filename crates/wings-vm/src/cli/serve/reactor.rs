@@ -545,12 +545,17 @@ fn poll_pending_requests(
             pending_slots.swap_remove(i);
             continue;
         };
-        let Some(mut pending) = conn.pending.take() else {
+        let Some(pending) = conn.pending.as_mut() else {
             conn.in_pending_list = false;
             pending_slots.swap_remove(i);
             continue;
         };
-        match pending.poll(now, entry, conn, adapter, handle, max_steps, bufs) {
+        let Some(outcome) = pending.request.poll(now).transpose() else {
+            i += 1;
+            continue;
+        };
+        let mut pending = conn.pending.take().expect("polled a pending response");
+        match pending.finish(outcome, entry, conn, adapter, handle, max_steps, bufs) {
             Ok(false) => {
                 conn.pending = Some(pending);
                 i += 1;
