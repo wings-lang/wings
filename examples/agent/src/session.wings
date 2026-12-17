@@ -1,4 +1,5 @@
-import "./history" { Receipt, number, text, requests, receipt, intent, finish, completion, apply_event, recover, append }
+import "./history" { Receipt, number, text, requests, receipt, intent, finish, completion, apply_event, recover }
+import "@journal" { load, replay, append }
 import "@http/protocol" { Decoder, decoder, request, receive, read_more }
 
 pub struct SessionStatus {
@@ -67,8 +68,7 @@ pub actor Session(stream: int, service: str, budget: int) {
 
   on start(owner: pid) {
     owner.monitor(owner_down)
-    let query = json::object().set("stream", json::int(config.stream))
-    hostcall_async("io.journal", query.render().bytes(), 5s, then: loaded);
+    hostcall_async("io.journal", load(config.stream), 5s, then: loaded);
   }
 
   on down owner_down(dead: pid, reason: ExitReason) { self.stop() }
@@ -77,9 +77,9 @@ pub actor Session(stream: int, service: str, budget: int) {
     journal.phase = "unavailable"
     match res {
       Reply::Ok(raw) => {
-        if let record = json::parse(raw.to_str()) {
+        if let record = replay(raw, json::object()) {
           view = recover(record)
-          journal.revision = number(record, "revision")
+          journal.revision = record.revision
           journal.phase = "ready"
         }
       }
@@ -121,7 +121,7 @@ pub actor Session(stream: int, service: str, budget: int) {
     if journal.phase == "ready" {
       if journal.writing.len() == 0 {
         journal.writing = event
-        hostcall_async("io.journal", append(config.stream, journal.revision, view, event), 5s, then: saved);
+        hostcall_async("io.journal", append(config.stream, journal.revision, view, event, 4), 5s, then: saved);
       } else {
         journal.waiting = event
       }
@@ -137,7 +137,7 @@ pub actor Session(stream: int, service: str, budget: int) {
         journal.writing = journal.waiting
         journal.waiting = json::object()
         if journal.writing.len() != 0 {
-          hostcall_async("io.journal", append(config.stream, journal.revision, view, journal.writing), 5s, then: saved);
+          hostcall_async("io.journal", append(config.stream, journal.revision, view, journal.writing, 4), 5s, then: saved);
         }
         let key = number(event, "key")
         let first = number(lanes.first, "key") == key

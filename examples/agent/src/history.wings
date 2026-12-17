@@ -1,3 +1,5 @@
+import "@journal" { Replay }
+
 pub struct Receipt {
   outcome: str,
   status: int,
@@ -58,20 +60,10 @@ pub fn apply_event(view: json, event: json) -> json {
   next
 }
 
-pub fn recover(record: json) -> json {
-  let snapshot = record.get("snapshot") ?? fail("missing snapshot")
-  var view = if snapshot.kind() == 0 { json::object() } else { snapshot }
-  let events = record.get("events") ?? fail("missing events")
-  for offset in 0..events.len() {
-    view = apply_event(view, events.at(offset) ?? fail("missing event"))
+pub fn recover(record: Replay) -> json {
+  var view = record.snapshot
+  for offset in 0..record.events.len() {
+    view = apply_event(view, record.events.at(offset) ?? fail("missing event"))
   }
   view
-}
-
-pub fn append(stream: int, revision: int, view: json, event: json) -> bytes {
-  var payload = json::object().set("stream", json::int(stream)).set("expected", json::int(revision)).set("event", event)
-  if revision > 0 && revision % 4 == 0 {
-    payload = payload.set("snapshot", view)
-  }
-  payload.render().bytes()
 }

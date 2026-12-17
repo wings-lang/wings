@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 Stop the VM, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
 
-The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. Each append after four events includes a snapshot of the previous state. [Recovery](../../examples/agent/src/history.wings) applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
+The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. The vendored [wings-journal](../../packages/wings-journal/src/lib.wings) library encodes conditional writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](../../examples/agent/src/history.wings) applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
 
 - `pending` means the request still occupies a lane. `missing` means the session has no record of it.
 - `uncertain` means recovery found an intent without an outcome. The upstream may have committed. Reconcile there before issuing a fresh ID. Timeouts, cancellations and failures also do not undo external effects. Retrying their IDs returns `timed_out`, `cancelled` or `failed` without resending.

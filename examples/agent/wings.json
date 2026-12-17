@@ -8,6 +8,9 @@
     "http": {
       "url": "https://github.com/wings-lang/wings-http/archive/c0f48bf23971b57ec30b352228f079786c156300.tar.gz",
       "hash": "sha256:0917a99322e9895ac42da5df234058a0cdf6d7da9222506fe77720fa769b818f"
+    },
+    "journal": {
+      "vendor": "sha256:a1fd7064e0a4e37cb3493ef25079f676859cf159ae48e3ff1aa103d996a02685"
     }
   },
   "requires": [
