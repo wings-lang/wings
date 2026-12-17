@@ -29,7 +29,7 @@ impl SharedMailbox {
                 continue;
             }
             let pos = raw_tail & TAIL_POSITION;
-            if (pos & MAILBOX_CHUNK_MASK) == 0 || raw_tail & TAIL_COLD_BIT != 0 {
+            let actual = if (pos & MAILBOX_CHUNK_MASK) == 0 || raw_tail & TAIL_COLD_BIT != 0 {
                 match self.inner.tail.compare_exchange_weak(
                     raw_tail,
                     pos | TAIL_LOCK_BIT,
@@ -57,41 +57,37 @@ impl SharedMailbox {
                         self.inner.tail.store(pos + 1, Ordering::Release);
                         break Some((new_chunk, pos));
                     }
-                    Err(actual) => {
-                        failures = failures.saturating_add(1);
-                        if observation.is_some() {
-                            contended_at.get_or_insert_with(Instant::now);
-                        }
-                        raw_tail = actual;
-                        backoff.spin();
-                        continue;
+                    Err(actual) => actual,
+                }
+            } else {
+                // Non-boundary fast path: load `tail_chunk` after `tail` so if a
+                // concurrent boundary install advanced `tail_chunk`, the CAS on
+                // `tail` below is guaranteed to fail and we never dereference it.
+                let chunk = self.inner.tail_chunk.load(Ordering::Acquire);
+                match self.inner.tail.compare_exchange_weak(
+                    pos,
+                    pos + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        debug_assert!(!chunk.is_null());
+                        debug_assert_eq!(unsafe { (*chunk).base }, pos & !MAILBOX_CHUNK_MASK);
+                        break Some((chunk, pos));
                     }
+                    Err(actual) => actual,
                 }
+            };
+            failures = failures.saturating_add(1);
+            if observation.is_some() {
+                contended_at.get_or_insert_with(Instant::now);
             }
-            // Non-boundary fast path: load `tail_chunk` after `tail` so if a
-            // concurrent boundary install advanced `tail_chunk`, the CAS on
-            // `tail` below is guaranteed to fail and we never dereference it.
-            let chunk = self.inner.tail_chunk.load(Ordering::Acquire);
-            match self.inner.tail.compare_exchange_weak(
-                pos,
-                pos + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    debug_assert!(!chunk.is_null());
-                    debug_assert_eq!(unsafe { (*chunk).base }, pos & !MAILBOX_CHUNK_MASK);
-                    break Some((chunk, pos));
-                }
-                Err(actual) => {
-                    failures = failures.saturating_add(1);
-                    if observation.is_some() {
-                        contended_at.get_or_insert_with(Instant::now);
-                    }
-                    raw_tail = actual;
-                    backoff.spin();
-                }
-            }
+            // A long backoff can outlast several reservations. Retry from a fresh tail.
+            raw_tail = if backoff.spin_requires_refresh() {
+                self.inner.tail.load(Ordering::Acquire)
+            } else {
+                actual
+            };
         };
         if let Some((observation, contended_at)) = observation.zip(contended_at) {
             observation.record_contended(failures, yields, contended_at.elapsed());

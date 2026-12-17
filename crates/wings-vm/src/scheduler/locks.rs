@@ -168,6 +168,20 @@ impl Backoff {
         }
     }
 
+    #[inline]
+    pub(super) fn spin_requires_refresh(&mut self) -> bool {
+        if !cfg!(all(target_arch = "aarch64", target_vendor = "apple")) {
+            self.spin();
+            return false;
+        }
+        const RETRY_LIMIT: u32 = 11;
+        self.step = (self.step + 2).min(RETRY_LIMIT);
+        for _ in 0..(1u32 << self.step) {
+            std::hint::spin_loop();
+        }
+        self.step == RETRY_LIMIT
+    }
+
     /// Spins exponentially (`1, 2, 4, 8, 16, 32` hints) before yielding the OS thread.
     /// Returns `true` if `thread::yield_now()` was invoked.
     #[inline]
