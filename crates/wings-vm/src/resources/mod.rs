@@ -110,7 +110,14 @@ struct PaddedCounters([AtomicU64; 2]);
 
 /// Per-thread-shard credit cache for the shared `Vm` and `Tenant` accounts:
 /// `.0` holds packed bytes + messages credit, `.1` holds requests credit.
-#[repr(align(64))]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    repr(align(128))
+)]
+#[cfg_attr(
+    not(all(target_arch = "aarch64", target_vendor = "apple")),
+    repr(align(64))
+)]
 struct CreditShard(AtomicU64, AtomicU64);
 
 const CREDIT_SHARDS: usize = 16;
