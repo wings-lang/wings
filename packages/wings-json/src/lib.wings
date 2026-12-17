@@ -1,0 +1,23 @@
+pub fn integer(doc: json, key: str, minimum: int, maximum: int) -> int? {
+  let field = doc.get(key) else { return null }
+  let value = field.as_int() else { return null }
+  if value < minimum || value > maximum { return null }
+  value
+}
+
+pub fn text(doc: json, key: str, max_bytes: int) -> str? {
+  let field = doc.get(key) else { return null }
+  let value = field.as_str() else { return null }
+  if value.bytes().len() > max_bytes { return null }
+  value
+}
+
+pub fn project(doc: json, required: [str]) -> json? {
+  if doc.kind() != 6 { return null }
+  var result = json::object()
+  for key in required {
+    let value = doc.get(key) else { return null }
+    result = result.set(key, value)
+  }
+  result
+}

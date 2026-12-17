@@ -6,6 +6,10 @@
   "start": "Main",
   "dependencies": {
     "web": { "path": "../../packages/wings-web" },
+    "url": { "path": "../../packages/wings-url" },
+    "data": { "path": "../../packages/wings-json" },
+    "time": { "path": "../../packages/wings-time" },
+    "log": { "path": "../../packages/wings-log" },
     "journal": { "path": "../../packages/wings-journal" }
   }
 }

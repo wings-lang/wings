@@ -1,7 +1,41 @@
 import "@web" { Principal, permits, arguments, response }
 import "@journal" { load, append, replay }
+import "@url" { target, parameter, Parameter }
+import "@data" { project, integer, text }
+import "@time" { utc }
+import "@log" { line, Level }
 
 actor Main {
+  on url -> bool {
+    let parsed = target("/search?q=a%26b&id=7") else { return false }
+    if parsed.path != "/search" { return false }
+    match parameter("q=1&%71=2", "q") { Parameter::Duplicate => {}, _ => { return false } }
+    match parameter("q=%FF%", "q") { Parameter::Invalid => {}, _ => { return false } }
+    match parameter(parsed.query, "q") { Parameter::Found(raw) => raw.to_str() == "a&b", _ => false }
+  }
+
+  on data -> bool {
+    let input = json::object().set("name", json::str("alice")).set("id", json::int(9))
+    let output = project(input, ["id"]) else { return false }
+    let id = integer(output, "id", 1, 9) else { return false }
+    id == 9 && output.len() == 1 && text(input, "name", 4) == null && integer(input, "id", 1, 8) == null
+  }
+
+  on calendar -> bool {
+    let before = utc(-1) else { return false }
+    let leap = utc(951782400000) else { return false }
+    let march = utc(4107542400000) else { return false }
+    before.year == 1969 && before.day == 31 && before.millis == 999 && leap.month == 2 && leap.day == 29 && march.month == 3 && march.day == 1
+  }
+
+  on logging -> bool {
+    if line(Level::Warn, Level::Info, 0, "skip", json::null()) != null { return false }
+    let logged = line(Level::Info, Level::Warn, 0, "a\nb", json::null()) else { return false }
+    let record = json::parse(logged) else { return false }
+    let message = text(record, "message", 3) else { return false }
+    message == "a\nb"
+  }
+
   on web -> bool {
     let owned = json::object().set("edit", json::bool(true))
     let user = Principal("alice", 123, owned)

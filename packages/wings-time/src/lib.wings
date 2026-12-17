@@ -1,0 +1,23 @@
+pub struct DateTime { year: int, month: int, day: int, hour: int, minute: int, second: int, millis: int }
+
+pub fn utc(epoch_ms: int) -> DateTime? {
+  if epoch_ms < -62135596800000 || epoch_ms > 253402300799999 { return null }
+  let elapsed = epoch_ms + 62135596800000
+  let days = elapsed / 86400000
+  let era = days / 146097
+  let century = if days % 146097 == 146096 { 3 } else { days % 146097 / 36524 }
+  let rest = days % 146097 - century * 36524
+  let cycle = rest / 1461
+  let offset = if rest % 1461 == 1460 { 3 } else { rest % 1461 / 365 }
+  let year = era * 400 + century * 100 + cycle * 4 + offset + 1
+  let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+  var day = rest % 1461 - offset * 365 + 1
+  var month = 1
+  for length in [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+    let limit = if month == 2 && leap { 29 } else { length }
+    if day <= limit { break }
+    day -= limit
+    month += 1
+  }
+  DateTime(year, month, day, elapsed / 3600000 % 24, elapsed / 60000 % 60, elapsed / 1000 % 60, elapsed % 1000)
+}

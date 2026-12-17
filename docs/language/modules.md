@@ -53,6 +53,15 @@ Resolution checks `vendor/sha256/<digest>.tar.gz` first, then `$WINGS_CACHE_DIR/
 
 For an unpublished library the root manifest can use `{"vendor":"sha256:<digest>"}` instead of `url` and `hash`. Supply a tar.gz with a single top-level directory and `wings.json` inside it. This pin always requires the matching project archive, even during `fetch`; it never downloads or reads the global cache.
 
+## Local libraries
+
+The [package example](../../examples/packages/src/main.wings) imports local Wings libraries from `packages/`. These are source libraries, not automatic imports or published dependencies. Use `wings add web ../path/to/packages/wings-web` from your app, then `import "@web" { arguments, permits, response }`.
+
+- `wings-web` maps named JSON fields to positional arguments and checks permissions on an already verified principal. Never take that principal from an untrusted request. `response` builds a business envelope, not HTTP transport headers or a transport status.
+- `wings-journal` builds read and conditional append payloads and validates a replay snapshot. The calling actor owns the `io.journal` grant and applies its own events.
+- `wings-url` splits ASCII request targets up to 2,048 bytes. Query values are percent-decoded bytes; `+` stays literal. Missing, malformed and repeated parameters have distinct results.
+- `wings-json` selects required fields and checks integer ranges and UTF-8 byte lengths. `wings-log` filters and formats JSON lines without writing them. `wings-time` converts supplied Unix milliseconds to UTC in years 1 through 9999 without reading a clock.
+
 Archives have one enclosing directory, regular files and directories only. Limits are 8 MiB compressed, 32 MiB expanded and 4,096 entries per archive; the graph allows 64 MiB compressed and 128 MiB expanded after digest deduplication. The loader reads verified bytes directly. The LSP returns read-only `wings-pkg:` locations; clients can request `wings/packageSource` with `{ "uri": "..." }` for the text. Use an explicit local alias to rename an import.
 
 [Create a project](../getting-started/project.md)
