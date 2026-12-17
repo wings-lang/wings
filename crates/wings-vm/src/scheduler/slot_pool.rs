@@ -67,18 +67,16 @@ impl Segment {
 impl SlotPool {
     /// Bytes of one segment holding `slots` entries.
     pub(super) const fn segment_bytes(slots: usize) -> usize {
-        2 * SEGMENT_WORDS * std::mem::size_of::<AtomicU64>()
-            + slots * std::mem::size_of::<std::sync::atomic::AtomicU32>()
+        std::mem::size_of::<Segment>() + slots * std::mem::size_of::<std::sync::atomic::AtomicU32>()
     }
 
     /// Bytes charged up front for a pool of `capacity` slots: the segment
-    /// directory, the claim summary, and the first eagerly allocated segment.
+    /// directory and the claim summary. Each segment pays on installation.
     pub(super) fn accounting_bytes(capacity: usize) -> usize {
         let segments = capacity.div_ceil(SEGMENT_LEN).max(1);
         let summary_words = segments.div_ceil(64);
         segments * std::mem::size_of::<AtomicPtr<Segment>>()
             + summary_words * std::mem::size_of::<AtomicU64>()
-            + Self::segment_bytes(capacity.min(SEGMENT_LEN))
     }
 
     pub(super) fn new(account: &ResourceAccount, capacity: usize) -> Result<Self, String> {
@@ -126,16 +124,6 @@ impl SlotPool {
         SEGMENT_LEN.min(self.capacity - (segment << SEGMENT_SHIFT))
     }
 
-    fn alloc_segment(&self, segment: usize) -> Result<Box<Segment>, String> {
-        let slots = self.segment_slots(segment);
-        let bytes = Self::segment_bytes(slots) as u64;
-        let charge = self.account.reserve_bytes(bytes)?;
-        let built = Segment::new(slots)?;
-        self.charged.fetch_add(bytes, Ordering::AcqRel);
-        let _ = charge.into_raw_bytes();
-        Ok(built)
-    }
-
     fn ensure_segment(&self, segment: usize) -> Result<&Segment, String> {
         let slot = &self.segments[segment];
         let existing = slot.load(Ordering::Acquire);
@@ -143,8 +131,24 @@ impl SlotPool {
             // Safety: a non-null segment lives until `Drop`.
             return Ok(unsafe { &*existing });
         }
-        let built = self.alloc_segment(segment)?;
-        let pointer = Box::into_raw(built);
+        self.install_segment(segment, Segment::new)
+    }
+
+    fn install_segment(
+        &self,
+        segment: usize,
+        build: impl FnOnce(usize) -> Result<Box<Segment>, String>,
+    ) -> Result<&Segment, String> {
+        let slot = &self.segments[segment];
+        let slots = self.segment_slots(segment);
+        let charge = match self
+            .account
+            .reserve_bytes(Self::segment_bytes(slots) as u64)
+        {
+            Ok(charge) => charge,
+            Err(error) => return unsafe { slot.load(Ordering::Acquire).as_ref() }.ok_or(error),
+        };
+        let pointer = Box::into_raw(build(slots)?);
         match slot.compare_exchange(
             std::ptr::null_mut(),
             pointer,
@@ -152,6 +156,8 @@ impl SlotPool {
             Ordering::Acquire,
         ) {
             Ok(_) => {
+                self.charged
+                    .fetch_add(charge.into_raw_bytes(), Ordering::AcqRel);
                 // Safety: the segment was just installed and lives until `Drop`.
                 Ok(unsafe { &*pointer })
             }
@@ -356,13 +362,74 @@ mod tests {
     use crate::Resources;
 
     fn account() -> ResourceAccount {
+        account_with_bytes(1 << 24)
+    }
+
+    fn account_with_bytes(bytes: u64) -> ResourceAccount {
         let limits = Resources {
-            bytes: 1 << 24,
+            bytes,
             processes: 4,
             messages: 4,
             requests: 4,
         };
         ResourceAccount::vm(limits).tenant(limits).unwrap()
+    }
+
+    #[test]
+    fn exact_slot_budget_covers_only_installed_segments() {
+        for capacity in [1usize, 1023, 1024, 1025, 2048, 2057] {
+            let segments = capacity.div_ceil(SEGMENT_LEN);
+            let directory =
+                (segments * size_of::<AtomicPtr<Segment>>() + size_of::<AtomicU64>()) as u64;
+            assert_eq!(SlotPool::accounting_bytes(capacity) as u64, directory);
+            let bytes = (segments * size_of::<Segment>() + capacity * size_of::<u32>()) as u64;
+            for shortage in [0, 1] {
+                let tenant = account_with_bytes(directory + bytes - shortage);
+                let upfront = tenant.reserve_bytes(directory).unwrap();
+                let result = SlotPool::new(&tenant, capacity).and_then(|pool| {
+                    pool.ensure_segment(segments - 1)?;
+                    for index in 0..segments {
+                        pool.ensure_segment(index)?;
+                    }
+                    assert_eq!(tenant.used().bytes, directory + bytes);
+                    Ok(())
+                });
+                assert_eq!(result.is_ok(), shortage == 0);
+                drop(upfront);
+                assert_eq!(tenant.used().bytes, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_and_racing_segment_builders_refund_before_pool_drop() {
+        let tenant = account();
+        let pool = SlotPool::new(&tenant, SEGMENT_LEN + 3).unwrap();
+        let initial = tenant.used().bytes;
+        assert!(
+            pool.install_segment(1, |_| Err("construction failed".into()))
+                .is_err()
+        );
+        assert_eq!(tenant.used().bytes, initial);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let install = || {
+                pool.install_segment(1, |slots| {
+                    let built = Segment::new(slots)?;
+                    barrier.wait();
+                    Ok(built)
+                })
+                .unwrap()
+            };
+            let other = scope.spawn(install);
+            assert!(std::ptr::eq(install(), other.join().unwrap()));
+        });
+        assert_eq!(
+            tenant.used().bytes,
+            initial + SlotPool::segment_bytes(3) as u64
+        );
+        drop(pool);
+        assert_eq!(tenant.used().bytes, 0);
     }
 
     #[test]
