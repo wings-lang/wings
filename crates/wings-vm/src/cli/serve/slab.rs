@@ -186,22 +186,35 @@ impl ConnSlab {
         if event.hangup && matches!(idle.stream.peek(&mut [0]), Ok(0)) {
             return false;
         }
-        let Ok((account, charge)) = active_account(tenant) else {
-            protocol.write_rejection(&mut idle.stream, b"{\"error\":\"resource_exhausted\"}\n");
-            return false;
-        };
-        let State::Idle(idle) = std::mem::replace(state, State::Vacant) else {
+        let State::Idle(mut idle) = std::mem::replace(state, State::Vacant) else {
             unreachable!()
         };
-        *state = State::Active(Box::new(ReactorConn::new(idle, account, charge)));
-        let previous = std::mem::replace(&mut self.recent[self.next_hot], event.token);
-        self.next_hot = (self.next_hot + 1) % HOT_SLOTS;
-        if previous != 0 && previous != event.token {
-            if let Some((old, conn)) = self.get_mut_by_token(previous) {
+        let previous = self.recent[self.next_hot];
+        let reusable = self
+            .get_mut_by_token(previous)
+            .and_then(|(old, conn)| conn.can_park().then_some(old));
+        let active = if let Some(old) = reusable {
+            let state = &mut self.slots[old].conn;
+            let State::Active(mut conn) = std::mem::replace(state, State::Vacant) else {
+                unreachable!()
+            };
+            conn.exchange_idle(&mut idle);
+            *state = State::Idle(idle);
+            conn
+        } else {
+            let Ok((account, charge)) = active_account(tenant) else {
+                protocol.write_rejection(&mut idle.stream, b"{\"error\":\"resource_exhausted\"}\n");
+                self.slots[slot].conn = State::Idle(idle);
+                return false;
+            };
+            if let Some((_, conn)) = self.get_mut_by_token(previous) {
                 conn.evicted = true;
-                self.park(old);
             }
-        }
+            Box::new(ReactorConn::new(idle, account, charge))
+        };
+        self.slots[slot].conn = State::Active(active);
+        self.recent[self.next_hot] = event.token;
+        self.next_hot = (self.next_hot + 1) % HOT_SLOTS;
         true
     }
 
@@ -345,6 +358,76 @@ mod tests {
             error: false,
             hangup: false,
         }
+    }
+
+    #[test]
+    fn rotating_idle_sockets_reuse_charged_storage_but_not_socket_state() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant_accounted(limits).unwrap();
+        let storage = tenant.process_accounted(limits).unwrap();
+        let mut slab = ConnSlab::new(&storage, ConnectionLimits::default());
+        let mut poller = ReactorPoller::new().unwrap();
+        let tickets = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut clients = Vec::new();
+        let start = Instant::now();
+        for offset in 0..2 {
+            clients.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+            let stream = listener.accept().unwrap().0;
+            let ticket = ActiveConnTicket::try_acquire(&tickets, 2).unwrap();
+            slab.register(
+                IdleConn {
+                    stream,
+                    ticket,
+                    last_activity: start + TICK * offset,
+                },
+                &mut poller,
+                ServeProtocol::TCP,
+            );
+        }
+        let first = readable(token(0, 1));
+        let (_, conn) = slab
+            .on_event(first, &tenant, ServeProtocol::HTTP, &mut poller)
+            .unwrap();
+        assert!(conn.append_input(b"old input", 32));
+        conn.advance_read(9);
+        conn.local_addr.set(None).unwrap();
+        let buffer = conn.read_buf.as_ptr();
+        let charged = tenant.used();
+        slab.next_hot = 0;
+        let (_, conn) = slab
+            .on_event(
+                readable(token(1, 2)),
+                &tenant,
+                ServeProtocol::HTTP,
+                &mut poller,
+            )
+            .unwrap();
+        assert_eq!(
+            conn.stream.peer_addr().unwrap(),
+            clients[1].local_addr().unwrap()
+        );
+        assert_eq!(conn.last_activity, start + TICK);
+        assert_eq!(conn.local_addr.get(), None);
+        assert_eq!(conn.read_buf.as_ptr(), buffer);
+        assert!(conn.append_input(b"new", 32));
+        assert_eq!(conn.read_buf, b"new");
+        assert_eq!(tenant.used(), charged);
+        let (_, State::Idle(old)) = slab.lookup(first.token).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            old.stream.peer_addr().unwrap(),
+            clients[0].local_addr().unwrap()
+        );
+        assert_eq!(old.last_activity, start);
+        drop((slab, storage, tenant));
+        assert_eq!(tickets.load(Ordering::Relaxed), 0);
+        assert_eq!(vm.used(), Resources::default());
     }
 
     #[test]
