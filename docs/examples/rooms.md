@@ -4,18 +4,18 @@ order: 5
 
 # Wings Rooms
 
-The [registry](../../examples/rooms/src/main.wings) maps each room ID to a distinct [Room actor](../../examples/rooms/src/room.wings). Only that actor owns the membership map. The HTTP caller gets the room's reply on the original request.
+The [registry](https://github.com/wings-lang/wings-examples/blob/main/examples/rooms/src/main.wings) maps each room ID to a distinct [Room actor](https://github.com/wings-lang/wings-examples/blob/main/examples/rooms/src/room.wings). Only that actor owns the membership map. The HTTP caller gets the room's reply on the original request.
 
 For authenticated access, request logs and concurrent tests, see [gateway deployment](../applications/gateway.md).
 
 ## Run from source
 
-Run these commands from the repository root. The published `0.0.4` CLI lacks [HTTP routing](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-vm` on each terminal's `PATH`. The published `0.0.4` CLI lacks [HTTP routing](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings build-app examples/rooms -o target/rooms
-target/debug/wings-vm serve --trusted target/rooms --workers 2 \
+mkdir -p target
+wings build-app examples/rooms -o target/rooms
+wings-vm serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
@@ -53,21 +53,24 @@ Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body
 To split the registry by room ID, use two entries and two local workers:
 
 ```sh
-target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
+wings-vm serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
   --entry-instances 2 --http-partition first-int --actors 512 \
   --http-route rooms:Room:join,leave,members --route-messages 128
 ```
 
 Even IDs use registry 0, odd IDs registry 1. Each registry holds at most 128 rooms and restarts independently. `--actors` must cover the registries and their rooms together. Keys concentrated on one partition can fill it while the other is empty. A single busy room still has one mailbox.
 
-Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, idle cleanup, overload and entry restart on temporary loopback ports. Only the test copy uses a shorter idle window.
+Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, and idle cleanup on temporary loopback ports. Only the test copy uses a shorter idle window.
 
 ## Compare HTTP paths
 
-Build `target/rooms-server` using the [release build instructions](../applications/build.md). For the one-stage control, compile the same Room actor as the entry. Install `oha` with JSON success statistics and Python `psutil`. The Node reference and the [gateway](../applications/gateway.md) require Node.js 22 or newer.
+`vm.gauges` compares live allocator bytes, request slots and queued messages after warmup and after the recovery probe. These are samples, not cumulative allocation counts or peak RSS.
+
+Use the [release compiler and runtime archive](../applications/build.md). For the one-stage control, compile the same Room actor as the entry. Install `oha` with JSON success statistics and Python `psutil`. The Node reference and the [gateway](../applications/gateway.md) require Node.js 22 or newer.
 
 ```sh
-target/release/wings build-exe examples/rooms/src/room.wings -o target/room-entry
+wings build-exe examples/rooms --listen http -o target/rooms-server
+wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14

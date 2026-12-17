@@ -1,10 +1,28 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use wings_sema::project::{Dependency, MANIFEST, Manifest, PackageKind, Project, normalize_path};
 
+fn template_file(path: &Path) -> Result<String, String> {
+    let read = || -> io::Result<String> {
+        if !path.symlink_metadata()?.is_file() {
+            return Err(io::Error::other("expected a regular template file"));
+        }
+        let mut text = String::new();
+        fs::File::open(path)?
+            .take(65537)
+            .read_to_string(&mut text)?;
+        if text.len() > 65536 {
+            return Err(io::Error::other("template file exceeds 64 KiB"));
+        }
+        Ok(text)
+    };
+    read().map_err(|err| format!("{}: {err}", path.display()))
+}
+
 pub fn init(directory: &Path, template: &str) -> Result<(), String> {
+    let local;
     let (kind, source, readme) = match template {
         "app" => (
             PackageKind::App,
@@ -16,15 +34,18 @@ pub fn init(directory: &Path, template: &str) -> Result<(), String> {
             include_bytes!("../templates/lib/lib.wings").as_slice(),
             include_bytes!("../templates/lib/README.md").as_slice(),
         ),
-        "api" => (
-            PackageKind::App,
-            include_bytes!("../templates/api/main.wings").as_slice(),
-            include_bytes!("../templates/api/README.md").as_slice(),
-        ),
         _ => {
-            return Err(format!(
-                "unknown template '{template}'; choose app, lib or api"
-            ));
+            let path = Path::new(template);
+            if !(path.is_absolute() || template.starts_with("./") || template.starts_with("../"))
+                || !path.symlink_metadata().is_ok_and(|info| info.is_dir())
+            {
+                return Err("expected app, lib or an explicit local template directory".into());
+            }
+            local = (
+                template_file(&path.join("main.wings"))?,
+                template_file(&path.join("README.md"))?,
+            );
+            (PackageKind::App, local.0.as_bytes(), local.1.as_bytes())
         }
     };
     let root = normalize_path(&std::path::absolute(directory).map_err(|err| err.to_string())?);

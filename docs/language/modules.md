@@ -33,6 +33,10 @@ The library entry must export the named types used in its public function signat
 
 ## Pin and vendor dependencies
 
+A library may declare named entries with `"exports": {"protocol": "src/protocol.wings"}`. Import `@http/protocol` to load that public API independently of `@http`. Other subpaths are private. Each selected entry must export the types used in its public signatures.
+
+For an app with `start`, `build-app` and `build-exe` retain the start actor, public actor exports, typed PID reply targets, spawned actors, message targets and supervised children transitively. Type checks and package capability checks run before pruning. Unused actors do not contribute host requirements. Loose source files without an explicit start retain all actors.
+
 Only `wings fetch` downloads packages. Set `URL` to `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`, replacing `COMMIT` with all 40 hexadecimal digits. The package must be a library with `wings.json` at the repository root. Fetch uses `curl` and its proxy environment to contact the matching HTTPS `codeload.github.com` endpoint directly, without following redirects. It does not run package scripts.
 
 ```sh
@@ -47,7 +51,17 @@ For an existing alias, including a `path` dependency, use `wings fetch . --updat
 
 Resolution checks `vendor/sha256/<digest>.tar.gz` first, then `$WINGS_CACHE_DIR/packages/sha256` (default: `$XDG_CACHE_HOME/wings` or `~/.cache/wings` for `WINGS_CACHE_DIR`). A corrupt file is an error, not a cache miss. Commit `vendor/sha256` with the root sources and manifest for offline CI. `--vendor` and `--frozen` reject all `path` dependencies. Frozen checks, runs and all three builds ignore the global cache. Runtime binaries do not use the package graph.
 
+For an unpublished library the root manifest can use `{"vendor":"sha256:<digest>"}` instead of `url` and `hash`. Supply a tar.gz with a single top-level directory and `wings.json` inside it. This pin always requires the matching project archive, even during `fetch`; it never downloads or reads the global cache.
+
 Archives have one enclosing directory, regular files and directories only. Limits are 8 MiB compressed, 32 MiB expanded and 4,096 entries per archive; the graph allows 64 MiB compressed and 128 MiB expanded after digest deduplication. The loader reads verified bytes directly. The LSP returns read-only `wings-pkg:` locations; clients can request `wings/packageSource` with `{ "uri": "..." }` for the text. Use an explicit local alias to rename an import.
+
+## Using independent libraries
+
+The [snapshot example](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/src/main.wings) imports libraries from separate repositories. Its [manifest](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/wings.json) pins each archive by commit and digest. From the [wings-examples](https://github.com/wings-lang/wings-examples) checkout, run `wings check examples/packages --frozen` to check the project without a network connection, global cache or sibling checkouts.
+
+- [wings-url](https://github.com/wings-lang/wings-url) splits the request target. [wings-web](https://github.com/wings-lang/wings-web) builds a JSON envelope, not HTTP headers or a transport status.
+- [wings-metrics](https://github.com/wings-lang/wings-metrics) summarizes counters. [wings-json](https://github.com/wings-lang/wings-json) reads the timestamp, [wings-time](https://github.com/wings-lang/wings-time) converts it to UTC and [wings-log](https://github.com/wings-lang/wings-log) formats a log line. The caller supplies the snapshot and controls output.
+- The [Agent example](../examples/agent.md) uses [wings-http](https://github.com/wings-lang/wings-http) for HTTP framing and [wings-journal](https://github.com/wings-lang/wings-journal) for conditional append payloads and replay validation. The calling actor holds the host grants.
 
 [Create a project](../getting-started/project.md)
 

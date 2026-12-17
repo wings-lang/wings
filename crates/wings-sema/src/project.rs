@@ -33,12 +33,14 @@ struct Package {
     requires: Vec<String>,
     archive: Option<Arc<archive::Archive>>,
     entry: PathBuf,
+    exports: BTreeMap<String, PathBuf>,
     dependencies: BTreeMap<String, PathBuf>,
     depth: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
+    pub http_route: Option<String>,
     pub entry: Option<PathBuf>,
     pub target: Option<Target>,
     packages: BTreeMap<PathBuf, Package>,
@@ -92,7 +94,12 @@ impl Project {
 
     fn offline(path: &Path, manifest: Manifest, frozen: bool) -> Result<Self, String> {
         let root = path.parent().ok_or("missing package directory")?;
-        Self::resolve_with(path, manifest, frozen, &mut |_, hash| {
+        Self::resolve_with(path, manifest, frozen, &mut |url, hash| {
+            if url.is_none() {
+                return archive::cached(root, hash, true)?
+                    .map(Arc::from)
+                    .ok_or_else(|| format!("missing vendored archive {hash}"));
+            }
             archive::cached(root, hash, frozen)?
                 .ok_or_else(|| {
                     format!(
@@ -124,8 +131,10 @@ impl Project {
             load,
             budget: archive::Budget::default(),
         };
+        let http_route = manifest.http_route.clone();
         graph.visit(&root, Some(manifest), None)?;
         Ok(Self {
+            http_route,
             entry: Some(graph.packages[&root].entry.clone()),
             target: Some(target),
             packages: graph.packages,
@@ -183,7 +192,10 @@ impl Project {
     pub(crate) fn library_entries(&self) -> impl Iterator<Item = &Path> {
         self.packages
             .values()
-            .map(|package| package.entry.as_path())
+            .flat_map(|package| {
+                std::iter::once(package.entry.as_path())
+                    .chain(package.exports.values().map(PathBuf::as_path))
+            })
             .filter(|entry| {
                 !matches!(self.target, Some(Target::App(_)))
                     || Some(*entry) != self.entry.as_deref()
@@ -227,10 +239,20 @@ impl Project {
     pub(crate) fn resolve(&self, from: &Path, spec: &str) -> Result<PathBuf, String> {
         let owner = self.owner(from);
         if let Some(alias) = spec.strip_prefix('@') {
-            return owner
+            let (alias, export) = alias
+                .split_once('/')
+                .map_or((alias, None), |(name, key)| (name, Some(key)));
+            let entry = owner
                 .and_then(|(_, package)| package.dependencies.get(alias))
-                .cloned()
-                .ok_or_else(|| format!("unknown local dependency '{spec}'"));
+                .ok_or_else(|| format!("unknown local dependency '{spec}'"))?;
+            return match export {
+                None => Ok(entry.clone()),
+                Some(key) => self
+                    .owner(entry)
+                    .and_then(|(_, package)| package.exports.get(key))
+                    .cloned()
+                    .ok_or_else(|| format!("unknown library entry '{spec}'")),
+            };
         }
         let path = resolve_import_path(from, spec);
         if let Some((root, package)) = owner {
@@ -287,7 +309,7 @@ fn check_source(
     Ok(())
 }
 
-type LoadArchive<'loader> = dyn FnMut(&str, &str) -> Result<Arc<[u8]>, String> + 'loader;
+type LoadArchive<'loader> = dyn FnMut(Option<&str>, &str) -> Result<Arc<[u8]>, String> + 'loader;
 
 struct Graph<'graph> {
     root: &'graph Path,
@@ -304,7 +326,7 @@ impl Graph<'_> {
         &mut self,
         root: &Path,
         initial: Option<Manifest>,
-        remote: Option<(&str, &str)>,
+        remote: Option<(Option<&str>, &str)>,
     ) -> Result<usize, String> {
         if let Some(package) = self.packages.get(root) {
             if package.archive.is_some() != remote.is_some() {
@@ -329,7 +351,7 @@ impl Graph<'_> {
                     let (contents, manifest) = self
                         .budget
                         .decode(&bytes, hash)
-                        .map_err(|err| format!("{url} ({hash}): {err}"))?;
+                        .map_err(|err| format!("{} ({hash}): {err}", url.unwrap_or("vendor")))?;
                     archive = Some(Arc::new(contents));
                     manifest
                 } else {
@@ -344,17 +366,25 @@ impl Graph<'_> {
                 manifest
             }
         };
-        let entry = normalize_path(&root.join(&manifest.entry));
-        check_source(root, &entry, archive.as_deref())?;
-        if !archive.as_ref().map_or_else(
-            || entry.is_file(),
-            |contents| {
-                contents
-                    .files
-                    .contains_key(entry.strip_prefix(root).unwrap())
-            },
-        ) {
-            return Err(format!("missing package entry: {}", entry.display()));
+        let resolve_entry = |relative: &Path| -> Result<PathBuf, String> {
+            let entry = normalize_path(&root.join(relative));
+            check_source(root, &entry, archive.as_deref())?;
+            if !archive.as_ref().map_or_else(
+                || entry.is_file(),
+                |contents| {
+                    contents
+                        .files
+                        .contains_key(entry.strip_prefix(root).unwrap())
+                },
+            ) {
+                return Err(format!("missing package entry: {}", entry.display()));
+            }
+            Ok(entry)
+        };
+        let entry = resolve_entry(&manifest.entry)?;
+        let mut exports = BTreeMap::new();
+        for (name, path) in manifest.exports {
+            exports.insert(name, resolve_entry(&path)?);
         }
         self.edges += manifest.dependencies.len();
         if self.edges > MAX_EDGES {
@@ -374,8 +404,21 @@ impl Graph<'_> {
                 }
                 Dependency::Remote { url, hash } => (
                     self.root.join("vendor/sha256").join(archive::digest(hash)?),
-                    Some((url.as_str(), hash.as_str())),
+                    Some((Some(url.as_str()), hash.as_str())),
                 ),
+                Dependency::Vendored { vendor } => {
+                    if remote.is_some() || root != self.root {
+                        return Err(format!("@{alias}: vendor pins require a root manifest"));
+                    }
+                    let directory = self
+                        .root
+                        .join("vendor/sha256")
+                        .join(archive::digest(vendor)?);
+                    if self.packages.contains_key(&directory) {
+                        (self.load)(None, vendor)?;
+                    }
+                    (directory, Some((None, vendor.as_str())))
+                }
             };
             let child_depth = self
                 .visit(&directory, None, source)
@@ -393,6 +436,7 @@ impl Graph<'_> {
                 archive,
                 requires: manifest.requires,
                 entry,
+                exports,
                 dependencies,
                 depth,
             },

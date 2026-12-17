@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -63,146 +62,6 @@ pub struct SchedulerMetrics {
     pub allocator_usable_bytes: u64,
     pub allocator_slack_bytes: u64,
     pub process_rss_bytes: Option<u64>,
-}
-
-impl SchedulerMetrics {
-    pub fn to_prometheus_text(&self) -> String {
-        let mut out = String::with_capacity(1024);
-        let _ = writeln!(out, "# TYPE wings_vm_workers gauge");
-        let _ = writeln!(out, "wings_vm_workers {}", self.workers);
-        let _ = writeln!(out, "# TYPE wings_vm_reactor_wake_writes_total counter");
-        let _ = writeln!(
-            out,
-            "wings_vm_reactor_wake_writes_total {}",
-            self.reactor_wake_writes
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_draining gauge");
-        let _ = writeln!(out, "wings_vm_draining {}", u8::from(self.draining));
-        let _ = writeln!(out, "# TYPE wings_vm_closed gauge");
-        let _ = writeln!(out, "wings_vm_closed {}", u8::from(self.closed));
-        let _ = writeln!(out, "# TYPE wings_vm_live_actors gauge");
-        let _ = writeln!(out, "wings_vm_live_actors {}", self.live_actors);
-        let _ = writeln!(out, "# TYPE wings_vm_active_actors gauge");
-        let _ = writeln!(out, "wings_vm_active_actors {}", self.active_actors);
-        let _ = writeln!(out, "# TYPE wings_vm_queued_messages gauge");
-        let _ = writeln!(out, "wings_vm_queued_messages {}", self.queued_messages);
-        let _ = writeln!(out, "# TYPE wings_vm_completed_messages_total counter");
-        let _ = writeln!(
-            out,
-            "wings_vm_completed_messages_total {}",
-            self.completed_messages
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_failed_messages_total counter");
-        let _ = writeln!(
-            out,
-            "wings_vm_failed_messages_total {}",
-            self.failed_messages
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_rejected_messages_total counter");
-        let _ = writeln!(
-            out,
-            "wings_vm_rejected_messages_total {}",
-            self.rejected_messages
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_requests_active gauge");
-        let _ = writeln!(out, "wings_vm_requests_active {}", self.requests_active);
-        let _ = writeln!(out, "# TYPE wings_vm_requests_ready gauge");
-        let _ = writeln!(out, "wings_vm_requests_ready {}", self.requests_ready);
-        let _ = writeln!(out, "# TYPE wings_vm_requests_completed_total counter");
-        for (outcome, total) in [
-            ("replied", self.requests_replied),
-            ("timed_out", self.requests_timed_out),
-            ("cancelled", self.requests_cancelled),
-            ("failed", self.requests_failed),
-        ] {
-            let _ = writeln!(
-                out,
-                "wings_vm_requests_completed_total{{outcome=\"{outcome}\"}} {total}"
-            );
-        }
-        let _ = writeln!(out, "# TYPE wings_vm_timers_pending gauge");
-        let _ = writeln!(out, "wings_vm_timers_pending {}", self.timers_pending);
-        let _ = writeln!(out, "# TYPE wings_vm_fault_reports_total counter");
-        let _ = writeln!(
-            out,
-            "wings_vm_fault_reports_total {}",
-            self.fault_reports_recorded
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_allocator_requested_bytes gauge");
-        let _ = writeln!(
-            out,
-            "wings_vm_allocator_requested_bytes {}",
-            self.allocator_requested_bytes
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_allocator_usable_bytes gauge");
-        let _ = writeln!(
-            out,
-            "wings_vm_allocator_usable_bytes {}",
-            self.allocator_usable_bytes
-        );
-        let _ = writeln!(out, "# TYPE wings_vm_allocator_slack_bytes gauge");
-        let _ = writeln!(
-            out,
-            "wings_vm_allocator_slack_bytes {}",
-            self.allocator_slack_bytes
-        );
-        let latencies = &self.latencies;
-        latencies.ask_lifecycle.write_prometheus(
-            &mut out,
-            "wings_vm_ask_lifecycle_seconds",
-            "Time from an .ask call until its completion is queued for the owner.",
-        );
-        latencies.ask_timeout_lag.write_prometheus(
-            &mut out,
-            "wings_vm_ask_timeout_lag_seconds",
-            "How long past its deadline a request was when it was timed out.",
-        );
-        latencies.execution_slice.write_prometheus(
-            &mut out,
-            "wings_vm_execution_slice_seconds",
-            "Time a worker spends running one actor handler or slice (sampled 1 in 64).",
-        );
-        latencies.schedule_delay.write_prometheus(
-            &mut out,
-            "wings_vm_schedule_delay_seconds",
-            "Time from an actor becoming runnable until a worker claims it (sampled 1 in 16).",
-        );
-        if !self.handlers.is_empty() {
-            let _ = writeln!(
-                out,
-                "# HELP wings_vm_handler_execution_seconds Sampled handler execution time (about one call in 64)."
-            );
-            let _ = writeln!(out, "# TYPE wings_vm_handler_execution_seconds summary");
-            for row in &self.handlers {
-                let labels = format!("actor=\"{}\",handler=\"{}\"", row.actor, row.handler);
-                let _ = writeln!(
-                    out,
-                    "wings_vm_handler_execution_seconds_sum{{{labels}}} {:e}",
-                    row.sum_ns as f64 / 1e9
-                );
-                let _ = writeln!(
-                    out,
-                    "wings_vm_handler_execution_seconds_count{{{labels}}} {}",
-                    row.samples
-                );
-                let _ = writeln!(
-                    out,
-                    "wings_vm_handler_execution_max_seconds{{{labels}}} {:e}",
-                    row.max_ns as f64 / 1e9
-                );
-            }
-        }
-        latencies.gc_pause.write_prometheus(
-            &mut out,
-            "wings_vm_gc_pause_seconds",
-            "Garbage collection duration, process-wide.",
-        );
-        if let Some(rss) = self.process_rss_bytes {
-            let _ = writeln!(out, "# TYPE wings_vm_process_rss_bytes gauge");
-            let _ = writeln!(out, "wings_vm_process_rss_bytes {rss}");
-        }
-        out
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -304,7 +163,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prometheus_text_includes_core_gauges_and_counters() {
+    fn metrics_json_includes_counters_histograms_and_handler_samples() {
         let metrics = SchedulerMetrics {
             reactor_wake_writes: 2,
             workers: 4,
@@ -337,28 +196,31 @@ mod tests {
             allocator_slack_bytes: 256,
             process_rss_bytes: Some(4096),
         };
-        let text = metrics.to_prometheus_text();
-        assert!(text.contains("wings_vm_reactor_wake_writes_total 2\n"));
-        assert!(text.contains("wings_vm_workers 4"));
-        assert!(text.contains("wings_vm_completed_messages_total 100"));
-        assert!(text.contains("wings_vm_rejected_messages_total 3"));
-        assert!(text.contains("wings_vm_requests_active 7"));
-        assert!(text.contains("wings_vm_requests_completed_total{outcome=\"timed_out\"} 4"));
-        assert!(text.contains("wings_vm_timers_pending 6"));
+        let snapshot = serde_json::to_value(&metrics).unwrap();
+        assert_eq!(snapshot["reactor_wake_writes"], 2);
+        assert_eq!(snapshot["workers"], 4);
+        assert_eq!(snapshot["completed_messages"], 100);
+        assert_eq!(snapshot["rejected_messages"], 3);
+        assert_eq!(snapshot["requests_active"], 7);
+        assert_eq!(snapshot["requests_timed_out"], 4);
+        assert_eq!(snapshot["timers_pending"], 6);
         for name in [
-            "wings_vm_ask_lifecycle_seconds",
-            "wings_vm_ask_timeout_lag_seconds",
-            "wings_vm_execution_slice_seconds",
-            "wings_vm_schedule_delay_seconds",
-            "wings_vm_gc_pause_seconds",
+            "ask_lifecycle",
+            "ask_timeout_lag",
+            "execution_slice",
+            "schedule_delay",
+            "gc_pause",
         ] {
-            assert!(text.contains(&format!("# TYPE {name} histogram")), "{name}");
-            assert!(text.contains(&format!("{name}_count 0")), "{name}");
+            let histogram = &snapshot["latencies"][name];
+            assert!(histogram["buckets"].is_array(), "{name}");
+            assert_eq!(histogram["count"], 0, "{name}");
+            assert_eq!(histogram["sum_ns"], 0, "{name}");
+            assert_eq!(histogram["max_ns"], 0, "{name}");
         }
-        assert!(text.contains(
-            "wings_vm_handler_execution_seconds_count{actor=\"Counter\",handler=\"inc\"} 3"
-        ));
-        assert!(text.contains("wings_vm_process_rss_bytes 4096"));
+        assert_eq!(snapshot["handlers"][0]["actor"], "Counter");
+        assert_eq!(snapshot["handlers"][0]["handler"], "inc");
+        assert_eq!(snapshot["handlers"][0]["samples"], 3);
+        assert_eq!(snapshot["process_rss_bytes"], 4096);
     }
 
     #[test]

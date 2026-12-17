@@ -20,7 +20,9 @@ Direct HTTP serving validates `Host` against the accepted socket's local IP/port
 
 In a bundle, route targets are public names from the application entry file. The entry actor is exported automatically. To expose another actor, declare it with `pub` or use `pub import "./room" { Room }`. With `Room as ChatRoom`, use `ChatRoom` in the route. Ordinary imports do not expose a target. The lookup must return `pid<T>` or `pid<T>?` for the selected actor. A mismatch fails before the server listens. Rebuild older bundles and standalone binaries for bundle format 8.
 
-With multiple entries, `--http-route` requires `--http-partition first-int`. You can also use partitioning without PID routes. Set `--entry-instances N` with `N >= 2`. Each request selects entry `key.rem_euclid(N)`, even on a reused connection. For example, `-1` selects entry `N - 1`.
+Declare `"http_route": "rooms:Room:join,leave,members"` in an app's `wings.json` to compile the lookup and handler indices into its bundle. With `--http`, this table is the default and `--http-route` may only narrow it. The table does not enable a listener, authorize callers or hide other entry methods. `--route-messages` works with either form.
+
+With multiple entries, PID routing requires `--http-partition first-int`. You can also use partitioning without PID routes. Set `--entry-instances N` with `N >= 2`. Each request selects entry `key.rem_euclid(N)`, even on a reused connection. For example, `-1` selects entry `N - 1`.
 
 - PID routes use the path key, not the target's arguments. In `/rooms/42/join` the key is `42`, not user `7`.
 - Direct entry calls, including JSON envelopes, require a first parameter declared as `int` and a signed 64-bit integer argument. Missing or invalid keys return HTTP 400. `POST /create` with `[42]` reaches the same entry as `/rooms/42/join`.

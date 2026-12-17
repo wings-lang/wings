@@ -19,6 +19,7 @@ pub enum PackageKind {
 #[serde(untagged, deny_unknown_fields)]
 pub enum Dependency {
     Local { path: PathBuf },
+    Vendored { vendor: String },
     Remote { url: String, hash: String },
 }
 
@@ -31,8 +32,12 @@ pub struct Manifest {
     pub kind: PackageKind,
     pub wings: String,
     pub entry: PathBuf,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exports: BTreeMap<String, PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_route: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -82,7 +87,9 @@ impl Manifest {
             kind,
             wings: env!("CARGO_PKG_VERSION").into(),
             entry: entry.into(),
+            exports: BTreeMap::new(),
             start,
+            http_route: None,
             dependencies: BTreeMap::new(),
             requires: Vec::new(),
         }
@@ -151,6 +158,26 @@ impl Manifest {
             (PackageKind::App, _) => return Err("app requires a start actor".into()),
             (PackageKind::Lib, _) => return Err("lib cannot declare a start actor".into()),
         }
+        if let Some(route) = &self.http_route {
+            if self.kind != PackageKind::App
+                || route.split(':').count() != 3
+                || route.split([':', ',']).any(str::is_empty)
+            {
+                return Err("http_route requires an app and lookup:Actor:handler,...".into());
+            }
+        }
+        for (alias, path) in &self.exports {
+            if self.kind != PackageKind::Lib
+                || alias.is_empty()
+                || !alias
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                || path.is_absolute()
+                || path.extension().is_none_or(|ext| ext != "wings")
+            {
+                return Err(format!("invalid library export '{alias}'"));
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for name in &self.requires {
             if !super::valid_capability(name) || !seen.insert(name) {
@@ -168,6 +195,9 @@ impl Manifest {
                 return Err(format!("invalid dependency alias '{alias}'"));
             }
             match dependency {
+                Dependency::Vendored { vendor } => {
+                    super::archive::digest(vendor).map_err(|err| format!("@{alias}: {err}"))?;
+                }
                 Dependency::Local { path } => {
                     if path.is_absolute() || path.as_os_str().is_empty() {
                         return Err(format!("@{alias} requires a relative package directory"));

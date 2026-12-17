@@ -81,13 +81,13 @@ impl Shared {
                 .as_ref()
                 .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
             Some(envelope::IoCancel::Tcp(
-                sessions.request(&account, payload)?,
+                sessions.clone().prepare(&account, payload)?,
             ))
         } else {
             grant
                 .ports
                 .get(capability)
-                .map(|port| port.request(&account).map(envelope::IoCancel::Port))
+                .map(|port| port.session.request(&account).map(envelope::IoCancel::Port))
                 .transpose()
                 .map_err(crate::HostcallError::ResourceExhausted)?
         };
@@ -170,8 +170,8 @@ impl Shared {
                 shared.complete_async_io(req_index, req_gen, outcome);
             });
         let submitted = match io_cancel {
-            Some(envelope::IoCancel::Tcp(request)) => self.async_driver.submit_tcp(
-                request,
+            Some(envelope::IoCancel::Tcp(request)) => request.submit(
+                &self.async_driver,
                 &account,
                 deadline,
                 grant.max_response_bytes(),

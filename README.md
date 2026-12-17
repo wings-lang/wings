@@ -28,13 +28,13 @@ Trusted packages can declare [native functions and process ports](docs/applicati
 
 Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM. Directory builds emit `program.o` directly; standalone builds also need a host C compiler and linker.
 
-The published CLI is `0.0.4`. Build from source to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md), or [AI agent sessions](docs/examples/agent.md) with snapshot recovery and request deduplication. [Deploy both behind a gateway](docs/applications/gateway.md), look up requests and run concurrent workloads. Rebuild older native artifacts with the matching compiler.
+The published CLI is `0.0.4`. Build from source and use [wings-examples](https://github.com/wings-lang/wings-examples) to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md), or [AI agent sessions](docs/examples/agent.md) with snapshot recovery and request deduplication. [Deploy both behind a gateway](docs/applications/gateway.md), look up requests and run concurrent workloads. Rebuild older native artifacts with the matching compiler.
 
 ```sh
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
 ```
 
-The source build provides the unified `wings` command. Create an application, a library (`--lib`) or an HTTP service (`--template api`) offline. See [Create a project](docs/getting-started/project.md) to connect a local library.
+The source build provides the unified `wings` command. Create an application or a library (`--lib`) offline. See [Create a project](docs/getting-started/project.md) to connect a local library or use the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins

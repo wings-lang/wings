@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use super::http::append_http_response;
 use super::json_arena::JsonScratch;
 use super::poller::{
     ConnSlab, PollerEvent, ReactorPoller, SlabEntry, TOKEN_LISTENER, TOKEN_REPLY_WAKE,
@@ -229,26 +228,7 @@ impl ReactorConn {
     }
 
     pub(super) fn queue_http_json(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
-        append_http_response(
-            &mut self.write_buf,
-            status,
-            text,
-            "application/json",
-            body,
-            close,
-        );
-        self.close_after_write |= close;
-    }
-
-    pub(super) fn queue_http_text(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
-        append_http_response(
-            &mut self.write_buf,
-            status,
-            text,
-            "text/plain; version=0.0.4; charset=utf-8",
-            body,
-            close,
-        );
+        let _ = write_http_response(&mut self.write_buf, status, text, body, close);
         self.close_after_write |= close;
     }
 
@@ -263,12 +243,12 @@ impl ReactorConn {
         let message = err.message();
         let _ = serde_json::to_writer(&mut *scratch, &ErrorResponse { error: &message });
         scratch.push(b'\n');
-        match protocol {
-            ServeProtocol::Tcp => {
+        match protocol.http {
+            false => {
                 self.write_buf.extend_from_slice(scratch);
                 self.close_after_write |= close;
             }
-            ServeProtocol::Http => {
+            true => {
                 let (code, text) = err.http_status();
                 self.queue_http_json(code, text, scratch, close);
             }

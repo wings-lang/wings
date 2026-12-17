@@ -4,19 +4,19 @@ order: 6
 
 # AI agent 会话
 
-[注册表](../../../examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](../../../examples/agent/src/session.wings)。示例随附 `wings-http` 0.0.1 的纯协议入口，通过 [`io.tcp`](../applications/hostcall.md) 访问纯 HTTP 笔记服务。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
+[注册表](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/session.wings)。示例固定 `wings-http` 0.0.1 的提交和摘要，随附离线归档，通过协议函数和 [`io.tcp`](../applications/hostcall.md) 访问纯 HTTP 笔记服务。未使用的客户端 Actor 不进入应用包。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
 
 如需固定上游地址、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。下方的直连接口只适合可信客户端，`open` 接受调用者提供的服务地址。
 
 ## 从源码运行
 
-在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。然后在仓库根目录执行以下命令。首次构建时产物目录必须不存在。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-vm` 加入每个终端的 `PATH`。在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。首次构建时产物目录必须不存在。
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings build-app examples/agent -o target/agent
+mkdir -p target
+wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
-target/debug/wings-vm serve --trusted target/agent --workers 2 \
+wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 停止 VM，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
 
-会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](../../../examples/agent/src/history.wings)只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。
+会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json)固定了三个库的提交和 SHA-256，随附归档可离线构建。
 
 - `pending` 表示请求仍占用通道。`missing` 表示会话没有该请求的记录。
 - `uncertain` 表示恢复时只找到意图，没有结果。上游可能已经执行，应先核对再决定是否使用新 ID。超时、取消和失败也不能撤销外部副作用。重试这些 ID 会返回 `timed_out`、`cancelled` 或 `failed`，不会重发。

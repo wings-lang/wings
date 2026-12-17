@@ -28,13 +28,13 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 
 环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM。目录构建直接生成 `program.o`，单文件构建还需宿主机的 C 编译器和链接器。
 
-已发布的命令行工具为 `0.0.4`。请从源码构建，体验 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)，或尝试 [AI Agent 会话](docs/zh/examples/agent.md)的快照恢复与请求去重。也可以[通过同一网关部署两个应用](docs/zh/applications/gateway.md)，按请求 ID 查日志并运行并发负载测试。旧原生产物需用配套编译器重新构建。
+已发布的命令行工具为 `0.0.4`。请从源码构建工具链，配合 [wings-examples](https://github.com/wings-lang/wings-examples) 体验 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)，或尝试 [AI Agent 会话](docs/zh/examples/agent.md)的快照恢复与请求去重。也可以[通过同一网关部署两个应用](docs/zh/applications/gateway.md)，按请求 ID 查日志并运行并发负载测试。旧原生产物需用配套编译器重新构建。
 
 ```sh
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
 ```
 
-源码版提供统一命令 `wings`，可离线创建应用、库（`--lib`）或 HTTP 服务（`--template api`）。接入本地库的步骤见[创建工程](docs/zh/getting-started/project.md)。
+源码版提供统一命令 `wings`，可离线创建应用或库（`--lib`）。接入本地库或使用 [wings-web](https://github.com/wings-lang/wings-web) 提供的可选 HTTP 模板，见[创建工程](docs/zh/getting-started/project.md)。
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins

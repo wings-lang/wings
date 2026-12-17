@@ -18,14 +18,16 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_vm::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 8、应用包格式 9。例如，构建并启动多 Actor 的 Rooms 工程：
+输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_vm::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 8、应用包格式 9。例如，构建并启动多 Actor 会话示例：
 
 ```sh
-target/release/wings build-exe examples/rooms -o target/rooms-server
-./target/rooms-server --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
+target/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
+./target/session-server --http 127.0.0.1:8080
 ```
 
-程序默认从标准输入读取 JSON Lines。可直接传入 `--workers`、`--tcp`、`--http` 等[服务参数](serve.md)。程序只运行内嵌的应用，不接受 `serve`、`--trusted` 或外部应用包路径。请只构建和运行可信代码。
+程序默认从标准输入读取 JSON Lines。构建时指定 `--listen http` 或 `--listen tcp`，启动时才可传入相应的[监听参数](serve.md)。未编入的监听模式不能在启动时开启。程序只运行内嵌的应用，不接受 `serve`、`--trusted` 或外部应用包路径。通用的 `wings-vm serve` 仍支持两种监听模式。
+
+链接器按应用和依赖中保留的 Actor 的实际调用选择出站 TCP、日志、时钟和进程端口。`requires` 用于包声明检查，未使用的声明不引入驱动。监听不需要也不授予出站 `io.tcp`。链接不等于授权，启动时仍需显式授权，例如 `--host-io io.tcp,clock.now_ms --journal-dir DIR`。自定义静态库须实现配套的 `wings_start_linked` 和所选的 `wings_link_*` 入口。
 
 部署时只需可执行文件。程序在内存中装载内嵌的应用包，不解包到磁盘，不依赖 LLVM 或独立 VM。构建目标为宿主平台（macOS AArch64 或使用 glibc 的 Linux x86-64），运行仍需兼容的系统库。不同平台需分别构建。
 
@@ -40,7 +42,7 @@ Release 构建默认启用 thin LTO、单编译单元与符号裁剪（workspace
 ```sh
 rustup component add llvm-tools
 python3 scripts/build_pgo.py
-target/pgo-dist/release/wings build-exe examples/rooms -o target/rooms-server
+target/pgo-dist/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
 ```
 
 PGO 只优化原生运行时（调度器、邮箱、GC、网络接入）；Actor 代码由 `build` 时 LLVM 按产物独立编译，不受影响。训练流量须代表生产形态——画像质量取决于覆盖率。

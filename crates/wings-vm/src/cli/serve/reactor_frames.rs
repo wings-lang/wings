@@ -50,7 +50,7 @@ pub(super) fn dispatch_tcp_frame(
     let Some(newline_rel) = unconsumed.iter().position(|&b| b == b'\n') else {
         if unconsumed.len() > MAX_LINE_BYTES {
             conn.queue_rpc_error(
-                ServeProtocol::Tcp,
+                ServeProtocol::TCP,
                 &RpcError::BadRequest("request exceeds size limit".into()),
                 true,
                 &mut bufs.out,
@@ -61,7 +61,7 @@ pub(super) fn dispatch_tcp_frame(
     let frame_len = newline_rel + 1;
     if frame_len > MAX_LINE_BYTES {
         conn.queue_rpc_error(
-            ServeProtocol::Tcp,
+            ServeProtocol::TCP,
             &RpcError::BadRequest("request exceeds size limit".into()),
             true,
             &mut bufs.out,
@@ -103,7 +103,7 @@ pub(super) fn dispatch_tcp_frame(
                 route: None,
             });
         }
-        Err(err) => conn.queue_rpc_error(ServeProtocol::Tcp, &err, false, &mut bufs.out),
+        Err(err) => conn.queue_rpc_error(ServeProtocol::TCP, &err, false, &mut bufs.out),
     }
     true
 }
@@ -254,12 +254,6 @@ pub(super) fn dispatch_http_frame(
         conn.queue_http_json(200, "OK", &bufs.out, close_conn);
         return true;
     }
-    if is_get && path == "/metrics/prometheus" {
-        conn.advance_read(total_len);
-        let text = handle.metrics().to_prometheus_text();
-        conn.queue_http_text(200, "OK", text.as_bytes(), close_conn);
-        return true;
-    }
     if is_get && path == "/faults" {
         conn.advance_read(total_len);
         bufs.out.clear();
@@ -291,7 +285,7 @@ pub(super) fn dispatch_http_frame(
                 }
                 Err(err) => {
                     conn.advance_read(total_len);
-                    conn.queue_rpc_error(ServeProtocol::Http, &err, close_conn, &mut bufs.out);
+                    conn.queue_rpc_error(ServeProtocol::HTTP, &err, close_conn, &mut bufs.out);
                     return true;
                 }
                 Ok(None) => {}
@@ -355,7 +349,7 @@ pub(super) fn dispatch_http_frame(
             });
         }
         PostResult::Submitted(Err(err)) => {
-            conn.queue_rpc_error(ServeProtocol::Http, &err, close_conn, &mut bufs.out);
+            conn.queue_rpc_error(ServeProtocol::HTTP, &err, close_conn, &mut bufs.out);
         }
     }
     true
@@ -375,12 +369,7 @@ pub(super) fn drain_buffered_frames(
         if before == 0 {
             break;
         }
-        let ok = match protocol {
-            ServeProtocol::Tcp => dispatch_tcp_frame(conn, adapter, entry, handle, max_steps, bufs),
-            ServeProtocol::Http => {
-                dispatch_http_frame(conn, adapter, entry, handle, max_steps, bufs)
-            }
-        };
+        let ok = (protocol.dispatch)(conn, adapter, entry, handle, max_steps, bufs);
         if !ok {
             return false;
         }
@@ -406,9 +395,10 @@ pub(super) fn handle_readable(
     max_steps: u64,
     bufs: &mut ReactorBuffers,
 ) -> bool {
-    let max_read_buffer = match protocol {
-        ServeProtocol::Tcp => MAX_LINE_BYTES * 2,
-        ServeProtocol::Http => (MAX_HTTP_HEADERS_BYTES + MAX_HTTP_BODY_BYTES) * 2,
+    let max_read_buffer = if protocol.http {
+        (MAX_HTTP_HEADERS_BYTES + MAX_HTTP_BODY_BYTES) * 2
+    } else {
+        MAX_LINE_BYTES * 2
     };
     loop {
         if conn.unconsumed_len() >= max_read_buffer {

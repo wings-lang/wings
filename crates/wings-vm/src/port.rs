@@ -37,6 +37,7 @@ struct Process {
 
 #[derive(Clone)]
 pub(crate) struct PortConfig {
+    factory: fn(PortConfig) -> Binding,
     pub(crate) name: String,
     program: PathBuf,
     args: Vec<String>,
@@ -45,6 +46,10 @@ pub(crate) struct PortConfig {
 }
 
 impl PortConfig {
+    pub(crate) fn bind(&self) -> Binding {
+        (self.factory)(self.clone())
+    }
+
     pub(crate) fn new(spec: &str, directory: Option<&Path>) -> Result<Self, String> {
         let (name, value) = spec.split_once('=').unwrap_or((spec, ""));
         let (program, args) = if let Some(alias) = name.strip_prefix("native.") {
@@ -90,6 +95,13 @@ impl PortConfig {
             })
             .map_err(|err| err.to_string())?;
         Ok(Self {
+            factory: |config| {
+                let session = Arc::new(Port::new(config));
+                Binding {
+                    handler: session.clone(),
+                    session,
+                }
+            },
             name: name.into(),
             program,
             args,
@@ -157,6 +169,18 @@ impl Drop for Session {
                 let _ = error.0.child.wait();
             }
         }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Binding {
+    pub(crate) session: Arc<Port>,
+    pub(crate) handler: Arc<dyn AsyncHostCapability>,
+}
+
+impl std::fmt::Debug for Binding {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.session.fmt(formatter)
     }
 }
 

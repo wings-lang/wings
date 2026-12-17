@@ -214,6 +214,14 @@ pub struct FunctionSignature {
     pub result: Type,
 }
 
+pub(crate) fn declaration_counts(program: &wings_syntax::ast::Program) -> (usize, usize, usize) {
+    (
+        program.actors.len(),
+        program.supervisors.len(),
+        program.functions.len(),
+    )
+}
+
 /// Per-actor resolved declaration tables, parallel to the actor's AST
 /// declarations. Structs merge the shared top-level declarations ahead of
 /// the actor-local ones, matching record-schema registration order.
@@ -223,6 +231,7 @@ pub struct FunctionSignature {
 /// and consumers reject dirty analyses before reading these tables.
 #[derive(Clone, Debug, Default)]
 pub struct ActorTables {
+    pub targets: std::collections::BTreeSet<String>,
     pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: std::collections::BTreeMap<(String, bool), Span>,
     pub init_parameters: Vec<(String, Type)>,
@@ -267,6 +276,7 @@ pub struct SupervisorSchema {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub http_route: Option<String>,
     pub sources: crate::ProgramSources,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,

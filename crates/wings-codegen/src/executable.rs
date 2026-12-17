@@ -10,6 +10,36 @@ use wings_ir::Program;
 
 struct Staging(PathBuf);
 
+#[derive(Clone, Copy)]
+pub enum Listener {
+    Http,
+    Tcp,
+}
+
+fn registrations(programs: &[Program], listener: Option<Listener>) -> String {
+    let mut drivers = std::collections::BTreeSet::new();
+    for (name, asynchronous) in programs.iter().flat_map(|program| &program.capabilities) {
+        let driver = match (name.as_str(), *asynchronous) {
+            ("io.tcp", true) => "outbound",
+            ("io.journal", true) => "journal",
+            ("clock.now_ms", false) => "clock",
+            (name, true) if name.starts_with("port.") || name.starts_with("native.") => "ports",
+            _ => continue,
+        };
+        drivers.insert(driver);
+    }
+    if let Some(listener) = listener {
+        drivers.insert(match listener {
+            Listener::Http => "http",
+            Listener::Tcp => "tcp",
+        });
+    }
+    drivers
+        .into_iter()
+        .map(|name| format!("LINK({name});\n"))
+        .collect()
+}
+
 impl Staging {
     fn new(parent: &Path) -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +67,7 @@ pub fn build_exe(
     output: &Path,
     runtime: &Path,
     options: super::BundleOptions<'_>,
+    listener: Option<Listener>,
 ) -> Result<(), String> {
     if output.symlink_metadata().is_ok() {
         return Err(format!("output already exists: {}", output.display()));
@@ -53,6 +84,12 @@ pub fn build_exe(
     let staging = Staging::new(parent).map_err(|error| format!("stage executable: {error}"))?;
     let directory = &staging.0;
     fs::write(directory.join("bundle.json"), &manifest)
+        .and_then(|_| {
+            fs::write(
+                directory.join("drivers.h"),
+                registrations(programs, listener),
+            )
+        })
         .and_then(|_| fs::write(directory.join("program.o"), object))
         .and_then(|_| fs::write(directory.join("app.S"), include_bytes!("executable/app.S")))
         .and_then(|_| {

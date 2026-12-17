@@ -5,21 +5,45 @@ order: 6
 # 指标与故障诊断
 
 ```sh
-curl -s http://127.0.0.1:8080/metrics/prometheus
-curl -s http://127.0.0.1:8080/faults
+curl -fsS http://127.0.0.1:8080/metrics
+curl -fsS http://127.0.0.1:8080/faults
 ```
 
 ## 指标
 
+`wings-vm serve --http` 提供 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics` 与 `GET /faults`。`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
+
+`queued_messages` 以 O(1) 读取按线程分片的计数器之和。邮箱在推入、弹出、放回和退役时更新计数。快照逐个读取分片，`drain()` 则直接扫描邮箱确认排空。
+
 `rejected_messages` 统计调度器因排空、请求表已满或资源准入失败而拒绝的外部投递。参数错误和未命中路由不计入。HTTP 503 还可能表示 Actor 暂不可用，排查过载时应同时核对两项计数。
 
-`reactor_wake_writes`（`wings_vm_reactor_wake_writes_total`）统计成功写入网络 Reactor 唤醒管道的次数，包含连接移交。每个分片在休眠前检查新通知，活跃期间到达的多条回复可以在同一轮轮询中处理，无需写管道，因此该指标不代表请求数。
+`reactor_wake_writes` 统计成功写入网络 Reactor 唤醒管道的次数，包含连接移交。每个分片在休眠前检查新通知，活跃期间到达的多条回复可以在同一轮轮询中处理，无需写管道，因此该指标不代表请求数。
 
-`SchedulerHandle::metrics()` 返回只读 `SchedulerMetrics` 快照（worker 数、draining/closed 状态、存活/活跃 Actor、排队/完成/失败/拒绝消息数、故障数、在途 `.ask` 请求数及其回复/超时/取消/失败累计数、待触发定时器数、五个延迟直方图、`WingsAllocator` 分配与碎片统计及进程 RSS），支持 `to_prometheus_text()` 导出（`queued_messages` 以 O(1) 读取按线程分片的计数器，每个邮箱在推入、弹出、放回与退役时更新它；它是逐分片读取的采样和，而 `drain()` 仍以对邮箱的精确扫描确认排空）；延迟直方图使用固定的 2 的幂纳秒桶（首个桶涵盖 256 ns 以内，因此分位数是上界，可能高估至多 2 倍），以 Prometheus 直方图形式导出：`wings_vm_ask_lifecycle_seconds`（`.ask` 调用到完成回复入队）、`wings_vm_ask_timeout_lag_seconds`（请求超时时已超过截止时间多久）、`wings_vm_execution_slice_seconds`（worker 运行一个 handler 或抢占切片，64 取 1 采样）、`wings_vm_schedule_delay_seconds`（Actor 变为可运行到被 worker 认领，按每 16 个队列位置采样一次；它就是唤醒该 Actor 的那条消息在邮箱里等了多久，也是唯一记录的排队等待，因为给每条消息或一部分槽位打时间戳会让封闭回路探针的消息吞吐下降 5% 到 9%）、`wings_vm_gc_pause_seconds`（进程级，与分配器计数一致）。
+## 延迟与故障
 
-每个直方图还以 `<name>_max` 给出精确最大值。`SchedulerMetrics.handlers` 与 `wings_vm_handler_execution_seconds{actor,handler}` 给出各 Actor handler 的采样执行时间（计数、总和与最大值，约每 64 次调用采样一次，均值为 `sum / count`）；可选锁竞争观测支持 2 的幂次采样步长（`SchedulerConfig::lock_statistics_sample_stride`）在非采样路径跳过 `Instant::now()` 开销；Actor 异常退出同时写入有界 64 条环形缓冲 `FaultReport`（`recent_faults()` / `drain_faults()`）。
+`latencies` 下的每个直方图包含 `count`、`sum_ns`、精确最大值 `max_ns` 和 28 个**非累计**桶的计数。首桶上界是 256 ns，此后每桶上界翻倍，最后一个桶无上界。根据有限桶上界估算的分位数不等于实际耗时。
 
-`wings-vm serve --http` 暴露 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics`、`GET /metrics/prometheus` 与 `GET /faults`。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。
+| 字段 | 计时区间 | 采样 |
+| --- | --- | --- |
+| `ask_lifecycle` | 从调用 `.ask` 到完成通知进入调用方队列 | 全部 |
+| `ask_timeout_lag` | 从截止时间到实际判定超时 | 全部超时请求 |
+| `execution_slice` | worker 执行 handler 或抢占切片 | 每 64 次取 1 次 |
+| `schedule_delay` | 从 Actor 变为可运行到 worker 认领 | 每 16 个队列位置取 1 个 |
+| `gc_pause` | 进程级垃圾回收 | 全部 |
+
+`schedule_delay` 只记录唤醒 Actor 的那条消息的排队时间。封闭回路探针中，给每条消息或部分采样槽位加时间戳会让吞吐下降 5% 到 9%。`handlers` 按 Actor 和 handler 给出 `samples`、`sum_ns` 和 `max_ns`。当 `samples` 非零时，采样均值为 `sum_ns / samples`。可用 `SchedulerConfig::lock_statistics_sample_stride` 按 2 的幂次采样锁竞争，未采样时跳过时钟读取。
+
+Actor 故障写入最多保留 64 条 `FaultReport` 的环形缓冲区（`recent_faults()` / `drain_faults()`）。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。
+
+## Prometheus
+
+VM 只提供 JSON 快照。如需文本格式，在 [wings-metrics 导出工具](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter)所在仓库的根目录用 Python 3.9 或更高版本运行：
+
+```sh
+python3 tools/prometheus.py --vm-port 8080 --listen 9108
+```
+
+将本机抓取目标设为 `http://127.0.0.1:9108/metrics`。导出工具每次抓取都读取 `127.0.0.1:8080/metrics`，将纳秒换算为秒，并累加直方图各桶的计数。快照格式错误、超过 4 MiB 或上游请求失败时返回 `502`。VM 和 Wings 应用本身不依赖 Python。
 
 ## 优雅排水
 

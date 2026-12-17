@@ -1,9 +1,0 @@
-{
-  "name": "agent",
-  "kind": "app",
-  "wings": "0.0.6",
-  "entry": "src/main.wings",
-  "start": "Registry",
-  "dependencies": { "http": { "path": "wings-http" } },
-  "requires": ["io.tcp", "clock.now_ms", "io.journal"]
-}

@@ -32,25 +32,21 @@ class IncrementalSmoke(unittest.TestCase):
             ]
             with patch("sys.argv", ["verify_smoke.py", "--target-dir", str(target)]), patch.object(
                 smoke.aot, "command", side_effect=results
-            ) as command, patch.object(smoke.verify_rooms, "verify") as rooms, patch.object(
-                smoke.verify_agent, "verify"
-            ) as agent, patch.object(
-                smoke.verify_gateway, "verify"
-            ) as gateway, patch.object(
+            ) as command, patch.object(smoke.verify_http, "check_reliability") as http, patch.object(
                 smoke, "verify_module_identities"
             ) as identities, patch.object(
                 smoke, "verify_native"
             ) as native, patch.object(
+                smoke, "verify_packages"
+            ) as packages, patch.object(
                 smoke, "verify_executable"
             ) as standalone:
                 smoke.main()
-            rooms.assert_called_once()
-            native.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", rooms.call_args.args[2].parent)
-            identities.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", rooms.call_args.args[2].parent)
-            agent.assert_called_once()
-            gateway.assert_called_once_with(target / "debug/wings-vm", rooms.call_args.args[2].parent)
-            self.assertEqual(rooms.call_args.args[:2], (target / "debug/wings", target / "debug/wings-vm"))
-            standalone.assert_called_once_with(target / "debug/wings", rooms.call_args.args[2].parent)
+            parent = standalone.call_args.args[1]
+            for check in (native, identities, http):
+                check.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", parent)
+            for check in (packages, standalone):
+                check.assert_called_once_with(target / "debug/wings", parent)
             self.assertEqual(command.call_count, 11)
             for call, mode in zip(command.call_args_list[3:5], ("run", "serve")):
                 self.assertEqual(call.args[0][1], mode)
@@ -58,6 +54,23 @@ class IncrementalSmoke(unittest.TestCase):
             arguments = command.call_args_list[-1].args[0]
             self.assertEqual(arguments[1], "--trusted")
             self.assertEqual(arguments[-1], target / "debug/wings-vm")
+
+    def test_package_smoke_uses_only_generated_frozen_inputs(self):
+        def invoke(command, *args):
+            if command[1] == "init":
+                project = command[2]
+                (project / "src").mkdir(parents=True)
+                (project / "wings.json").write_text('{"entry":"src/main.wings"}')
+                (project / "src/lib.wings").write_text("pub fn twice(value: int) -> int => value + value")
+            else:
+                self.assertEqual(command, ["wings", "run", parent / "frozen", "--frozen"])
+                self.assertEqual(len(list((command[2] / "vendor/sha256").glob("*.tar.gz"))), 1)
+                return SimpleNamespace(stdout='{"reply":0}')
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(smoke.aot, "command", side_effect=invoke):
+            parent = Path(directory)
+            with self.assertRaisesRegex(ValueError, "unexpected frozen package reply"):
+                smoke.verify_packages("wings", parent)
 
     def test_smoke_requires_built_executables(self):
         with tempfile.TemporaryDirectory(prefix="wings-smoke-missing-") as temporary:

@@ -76,10 +76,7 @@ def cargo_build(target_dir, rustflags, jobs=None, examples=False):
 
 def write_workload_source(parent):
     source = parent / "workload.wings"
-    shutil.copyfile(ROOT / "examples/agent/wings-http/src/request.wings", parent / "request.wings")
-    source.write_text('''
-import "./request" { request }
-
+    source.write_text(r'''
 actor Workload {
   state pending = false
   on echo(value: int) -> int { value }
@@ -108,10 +105,13 @@ actor Workload {
     self.send_after(20ms, fired)
   }
 
-  on http_case(url: str) -> int {
+  on tcp_case(endpoint: str) -> int {
     if pending { return 0 }
     pending = true
-    hostcall_async("io.tcp", request(0, "GET", url, b"", false), 2000ms, then: io_done)
+    let address = endpoint.bytes()
+    let header = bytes::fill(10, 0).set(1, 1).set_i64(2, address.len())
+    let packet = header + address + b"GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n"
+    hostcall_async("io.tcp", packet, 2000ms, then: io_done)
     1
   }
 
@@ -151,14 +151,12 @@ def train(vm, compiler, artifact_parent, seconds):
     proc.stdin.close()
     proc.wait(timeout=15)
 
-    # Phase 2: HTTP ingress against the rooms app — reactor framing, routing,
-    # concurrent actors and cross-worker traffic.
-    rooms = artifact_parent / "rooms"
-    subprocess.run([compiler, "build-app", ROOT / "examples/rooms", "-o", rooms], check=True,
+    probe = artifact_parent / "probe"
+    subprocess.run([compiler, "build", ROOT / "examples/ingress-probe.wings", "-o", probe], check=True,
                    capture_output=True)
     server = subprocess.Popen(
-        [vm, "serve", "--trusted", rooms, "--workers", "2",
-         "--http", "127.0.0.1:0", "--http-route", "rooms:Room:join,leave,members"],
+        [vm, "serve", "--trusted", probe, "--workers", "2",
+         "--http", "127.0.0.1:0", "--http-route", "lookup:Probe:bump,read"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     port = None
     for line in server.stdout:
@@ -169,16 +167,23 @@ def train(vm, compiler, artifact_parent, seconds):
         server.kill()
         raise ValueError("HTTP training server did not report a port")
 
+    setup = HTTPConnection("127.0.0.1", port, timeout=5)
+    setup.request("POST", "/occupy", "[]", {"Content-Type": "application/json"})
+    if json.loads(setup.getresponse().read()) != {"reply": 1}:
+        server.terminate()
+        server.wait(timeout=10)
+        raise ValueError("failed to initialize HTTP training actor")
+    setup.close()
+
     def http_client(worker):
         connection = HTTPConnection("127.0.0.1", port, timeout=5)
         end = time.monotonic() + max(3, seconds // 3)
         sequence = worker * 1000
         while time.monotonic() < end:
-            room = 1 + (sequence % 8)
             for path, body in (
-                (f"/rooms/{room}/join", json.dumps([sequence])),
-                (f"/rooms/{room}/members", "[]"),
-                (f"/rooms/{room}/leave", json.dumps([sequence])),
+                ("/lookup/1/bump", json.dumps([sequence])),
+                ("/lookup/1/read", "[]"),
+                ("/next", "[]"),
             ):
                 try:
                     connection.request("POST", path, body, {"Content-Type": "application/json"})
@@ -209,9 +214,9 @@ def train(vm, compiler, artifact_parent, seconds):
         [vm, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     end = time.monotonic() + max(3, seconds // 3)
-    url = f"http://127.0.0.1:{STUB_PORT}/ping"
+    endpoint = f"127.0.0.1:{STUB_PORT}"
     while time.monotonic() < end:
-        io_proc.stdin.write(json.dumps({"message": "http_case", "args": [url]}) + "\n")
+        io_proc.stdin.write(json.dumps({"message": "tcp_case", "args": [endpoint]}) + "\n")
         io_proc.stdin.write('{"message":"churn","args":[100]}\n')
         io_proc.stdin.flush()
         io_proc.stdout.readline()

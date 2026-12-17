@@ -7,6 +7,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
+use crate::async_driver::{
+    AsyncCompletion, AsyncDriver, ConnectionSet, NetworkCompletion, NetworkDriver, NetworkRequest,
+};
 use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
 
 pub const TCP_IO_CAPABILITY: &str = "io.tcp";
@@ -20,8 +23,46 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 mod tests;
 
-#[derive(Default)]
-pub(crate) struct Sessions(Mutex<BTreeMap<u8, Slot>>);
+struct Network {
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    sockets: Arc<Semaphore>,
+}
+
+pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
+    Box::new(Arc::new(Network {
+        runtime: Mutex::new(None),
+        sockets: Arc::new(Semaphore::new(limit)),
+    }))
+}
+
+impl NetworkDriver for Arc<Network> {
+    fn bind(&self) -> Arc<dyn ConnectionSet> {
+        Arc::new(Sessions(Mutex::default(), self.clone()))
+    }
+
+    fn shutdown(&self) {
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(runtime) = runtime {
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+struct Sessions(Mutex<BTreeMap<u8, Slot>>, Arc<Network>);
+
+impl ConnectionSet for Sessions {
+    fn prepare(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+    ) -> Result<Arc<dyn NetworkRequest>, HostcallError> {
+        Ok(self.request(account, payload)?)
+    }
+}
 
 impl std::fmt::Debug for Sessions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -107,12 +148,56 @@ impl Sessions {
     }
 }
 
-impl Request {
-    pub(crate) fn cancel(&self) {
+impl NetworkRequest for Request {
+    fn cancel(&self) {
         self.signal.notify_one();
         self.remove(false);
     }
 
+    fn submit(
+        self: Arc<Self>,
+        driver: &AsyncDriver,
+        account: &ResourceAccount,
+        deadline: Instant,
+        limit: usize,
+        payload: &[u8],
+        callback: AsyncCompletion,
+    ) -> Result<u64, HostcallError> {
+        let network = self.sessions.1.clone();
+        let mut runtime = network
+            .runtime
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let (id, inflight) = driver.admit_network()?;
+        if runtime.is_none() {
+            *runtime = Some(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .max_blocking_threads(4)
+                    .thread_name("wings-net")
+                    .enable_io()
+                    .enable_time()
+                    .build()
+                    .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
+            );
+        }
+        let runtime = runtime.as_ref().ok_or(HostcallError::Cancelled)?;
+        let mut job = self.start(account, payload, deadline, limit, network.sockets.clone())?;
+        let mut completion = NetworkCompletion {
+            id,
+            callback: Some(callback),
+        };
+        runtime.spawn(async move {
+            let outcome = job.run().await;
+            drop(job);
+            drop(inflight);
+            completion.finish(outcome);
+        });
+        Ok(id)
+    }
+}
+
+impl Request {
     fn remove(&self, busy_only: bool) {
         let mut slots = self
             .sessions

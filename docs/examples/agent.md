@@ -4,19 +4,19 @@ order: 6
 
 # AI agent sessions
 
-The [registry](../../examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](../../examples/agent/src/session.wings). The example includes the protocol-only entry of `wings-http` 0.0.1 and connects to a plain HTTP notes service via [`io.tcp`](../applications/hostcall.md). Each session has two independent lanes that reuse connections and can finish out of order. `clock.now_ms` tracks the remaining time across reads.
+The [registry](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/session.wings). The example pins and vendors `wings-http` 0.0.1 and uses its protocol functions over [`io.tcp`](../applications/hostcall.md). The unused client actor is omitted from the bundle. Each session has two independent lanes that reuse connections and can finish out of order. `clock.now_ms` tracks the remaining time across reads.
 
 For a fixed upstream, access logs and concurrent tests, see [gateway deployment](../applications/gateway.md). Only trusted clients should use the direct endpoint below: `open` accepts a caller-supplied service URL.
 
 ## Run from source
 
-Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. Then run these commands from the repository root. The bundle directory must not exist on the first build.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-vm` on each terminal's `PATH`. Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. The bundle directory must not exist on the first build.
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings build-app examples/agent -o target/agent
+mkdir -p target
+wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
-target/debug/wings-vm serve --trusted target/agent --workers 2 \
+wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 Stop the VM, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
 
-The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. Each append after four events includes a snapshot of the previous state. [Recovery](../../examples/agent/src/history.wings) applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
+The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. [wings-journal](https://github.com/wings-lang/wings-journal) encodes conditional writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings) reads typed fields with [wings-json](https://github.com/wings-lang/wings-json) and applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes. The [manifest](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json) pins all three libraries by commit and SHA-256. Their archives are included for offline builds.
 
 - `pending` means the request still occupies a lane. `missing` means the session has no record of it.
 - `uncertain` means recovery found an intent without an outcome. The upstream may have committed. Reconcile there before issuing a fresh ID. Timeouts, cancellations and failures also do not undo external effects. Retrying their IDs returns `timed_out`, `cancelled` or `failed` without resending.

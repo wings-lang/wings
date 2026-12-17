@@ -54,6 +54,25 @@ fn cli(root: &Path, args: &[&str], success: bool) -> String {
 }
 
 #[test]
+fn vendor_only_dependencies_never_fall_back_to_global_cache_or_network() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let global = root.join("cache/packages/sha256");
+    let dependency = store(&global, "pub fn value() -> int => 7", json!({}));
+    app(
+        root,
+        json!({"local":{"vendor":dependency["hash"]}}),
+        "import \"@local\" { value }\nactor Main { on run -> int => value() }",
+    );
+    assert!(cli(root, &["check"], false).contains("missing vendored archive"));
+    assert!(cli(root, &["fetch"], false).contains("missing vendored archive"));
+    fs::create_dir(root.join("vendor")).unwrap();
+    fs::rename(global, root.join("vendor/sha256")).unwrap();
+    cli(root, &["fetch", "--vendor"], true);
+    cli(root, &["check", "--frozen"], true);
+}
+
+#[test]
 fn rejects_oversized_expansion_and_links_before_loading_sources() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

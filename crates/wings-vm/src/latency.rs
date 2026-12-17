@@ -10,7 +10,6 @@
 //! delay) sample one event in N without thread-local state, which is costly on
 //! some platforms; rare ones (asks, GC) record every event.
 
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -129,32 +128,6 @@ impl HistogramSnapshot {
             }
         }
         None
-    }
-
-    /// Appends this histogram in Prometheus text format (seconds).
-    pub fn write_prometheus(&self, out: &mut String, name: &str, help: &str) {
-        let _ = writeln!(out, "# HELP {name} {help}");
-        let _ = writeln!(out, "# TYPE {name} histogram");
-        let mut cumulative = 0u64;
-        for (index, count) in self.buckets.iter().enumerate() {
-            cumulative += count;
-            match bucket_bound_ns(index) {
-                Some(bound) => {
-                    let _ = writeln!(
-                        out,
-                        "{name}_bucket{{le=\"{:e}\"}} {cumulative}",
-                        bound as f64 / 1e9
-                    );
-                }
-                None => {
-                    let _ = writeln!(out, "{name}_bucket{{le=\"+Inf\"}} {cumulative}");
-                }
-            }
-        }
-        let _ = writeln!(out, "{name}_sum {:e}", self.sum_ns as f64 / 1e9);
-        let _ = writeln!(out, "{name}_count {}", self.count);
-        let _ = writeln!(out, "# TYPE {name}_max gauge");
-        let _ = writeln!(out, "{name}_max {:e}", self.max_ns as f64 / 1e9);
     }
 }
 
@@ -277,21 +250,18 @@ mod tests {
     }
 
     #[test]
-    fn prometheus_text_is_cumulative_and_ends_with_sum_and_count() {
+    fn snapshot_keeps_individual_counts_including_the_unbounded_bucket() {
         let histogram = Histogram::default();
         histogram.record_ns(100);
         histogram.record_ns(600);
         histogram.record_ns(u64::MAX);
-        let mut text = String::new();
-        histogram
-            .snapshot()
-            .write_prometheus(&mut text, "wings_vm_test_seconds", "A test.");
-        assert!(text.contains("# TYPE wings_vm_test_seconds histogram"));
-        assert!(text.contains("wings_vm_test_seconds_bucket{le=\"2.56e-7\"} 1"));
-        assert!(text.contains("wings_vm_test_seconds_bucket{le=\"1.024e-6\"} 2"));
-        assert!(text.contains("wings_vm_test_seconds_bucket{le=\"+Inf\"} 3"));
-        assert!(text.contains("wings_vm_test_seconds_count 3"));
-        assert!(text.contains("wings_vm_test_seconds_max "));
+        let snapshot = histogram.snapshot();
+        assert_eq!(snapshot.buckets.len(), BUCKETS);
+        assert_eq!(&snapshot.buckets[..3], &[1, 0, 1]);
+        assert_eq!(snapshot.buckets[BUCKETS - 1], 1);
+        assert_eq!(snapshot.count, 3);
+        assert_eq!(snapshot.max_ns, u64::MAX);
+        assert_eq!(snapshot.quantile_upper_ns(1.0), None);
     }
 
     #[test]

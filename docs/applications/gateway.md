@@ -4,40 +4,40 @@ order: 8
 
 # Deploy Rooms and Agent behind one gateway
 
-The [example gateway](../../examples/gateway/server.mjs) serves trusted HTTP clients on loopback. It uses Node.js 22 or later with no npm packages. Each application runs in its own VM. You can run either one alone; a request to a stopped backend returns 502.
+The [example gateway](https://github.com/wings-lang/wings-examples/blob/main/examples/gateway/server.mjs) serves trusted HTTP clients on loopback. It uses Node.js 22 or later with no npm packages. Each application runs in its own VM. You can run either one alone; a request to a stopped backend returns 502.
 
 ## Run the checks first
 
-From the repository root:
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-vm` on each terminal's `PATH`.
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
+mkdir -p target
 python3 scripts/verify_gateway.py --clients 4 --rounds 2
 ```
 
 Each run builds fresh bundles and uses temporary ports, storage and logs. It checks authentication, reconnects, backend shutdown, restart and log lookup. Rooms starts empty after restart. Agent reopens the journal and returns the original receipt without another upstream POST.
 
-Each concurrent client owns a room and a session. A round checks join, list, leave and list again, then note creation, a duplicate submission, read, update and delete. Both options accept `1..8`; eight rounds use all 32 operation IDs per session. The JSON summary reports HTTP throughput including setup and polling, and p50/p95 milliseconds per complete business cycle, including waits. These are local checks, not performance thresholds. AOT smoke runs two clients for one round.
+Each concurrent client owns a room and a session. A round checks join, list, leave and list again, then note creation, a duplicate submission, read, update and delete. Both options accept `1..8`; eight rounds use all 32 operation IDs per session. The JSON summary reports HTTP throughput including setup and polling, and p50/p95 milliseconds per complete business cycle, including waits. These are local checks, not performance thresholds. `python3 scripts/verify_examples.py` runs two clients for one round.
 
 ## Start the backends
 
 For manual use, build the desired bundles once into new directories. Keep the Agent journal outside the build tree and give it a single writer.
 
 ```sh
-target/debug/wings build-app examples/rooms -o target/rooms
-target/debug/wings build-app examples/agent -o target/agent
+wings build-app examples/rooms -o target/rooms
+wings build-app examples/agent --frozen -o target/agent
 mkdir -p -m 700 "$HOME/.wings/agent-journal"
 ```
 
 Run each service in a separate terminal. The last command starts a development-only notes fixture. It loses notes on exit, so keep it running across Agent restarts or use a persistent notes service.
 
 ```sh
-target/debug/wings-vm serve --trusted target/rooms --workers 2 \
+wings-vm serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8081 --http-route rooms:Room:join,leave,members
 ```
 
 ```sh
-target/debug/wings-vm serve --trusted target/agent --workers 2 \
+wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir "$HOME/.wings/agent-journal" --http 127.0.0.1:8082 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```

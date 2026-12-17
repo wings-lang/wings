@@ -33,6 +33,10 @@ pub import "./model" { Row as SearchRow }
 
 ## 固定依赖与离线镜像
 
+库可以用 `"exports": {"protocol": "src/protocol.wings"}` 声明具名入口。导入 `@http/protocol` 可以单独加载该公开接口，无需导入 `@http`。其他子路径保持私有，每个选中的入口须导出其公开签名所用的类型。
+
+应用指定 `start` 时，`build-app` 和 `build-exe` 从启动 Actor 和公开导出的 Actor 出发，递归保留类型化 PID 回复目标、派生目标、消息目标和受监督子项。类型与包能力检查先于裁剪执行，未使用的 Actor 不增加宿主需求。没有显式入口的散装源码保留全部 Actor。
+
 只有 `wings fetch` 会下载依赖。将 `URL` 设为 `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`，其中 `COMMIT` 是完整的 40 位十六进制提交号。仓库根目录必须有库清单 `wings.json`。下载使用 `curl` 及其代理环境变量，直接访问对应的 `codeload.github.com` HTTPS 端点，不跟随重定向，不执行包内脚本。
 
 ```sh
@@ -47,7 +51,17 @@ wings build-exe . --frozen -o service
 
 默认先读 `vendor/sha256/<摘要>.tar.gz`，再读 `$WINGS_CACHE_DIR/packages/sha256`（`WINGS_CACHE_DIR` 默认为 `$XDG_CACHE_HOME/wings` 或 `~/.cache/wings`）。已有文件损坏时报错，不回退。离线 CI 需要一起提交根源码、清单和 `vendor/sha256`。`--vendor` 和 `--frozen` 均拒绝所有 `path` 依赖。检查、运行和三种构建命令加上 `--frozen` 后不读全局缓存。运行时不再使用包图。
 
+未发布的库可在根清单中用 `{"vendor":"sha256:<摘要>"}` 代替 `url` 和 `hash`。提供只有一个顶层目录、其中包含 `wings.json` 的 tar.gz。这种依赖即使在 `fetch` 时也必须存在对应的项目归档，不下载、不读全局缓存。
+
 每个归档只允许一个顶层目录，仅接受普通文件和目录。单包上限为压缩 8 MiB、展开 32 MiB、4,096 个条目；按摘要去重后整张图上限为压缩 64 MiB、展开 128 MiB。加载器直接使用校验过的字节。LSP 返回只读的 `wings-pkg:` 位置，客户端可用 `wings/packageSource` 请求和 `{ "uri": "..." }` 参数获取文本。重命名导入时请使用显式本地别名。
+
+## 使用独立库
+
+[指标快照示例](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/src/main.wings)导入来自独立仓库的库。[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/wings.json)按提交和摘要固定每个归档。在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行 `wings check examples/packages --frozen`，无需联网、全局缓存或同级仓库即可检查工程。
+
+- [wings-url](https://github.com/wings-lang/wings-url) 拆分请求目标。[wings-web](https://github.com/wings-lang/wings-web) 构造 JSON 业务响应，不改变 HTTP 头或传输层状态码。
+- [wings-metrics](https://github.com/wings-lang/wings-metrics) 汇总计数器。[wings-json](https://github.com/wings-lang/wings-json) 读取时间戳，[wings-time](https://github.com/wings-lang/wings-time) 将它转换为 UTC，[wings-log](https://github.com/wings-lang/wings-log) 格式化日志行。调用方提供快照并控制输出。
+- [Agent 示例](../examples/agent.md)用 [wings-http](https://github.com/wings-lang/wings-http) 编解码 HTTP 报文，用 [wings-journal](https://github.com/wings-lang/wings-journal) 构造条件追加请求并校验回放记录。调用方 Actor 持有宿主授权。
 
 [创建多文件工程](../getting-started/project.md)
 

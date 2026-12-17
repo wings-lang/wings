@@ -41,7 +41,7 @@ mod sra_alias;
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
-pub use executable::build_exe;
+pub use executable::{Listener, build_exe};
 use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;
@@ -55,6 +55,7 @@ pub fn build(program: &Program, directory: &Path) -> Result<(), String> {
 
 #[derive(Default)]
 pub struct BundleOptions<'app> {
+    pub http_route: Option<&'app str>,
     pub start: Option<&'app str>,
     pub exports: &'app [(String, String)],
     pub pid_replies: Vec<(&'app str, &'app str, &'app str)>,
@@ -95,7 +96,8 @@ fn compile_app(
         .filter(|(owner, _, _)| *owner == entry)
         .map(|(_, handler, target)| (handler.to_owned(), target.to_owned()))
         .collect();
-    let bundle_bytes = BundleManifest {
+    let mut bundle = BundleManifest {
+        http_route: None,
         format: BUNDLE_FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
@@ -103,9 +105,11 @@ fn compile_app(
         exports,
         pid_targets,
         actors: manifests,
+    };
+    if let Some(route) = options.http_route {
+        bundle.http_route = Some(bundle.compile_route(route)?);
     }
-    .encode()?;
-    Ok((bytes, bundle_bytes))
+    Ok((bytes, bundle.encode()?))
 }
 
 pub fn build_app(

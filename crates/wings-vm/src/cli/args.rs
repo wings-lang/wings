@@ -291,8 +291,8 @@ impl Startup {
                 }
                 let actors = actors.unwrap_or(DEFAULT_ACTORS);
                 let entry_instances = entry_instances.unwrap_or(1);
-                if route_messages.is_some() && http_route.is_none() {
-                    return Err("--route-messages requires --http-route".into());
+                if route_messages.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
+                    return Err("--route-messages requires --http".into());
                 }
                 if keyed
                     && (!matches!(listen, Some(ListenEndpoint::Http(_))) || entry_instances < 2)
@@ -793,7 +793,7 @@ mod tests {
         let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle", b"--http", b"127.0.0.1:0"];
         let route: &[&[u8]] = &[b"--http-route", b"rooms:Room:join"];
         let quota: &[&[u8]] = &[b"--route-messages", b"128"];
-        assert!(parse(&account, &[base, quota].concat()).is_err());
+        assert!(parse(&account, &[base, quota].concat()).is_ok());
         assert!(parse(&account, &[base, route, quota, quota].concat()).is_err());
         for invalid in [b"0".as_slice(), b"16385", b"-1", b""] {
             let options = [base, route, &[b"--route-messages", invalid]].concat();

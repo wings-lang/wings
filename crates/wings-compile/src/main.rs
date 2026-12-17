@@ -8,14 +8,14 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|api]
+const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<local-directory>]
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
        wings check [input] [--frozen]
        wings run [input] [--frozen] [-- <serve-options>...]
        wings build [input] [--frozen] [-o <new-directory>]
        wings build-app [input] [--frozen] [-o <new-directory>]
-       wings build-exe [input] [--frozen] [-o <new-file>]
+       wings build-exe [input] [--frozen] [--listen http|tcp] [-o <new-file>]
        wings --version
 
 Input defaults to . and accepts a source file, wings.json or project directory.
@@ -94,12 +94,20 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "fetch" => fetch::command(args)?,
         "check" | "run" | "build" | "build-app" | "build-exe" => {
             let mut frozen = false;
+            let mut listener = None;
             let mut output = None;
             let mut path = None;
             let mut args = args.iter();
             while let Some(arg) = args.next() {
                 match arg.to_str() {
                     Some("--frozen") if !frozen => frozen = true,
+                    Some("--listen") if action == "build-exe" && listener.is_none() => {
+                        listener = Some(match args.next().and_then(|value| value.to_str()) {
+                            Some("http") => wings_compile::Listener::Http,
+                            Some("tcp") => wings_compile::Listener::Tcp,
+                            _ => return Err(USAGE.into()),
+                        });
+                    }
                     Some("--") if action == "run" => break,
                     Some("-o") if action.starts_with("build") && output.is_none() => {
                         output = Some(Path::new(
@@ -116,6 +124,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 output,
                 args.as_slice(),
                 frozen,
+                listener,
             );
         }
         _ => return Err(USAGE.into()),
@@ -129,6 +138,7 @@ fn compile(
     output: Option<&Path>,
     options: &[OsString],
     frozen: bool,
+    listener: Option<wings_compile::Listener>,
 ) -> Result<ExitCode, String> {
     let result = wings_sema::module::analyze_input(path, frozen);
     if !result.sources.contains_key(&result.entry) {
@@ -151,17 +161,9 @@ fn compile(
         if action == "run" {
             return run(analysis, options);
         }
-        for (actor, table) in analysis
-            .parsed
-            .program
-            .actors
-            .iter()
-            .zip(&analysis.actor_tables)
-        {
-            for (name, asynchronous) in table.capabilities.keys() {
-                let mode = if *asynchronous { "async" } else { "sync" };
-                eprintln!("{} requires {mode} {name}", actor.name.text);
-            }
+        for (actor, name, asynchronous) in wings_compile::requirements(analysis) {
+            let mode = if asynchronous { "async" } else { "sync" };
+            eprintln!("{actor} requires {mode} {name}");
         }
         let output = match output {
             Some(path) => path,
@@ -181,7 +183,7 @@ fn compile(
                 wings_compile::build_app(analysis, output).map(|()| "multi-actor bundle")
             }
             "build-exe" => runtime_archive()
-                .and_then(|runtime| wings_compile::build_exe(analysis, output, &runtime))
+                .and_then(|runtime| wings_compile::build_exe(analysis, output, &runtime, listener))
                 .map(|()| "standalone executable"),
             _ => unreachable!(),
         };

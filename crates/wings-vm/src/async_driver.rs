@@ -41,6 +41,32 @@ pub trait AsyncHostCapability: Send + Sync {
 
 pub(crate) type AsyncCompletion = Box<dyn FnOnce(u64, u32, Option<HostcallResponse>) + Send>;
 
+pub(crate) trait NetworkDriver: Send + Sync {
+    fn bind(&self) -> Arc<dyn ConnectionSet>;
+    fn shutdown(&self);
+}
+
+pub(crate) trait ConnectionSet: Send + Sync + std::fmt::Debug {
+    fn prepare(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+    ) -> Result<Arc<dyn NetworkRequest>, HostcallError>;
+}
+
+pub(crate) trait NetworkRequest: Send + Sync {
+    fn cancel(&self);
+    fn submit(
+        self: Arc<Self>,
+        driver: &AsyncDriver,
+        account: &ResourceAccount,
+        deadline: Instant,
+        limit: usize,
+        payload: &[u8],
+        callback: AsyncCompletion,
+    ) -> Result<u64, HostcallError>;
+}
+
 struct PendingJob {
     request_id: u64,
     handler: Arc<dyn AsyncHostCapability>,
@@ -73,8 +99,7 @@ impl Drop for JobInflightGuard {
 }
 
 struct DriverInner {
-    network: Mutex<Option<tokio::runtime::Runtime>>,
-    sockets: Arc<tokio::sync::Semaphore>,
+    network: Option<Box<dyn NetworkDriver>>,
     ports: RwLock<BTreeMap<String, crate::port::PortConfig>>,
     config: AsyncDriverConfig,
     capabilities: RwLock<BTreeMap<String, Arc<dyn AsyncHostCapability>>>,
@@ -93,13 +118,20 @@ pub(crate) struct AsyncDriver {
 }
 
 impl AsyncDriver {
-    pub(crate) fn new(config: AsyncDriverConfig) -> Self {
+    #[cfg(test)]
+    fn new(config: AsyncDriverConfig) -> Self {
+        Self::configured(config, None)
+    }
+
+    pub(crate) fn configured(
+        config: AsyncDriverConfig,
+        network: Option<crate::drivers::NetworkFactory>,
+    ) -> Self {
         let workers = config.workers.clamp(1, 16);
         let max_inflight = config.max_inflight.clamp(1, 65536);
         Self {
             inner: Arc::new(DriverInner {
-                network: Mutex::new(None),
-                sockets: Arc::new(tokio::sync::Semaphore::new(max_inflight)),
+                network: network.map(|create| create(max_inflight)),
                 ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
@@ -149,79 +181,27 @@ impl AsyncDriver {
 
     pub(crate) fn bind(&self, name: &str, grant: &mut CapabilityGrant) -> bool {
         if name == crate::TCP_IO_CAPABILITY {
-            grant.tcp = Some(Arc::new(crate::tcp_io::Sessions::default()));
-            return true;
+            grant.tcp = self.inner.network.as_ref().map(|driver| driver.bind());
+            return grant.tcp.is_some();
         }
         if let Ok(ports) = self.inner.ports.read() {
             if let Some(config) = ports.get(name) {
-                grant.ports.insert(
-                    name.into(),
-                    Arc::new(crate::port::Port::new(config.clone())),
-                );
+                grant.ports.insert(name.into(), config.bind());
                 return true;
             }
         }
         self.contains(name)
     }
 
-    pub(crate) fn submit_tcp(
-        &self,
-        request: Arc<crate::tcp_io::Request>,
-        account: &ResourceAccount,
-        deadline: Instant,
-        response_limit: usize,
-        payload: &[u8],
-        callback: AsyncCompletion,
-    ) -> Result<u64, HostcallError> {
-        let mut network = self
+    pub(crate) fn admit_network(&self) -> Result<(u64, impl Send + use<>), HostcallError> {
+        let mut state = self
             .inner
-            .network
+            .queue
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if self.inner.closed.load(Ordering::Acquire) {
-            return Err(HostcallError::Cancelled);
-        }
-        if network.is_none() {
-            *network = Some(
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .max_blocking_threads(4)
-                    .thread_name("wings-net")
-                    .enable_io()
-                    .enable_time()
-                    .build()
-                    .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
-            );
-        }
-        let runtime = network.as_ref().ok_or(HostcallError::Cancelled)?;
-        {
-            let mut state = self
-                .inner
-                .queue
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            self.admit(&mut state)?;
-        }
-        let inflight = JobInflightGuard(self.inner.clone());
-        let mut job = request.start(
-            account,
-            payload,
-            deadline,
-            response_limit,
-            self.inner.sockets.clone(),
-        )?;
+        self.admit(&mut state)?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut completion = NetworkCompletion {
-            id,
-            callback: Some(callback),
-        };
-        runtime.spawn(async move {
-            let outcome = job.run().await;
-            drop(job);
-            drop(inflight);
-            completion.finish(outcome);
-        });
-        Ok(id)
+        Ok((id, JobInflightGuard(self.inner.clone())))
     }
 
     fn admit(&self, state: &mut QueueState) -> Result<(), HostcallError> {
@@ -258,7 +238,7 @@ impl AsyncDriver {
             return Err(HostcallError::Unauthorized(capability.to_string()));
         }
         let handler: Arc<dyn AsyncHostCapability> = match grant.ports.get(capability) {
-            Some(port) => port.clone(),
+            Some(port) => port.handler.clone(),
             None => self
                 .inner
                 .capabilities
@@ -378,14 +358,8 @@ impl AsyncDriver {
         // Queued jobs never started: complete them as cancelled so every
         // accepted submission still observes exactly one completion.
         complete_without_running(dropped_jobs, wings_abi::STATUS_CANCELLED);
-        let network = self
-            .inner
-            .network
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take();
-        if let Some(runtime) = network {
-            runtime.shutdown_timeout(Duration::from_secs(1));
+        if let Some(network) = &self.inner.network {
+            network.shutdown();
         }
         let handles: Vec<_> = {
             let mut threads = self
@@ -401,13 +375,13 @@ impl AsyncDriver {
     }
 }
 
-struct NetworkCompletion {
-    id: u64,
-    callback: Option<AsyncCompletion>,
+pub(crate) struct NetworkCompletion {
+    pub(crate) id: u64,
+    pub(crate) callback: Option<AsyncCompletion>,
 }
 
 impl NetworkCompletion {
-    fn finish(&mut self, outcome: Result<HostcallResponse, HostcallError>) {
+    pub(crate) fn finish(&mut self, outcome: Result<HostcallResponse, HostcallError>) {
         if let Some(callback) = self.callback.take() {
             complete_job(self.id, callback, outcome);
         }

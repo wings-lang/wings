@@ -405,7 +405,7 @@ impl Pending {
 #[derive(Clone)]
 pub(super) enum IoCancel {
     Port(crate::port::PortRequest),
-    Tcp(Arc<crate::tcp_io::Request>),
+    Tcp(Arc<dyn crate::async_driver::NetworkRequest>),
 }
 
 impl IoCancel {

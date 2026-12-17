@@ -1,17 +1,17 @@
 import argparse
 from contextlib import closing
+import hashlib
 from http.client import HTTPConnection
 import json
 import select
 import time
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 
 import aot_support as aot
-import verify_agent
-import verify_gateway
-import verify_rooms
+import verify_http
 
 
 def verify_scalar_gc(compiler, vm, parent):
@@ -69,15 +69,30 @@ actor Main {
     bundle = parent / "client-bundle"
     aot.command([compiler, "build-app", project, "-o", bundle])
     for lookup, name, expected in [("caches", "CacheClient", 17), ("searches", "SearchClient", 25)]:
-        with verify_rooms.serve(vm, bundle, 8, route=f"{lookup}:{name}:get") as address, \
+        with verify_http.serve(vm, bundle, 8, route=f"{lookup}:{name}:get") as address, \
                 closing(HTTPConnection(address, timeout=3)) as client:
-            verify_rooms.post(client, "/start", [])
-            reply = verify_rooms.post(client, f"/{lookup}/1/get", [])
+            verify_http.post(client, "/start", [])
+            reply = verify_http.post(client, f"/{lookup}/1/get", [])
             if reply != expected:
                 raise ValueError(f"{name} replied {reply!r}, expected {expected}")
     for name in ("Client", "Hidden", "SearchClient"):
         aot.command([vm, "serve", "--trusted", bundle, "--http", "127.0.0.1:0",
                      "--http-route", f"caches:{name}:get"], expected=1)
+    path = project / "wings.json"
+    manifest = json.loads(path.read_text())
+    manifest["http_route"] = "caches:CacheClient:get"
+    path.write_text(json.dumps(manifest))
+    restricted = parent / "restricted-bundle"
+    aot.command([compiler, "build-app", project, "-o", restricted])
+    with verify_http.serve(vm, restricted, 8) as address, closing(HTTPConnection(address, timeout=3)) as client:
+        verify_http.post(client, "/start", [])
+        if verify_http.post(client, "/caches/1/get", []) != 17:
+            raise ValueError("compiled route did not select CacheClient")
+        verify_http.post(client, "/searches/1/get", [], 404)
+    denied = aot.command([vm, "serve", "--trusted", restricted, "--http", "127.0.0.1:0",
+                          "--http-route", "searches:SearchClient:get"], expected=1)
+    if "exceeds" not in denied.stderr:
+        raise ValueError(denied.stderr)
 
 
 def verify_native(compiler, vm, parent):
@@ -111,9 +126,36 @@ def verify_native(compiler, vm, parent):
                     aot.kill_group(child)
 
 
+def verify_packages(compiler, parent):
+    project = parent / "frozen"
+    library = parent / "math"
+    aot.command([compiler, "init", project])
+    aot.command([compiler, "init", library, "--lib"])
+    archive = parent / "math.tar.gz"
+    with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as package:
+        for name in ("wings.json", "src/lib.wings"):
+            package.add(library / name, arcname=f"math/{name}")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    vendor = project / "vendor/sha256"
+    vendor.mkdir(parents=True)
+    archive.rename(vendor / f"{digest}.tar.gz")
+    manifest = project / "wings.json"
+    data = json.loads(manifest.read_text())
+    data["dependencies"] = {"math": {"vendor": f"sha256:{digest}"}}
+    manifest.write_text(json.dumps(data))
+    (project / data["entry"]).write_text('import "@math" { twice }\nactor Main { on get -> int => twice(21) }\n')
+    result = aot.command([compiler, "run", project, "--frozen"], '{"message":"get","args":[]}\n')
+    if json.loads(result.stdout) != {"reply": 42}:
+        raise ValueError(f"unexpected frozen package reply: {result.stdout}")
+
+
 def verify_executable(compiler, parent):
     project = parent / "sample api"
-    aot.command([compiler, "init", project, "--template", "api"])
+    template = parent / "local template"
+    template.mkdir()
+    (template / "main.wings").write_text("actor Main { on add(left: int, right: int) -> int => left + right }\n")
+    (template / "README.md").write_text("Local template\n")
+    aot.command([compiler, "init", project, "--template", template])
     result = aot.command([compiler, "run", project, "--", "--workers", "1"], '{"message":"add","args":[20,22]}\n')
     if json.loads(result.stdout) != {"reply": 42}:
         raise ValueError(f"unexpected API template reply: {result.stdout}")
@@ -136,17 +178,29 @@ def verify_executable(compiler, parent):
         raise ValueError(f"unexpected standalone help: {help_text}")
     aot.command([binary, "--trusted", parent], expected=2)
     aot.command([binary, "--workers", "0"], expected=2)
+    for arguments in [["--tcp", "127.0.0.1:0"], ["--http", "127.0.0.1:0"],
+                      ["--host-io", "io.tcp"], ["--journal-dir", parent]]:
+        error = aot.command([binary, *arguments], expected=1)
+        if "not linked" not in error.stderr:
+            raise ValueError(f"unexpected driver error: {error.stderr}")
     result = aot.command([binary], '{"message":"inc","args":[3]}\n{"message":"get","args":[]}\n')
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 3}, {"reply": 3}]:
         raise ValueError(f"standalone counter replies differ: {result.stdout}")
     if list(deployed.iterdir()) != [binary]:
         raise ValueError("standalone executable left files next to the binary")
 
-    rooms = parent / "rooms-server"
-    aot.command([compiler, "build-exe", aot.ROOT / "examples/rooms", "-o", rooms])
-    aot.command([rooms, "--help"], timeout=150)
-    with verify_rooms.serve(rooms, None, 16) as address:
-        verify_rooms.check_rooms(address)
+    server = parent / "probe-server"
+    aot.command([compiler, "build-exe", verify_http.PROBE, "--listen", "http", "-o", server])
+    aot.command([server, "--help"], timeout=150)
+    aot.command([server, "--tcp", "127.0.0.1:0"], expected=1)
+    aot.command([server, "--host-io", "io.tcp"], expected=1)
+    with verify_http.serve(server, None, 16, route="lookup:Probe:next,bump") as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        verify_http.post(client, "/lookup/1/next", [], 404)
+        verify_http.post(client, "/occupy", [])
+        if verify_http.post(client, "/lookup/1/bump", [7]) != 1 or verify_http.post(client, "/lookup/1/next", []) != 2:
+            raise ValueError("standalone PID route lost actor state")
+        verify_http.post(client, "/lookup/1/read", [], 404)
 
 
 def main():
@@ -172,6 +226,7 @@ def main():
         verify_scalar_gc(compiler, vm, parent)
         verify_native(compiler, vm, parent)
         verify_module_identities(compiler, vm, parent)
+        verify_packages(compiler, parent)
         schema_source = parent / "message-schema.wings"
         schema_source.write_text(
             "struct Pair { left: int; right: int }\n"
@@ -248,9 +303,7 @@ def main():
         except (OSError, subprocess.SubprocessError):
             pass
         print(aot.command([runner, "--trusted", bundle, vm]).stdout.strip())
-        verify_rooms.verify(compiler, vm, parent / "rooms")
-        verify_agent.verify(compiler, vm, parent / "agent")
-        verify_gateway.verify(vm, parent)
+        verify_http.check_reliability(compiler, vm, parent)
         verify_executable(compiler, parent)
     print("AOT smoke passed; full AOT and performance acceptance were not run")
 

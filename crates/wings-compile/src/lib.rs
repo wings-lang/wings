@@ -14,6 +14,22 @@ pub fn check_file(path: &Path) -> ModuleAnalysis {
     analyze_file(path)
 }
 
+pub fn requirements(analysis: &Analysis) -> impl Iterator<Item = (&str, &str, bool)> {
+    let live = lower::retained(analysis);
+    analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .zip(&analysis.actor_tables)
+        .filter(move |(actor, _)| live.contains(actor.name.text.as_str()))
+        .flat_map(|(actor, table)| {
+            table.capabilities.keys().map(move |(name, asynchronous)| {
+                (actor.name.text.as_str(), name.as_str(), *asynchronous)
+            })
+        })
+}
+
 /// Builds from an already-completed [`Analysis`] so callers that ran [`check`]
 /// never pay for a second lex+parse+sema pass. Dirty analyses are rejected by
 /// the lowering layer instead of being silently re-checked.
@@ -64,15 +80,29 @@ fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_
         }
     }
     Ok(wings_codegen::BundleOptions {
+        http_route: analysis.http_route.as_deref(),
         start: app_start(analysis)?,
         exports: &analysis.actor_exports,
         pid_replies,
     })
 }
 
-pub fn build_exe(analysis: &Analysis, output: &Path, runtime: &Path) -> Result<(), String> {
+pub use wings_codegen::Listener;
+
+pub fn build_exe(
+    analysis: &Analysis,
+    output: &Path,
+    runtime: &Path,
+    listener: Option<Listener>,
+) -> Result<(), String> {
     let options = bundle_options(analysis)?;
-    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime, options)
+    wings_codegen::build_exe(
+        &lower::lower_app(analysis)?,
+        output,
+        runtime,
+        options,
+        listener,
+    )
 }
 
 pub fn build_with_frame_limit(

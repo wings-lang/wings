@@ -2,6 +2,16 @@ use super::*;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
+fn sessions() -> Arc<Sessions> {
+    Arc::new(Sessions(
+        Mutex::default(),
+        Arc::new(Network {
+            runtime: Mutex::new(None),
+            sockets: Arc::new(Semaphore::new(16)),
+        }),
+    ))
+}
+
 fn accounts() -> (ResourceAccount, ResourceAccount) {
     let limits = Resources {
         bytes: 1 << 20,
@@ -42,7 +52,7 @@ fn job(
 async fn reuse_continuation_cancellation_and_quota_refund() {
     let (vm, actor) = accounts();
     let baseline = vm.used();
-    let sessions = Arc::new(Sessions::default());
+    let sessions = sessions();
     let permits = Arc::new(Semaphore::new(1));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let message = packet(&listener, 4);
@@ -87,7 +97,7 @@ async fn tcp_lanes_make_progress_together() {
     let (vm, actor) = accounts();
     let baseline = vm.used();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let sessions = Arc::new(Sessions::default());
+    let sessions = sessions();
     let permits = Arc::new(Semaphore::new(LANES as usize));
     let mut jobs = tokio::task::JoinSet::new();
     for lane in 0..LANES {

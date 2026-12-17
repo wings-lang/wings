@@ -232,30 +232,13 @@ pub(super) fn scan_http_request_headers<'a>(
     })
 }
 
-pub(super) fn append_http_response(
-    out: &mut Vec<u8>,
-    status: u16,
-    status_text: &str,
-    content_type: &str,
-    body: &[u8],
-    close: bool,
-) {
-    let conn = if close { "close" } else { "keep-alive" };
-    let _ = write!(
-        out,
-        "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n",
-        body.len()
-    );
-    out.extend_from_slice(body);
-}
-
 pub(super) fn write_http_response(
     writer: &mut impl Write,
     status: u16,
     reason: &str,
     body: &[u8],
     close: bool,
-) -> Result<(), String> {
+) -> std::io::Result<()> {
     let conn = if close { "close" } else { "keep-alive" };
     write!(
         writer,
@@ -264,7 +247,6 @@ pub(super) fn write_http_response(
     )
     .and_then(|_| writer.write_all(body))
     .and_then(|_| writer.flush())
-    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
