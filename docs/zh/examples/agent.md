@@ -14,7 +14,7 @@ order: 6
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings build-app examples/agent -o target/agent
+target/debug/wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 停止 VM，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
 
-会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。项目随附的 [wings-journal](../../../packages/wings-journal/src/lib.wings) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](../../../examples/agent/src/history.wings)只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。
+会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](../../../examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。[项目清单](../../../examples/agent/wings.json)固定了三个库的提交和 SHA-256，随附归档可离线构建。
 
 - `pending` 表示请求仍占用通道。`missing` 表示会话没有该请求的记录。
 - `uncertain` 表示恢复时只找到意图，没有结果。上游可能已经执行，应先核对再决定是否使用新 ID。超时、取消和失败也不能撤销外部副作用。重试这些 ID 会返回 `timed_out`、`cancelled` 或 `failed`，不会重发。

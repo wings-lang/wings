@@ -1,4 +1,5 @@
 import "@journal" { Replay }
+import "@data" { int_field, str_field }
 
 pub struct Receipt {
   outcome: str,
@@ -6,8 +7,8 @@ pub struct Receipt {
   note_id: int,
 }
 
-pub fn number(doc: json, key: str) -> int => (doc.get(key) ?? json::int(0)).as_int() ?? 0
-pub fn text(doc: json, key: str) -> str => (doc.get(key) ?? json::str("")).as_str() ?? ""
+pub fn number(doc: json, key: str) -> int => int_field(doc, key) ?? 0
+pub fn text(doc: json, key: str) -> str => str_field(doc, key) ?? ""
 
 pub fn requests(view: json) -> json => view.get("requests") ?? json::object()
 

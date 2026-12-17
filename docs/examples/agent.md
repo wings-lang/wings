@@ -14,7 +14,7 @@ Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal f
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings build-app examples/agent -o target/agent
+target/debug/wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 Stop the VM, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
 
-The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. The vendored [wings-journal](../../packages/wings-journal/src/lib.wings) library encodes conditional writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](../../examples/agent/src/history.wings) applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
+The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. [wings-journal](https://github.com/wings-lang/wings-journal) encodes conditional writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](../../examples/agent/src/history.wings) reads typed fields with [wings-json](https://github.com/wings-lang/wings-json) and applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes. The [manifest](../../examples/agent/wings.json) pins all three libraries by commit and SHA-256. Their archives are included for offline builds.
 
 - `pending` means the request still occupies a lane. `missing` means the session has no record of it.
 - `uncertain` means recovery found an intent without an outcome. The upstream may have committed. Reconcile there before issuing a fresh ID. Timeouts, cancellations and failures also do not undo external effects. Retrying their IDs returns `timed_out`, `cancelled` or `failed` without resending.
