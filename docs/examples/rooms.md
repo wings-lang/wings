@@ -53,7 +53,7 @@ Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body
 To split the registry by room ID, use two entries and two local workers:
 
 ```sh
-target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
+wings-vm serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
   --entry-instances 2 --http-partition first-int --actors 512 \
   --http-route rooms:Room:join,leave,members --route-messages 128
 ```

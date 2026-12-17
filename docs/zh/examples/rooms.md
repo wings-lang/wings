@@ -53,7 +53,7 @@ post rooms/1/members '[]'
 要按房间号拆分目录，可启动两个入口和两个 local worker：
 
 ```sh
-target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
+wings-vm serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
   --entry-instances 2 --http-partition first-int --actors 512 \
   --http-route rooms:Room:join,leave,members --route-messages 128
 ```
