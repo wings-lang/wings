@@ -144,12 +144,12 @@ pub(super) fn rollback_failed_start(shared: &Shared, index: usize, claim: Claim)
     // preparation path rejects it — so retrying the claim would loop forever.
     // Retire the actor like any other failed execution instead of re-enqueue.
     let image_failed = claim.image.is_failed();
+    actor.mailbox.restore(claim.message);
     {
         let mut exec = actor.mailbox.exec_lock();
         exec.set_owner(None);
         exec.image = Some(claim.image);
     }
-    actor.mailbox.restore(claim.message);
     let mut closed_termination = if closed {
         actor.termination.take()
     } else {

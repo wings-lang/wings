@@ -38,7 +38,7 @@ pub(super) fn poll_pending_requests(
                 continue;
             }
             Ok(true) => match protocol.http {
-                false => conn.write_buf.extend_from_slice(&bufs.out),
+                false => conn.queue_bytes(&[], &bufs.out),
                 true => {
                     conn.queue_http_json(200, "OK", &bufs.out, pending.http_close);
                 }

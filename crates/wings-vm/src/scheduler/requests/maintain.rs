@@ -47,7 +47,12 @@ impl State {
                 }
             }
             let ready = candidates.len();
-            inner.pop_due_deadlines(now_ns, &mut candidates);
+            for _ in 0..super::EXPIRY_BATCH {
+                let Some(index) = inner.pop_due_deadline(now_ns) else {
+                    break;
+                };
+                candidates.push(index);
+            }
             for &local_idx in &candidates[ready..] {
                 if let Some(pending) = inner.slots[local_idx].pending.as_mut() {
                     if RequestShardInner::is_armed(pending) && now >= pending.deadline {

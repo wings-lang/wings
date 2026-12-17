@@ -53,11 +53,7 @@ impl Shared {
             }
             (
                 actor.account().clone(),
-                actor
-                    .capability_grant
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_default(),
+                actor.capability_grant.clone(),
                 actor.mailbox.inner.cancellation.clone(),
                 handler_id,
             )
@@ -67,11 +63,11 @@ impl Shared {
         if payload.len() > crate::MAX_HOSTCALL_PAYLOAD_BYTES {
             return Err(io_denied(crate::HostcallError::PayloadTooLarge));
         }
-        if !grant.allows(capability) {
+        let Some(grant) = grant.filter(|grant| grant.allows(capability)) else {
             return Err(io_denied(crate::HostcallError::Unauthorized(
                 capability.to_string(),
             )));
-        }
+        };
         let Some(deadline) = Instant::now().checked_add(timeout) else {
             return Err(io_denied(crate::HostcallError::Timeout));
         };

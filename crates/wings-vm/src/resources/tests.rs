@@ -229,14 +229,17 @@ fn accounted_root_forces_legacy_child_paths_to_reserve_parent_metadata() {
 
 #[test]
 fn accounted_root_and_gate_survive_only_until_the_last_cross_thread_child_ticket() {
-    let vm = ResourceAccount::vm_accounted(bytes(4096)).unwrap();
-    let bootstrap = vm.used().bytes;
+    let bootstrap = ResourceAccount::vm_accounted(bytes(4096))
+        .unwrap()
+        .used()
+        .bytes;
+    let before = bytes(bootstrap + tenant_node_bytes() + node_bytes() + 7);
+    let vm = ResourceAccount::vm_accounted(before).unwrap();
     let root = Arc::downgrade(&vm.node);
     let gate = Arc::downgrade(&vm.node.gate);
     let tenant = vm.tenant(bytes(1024)).unwrap();
     let process = tenant.process(bytes(7)).unwrap();
     let ticket = process.reserve(bytes(7)).unwrap();
-    let before = bytes(bootstrap + tenant_node_bytes() + node_bytes() + 7);
     assert_eq!(vm.used(), before);
     drop((vm, tenant, process));
     assert_eq!(

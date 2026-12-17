@@ -509,7 +509,7 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
 
     // Fresh output has a full timeout budget; expiry hits exactly at the
     // socket I/O timeout measured from first queueing or last progress.
-    conn.write_buf.extend_from_slice(b"abc");
+    conn.queue_bytes(&[], b"abc");
     conn.write_progress_at = Some(t0);
     assert!(!conn.write_stall_expired(t0));
     assert!(!conn.write_stall_expired(t0 + SOCKET_IO_TIMEOUT - Duration::from_millis(1)));
@@ -526,7 +526,10 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
 
     // Output beyond the hard cap closes the connection even when the client
     // drains eagerly: unbounded single replies cannot accumulate.
-    conn.write_buf = vec![0u8; MAX_REACTOR_WRITE_BUF_BYTES + 1];
+    let capacity = conn.write_buf.capacity();
+    conn.queue_http_json(200, "OK", &vec![0u8; MAX_REACTOR_WRITE_BUF_BYTES], false);
+    assert_eq!(conn.write_buf.capacity(), capacity);
+    assert!(conn.write_buf.is_empty());
     assert!(!conn.flush_write());
     drop(conn);
     drop((client, listener, tenant));

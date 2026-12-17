@@ -9,6 +9,7 @@
 //! are rejected since the language has no wider numeric type.
 
 use super::format::format_f64;
+use super::json_index::{JsonWork, ObjectKeys};
 
 pub(crate) const MAX_JSON_DEPTH: usize = 32;
 pub(crate) const MAX_JSON_BYTES: usize = 65536;
@@ -41,31 +42,47 @@ pub(crate) fn kind(text: &[u8]) -> JsonKind {
     }
 }
 
-pub(crate) struct Parser<'a> {
+pub(super) struct Parser<'a, 'ctx> {
     input: &'a [u8],
     pos: usize,
     out: Vec<u8>,
     depth: usize,
+    next_poll: usize,
+    work: &'a mut JsonWork<'ctx>,
 }
 
-impl<'a> Parser<'a> {
-    pub(crate) fn new(input: &'a [u8]) -> Self {
+impl<'a, 'ctx> Parser<'a, 'ctx> {
+    pub(super) fn new(input: &'a [u8], work: &'a mut JsonWork<'ctx>) -> Self {
         Self {
             input,
             pos: 0,
             out: Vec::new(),
             depth: 0,
+            next_poll: 0,
+            work,
         }
     }
 
-    fn ws(&mut self) {
+    #[inline]
+    fn poll(&mut self) -> Result<(), ()> {
+        if self.pos >= self.next_poll {
+            self.work.checkpoint()?;
+            self.next_poll = self.pos + 256;
+        }
+        Ok(())
+    }
+
+    fn ws(&mut self) -> Result<(), ()> {
+        self.poll()?;
         while self
             .input
             .get(self.pos)
             .is_some_and(|ch| matches!(ch, b' ' | b'\t' | b'\n' | b'\r'))
         {
             self.pos += 1;
+            self.poll()?;
         }
+        Ok(())
     }
 
     fn peek(&self) -> Option<u8> {
@@ -90,21 +107,21 @@ impl<'a> Parser<'a> {
     }
 
     fn value(&mut self) -> Result<(), ()> {
-        self.ws();
+        self.ws()?;
         match self.peek().ok_or(())? {
             b'n' => self.literal(b"null"),
             b't' => self.literal(b"true"),
             b'f' => self.literal(b"false"),
             b'"' => {
                 let raw = self.string_literal()?;
-                escape_into(&mut self.out, &raw);
+                escape_into(&mut self.out, &raw, self.work)?;
                 Ok(())
             }
             b'[' => {
                 self.enter()?;
                 self.pos += 1;
                 self.out.push(b'[');
-                self.ws();
+                self.ws()?;
                 if self.peek() == Some(b']') {
                     self.pos += 1;
                     self.out.push(b']');
@@ -113,7 +130,7 @@ impl<'a> Parser<'a> {
                 }
                 loop {
                     self.value()?;
-                    self.ws();
+                    self.ws()?;
                     match self.peek().ok_or(())? {
                         b',' => {
                             self.pos += 1;
@@ -133,43 +150,38 @@ impl<'a> Parser<'a> {
                 self.enter()?;
                 self.pos += 1;
                 self.out.push(b'{');
-                self.ws();
+                self.ws()?;
                 if self.peek() == Some(b'}') {
                     self.pos += 1;
                     self.out.push(b'}');
                     self.depth -= 1;
                     return Ok(());
                 }
-                let mut keys: Vec<Vec<u8>> = Vec::new();
+                let mut keys = ObjectKeys::default();
                 let mut first = true;
                 loop {
+                    let before = self.out.len();
                     if !first {
                         self.out.push(b',');
                     }
                     first = false;
-                    self.ws();
+                    self.ws()?;
                     if self.peek() != Some(b'"') {
                         return Err(());
                     }
                     let key = self.string_literal()?;
-                    if keys.contains(&key) {
-                        // Duplicate keys keep their first occurrence: drop the
-                        // separator comma emitted for this pair and skip the
-                        // key/value entirely. A duplicate implies an earlier
-                        // pair exists, so the comma is always present.
-                        self.out.truncate(self.out.len() - 1);
-                        self.ws();
-                        self.expect(b':')?;
-                        self.skip_value()?;
-                    } else {
-                        keys.push(key.clone());
-                        escape_into(&mut self.out, &key);
-                        self.ws();
-                        self.expect(b':')?;
+                    let start = self.out.len();
+                    escape_into(&mut self.out, &key, self.work)?;
+                    self.ws()?;
+                    self.expect(b':')?;
+                    if keys.insert(&self.out, start, self.work)? {
                         self.out.push(b':');
                         self.value()?;
+                    } else {
+                        self.value()?;
+                        self.out.truncate(before);
                     }
-                    self.ws();
+                    self.ws()?;
                     match self.peek().ok_or(())? {
                         b',' => {
                             self.pos += 1;
@@ -186,15 +198,6 @@ impl<'a> Parser<'a> {
             }
             _ => self.number(),
         }
-    }
-
-    /// Skips one value without emitting, reusing the validation machinery by
-    /// parsing into a scratch buffer that is discarded.
-    fn skip_value(&mut self) -> Result<(), ()> {
-        let saved = std::mem::take(&mut self.out);
-        let result = self.value();
-        self.out = saved;
-        result
     }
 
     fn literal(&mut self, text: &[u8]) -> Result<(), ()> {
@@ -218,6 +221,7 @@ impl<'a> Parser<'a> {
         self.expect(b'"')?;
         let mut raw = Vec::new();
         loop {
+            self.poll()?;
             let byte = self.peek().ok_or(())?;
             self.pos += 1;
             match byte {
@@ -312,6 +316,7 @@ impl<'a> Parser<'a> {
             b'0' => self.pos += 1,
             b'1'..=b'9' => {
                 while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    self.poll()?;
                     self.pos += 1;
                 }
             }
@@ -325,6 +330,7 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
             while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                self.poll()?;
                 self.pos += 1;
             }
         }
@@ -338,6 +344,7 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
             while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                self.poll()?;
                 self.pos += 1;
             }
         }
@@ -371,8 +378,23 @@ fn utf8_width(first: u8) -> Option<usize> {
 }
 
 /// Escapes raw bytes into a minimal JSON string literal appended to `out`.
-pub(crate) fn escape_into(out: &mut Vec<u8>, raw: &[u8]) {
+pub(super) fn escape_into(
+    out: &mut Vec<u8>,
+    raw: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<(), ()> {
     out.push(b'"');
+    for (index, chunk) in raw.chunks(256).enumerate() {
+        if index != 0 {
+            work.checkpoint()?;
+        }
+        escape_chunk(out, chunk);
+    }
+    out.push(b'"');
+    Ok(())
+}
+
+fn escape_chunk(out: &mut Vec<u8>, raw: &[u8]) {
     for &byte in raw {
         match byte {
             b'"' => out.extend_from_slice(b"\\\""),
@@ -390,24 +412,19 @@ pub(crate) fn escape_into(out: &mut Vec<u8>, raw: &[u8]) {
             _ => out.push(byte),
         }
     }
-    out.push(b'"');
 }
 
 /// Validates and canonicalizes a JSON document. Returns `Err(())` for invalid
 /// JSON, documents nested deeper than 32 levels, non-finite numbers, or output
 /// beyond the 64 KiB string ceiling.
-pub(crate) fn canonicalize(input: &[u8]) -> Result<Vec<u8>, ()> {
+pub(super) fn canonicalize(input: &[u8], work: &mut JsonWork<'_>) -> Result<Vec<u8>, ()> {
     if input.len() > MAX_JSON_BYTES {
         return Err(());
     }
-    let mut parser = Parser {
-        input,
-        pos: 0,
-        out: Vec::with_capacity(input.len()),
-        depth: 0,
-    };
+    let mut parser = Parser::new(input, work);
+    parser.out = Vec::with_capacity(input.len());
     parser.value()?;
-    parser.ws();
+    parser.ws()?;
     if parser.pos != input.len() || parser.out.len() > MAX_JSON_BYTES {
         return Err(());
     }

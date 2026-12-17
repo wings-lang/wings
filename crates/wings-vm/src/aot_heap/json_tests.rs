@@ -1,9 +1,40 @@
 use super::json_codec::JsonKind;
-use super::json_codec::{MAX_JSON_DEPTH, canonicalize, kind};
-use super::json_query::{
-    array_item, array_push, as_bool, as_float, as_int, decode_string, entry_count, keys,
-    object_get, object_set, render_float, render_int,
-};
+use super::json_codec::{MAX_JSON_DEPTH, kind};
+use super::json_index::JsonWork;
+use super::json_query::{as_bool, as_float, as_int, render_float, render_int};
+use super::{json_codec, json_query};
+
+fn canonicalize(text: &[u8]) -> Result<Vec<u8>, ()> {
+    json_codec::canonicalize(text, &mut JsonWork::default())
+}
+
+fn object_get<'a>(text: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    json_query::object_get(text, key, &mut JsonWork::default())
+}
+
+fn array_item(text: &[u8], index: usize) -> Option<&[u8]> {
+    json_query::array_item(text, index, &mut JsonWork::default())
+}
+
+fn object_set(text: &[u8], key: &[u8], value: &[u8]) -> Result<Vec<u8>, ()> {
+    json_query::object_set(text, key, value, &mut JsonWork::default())
+}
+
+fn array_push(text: &[u8], value: &[u8]) -> Result<Vec<u8>, ()> {
+    json_query::array_push(text, value, &mut JsonWork::default())
+}
+
+fn entry_count(text: &[u8]) -> usize {
+    json_query::entry_count(text, &mut JsonWork::default())
+}
+
+fn keys(text: &[u8]) -> Vec<Vec<u8>> {
+    json_query::keys(text, &mut JsonWork::default())
+}
+
+fn decode_string(text: &[u8]) -> Option<Vec<u8>> {
+    json_query::decode_string(text, &mut JsonWork::default())
+}
 
 fn canon(input: &str) -> String {
     String::from_utf8(canonicalize(input.as_bytes()).expect("valid json")).unwrap()
@@ -114,6 +145,24 @@ fn canonicalize_duplicate_keys_first_wins() {
     assert_eq!(canon("{\"a\":1,\"a\":2}"), "{\"a\":1}");
     assert_eq!(canon("{\"a\":1,\"b\":2,\"a\":3}"), "{\"a\":1,\"b\":2}");
     assert_eq!(canon("{\"a\":{\"x\":1},\"a\":null}"), "{\"a\":{\"x\":1}}");
+}
+
+#[test]
+fn wide_keys_keep_first_decoded_occurrence_and_validate_duplicates() {
+    let fields = (0..2048)
+        .map(|index| format!(r#""k{index:04}":{index}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let input = format!(r#"{{{fields},"\u006b0000":{{"nested":[1,2]}},"k2047":-1}}"#);
+    assert_eq!(canon(&input), format!("{{{fields}}}"));
+    assert!(canonicalize(input.replace("[1,2]", "[1,]").as_bytes()).is_err());
+    let escaped = br#"{"a\nb":1,"a\\nb":2}"#;
+    assert_eq!(object_get(escaped, b"a\nb"), Some(&b"1"[..]));
+    assert_eq!(object_get(escaped, br"a\nb"), Some(&b"2"[..]));
+    assert_eq!(
+        object_set(escaped, br"a\nb", b"3").unwrap(),
+        br#"{"a\nb":1,"a\\nb":3}"#
+    );
 }
 
 #[test]

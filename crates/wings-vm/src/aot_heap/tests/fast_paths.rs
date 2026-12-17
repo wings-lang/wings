@@ -24,6 +24,50 @@ fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
     );
 }
 #[test]
+fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
+    use wings_abi::{HEAP_JSON_KEYS, HEAP_JSON_LEN, HEAP_JSON_PARSE, STATUS_BUDGET_EXHAUSTED};
+
+    let (_, mut heap) = named_fixture(&[]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    let text = format!(r#"{{"first":"{}","second":2}}"#, "a".repeat(4096));
+    let input = unsafe { strings::allocate_short_string(&mut context, text.as_bytes()) }.unwrap();
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: &input,
+        count: 1,
+    };
+    context.roots = &frame;
+    for (operation, arguments) in [
+        (HEAP_JSON_LEN, [input as i64, 0, 0]),
+        (HEAP_JSON_PARSE, [0, input as i64, 0]),
+    ] {
+        context.slice_remaining = 1;
+        context.remaining_steps = 2;
+        let result = unsafe { json_ops::json_call(&mut context, operation, arguments) };
+        assert_eq!(result, Err(STATUS_BUDGET_EXHAUSTED));
+        assert_eq!(context.remaining_steps, 0);
+        assert!(std::ptr::eq(context.roots, &frame));
+    }
+    context.remaining_steps = 4096;
+    let encoded =
+        unsafe { json_ops::json_call(&mut context, HEAP_JSON_KEYS, [input as i64, 0, 0]) }.unwrap();
+    assert!(std::ptr::eq(context.roots, &frame));
+    let mut list = heap.heap.import_reference(encoded).unwrap();
+    for expected in ["first", "second"] {
+        let RecordValue::Ref(key) = heap.heap.get(list, 0).unwrap() else {
+            panic!("missing key")
+        };
+        assert_eq!(heap.heap.string_bytes(key).unwrap(), expected.as_bytes());
+        let RecordValue::Ref(next) = heap.heap.get(list, 1).unwrap() else {
+            panic!("missing tail")
+        };
+        list = next;
+    }
+}
+
+#[test]
 fn json_payload_survives_collection_between_text_and_optional_record() {
     use wings_abi::{HEAP_JSON_PARSE, RecordSchema, ValueType};
 

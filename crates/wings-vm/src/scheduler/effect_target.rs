@@ -36,9 +36,8 @@ impl Shared {
                 actor.account().clone(),
                 actor
                     .capability_grant
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_default(),
+                    .clone()
+                    .ok_or(wings_abi::STATUS_HOSTCALL_REJECTED)?,
                 actor.mailbox.inner.cancellation.clone(),
             )
         };
