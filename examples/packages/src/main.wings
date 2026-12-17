@@ -1,0 +1,23 @@
+import "@web" { Principal, permits, arguments, response }
+import "@journal" { load, append, replay }
+
+actor Main {
+  on web -> bool {
+    let owned = json::object().set("edit", json::bool(true))
+    let user = Principal("alice", 123, owned)
+    if !permits(user, "edit", 122) || permits(user, "edit", 123) || permits(user, "admin", 100) { return false }
+    let payload = response(201, json::str("ok"))
+    let args = arguments(payload, ["data", "status"]) else { return false }
+    args == json::array([json::str("ok"), json::int(201)]) && arguments(payload, ["unknown"]) == null
+  }
+
+  on journal -> bool {
+    let initial = json::object()
+    let first = replay(b"{\"snapshot\":null,\"events\":[],\"revision\":0}", initial) else { return false }
+    if first.revision != 0 || first.snapshot != initial { return false }
+    if replay(b"{\"snapshot\":null,\"events\":[],\"revision\":5}", initial) != null { return false }
+    let packet = json::parse(append(9, 4, initial, json::int(5), 4).to_str()) else { return false }
+    let expected = packet.get("expected") else { return false }
+    load(9).to_str() == "{\"stream\":9}" && packet.get("snapshot") != null && expected == json::int(4)
+  }
+}

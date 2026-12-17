@@ -122,6 +122,12 @@ def verify_native(compiler, vm, parent):
 
 
 def verify_executable(compiler, parent):
+    checks = ["web", "journal"]
+    messages = "".join(json.dumps({"message": name, "args": []}) + "\n" for name in checks)
+    result = aot.command([compiler, "run", aot.ROOT / "examples/packages"], messages)
+    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": True}] * len(checks):
+        raise ValueError(f"package checks {checks} failed: {result.stdout}")
+
     project = parent / "sample api"
     aot.command([compiler, "init", project, "--template", "api"])
     result = aot.command([compiler, "run", project, "--", "--workers", "1"], '{"message":"add","args":[20,22]}\n')

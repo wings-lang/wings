@@ -112,7 +112,7 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             seeds.update(owners)
         elif filename in {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"} or filename.startswith(".cargo/"):
             seeds.update(graph)
-        elif filename.startswith("examples/"):
+        elif filename.startswith(("examples/", "packages/")):
             seeds.update({"wings-compile", "wings-vm"} & graph.keys())
             smoke = True
         elif filename.startswith(("scripts/", ".github/workflows/", ".githooks/")) or filename == "AGENTS.md":
@@ -159,7 +159,7 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             option for example in targets for option in ("--example", example)
         ]]
     if smoke:
-        add("aot-smoke", "command", [*directories.values(), "examples/"], [
+        add("aot-smoke", "command", [*directories.values(), "examples/", "packages/"], [
             ["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-compile", "-p", "wings-vm",
              "--bins", "--example", "mvp_runtime", "--example", "wings_runtime"],
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
