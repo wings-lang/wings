@@ -15,9 +15,9 @@ static const char reply[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r
                             "Content-Length: 12\r\nConnection: keep-alive\r\n\r\n{\"reply\":0}\n";
 static uint64_t histogram[LAST_BUCKET + 1];
 
-static uint64_t now_ns(void) {
+static uint64_t clock_ns(clockid_t source) {
     struct timespec stamp;
-    if (clock_gettime(CLOCK_MONOTONIC, &stamp)) exit(1);
+    if (clock_gettime(source, &stamp)) exit(1);
     return (uint64_t)stamp.tv_sec * 1000000000 + stamp.tv_nsec;
 }
 
@@ -29,19 +29,21 @@ static int percentile(uint64_t rank) {
     return LAST_BUCKET;
 }
 
-static int run(const int *pool, int count, int seconds, int report) {
+static int run(const int *pool, int count, clockid_t server, int seconds, int report) {
     struct pollfd lanes[CONCURRENCY];
     uint64_t started[CONCURRENCY];
     size_t received[CONCURRENCY] = {0};
     int cursor[CONCURRENCY];
     int active = CONCURRENCY;
     uint64_t completed = 0;
-    const uint64_t start = now_ns();
+    const uint64_t server_start = clock_ns(server);
+    const uint64_t client_start = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+    const uint64_t start = clock_ns(CLOCK_MONOTONIC);
     const uint64_t deadline = start + (uint64_t)seconds * 1000000000;
     for (int lane = 0; lane < CONCURRENCY; ++lane) {
         cursor[lane] = lane;
         lanes[lane] = (struct pollfd){.fd = pool[lane], .events = POLLIN};
-        started[lane] = now_ns();
+        started[lane] = clock_ns(CLOCK_MONOTONIC);
         if (send(pool[lane], request, sizeof(request) - 1, MSG_NOSIGNAL) != sizeof(request) - 1) return 1;
     }
     while (active) {
@@ -58,7 +60,7 @@ static int run(const int *pool, int count, int seconds, int report) {
                 memcmp(data, reply + received[lane], (size_t)size)) return 1;
             received[lane] += (size_t)size;
             if (received[lane] != sizeof(reply) - 1) continue;
-            uint64_t now = now_ns();
+            uint64_t now = clock_ns(CLOCK_MONOTONIC);
             uint64_t latency = (now - started[lane] + 999) / 1000;
             if (report) ++histogram[latency < LAST_BUCKET ? latency : LAST_BUCKET];
             ++completed;
@@ -70,31 +72,37 @@ static int run(const int *pool, int count, int seconds, int report) {
             received[lane] = 0;
             cursor[lane] = (cursor[lane] + CONCURRENCY) % count;
             item->fd = pool[cursor[lane]];
-            started[lane] = now_ns();
+            started[lane] = clock_ns(CLOCK_MONOTONIC);
             if (send(item->fd, request, sizeof(request) - 1, MSG_NOSIGNAL) != sizeof(request) - 1) return 1;
         }
     }
-    double elapsed = (now_ns() - start) / 1e9;
+    double elapsed = (clock_ns(CLOCK_MONOTONIC) - start) / 1e9;
     if (report) {
-        printf("{\"phase\":\"concurrent_get\",\"concurrency\":%d,\"pool\":%d,\"requests\":%" PRIu64
-               ",\"qps\":%.1f,\"p99_us\":%d,\"p999_us\":%d}\n",
+        double server_cpu = (clock_ns(server) - server_start) / 1e3 / completed;
+        double client_cpu = (clock_ns(CLOCK_PROCESS_CPUTIME_ID) - client_start) / 1e3 / completed;
+        printf("{\"concurrency\":%d,\"pool\":%d,\"requests\":%" PRIu64
+               ",\"qps\":%.1f,\"server_cpu_us\":%.3f,\"client_cpu_us\":%.3f,\"p99_us\":%d,\"p999_us\":%d}\n",
                CONCURRENCY, count, completed, completed / elapsed,
+               server_cpu, client_cpu,
                percentile((completed * 99 + 99) / 100), percentile((completed * 999 + 999) / 1000));
     }
     return 0;
 }
 
 int main(int argc, char **argv) {
-    int count = argc - 1;
+    int count = argc - 2;
     if (count < CONCURRENCY || count > MAX_POOL || count % CONCURRENCY) return 2;
+    char *end;
+    long pid = strtol(argv[1], &end, 10);
+    clockid_t server;
+    if (*end || pid <= 0 || pid > INT32_MAX || clock_getcpuclockid((pid_t)pid, &server)) return 2;
     int pool[MAX_POOL];
     for (int index = 0; index < count; ++index) {
-        char *end;
-        long fd = strtol(argv[index + 1], &end, 10);
+        long fd = strtol(argv[index + 2], &end, 10);
         if (*end || fd < 3 || fd >= 1048576) return 2;
         pool[index] = (int)fd;
     }
-    if (run(pool, count, 1, 0) || run(pool, count, 5, 1)) {
+    if (run(pool, count, server, 1, 0) || run(pool, count, server, 5, 1)) {
         fputs("keep-alive load: failed I/O, timeout or invalid HTTP Counter response\n", stderr);
         return 1;
     }

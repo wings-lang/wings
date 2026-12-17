@@ -104,12 +104,19 @@ def measure(child, count, idle, clients, group, load_client):
     print(json.dumps(dict(phase='serial_get', requests=len(latencies),
                           p99_us=latencies[len(latencies) * 99 // 100] / 1000)), flush=True)
     if load_client:
-        for pool in (64, 4096):
-            if len(clients) < pool:
-                continue
-            descriptors = tuple(client.fileno() for client in clients[:pool])
-            subprocess.run([load_client.resolve(), *map(str, descriptors)], pass_fds=descriptors,
-                           check=True, timeout=18)
+        pools = [(0, 64)]
+        if count >= 4096:
+            pools.append((0, 4096))
+        if count >= 8192:
+            pools.append((count - 4096, 4096))
+        ehash = Path('/proc/sys/net/ipv4/tcp_ehash_entries')
+        entries = int(ehash.read_text()) if ehash.is_file() else None
+        for first, pool in pools:
+            descriptors = tuple(client.fileno() for client in clients[first:first + pool])
+            result = subprocess.run([load_client.resolve(), str(child.pid), *map(str, descriptors)],
+                                    pass_fds=descriptors, stdout=subprocess.PIPE, check=True, timeout=18)
+            print(json.dumps(dict(phase='concurrent_get', first=first, tcp_ehash_entries=entries,
+                                  **json.loads(result.stdout))), flush=True)
         sample('loaded')
     for index, client in enumerate(clients):
         if request(client, increment=index == 0) != 1:
