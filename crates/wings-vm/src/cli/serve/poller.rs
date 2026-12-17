@@ -68,8 +68,9 @@ mod imp {
             self.push_change(fd, libc::EVFILT_READ, libc::EV_ADD, token);
         }
 
-        pub(in crate::cli::serve) fn register_conn(&mut self, fd: RawFd, token: usize) {
+        pub(in crate::cli::serve) fn register_conn(&mut self, fd: RawFd, token: usize) -> bool {
             self.push_change(fd, libc::EVFILT_READ, libc::EV_ADD, token);
+            true
         }
 
         pub(in crate::cli::serve) fn update_conn(
@@ -147,9 +148,7 @@ mod imp {
                 return;
             }
             for ev in &self.raw_events[..ready as usize] {
-                if (ev.flags & libc::EV_ERROR) != 0 {
-                    continue;
-                }
+                let error = (ev.flags & libc::EV_ERROR) != 0;
                 let readable = ev.filter == libc::EVFILT_READ;
                 let writable = ev.filter == libc::EVFILT_WRITE;
                 if readable || writable {
@@ -157,7 +156,7 @@ mod imp {
                         token: ev.udata as usize,
                         readable,
                         writable,
-                        error: false,
+                        error,
                     });
                 }
             }
@@ -207,9 +206,9 @@ mod imp {
             self.ctl(libc::EPOLL_CTL_ADD, fd, libc::EPOLLIN as u32, token);
         }
 
-        pub(in crate::cli::serve) fn register_conn(&mut self, fd: RawFd, token: usize) {
+        pub(in crate::cli::serve) fn register_conn(&mut self, fd: RawFd, token: usize) -> bool {
             let mask = (libc::EPOLLIN | libc::EPOLLRDHUP) as u32;
-            self.ctl(libc::EPOLL_CTL_ADD, fd, mask, token);
+            self.ctl(libc::EPOLL_CTL_ADD, fd, mask, token)
         }
 
         pub(in crate::cli::serve) fn update_conn(
@@ -280,14 +279,12 @@ mod imp {
         }
 
         #[inline]
-        fn ctl(&self, op: libc::c_int, fd: RawFd, events: u32, token: usize) {
+        fn ctl(&self, op: libc::c_int, fd: RawFd, events: u32, token: usize) -> bool {
             let mut ev = libc::epoll_event {
                 events,
                 u64: token as u64,
             };
-            unsafe {
-                let _ = libc::epoll_ctl(self.epfd.as_raw_fd(), op, fd, &mut ev);
-            }
+            unsafe { libc::epoll_ctl(self.epfd.as_raw_fd(), op, fd, &mut ev) == 0 }
         }
     }
 }

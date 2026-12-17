@@ -1,11 +1,14 @@
-use super::poller::{MAX_BATCH_EVENTS, ReactorPoller, TOKEN_SIGNAL_WAKE};
-use super::reactor::ReactorConn;
+use super::poller::{MAX_BATCH_EVENTS, PollerEvent, ReactorPoller, TOKEN_SIGNAL_WAKE};
+use super::reactor::{IdleConn, ReactorConn};
 use super::*;
+mod pages;
+use pages::Pages;
 
 const SLOT_BITS: u32 = ConnectionLimits::MAX.trailing_zeros();
 const NONE: u32 = u32::MAX;
 const TICK: Duration = Duration::from_millis(250);
 const BUCKETS: usize = 128;
+const HOT_SLOTS: usize = 1024;
 const _: () = assert!(ConnectionLimits::MAX.is_power_of_two() && SLOT_BITS + 32 < usize::BITS);
 const _: () = assert!(SOCKET_IO_TIMEOUT.as_millis() < TICK.as_millis() * BUCKETS as u128);
 
@@ -54,8 +57,14 @@ impl<T> ChargedVec<T> {
     }
 }
 
+enum State {
+    Vacant,
+    Idle(IdleConn),
+    Active(Box<ReactorConn>),
+}
+
 struct Slot {
-    conn: Option<Box<ReactorConn>>,
+    conn: State,
     generation: u32,
     bucket: u32,
     prev: u32,
@@ -63,8 +72,9 @@ struct Slot {
 }
 
 pub(super) struct ConnSlab {
-    slots: ChargedVec<Slot>,
-    free: u32,
+    slots: Pages,
+    recent: [usize; HOT_SLOTS],
+    next_hot: usize,
     active: usize,
     storage: ResourceAccount,
     idle_timeout: Duration,
@@ -76,8 +86,9 @@ pub(super) struct ConnSlab {
 impl ConnSlab {
     pub(super) fn new(storage: &ResourceAccount, idle_timeout: Duration) -> Self {
         Self {
-            slots: ChargedVec::default(),
-            free: NONE,
+            slots: Pages::new(),
+            recent: [0; HOT_SLOTS],
+            next_hot: 0,
             active: 0,
             storage: storage.clone(),
             idle_timeout,
@@ -92,67 +103,123 @@ impl ConnSlab {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.slots.items.len()
+        self.slots.extent()
     }
 
     pub(super) fn register(
         &mut self,
-        mut conn: Box<ReactorConn>,
+        mut conn: IdleConn,
         poller: &mut ReactorPoller,
         protocol: ServeProtocol,
     ) {
-        let slot = if self.free != NONE {
-            let slot = self.free as usize;
-            self.free = self.slots.items[slot].next;
-            slot
-        } else {
-            let slot = self.len();
-            let entry = Slot {
-                conn: None,
-                generation: 1,
-                bucket: 0,
-                prev: NONE,
-                next: NONE,
-            };
-            if slot >= ConnectionLimits::MAX || self.slots.push(&self.storage, entry).is_err() {
-                protocol.write_rejection(&mut conn.stream, b"{\"error\":\"resource_exhausted\"}\n");
-                return;
-            }
-            slot
+        let Some(slot) = self.slots.allocate(&self.storage) else {
+            protocol.write_rejection(&mut conn.stream, b"{\"error\":\"resource_exhausted\"}\n");
+            return;
         };
-        let entry = &mut self.slots.items[slot];
-        poller.register_conn(conn.raw_fd(), token(slot, entry.generation));
+        let entry = &mut self.slots[slot];
+        if !poller.register_conn(conn.stream.as_raw_fd(), token(slot, entry.generation)) {
+            self.slots.release(slot);
+            protocol.write_rejection(&mut conn.stream, b"{\"error\":\"resource_exhausted\"}\n");
+            return;
+        }
         let deadline = conn.last_activity + self.idle_timeout.min(SOCKET_IO_TIMEOUT);
-        entry.conn = Some(conn);
+        entry.conn = State::Idle(conn);
         self.active += 1;
         self.schedule(slot, deadline);
     }
 
     #[inline]
-    pub(super) fn get_mut(&mut self, slot: usize) -> Option<&mut ReactorConn> {
-        self.slots.items.get_mut(slot)?.conn.as_deref_mut()
+    fn lookup(&mut self, event: usize) -> Option<(usize, &mut State)> {
+        let slot = event & (ConnectionLimits::MAX - 1);
+        let entry = self.slots.get_mut(slot)?;
+        if event >= TOKEN_SIGNAL_WAKE || event != token(slot, entry.generation) {
+            return None;
+        }
+        Some((slot, &mut entry.conn))
     }
 
     #[inline]
     pub(super) fn get_mut_by_token(&mut self, event: usize) -> Option<(usize, &mut ReactorConn)> {
-        let slot = event & (ConnectionLimits::MAX - 1);
-        let entry = self.slots.items.get_mut(slot)?;
-        if event >= TOKEN_SIGNAL_WAKE || event != token(slot, entry.generation) {
+        let (slot, State::Active(conn)) = self.lookup(event)? else {
+            return None;
+        };
+        Some((slot, conn))
+    }
+
+    pub(super) fn on_event(
+        &mut self,
+        event: PollerEvent,
+        tenant: &ResourceAccount,
+        protocol: ServeProtocol,
+        poller: &mut ReactorPoller,
+    ) -> Option<(usize, &mut ReactorConn)> {
+        let (slot, state) = self.lookup(event.token)?;
+        if event.error {
+            self.close_slot(slot, poller);
             return None;
         }
-        Some((slot, entry.conn.as_deref_mut()?))
+        if let State::Idle(idle) = state {
+            if !event.readable {
+                return None;
+            }
+            let Ok((account, charge)) = active_account(tenant) else {
+                protocol.write_rejection(&mut idle.stream, b"{\"error\":\"resource_exhausted\"}\n");
+                self.close_slot(slot, poller);
+                return None;
+            };
+            let State::Idle(idle) = std::mem::replace(state, State::Vacant) else {
+                unreachable!()
+            };
+            *state = State::Active(Box::new(ReactorConn::new(idle, account, charge)));
+            let previous = std::mem::replace(&mut self.recent[self.next_hot], event.token);
+            self.next_hot = (self.next_hot + 1) % HOT_SLOTS;
+            if previous != 0 && previous != event.token {
+                if let Some((old, conn)) = self.get_mut_by_token(previous) {
+                    conn.evicted = true;
+                    self.park(old);
+                }
+            }
+        }
+        let State::Active(conn) = &mut self.slots[slot].conn else {
+            return None;
+        };
+        Some((slot, conn))
+    }
+
+    pub(super) fn park(&mut self, slot: usize) {
+        let state = &mut self.slots[slot].conn;
+        if matches!(state, State::Active(conn) if conn.can_park()) {
+            let State::Active(conn) = std::mem::replace(state, State::Vacant) else {
+                unreachable!()
+            };
+            *state = State::Idle(conn.into_idle());
+        }
+    }
+
+    pub(super) fn drain_slot(&mut self, slot: usize, poller: &mut ReactorPoller) {
+        let Some(entry) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let keep = match &mut entry.conn {
+            State::Vacant => return,
+            State::Idle(_) => false,
+            State::Active(conn) if conn.has_write_pending() => conn.flush_write(),
+            State::Active(conn) => conn.pending.is_some(),
+        };
+        if !keep {
+            self.close_slot(slot, poller);
+        }
     }
 
     pub(super) fn close_slot(&mut self, slot: usize, poller: &mut ReactorPoller) {
-        let Some(conn) = self.slots.items[slot].conn.take() else {
-            return;
+        let fd = match &self.slots[slot].conn {
+            State::Vacant => return,
+            State::Idle(conn) => conn.stream.as_raw_fd(),
+            State::Active(conn) => conn.raw_fd(),
         };
-        poller.remove_conn(conn.raw_fd());
+        poller.remove_conn(fd);
         self.unlink(slot);
-        let entry = &mut self.slots.items[slot];
-        entry.generation = entry.generation.wrapping_add(1).max(1);
-        entry.next = self.free;
-        self.free = slot as u32;
+        self.slots.release(slot);
         self.active -= 1;
     }
 
@@ -164,9 +231,9 @@ impl ConnSlab {
         let bucket = (self.cursor + ticks.min((BUCKETS - 1) as u128) as usize) % BUCKETS;
         let next = self.heads[bucket];
         if next != NONE {
-            self.slots.items[next as usize].prev = slot as u32;
+            self.slots[next as usize].prev = slot as u32;
         }
-        let entry = &mut self.slots.items[slot];
+        let entry = &mut self.slots[slot];
         entry.prev = NONE;
         entry.next = next;
         entry.bucket = bucket as u32;
@@ -176,14 +243,14 @@ impl ConnSlab {
     fn unlink(&mut self, slot: usize) {
         let Slot {
             prev, next, bucket, ..
-        } = self.slots.items[slot];
+        } = self.slots[slot];
         if prev == NONE {
             self.heads[bucket as usize] = next;
         } else {
-            self.slots.items[prev as usize].next = next;
+            self.slots[prev as usize].next = next;
         }
         if next != NONE {
-            self.slots.items[next as usize].prev = prev;
+            self.slots[next as usize].prev = prev;
         }
     }
 
@@ -213,10 +280,13 @@ impl ConnSlab {
             budget -= 1;
             let slot = head as usize;
             let idle_timeout = self.idle_timeout;
-            let conn = self
-                .get_mut(slot)
-                .expect("timer linked to vacant connection");
-            let remaining = conn.check_timeout(now, idle_timeout);
+            let remaining = match &mut self.slots[slot].conn {
+                State::Vacant => unreachable!("timer linked to vacant connection"),
+                State::Idle(conn) => (conn.last_activity + idle_timeout)
+                    .saturating_duration_since(now)
+                    .min(SOCKET_IO_TIMEOUT),
+                State::Active(conn) => conn.check_timeout(now, idle_timeout),
+            };
             if remaining.is_zero() {
                 self.close_slot(slot, poller);
             } else {
@@ -228,11 +298,162 @@ impl ConnSlab {
     }
 }
 
+fn active_account(
+    tenant: &ResourceAccount,
+) -> Result<(ResourceAccount, wings_vm::Reservation), String> {
+    let account = tenant.process_accounted(Resources {
+        bytes: CONNECTION_QUOTA_BYTES,
+        ..Resources::default()
+    })?;
+    let charge = account.reserve(Resources {
+        bytes: size_of::<ReactorConn>() as u64,
+        ..Resources::default()
+    })?;
+    Ok((account, charge))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::serve::reactor_pool::ActiveConnTicket;
     use std::sync::{Arc, atomic::AtomicUsize};
+
+    fn readable(token: usize) -> PollerEvent {
+        PollerEvent {
+            token,
+            readable: true,
+            writable: false,
+            error: false,
+        }
+    }
+
+    #[test]
+    fn eviction_preserves_partial_io_and_releases_the_active_account_only_when_idle() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant_accounted(limits).unwrap();
+        let storage = tenant.process_accounted(limits).unwrap();
+        let mut slab = ConnSlab::new(&storage, Duration::from_secs(300));
+        let mut poller = ReactorPoller::new().unwrap();
+        let tickets = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut clients = Vec::new();
+        for _ in 0..3 {
+            clients.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+            let stream = listener.accept().unwrap().0;
+            stream.set_nonblocking(true).unwrap();
+            let ticket = ActiveConnTicket::try_acquire(&tickets, 3).unwrap();
+            slab.register(
+                IdleConn {
+                    stream,
+                    ticket,
+                    last_activity: Instant::now(),
+                },
+                &mut poller,
+                ServeProtocol::TCP,
+            );
+        }
+        let baseline = tenant.used();
+        let first = readable(token(0, 1));
+        let (_, conn) = slab
+            .on_event(first, &tenant, ServeProtocol::TCP, &mut poller)
+            .unwrap();
+        assert!(conn.append_input(b"partial", 32));
+        let active = tenant.used();
+        assert!(active.bytes > baseline.bytes);
+        slab.next_hot = 0;
+        slab.on_event(
+            readable(token(1, 2)),
+            &tenant,
+            ServeProtocol::TCP,
+            &mut poller,
+        )
+        .unwrap();
+        let (_, conn) = slab.get_mut_by_token(first.token).unwrap();
+        assert!(conn.evicted);
+        assert_eq!(conn.read_buf, b"partial");
+        conn.advance_read(7);
+        conn.queue_bytes(&[], b"reply");
+        slab.park(0);
+        let (_, conn) = slab.get_mut_by_token(first.token).unwrap();
+        assert!(conn.flush_write());
+        let last = conn.last_activity;
+        slab.park(0);
+        assert!(slab.get_mut_by_token(first.token).is_none());
+        assert!(tenant.used().bytes < active.bytes);
+        let (_, conn) = slab
+            .on_event(first, &tenant, ServeProtocol::TCP, &mut poller)
+            .unwrap();
+        assert_eq!(conn.last_activity, last);
+        assert_eq!(conn.read_buf.capacity() + conn.write_buf.capacity(), 0);
+        assert_eq!(tickets.load(Ordering::Relaxed), 3);
+        for slot in 0..3 {
+            slab.drain_slot(slot, &mut poller);
+        }
+        assert!(slab.is_empty());
+        assert_eq!(tickets.load(Ordering::Relaxed), 0);
+        assert_eq!(tenant.used(), baseline);
+        drop((slab, storage, tenant));
+        assert_eq!(vm.used(), Resources::default());
+    }
+
+    #[test]
+    fn denied_activation_releases_the_connection_ticket_and_account() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant_accounted(limits).unwrap();
+        let storage = tenant.process_accounted(limits).unwrap();
+        let mut slab = ConnSlab::new(&storage, Duration::from_secs(300));
+        let mut poller = ReactorPoller::new().unwrap();
+        let tickets = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let stream = listener.accept().unwrap().0;
+        let ticket = ActiveConnTicket::try_acquire(&tickets, 1).unwrap();
+        slab.register(
+            IdleConn {
+                stream,
+                ticket,
+                last_activity: Instant::now(),
+            },
+            &mut poller,
+            ServeProtocol::TCP,
+        );
+        let baseline = vm.used();
+        let pressure = vm
+            .reserve(Resources {
+                bytes: limits.bytes - baseline.bytes,
+                ..Resources::default()
+            })
+            .unwrap();
+        assert!(
+            slab.on_event(
+                readable(token(0, 1)),
+                &tenant,
+                ServeProtocol::TCP,
+                &mut poller
+            )
+            .is_none()
+        );
+        let mut error = String::new();
+        client.read_to_string(&mut error).unwrap();
+        assert!(error.contains("resource_exhausted"));
+        assert!(slab.is_empty());
+        assert_eq!(tickets.load(Ordering::Relaxed), 0);
+        drop(pressure);
+        assert_eq!(vm.used(), baseline);
+        drop((slab, storage, tenant));
+        assert_eq!(vm.used(), Resources::default());
+    }
 
     #[test]
     fn tokens_cover_all_slots_without_aliasing_generations_or_fixed_events() {
@@ -275,14 +496,11 @@ mod tests {
             let client = TcpStream::connect(addr).unwrap();
             let stream = listener.accept().unwrap().0;
             let ticket = ActiveConnTicket::try_acquire(&tickets, 3).unwrap();
-            let charge = vm
-                .reserve(Resources {
-                    bytes: size_of::<ReactorConn>() as u64,
-                    ..Resources::default()
-                })
-                .unwrap();
-            let mut conn = Box::new(ReactorConn::new(stream, vm.clone(), ticket, charge));
-            conn.last_activity = start;
+            let conn = IdleConn {
+                stream,
+                ticket,
+                last_activity: start,
+            };
             slab.register(conn, poller, ServeProtocol::TCP);
             client
         };
@@ -291,15 +509,21 @@ mod tests {
         let _third = connect(&mut slab, &mut poller);
         slab.close_slot(1, &mut poller);
         let _replacement = connect(&mut slab, &mut poller);
-        assert!(slab.get_mut_by_token(token(1, 1)).is_none());
-        slab.get_mut_by_token(token(1, 2)).unwrap().1.last_activity = start + TICK;
+        assert!(slab.lookup(token(1, 2)).is_none());
+        let (_, State::Idle(conn)) = slab.lookup(token(1, 4)).unwrap() else {
+            panic!()
+        };
+        conn.last_activity = start + TICK;
         let deadline = start + Duration::from_secs(1);
         slab.expire(deadline - Duration::from_millis(1), &mut poller);
         assert_eq!(slab.active, 3);
         assert!(slab.expire_batch(deadline, &mut poller, 1).is_zero());
         assert!(!slab.expire(deadline, &mut poller).is_zero());
         assert_eq!(slab.active, 1);
-        assert!(slab.get_mut_by_token(token(1, 2)).is_some());
+        assert!(matches!(
+            slab.lookup(token(1, 4)),
+            Some((1, State::Idle(_)))
+        ));
         slab.expire(deadline + Duration::from_secs(300), &mut poller);
         assert!(slab.is_empty());
         assert_eq!(tickets.load(Ordering::Relaxed), 0);

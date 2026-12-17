@@ -535,7 +535,12 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
             ..Resources::default()
         })
         .unwrap();
-    let mut conn = ReactorConn::new(server_stream, account, ticket, charge);
+    let idle = super::reactor::IdleConn {
+        stream: server_stream,
+        ticket,
+        last_activity: Instant::now(),
+    };
+    let mut conn = ReactorConn::new(idle, account, charge);
 
     // Nothing pending: never stalls.
     let t0 = Instant::now();

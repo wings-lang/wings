@@ -69,6 +69,9 @@ pub(super) fn poll_pending_requests(
             conn.in_pending_list = false;
             pending_slots.swap_remove(i);
             conn.sync_poller(token, poller);
+            if conn.evicted {
+                slab.park(slot);
+            }
         }
     }
 }
