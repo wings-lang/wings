@@ -123,7 +123,8 @@ impl Index {
             }
             offset = (offset + 1) & mask;
         }
-        Err(work.exhausted())
+        work.exhausted();
+        Err(())
     }
 }
 
