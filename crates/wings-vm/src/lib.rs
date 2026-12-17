@@ -62,6 +62,7 @@ pub use allocator::{
 };
 pub use async_driver::{AsyncDriverConfig, AsyncHostCapability};
 pub use cli::args::Embedded;
+pub use cli::metrics::prometheus;
 pub use detached::DetachedProcess;
 pub use driver::{execute, execute_linked};
 pub use drivers::Drivers;

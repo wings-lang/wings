@@ -10,7 +10,6 @@
 //! delay) sample one event in N without thread-local state, which is costly on
 //! some platforms; rare ones (asks, GC) record every event.
 
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -129,32 +128,6 @@ impl HistogramSnapshot {
             }
         }
         None
-    }
-
-    /// Appends this histogram in Prometheus text format (seconds).
-    pub fn write_prometheus(&self, out: &mut String, name: &str, help: &str) {
-        let _ = writeln!(out, "# HELP {name} {help}");
-        let _ = writeln!(out, "# TYPE {name} histogram");
-        let mut cumulative = 0u64;
-        for (index, count) in self.buckets.iter().enumerate() {
-            cumulative += count;
-            match bucket_bound_ns(index) {
-                Some(bound) => {
-                    let _ = writeln!(
-                        out,
-                        "{name}_bucket{{le=\"{:e}\"}} {cumulative}",
-                        bound as f64 / 1e9
-                    );
-                }
-                None => {
-                    let _ = writeln!(out, "{name}_bucket{{le=\"+Inf\"}} {cumulative}");
-                }
-            }
-        }
-        let _ = writeln!(out, "{name}_sum {:e}", self.sum_ns as f64 / 1e9);
-        let _ = writeln!(out, "{name}_count {}", self.count);
-        let _ = writeln!(out, "# TYPE {name}_max gauge");
-        let _ = writeln!(out, "{name}_max {:e}", self.max_ns as f64 / 1e9);
     }
 }
 

@@ -4,8 +4,16 @@ import "@url" { target, parameter, Parameter }
 import "@data" { project, integer, text }
 import "@time" { utc }
 import "@log" { line, Level }
+import "@metrics" { summary }
 
 actor Main {
+  on metrics -> bool {
+    let snapshot = json::object().set("live_actors", json::int(5)).set("queued_messages", json::int(2))
+    if summary(snapshot) != null { return false }
+    let formatted = summary(snapshot.set("failed_messages", json::int(0)).set("rejected_messages", json::int(1))) else { return false }
+    formatted == "actors=5 queued=2 failed=0 rejected=1"
+  }
+
   on url -> bool {
     let parsed = target("/search?q=a%26b&id=7") else { return false }
     if parsed.path != "/search" { return false }

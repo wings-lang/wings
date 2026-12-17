@@ -256,7 +256,7 @@ pub(super) fn dispatch_http_frame(
     }
     if is_get && path == "/metrics/prometheus" {
         conn.advance_read(total_len);
-        let text = handle.metrics().to_prometheus_text();
+        let text = cli::metrics::prometheus(&handle.metrics());
         conn.queue_http_text(200, "OK", text.as_bytes(), close_conn);
         return true;
     }

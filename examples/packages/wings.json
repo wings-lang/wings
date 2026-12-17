@@ -10,6 +10,7 @@
     "data": { "path": "../../packages/wings-json" },
     "time": { "path": "../../packages/wings-time" },
     "log": { "path": "../../packages/wings-log" },
+    "metrics": { "path": "../../packages/wings-metrics" },
     "journal": { "path": "../../packages/wings-journal" }
   }
 }
