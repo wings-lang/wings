@@ -304,7 +304,7 @@ impl std::ops::Deref for ActorMailbox {
 
 struct Actor {
     mailbox: ActorMailbox,
-    capability_grant: Option<Box<crate::CapabilityGrant>>,
+    capability_grant: Option<Arc<crate::CapabilityGrant>>,
     termination: Option<supervisor::ExitPublisher>,
     charge_bytes: u32,
     stopping: bool,

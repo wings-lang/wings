@@ -15,12 +15,12 @@ impl Shared {
     pub(super) fn module_grant(
         &self,
         module: &ScalarModule,
-    ) -> Result<crate::CapabilityGrant, String> {
+    ) -> Result<Option<crate::CapabilityGrant>, String> {
         let manifest = module.manifest();
-        let mut grant = crate::CapabilityGrant::default();
         if manifest.capabilities.is_empty() {
-            return Ok(grant);
+            return Ok(None);
         }
+        let mut grant = crate::CapabilityGrant::default();
         let policy = self
             .default_capability_grant
             .read()
@@ -51,7 +51,7 @@ impl Shared {
             }
             grant = grant.allow(name);
         }
-        Ok(grant)
+        Ok(Some(grant))
     }
 
     /// Looks up an explicit per-actor spawn policy for `target`, if registered.
@@ -301,7 +301,7 @@ impl Shared {
             Ok::<_, String>((
                 Actor {
                     mailbox: ActorMailbox::new(shared_mailbox),
-                    capability_grant: Some(Box::new(grant)),
+                    capability_grant: grant.map(Arc::new),
                     termination,
                     charge_bytes,
                     stopping: false,
