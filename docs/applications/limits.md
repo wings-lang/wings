@@ -22,6 +22,8 @@ The following flags configure `wings-vm serve`. Actor slots, sockets and request
 
 The connection limit is an admission ceiling, not reserved capacity. Connection slots grow on demand. Actual capacity depends on the process file descriptor limit, kernel socket memory and the shared tenant and VM byte budgets. Leave descriptors for listeners, wake pipes, files and outbound sockets. Raising `--max-connections` alone does not increase any of those budgets.
 
+Each reactor stores sockets in pages of up to 1,024 slots. Empty pages return their slot storage except for the first page, which stays available for reuse. The page directory retains generation counters. New sockets share the charged table; a readable socket needs a separate resource account with a 2 MiB ceiling, not a 2 MiB allocation. If admission fails the reactor attempts to send `resource_exhausted` (HTTP 503) and closes that socket. [Measure keep-alive capacity](../benchmarks/profiling.md) separately from concurrent request throughput.
+
 HTTP bodies and JSON lines are limited to 64 KiB. Multiple entries have separate state. [Keyed HTTP routing](serve.md) selects an entry per request without multiplying the shared actor, request or connection limits.
 
 ## Scheduler limits
