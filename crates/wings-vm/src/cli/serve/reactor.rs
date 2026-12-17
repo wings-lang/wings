@@ -25,6 +25,7 @@ pub(super) const MAX_REACTOR_WRITE_BUF_BYTES: usize = 1 << 20;
 
 #[derive(Default)]
 pub(super) struct ReactorBuffers {
+    pub(super) post_head: Option<http::PostHead>,
     pub(super) json: JsonScratch,
     pub(super) byte_args: Vec<u8>,
     pub(super) out: Vec<u8>,

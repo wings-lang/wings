@@ -35,6 +35,7 @@ pub(super) struct HttpRequestHeaders<'a> {
     host: Option<&'a str>,
     origin: Option<&'a str>,
     content_type: Option<&'a str>,
+    cacheable: bool,
 }
 
 impl HttpRequestHeaders<'_> {
@@ -172,6 +173,7 @@ pub(super) fn scan_http_request_headers<'a>(
     let mut host = None;
     let mut origin = None;
     let mut content_type = None;
+    let mut cacheable = true;
     for line in lines {
         if line.is_empty() {
             break;
@@ -200,6 +202,7 @@ pub(super) fn scan_http_request_headers<'a>(
             }
             host = Some(val);
         } else if name.eq_ignore_ascii_case("origin") {
+            cacheable = false;
             if origin.is_some() {
                 return Err("duplicate Origin header");
             }
@@ -221,6 +224,11 @@ pub(super) fn scan_http_request_headers<'a>(
             }
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err("chunked Transfer-Encoding is not supported; use Content-Length");
+        } else if !name.eq_ignore_ascii_case("accept")
+            && !name.eq_ignore_ascii_case("accept-encoding")
+            && !name.eq_ignore_ascii_case("user-agent")
+        {
+            cacheable = false;
         }
     }
     Ok(HttpRequestHeaders {
@@ -229,7 +237,142 @@ pub(super) fn scan_http_request_headers<'a>(
         host,
         origin,
         content_type,
+        cacheable,
     })
+}
+
+const POST_HEAD_LIMIT: usize = 512;
+const POST_PREFIX: &str = "POST ";
+
+#[derive(Debug)]
+pub(super) struct RequestHead<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub header_end: usize,
+    pub body_len: usize,
+    pub close_conn: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum HeadError {
+    BadRequest(&'static str),
+    Forbidden(&'static str),
+    UnsupportedMediaType(&'static str),
+}
+
+pub(super) struct PostHead {
+    address: SocketAddr,
+    bytes: [u8; POST_HEAD_LIMIT],
+    length: usize,
+    path_end: usize,
+    body_len: usize,
+}
+
+impl PostHead {
+    fn remember(
+        cache: &mut Option<Self>,
+        address: SocketAddr,
+        head: &str,
+        target: &str,
+        headers: &HttpRequestHeaders<'_>,
+    ) {
+        if !headers.cacheable
+            || headers.close_conn
+            || head.len() > POST_HEAD_LIMIT
+            || !head
+                .strip_prefix(POST_PREFIX)
+                .is_some_and(|rest| rest.starts_with(target))
+            || !target.strip_prefix('/').is_some_and(|name| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+        {
+            return;
+        }
+        let cached = cache.get_or_insert_with(|| Self {
+            address,
+            bytes: [0; POST_HEAD_LIMIT],
+            length: 0,
+            path_end: 0,
+            body_len: 0,
+        });
+        cached.address = address;
+        cached.bytes[..head.len()].copy_from_slice(head.as_bytes());
+        cached.length = head.len();
+        cached.path_end = POST_PREFIX.len() + target.len();
+        cached.body_len = headers.content_length;
+    }
+
+    fn lookup<'a>(&self, address: SocketAddr, input: &'a [u8]) -> Option<RequestHead<'a>> {
+        if address != self.address || !input.starts_with(&self.bytes[..self.length]) {
+            return None;
+        }
+        Some(RequestHead {
+            method: "POST",
+            path: std::str::from_utf8(&input[POST_PREFIX.len()..self.path_end]).ok()?,
+            header_end: self.length,
+            body_len: self.body_len,
+            close_conn: false,
+        })
+    }
+}
+
+pub(super) fn parse_request_head<'a>(
+    input: &'a [u8],
+    address: Option<SocketAddr>,
+    cache: &mut Option<PostHead>,
+) -> Result<Option<RequestHead<'a>>, HeadError> {
+    use HeadError::{BadRequest, Forbidden, UnsupportedMediaType};
+
+    if let Some(head) = cache
+        .as_ref()
+        .and_then(|cached| cached.lookup(address?, input))
+    {
+        return Ok(Some(head));
+    }
+    let scan = &input[..input.len().min(MAX_HTTP_HEADERS_BYTES)];
+    let Some(header_end) = scan
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .map(|pos| pos + 4)
+    else {
+        return if input.len() >= MAX_HTTP_HEADERS_BYTES {
+            Err(BadRequest("HTTP headers exceed 8 KiB"))
+        } else {
+            Ok(None)
+        };
+    };
+    let head = std::str::from_utf8(&input[..header_end])
+        .map_err(|_| BadRequest("invalid UTF-8 HTTP headers"))?;
+    let mut lines = head.split("\r\n");
+    let mut parts = lines.next().unwrap_or_default().split_whitespace();
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(BadRequest("malformed HTTP request line"));
+    };
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return Err(BadRequest("malformed HTTP request line"));
+    }
+    let headers = scan_http_request_headers(lines, version == "HTTP/1.0").map_err(BadRequest)?;
+    let address = address.ok_or(BadRequest("missing local socket address"))?;
+    headers.validate_host(version, address).map_err(Forbidden)?;
+    headers.validate_origin().map_err(Forbidden)?;
+    if method == "POST" {
+        headers
+            .validate_rpc_content_type()
+            .map_err(UnsupportedMediaType)?;
+        PostHead::remember(cache, address, head, target, &headers);
+    }
+    Ok(Some(RequestHead {
+        method,
+        path: target.split_once('?').map_or(target, |(path, _)| path),
+        header_end,
+        body_len: headers.content_length,
+        close_conn: headers.close_conn,
+    }))
 }
 
 pub(super) fn write_http_response(
@@ -261,6 +404,85 @@ pub(super) fn write_http_head(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HEAD: &str = "POST /get HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n";
+
+    #[test]
+    fn cached_post_requires_the_same_socket_address_and_complete_head() {
+        let address = "127.0.0.1:8080".parse().unwrap();
+        let mut cache = None;
+        let request = format!("{HEAD}[]{HEAD}xx");
+        let parsed = parse_request_head(request.as_bytes(), Some(address), &mut cache)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.header_end, HEAD.len());
+        let cached = cache.as_ref().unwrap();
+        let hit = cached
+            .lookup(
+                address,
+                &request.as_bytes()[parsed.header_end + parsed.body_len..],
+            )
+            .unwrap();
+        assert_eq!(
+            (hit.path, hit.header_end, hit.body_len),
+            ("/get", HEAD.len(), 2)
+        );
+        for offset in 0..HEAD.len() {
+            let mut changed = HEAD.as_bytes().to_vec();
+            changed[offset] ^= 1;
+            assert!(cached.lookup(address, &changed).is_none());
+        }
+        for end in 0..HEAD.len() {
+            assert!(
+                parse_request_head(&HEAD.as_bytes()[..end], Some(address), &mut cache)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for other in ["127.0.0.1:8081", "127.0.0.2:8080"] {
+            assert!(matches!(
+                parse_request_head(HEAD.as_bytes(), Some(other.parse().unwrap()), &mut cache),
+                Err(HeadError::Forbidden(_))
+            ));
+        }
+        let changed = HEAD
+            .replace("/get", "/inc")
+            .replace("Length: 2", "Length: 3");
+        let parsed = parse_request_head(changed.as_bytes(), Some(address), &mut cache)
+            .unwrap()
+            .unwrap();
+        assert_eq!((parsed.path, parsed.body_len), ("/inc", 3));
+        let invalid = changed.replace("application/json", "text/plain");
+        assert!(matches!(
+            parse_request_head(invalid.as_bytes(), Some(address), &mut cache),
+            Err(HeadError::UnsupportedMediaType(_))
+        ));
+    }
+
+    #[test]
+    fn cached_post_excludes_credentials_extensions_queries_and_close() {
+        let address = Some("127.0.0.1:8080".parse().unwrap());
+        for head in [
+            HEAD.replace("/get", "/get?key=value"),
+            HEAD.replace("Host:", "Cookie: session=abc\r\nHost:"),
+            HEAD.replace("Host:", "Authorization: Bearer abc\r\nHost:"),
+            HEAD.replace("Host:", "Origin: http://127.0.0.1:8080\r\nHost:"),
+            HEAD.replace("Host:", "X-Extra: value\r\nHost:"),
+            HEAD.replace("Host:", "Connection: close\r\nHost:"),
+            HEAD.replace(
+                "Host:",
+                &format!("Accept: {}\r\nHost:", "x".repeat(POST_HEAD_LIMIT)),
+            ),
+        ] {
+            let mut cache = None;
+            assert!(
+                parse_request_head(head.as_bytes(), address, &mut cache)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(cache.is_none());
+        }
+    }
 
     #[test]
     fn scan_http_request_headers_rejects_smuggling_vectors() {
