@@ -59,7 +59,7 @@ def connect(port, index):
         raise
 
 
-def measure(child, count, idle, clients, group):
+def measure(child, count, idle, clients, group, load_client):
     announced = json.loads(child.stdout.readline())['listening']
     if not announced.startswith('http://127.0.0.1:'):
         raise ValueError(announced)
@@ -103,6 +103,14 @@ def measure(child, count, idle, clients, group):
     latencies.sort()
     print(json.dumps(dict(phase='serial_get', requests=len(latencies),
                           p99_us=latencies[len(latencies) * 99 // 100] / 1000)), flush=True)
+    if load_client:
+        for pool in (64, 4096):
+            if len(clients) < pool:
+                continue
+            descriptors = tuple(client.fileno() for client in clients[:pool])
+            subprocess.run([load_client.resolve(), *map(str, descriptors)], pass_fds=descriptors,
+                           check=True, timeout=18)
+        sample('loaded')
     for index, client in enumerate(clients):
         if request(client, increment=index == 0) != 1:
             raise ValueError(f'wrong reuse reply at {index}')
@@ -135,7 +143,10 @@ def main():
     parser.add_argument('--connections', type=int, default=256)
     parser.add_argument('--idle', type=int, default=32)
     parser.add_argument('--workers', type=int, default=1)
+    parser.add_argument('--load-client', type=Path, help='compiled scripts/keepalive_load.c')
     args = parser.parse_args()
+    if args.load_client and args.connections < 64:
+        parser.error('concurrent load requires at least 64 connections')
     if not 1 <= args.connections <= 1000000 or not 1 <= args.idle <= 120 or not 1 <= args.workers <= 16:
         parser.error('expected 1..1000000 connections, 1..120 idle seconds, 1..16 workers')
     if not Path('/proc/self/status').exists() or resource.getrlimit(resource.RLIMIT_NOFILE)[0] < args.connections + 128:
@@ -158,7 +169,7 @@ def main():
     signal.alarm(420 + args.idle)
     with subprocess.Popen(command, stdout=subprocess.PIPE) as child:
         try:
-            measure(child, args.connections, args.idle, clients, group)
+            measure(child, args.connections, args.idle, clients, group, args.load_client)
         except BaseException:
             print(f'probe stopped with {len(clients)} client sockets', flush=True)
             raise
