@@ -439,7 +439,10 @@ impl RunQueues {
                 || exec.queued()
                 || exec.owner().is_some()
             {
-                if exec.owner().is_none() && !exec.queued() && !exec.retired() && !mailbox.is_stopping()
+                if exec.owner().is_none()
+                    && !exec.queued()
+                    && !exec.retired()
+                    && !mailbox.is_stopping()
                 {
                     mailbox.set_active_or_queued(false);
                 }
@@ -494,7 +497,8 @@ impl RunQueues {
     ) -> WakeSignal {
         let mut exec = mailbox.exec_lock();
         assert!(exec.owner().is_none());
-        if failed || self.closed.load(Ordering::Acquire) || exec.retired() || mailbox.is_stopping() {
+        if failed || self.closed.load(Ordering::Acquire) || exec.retired() || mailbox.is_stopping()
+        {
             mailbox.set_active_or_queued(false);
             return WakeSignal::NONE;
         }

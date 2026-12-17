@@ -145,10 +145,7 @@ impl Shared {
                         Ok(false) => Ok(Some(mailbox.clone())),
                         Err((FastPushError::ResourceExhausted, returned)) => Err(Some(returned)),
                         Err((FastPushError::ClosedOrStopped, returned)) => {
-                            returned.discard(
-                                &mailbox.inner.account,
-                                &mailbox.inner.shared.replies,
-                            );
+                            returned.discard(&mailbox.inner.account, &mailbox.inner.shared.replies);
                             Err(None)
                         }
                     }

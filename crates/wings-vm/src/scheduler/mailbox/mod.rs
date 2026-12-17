@@ -102,6 +102,7 @@ pub(super) struct SharedMailboxInner {
     /// Admission is not decided here: it is the owner account's `messages`
     /// quota, charged when the envelope is created.
     pub(super) popped: AtomicUsize,
+    #[allow(clippy::box_collection)]
     pub(super) stash: UnsafeCell<Option<Box<VecDeque<Envelope>>>>,
     pub(super) exec_locked: AtomicBool,
     pub(super) live_execution_locked: AtomicBool,

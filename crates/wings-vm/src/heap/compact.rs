@@ -48,7 +48,7 @@ impl RecordHeap {
         let mut dst_cursor = 0usize;
         let mut moved = false;
 
-        for src_idx in target_cap..old_cap {
+        for (src_idx, remap_slot) in remap.iter_mut().enumerate().take(old_cap).skip(target_cap) {
             if !self.slots[src_idx].occupied {
                 continue;
             }
@@ -78,7 +78,8 @@ impl RecordHeap {
             };
             self.mark_slot_occupied(dst_idx);
             if self.nursery.is_old(src_idx) {
-                self.nursery.promote_word(dst_idx >> 6, 1u64 << (dst_idx & 63));
+                self.nursery
+                    .promote_word(dst_idx >> 6, 1u64 << (dst_idx & 63));
             }
 
             let src_mut = &mut self.slots[src_idx];
@@ -90,7 +91,7 @@ impl RecordHeap {
             self.nursery.clear_old(src_idx >> 6, src_idx & 63);
             self.mark_slot_free(src_idx);
 
-            remap[src_idx] = (u64::from(dst_gen) << 32) | (dst_idx as u64);
+            *remap_slot = (u64::from(dst_gen) << 32) | (dst_idx as u64);
             moved = true;
         }
 
@@ -201,4 +202,3 @@ mod tests {
         assert_eq!(vm.used(), Resources::default());
     }
 }
-

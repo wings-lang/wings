@@ -260,7 +260,11 @@ impl SharedMailbox {
     /// opportunistically move a short run into the private stash so the next
     /// claims touch no shared line at all.
     pub(in crate::scheduler) fn pop_for_claim(&self) -> Envelope {
-        let stashed = unsafe { (*self.inner.stash.get()).as_deref_mut().and_then(VecDeque::pop_front) };
+        let stashed = unsafe {
+            (*self.inner.stash.get())
+                .as_deref_mut()
+                .and_then(VecDeque::pop_front)
+        };
         let message = match stashed {
             Some(message) => message,
             None => {
@@ -354,7 +358,11 @@ impl SharedMailbox {
     /// Owner-only: metadata for the front envelope (stash first), or `None`
     /// when nothing is published at the head.
     fn front_message(&self) -> Option<&Envelope> {
-        if let Some(stashed) = unsafe { (*self.inner.stash.get()).as_deref().and_then(VecDeque::front) } {
+        if let Some(stashed) = unsafe {
+            (*self.inner.stash.get())
+                .as_deref()
+                .and_then(VecDeque::front)
+        } {
             return Some(stashed);
         }
         let pos = unsafe { *self.inner.head.get() };
@@ -385,7 +393,11 @@ impl SharedMailbox {
 
     #[cfg(test)]
     pub(crate) fn stash_capacity(&self) -> usize {
-        unsafe { (*self.inner.stash.get()).as_deref().map_or(0, VecDeque::capacity) }
+        unsafe {
+            (*self.inner.stash.get())
+                .as_deref()
+                .map_or(0, VecDeque::capacity)
+        }
     }
 
     /// Owner-only: return the last claim before releasing the consumer.
