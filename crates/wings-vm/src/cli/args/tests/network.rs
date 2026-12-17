@@ -11,9 +11,9 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
         startup.command(),
         Command::Serve {
             workers: 4,
-            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false, keyed: false }),
+            listen: Some(Network { endpoint: ListenEndpoint::Tcp(addr), reactors: 4, local: false, keyed: false, connections }),
             ..
-        } if addr.port() == 9001
+        } if addr.port() == 9001 && connections.max == 65536 && connections.idle_secs == 300
     ));
 
     let flags: &[&[u8]] = &[
@@ -33,7 +33,7 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
             workers: 2,
             max_steps: 5000,
             heap_records: Some(128),
-            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false, keyed: false }),
+            listen: Some(Network { endpoint: ListenEndpoint::Http(addr), reactors: 1, local: false, keyed: false, .. }),
             ..
         } if addr.port() == 0
     ));
@@ -53,6 +53,47 @@ fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
         [base, tcp, single, &[b"--entry-instances", b"2"]].concat(),
     ] {
         assert!(parse(&account, &invalid).is_err());
+    }
+}
+
+#[test]
+fn connection_limits_are_bounded_and_require_a_network_listener() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
+    let tcp: &[&[u8]] = &[b"--tcp", b"127.0.0.1:0"];
+    let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
+    for (listener, max, idle) in [(tcp, 1, 1), (http, 1048576, 86400)] {
+        let count = max.to_string();
+        let secs = idle.to_string();
+        let args = [
+            base,
+            &[b"--max-connections", count.as_bytes()],
+            listener,
+            &[b"--idle-timeout-secs", secs.as_bytes()],
+        ]
+        .concat();
+        let startup = parse(&account, &args).unwrap();
+        assert!(
+            matches!(startup.command(), Command::Serve { listen: Some(Network { connections, .. }), .. }
+            if connections.max == max && connections.idle_secs == idle)
+        );
+    }
+    for (flag, overflow) in [
+        (b"--max-connections".as_slice(), b"1048577".as_slice()),
+        (b"--idle-timeout-secs", b"86401"),
+    ] {
+        let option: &[&[u8]] = &[flag, b"1"];
+        for invalid in [
+            [base, option].concat(),
+            [run, option].concat(),
+            [base, http, option, option].concat(),
+        ] {
+            assert!(parse(&account, &invalid).is_err());
+        }
+        for value in [overflow, b"0", b"-1", b"bad"] {
+            assert!(parse(&account, &[base, tcp, &[flag, value]].concat()).is_err());
+        }
     }
 }
 

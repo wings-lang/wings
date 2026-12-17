@@ -1,8 +1,9 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::poller::{ConnSlab, ReactorPoller};
-use super::reactor::{MAX_REACTOR_CONNECTIONS, ReactorConn, run_reactor_shard};
+use super::poller::ReactorPoller;
+use super::reactor::{ReactorConn, run_reactor_shard};
+use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 use cli::args::{ListenEndpoint, Network};
 
@@ -27,6 +28,12 @@ pub(super) fn reply_wait_timeout(
 #[inline]
 pub(super) fn entry_for_shard<T>(entries: &[T], shard: u8) -> &T {
     &entries[usize::from(shard) % entries.len()]
+}
+
+pub(super) struct Connections {
+    pub(super) limits: ConnectionLimits,
+    active: Arc<AtomicUsize>,
+    pub(super) storage: ResourceAccount,
 }
 
 pub(super) struct ActiveConnTicket(Arc<AtomicUsize>);
@@ -113,7 +120,7 @@ impl Drop for ReplyWakePipe<'_> {
 }
 
 pub(super) struct HandoffQueue {
-    incoming: Mutex<Vec<ReactorConn>>,
+    incoming: Mutex<ChargedVec<Box<ReactorConn>>>,
     shard: usize,
     handle: SchedulerHandle,
 }
@@ -121,27 +128,33 @@ pub(super) struct HandoffQueue {
 impl HandoffQueue {
     fn new(shard: usize, handle: &SchedulerHandle) -> Arc<Self> {
         Arc::new(Self {
-            incoming: Mutex::new(Vec::new()),
+            incoming: Mutex::new(ChargedVec::default()),
             shard,
             handle: handle.clone(),
         })
     }
 
-    pub(super) fn push_and_wake(&self, conn: ReactorConn) {
-        self.incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(conn);
+    fn push_and_wake(
+        &self,
+        storage: &ResourceAccount,
+        conn: Box<ReactorConn>,
+    ) -> Result<(), Box<ReactorConn>> {
+        let mut incoming = self.incoming.lock().unwrap_or_else(|err| err.into_inner());
+        incoming.push(storage, conn)?;
+        drop(incoming);
         self.wake();
+        Ok(())
     }
 
     pub(super) fn wake(&self) {
         self.handle.notify_reactor_shard(self.shard);
     }
 
-    pub(super) fn drain_into(&self, out: &mut Vec<ReactorConn>) {
+    pub(super) fn drain_into(&self, out: &mut ChargedVec<Box<ReactorConn>>) {
         let mut guard = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
-        out.append(&mut *guard);
+        if !guard.items.is_empty() {
+            std::mem::swap(out, &mut *guard);
+        }
     }
 }
 
@@ -168,7 +181,8 @@ pub(super) fn serve_reactor(
     serve_reactor_on_listener(
         protocol,
         listener,
-        network.reactors,
+        network.reactors.into(),
+        network.connections,
         &SHUTDOWN_REQUESTED,
         Some(signal_guard.wake_fd()),
         app_tenant,
@@ -198,6 +212,7 @@ pub(super) fn serve_reactor_on_listener(
     protocol: ServeProtocol,
     listener: TcpListener,
     desired_shards: usize,
+    limits: ConnectionLimits,
     stop_flag: &AtomicBool,
     wake_fd: Option<libc::c_int>,
     app_tenant: &ResourceAccount,
@@ -217,7 +232,14 @@ pub(super) fn serve_reactor_on_listener(
         return Err("local HTTP requires a supervisor and a wake pipe".into());
     }
 
-    let active_conns = Arc::new(AtomicUsize::new(0));
+    let connections = Connections {
+        limits,
+        active: Arc::new(AtomicUsize::new(0)),
+        storage: app_tenant.process_accounted(Resources {
+            bytes: app_tenant.limit().bytes,
+            ..Resources::default()
+        })?,
+    };
     let shard_stop = AtomicBool::new(false);
 
     thread::scope(|scope| -> Result<(), String> {
@@ -255,7 +277,7 @@ pub(super) fn serve_reactor_on_listener(
             };
             let queue = HandoffQueue::new(shard_idx, handle);
             let queue_rx = Arc::clone(&queue);
-            let active_clone = Arc::clone(&active_conns);
+            let shared = &connections;
             let shard_stop_ref = &shard_stop;
 
             let (ready, startup) = mpsc::channel();
@@ -271,7 +293,7 @@ pub(super) fn serve_reactor_on_listener(
                     None,
                     Some(&queue_rx),
                     &[],
-                    &active_clone,
+                    shared,
                     stop_flag,
                     shard_stop_ref,
                     None,
@@ -321,7 +343,7 @@ pub(super) fn serve_reactor_on_listener(
                 Some(&listener),
                 None,
                 &handoff_tx,
-                &active_conns,
+                &connections,
                 stop_flag,
                 &shard_stop,
                 wake_fd,
@@ -372,7 +394,7 @@ pub(super) fn accept_connections(
     protocol: ServeProtocol,
     listener: &TcpListener,
     app_tenant: &ResourceAccount,
-    active_conns: &Arc<AtomicUsize>,
+    connections: &Connections,
     handoff_tx: &[Arc<HandoffQueue>],
     rr_cursor: &mut usize,
     slab: &mut ConnSlab,
@@ -386,7 +408,8 @@ pub(super) fn accept_connections(
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        let Some(ticket) = ActiveConnTicket::try_acquire(active_conns, MAX_REACTOR_CONNECTIONS)
+        let Some(ticket) =
+            ActiveConnTicket::try_acquire(&connections.active, connections.limits.max as usize)
         else {
             let _ = stream.set_nonblocking(true);
             protocol.write_rejection(&mut stream, b"{\"error\":\"server_busy\"}\n");
@@ -408,15 +431,22 @@ pub(super) fn accept_connections(
         if stream.set_nonblocking(true).is_err() {
             continue;
         }
-        let conn = ReactorConn::new(stream, conn_account, ticket);
+        let Ok(charge) = conn_account.reserve(Resources {
+            bytes: size_of::<ReactorConn>() as u64,
+            ..Resources::default()
+        }) else {
+            protocol.write_rejection(&mut stream, b"{\"error\":\"resource_exhausted\"}\n");
+            continue;
+        };
+        let conn = Box::new(ReactorConn::new(stream, conn_account, ticket, charge));
         let target = *rr_cursor % total_shards;
         *rr_cursor = rr_cursor.wrapping_add(1);
         if target == 0 {
-            let fd = conn.raw_fd();
-            let (_slot, token) = slab.insert(conn);
-            poller.register_conn(fd, token);
-        } else {
-            handoff_tx[target - 1].push_and_wake(conn);
+            slab.register(conn, poller, protocol);
+        } else if let Err(mut conn) =
+            handoff_tx[target - 1].push_and_wake(&connections.storage, conn)
+        {
+            protocol.write_rejection(&mut conn.stream, b"{\"error\":\"resource_exhausted\"}\n");
         }
     }
 }

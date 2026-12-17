@@ -10,6 +10,8 @@ order: 7
 |---|---|---|
 | `--workers` | 2（local HTTP 为 1） | 1–16 |
 | `--reactors` | workers | entry-instances 到 workers；local HTTP 须等于 workers |
+| `--max-connections` | 65,536 | 1–1,048,576，所有 HTTP 或 TCP 分片合计 |
+| `--idle-timeout-secs` | 300 | 1–86,400 秒，仅 HTTP 或 TCP |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
 | `--requests` | 1,024 | 1–16,384 |
@@ -18,7 +20,9 @@ order: 7
 
 ## 网络限制
 
-所有 Reactor 合计最多同时接入 1,024 个连接，HTTP 请求体和 JSON 单行上限为 64 KiB。多个入口实例各自保存状态。[按键路由](serve.md) 为每个 HTTP 请求选择入口，不会成倍增加共享的 Actor、请求或连接上限。
+连接上限用于准入，连接槽按需增长，不预留等量容量。实际能维持多少连接取决于进程文件描述符上限、内核套接字内存以及租户和 VM 共享的字节预算。需为监听器、唤醒管道、文件和出站连接留出描述符。单独调高 `--max-connections` 不会增加这些预算。
+
+HTTP 请求体和 JSON 单行上限为 64 KiB。多个入口实例各自保存状态。[按键路由](serve.md) 为每个 HTTP 请求选择入口，不会成倍增加共享的 Actor、请求或连接上限。
 
 ## 调度器限制
 

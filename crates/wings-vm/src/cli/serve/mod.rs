@@ -32,6 +32,8 @@ mod reactor;
 mod reactor_frames;
 mod reactor_pool;
 mod rpc;
+mod slab;
+use cli::args::ConnectionLimits;
 use http::{scan_http_request_headers, write_http_response};
 use pool::{SHUTDOWN_REQUESTED, ShutdownSignalGuard};
 use rpc::{ErrorResponse, RouteError, RpcError, execute_rpc};

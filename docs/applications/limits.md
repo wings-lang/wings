@@ -10,6 +10,8 @@ The following flags configure `wings-vm serve`. Actor slots, sockets and request
 |---|---|---|
 | `--workers` | 2 (1 for local HTTP) | 1–16 |
 | `--reactors` | workers | entry-instances–workers; equal to workers for local HTTP |
+| `--max-connections` | 65,536 | 1–1,048,576 across all HTTP or TCP reactors |
+| `--idle-timeout-secs` | 300 | 1–86,400 seconds, HTTP or TCP only |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
 | `--requests` | 1,024 | 1–16,384 |
@@ -18,7 +20,9 @@ The following flags configure `wings-vm serve`. Actor slots, sockets and request
 
 ## Network limits
 
-All reactors together admit up to 1,024 simultaneous connections. HTTP bodies and JSON lines are limited to 64 KiB. Multiple entries have separate state. [Keyed HTTP routing](serve.md) selects an entry per request without multiplying the shared actor, request or connection limits.
+The connection limit is an admission ceiling, not reserved capacity. Connection slots grow on demand. Actual capacity depends on the process file descriptor limit, kernel socket memory and the shared tenant and VM byte budgets. Leave descriptors for listeners, wake pipes, files and outbound sockets. Raising `--max-connections` alone does not increase any of those budgets.
+
+HTTP bodies and JSON lines are limited to 64 KiB. Multiple entries have separate state. [Keyed HTTP routing](serve.md) selects an entry per request without multiplying the shared actor, request or connection limits.
 
 ## Scheduler limits
 

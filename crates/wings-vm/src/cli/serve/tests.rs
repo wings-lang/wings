@@ -119,7 +119,7 @@ fn serve_protocol_metadata_and_rejections_match_wire_contract() {
 }
 
 #[test]
-fn reactor_handles_64_concurrent_keepalive_http_connections_without_blocking() {
+fn reactors_share_a_keepalive_limit_and_readmit_after_close() {
     use wings_vm::{Scheduler, SchedulerConfig};
 
     let limits = Resources {
@@ -153,7 +153,11 @@ fn reactor_handles_64_concurrent_keepalive_http_connections_without_blocking() {
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::HTTP,
             listener,
-            1,
+            2,
+            ConnectionLimits {
+                max: 64,
+                ..ConnectionLimits::default()
+            },
             &stop_reactor,
             None,
             &tenant_reactor,
@@ -199,6 +203,28 @@ fn reactor_handles_64_concurrent_keepalive_http_connections_without_blocking() {
         }
     }
 
+    let mut rejected = TcpStream::connect(addr).unwrap();
+    rejected
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut response = String::new();
+    rejected.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 503"));
+    assert!(response.contains("server_busy"));
+
+    let mut released = clients.pop().unwrap();
+    released.shutdown(std::net::Shutdown::Write).unwrap();
+    released.read_to_end(&mut Vec::new()).unwrap();
+    let mut replacement = TcpStream::connect(addr).unwrap();
+    replacement
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    replacement
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    response.clear();
+    replacement.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
     drop(clients);
     stop.store(true, Ordering::Release);
     server.join().unwrap();
@@ -243,6 +269,7 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
             ServeProtocol::HTTP,
             listener,
             2,
+            ConnectionLimits::default(),
             &stop_reactor,
             None,
             &tenant_reactor,
@@ -393,6 +420,7 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
             ServeProtocol::TCP,
             tcp_listener,
             4,
+            ConnectionLimits::default(),
             &stop_tcp,
             None,
             &tenant_tcp,
@@ -501,28 +529,56 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
         .unwrap();
     let counter = Arc::new(AtomicUsize::new(0));
     let ticket = ActiveConnTicket::try_acquire(&counter, 8).unwrap();
-    let mut conn = ReactorConn::new(server_stream, account, ticket);
+    let charge = account
+        .reserve(Resources {
+            bytes: size_of::<ReactorConn>() as u64,
+            ..Resources::default()
+        })
+        .unwrap();
+    let mut conn = ReactorConn::new(server_stream, account, ticket, charge);
 
     // Nothing pending: never stalls.
     let t0 = Instant::now();
-    assert!(!conn.write_stall_expired(t0 + Duration::from_secs(3600)));
+    let idle = Duration::from_secs(300);
+    assert!(!conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
+    assert!(conn.check_timeout(t0 + idle, idle).is_zero());
+    conn.frame_started_at = Some(t0);
+    assert_eq!(
+        conn.check_timeout(t0 + Duration::from_secs(29), idle),
+        Duration::from_secs(1)
+    );
+    assert!(conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
+    conn.frame_started_at = None;
 
     // Fresh output has a full timeout budget; expiry hits exactly at the
     // socket I/O timeout measured from first queueing or last progress.
     conn.queue_bytes(&[], b"abc");
     conn.write_progress_at = Some(t0);
-    assert!(!conn.write_stall_expired(t0));
-    assert!(!conn.write_stall_expired(t0 + SOCKET_IO_TIMEOUT - Duration::from_millis(1)));
-    assert!(conn.write_stall_expired(t0 + SOCKET_IO_TIMEOUT));
+    assert_eq!(conn.check_timeout(t0, idle), SOCKET_IO_TIMEOUT);
+    assert_eq!(
+        conn.check_timeout(t0 + SOCKET_IO_TIMEOUT - Duration::from_millis(1), idle),
+        Duration::from_millis(1)
+    );
+    assert!(conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
 
     // A healthy flush drains the buffer and clears the stall clock.
     conn.write_progress_at = Some(t0);
     assert!(conn.flush_write());
     assert!(conn.write_progress_at.is_none());
-    assert!(!conn.write_stall_expired(t0 + Duration::from_secs(3600)));
+    assert!(!conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
     let mut buf = [0u8; 8];
     let n = client.read(&mut buf).unwrap();
     assert_eq!(&buf[..n], b"abc");
+
+    assert!(conn.append_input(b"input", 32));
+    conn.advance_read(5);
+    assert!(
+        !conn
+            .check_timeout(conn.last_activity + SOCKET_IO_TIMEOUT, idle)
+            .is_zero()
+    );
+    assert_eq!(conn.account.used().bytes, size_of::<ReactorConn>() as u64);
+    assert_eq!(conn.read_buf.capacity() + conn.write_buf.capacity(), 0);
 
     // Output beyond the hard cap closes the connection even when the client
     // drains eagerly: unbounded single replies cannot accumulate.
@@ -573,6 +629,7 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
             ServeProtocol::HTTP,
             listener,
             2,
+            ConnectionLimits::default(),
             &stop_reactor,
             None,
             &tenant_reactor,

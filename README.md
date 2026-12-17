@@ -69,6 +69,8 @@ cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --htt
 cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
 ```
 
+HTTP and TCP listeners default to `--max-connections 65536 --idle-timeout-secs 300`. The [connection limit](docs/applications/limits.md) is shared across reactors and separate from the in-flight request table.
+
 `serve` also accepts `--actors <1..=2097152>` (default `256`), `--messages <1..=16384>`, and `--requests <1..=16384>` to size the scheduler actor slot table, the entry actor's message quota (its mailbox bound), and in-flight request table. Multiple `--entry-instances` have independent `state`. By default the network shard selects the entry. Add `--http-partition first-int` to select it by business ID across connections, as in [Rooms](docs/examples/rooms.md).
 
 ### 3. Build a Standalone Executable
