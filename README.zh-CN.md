@@ -69,6 +69,8 @@ cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --htt
 cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
 ```
 
+HTTP 和 TCP 监听器默认使用 `--max-connections 65536 --idle-timeout-secs 300`。所有网络分片共用[连接上限](docs/zh/applications/limits.md)，与在途请求表分开计数。
+
 `serve` 还支持 `--actors <1..=2097152>`（默认 `256`）、`--messages <1..=16384>` 与 `--requests <1..=16384>`，分别调整调度器 Actor 槽位表、入口 Actor 的消息配额（即其邮箱上界）与在途请求表容量。`--entry-instances` 创建的多个入口各自保存 `state`。默认按网络分片选择入口；要让不同连接按业务 ID 找到同一入口，可加 `--http-partition first-int`，示例见 [Rooms](docs/zh/examples/rooms.md)。
 
 ### 3. 构建单文件可执行程序

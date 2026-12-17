@@ -5,6 +5,11 @@
 
 use super::*;
 
+#[inline]
+fn retained_credit(total: u64, batch: u64) -> u64 {
+    if total > batch * 2 { batch } else { total }
+}
+
 impl ResourceAccount {
     #[inline]
     pub(super) fn try_add_dim(&self, index: usize, delta: u64) -> bool {
@@ -111,20 +116,12 @@ impl ResourceAccount {
     fn deposit_requests_credit(&self, shard: &AtomicU64, amount: u64) {
         let mut credit = shard.load(Ordering::Relaxed);
         loop {
-            let keep = amount.min(CREDIT_MAX_REQUESTS.saturating_sub(credit));
-            if keep == 0 {
-                self.sub_requests_central(amount);
-                return;
-            }
-            match shard.compare_exchange_weak(
-                credit,
-                credit + keep,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
+            let total = credit + amount;
+            let keep = retained_credit(total, CREDIT_BATCH_REQUESTS);
+            match shard.compare_exchange_weak(credit, keep, Ordering::Relaxed, Ordering::Relaxed) {
                 Ok(_) => {
-                    if amount > keep {
-                        self.sub_requests_central(amount - keep);
+                    if total > keep {
+                        self.sub_requests_central(total - keep);
                     }
                     return;
                 }
@@ -194,23 +191,18 @@ impl ResourceAccount {
     fn deposit_shard_credit(&self, shard: &CreditShard, bytes: u64, messages: u64) {
         let mut current = shard.0.load(Ordering::Relaxed);
         loop {
-            let cb = packed_bytes(current);
-            let cm = packed_messages(current);
-            let keep_b = bytes.min(CREDIT_MAX_BYTES.saturating_sub(cb));
-            let keep_m = messages.min(CREDIT_MAX_MESSAGES.saturating_sub(cm));
-            let keep_delta = packed(keep_b, keep_m);
-            if keep_delta == 0 {
-                self.node.used[0].fetch_sub(packed(bytes, messages), Ordering::Relaxed);
-                return;
-            }
+            let total_bytes = packed_bytes(current) + bytes;
+            let total_messages = packed_messages(current) + messages;
+            let keep_bytes = retained_credit(total_bytes, CREDIT_BATCH_BYTES);
+            let keep_messages = retained_credit(total_messages, CREDIT_BATCH_MESSAGES);
             match shard.0.compare_exchange_weak(
                 current,
-                current + keep_delta,
+                packed(keep_bytes, keep_messages),
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
                 Ok(_) => {
-                    let overflow = packed(bytes - keep_b, messages - keep_m);
+                    let overflow = packed(total_bytes - keep_bytes, total_messages - keep_messages);
                     if overflow != 0 {
                         self.node.used[0].fetch_sub(overflow, Ordering::Relaxed);
                     }
@@ -245,12 +237,12 @@ impl ResourceAccount {
             }
         }
         // Refill local shard with a bounded batch when the request itself is small.
-        let refill_b = if bytes > 0 && bytes <= CREDIT_BATCH_BYTES {
+        let refill_b = if bytes > packed_bytes(current) && bytes <= CREDIT_BATCH_BYTES {
             CREDIT_BATCH_BYTES
         } else {
             0
         };
-        let refill_m = if messages > 0 && messages <= CREDIT_BATCH_MESSAGES {
+        let refill_m = if messages > packed_messages(current) && messages <= CREDIT_BATCH_MESSAGES {
             CREDIT_BATCH_MESSAGES
         } else {
             0

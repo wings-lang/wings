@@ -16,8 +16,8 @@ pub(super) fn poll_pending_requests(
     let now = Instant::now();
     let mut i = 0;
     while i < pending_slots.len() {
-        let slot = pending_slots[i];
-        let Some((conn, token)) = slab.get_mut(slot) else {
+        let token = pending_slots[i];
+        let Some((slot, conn)) = slab.get_mut_by_token(token) else {
             pending_slots.swap_remove(i);
             continue;
         };

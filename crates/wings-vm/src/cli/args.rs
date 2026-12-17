@@ -5,14 +5,18 @@ use std::os::unix::ffi::OsStrExt;
 use wings_abi::DEFAULT_MAX_STEPS;
 use wings_vm::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
+mod network;
+pub use network::{ConnectionLimits, ListenEndpoint, Network};
+
 macro_rules! serve_usage {
     ($prefix:literal) => {
         concat!(
             $prefix,
             " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
-            " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>",
-            " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]]",
+            " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
+            " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
+            " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
             " [--host-io io.tcp,clock.now_ms] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
@@ -23,7 +27,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 35;
+const MAX_ARGUMENTS: usize = 39;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -37,20 +41,6 @@ pub const DEFAULT_INGRESS_REQUESTS: usize = 1024;
 const MAX_BYTES: usize = 16 << 10;
 const CONTROL_BYTES: usize = 4 << 10;
 const STARTUP_BYTES: u64 = (MAX_BYTES + CONTROL_BYTES) as u64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListenEndpoint {
-    Tcp(SocketAddr),
-    Http(SocketAddr),
-}
-
-#[derive(Clone, Copy)]
-pub struct Network {
-    pub endpoint: ListenEndpoint,
-    pub reactors: usize,
-    pub local: bool,
-    pub keyed: bool,
-}
 
 pub struct Startup {
     command: Command,
@@ -138,6 +128,8 @@ impl Startup {
             let mut heap_records = None;
             let mut workers = None;
             let mut reactors = None;
+            let mut max_connections = None;
+            let mut idle_timeout = None;
             let mut max_spin = None;
             let mut actors = None;
             let mut messages = None;
@@ -178,6 +170,17 @@ impl Startup {
                             1..=wings_vm::MAX_REACTOR_SHARDS,
                             "--reactors",
                         )?);
+                    }
+                    b"--max-connections" if is_serve && max_connections.is_none() => {
+                        max_connections = Some(parse_bounded(
+                            option[1],
+                            1..=ConnectionLimits::MAX,
+                            "--max-connections",
+                        )?);
+                    }
+                    b"--idle-timeout-secs" if is_serve && idle_timeout.is_none() => {
+                        idle_timeout =
+                            Some(parse_bounded(option[1], 1..=86400, "--idle-timeout-secs")?);
                     }
                     b"--spin-us" if is_serve && max_spin.is_none() => {
                         let micros = parse_bounded(option[1], 0..=1500, "--spin-us")?;
@@ -279,6 +282,9 @@ impl Startup {
                 }
             }
             if is_serve {
+                if listen.is_none() && (max_connections.is_some() || idle_timeout.is_some()) {
+                    return Err("connection limits require --tcp or --http".into());
+                }
                 if http_local.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
                     return Err("--http-mode requires --http".into());
                 }
@@ -343,7 +349,8 @@ impl Startup {
                     route_messages,
                     listen: listen.map(|endpoint| Network {
                         endpoint,
-                        reactors: reactors.unwrap_or(workers),
+                        reactors: reactors.unwrap_or(workers) as u8,
+                        connections: ConnectionLimits::new(max_connections, idle_timeout),
                         local,
                         keyed,
                     }),

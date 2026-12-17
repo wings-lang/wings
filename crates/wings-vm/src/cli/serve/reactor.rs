@@ -1,20 +1,20 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 
 use super::json_arena::JsonScratch;
 use super::poller::{
-    ConnSlab, PollerEvent, ReactorPoller, SlabEntry, TOKEN_LISTENER, TOKEN_REPLY_WAKE,
-    TOKEN_SIGNAL_WAKE,
+    PollerEvent, ReactorPoller, TOKEN_LISTENER, TOKEN_REPLY_WAKE, TOKEN_SIGNAL_WAKE,
 };
 use super::reactor_frames::{drain_buffered_frames, handle_readable};
 use super::reactor_pool::reply_wait_timeout;
-use super::reactor_pool::{ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections};
+use super::reactor_pool::{
+    ActiveConnTicket, Connections, HandoffQueue, ReplyWakePipe, accept_connections,
+};
+use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 mod buffer;
 mod pending;
 use pending::poll_pending_requests;
 
-pub(super) const MAX_REACTOR_CONNECTIONS: usize = 1024;
 pub(super) const REACTOR_READ_CHUNK: usize = 4096;
 pub(super) const REACTOR_BUFFER_SHRINK_THRESHOLD: usize = 8192;
 /// Hard cap on one connection's queued-but-unwritten bytes: replies have no
@@ -22,7 +22,6 @@ pub(super) const REACTOR_BUFFER_SHRINK_THRESHOLD: usize = 8192;
 /// reader absorbing many) grows `write_buf` unboundedly inside the 2 MiB
 /// connection quota's blind spot.
 pub(super) const MAX_REACTOR_WRITE_BUF_BYTES: usize = 1 << 20;
-const IDLE_SWEEP_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub(super) struct ReactorBuffers {
@@ -56,6 +55,7 @@ pub(super) struct ReactorConn {
     pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
     pub(super) account: ResourceAccount,
     _ticket: ActiveConnTicket,
+    _charge: wings_vm::Reservation,
     pub(super) read_buf: Vec<u8>,
     read_charge: Option<wings_vm::Reservation>,
     pub(super) read_pos: usize,
@@ -85,12 +85,14 @@ impl ReactorConn {
         stream: TcpStream,
         account: ResourceAccount,
         ticket: ActiveConnTicket,
+        charge: wings_vm::Reservation,
     ) -> Self {
         Self {
             stream,
             local_addr: std::cell::OnceCell::new(),
             account,
             _ticket: ticket,
+            _charge: charge,
             read_charge: None,
             write_charge: None,
             read_buf: Vec::new(),
@@ -222,13 +224,29 @@ impl ReactorConn {
         !self.close_after_write
     }
 
-    /// True once queued output has gone without any write progress for the
-    /// socket I/O timeout. Progress of any size resets the deadline, so slow
-    /// readers survive and only permanently stuck zero-window clients are
-    /// reclaimed — including ones that stall before their first byte.
-    pub(super) fn write_stall_expired(&self, now: Instant) -> bool {
-        self.write_progress_at
-            .is_some_and(|since| now.saturating_duration_since(since) >= SOCKET_IO_TIMEOUT)
+    pub(super) fn check_timeout(&mut self, now: Instant, idle_timeout: Duration) -> Duration {
+        let mut remaining = SOCKET_IO_TIMEOUT.min(idle_timeout);
+        if let Some(since) = self.write_progress_at {
+            remaining = remaining.min((since + SOCKET_IO_TIMEOUT).saturating_duration_since(now));
+        }
+        if self.pending.is_none() {
+            if let Some(start) = self.frame_started_at {
+                remaining =
+                    remaining.min((start + SOCKET_IO_TIMEOUT).saturating_duration_since(now));
+            } else if !self.has_write_pending() {
+                let idle = now.saturating_duration_since(self.last_activity);
+                remaining = remaining.min(idle_timeout.saturating_sub(idle));
+                if idle >= SOCKET_IO_TIMEOUT && !self.has_unconsumed_read() {
+                    self.read_buf = Vec::new();
+                    self.read_pos = 0;
+                    self.read_charge = None;
+                    self.write_buf = Vec::new();
+                    self.write_pos = 0;
+                    self.write_charge = None;
+                }
+            }
+        }
+        remaining
     }
 
     pub(super) fn queue_http_json(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
@@ -275,7 +293,7 @@ pub(super) fn run_reactor_shard(
     listener: Option<&TcpListener>,
     handoff_rx: Option<&HandoffQueue>,
     handoff_tx: &[Arc<HandoffQueue>],
-    active_conns: &Arc<AtomicUsize>,
+    connections: &Connections,
     stop_flag: &AtomicBool,
     shard_stop: &AtomicBool,
     wake_fd: Option<libc::c_int>,
@@ -301,14 +319,14 @@ pub(super) fn run_reactor_shard(
         poller.register_fixed(fd, TOKEN_SIGNAL_WAKE);
     }
 
-    let mut slab = ConnSlab::new();
-    let mut pending_slots: Vec<usize> = Vec::new();
+    let idle_timeout = Duration::from_secs(connections.limits.idle_secs.into());
+    let mut slab = ConnSlab::new(&connections.storage, idle_timeout);
+    let mut pending_slots = ChargedVec::default();
     let mut events: Vec<PollerEvent> = Vec::with_capacity(128);
     let mut bufs = ReactorBuffers::default();
     let mut read_tmp = [0u8; REACTOR_READ_CHUNK];
-    let mut handoff_batch: Vec<ReactorConn> = Vec::new();
+    let mut handoff_batch = ChargedVec::default();
     let mut rr_cursor: usize = 0;
-    let mut last_idle_sweep = Instant::now();
     let mut wake_ready = false;
 
     if let Some(ready) = ready {
@@ -336,10 +354,8 @@ pub(super) fn run_reactor_shard(
         }
         if let Some(rx) = handoff_rx {
             rx.drain_into(&mut handoff_batch);
-            for conn in handoff_batch.drain(..) {
-                let fd = conn.raw_fd();
-                let (_slot, token) = slab.insert(conn);
-                poller.register_conn(fd, token);
+            for conn in handoff_batch.items.drain(..) {
+                slab.register(conn, &mut poller, protocol);
             }
         }
         poll_pending_requests(
@@ -350,17 +366,18 @@ pub(super) fn run_reactor_shard(
             max_steps,
             false,
             &mut slab,
-            &mut pending_slots,
+            &mut pending_slots.items,
             &mut poller,
             &mut bufs,
         );
         bufs.shrink_if_oversized();
 
+        let until_tick = slab.expire(Instant::now(), &mut poller);
         let wait_timeout = reply_wait_timeout(
             handle,
             reply_wake.is_some(),
-            !pending_slots.is_empty(),
-            Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64),
+            !pending_slots.items.is_empty(),
+            until_tick.min(Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64)),
         );
         if let Some(worker) = local.as_deref_mut() {
             worker.poll_io(wait_timeout, |wait| poller.wait(wait, &mut events));
@@ -421,7 +438,10 @@ pub(super) fn run_reactor_shard(
                     if alive {
                         if conn.pending.is_some() && !conn.in_pending_list {
                             conn.in_pending_list = true;
-                            pending_slots.push(slot);
+                            if pending_slots.push(&connections.storage, token).is_err() {
+                                slab.close_slot(slot, &mut poller);
+                                continue;
+                            }
                         }
                         conn.sync_poller(token, &mut poller);
                     } else {
@@ -436,37 +456,12 @@ pub(super) fn run_reactor_shard(
                 protocol,
                 l,
                 app_tenant,
-                active_conns,
+                connections,
                 handoff_tx,
                 &mut rr_cursor,
                 &mut slab,
                 &mut poller,
             );
-        }
-
-        let now = Instant::now();
-        if !slab.is_empty() && now.saturating_duration_since(last_idle_sweep) >= IDLE_SWEEP_INTERVAL
-        {
-            last_idle_sweep = now;
-            for slot in 0..slab.slots.len() {
-                let expired = match slab.slots.get(slot) {
-                    Some(SlabEntry::Occupied { conn, .. }) => {
-                        conn.write_stall_expired(now)
-                            || (conn.pending.is_none()
-                                && conn.frame_started_at.is_some_and(|started| {
-                                    now.saturating_duration_since(started) >= SOCKET_IO_TIMEOUT
-                                }))
-                            || (conn.pending.is_none()
-                                && !conn.has_write_pending()
-                                && now.saturating_duration_since(conn.last_activity)
-                                    >= SOCKET_IO_TIMEOUT)
-                    }
-                    _ => false,
-                };
-                if expired {
-                    slab.close_slot(slot, &mut poller);
-                }
-            }
         }
     }
 
@@ -479,10 +474,8 @@ pub(super) fn run_reactor_shard(
     }
     if let Some(rx) = handoff_rx {
         rx.drain_into(&mut handoff_batch);
-        for conn in handoff_batch.drain(..) {
-            let fd = conn.raw_fd();
-            let (_slot, token) = slab.insert(conn);
-            poller.register_conn(fd, token);
+        for conn in handoff_batch.items.drain(..) {
+            slab.register(conn, &mut poller, protocol);
         }
     }
 
@@ -502,13 +495,13 @@ pub(super) fn run_reactor_shard(
             max_steps,
             true,
             &mut slab,
-            &mut pending_slots,
+            &mut pending_slots.items,
             &mut poller,
             &mut bufs,
         );
-        for slot in 0..slab.slots.len() {
-            let keep = match slab.slots.get_mut(slot) {
-                Some(SlabEntry::Occupied { conn, .. }) => {
+        for slot in 0..slab.len() {
+            let keep = match slab.get_mut(slot) {
+                Some(conn) => {
                     if conn.has_write_pending() {
                         conn.flush_write()
                     } else {
@@ -527,7 +520,7 @@ pub(super) fn run_reactor_shard(
                 let wait_timeout = reply_wait_timeout(
                     handle,
                     reply_wake.is_some(),
-                    !pending_slots.is_empty(),
+                    !pending_slots.items.is_empty(),
                     remaining.min(Duration::from_millis(10)),
                 );
                 if let Some(worker) = local.as_deref_mut() {

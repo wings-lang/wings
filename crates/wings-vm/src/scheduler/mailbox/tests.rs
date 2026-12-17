@@ -3,6 +3,84 @@ use crate::RequestOutcome;
 use std::sync::{Arc, Barrier};
 
 #[test]
+fn competing_producers_preserve_each_senders_fifo_across_chunks() {
+    const PRODUCERS: usize = 8;
+    const PER_SENDER: usize = 256;
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 2,
+        messages: (PRODUCERS * PER_SENDER) as u64,
+        requests: 16,
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 2,
+            requests: 8,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let pid = handle.spawn(&crate::tests::module(), limits).unwrap();
+    let mailbox = {
+        let state = handle.shared.lock();
+        state
+            .actor(handle.shared.identity, pid)
+            .unwrap()
+            .mailbox
+            .clone()
+    };
+    let barrier = Barrier::new(PRODUCERS);
+    std::thread::scope(|scope| {
+        for sender in 0..PRODUCERS {
+            let mailbox = &mailbox;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                for sequence in 0..PER_SENDER {
+                    let charge = mailbox
+                        .inner
+                        .account
+                        .reserve_envelope_raw(std::mem::size_of::<Envelope>() as u64)
+                        .unwrap();
+                    let tag = (sequence * PRODUCERS + sender + 1) as u64;
+                    let message = Envelope::from_parts(
+                        0,
+                        true,
+                        &[],
+                        tag,
+                        None,
+                        Reply::NONE,
+                        charge,
+                        true,
+                        false,
+                    )
+                    .unwrap();
+                    mailbox.push(message).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(mailbox.queued(), PRODUCERS * PER_SENDER);
+    let mut next = [0; PRODUCERS];
+    for _ in 0..PRODUCERS * PER_SENDER {
+        let tag = mailbox.pop().max_steps as usize - 1;
+        let sender = tag % PRODUCERS;
+        assert_eq!(tag / PRODUCERS, next[sender]);
+        next[sender] += 1;
+    }
+    assert_eq!(next, [PER_SENDER; PRODUCERS]);
+    assert_eq!(mailbox.queued(), 0);
+    assert_eq!(mailbox.inner.account.used().messages, 0);
+    drop((mailbox, handle, scheduler, tenant));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn segmented_mailbox_allocates_segments_lazily() {
     let limits = Resources {
         bytes: 32 << 20,

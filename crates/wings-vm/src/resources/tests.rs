@@ -418,6 +418,53 @@ fn concurrent_accounted_node_creation_cannot_overrun_shared_metadata_budget() {
 }
 
 #[test]
+fn refund_only_shards_return_full_batches_without_mixing_dimensions() {
+    let limit = Resources {
+        bytes: CREDIT_MAX_BYTES + 1,
+        messages: CREDIT_MAX_MESSAGES + 1,
+        requests: CREDIT_MAX_REQUESTS + 1,
+        processes: 0,
+    };
+    let vm = ResourceAccount::vm(limit);
+    let tenant = vm.tenant(limit).unwrap();
+    let process = tenant.process(limit).unwrap();
+    process
+        .reserve_packed_status(limit.bytes, limit.messages, limit.requests)
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let shard = &tenant.node.credits.as_ref().unwrap()[thread_credit_shard()];
+            process.refund_packed_all(CREDIT_MAX_BYTES, CREDIT_MAX_MESSAGES, CREDIT_MAX_REQUESTS);
+            assert_eq!(
+                shard.0.load(Ordering::Relaxed),
+                packed(CREDIT_MAX_BYTES, CREDIT_MAX_MESSAGES)
+            );
+            process.refund_packed_all(1, 0, 0);
+            assert_eq!(
+                shard.0.load(Ordering::Relaxed),
+                packed(CREDIT_BATCH_BYTES, CREDIT_MAX_MESSAGES)
+            );
+            process.refund_packed_all(0, 1, 1);
+            assert_eq!(
+                shard.0.load(Ordering::Relaxed),
+                packed(CREDIT_BATCH_BYTES, CREDIT_BATCH_MESSAGES)
+            );
+            assert_eq!(shard.1.load(Ordering::Relaxed), CREDIT_BATCH_REQUESTS);
+        });
+    });
+    let held = process.reserve(limit).unwrap();
+    assert_eq!(
+        [&process, &tenant, &vm].map(ResourceAccount::used),
+        [limit; 3]
+    );
+    drop(held);
+    assert_eq!(
+        [&process, &tenant, &vm].map(ResourceAccount::used),
+        [Resources::default(); 3]
+    );
+}
+
+#[test]
 fn sharded_credit_batching_reclaims_across_threads_and_reports_exact_usage() {
     let limit = Resources {
         bytes: 64 * 1024,

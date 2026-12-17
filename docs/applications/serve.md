@@ -61,6 +61,12 @@ Send a JSON object per line, for example `{"message":"boot","args":[]}`. Omit bo
 
 Use `--journal-dir DIR` to grant [local journal access](hostcall.md) to all actors. The application must explicitly load its snapshot and replay events, as in [AI agent sessions](../examples/agent.md). Entry supervision alone does not recover business data.
 
+## Persistent connections
+
+For `wings-vm serve` and standalone executables built with a listener, pass `--max-connections 65536 --idle-timeout-secs 300` at startup to set the defaults explicitly. These options require `--http` or `--tcp`. All reactors share the connection limit. At capacity the listener attempts to send `server_busy` (HTTP 503) and closes the new socket. Idle connections do not occupy `--requests` slots or `--messages` mailbox capacity.
+
+The idle timer starts at accept and resets on successful I/O. It applies while waiting for the first or next frame. An incomplete frame or a write with no progress still has a 30-second timeout; request deadlines are unchanged. Each reactor checks due sockets in batches of up to 128. Expiration can lag the deadline by a timer tick (250 ms) or longer under load. See [configuration and limits](limits.md) for resource requirements.
+
 ## Reactor routing
 
 TCP and HTTP use native `kqueue` / `epoll` loops. `--reactors N` sets the network shard count, defaulting to the scheduler worker count. Use `1 <= entry-instances <= reactors <= workers <= 16`. For example, `--workers 2 --reactors 1` keeps two workers for actor execution but handles all connections on one network thread. This can reduce wakeups, but a busy network thread can increase P99. Compare both at the same arrival rate using [Rooms](../examples/rooms.md).

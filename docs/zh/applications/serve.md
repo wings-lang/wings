@@ -61,6 +61,12 @@ wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
 
 使用 `--journal-dir DIR` 向所有 Actor 授予[本地日志访问权限](hostcall.md)。应用需显式加载快照并回放事件，参见 [AI Agent 会话](../examples/agent.md)。仅靠入口监督不会恢复业务数据。
 
+## 长连接
+
+`wings-vm serve` 和编入监听器的独立二进制都可以在启动时传 `--max-connections 65536 --idle-timeout-secs 300`，这里显式写出了默认值。两个参数都要求使用 `--http` 或 `--tcp`。所有网络分片共用连接上限。达到上限时，监听器会尝试返回 `server_busy`（HTTP 503），然后关闭新连接。空闲连接不占用 `--requests` 在途请求槽或 `--messages` 邮箱容量。
+
+空闲计时从接入开始，成功读写后重置，仅用于等待首帧或下一帧。半包未收齐和写入无进展仍按 30 秒超时，请求截止时间不变。每个分片每轮最多检查 128 条到期连接。实际回收可能比截止时间晚一个时钟刻度（250 毫秒），高负载时可能更久。资源要求见[配置与容量限制](limits.md)。
+
 ## Reactor 路由
 
 TCP 和 HTTP 使用原生 `kqueue` / `epoll` 事件循环。`--reactors N` 指定网络分片数，默认与调度 worker 数相同。数量须满足 `1 <= entry-instances <= reactors <= workers <= 16`。例如 `--workers 2 --reactors 1` 保留两个 worker 执行 Actor，用一个网络线程处理所有连接。这样可能减少唤醒次数，但网络线程繁忙时也可能增加 P99。可用 [Rooms](../examples/rooms.md) 在相同到达率下对比。
