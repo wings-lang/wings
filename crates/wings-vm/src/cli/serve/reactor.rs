@@ -10,6 +10,7 @@ use super::reactor_frames::{drain_buffered_frames, handle_readable};
 use super::reactor_pool::reply_wait_timeout;
 use super::reactor_pool::{ActiveConnTicket, HandoffQueue, ReplyWakePipe, accept_connections};
 use super::*;
+mod buffer;
 mod pending;
 use pending::poll_pending_requests;
 
@@ -55,10 +56,11 @@ pub(super) struct ReactorConn {
     pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
     pub(super) account: ResourceAccount,
     _ticket: ActiveConnTicket,
-    pub(super) buf_charge: Option<wings_vm::Reservation>,
     pub(super) read_buf: Vec<u8>,
+    read_charge: Option<wings_vm::Reservation>,
     pub(super) read_pos: usize,
     pub(super) write_buf: Vec<u8>,
+    write_charge: Option<wings_vm::Reservation>,
     write_pos: usize,
     pub(super) pending: Option<PendingResponse>,
     pub(super) close_after_write: bool,
@@ -89,7 +91,8 @@ impl ReactorConn {
             local_addr: std::cell::OnceCell::new(),
             account,
             _ticket: ticket,
-            buf_charge: None,
+            read_charge: None,
+            write_charge: None,
             read_buf: Vec::new(),
             read_pos: 0,
             write_buf: Vec::new(),
@@ -141,7 +144,9 @@ impl ReactorConn {
             self.read_pos = 0;
             if self.read_buf.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
                 self.read_buf.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
-                let _ = self.sync_buf_quota();
+                if let Some(charge) = &mut self.read_charge {
+                    let _ = charge.resize_bytes(self.read_buf.capacity() as u64);
+                }
             }
         } else if self.read_pos >= REACTOR_READ_CHUNK {
             let rem = self.read_buf.len() - self.read_pos;
@@ -189,9 +194,6 @@ impl ReactorConn {
         if self.write_buf.len() - self.write_pos > MAX_REACTOR_WRITE_BUF_BYTES {
             return false;
         }
-        if !self.sync_buf_quota() {
-            return false;
-        }
         if self.write_pos == 0 && self.write_pos < self.write_buf.len() {
             self.write_progress_at.get_or_insert_with(Instant::now);
         }
@@ -213,7 +215,9 @@ impl ReactorConn {
         self.write_progress_at = None;
         if self.write_buf.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
             self.write_buf.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
-            let _ = self.sync_buf_quota();
+            if let Some(charge) = &mut self.write_charge {
+                let _ = charge.resize_bytes(self.write_buf.capacity() as u64);
+            }
         }
         !self.close_after_write
     }
@@ -228,7 +232,15 @@ impl ReactorConn {
     }
 
     pub(super) fn queue_http_json(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
-        let _ = write_http_response(&mut self.write_buf, status, text, body, close);
+        const HEADER_BYTES: usize = 192;
+        let mut header = [0u8; HEADER_BYTES];
+        let mut remaining = &mut header[..];
+        if http::write_http_head(&mut remaining, status, text, body.len(), close).is_err() {
+            self.close_after_write = true;
+            return;
+        }
+        let used = HEADER_BYTES - remaining.len();
+        self.queue_bytes(&header[..used], body);
         self.close_after_write |= close;
     }
 
@@ -245,7 +257,7 @@ impl ReactorConn {
         scratch.push(b'\n');
         match protocol.http {
             false => {
-                self.write_buf.extend_from_slice(scratch);
+                self.queue_bytes(&[], scratch);
                 self.close_after_write |= close;
             }
             true => {

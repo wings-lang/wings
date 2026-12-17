@@ -95,7 +95,7 @@ pub(super) fn dispatch_tcp_frame(
     };
     conn.advance_read(frame_len);
     match outcome {
-        Ok(RpcSubmission::Immediate) => conn.write_buf.extend_from_slice(&bufs.out),
+        Ok(RpcSubmission::Immediate) => conn.queue_bytes(&[], &bufs.out),
         Ok(RpcSubmission::Pending(request)) => {
             conn.pending = Some(PendingResponse {
                 request,
@@ -370,7 +370,7 @@ pub(super) fn drain_buffered_frames(
             break;
         }
         let ok = (protocol.dispatch)(conn, adapter, entry, handle, max_steps, bufs);
-        if !ok {
+        if !ok || (conn.close_after_write && !conn.has_write_pending()) {
             return false;
         }
         if conn.has_write_pending() && !conn.flush_write() {
@@ -404,7 +404,8 @@ pub(super) fn handle_readable(
         if conn.unconsumed_len() >= max_read_buffer {
             break;
         }
-        match conn.stream.read(read_tmp) {
+        let available = read_tmp.len().min(max_read_buffer - conn.unconsumed_len());
+        match conn.stream.read(&mut read_tmp[..available]) {
             Ok(0) => {
                 conn.eof_seen = true;
                 break;
@@ -415,8 +416,7 @@ pub(super) fn handle_readable(
                 if conn.frame_started_at.is_none() {
                     conn.frame_started_at = Some(now);
                 }
-                conn.read_buf.extend_from_slice(&read_tmp[..n]);
-                if !conn.sync_buf_quota() {
+                if !conn.append_input(&read_tmp[..n], max_read_buffer) {
                     return false;
                 }
                 if n < read_tmp.len() {
@@ -435,31 +435,4 @@ pub(super) fn handle_readable(
         return false;
     }
     true
-}
-
-impl ReactorConn {
-    #[inline]
-    pub(super) fn sync_buf_quota(&mut self) -> bool {
-        let target = (self.read_buf.capacity() + self.write_buf.capacity()) as u64;
-        if let Some(charge) = self.buf_charge.as_mut() {
-            if target == 0 {
-                self.buf_charge = None;
-                return true;
-            }
-            charge.resize_bytes(target).is_ok()
-        } else if target > 0 {
-            match self.account.reserve(Resources {
-                bytes: target,
-                ..Resources::default()
-            }) {
-                Ok(charge) => {
-                    self.buf_charge = Some(charge);
-                    true
-                }
-                Err(_) => false,
-            }
-        } else {
-            true
-        }
-    }
 }

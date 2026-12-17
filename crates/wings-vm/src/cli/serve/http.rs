@@ -239,14 +239,23 @@ pub(super) fn write_http_response(
     body: &[u8],
     close: bool,
 ) -> std::io::Result<()> {
+    write_http_head(writer, status, reason, body.len(), close)?;
+    writer.write_all(body)?;
+    writer.flush()
+}
+
+pub(super) fn write_http_head(
+    writer: &mut impl Write,
+    status: u16,
+    reason: &str,
+    length: usize,
+    close: bool,
+) -> std::io::Result<()> {
     let conn = if close { "close" } else { "keep-alive" };
     write!(
         writer,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: {conn}\r\n\r\n"
     )
-    .and_then(|_| writer.write_all(body))
-    .and_then(|_| writer.flush())
 }
 
 #[cfg(test)]
