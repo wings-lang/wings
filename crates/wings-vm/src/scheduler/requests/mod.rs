@@ -1,4 +1,5 @@
 mod delivery;
+mod expiry;
 mod fast_effect;
 mod maintain;
 mod stats;
@@ -156,32 +157,6 @@ impl RequestShardInner {
         }
     }
 
-    /// Drains the deadline-index prefix up to `now_ns`, keeping only entries
-    /// whose slot is still armed at the same generation.
-    fn pop_due_deadlines(&mut self, now_ns: u64, out: &mut Vec<usize>) {
-        while let Some((&(key_ns, seq), &(idx, generation))) = self.deadline_index.first_key_value()
-        {
-            if key_ns > now_ns {
-                break;
-            }
-            self.deadline_index.pop_first();
-            let local_idx = idx as usize;
-            if local_idx >= self.slots.len() {
-                continue;
-            }
-            let slot = &mut self.slots[local_idx];
-            if slot.generation != generation {
-                continue;
-            }
-            if slot.deadline_key == Some((key_ns, seq)) {
-                slot.deadline_key = None;
-            }
-            if slot.pending.as_ref().is_some_and(Self::is_armed) {
-                out.push(local_idx);
-            }
-        }
-    }
-
     #[inline]
     fn refresh_slot_bits(&mut self, local_idx: usize) {
         let w = local_idx >> 6;
@@ -240,6 +215,8 @@ impl RequestShardInner {
     }
 }
 
+const EXPIRY_BATCH: usize = 16;
+
 pub(super) struct RequestHub {
     shards: Box<[RequestShard]>,
     shard_mask: usize,
@@ -247,6 +224,7 @@ pub(super) struct RequestHub {
     active_total: AtomicUsize,
     completions_pending: AtomicUsize,
     ready_total: AtomicUsize,
+    expiry_cursor: AtomicUsize,
     /// Completions handed to owners, indexed by `OUTCOME_*`.
     delivered: [AtomicU64; 4],
     /// Time from making a request to handing its completion to the owner.
@@ -301,6 +279,7 @@ impl RequestHub {
             active_total: AtomicUsize::new(0),
             completions_pending: AtomicUsize::new(0),
             ready_total: AtomicUsize::new(0),
+            expiry_cursor: AtomicUsize::new(0),
             delivered: std::array::from_fn(|_| AtomicU64::new(0)),
             ask_latency: crate::latency::Histogram::default(),
             timeout_lag: crate::latency::Histogram::default(),
@@ -785,6 +764,57 @@ mod tests {
         let started = crate::latency::monotonic_ns();
         hub.record_delivered(0, started);
         assert_eq!(hub.latency_snapshots().0.count, 1);
+    }
+
+    #[test]
+    fn timeout_batches_rotate_and_republish_remaining_deadlines() {
+        let account = ResourceAccount::vm(Resources {
+            bytes: 4 << 20,
+            ..Resources::default()
+        });
+        let hub = super::RequestHub::new(&account, 128, 2).unwrap();
+        let handler = crate::tests::module().handler("Bump").unwrap();
+        let now = Instant::now();
+        let mut expected = std::collections::BTreeSet::new();
+        for shard in 0..2 {
+            for _ in 0..super::EXPIRY_BATCH + 1 {
+                let (index, generation) = hub.claim_slot(shard).unwrap();
+                expected.insert((index, generation));
+                let mut request = pending(&account);
+                request.deadline = now;
+                request.completion = Some(super::Completion {
+                    io_cancel: None,
+                    owner_account: account.clone(),
+                    handler: handler.clone(),
+                    max_steps: 32,
+                    charge: account.reserve_bytes(8).unwrap(),
+                    context: None,
+                });
+                hub.stage_claim(index, request);
+                assert!(hub.finish_stage(index).is_none());
+            }
+        }
+        for round in 0..3 {
+            assert_eq!(hub.next_deadline(), Some(now));
+            let mut batch = [const { None }; super::EXPIRY_BATCH];
+            hub.pop_expired_for_fast_delivery(now, &mut batch);
+            let mut count = 0;
+            for delivery in batch.into_iter().flatten() {
+                assert_eq!(delivery.outcome, RequestOutcome::TimedOut);
+                if round < 2 {
+                    assert_eq!(hub.split_index(delivery.global_index).0, round);
+                }
+                assert!(expected.remove(&(delivery.global_index, delivery.generation)));
+                hub.finish_fast_delivery(delivery.global_index, delivery.generation);
+                count += 1;
+            }
+            assert_eq!(count, if round < 2 { super::EXPIRY_BATCH } else { 2 });
+        }
+        assert!(expected.is_empty());
+        assert_eq!(hub.next_deadline(), None);
+        assert!(hub.test_all_empty());
+        drop(hub);
+        assert_eq!(account.used(), Resources::default());
     }
 
     #[test]

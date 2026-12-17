@@ -347,58 +347,6 @@ impl RequestHub {
         inner.retire_local(self, local_idx);
         self.sync_shard_counts(shard, &inner);
     }
-
-    pub(in crate::scheduler) fn pop_expired_for_fast_delivery(
-        &self,
-        now: Instant,
-        out: &mut Vec<ReadyDelivery>,
-    ) {
-        if self.completions_pending.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let now_ns = self.deadline_ns(now);
-        for (shard_idx, shard) in self.shards.iter().enumerate() {
-            if shard.earliest_ns.load(Ordering::Acquire) > now_ns {
-                continue;
-            }
-            let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut expired = Vec::new();
-            inner.pop_due_deadlines(now_ns, &mut expired);
-            for local_idx in expired {
-                if local_idx >= inner.slots.len() {
-                    continue;
-                }
-                let slot_generation = inner.slots[local_idx].generation;
-                if let Some(pending) = &mut inner.slots[local_idx].pending {
-                    if pending.outcome.is_none()
-                        && pending.completion.is_some()
-                        && !pending.delivering
-                        && !pending.owner_retired
-                        && now >= pending.deadline
-                    {
-                        pending.cancel_io();
-                        pending.outcome = Some(RequestOutcome::TimedOut);
-                        self.record_timeout_lag(now.saturating_duration_since(pending.deadline));
-                        let completion = pending.completion.take().expect("armed completion");
-                        pending.delivering = true;
-                        out.push(ReadyDelivery {
-                            global_index: self.join_index(shard_idx, local_idx),
-                            generation: slot_generation,
-                            owner: pending.owner,
-                            capability: pending.capability,
-                            created_ns: pending.created_ns,
-                            outcome: RequestOutcome::TimedOut,
-                            completion,
-                        });
-                        inner.refresh_slot_bits_indexed(self, local_idx);
-                    }
-                }
-            }
-            // Stale entries may have been lazily dropped even when nothing
-            // expired, so republish the shard summary unconditionally.
-            self.sync_shard_counts(shard, &inner);
-        }
-    }
 }
 
 pub(super) fn restore_completion_from_envelope(
@@ -586,15 +534,6 @@ impl Shared {
             if self.run_queues.publish_next_timer_checked(epoch, deadline) {
                 break;
             }
-        }
-    }
-
-    pub(in crate::scheduler) fn drain_due_requests(&self, now: Instant) {
-        let mut expired = Vec::new();
-        self.requests
-            .pop_expired_for_fast_delivery(now, &mut expired);
-        for item in expired {
-            self.deliver_ready_completion(None, item);
         }
     }
 }
