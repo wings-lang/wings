@@ -8,6 +8,7 @@ impl SharedMailbox {
     fn reserve_position(&self) -> Option<(*mut Chunk, usize)> {
         let observation = self
             .inner
+            .shared
             .contention_observation
             .as_deref()
             .map(|observation| &observation.mailbox);
@@ -107,7 +108,7 @@ impl SharedMailbox {
             (*slot.data.get()).write(message);
             slot.ready.store(1, Ordering::Release);
         }
-        self.inner.gauge.add(1);
+        self.inner.shared.gauge.add(1);
     }
 
     pub(in crate::scheduler) fn try_push_fast(
@@ -117,7 +118,7 @@ impl SharedMailbox {
     ) -> Result<bool, FastPushError> {
         self.try_push_fast_returning(closed, message)
             .map_err(|(err, message)| {
-                message.discard(&self.inner.account, &self.inner.replies);
+                message.discard(&self.inner.account, &self.inner.shared.replies);
                 err
             })
     }
@@ -162,7 +163,7 @@ impl SharedMailbox {
         match self.push_admitted(message) {
             None => Ok(()),
             Some(rejected) => {
-                rejected.discard(&self.inner.account, &self.inner.replies);
+                rejected.discard(&self.inner.account, &self.inner.shared.replies);
                 Err(crate::VmError::ResourceExhausted(self.inner.account.level()).into())
             }
         }
@@ -175,7 +176,7 @@ impl SharedMailbox {
         match self.push_admitted(message) {
             None => Ok(()),
             Some(rejected) => {
-                rejected.discard(&self.inner.account, &self.inner.replies);
+                rejected.discard(&self.inner.account, &self.inner.shared.replies);
                 Err(crate::VmError::ResourceExhausted(
                     self.inner.account.level(),
                 ))
@@ -259,7 +260,7 @@ impl SharedMailbox {
     /// opportunistically move a short run into the private stash so the next
     /// claims touch no shared line at all.
     pub(in crate::scheduler) fn pop_for_claim(&self) -> Envelope {
-        let stashed = unsafe { (*self.inner.stash.get()).pop_front() };
+        let stashed = unsafe { (*self.inner.stash.get()).as_deref_mut().and_then(VecDeque::pop_front) };
         let message = match stashed {
             Some(message) => message,
             None => {
@@ -277,7 +278,7 @@ impl SharedMailbox {
             }
         };
         message.reply.trace(
-            &self.inner.replies,
+            &self.inner.shared.replies,
             crate::request_trace::PHASE_ENVELOPE_POP,
             None,
             0,
@@ -291,7 +292,7 @@ impl SharedMailbox {
     fn bump_popped(&self, by: usize) {
         let popped = self.inner.popped.load(Ordering::Relaxed);
         self.inner.popped.store(popped + by, Ordering::Release);
-        self.inner.gauge.add(-(by as i64));
+        self.inner.shared.gauge.add(-(by as i64));
     }
 
     /// Owner-only: moves up to `prefetch_limit - 1` published envelopes starting at
@@ -306,11 +307,17 @@ impl SharedMailbox {
             return;
         }
         let mut moved = 0usize;
-        let stash = unsafe { &mut *self.inner.stash.get() };
-        // Reserve rollback space before advancing past the just-claimed chunk.
-        if stash.capacity() == 0 && stash.try_reserve_exact(limit).is_err() {
-            return;
-        }
+        let stash_slot = unsafe { &mut *self.inner.stash.get() };
+        let stash = match stash_slot.as_deref_mut() {
+            Some(stash) => stash,
+            None => {
+                let mut fresh = VecDeque::new();
+                if fresh.try_reserve_exact(limit).is_err() {
+                    return;
+                }
+                stash_slot.insert(Box::new(fresh))
+            }
+        };
         for pos in head..head.saturating_add(limit - 1).min(tail) {
             let Some(chunk) = (unsafe { self.try_head_chunk(pos) }) else {
                 break;
@@ -340,14 +347,14 @@ impl SharedMailbox {
     pub(in crate::scheduler) fn pop(&self) -> Envelope {
         let mut message = self.pop_for_claim();
         message.refund(&self.inner.account);
-        message.reply.abandon_external(&self.inner.replies);
+        message.reply.abandon_external(&self.inner.shared.replies);
         message
     }
 
     /// Owner-only: metadata for the front envelope (stash first), or `None`
     /// when nothing is published at the head.
     fn front_message(&self) -> Option<&Envelope> {
-        if let Some(stashed) = unsafe { (*self.inner.stash.get()).front() } {
+        if let Some(stashed) = unsafe { (*self.inner.stash.get()).as_deref().and_then(VecDeque::front) } {
             return Some(stashed);
         }
         let pos = unsafe { *self.inner.head.get() };
@@ -378,13 +385,13 @@ impl SharedMailbox {
 
     #[cfg(test)]
     pub(crate) fn stash_capacity(&self) -> usize {
-        unsafe { (*self.inner.stash.get()).capacity() }
+        unsafe { (*self.inner.stash.get()).as_deref().map_or(0, VecDeque::capacity) }
     }
 
     /// Owner-only: return the last claim before releasing the consumer.
     pub(in crate::scheduler) fn restore(&self, message: Envelope) {
-        let stash = unsafe { &mut *self.inner.stash.get() };
-        if stash.capacity() != 0 {
+        let stash_slot = unsafe { &mut *self.inner.stash.get() };
+        if let Some(stash) = stash_slot.as_deref_mut() {
             debug_assert!(stash.len() < stash.capacity());
             stash.push_front(message);
         } else {
@@ -401,7 +408,7 @@ impl SharedMailbox {
         let popped = self.inner.popped.load(Ordering::Relaxed);
         debug_assert!(popped > 0);
         self.inner.popped.store(popped - 1, Ordering::Release);
-        self.inner.gauge.add(1);
+        self.inner.shared.gauge.add(1);
     }
 
     #[cfg(test)]

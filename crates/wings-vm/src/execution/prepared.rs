@@ -87,7 +87,7 @@ impl PreparedDirect {
         arguments: &[i64],
         max_steps: u64,
         slice_steps: u64,
-        cancellation: &CancellationToken,
+        cancellation: &crate::control_flag::FlagWord,
         inline: Option<&crate::scheduler::EffectSendTarget>,
         batch_ctx: &mut DirectBatchContext,
     ) -> (
@@ -114,7 +114,7 @@ impl PreparedDirect {
                     direct_entry,
                     process.state,
                     arguments,
-                    &*cancellation.flag,
+                    cancellation.as_atomic(),
                     &mut io,
                 )
             };
@@ -144,7 +144,7 @@ impl PreparedDirect {
         let old_state = process.state;
         let ctx = &mut batch_ctx.context;
         if !batch_ctx.initialized {
-            ctx.control = &*cancellation.flag;
+            ctx.control = cancellation.as_atomic();
             ctx.slow_path = Some(direct_unexpected_slow);
             ctx.stack_limit = self.native_stack_limit;
             ctx.heap_call = process

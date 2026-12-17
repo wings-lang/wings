@@ -7,12 +7,12 @@ impl SchedulerHandle {
         let actor = state.actor_mut(self.shared.identity, pid)?;
         actor.stopping = true;
         actor.mailbox.mark_stopping();
-        actor.mailbox.inner.cancellation.cancel();
+        actor.mailbox.inner.cancel();
         let detached = self.shared.fast_slots[pid.slot as usize].detach();
         let unowned = {
             let mut exec = actor.mailbox.exec_lock();
             if exec.owner().is_none() {
-                exec.retired = true;
+                exec.set_retired(true);
                 true
             } else {
                 false
@@ -385,8 +385,8 @@ impl SchedulerHandle {
         let exec = actor.mailbox.exec_lock();
         let owner = exec.owner();
         let last_worker = exec.last_worker();
-        let migrations = exec.migrations;
-        let committed_state = exec.committed_state;
+        let migrations = u64::from(exec.migrations);
+        let committed_state = exec.committed_state();
         let exec_snapshot = exec.execution_snapshot();
         drop(exec);
         let execution = if owner.is_some() {
@@ -567,9 +567,12 @@ impl SchedulerHandle {
         if exec.owner().is_some() {
             return Err("byte state snapshot requires an idle actor".into());
         }
+        if actor.module().manifest().state != wings_abi::ValueType::BytesRef {
+            return Ok(None);
+        }
         Ok(exec
-            .image
-            .as_ref()
-            .and_then(DetachedProcess::byte_state_snapshot))
+            .heap
+            .as_deref()
+            .and_then(crate::aot_heap::AotHeap::byte_state_snapshot))
     }
 }

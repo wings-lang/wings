@@ -41,18 +41,22 @@ impl<T> std::ops::DerefMut for CachePadded<T> {
     }
 }
 
+/// Scheduler-wide shared references held by every mailbox behind a single `Arc`
+/// so spawning/dropping actors touches one refcount instead of three and saves
+/// 16 bytes per `SharedMailboxInner`.
+pub(super) struct MailboxShared {
+    pub(super) replies: Arc<ReplyTable>,
+    pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
+    pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
+}
+
 /// Cache-line-partitioned actor mailbox + execution control block.
 ///
-/// Keep `tail`, `head`, and `active_or_queued` 64 bytes apart without
+/// Keep `tail`, `active_or_queued`, and `head` 64 bytes apart without
 /// forcing `Arc` to align the entire allocation to a cache line.
 #[repr(C)]
 pub(super) struct SharedMailboxInner {
-    pub(super) pid: SchedulerPid,
-    pub(super) account: ResourceAccount,
-    /// Envelopes the owner may stage in its private stash per ring pop.
-    pub(super) prefetch_limit: u8,
-    pub(super) heap_records: Option<std::num::NonZeroU16>,
-
+    // --- Producer cache line (offsets 0..64) ---
     /// The two high bits distinguish an exclusive chunk change and a cold tail.
     pub(super) tail: AtomicUsize,
     /// Chunk covering the current `tail` position (null until the first push).
@@ -60,18 +64,16 @@ pub(super) struct SharedMailboxInner {
     /// Single recyclable chunk cached between consumer retirement and the next
     /// chunk-boundary push so steady-state streams allocate zero chunks.
     pub(super) spare_chunk: AtomicPtr<Chunk>,
-    pub(super) replies: Arc<ReplyTable>,
-    pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
     /// Number of currently allocated chunks (chain + spare). The first chunk is
     /// pre-paid by `reserve_actor` at spawn time; every chunk beyond the first
     /// (`chunk_tokens.saturating_sub(1)`) is dynamically charged to `account`
     /// and refunded when freed.
     pub(super) chunk_tokens: AtomicUsize,
-    /// Scheduler-wide backlog gauge this mailbox keeps up to date.
-    pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
-    _pad_producer: [u8; 8],
+    pub(super) pid: SchedulerPid,
+    pub(super) account: ResourceAccount,
+    pub(super) shared: Arc<MailboxShared>,
 
-    // --- Scheduling flags, run-queue link & execution state ---
+    // --- Scheduling flags & run-queue link (offsets 64..128) ---
     pub(super) active_or_queued: AtomicBool,
     pub(super) stopping: AtomicBool,
     pub(super) retired: AtomicBool,
@@ -84,12 +86,12 @@ pub(super) struct SharedMailboxInner {
     // Intrusive next pointer owned by the `WorkerRunQueue` overflow list while
     // this mailbox is queued; guarded by that queue's spin lock.
     pub(in crate::scheduler) next_ready: AtomicPtr<SharedMailboxInner>,
-    pub(super) live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
-    pub(super) module: ScalarModule,
-    pub(super) cancellation: CancellationToken,
     pub(super) first_chunk: AtomicPtr<Chunk>,
-    _pad_consumer: [u8; 8],
+    pub(super) module: ScalarModule,
+    pub(super) live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
+    _pad_consumer: [u8; 24],
 
+    // --- Consumer & execution state (offsets 128..200) ---
     pub(super) head: UnsafeCell<usize>,
     pub(super) head_chunk: UnsafeCell<*mut Chunk>,
     /// Messages the owner has handed out for execution, counted from the
@@ -100,19 +102,23 @@ pub(super) struct SharedMailboxInner {
     /// Admission is not decided here: it is the owner account's `messages`
     /// quota, charged when the envelope is created.
     pub(super) popped: AtomicUsize,
-    pub(super) stash: UnsafeCell<VecDeque<Envelope>>,
+    pub(super) stash: UnsafeCell<Option<Box<VecDeque<Envelope>>>>,
     pub(super) exec_locked: AtomicBool,
     pub(super) live_execution_locked: AtomicBool,
+    /// Envelopes the owner may stage in its private stash per ring pop.
+    pub(super) prefetch_limit: u8,
+    pub(super) heap_records: Option<std::num::NonZeroU16>,
     pub(super) exec: UnsafeCell<ActorExecState>,
 }
 
 const _: () = assert!(std::mem::align_of::<SharedMailboxInner>() == 8);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, tail) == 32);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, head) == 160);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, active_or_queued) == 96);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec_locked) == 216);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 224);
-const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 304);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, tail) == 0);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, active_or_queued) == 64);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, first_chunk) == 80);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, head) == 128);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec_locked) == 160);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 168);
+const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 200);
 
 unsafe impl Send for SharedMailboxInner {}
 unsafe impl Sync for SharedMailboxInner {}
@@ -123,6 +129,23 @@ impl SharedMailboxInner {
     pub(super) fn capability(&self) -> i64 {
         wings_abi::encode_capability(self.pid.scheduler, self.pid.slot, self.pid.generation)
             .expect("installed actor pid encodes a valid capability")
+    }
+
+    #[inline]
+    pub(super) fn cancellation_word(&self) -> &crate::control_flag::FlagWord {
+        self.account.cancellation_word()
+    }
+
+    #[inline]
+    pub(super) fn cancellation_token(&self) -> CancellationToken {
+        CancellationToken::actor_cancellation(&self.account)
+    }
+
+    #[inline]
+    pub(super) fn cancel(&self) {
+        self.account
+            .cancellation_word()
+            .signal(wings_abi::CONTROL_CANCELLED);
     }
 
     #[inline(always)]
@@ -143,15 +166,16 @@ impl Drop for SharedMailboxInner {
     /// reservation. Dropping the inner value means no concurrent access
     /// remains, so drain remaining envelopes and reclaim every chunk here.
     fn drop(&mut self) {
-        let mut stash = std::mem::take(self.stash.get_mut());
-        while let Some(message) = stash.pop_front() {
-            message.discard(&self.account, &self.replies);
+        if let Some(mut stash) = self.stash.get_mut().take() {
+            while let Some(message) = stash.pop_front() {
+                message.discard(&self.account, &self.shared.replies);
+            }
         }
         let head = *self.head.get_mut();
         let tail = *self.tail.get_mut() & TAIL_POSITION;
         // Whatever was still queued leaves the scheduler-wide gauge with us.
         let still_queued = tail.saturating_sub(*self.popped.get_mut());
-        self.gauge.add(-(still_queued as i64));
+        self.shared.gauge.add(-(still_queued as i64));
         let mut cur = *self.head_chunk.get_mut();
         if cur.is_null() {
             cur = *self.first_chunk.get_mut();
@@ -168,7 +192,7 @@ impl Drop for SharedMailboxInner {
             let off = pos & MAILBOX_CHUNK_MASK;
             if unsafe { *(*cur).slots[off].ready.get_mut() } != 0 {
                 let message = unsafe { (*(*cur).slots[off].data.get()).assume_init_read() };
-                message.discard(&self.account, &self.replies);
+                message.discard(&self.account, &self.shared.replies);
             }
         }
         while !cur.is_null() {
@@ -196,57 +220,40 @@ impl SharedMailbox {
         pid: SchedulerPid,
         module: ScalarModule,
         account: ResourceAccount,
-        replies: Arc<ReplyTable>,
-        cancellation: CancellationToken,
+        shared: Arc<MailboxShared>,
         image: DetachedProcess,
         committed_state: Option<i64>,
         prefetch_limit: usize,
-        gauge: Arc<super::queue_gauge::QueueGauge>,
         heap_records: Option<std::num::NonZeroU16>,
-        stash: VecDeque<Envelope>,
-        contention_observation: Option<Arc<locks::LockContentionObservation>>,
     ) -> Self {
         Self {
             inner: Arc::new(SharedMailboxInner {
-                first_chunk: AtomicPtr::new(std::ptr::null_mut()),
-                chunk_tokens: AtomicUsize::new(0),
-                pid,
-                account,
-                prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
-                gauge,
-                heap_records,
                 tail: AtomicUsize::new(0),
                 tail_chunk: AtomicPtr::new(std::ptr::null_mut()),
                 spare_chunk: AtomicPtr::new(std::ptr::null_mut()),
-                module,
-                replies,
-                cancellation,
-                contention_observation,
-                head: UnsafeCell::new(0),
-                head_chunk: UnsafeCell::new(std::ptr::null_mut()),
-                popped: AtomicUsize::new(0),
-                stash: UnsafeCell::new(stash),
-                _pad_producer: [0; 8],
-                _pad_consumer: [0; 8],
+                chunk_tokens: AtomicUsize::new(0),
+                pid,
+                account,
+                shared,
                 active_or_queued: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 retired: AtomicBool::new(false),
                 has_scheduled_timer: AtomicBool::new(false),
                 ready_at_us: AtomicU32::new(0),
                 next_ready: AtomicPtr::new(std::ptr::null_mut()),
+                first_chunk: AtomicPtr::new(std::ptr::null_mut()),
+                module,
                 live_execution: UnsafeCell::new(None),
+                _pad_consumer: [0; 24],
+                head: UnsafeCell::new(0),
+                head_chunk: UnsafeCell::new(std::ptr::null_mut()),
+                popped: AtomicUsize::new(0),
+                stash: UnsafeCell::new(None),
                 exec_locked: AtomicBool::new(false),
                 live_execution_locked: AtomicBool::new(false),
-                exec: UnsafeCell::new(ActorExecState {
-                    image: Some(image),
-                    owner: NO_WORKER,
-                    last_worker: NO_WORKER,
-                    migrations: 0,
-                    execution: None,
-                    committed_state,
-                    queued: false,
-                    retired: false,
-                }),
+                prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
+                heap_records,
+                exec: UnsafeCell::new(ActorExecState::new(image, committed_state)),
             }),
         }
     }
@@ -319,19 +326,19 @@ impl SharedMailbox {
         self.inner.retired.store(true, Ordering::Release);
         self.inner.stopping.store(true, Ordering::Relaxed);
         self.inner.active_or_queued.store(false, Ordering::Relaxed);
-        let dropped_image = {
+        let dropped_heap = {
             let mut exec = self.exec_lock();
-            exec.retired = true;
-            exec.queued = false;
-            exec.image.take()
+            exec.set_retired(true);
+            exec.set_queued(false);
+            exec.drop_image_heap()
         };
-        drop(dropped_image);
+        drop(dropped_heap);
         unsafe {
-            let stash = &mut *self.inner.stash.get();
-            while let Some(message) = stash.pop_front() {
-                message.discard(&self.inner.account, &self.inner.replies);
+            if let Some(mut stash) = (*self.inner.stash.get()).take() {
+                while let Some(message) = stash.pop_front() {
+                    message.discard(&self.inner.account, &self.inner.shared.replies);
+                }
             }
-            stash.shrink_to_fit();
         }
         // Wait out any in-flight boundary chunk installation so `tail` reflects
         // linked chunks.
@@ -363,12 +370,12 @@ impl SharedMailbox {
         // discarded below, so nothing remains queued.
         let still_queued = tail.saturating_sub(self.inner.popped.load(Ordering::Relaxed));
         self.inner.popped.store(tail, Ordering::Release);
-        self.inner.gauge.add(-(still_queued as i64));
+        self.inner.shared.gauge.add(-(still_queued as i64));
         // Reclaim any cached spare chunk immediately; the single remaining tail
         // chunk (if any) is freed when `SharedMailboxInner` drops.
         self.inner.release_spare_chunk();
         for message in drained {
-            message.discard(&self.inner.account, &self.inner.replies);
+            message.discard(&self.inner.account, &self.inner.shared.replies);
         }
     }
 
@@ -417,8 +424,8 @@ impl SharedMailbox {
         // `active_or_queued = false`.
         unsafe {
             let stash = &mut *self.inner.stash.get();
-            if stash.capacity() > 0 {
-                stash.shrink_to_fit();
+            if stash.as_deref().is_some_and(VecDeque::is_empty) {
+                *stash = None;
             }
         }
         self.release_idle_chunks();

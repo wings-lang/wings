@@ -417,7 +417,7 @@ impl RunQueues {
     fn enqueue_pushed_inner(&self, source: WakeSource, mailbox: SharedMailbox) {
         if self.closed.load(Ordering::Acquire) || mailbox.is_retired() || mailbox.is_stopping() {
             let exec = mailbox.exec_lock();
-            if exec.owner().is_none() && !exec.queued {
+            if exec.owner().is_none() && !exec.queued() {
                 mailbox.set_active_or_queued(false);
             }
             return;
@@ -434,18 +434,18 @@ impl RunQueues {
         let last_worker = {
             let mut exec = mailbox.exec_lock();
             if self.closed.load(Ordering::Acquire)
-                || exec.retired
+                || exec.retired()
                 || mailbox.is_stopping()
-                || exec.queued
+                || exec.queued()
                 || exec.owner().is_some()
             {
-                if exec.owner().is_none() && !exec.queued && !exec.retired && !mailbox.is_stopping()
+                if exec.owner().is_none() && !exec.queued() && !exec.retired() && !mailbox.is_stopping()
                 {
                     mailbox.set_active_or_queued(false);
                 }
                 return;
             }
-            exec.queued = true;
+            exec.set_queued(true);
             exec.last_worker()
         };
         let slot_index = mailbox.inner.pid.slot as usize;
@@ -469,9 +469,9 @@ impl RunQueues {
     pub(in crate::scheduler) fn enqueue_mailbox(&self, mailbox: SharedMailbox) -> WakeSignal {
         let mut exec = mailbox.exec_lock();
         if self.closed.load(Ordering::Acquire)
-            || exec.retired
+            || exec.retired()
             || mailbox.is_stopping()
-            || exec.queued
+            || exec.queued()
             || exec.owner().is_some()
         {
             return WakeSignal::NONE;
@@ -479,7 +479,7 @@ impl RunQueues {
         if !mailbox.mark_enqueued_if_nonempty() {
             return WakeSignal::NONE;
         }
-        exec.queued = true;
+        exec.set_queued(true);
         let last_worker = exec.last_worker();
         let slot_index = mailbox.inner.pid.slot as usize;
         drop(exec);
@@ -494,17 +494,17 @@ impl RunQueues {
     ) -> WakeSignal {
         let mut exec = mailbox.exec_lock();
         assert!(exec.owner().is_none());
-        if failed || self.closed.load(Ordering::Acquire) || exec.retired || mailbox.is_stopping() {
+        if failed || self.closed.load(Ordering::Acquire) || exec.retired() || mailbox.is_stopping() {
             mailbox.set_active_or_queued(false);
             return WakeSignal::NONE;
         }
-        if exec.queued {
+        if exec.queued() {
             return WakeSignal::NONE;
         }
         if !mailbox.keep_active_if_nonempty() {
             return WakeSignal::NONE;
         }
-        exec.queued = true;
+        exec.set_queued(true);
         let last_worker = exec.last_worker();
         let slot_index = mailbox.inner.pid.slot as usize;
         drop(exec);
@@ -518,8 +518,8 @@ impl RunQueues {
         mailbox: SharedMailbox,
     ) -> Option<run::AcquiredActor> {
         let mut exec = mailbox.exec_lock();
-        exec.queued = false;
-        if exec.retired
+        exec.set_queued(false);
+        if exec.retired()
             || mailbox.is_stopping()
             || self.closed.load(Ordering::Acquire)
             || exec.owner().is_some()
@@ -535,11 +535,13 @@ impl RunQueues {
         exec.set_owner(Some(worker));
         if exec.last_worker() != Some(worker) {
             if exec.last_worker().is_some() {
-                exec.migrations += 1;
+                exec.record_migration();
             }
             exec.set_last_worker(Some(worker));
         }
-        let image = exec.image.take().expect("unowned actor image");
+        let image = exec
+            .take_image(&mailbox.inner.module, &mailbox.inner.account)
+            .expect("unowned actor image");
         drop(exec);
         self.inc_active(worker);
         Some(run::AcquiredActor { image, mailbox })

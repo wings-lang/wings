@@ -240,7 +240,6 @@ impl Shared {
                         + stash_cap * std::mem::size_of::<Envelope>()) as u64,
                 )
                 .map_err(String::from)?;
-            let stash = VecDeque::new();
             let (image, committed_state) = if let Some(pool) = pool {
                 let bound = pool.for_process(&account)?;
                 let heap = heap_records
@@ -270,7 +269,6 @@ impl Shared {
                     (!module.manifest().state.is_reference()).then_some(image.state());
                 (image, committed_state)
             };
-            let cancellation = CancellationToken::actor_cancellation(&account);
             let capability = wings_abi::encode_capability(self.identity, pid.slot, pid.generation)
                 .ok_or("scheduler actor capabilities exhausted")?;
             let heap_records_nz = heap_records
@@ -280,15 +278,11 @@ impl Shared {
                 pid,
                 module.clone(),
                 account.clone(),
-                self.replies.clone(),
-                cancellation,
+                self.mailbox_shared.clone(),
                 image,
                 committed_state,
                 prefetch_limit,
-                self.queue_gauge.clone(),
                 heap_records_nz,
-                stash,
-                self.contention_observation.clone(),
             );
             let sup_node = module
                 .manifest()

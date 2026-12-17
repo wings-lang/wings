@@ -53,6 +53,31 @@ impl DetachedProcess {
         }
     }
 
+    #[inline]
+    pub(crate) fn into_parts(mut self) -> Option<(i64, bool, Option<Box<AotHeap>>)> {
+        let image = self.image.take()?;
+        Some((image.state, image.failed, image.heap))
+    }
+
+    #[inline]
+    pub(crate) fn from_parts(
+        module: ScalarModule,
+        account: ResourceAccount,
+        state: i64,
+        failed: bool,
+        heap: Option<Box<AotHeap>>,
+    ) -> Self {
+        Self {
+            image: Some(ProcessImage {
+                module,
+                account: Some(account),
+                state,
+                failed,
+                heap,
+            }),
+        }
+    }
+
     pub(crate) fn state(&self) -> i64 {
         self.image.as_ref().map_or(0, |image| image.state)
     }

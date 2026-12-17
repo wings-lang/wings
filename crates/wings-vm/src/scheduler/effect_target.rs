@@ -38,7 +38,7 @@ impl Shared {
                     .capability_grant
                     .clone()
                     .ok_or(wings_abi::STATUS_HOSTCALL_REJECTED)?,
-                actor.mailbox.inner.cancellation.clone(),
+                actor.mailbox.inner.cancellation_token(),
             )
         };
         let timeout = Duration::from_millis(effect.timeout_ms as u64);
@@ -145,7 +145,10 @@ impl Shared {
                         Ok(false) => Ok(Some(mailbox.clone())),
                         Err((FastPushError::ResourceExhausted, returned)) => Err(Some(returned)),
                         Err((FastPushError::ClosedOrStopped, returned)) => {
-                            returned.discard(&mailbox.inner.account, &mailbox.inner.replies);
+                            returned.discard(
+                                &mailbox.inner.account,
+                                &mailbox.inner.shared.replies,
+                            );
                             Err(None)
                         }
                     }
@@ -185,7 +188,7 @@ impl Shared {
         state.slots.for_each(|_, slot| {
             if let Some(actor) = slot.actor.as_ref() {
                 actor.mailbox.mark_stopping();
-                actor.mailbox.inner.cancellation.cancel();
+                actor.mailbox.inner.cancel();
             }
         });
         let wake = state.wake_all_parked();

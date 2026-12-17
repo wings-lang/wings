@@ -247,7 +247,7 @@ impl Worker {
                             let mut exec = stolen.mailbox.exec_lock();
                             if exec.owner() != Some(index) {
                                 if exec.owner().is_some() {
-                                    exec.migrations = exec.migrations.saturating_add(1);
+                                    exec.record_migration();
                                 }
                                 exec.set_owner(Some(index));
                                 exec.set_last_worker(Some(index));

@@ -296,8 +296,7 @@ impl Shared {
         }
         let mut image = {
             let mut exec = sup_mailbox.exec_lock();
-            exec.image
-                .take()
+            exec.take_image(&sup_mailbox.inner.module, &sup_mailbox.inner.account)
                 .ok_or_else(|| String::from("supervisor image missing during boot"))?
         };
         let mut process = image.attach_trusted_scheduled()?;
@@ -318,7 +317,7 @@ impl Shared {
             let res = crate::execution::run_supervisor_start_direct(
                 &mut process,
                 usize::from(child.start_handler),
-                &sup_mailbox.inner.cancellation,
+                sup_mailbox.inner.cancellation_word(),
                 sup_boot_effect_call,
                 std::ptr::from_mut(&mut boot_ctx).cast(),
             );
@@ -331,8 +330,8 @@ impl Shared {
             (!process.module().manifest().state.is_reference()).then_some(process.state);
         {
             let mut exec = sup_mailbox.exec_lock();
-            exec.committed_state = committed_state;
-            exec.image = Some(process.detach());
+            exec.set_committed_state(committed_state);
+            exec.put_image(process.detach());
         }
         if let Some(err) = boot_error {
             self.abort_failed_supervisor(sup_pid);
@@ -499,12 +498,12 @@ impl Shared {
         };
         actor.stopping = true;
         actor.mailbox.mark_stopping();
-        actor.mailbox.inner.cancellation.cancel();
+        actor.mailbox.inner.cancel();
         let detached = self.fast_slots[pid.slot as usize].detach();
         let unowned = {
             let mut exec = actor.mailbox.exec_lock();
             if exec.owner().is_none() {
-                exec.retired = true;
+                exec.set_retired(true);
                 true
             } else {
                 false

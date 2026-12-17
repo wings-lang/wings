@@ -331,5 +331,5 @@ fn shared_mailbox_inner_isolates_hot_and_cold_cache_lines() {
 
 #[test]
 fn actor_exec_state_stays_compact() {
-    assert!(std::mem::size_of::<ActorExecState>() <= 80);
+    assert!(std::mem::size_of::<ActorExecState>() <= 32);
 }

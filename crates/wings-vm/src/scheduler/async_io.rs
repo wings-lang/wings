@@ -54,7 +54,7 @@ impl Shared {
             (
                 actor.account().clone(),
                 actor.capability_grant.clone(),
-                actor.mailbox.inner.cancellation.clone(),
+                actor.mailbox.inner.cancellation_token(),
                 handler_id,
             )
         };

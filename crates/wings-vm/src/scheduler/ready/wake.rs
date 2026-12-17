@@ -89,8 +89,8 @@ impl RunQueues {
         let bit = 1u32 << worker;
         while let Some(mailbox) = self.queues[worker].pop(&self.ready_mask, bit) {
             let mut exec = mailbox.exec_lock();
-            exec.queued = false;
-            if exec.retired {
+            exec.set_queued(false);
+            if exec.retired() {
                 continue;
             }
             if exec.owner().is_none() {
@@ -112,7 +112,7 @@ impl RunQueues {
             }
             if let Some(mailbox) = removed {
                 let mut exec = mailbox.exec_lock();
-                exec.queued = false;
+                exec.set_queued(false);
                 if exec.owner().is_none() {
                     mailbox.set_active_or_queued(false);
                 }
