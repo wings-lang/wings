@@ -226,6 +226,7 @@ pub(crate) struct Shared {
     fault_log: crate::telemetry::FaultLog,
     /// Backlog of every mailbox, summed in O(shards) for `metrics()`.
     queue_gauge: Arc<queue_gauge::QueueGauge>,
+    mailbox_shared: Arc<mailbox::MailboxShared>,
     /// Sampled execution-slice and schedule-delay histograms.
     latency: crate::latency::SchedulerLatency,
     /// Sampled execution time of each actor handler.
@@ -442,6 +443,13 @@ impl Scheduler {
         let timers = timing_wheel::TimerHub::new(config.workers)?;
         let requests = requests::RequestHub::new(tenant, config.requests, config.workers)?;
         let slot_pool = Arc::new(slot_pool::SlotPool::new(tenant, config.capacity)?);
+        let replies = ReplyTable::new_with_trace(tenant, config.requests, config.request_trace)?;
+        let queue_gauge = queue_gauge::QueueGauge::new();
+        let mailbox_shared = Arc::new(mailbox::MailboxShared {
+            replies: replies.clone(),
+            gauge: queue_gauge.clone(),
+            contention_observation: contention_observation.clone(),
+        });
         let shared = Arc::new(Shared {
             state: crate::native_sync::mutex(State {
                 closed: false,
@@ -471,7 +479,7 @@ impl Scheduler {
             actor_policies: std::sync::RwLock::new(Vec::new()),
             fast_slots: lazy_table::LazyTable::new(tenant, config.capacity, FastSlot::default)?,
             tenant: tenant.clone(),
-            replies: ReplyTable::new_with_trace(tenant, config.requests, config.request_trace)?,
+            replies,
             config,
             identity,
             observations: observations.into_boxed_slice(),
@@ -490,7 +498,8 @@ impl Scheduler {
             )?,
             contention_observation,
             fault_log: crate::telemetry::FaultLog::default(),
-            queue_gauge: queue_gauge::QueueGauge::new(),
+            queue_gauge,
+            mailbox_shared,
             latency: crate::latency::SchedulerLatency::new(config.workers),
             handler_latency: handler_latency::HandlerLatency::new(config.workers),
             host_capabilities: config

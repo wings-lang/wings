@@ -1,8 +1,10 @@
 mod byte_view;
+mod compact;
 mod gc;
 #[cfg(test)]
 mod gc_tests;
 pub(crate) mod map;
+mod map_remove;
 mod map_storage;
 mod nursery;
 mod ops;

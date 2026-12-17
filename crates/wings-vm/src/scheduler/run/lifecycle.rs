@@ -20,7 +20,7 @@ pub(super) fn start(
                         claim.message.handler_index(),
                         claim.message.arguments(),
                         claim.message.max_steps,
-                        &claim.mailbox.inner.cancellation,
+                        &claim.mailbox.inner.cancellation_token(),
                         Some(EffectSendTarget::new(
                             shared,
                             &claim.mailbox,
@@ -87,7 +87,7 @@ pub(super) fn start(
             handler_index,
             args_ref,
             max_steps,
-            || (claim.mailbox.inner.cancellation.clone(), preemption.clone()),
+            || (claim.mailbox.inner.cancellation_token(), preemption.clone()),
             &bound,
             lists_ref,
             bytes_mut,
@@ -148,7 +148,7 @@ pub(super) fn rollback_failed_start(shared: &Shared, index: usize, claim: Claim)
     {
         let mut exec = actor.mailbox.exec_lock();
         exec.set_owner(None);
-        exec.image = Some(claim.image);
+        exec.put_image(claim.image);
     }
     let mut closed_termination = if closed {
         actor.termination.take()
@@ -251,7 +251,7 @@ pub(super) fn finish(
 /// A no-op for busy actors and stopping/retired mailboxes.
 pub(super) fn hibernate_idle_actor(mailbox: &SharedMailbox) {
     let mut exec = mailbox.exec_lock();
-    if exec.owner().is_none() && !exec.retired && mailbox.owner_is_empty() {
+    if exec.owner().is_none() && !exec.retired() && mailbox.owner_is_empty() {
         exec.execution = None;
     }
 }
@@ -288,12 +288,12 @@ pub(super) fn finish_process(
     if result.is_ok() && !shared.run_queues.closed.load(Ordering::Acquire) && !mailbox.is_stopping()
     {
         let mut exec = mailbox.exec_lock();
-        if !exec.retired
+        if !exec.retired()
             && !mailbox.is_stopping()
             && !shared.run_queues.closed.load(Ordering::Acquire)
         {
             assert_eq!(exec.owner(), Some(index));
-            exec.committed_state = committed_state;
+            exec.set_committed_state(committed_state);
             if allow_continue
                 && shared.run_queues.is_empty(index)
                 && !mailbox.owner_is_empty()
@@ -324,16 +324,16 @@ pub(super) fn finish_process(
                 }
             }
             exec.set_owner(None);
-            exec.image = image.take();
-            let reenqueued_worker = if !exec.queued && mailbox.release_active_if_empty_owner() {
-                exec.queued = true;
+            exec.set_image(image.take());
+            let reenqueued_worker = if !exec.queued() && mailbox.release_active_if_empty_owner() {
+                exec.set_queued(true);
                 let last_worker = exec.last_worker();
                 let slot_index = pid.slot as usize;
                 Some(shared.run_queues.select_worker(slot_index, last_worker))
             } else {
                 None
             };
-            let retained = if exec.queued { snapshot } else { None };
+            let retained = if exec.queued() { snapshot } else { None };
             exec.set_execution(retained);
             drop(exec);
             shared.run_queues.add_completed(index, 1);
@@ -475,10 +475,10 @@ pub(super) fn finish_process(
         };
         release = continuation.is_none();
         exec.set_execution(snapshot);
-        exec.committed_state = committed_state;
+        exec.set_committed_state(committed_state);
         if release {
             exec.set_owner(None);
-            exec.image = image.take();
+            exec.set_image(image.take());
         }
         drop(exec);
         if failed {

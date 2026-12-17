@@ -203,7 +203,7 @@ pub(crate) use abi::{initialize_direct_with_args, initialize_with_args};
 pub(crate) fn run_supervisor_start_direct(
     process: &mut ScalarProcess,
     handler: usize,
-    cancellation: &CancellationToken,
+    cancellation: &crate::control_flag::FlagWord,
     effect_call: wings_abi::EffectCall,
     effect_data: *mut std::ffi::c_void,
 ) -> Result<(), String> {
@@ -215,7 +215,7 @@ pub(crate) fn run_supervisor_start_direct(
         .get(handler)
         .ok_or("supervisor start handler index out of range")?;
     let mut context = ScalarContext {
-        control: &*cancellation.flag,
+        control: cancellation.as_atomic(),
         remaining_steps: wings_abi::DEFAULT_MAX_STEPS,
         slice_remaining: u64::MAX,
         slow_path: Some(prepared::direct_unexpected_slow),

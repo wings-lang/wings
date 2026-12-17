@@ -52,16 +52,16 @@ pub(super) struct PendingResponse {
 }
 
 pub(super) struct IdleConn {
-    pub(super) stream: TcpStream,
     pub(super) ticket: ActiveConnTicket,
+    pub(super) stream: TcpStream,
     pub(super) last_activity: Instant,
 }
 
 pub(super) struct ReactorConn {
+    ticket: ActiveConnTicket,
     pub(super) stream: TcpStream,
     pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
     pub(super) account: ResourceAccount,
-    ticket: ActiveConnTicket,
     _charge: wings_vm::Reservation,
     pub(super) read_buf: Vec<u8>,
     read_charge: Option<wings_vm::Reservation>,

@@ -37,6 +37,11 @@ impl Drop for FlagWord {
 
 impl FlagWord {
     #[inline]
+    pub(crate) fn as_atomic(&self) -> &AtomicU32 {
+        &self.value
+    }
+
+    #[inline]
     fn lock_guard(&self) -> FlagLockGuard<'_> {
         let mut spins = 0u32;
         while self.lock.load(Ordering::Relaxed)

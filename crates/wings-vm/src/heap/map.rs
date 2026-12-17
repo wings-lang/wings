@@ -4,6 +4,7 @@ use crate::{Reservation, ResourceAccount, Resources};
 
 pub(crate) const MAX_MAP_ENTRIES: usize = 1024;
 pub(crate) const MAX_MAP_BYTES: u64 = 65536;
+const FLAT_MAP_MAX_ENTRIES: usize = 8;
 pub(crate) const MAP_FLAG_KEY_STR: u8 = 1;
 pub(crate) const MAP_FLAG_VAL_REF: u8 = 2;
 
@@ -64,6 +65,10 @@ impl HamtSlot {
 }
 
 pub(super) enum HamtNode {
+    Flat {
+        entries: Box<[MapEntry]>,
+        charged_bytes: u32,
+    },
     Branch {
         bitmap: u16,
         children: Box<[HamtSlot]>,
@@ -82,16 +87,18 @@ impl HamtNode {
     #[inline]
     pub(super) fn len(&self) -> usize {
         match self {
+            Self::Flat { entries, .. } | Self::Collision { entries, .. } => entries.len(),
             Self::Branch { count, .. } => usize::from(*count),
-            Self::Collision { entries, .. } => entries.len(),
         }
     }
 
     #[inline]
     pub(super) fn subtree_bytes(&self) -> u32 {
         match self {
+            Self::Flat { charged_bytes, .. } | Self::Collision { charged_bytes, .. } => {
+                *charged_bytes
+            }
             Self::Branch { subtree_bytes, .. } => *subtree_bytes,
-            Self::Collision { charged_bytes, .. } => *charged_bytes,
         }
     }
 
@@ -99,7 +106,7 @@ impl HamtNode {
         (std::mem::size_of::<Self>() + child_count * std::mem::size_of::<HamtSlot>()) as u32
     }
 
-    fn collision_bytes(entry_count: usize) -> u32 {
+    fn entries_bytes(entry_count: usize) -> u32 {
         (std::mem::size_of::<Self>() + entry_count * std::mem::size_of::<MapEntry>()) as u32
     }
 
@@ -108,11 +115,26 @@ impl HamtNode {
         account: &ResourceAccount,
         charge: &mut Option<Reservation>,
     ) -> Result<Arc<Self>, u32> {
-        let bit = 1u16 << (entry.hash & 0xF);
-        Self::new_branch(bit, vec![HamtSlot::Entry(entry)], account, charge)
+        Self::new_flat(vec![entry], account, charge)
     }
 
-    fn new_branch(
+    pub(super) fn new_flat(
+        entries: Vec<MapEntry>,
+        account: &ResourceAccount,
+        charge: &mut Option<Reservation>,
+    ) -> Result<Arc<Self>, u32> {
+        let charged_bytes = Self::entries_bytes(entries.len());
+        if u64::from(charged_bytes) > MAX_MAP_BYTES {
+            return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
+        }
+        reserve_node_bytes(account, charge, u64::from(charged_bytes))?;
+        Ok(Arc::new(Self::Flat {
+            entries: entries.into_boxed_slice(),
+            charged_bytes,
+        }))
+    }
+
+    pub(super) fn new_branch(
         bitmap: u16,
         children: Vec<HamtSlot>,
         account: &ResourceAccount,
@@ -138,13 +160,13 @@ impl HamtNode {
         }))
     }
 
-    fn new_collision(
+    pub(super) fn new_collision(
         hash: u64,
         entries: Vec<MapEntry>,
         account: &ResourceAccount,
         charge: &mut Option<Reservation>,
     ) -> Result<Arc<Self>, u32> {
-        let charged_bytes = Self::collision_bytes(entries.len());
+        let charged_bytes = Self::entries_bytes(entries.len());
         if u64::from(charged_bytes) > MAX_MAP_BYTES {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
@@ -164,6 +186,14 @@ impl HamtNode {
         eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
     ) -> Result<Option<u64>, u32> {
         match self {
+            Self::Flat { entries, .. } => {
+                for entry in entries.iter() {
+                    if entry.hash == hash && eq(entry.key, key)? {
+                        return Ok(Some(entry.value));
+                    }
+                }
+                Ok(None)
+            }
             Self::Branch {
                 bitmap, children, ..
             } => {
@@ -208,7 +238,7 @@ impl HamtNode {
         visit: &mut impl FnMut(&MapEntry),
     ) {
         match self {
-            Self::Collision { entries, .. } => {
+            Self::Flat { entries, .. } | Self::Collision { entries, .. } => {
                 entries.iter().skip(start).take(count).for_each(visit);
             }
             Self::Branch { children, .. } => {
@@ -259,7 +289,7 @@ impl HamtNode {
                     }
                     current = found?;
                 }
-                Self::Collision { entries, .. } => {
+                Self::Flat { entries, .. } | Self::Collision { entries, .. } => {
                     return entries.get(index).copied();
                 }
             }
@@ -317,6 +347,36 @@ fn merge_two_entries(
     }
 }
 
+fn build_branch_from_entries(
+    entries: &[MapEntry],
+    shift: u32,
+    account: &ResourceAccount,
+    charge: &mut Option<Reservation>,
+) -> Result<Arc<HamtNode>, u32> {
+    if shift >= 64 {
+        return HamtNode::new_collision(entries[0].hash, entries.to_vec(), account, charge);
+    }
+    let mut buckets: [Vec<MapEntry>; 16] = std::array::from_fn(|_| Vec::new());
+    for &entry in entries {
+        buckets[((entry.hash >> shift) & 0xF) as usize].push(entry);
+    }
+    let mut bitmap = 0u16;
+    let mut children = Vec::new();
+    for (nibble, bucket) in buckets.into_iter().enumerate() {
+        if bucket.is_empty() {
+            continue;
+        }
+        bitmap |= 1u16 << nibble;
+        if bucket.len() == 1 {
+            children.push(HamtSlot::Entry(bucket[0]));
+        } else {
+            let sub = build_branch_from_entries(&bucket, shift + 4, account, charge)?;
+            children.push(HamtSlot::Sub(sub));
+        }
+    }
+    HamtNode::new_branch(bitmap, children, account, charge)
+}
+
 pub(super) fn insert_into_node(
     node: &Arc<HamtNode>,
     entry: MapEntry,
@@ -326,6 +386,24 @@ pub(super) fn insert_into_node(
     eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
 ) -> Result<(Arc<HamtNode>, bool), u32> {
     match node.as_ref() {
+        HamtNode::Flat { entries, .. } => {
+            let mut next = Vec::with_capacity(entries.len() + 1);
+            next.extend_from_slice(entries);
+            for slot in &mut next {
+                if slot.hash == entry.hash && eq(slot.key, entry.key)? {
+                    *slot = entry;
+                    let built = HamtNode::new_flat(next, account, charge)?;
+                    return Ok((built, false));
+                }
+            }
+            next.push(entry);
+            let built = if next.len() <= FLAT_MAP_MAX_ENTRIES {
+                HamtNode::new_flat(next, account, charge)?
+            } else {
+                build_branch_from_entries(&next, shift, account, charge)?
+            };
+            Ok((built, true))
+        }
         HamtNode::Branch {
             bitmap, children, ..
         } => {
@@ -382,147 +460,4 @@ pub(super) fn insert_into_node(
     }
 }
 
-pub(super) enum RemoveOutcome {
-    Unchanged,
-    RemovedEmpty,
-    SingleEntry(MapEntry),
-    Updated(Arc<HamtNode>),
-}
-
-pub(super) fn remove_from_node(
-    node: &Arc<HamtNode>,
-    hash: u64,
-    key: u64,
-    shift: u32,
-    account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
-    eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
-) -> Result<RemoveOutcome, u32> {
-    match node.as_ref() {
-        HamtNode::Branch {
-            bitmap, children, ..
-        } => {
-            let bit = 1u16 << ((hash >> shift) & 0xF);
-            if (bitmap & bit) == 0 {
-                return Ok(RemoveOutcome::Unchanged);
-            }
-            let idx = (bitmap & (bit - 1)).count_ones() as usize;
-            match &children[idx] {
-                HamtSlot::Entry(existing) => {
-                    if existing.hash != hash || !eq(existing.key, key)? {
-                        return Ok(RemoveOutcome::Unchanged);
-                    }
-                    if children.len() == 1 {
-                        return Ok(RemoveOutcome::RemovedEmpty);
-                    }
-                    let mut next = Vec::with_capacity(children.len() - 1);
-                    next.extend_from_slice(&children[..idx]);
-                    next.extend_from_slice(&children[idx + 1..]);
-                    if next.len() == 1 {
-                        if let HamtSlot::Entry(sole) = next[0] {
-                            return Ok(RemoveOutcome::SingleEntry(sole));
-                        }
-                    }
-                    let built = HamtNode::new_branch(bitmap & !bit, next, account, charge)?;
-                    Ok(RemoveOutcome::Updated(built))
-                }
-                HamtSlot::Sub(sub) => {
-                    match remove_from_node(sub, hash, key, shift + 4, account, charge, eq)? {
-                        RemoveOutcome::Unchanged => Ok(RemoveOutcome::Unchanged),
-                        RemoveOutcome::RemovedEmpty => {
-                            if children.len() == 1 {
-                                return Ok(RemoveOutcome::RemovedEmpty);
-                            }
-                            let mut next = Vec::with_capacity(children.len() - 1);
-                            next.extend_from_slice(&children[..idx]);
-                            next.extend_from_slice(&children[idx + 1..]);
-                            if next.len() == 1 {
-                                if let HamtSlot::Entry(sole) = next[0] {
-                                    return Ok(RemoveOutcome::SingleEntry(sole));
-                                }
-                            }
-                            let built = HamtNode::new_branch(bitmap & !bit, next, account, charge)?;
-                            Ok(RemoveOutcome::Updated(built))
-                        }
-                        RemoveOutcome::SingleEntry(sole) => {
-                            if children.len() == 1 {
-                                return Ok(RemoveOutcome::SingleEntry(sole));
-                            }
-                            let mut next = children.to_vec();
-                            next[idx] = HamtSlot::Entry(sole);
-                            let built = HamtNode::new_branch(*bitmap, next, account, charge)?;
-                            Ok(RemoveOutcome::Updated(built))
-                        }
-                        RemoveOutcome::Updated(new_sub) => {
-                            let mut next = children.to_vec();
-                            next[idx] = HamtSlot::Sub(new_sub);
-                            let built = HamtNode::new_branch(*bitmap, next, account, charge)?;
-                            Ok(RemoveOutcome::Updated(built))
-                        }
-                    }
-                }
-            }
-        }
-        HamtNode::Collision {
-            hash: node_hash,
-            entries,
-            ..
-        } => {
-            if *node_hash != hash {
-                return Ok(RemoveOutcome::Unchanged);
-            }
-            let mut found = None;
-            for (i, entry) in entries.iter().enumerate() {
-                if eq(entry.key, key)? {
-                    found = Some(i);
-                    break;
-                }
-            }
-            let Some(pos) = found else {
-                return Ok(RemoveOutcome::Unchanged);
-            };
-            if entries.len() == 1 {
-                return Ok(RemoveOutcome::RemovedEmpty);
-            }
-            if entries.len() == 2 {
-                let sole = entries[1 - pos];
-                return Ok(RemoveOutcome::SingleEntry(sole));
-            }
-            let mut next = Vec::with_capacity(entries.len() - 1);
-            next.extend_from_slice(&entries[..pos]);
-            next.extend_from_slice(&entries[pos + 1..]);
-            let built = HamtNode::new_collision(*node_hash, next, account, charge)?;
-            Ok(RemoveOutcome::Updated(built))
-        }
-    }
-}
-
-pub(super) fn release_map_nodes(root: Option<Arc<HamtNode>>) -> u64 {
-    let Some(root) = root else {
-        return 0;
-    };
-    let mut refunded = 0u64;
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if let Ok(owned) = Arc::try_unwrap(node) {
-            match owned {
-                HamtNode::Branch {
-                    children,
-                    charged_bytes,
-                    ..
-                } => {
-                    refunded += u64::from(charged_bytes);
-                    for slot in children.into_vec() {
-                        if let HamtSlot::Sub(child) = slot {
-                            stack.push(child);
-                        }
-                    }
-                }
-                HamtNode::Collision { charged_bytes, .. } => {
-                    refunded += u64::from(charged_bytes);
-                }
-            }
-        }
-    }
-    refunded
-}
+pub(super) use super::map_remove::{RemoveOutcome, release_map_nodes, remove_from_node};

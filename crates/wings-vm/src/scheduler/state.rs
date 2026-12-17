@@ -97,9 +97,9 @@ impl State {
         let actor = slot.actor.take()?;
         let was_queued = {
             let mut exec = actor.mailbox.exec_lock();
-            exec.retired = true;
-            let queued = exec.queued || actor.mailbox.is_active_or_queued();
-            exec.queued = false;
+            exec.set_retired(true);
+            let queued = exec.queued() || actor.mailbox.is_active_or_queued();
+            exec.set_queued(false);
             queued
         };
         if was_queued {

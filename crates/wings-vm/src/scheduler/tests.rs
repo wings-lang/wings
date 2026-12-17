@@ -280,7 +280,7 @@ fn actor_resources_drain_before_the_last_cancellation_token_drops() {
             let actor = state.actor(handle.shared.identity, pid).unwrap();
             (
                 actor.account().clone(),
-                actor.mailbox.inner.cancellation.clone(),
+                actor.mailbox.inner.cancellation_token(),
             )
         };
         handle.stop(pid).unwrap();
@@ -683,7 +683,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                                 && actor.mailbox.queued() == 0
                             {
                                 assert_eq!(
-                                    exec.committed_state,
+                                    exec.committed_state(),
                                     Some(if corrupt { 300 } else { 0 })
                                 );
                                 break;
@@ -1523,7 +1523,7 @@ fn ready_queues_preserve_fifo_uniqueness_removal_and_generation_reuse() {
     assert_eq!(state.reserve_slot().unwrap(), 2);
     let replacement = state.pid(handle.shared.identity, 2);
     assert_ne!(replacement, pids[2]);
-    retired.mailbox.exec_lock().retired = false;
+    retired.mailbox.exec_lock().set_retired(false);
     state.slots[2].actor = Some(retired);
     state.slots[2].creating = false;
     state.enqueue(pids[2]);
@@ -2041,7 +2041,7 @@ fn work_stealing_claims_congested_peer_without_stealing_uncontested_single_actor
     // Enqueue one actor on worker 0 while worker 0 is idle (active == 0):
     // worker 1 must not steal an uncontested single ready actor.
     assert!(mb0.mark_enqueued_if_nonempty());
-    mb0.exec_lock().queued = true;
+    mb0.exec_lock().set_queued(true);
     queues.push_deferred(0, mb0.clone());
     assert!(!queues.has_stealable(1));
     assert!(queues.claim_or_steal(1).is_none());
@@ -2049,7 +2049,7 @@ fn work_stealing_claims_congested_peer_without_stealing_uncontested_single_actor
     // Once a second actor is queued on worker 0 (len > 1), worker 1 steals
     // the oldest waiting actor (pid0) and records its migration.
     assert!(mb2.mark_enqueued_if_nonempty());
-    mb2.exec_lock().queued = true;
+    mb2.exec_lock().set_queued(true);
     queues.push_deferred(0, mb2.clone());
     assert!(queues.has_stealable(1));
     {
@@ -2061,7 +2061,7 @@ fn work_stealing_claims_congested_peer_without_stealing_uncontested_single_actor
         assert_eq!(exec.owner(), Some(1));
         assert_eq!(exec.last_worker(), Some(1));
         exec.set_owner(None);
-        exec.image = Some(stolen.image);
+        exec.put_image(stolen.image);
         stolen.mailbox.set_active_or_queued(false);
     }
     queues.dec_active(1);
@@ -2077,7 +2077,7 @@ fn work_stealing_claims_congested_peer_without_stealing_uncontested_single_actor
         assert_eq!(stolen.mailbox.inner.pid, pid2);
         let mut exec = stolen.mailbox.exec_lock();
         exec.set_owner(None);
-        exec.image = Some(stolen.image);
+        exec.put_image(stolen.image);
         stolen.mailbox.set_active_or_queued(false);
     }
     queues.dec_active(1);

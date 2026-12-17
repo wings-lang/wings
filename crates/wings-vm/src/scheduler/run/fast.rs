@@ -138,7 +138,7 @@ pub(super) fn run_fast_claim(
                 message.arguments(),
                 max_steps,
                 shared.config.slice_steps,
-                &mailbox.inner.cancellation,
+                mailbox.inner.cancellation_word(),
                 direct_inline,
                 &mut batch_ctx,
             );
@@ -228,7 +228,7 @@ pub(super) fn run_fast_claim(
                 message.arguments(),
                 max_steps,
                 shared.config.slice_steps,
-                &mailbox.inner.cancellation,
+                &mailbox.inner.cancellation_token(),
                 Some(inline_target.clone()),
             );
             let returned_at = started_at.map(|_| Instant::now());
@@ -344,7 +344,7 @@ pub(super) fn run_fast_claim(
                         {
                             let mut exec = mailbox.exec_lock();
                             exec.set_execution(Some(snapshot));
-                            exec.committed_state = committed_state;
+                            exec.set_committed_state(committed_state);
                         }
                         if reply.is_some() {
                             if raw_charge.0 != 0 || raw_charge.1 != 0 {

@@ -12,7 +12,7 @@ impl SharedMailbox {
     }
 
     fn trim_unowned(&self, exec: &ActorExecState) -> bool {
-        exec.owner().is_none() && !exec.queued && !exec.retired && self.trim_empty_tail()
+        exec.owner().is_none() && !exec.queued() && !exec.retired() && self.trim_empty_tail()
     }
 
     pub(in crate::scheduler) fn trim_empty_tail(&self) -> bool {

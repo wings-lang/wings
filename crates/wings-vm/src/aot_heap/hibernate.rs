@@ -150,6 +150,10 @@ impl AotHeap {
             let collect_result = self.heap.collect(&self.roots);
             self.roots.replace(&[]);
             let stats = collect_result?;
+            if self.heap.compact_for_shrink(&mut self.committed) {
+                self.cached_empty_list = None;
+                reclaimed = true;
+            }
             self.refresh_cached_handles();
             if stats.reclaimed > 0 {
                 reclaimed = true;
@@ -161,6 +165,11 @@ impl AotHeap {
             reclaimed = true;
         }
         Ok(reclaimed)
+    }
+
+    #[inline]
+    pub(crate) fn committed_encoded(&self) -> Option<i64> {
+        self.committed.map(|r| r.encoded() as i64)
     }
 
     #[inline]
