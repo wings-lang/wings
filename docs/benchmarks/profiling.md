@@ -12,6 +12,8 @@ For the same counter artifact, run `scheduler_throughput --trusted ARTIFACT WORK
 - `shared` splits each actor's messages across producers. Set `ACTORS=1` to isolate contention on one mailbox.
 - `mixed` adds synchronous `get` requests to a separate actor during round-robin production, spacing request starts at least 50 µs apart. `heartbeat_p99_ns` pools samples across repetitions, excludes the drain period and is `null` without samples. This is a contention probe, not the paired fairness benchmark.
 
+`send_per_second_median` stops timing when the producers finish, while `messages_per_second_median` includes draining and the final replies. A gap indicates work left after production. `migrations_median` counts worker changes across the counter actors, including the final reads but excluding the heartbeat actor. Each field takes its own median across repetitions.
+
 ## Optimization Discipline
 
 Aggressive throughput or memory optimizations (superblock check coalescing, fiber reuse, lock-free mailbox batching, buffer pooling, compact object layouts, or future generational/compacting GC) must follow three rules:

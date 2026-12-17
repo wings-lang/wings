@@ -27,6 +27,13 @@ fn limits(actors: u64) -> Resources {
     }
 }
 
+struct Sample {
+    rate: f64,
+    send_rate: f64,
+    migrations: u64,
+    latencies: Vec<u64>,
+}
+
 fn one_run(
     directory: &Path,
     workers: usize,
@@ -34,7 +41,7 @@ fn one_run(
     per_actor: usize,
     producers: usize,
     mode: &str,
-) -> Result<(f64, Vec<u64>), String> {
+) -> Result<Sample, String> {
     let vm = ResourceAccount::vm(limits(actors as u64));
     let module = unsafe { ScalarModule::load_accounted(directory, &vm) }?;
     let tenant = vm.tenant_accounted(limits(actors as u64))?;
@@ -118,6 +125,7 @@ fn one_run(
         }
         Ok(())
     })?;
+    let sent = started.elapsed().as_secs_f64();
     // Each actor's reply is queued behind its `set` messages (per-sender FIFO),
     // so it arrives only after all of them were handled.
     for pid in &pids {
@@ -132,11 +140,21 @@ fn one_run(
     if handle.metrics().completed_messages != expected as u64 {
         return Err("unexpected completed message count".into());
     }
+    let mut migrations = 0;
+    for pid in pids {
+        migrations += handle.snapshot(pid)?.migrations;
+    }
     drop((handle, scheduler, set, get, module, tenant));
     if vm.used() != Resources::default() {
         return Err("throughput probe resource leak".into());
     }
-    Ok(((actors * per_actor) as f64 / elapsed, latencies))
+    let messages = (actors * per_actor) as f64;
+    Ok(Sample {
+        rate: messages / elapsed,
+        send_rate: messages / sent,
+        migrations,
+        latencies,
+    })
 }
 
 fn main() {
@@ -168,6 +186,8 @@ fn main() {
         std::process::exit(2);
     }
     let mut rates = Vec::new();
+    let mut send_rates = Vec::new();
+    let mut migrations = Vec::new();
     let mut beats = Vec::new();
     for _ in 0..reps {
         match one_run(
@@ -178,9 +198,11 @@ fn main() {
             producers,
             mode,
         ) {
-            Ok((rate, samples)) => {
-                rates.push(rate);
-                beats.extend(samples);
+            Ok(sample) => {
+                rates.push(sample.rate);
+                send_rates.push(sample.send_rate);
+                migrations.push(sample.migrations);
+                beats.extend(sample.latencies);
             }
             Err(error) => {
                 eprintln!("{error}");
@@ -189,11 +211,14 @@ fn main() {
         }
     }
     rates.sort_by(f64::total_cmp);
+    send_rates.sort_by(f64::total_cmp);
+    migrations.sort_unstable();
     beats.sort_unstable();
     println!(
         "{}",
         json!({"workers": workers, "producers": producers, "actors": actors, "per_actor": per_actor,
         "mode": mode, "heartbeat_samples": beats.len(), "heartbeat_p99_ns": beats.get(beats.len() * 99 / 100),
+        "send_per_second_median": send_rates[reps / 2], "migrations_median": migrations[reps / 2],
         "reps": reps, "messages_per_second_median": rates[rates.len() / 2],
         "min": rates[0], "max": rates[rates.len() - 1]})
     );
