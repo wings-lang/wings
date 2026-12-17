@@ -3880,6 +3880,48 @@ fn mailbox_fixture(messages: u64) -> (ResourceAccount, ResourceAccount, Schedule
 }
 
 #[test]
+fn rollback_does_not_grow_the_stash_or_lose_chunk_boundaries() {
+    for burst in [1, 2, 3, 4, 7, 8, 9, 16] {
+        let (vm, tenant, scheduler, pid) = mailbox_fixture(burst);
+        let handle = scheduler.handle();
+        let module = module();
+        let handler = module.handler("Drop").unwrap();
+        {
+            let mut state = handle.shared.lock();
+            let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
+            for _ in 0..10 {
+                for sequence in 1..=burst {
+                    let message = envelope(
+                        actor,
+                        &handler,
+                        &[],
+                        sequence,
+                        ListPayload::default(),
+                        BytePayload::default(),
+                        false,
+                        Reply::NONE,
+                    )
+                    .unwrap();
+                    actor.mailbox.push(message).unwrap();
+                }
+                for sequence in 1..=burst {
+                    let claimed = actor.mailbox.pop_for_claim();
+                    let capacity = actor.mailbox.stash_capacity();
+                    assert!(capacity <= CLAIM_PREFETCH.min(burst as usize));
+                    actor.mailbox.restore(claimed);
+                    assert_eq!(actor.mailbox.stash_capacity(), capacity);
+                    assert_eq!(actor.mailbox.queued(), (burst + 1 - sequence) as usize);
+                    assert_eq!(actor.mailbox.pop().max_steps, sequence);
+                }
+                assert_eq!(actor.account().used().messages, 0);
+            }
+        }
+        drop((handle, scheduler, module, tenant));
+        assert_eq!(vm.used(), Resources::default());
+    }
+}
+
+#[test]
 fn queued_counts_each_message_once_while_the_owner_stages_a_prefetch_run() {
     let (vm, tenant, scheduler, pid) = mailbox_fixture(64);
     let handle = scheduler.handle();

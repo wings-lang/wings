@@ -298,31 +298,30 @@ impl SharedMailbox {
         self.inner.gauge.add(-(by as i64));
     }
 
-    /// Owner-only: moves up to `prefetch_limit` published envelopes starting at
+    /// Owner-only: moves up to `prefetch_limit - 1` published envelopes starting at
     /// logical position `head` from the ring into the private stash. This is
     /// owner-private bookkeeping: observers see only `tail` and `popped`, and
     /// the moved messages are still unpopped, so nothing is published here.
     fn prefetch(&self, head: usize) {
         let limit = usize::from(self.inner.prefetch_limit);
-        if limit <= 1 {
-            unsafe {
-                *self.inner.head.get() = head;
-            }
+        unsafe { *self.inner.head.get() = head };
+        let tail = self.inner.tail_pos();
+        if limit <= 1 || head >= tail {
             return;
         }
-        let tail = self.inner.tail_pos();
         let mut moved = 0usize;
         let stash = unsafe { &mut *self.inner.stash.get() };
-        for pos in head..head.saturating_add(limit).min(tail) {
+        // Reserve rollback space before advancing past the just-claimed chunk.
+        if stash.capacity() == 0 && stash.try_reserve_exact(limit).is_err() {
+            return;
+        }
+        for pos in head..head.saturating_add(limit - 1).min(tail) {
             let Some(chunk) = (unsafe { self.try_head_chunk(pos) }) else {
                 break;
             };
             let off = pos & MAILBOX_CHUNK_MASK;
             let slot = unsafe { &(*chunk).slots[off] };
             if slot.ready.load(Ordering::Acquire) == 0 {
-                break;
-            }
-            if stash.len() == stash.capacity() && stash.try_reserve(1).is_err() {
                 break;
             }
             let message = unsafe { (*slot.data.get()).assume_init_read() };
@@ -386,11 +385,23 @@ impl SharedMailbox {
         unsafe { (*self.inner.stash.get()).capacity() }
     }
 
-    /// Owner-only: puts a popped message back at the head of the queue via
-    /// the stash. It lands ahead of any prefetched ones because it was popped
-    /// before them in queue order, and it counts as queued again.
+    /// Owner-only: return the last claim before releasing the consumer.
     pub(in crate::scheduler) fn restore(&self, message: Envelope) {
-        unsafe { (*self.inner.stash.get()).push_front(message) };
+        let stash = unsafe { &mut *self.inner.stash.get() };
+        if stash.capacity() != 0 {
+            debug_assert!(stash.len() < stash.capacity());
+            stash.push_front(message);
+        } else {
+            // Without a stash prefetch never crosses the claimed slot. Only
+            // the consumer touches its data after the producer marked it ready.
+            unsafe {
+                let head = &mut *self.inner.head.get();
+                *head -= 1;
+                let chunk = *self.inner.head_chunk.get();
+                debug_assert_eq!((*chunk).base, *head & !MAILBOX_CHUNK_MASK);
+                (*(*chunk).slots[*head & MAILBOX_CHUNK_MASK].data.get()).write(message);
+            }
+        }
         let popped = self.inner.popped.load(Ordering::Relaxed);
         debug_assert!(popped > 0);
         self.inner.popped.store(popped - 1, Ordering::Release);
