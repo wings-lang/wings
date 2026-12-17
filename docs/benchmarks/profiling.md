@@ -14,6 +14,20 @@ For the same counter artifact, run `scheduler_throughput --trusted ARTIFACT WORK
 
 `send_per_second_median` stops timing when the producers finish, while `messages_per_second_median` includes draining and the final replies. A gap indicates work left after production. `migrations_median` counts worker changes across the counter actors, including the final reads but excluding the heartbeat actor. Each field takes its own median across repetitions.
 
+## HTTP keep-alive capacity
+
+Build a standalone Counter with `wings build-exe examples/counter.wings --listen http -o target/counter-http`. On a dedicated Linux machine with cgroup v2, start small and increase `--connections` only after checking memory and descriptor headroom. For example:
+
+```sh
+sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
+  -p PrivateNetwork=yes -p MemoryMax=12G -p LimitNOFILE=1048576 \
+  -p LimitCORE=0 -p LimitCPU=360 -p RuntimeMaxSec=600 \
+  python3 "$PWD/scripts/measure_keepalive.py" "$PWD/target/counter-http" \
+  --connections 10000 --idle 32 --workers 1
+```
+
+The probe binds separate loopback source addresses, checks one HTTP request per socket, expects HTTP 503 at the connection limit and reuses the same sockets after the idle interval. It checks admission after releasing one slot and waits for the server descriptor count to recover. `server_rss_kib` covers the server process only. The cgroup includes the client and kernel charges as well. `serial_get` samples 4,096 sequential round trips on up to 64 sockets; it does not measure concurrent throughput. The probe allows up to 1,000,000 connections. Both processes need at least `connections + 128` descriptors each and the system must accommodate both ends of every socket. Keep the opening and reuse passes within the [idle timeout](../applications/limits.md).
+
 ## Optimization Discipline
 
 Aggressive throughput or memory optimizations (superblock check coalescing, fiber reuse, lock-free mailbox batching, buffer pooling, compact object layouts, or future generational/compacting GC) must follow three rules:

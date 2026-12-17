@@ -14,6 +14,20 @@ order: 5
 
 `send_per_second_median` 计时到生产线程结束，`messages_per_second_median` 则包含排空队列和等待最后一批回复的时间。两者的差距反映发送结束后剩余的工作量。`migrations_median` 统计所有计数器 Actor 更换 worker 的总次数，包含最后一批读取，不包含心跳 Actor。各字段分别取多次运行的中位数。
 
+## HTTP 长连接容量
+
+先运行 `wings build-exe examples/counter.wings --listen http -o target/counter-http` 构建独立 Counter。在启用 cgroup v2 的专用 Linux 环境中从少量连接开始，确认内存和描述符余量后再增加 `--connections`。例如：
+
+```sh
+sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
+  -p PrivateNetwork=yes -p MemoryMax=12G -p LimitNOFILE=1048576 \
+  -p LimitCORE=0 -p LimitCPU=360 -p RuntimeMaxSec=600 \
+  python3 "$PWD/scripts/measure_keepalive.py" "$PWD/target/counter-http" \
+  --connections 10000 --idle 32 --workers 1
+```
+
+探针绑定多个回环源地址，逐条校验 HTTP 请求，确认超出连接上限时返回 HTTP 503，空闲后再复用原套接字。释放一个槽位后检查能否重新接入，最后等待服务端描述符数量恢复。`server_rss_kib` 仅统计服务进程，整个 cgroup 还包括客户端与内核计费。`serial_get` 在最多 64 条连接上串行采样 4,096 次往返，不代表并发吞吐。探针最多允许 1,000,000 条连接。两个进程各自至少需要 `连接数 + 128` 个描述符，系统还需同时容纳所有连接的两端。确保建连和复用轮次不会超过[空闲超时](../applications/limits.md)。
+
 ## 优化实验纪律
 
 任何面向吞吐或内存的激进优化（如超块检查合并、协程帧复用、无锁邮箱批处理、对象池化、紧凑布局或未来的分代/移动式 GC）必须遵循：

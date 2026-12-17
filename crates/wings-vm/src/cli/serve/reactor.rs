@@ -50,11 +50,17 @@ pub(super) struct PendingResponse {
     pub(super) route: Option<http_route::PendingRoute>,
 }
 
+pub(super) struct IdleConn {
+    pub(super) stream: TcpStream,
+    pub(super) ticket: ActiveConnTicket,
+    pub(super) last_activity: Instant,
+}
+
 pub(super) struct ReactorConn {
     pub(super) stream: TcpStream,
     pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
     pub(super) account: ResourceAccount,
-    _ticket: ActiveConnTicket,
+    ticket: ActiveConnTicket,
     _charge: wings_vm::Reservation,
     pub(super) read_buf: Vec<u8>,
     read_charge: Option<wings_vm::Reservation>,
@@ -77,21 +83,21 @@ pub(super) struct ReactorConn {
     mute_read_while_pending: bool,
     reg_read: bool,
     reg_write: bool,
+    pub(super) evicted: bool,
     pub(super) last_activity: Instant,
 }
 
 impl ReactorConn {
     pub(super) fn new(
-        stream: TcpStream,
+        idle: IdleConn,
         account: ResourceAccount,
-        ticket: ActiveConnTicket,
         charge: wings_vm::Reservation,
     ) -> Self {
         Self {
-            stream,
+            stream: idle.stream,
             local_addr: std::cell::OnceCell::new(),
             account,
-            _ticket: ticket,
+            ticket: idle.ticket,
             _charge: charge,
             read_charge: None,
             write_charge: None,
@@ -108,7 +114,28 @@ impl ReactorConn {
             mute_read_while_pending: false,
             reg_read: true,
             reg_write: false,
-            last_activity: Instant::now(),
+            evicted: false,
+            last_activity: idle.last_activity,
+        }
+    }
+
+    pub(super) fn can_park(&self) -> bool {
+        self.pending.is_none()
+            && !self.in_pending_list
+            && !self.has_unconsumed_read()
+            && self.frame_started_at.is_none()
+            && !self.has_write_pending()
+            && !self.close_after_write
+            && !self.eof_seen
+            && self.reg_read
+            && !self.reg_write
+    }
+
+    pub(super) fn into_idle(self) -> IdleConn {
+        IdleConn {
+            stream: self.stream,
+            ticket: self.ticket,
+            last_activity: self.last_activity,
         }
     }
 
@@ -319,8 +346,7 @@ pub(super) fn run_reactor_shard(
         poller.register_fixed(fd, TOKEN_SIGNAL_WAKE);
     }
 
-    let idle_timeout = Duration::from_secs(connections.limits.idle_secs.into());
-    let mut slab = ConnSlab::new(&connections.storage, idle_timeout);
+    let mut slab = ConnSlab::new(&connections.storage, connections.limits);
     let mut pending_slots = ChargedVec::default();
     let mut events: Vec<PollerEvent> = Vec::with_capacity(128);
     let mut bufs = ReactorBuffers::default();
@@ -396,11 +422,12 @@ pub(super) fn run_reactor_shard(
                 TOKEN_REPLY_WAKE => wake_ready = true,
                 TOKEN_SIGNAL_WAKE => {}
                 token => {
-                    let Some((slot, conn)) = slab.get_mut_by_token(token) else {
+                    let Some((slot, conn)) = slab.on_event(ev, app_tenant, protocol, &mut poller)
+                    else {
                         continue;
                     };
-                    let mut alive = !ev.error;
-                    if alive && ev.writable {
+                    let mut alive = true;
+                    if ev.writable {
                         alive = conn.flush_write();
                         if alive
                             && !conn.has_write_pending()
@@ -444,6 +471,9 @@ pub(super) fn run_reactor_shard(
                             }
                         }
                         conn.sync_poller(token, &mut poller);
+                        if conn.evicted {
+                            slab.park(slot);
+                        }
                     } else {
                         slab.close_slot(slot, &mut poller);
                     }
@@ -455,7 +485,6 @@ pub(super) fn run_reactor_shard(
             accept_connections(
                 protocol,
                 l,
-                app_tenant,
                 connections,
                 handoff_tx,
                 &mut rr_cursor,
@@ -500,19 +529,7 @@ pub(super) fn run_reactor_shard(
             &mut bufs,
         );
         for slot in 0..slab.len() {
-            let keep = match slab.get_mut(slot) {
-                Some(conn) => {
-                    if conn.has_write_pending() {
-                        conn.flush_write()
-                    } else {
-                        conn.pending.is_some()
-                    }
-                }
-                _ => continue,
-            };
-            if !keep {
-                slab.close_slot(slot, &mut poller);
-            }
+            slab.drain_slot(slot, &mut poller);
         }
         if !slab.is_empty() {
             let remaining = deadline.saturating_duration_since(Instant::now());

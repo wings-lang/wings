@@ -67,6 +67,8 @@ For `wings-vm serve` and standalone executables built with a listener, pass `--m
 
 The idle timer starts at accept and resets on successful I/O. It applies while waiting for the first or next frame. An incomplete frame or a write with no progress still has a 30-second timeout; request deadlines are unchanged. Each reactor checks due sockets in batches of up to 128. Expiration can lag the deadline by a timer tick (250 ms) or longer under load. See [configuration and limits](limits.md) for resource requirements.
 
+Each reactor can retain full I/O state for up to 1,024 recently activated idle sockets. Other idle sockets keep the same descriptor, connection ticket and last activity time without retaining request buffers. Partial frames, pending requests and unsent replies keep their state until handled or timed out. Returning to compact storage never reconnects the socket or resets the idle deadline.
+
 ## Reactor routing
 
 TCP and HTTP use native `kqueue` / `epoll` loops. `--reactors N` sets the network shard count, defaulting to the scheduler worker count. Use `1 <= entry-instances <= reactors <= workers <= 16`. For example, `--workers 2 --reactors 1` keeps two workers for actor execution but handles all connections on one network thread. This can reduce wakeups, but a busy network thread can increase P99. Compare both at the same arrival rate using [Rooms](../examples/rooms.md).

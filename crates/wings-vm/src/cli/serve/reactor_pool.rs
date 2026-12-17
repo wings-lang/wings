@@ -2,7 +2,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::poller::ReactorPoller;
-use super::reactor::{ReactorConn, run_reactor_shard};
+use super::reactor::{IdleConn, run_reactor_shard};
 use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 use cli::args::{ListenEndpoint, Network};
@@ -120,7 +120,7 @@ impl Drop for ReplyWakePipe<'_> {
 }
 
 pub(super) struct HandoffQueue {
-    incoming: Mutex<ChargedVec<Box<ReactorConn>>>,
+    incoming: Mutex<ChargedVec<IdleConn>>,
     shard: usize,
     handle: SchedulerHandle,
 }
@@ -134,11 +134,7 @@ impl HandoffQueue {
         })
     }
 
-    fn push_and_wake(
-        &self,
-        storage: &ResourceAccount,
-        conn: Box<ReactorConn>,
-    ) -> Result<(), Box<ReactorConn>> {
+    fn push_and_wake(&self, storage: &ResourceAccount, conn: IdleConn) -> Result<(), IdleConn> {
         let mut incoming = self.incoming.lock().unwrap_or_else(|err| err.into_inner());
         incoming.push(storage, conn)?;
         drop(incoming);
@@ -150,7 +146,7 @@ impl HandoffQueue {
         self.handle.notify_reactor_shard(self.shard);
     }
 
-    pub(super) fn drain_into(&self, out: &mut ChargedVec<Box<ReactorConn>>) {
+    pub(super) fn drain_into(&self, out: &mut ChargedVec<IdleConn>) {
         let mut guard = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.items.is_empty() {
             std::mem::swap(out, &mut *guard);
@@ -389,11 +385,9 @@ pub(super) fn serve_reactor_on_listener(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn accept_connections(
     protocol: ServeProtocol,
     listener: &TcpListener,
-    app_tenant: &ResourceAccount,
     connections: &Connections,
     handoff_tx: &[Arc<HandoffQueue>],
     rr_cursor: &mut usize,
@@ -415,30 +409,15 @@ pub(super) fn accept_connections(
             protocol.write_rejection(&mut stream, b"{\"error\":\"server_busy\"}\n");
             continue;
         };
-        let conn_account = match app_tenant.process_accounted(Resources {
-            bytes: CONNECTION_QUOTA_BYTES,
-            ..Resources::default()
-        }) {
-            Ok(acc) => acc,
-            Err(_) => {
-                drop(ticket);
-                let _ = stream.set_nonblocking(true);
-                protocol.write_rejection(&mut stream, b"{\"error\":\"resource_exhausted\"}\n");
-                continue;
-            }
-        };
         let _ = stream.set_nodelay(true);
         if stream.set_nonblocking(true).is_err() {
             continue;
         }
-        let Ok(charge) = conn_account.reserve(Resources {
-            bytes: size_of::<ReactorConn>() as u64,
-            ..Resources::default()
-        }) else {
-            protocol.write_rejection(&mut stream, b"{\"error\":\"resource_exhausted\"}\n");
-            continue;
+        let conn = IdleConn {
+            stream,
+            ticket,
+            last_activity: Instant::now(),
         };
-        let conn = Box::new(ReactorConn::new(stream, conn_account, ticket, charge));
         let target = *rr_cursor % total_shards;
         *rr_cursor = rr_cursor.wrapping_add(1);
         if target == 0 {
