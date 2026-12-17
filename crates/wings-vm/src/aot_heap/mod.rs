@@ -155,6 +155,7 @@ mod collect;
 mod format;
 mod hibernate;
 mod json_codec;
+mod json_index;
 mod json_ops;
 mod json_query;
 #[cfg(test)]

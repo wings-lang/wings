@@ -6,6 +6,7 @@
 
 use super::format::format_f64;
 use super::json_codec::{JsonKind, MAX_JSON_BYTES, Parser, escape_into, kind};
+use super::json_index::JsonWork;
 use super::strings::format_i64_decimal;
 
 /// A subslice range of a canonical document.
@@ -18,11 +19,13 @@ fn slice(text: &[u8], span: Span) -> &[u8] {
 /// Scans one canonical value starting at `pos` and returns its end offset.
 /// Input is trusted canonical text, so the scan only tracks strings and
 /// bracket nesting.
-fn value_end(text: &[u8], mut pos: usize) -> Option<usize> {
+fn value_end(text: &[u8], mut pos: usize, work: &mut JsonWork<'_>) -> Option<usize> {
+    work.scan(pos)?;
     match *text.get(pos)? {
         b'"' => {
             pos += 1;
             while pos < text.len() {
+                work.scan(pos)?;
                 match text[pos] {
                     b'\\' => pos += 2,
                     b'"' => return Some(pos + 1),
@@ -38,9 +41,10 @@ fn value_end(text: &[u8], mut pos: usize) -> Option<usize> {
             // when the other container kind appears inside.
             let mut depth = 0usize;
             while pos < text.len() {
+                work.scan(pos)?;
                 match text[pos] {
                     b'"' => {
-                        pos = value_end(text, pos)?;
+                        pos = value_end(text, pos, work)?;
                         continue;
                     }
                     b'[' | b'{' => depth += 1,
@@ -62,6 +66,7 @@ fn value_end(text: &[u8], mut pos: usize) -> Option<usize> {
         }
         _ => {
             while pos < text.len() && !matches!(text[pos], b',' | b']' | b'}') {
+                work.scan(pos)?;
                 pos += 1;
             }
             Some(pos)
@@ -89,7 +94,7 @@ pub(crate) fn entries(text: &[u8]) -> Entries<'_> {
 impl<'a> Entries<'a> {
     /// Returns the next `(key, value)` span pair for objects (key span includes
     /// the quotes) or `(value, value)` for arrays.
-    pub(crate) fn next_entry(&mut self) -> Option<(Span, Span)> {
+    fn next_entry(&mut self, work: &mut JsonWork<'_>) -> Option<(Span, Span)> {
         loop {
             match self.text.get(self.pos)? {
                 b']' | b'}' => return None,
@@ -99,33 +104,33 @@ impl<'a> Entries<'a> {
         }
         if self.object {
             let key_start = self.pos;
-            let key_end = value_end(self.text, self.pos)?;
+            let key_end = value_end(self.text, self.pos, work)?;
             self.pos = key_end + 1; // skip ':'
             let value_start = self.pos;
-            let value_end_pos = value_end(self.text, value_start)?;
+            let value_end_pos = value_end(self.text, value_start, work)?;
             self.pos = value_end_pos;
             Some(((key_start, key_end), (value_start, value_end_pos)))
         } else {
             let start = self.pos;
-            let end = value_end(self.text, start)?;
+            let end = value_end(self.text, start, work)?;
             self.pos = end;
             Some(((start, end), (start, end)))
         }
     }
 }
 
-pub(crate) fn entry_count(text: &[u8]) -> usize {
+pub(super) fn entry_count(text: &[u8], work: &mut JsonWork<'_>) -> usize {
     let mut entries = entries(text);
     let mut count = 0;
-    while entries.next_entry().is_some() {
+    while entries.next_entry(work).is_some() {
         count += 1;
     }
     count
 }
 
 /// Decodes a canonical string literal span (including quotes) into raw bytes.
-pub(crate) fn decode_string(literal: &[u8]) -> Option<Vec<u8>> {
-    let mut parser = Parser::new(literal);
+pub(super) fn decode_string(literal: &[u8], work: &mut JsonWork<'_>) -> Option<Vec<u8>> {
+    let mut parser = Parser::new(literal, work);
     let raw = parser.string_literal().ok()?;
     (parser.at_end()).then_some(raw)
 }
@@ -154,40 +159,57 @@ pub(crate) fn as_float(text: &[u8]) -> Option<f64> {
 
 /// Looks up `key` (raw unescaped bytes) in a canonical object, returning the
 /// value subslice when present.
-pub(crate) fn object_get<'a>(text: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn object_get<'a>(
+    text: &'a [u8],
+    key: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Option<&'a [u8]> {
     if kind(text) != JsonKind::Obj {
         return None;
     }
     let mut entries = entries(text);
-    while let Some((key_span, value_span)) = entries.next_entry() {
-        if decode_string(slice(text, key_span)).as_deref() == Some(key) {
+    while let Some((key_span, value_span)) = entries.next_entry(work) {
+        if key_matches(slice(text, key_span), key, work) {
             return Some(slice(text, value_span));
         }
     }
     None
 }
 
-pub(crate) fn array_item(text: &[u8], index: usize) -> Option<&[u8]> {
+fn key_matches(literal: &[u8], key: &[u8], work: &mut JsonWork<'_>) -> bool {
+    let bytes = &literal[1..literal.len() - 1];
+    if bytes.contains(&b'\\') {
+        decode_string(literal, work).as_deref() == Some(key)
+    } else {
+        bytes == key
+    }
+}
+
+pub(super) fn array_item<'a>(
+    text: &'a [u8],
+    index: usize,
+    work: &mut JsonWork<'_>,
+) -> Option<&'a [u8]> {
     if kind(text) != JsonKind::Arr {
         return None;
     }
     let mut entries = entries(text);
     for _ in 0..index {
-        entries.next_entry()?;
+        entries.next_entry(work)?;
     }
-    let (_, value_span) = entries.next_entry()?;
+    let (_, value_span) = entries.next_entry(work)?;
     Some(slice(text, value_span))
 }
 
 /// Decoded object keys in insertion order; empty for non-objects.
-pub(crate) fn keys(text: &[u8]) -> Vec<Vec<u8>> {
+pub(super) fn keys(text: &[u8], work: &mut JsonWork<'_>) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     if kind(text) != JsonKind::Obj {
         return out;
     }
     let mut entries = entries(text);
-    while let Some((key_span, _)) = entries.next_entry() {
-        if let Some(key) = decode_string(slice(text, key_span)) {
+    while let Some((key_span, _)) = entries.next_entry(work) {
+        if let Some(key) = decode_string(slice(text, key_span), work) {
             out.push(key);
         }
     }
@@ -196,62 +218,64 @@ pub(crate) fn keys(text: &[u8]) -> Vec<Vec<u8>> {
 
 /// Rebuilds a canonical object with `key` inserted or replaced by the canonical
 /// `value`. Returns `Err(())` for non-objects or output over the size ceiling.
-pub(crate) fn object_set(text: &[u8], key: &[u8], value: &[u8]) -> Result<Vec<u8>, ()> {
+pub(super) fn object_set(
+    text: &[u8],
+    key: &[u8],
+    value: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<Vec<u8>, ()> {
     if kind(text) != JsonKind::Obj {
         return Err(());
     }
-    let mut out = Vec::with_capacity(text.len() + key.len() + value.len() + 8);
-    out.push(b'{');
     let mut entries = entries(text);
-    let mut first = true;
-    let mut written = false;
-    while let Some((key_span, value_span)) = entries.next_entry() {
-        let existing = decode_string(slice(text, key_span)).ok_or(())?;
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        if existing == key && !written {
-            escape_into(&mut out, key);
-            out.push(b':');
-            out.extend_from_slice(value);
-            written = true;
-        } else {
-            out.extend_from_slice(slice(text, key_span));
-            out.push(b':');
-            out.extend_from_slice(slice(text, value_span));
+    let mut out =
+        Vec::with_capacity((text.len() + key.len() + value.len() + 8).min(MAX_JSON_BYTES));
+    while let Some((key_span, (start, end))) = entries.next_entry(work) {
+        if key_matches(slice(text, key_span), key, work) {
+            append(&mut out, &text[..start], work)?;
+            append(&mut out, value, work)?;
+            append(&mut out, &text[end..], work)?;
+            return Ok(out);
         }
     }
-    if !written {
-        if !first {
-            out.push(b',');
-        }
-        escape_into(&mut out, key);
-        out.push(b':');
-        out.extend_from_slice(value);
-    }
-    out.push(b'}');
-    if out.len() > MAX_JSON_BYTES {
-        return Err(());
-    }
-    Ok(out)
-}
-
-/// Rebuilds a canonical array with `value` appended.
-pub(crate) fn array_push(text: &[u8], value: &[u8]) -> Result<Vec<u8>, ()> {
-    if kind(text) != JsonKind::Arr {
-        return Err(());
-    }
-    let mut out = Vec::with_capacity(text.len() + value.len() + 2);
-    out.extend_from_slice(&text[..text.len() - 1]);
+    append(&mut out, &text[..text.len() - 1], work)?;
     if text.len() > 2 {
         out.push(b',');
     }
-    out.extend_from_slice(value);
-    out.push(b']');
-    if out.len() > MAX_JSON_BYTES {
+    escape_into(&mut out, key, work)?;
+    out.push(b':');
+    append(&mut out, value, work)?;
+    append(&mut out, b"}", work)?;
+    Ok(out)
+}
+
+pub(super) fn append(out: &mut Vec<u8>, bytes: &[u8], work: &mut JsonWork<'_>) -> Result<(), ()> {
+    if out.len() + bytes.len() > MAX_JSON_BYTES {
         return Err(());
     }
+    for chunk in bytes.chunks(256) {
+        work.checkpoint()?;
+        out.extend_from_slice(chunk);
+    }
+    Ok(())
+}
+
+/// Rebuilds a canonical array with `value` appended.
+pub(super) fn array_push(
+    text: &[u8],
+    value: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<Vec<u8>, ()> {
+    if kind(text) != JsonKind::Arr {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity((text.len() + value.len() + 2).min(MAX_JSON_BYTES));
+    append(&mut out, &text[..text.len() - 1], work)?;
+    if text.len() > 2 {
+        out.push(b',');
+    }
+    append(&mut out, value, work)?;
+    append(&mut out, b"]", work)?;
     Ok(out)
 }
 
