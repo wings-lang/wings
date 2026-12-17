@@ -41,12 +41,15 @@ class IncrementalSmoke(unittest.TestCase):
             ) as identities, patch.object(
                 smoke, "verify_native"
             ) as native, patch.object(
+                smoke, "verify_packages"
+            ) as packages, patch.object(
                 smoke, "verify_executable"
             ) as standalone:
                 smoke.main()
             rooms.assert_called_once()
             native.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", rooms.call_args.args[2].parent)
             identities.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", rooms.call_args.args[2].parent)
+            packages.assert_called_once_with(target / "debug/wings")
             agent.assert_called_once()
             gateway.assert_called_once_with(target / "debug/wings-vm", rooms.call_args.args[2].parent)
             self.assertEqual(rooms.call_args.args[:2], (target / "debug/wings", target / "debug/wings-vm"))
@@ -58,6 +61,12 @@ class IncrementalSmoke(unittest.TestCase):
             arguments = command.call_args_list[-1].args[0]
             self.assertEqual(arguments[1], "--trusted")
             self.assertEqual(arguments[-1], target / "debug/wings-vm")
+
+    def test_package_smoke_requires_frozen_archives_and_complete_replies(self):
+        with patch.object(smoke.aot, "command", return_value=SimpleNamespace(stdout="")) as command:
+            with self.assertRaisesRegex(ValueError, "unexpected frozen package replies"):
+                smoke.verify_packages("wings")
+        self.assertEqual(command.call_args.args[0], ["wings", "run", smoke.aot.ROOT / "examples/packages", "--frozen"])
 
     def test_smoke_requires_built_executables(self):
         with tempfile.TemporaryDirectory(prefix="wings-smoke-missing-") as temporary:
