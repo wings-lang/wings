@@ -133,11 +133,7 @@ pub(super) fn try_compile_inline_body(
     let mut loops: Vec<control::LoopState> = Vec::new();
     let mut prepaid_until = 0;
     let mut block_terminated = false;
-    // Straight-line operations that own no internal branch or suspension do
-    // not need a safepoint of their own: their step charge folds forward into
-    // the next poll-carrying instruction, which charges `deferred + 1` once.
-    // The window is capped so a long run of sends or allocations cannot defer
-    // flag observation without bound.
+    // Straight-line ops fold their step charge into the next poll (capped).
     const DEFER_POLL_MAX: usize = 16;
     let mut deferred_steps = 0usize;
     let mut published_roots: Option<&[usize]> = Some(&[]);
@@ -165,16 +161,19 @@ pub(super) fn try_compile_inline_body(
                 exit,
                 roots,
                 function,
+                &register_types,
                 kind,
                 &parameters,
                 analysis,
                 plan,
+                &loops,
                 &mut registers,
                 &mut published_roots,
                 &mut deferred_steps,
                 index,
             ) {
                 index = sb.next_index;
+                prepaid_until = prepaid_until.max(sb.prepaid_until);
                 if sb.tail_polled {
                     tail_polled = true;
                 }
@@ -212,7 +211,7 @@ pub(super) fn try_compile_inline_body(
                 let mut header_steps = 0;
                 if !block_terminated && roots.is_none() {
                     let start = index + initials.len();
-                    header_steps = control::scalar_header_steps(function, start);
+                    header_steps = control::scalar_header_steps(function, analysis, start);
                     if header_steps != 0 {
                         emit_poll!(&[], header_steps as i64);
                         prepaid_until = start + header_steps - 1;

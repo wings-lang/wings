@@ -7,6 +7,7 @@ use crate::sra::RecordAnalysis;
 pub(super) struct SuperblockResult {
     pub(super) next_index: usize,
     pub(super) tail_polled: bool,
+    pub(super) prepaid_until: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -20,10 +21,12 @@ pub(super) fn try_emit_superblock(
     exit: Block,
     roots: Option<ShadowRoots>,
     function: &Function,
+    register_types: &[wings_abi::ValueType],
     kind: BodyKind,
     parameters: &[Value],
     analysis: &RecordAnalysis,
     plan: &wings_ir::RootPlan,
+    loops: &[super::control::LoopState],
     registers: &mut Vec<Value>,
     published_roots: &mut Option<&[usize]>,
     deferred_steps: &mut usize,
@@ -35,15 +38,25 @@ pub(super) fn try_emit_superblock(
     if !is_superblock_op(index) {
         return None;
     }
-    let register_types: Vec<wings_abi::ValueType> =
-        function.instructions.iter().map(|i| i.ty).collect();
     let max_end = (index + 32).min(function.instructions.len());
     let mut end = index + 1;
     while end < max_end && is_superblock_op(end) {
         end += 1;
     }
+    // Fold a pure-scalar loop body's `EndLoop` + next header charge into this
+    // single poll so rootless scalar loops execute only one safepoint per
+    // iteration instead of two.
+    let fold_end_loop = roots.is_none()
+        && end < function.instructions.len()
+        && matches!(function.instructions[end].operation, Operation::EndLoop(_))
+        && loops.last().is_some_and(|entry| !entry.3);
+    let extra_loop_steps = if fold_end_loop {
+        1 + loops.last().map_or(0, |entry| entry.2)
+    } else {
+        0
+    };
     let is_tail = end == function.instructions.len() && (end - index) < 32;
-    let block_steps = (end - index) + usize::from(is_tail);
+    let block_steps = (end - index) + usize::from(is_tail) + extra_loop_steps;
     let total_steps = *deferred_steps + block_steps;
     if block_steps < 2 && *deferred_steps == 0 {
         return None;
@@ -89,7 +102,7 @@ pub(super) fn try_emit_superblock(
                     BodyKind::Procedure { .. } => ScalarParams::Procedure(parameters),
                 },
                 registers,
-                &register_types,
+                register_types,
                 exit,
             )
         };
@@ -98,5 +111,6 @@ pub(super) fn try_emit_superblock(
     Some(SuperblockResult {
         next_index: end,
         tail_polled: is_tail,
+        prepaid_until: if fold_end_loop { end + 1 } else { 0 },
     })
 }

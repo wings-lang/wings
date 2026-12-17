@@ -4,12 +4,18 @@ use crate::emit::{BudgetVars, ShadowRoots};
 pub(super) type BranchState = (Block, Block, bool, bool);
 pub(super) type LoopState = (Block, Block, usize, bool);
 
-pub(super) fn scalar_header_steps(function: &Function, start: usize) -> usize {
-    for (offset, instruction) in function.instructions[start..].iter().take(16).enumerate() {
+pub(super) fn scalar_header_steps(
+    function: &Function,
+    analysis: &crate::sra::RecordAnalysis,
+    start: usize,
+) -> usize {
+    for (offset, instruction) in function.instructions[start..].iter().take(32).enumerate() {
         if matches!(instruction.operation, Operation::While(..)) {
             return if offset == 0 { 0 } else { 1 + offset };
         }
-        if !crate::emit::is_pure_scalar(&instruction.operation) {
+        if !crate::emit::is_pure_scalar(&instruction.operation)
+            && !analysis.is_no_op_heap(start + offset)
+        {
             break;
         }
     }
