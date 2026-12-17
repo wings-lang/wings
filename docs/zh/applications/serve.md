@@ -20,7 +20,9 @@ order: 3
 
 应用包路由使用应用入口文件公开的名字。启动 Actor 自动导出。要公开其他 Actor，需在入口文件用 `pub` 声明，或用 `pub import "./room" { Room }` 转导出。若写成 `Room as ChatRoom`，路由中就用 `ChatRoom`。普通导入不开放路由。查询方法必须返回目标 Actor 对应的 `pid<T>` 或 `pid<T>?`，类型不匹配时服务会在监听前报错。应用包格式已升级至 8，旧应用包和独立可执行文件需重新构建。
 
-多入口使用 `--http-route` 时必须加 `--http-partition first-int`，没有 PID 路由时也能单独启用分片。设置 `--entry-instances N`（`N >= 2`）后，每个请求按 `key.rem_euclid(N)` 选择入口，复用连接也一样。例如 `-1` 选择第 `N - 1` 号入口。
+在应用 `wings.json` 声明 `"http_route": "rooms:Room:join,leave,members"` 后，构建时将查找方法和处理器索引编进应用包。使用 `--http` 时默认启用该表，`--http-route` 只能缩小范围。路由表不会开启监听、认证调用方或隐藏其他入口方法。两种形式都能使用 `--route-messages`。
+
+多入口使用 PID 路由时必须加 `--http-partition first-int`，没有 PID 路由时也能单独启用分片。设置 `--entry-instances N`（`N >= 2`）后，每个请求按 `key.rem_euclid(N)` 选择入口，复用连接也一样。例如 `-1` 选择第 `N - 1` 号入口。
 
 - PID 路由取路径中的键，不取目标方法的参数。`/rooms/42/join` 的键是房间号 `42`，不是用户号 `7`。
 - 直接调用入口方法（包括 JSON 信封）时，首个形参必须声明为 `int`，实参须为有符号 64 位整数。缺少键或键无效返回 HTTP 400。向 `/create` 提交 `[42]` 与访问 `/rooms/42/join` 会命中同一入口。

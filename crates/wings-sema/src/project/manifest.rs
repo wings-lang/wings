@@ -36,6 +36,8 @@ pub struct Manifest {
     pub exports: BTreeMap<String, PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_route: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -87,6 +89,7 @@ impl Manifest {
             entry: entry.into(),
             exports: BTreeMap::new(),
             start,
+            http_route: None,
             dependencies: BTreeMap::new(),
             requires: Vec::new(),
         }
@@ -154,6 +157,14 @@ impl Manifest {
             (PackageKind::Lib, None) => {}
             (PackageKind::App, _) => return Err("app requires a start actor".into()),
             (PackageKind::Lib, _) => return Err("lib cannot declare a start actor".into()),
+        }
+        if let Some(route) = &self.http_route {
+            if self.kind != PackageKind::App
+                || route.split(':').count() != 3
+                || route.split([':', ',']).any(str::is_empty)
+            {
+                return Err("http_route requires an app and lookup:Actor:handler,...".into());
+            }
         }
         for (alias, path) in &self.exports {
             if self.kind != PackageKind::Lib

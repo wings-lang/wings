@@ -8,6 +8,8 @@ use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 
 mod preflight;
+mod route;
+pub use route::HttpTable;
 mod supervisor;
 
 pub const FORMAT_VERSION: u32 = 8;
@@ -22,6 +24,8 @@ pub const DIRECT_META_SYMBOL: &str = "wings_scalar_direct_meta";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundleManifest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_route: Option<HttpTable>,
     pub format: u32,
     pub abi: u32,
     pub target: String,
@@ -84,6 +88,9 @@ impl BundleManifest {
             .any(|(name, actor)| name == &self.entry && actor == &self.entry)
         {
             return Err("bundle entry must be exported under its own name".into());
+        }
+        if let Some(route) = &self.http_route {
+            route.validate(self, entry)?;
         }
         supervisor::validate_bundle_supervisors(&self.actors)?;
         Ok(())
@@ -654,6 +661,7 @@ mod tests {
         };
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {
             let bundle = BundleManifest {
+                http_route: None,
                 format: BUNDLE_FORMAT_VERSION,
                 abi: wings_abi::SCALAR_ABI_VERSION,
                 target: target.clone(),
@@ -669,6 +677,7 @@ mod tests {
             .map(|i| make_actor(&format!("Actor{i}")))
             .collect();
         let invalid_bundle = BundleManifest {
+            http_route: None,
             format: BUNDLE_FORMAT_VERSION,
             abi: wings_abi::SCALAR_ABI_VERSION,
             target: target.clone(),

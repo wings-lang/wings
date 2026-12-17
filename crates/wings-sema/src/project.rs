@@ -40,6 +40,7 @@ struct Package {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
+    pub http_route: Option<String>,
     pub entry: Option<PathBuf>,
     pub target: Option<Target>,
     packages: BTreeMap<PathBuf, Package>,
@@ -130,8 +131,10 @@ impl Project {
             load,
             budget: archive::Budget::default(),
         };
+        let http_route = manifest.http_route.clone();
         graph.visit(&root, Some(manifest), None)?;
         Ok(Self {
+            http_route,
             entry: Some(graph.packages[&root].entry.clone()),
             target: Some(target),
             packages: graph.packages,

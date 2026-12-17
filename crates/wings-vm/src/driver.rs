@@ -192,9 +192,19 @@ fn serve(
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
-    let route = http_route
-        .map(|spec| cli_serve::HttpRoute::resolve(spec, entry_module, &modules, cli_account))
-        .transpose()?;
+    let route = if listen
+        .is_some_and(|network| matches!(network.endpoint, cli_args::ListenEndpoint::Http(_)))
+    {
+        cli_serve::HttpRoute::select(http_route, entry_module, &modules, cli_account)?
+    } else {
+        None
+    };
+    if route.is_some() && entry_instances > 1 && !listen.is_some_and(|network| network.keyed) {
+        return Err("multiple routed entries require --http-partition first-int".into());
+    }
+    if route_messages.is_some() && route.is_none() {
+        return Err("--route-messages requires an HTTP route".into());
+    }
     let actor_limits = Resources {
         bytes: 16 << 20,
         processes: 256,

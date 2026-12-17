@@ -78,6 +78,16 @@ actor Main {
     for name in ("Client", "Hidden", "SearchClient"):
         aot.command([vm, "serve", "--trusted", bundle, "--http", "127.0.0.1:0",
                      "--http-route", f"caches:{name}:get"], expected=1)
+    path = project / "wings.json"
+    manifest = json.loads(path.read_text())
+    manifest["http_route"] = "caches:CacheClient:get"
+    path.write_text(json.dumps(manifest))
+    restricted = parent / "restricted-bundle"
+    aot.command([compiler, "build-app", project, "-o", restricted])
+    denied = aot.command([vm, "serve", "--trusted", restricted, "--http", "127.0.0.1:0",
+                          "--http-route", "searches:SearchClient:get"], expected=1)
+    if "exceeds" not in denied.stderr:
+        raise ValueError(denied.stderr)
 
 
 def verify_native(compiler, vm, parent):
@@ -152,7 +162,7 @@ def verify_executable(compiler, parent):
     aot.command([rooms, "--help"], timeout=150)
     aot.command([rooms, "--tcp", "127.0.0.1:0"], expected=1)
     aot.command([rooms, "--host-io", "io.tcp"], expected=1)
-    with verify_rooms.serve(rooms, None, 16) as address:
+    with verify_rooms.serve(rooms, None, 16, route=None) as address:
         verify_rooms.check_rooms(address)
 
 

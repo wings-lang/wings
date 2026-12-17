@@ -78,6 +78,7 @@ fn actor(name: &str) -> Manifest {
 
 fn bundle() -> BundleManifest {
     BundleManifest {
+        http_route: None,
         format: BUNDLE_FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
@@ -85,6 +86,35 @@ fn bundle() -> BundleManifest {
         exports: vec![("Main".into(), "Main".into())],
         pid_targets: vec![],
         actors: vec![actor("Main")],
+    }
+}
+
+#[test]
+fn route_indices_are_validated_again_when_decoding() {
+    let mut sample = bundle();
+    let lookup = &mut sample.actors[0].handlers[0];
+    lookup.kind = wings_abi::HandlerKind::Request;
+    lookup.reply = Some(ValueType::Pid);
+    lookup.parameters.push(("key".into(), ValueType::Int));
+    let mut target = actor("Child");
+    target.handlers[0].kind = wings_abi::HandlerKind::Request;
+    target.handlers[0].reply = Some(ValueType::Int);
+    sample.actors.push(target);
+    sample.exports.push(("Public".into(), "Child".into()));
+    sample.pid_targets.push(("Step".into(), "Child".into()));
+    assert!(sample.compile_route("Step:Child:Step").is_err());
+    sample.http_route = Some(sample.compile_route("Step:Public:Step").unwrap());
+    let bytes = sample.encode().unwrap();
+    BundleManifest::decode(&bytes).unwrap();
+    for (key, value) in [
+        ("lookup", json!(5)),
+        ("target", json!(0)),
+        ("actions", json!([1])),
+        ("actions", json!([0, 0])),
+    ] {
+        let mut altered: Value = serde_json::from_slice(&bytes).unwrap();
+        altered["http_route"][key] = value;
+        assert!(BundleManifest::decode(&serde_json::to_vec(&altered).unwrap()).is_err());
     }
 }
 

@@ -80,6 +80,7 @@ fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_
         }
     }
     Ok(wings_codegen::BundleOptions {
+        http_route: analysis.http_route.as_deref(),
         start: app_start(analysis)?,
         exports: &analysis.actor_exports,
         pid_replies,

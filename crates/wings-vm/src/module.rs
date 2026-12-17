@@ -137,9 +137,13 @@ impl ScalarModule {
         modules
             .try_reserve_exact(bundle.actors.len())
             .map_err(|error| error.to_string())?;
+        let mut http = bundle.http_route;
         for (actor_idx, manifest) in bundle.actors.into_iter().enumerate() {
-            let routes =
+            let mut routes =
                 ActorRoutes::bundle(&manifest.process, &bundle.exports, &bundle.pid_targets);
+            if actor_idx == entry_idx {
+                routes.http = http.take();
+            }
             let module = unsafe {
                 Self::resolve_symbols(
                     manifest,

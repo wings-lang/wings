@@ -19,6 +19,49 @@ pub(super) struct PendingRoute {
 }
 
 impl<'app> HttpRoute<'app> {
+    pub fn select(
+        spec: Option<&str>,
+        entry: &ScalarModule,
+        modules: &'app [ScalarModule],
+        account: &ResourceAccount,
+    ) -> Result<Option<Self>, String> {
+        let table = entry.http_table();
+        if let Some(spec) = spec {
+            let route = Self::resolve(spec, entry, modules, account)?;
+            if let Some(table) = table {
+                if table.lookup != route.lookup.index
+                    || !std::ptr::eq(route.target, &modules[table.target])
+                    || route
+                        .actions
+                        .iter()
+                        .any(|action| !table.actions.contains(&action.index))
+                {
+                    return Err("--http-route exceeds the application's http_route".into());
+                }
+            }
+            return Ok(Some(route));
+        }
+        let Some(table) = table else { return Ok(None) };
+        let target = modules.get(table.target).ok_or("missing route target")?;
+        let charge = account.reserve(Resources {
+            bytes: (table.actions.len() * std::mem::size_of::<HandlerId>()) as u64,
+            ..Resources::default()
+        })?;
+        let mut actions = Vec::new();
+        actions
+            .try_reserve_exact(table.actions.len())
+            .map_err(|err| err.to_string())?;
+        for &index in &table.actions {
+            actions.push(target.handler_by_index(index)?);
+        }
+        Ok(Some(Self {
+            lookup: entry.handler_by_index(table.lookup)?,
+            target,
+            actions,
+            _charge: charge,
+        }))
+    }
+
     pub fn resolve(
         spec: &str,
         entry: &ScalarModule,

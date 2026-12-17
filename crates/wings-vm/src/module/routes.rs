@@ -2,6 +2,7 @@ use super::ScalarModule;
 
 #[derive(Default)]
 pub(crate) struct ActorRoutes {
+    pub(super) http: Option<wings_artifact::HttpTable>,
     names: Box<[String]>,
     lookups: Option<Box<[String]>>,
 }
@@ -9,6 +10,7 @@ pub(crate) struct ActorRoutes {
 impl ActorRoutes {
     pub(super) fn single(actor: &str) -> Self {
         Self {
+            http: None,
             names: Box::new([actor.to_owned()]),
             lookups: None,
         }
@@ -27,6 +29,7 @@ impl ActorRoutes {
                 .collect()
         };
         Self {
+            http: None,
             names: names_for(exports),
             lookups: Some(names_for(pid_targets)),
         }
@@ -34,6 +37,10 @@ impl ActorRoutes {
 }
 
 impl ScalarModule {
+    pub(crate) fn http_table(&self) -> Option<&wings_artifact::HttpTable> {
+        self.inner.routes.http.as_ref()
+    }
+
     pub fn accepts_route(&self, name: &str, lookup: &str) -> bool {
         let routes = &self.inner.routes;
         routes.names.iter().any(|export| export == name)

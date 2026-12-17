@@ -276,6 +276,7 @@ pub struct SupervisorSchema {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub http_route: Option<String>,
     pub sources: crate::ProgramSources,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,
