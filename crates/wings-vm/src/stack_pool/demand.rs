@@ -16,6 +16,36 @@ pub(super) struct DemandState {
 pub(crate) struct CachedStack {
     mapping: DefaultStack,
     charge: Reservation,
+    reclaimed: bool,
+}
+
+#[cfg(unix)]
+fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
+    let start = mapping.limit().get().saturating_add(page_bytes);
+    let end = mapping.base().get();
+    if end <= start {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    let advice = libc::MADV_DONTNEED;
+    #[cfg(not(target_os = "linux"))]
+    let advice = libc::MADV_FREE;
+    unsafe {
+        let _ = libc::madvise(start as *mut libc::c_void, end - start, advice);
+    }
+}
+
+#[cfg(not(unix))]
+fn reclaim_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
+
+fn push_cached_stack(state: &mut DemandState, stack: CachedStack, page_bytes: usize) {
+    if let Some(prev) = state.cached.last_mut() {
+        if !prev.reclaimed {
+            reclaim_stack_pages(&prev.mapping, page_bytes);
+            prev.reclaimed = true;
+        }
+    }
+    state.cached.push(stack);
 }
 
 pub(crate) enum DirectStackLease {
@@ -140,7 +170,9 @@ impl StackPool {
         if state.active == self.inner.capacity {
             return Err(crate::VmError::StackPoolExhausted.into());
         }
-        let CachedStack { mapping, charge } = if let Some(mut cached) = state.cached.pop() {
+        let CachedStack {
+            mapping, charge, ..
+        } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
                 return Err(err);
@@ -156,7 +188,11 @@ impl StackPool {
             if mapping.base().get() - mapping.limit().get() != self.inner.slot_bytes {
                 return Err("unexpected on-demand stack mapping size".into());
             }
-            CachedStack { mapping, charge }
+            CachedStack {
+                mapping,
+                charge,
+                reclaimed: false,
+            }
         };
         state.active += 1;
         Ok((
@@ -294,7 +330,7 @@ impl StackPool {
                 if state.cached.len() + state.parked < self.inner.max_cached {
                     if let Some(accounting) = self.inner.accounting.as_ref() {
                         if cached.charge.transfer(&accounting.tenant).is_ok() {
-                            state.cached.push(cached);
+                            push_cached_stack(&mut state, cached, self.inner.page_bytes);
                         }
                     }
                 }
@@ -373,7 +409,9 @@ impl StackPool {
         if state.active == self.inner.capacity {
             return Err(crate::VmError::StackPoolExhausted.into());
         }
-        let CachedStack { mapping, charge } = if let Some(mut cached) = state.cached.pop() {
+        let CachedStack {
+            mapping, charge, ..
+        } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
                 return Err(err);
@@ -388,7 +426,11 @@ impl StackPool {
             if mapping.base().get() - mapping.limit().get() != self.inner.slot_bytes {
                 return Err("unexpected on-demand stack mapping size".into());
             }
-            CachedStack { mapping, charge }
+            CachedStack {
+                mapping,
+                charge,
+                reclaimed: false,
+            }
         };
         state.active += 1;
         Ok(PooledStack {
@@ -412,7 +454,15 @@ impl PooledStack {
         if state.cached.len() + state.parked < self.pool.max_cached {
             if let Some(accounting) = self.pool.accounting.as_ref() {
                 if charge.transfer(&accounting.tenant).is_ok() {
-                    state.cached.push(CachedStack { mapping, charge });
+                    push_cached_stack(
+                        &mut state,
+                        CachedStack {
+                            mapping,
+                            charge,
+                            reclaimed: false,
+                        },
+                        self.pool.page_bytes,
+                    );
                     state.active = state.active.saturating_sub(1);
                     return;
                 }
