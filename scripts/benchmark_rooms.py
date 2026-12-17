@@ -54,6 +54,10 @@ def load(address, path, concurrency, token, duration, args, servers):
 def vm_deltas(before, after):
     summary = {key: after[key] - before[key] for key in ('completed_messages', 'rejected_messages', 'reactor_wake_writes')
                if key in before and key in after}
+    gauges = ('allocator_requested_bytes', 'allocator_usable_bytes', 'allocator_slack_bytes',
+              'requests_active', 'requests_ready', 'queued_messages')
+    summary['gauges'] = {key: dict(before=before[key], after=after[key], delta=after[key] - before[key])
+                         for key in gauges if key in before and key in after}
 
     def sample(name, start, end, counter):
         count = end[counter] - start.get(counter, 0)

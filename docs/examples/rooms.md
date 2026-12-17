@@ -64,10 +64,12 @@ Run `python3 scripts/verify_rooms.py` after building the binaries to check isola
 
 ## Compare HTTP paths
 
+`vm.gauges` compares live allocator bytes, request slots and queued messages after warmup and after the recovery probe. These are samples, not cumulative allocation counts or peak RSS.
+
 Build `target/rooms-server` using the [release build instructions](../applications/build.md). For the one-stage control, compile the same Room actor as the entry. Install `oha` with JSON success statistics and Python `psutil`. The Node reference and the [gateway](../applications/gateway.md) require Node.js 22 or newer.
 
 ```sh
-target/release/wings build-exe examples/rooms/src/room.wings -o target/room-entry
+target/release/wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14

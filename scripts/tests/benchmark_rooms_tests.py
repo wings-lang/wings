@@ -30,11 +30,15 @@ class RoomsBenchmark(unittest.TestCase):
                 gc_pause=point, execution_slice=point, schedule_delay=point))
 
         before, after = snapshot(3, 4000), snapshot(5, 10000)
+        before.update(allocator_requested_bytes=4096, requests_active=1)
+        after.update(allocator_requested_bytes=2048, requests_active=0)
         after['handlers'].append(dict(actor='Room', handler='members', samples=1, sum_ns=400))
         delta = rooms.vm_deltas(before, after)
         self.assertEqual(delta['gc_pause'], dict(samples=2, mean_us=3.0))
         self.assertEqual(delta['Room.members'], dict(samples=1, mean_us=0.4))
         self.assertNotIn('reactor_wake_writes', delta)
+        self.assertEqual(delta['gauges']['requests_active'], dict(before=1, after=0, delta=-1))
+        self.assertEqual(delta['gauges']['allocator_requested_bytes']['delta'], -2048)
         self.assertIsNone(rooms.vm_deltas(after, after)['execution_slice']['mean_us'])
 
     def test_recovery_only_accepts_a_correct_member_list(self):

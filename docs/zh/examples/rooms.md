@@ -64,10 +64,12 @@ target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
 
 ## 对比 HTTP 路径
 
+`vm.gauges` 对比预热结束和恢复探针结束时的在用堆字节数、请求槽和排队消息数。这是两个时点的采样，不代表累计分配次数或 RSS 峰值。
+
 按 [Release 构建说明](../applications/build.md)生成 `target/rooms-server`。单阶段对照把同一个 Room Actor 编译为入口。需要支持成功响应分组统计的 `oha` 和 Python `psutil`，Node 对照和[网关](../applications/gateway.md)需要 Node.js 22 或更高版本。
 
 ```sh
-target/release/wings build-exe examples/rooms/src/room.wings -o target/room-entry
+target/release/wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14
