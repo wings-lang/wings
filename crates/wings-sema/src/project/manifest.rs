@@ -26,6 +26,8 @@ pub enum Dependency {
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<semver::Version>,
     pub kind: PackageKind,
     pub wings: String,
     pub entry: PathBuf,
@@ -76,6 +78,7 @@ impl Manifest {
         };
         Self {
             name,
+            version: (kind == PackageKind::Lib).then(|| semver::Version::new(0, 0, 1)),
             kind,
             wings: env!("CARGO_PKG_VERSION").into(),
             entry: entry.into(),
@@ -177,5 +180,22 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_version_is_independent_of_toolchain() {
+        let library = Manifest::new("client".into(), PackageKind::Lib);
+        let encoded = library.encode().unwrap();
+        let parsed = Manifest::parse(&encoded).unwrap();
+        assert_eq!(parsed.version.unwrap().to_string(), "0.0.1");
+        assert_eq!(parsed.wings, env!("CARGO_PKG_VERSION"));
+        let mut json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        json["version"] = "1.x".into();
+        assert!(Manifest::parse(&serde_json::to_vec(&json).unwrap()).is_err());
     }
 }

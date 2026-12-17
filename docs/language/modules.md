@@ -25,7 +25,7 @@ An ordinary import stays private. `pub import` also exports the local name, here
 
 ## Local dependencies
 
-`wings check` accepts a directory, `wings.json` or a source file. A source file remains the entry and uses the nearest manifest for aliases. Each package declares `name`, `kind` (`app` or `lib`), `wings` (exact compiler version) and `entry` (a relative `.wings` file). Apps also specify `start`, a parameterless actor declared in the entry file. Libraries omit `start`.
+`wings check` accepts a directory, `wings.json` or a source file. A source file remains the entry and uses the nearest manifest for aliases. Each package declares `name`, `kind` (`app` or `lib`), `wings` (exact compiler version) and `entry` (a relative `.wings` file). Apps also specify `start`, a parameterless actor declared in the entry file. Libraries omit `start`. Optional `version` is the package’s own semantic version. It does not affect resolution or replace commit and digest pins.
 
 From the consuming package root, `wings add math ../arithmetic` adds `"dependencies": {"math": {"path": "../arithmetic"}}`. Only library directories are accepted. `import "@math" { twice }` resolves through the importing package's direct dependencies to the library entry. Ordinary imports are relative to the importing file, may omit `.wings`, and must stay inside the same package. The compiler and editor validate the local graph before loading modules, with limits of 128 packages, 512 edges and depth 32. Cycles are rejected.
 
