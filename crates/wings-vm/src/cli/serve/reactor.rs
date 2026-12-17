@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use super::http::append_http_response;
 use super::json_arena::JsonScratch;
 use super::poller::{
     ConnSlab, PollerEvent, ReactorPoller, SlabEntry, TOKEN_LISTENER, TOKEN_REPLY_WAKE,
@@ -229,26 +228,7 @@ impl ReactorConn {
     }
 
     pub(super) fn queue_http_json(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
-        append_http_response(
-            &mut self.write_buf,
-            status,
-            text,
-            "application/json",
-            body,
-            close,
-        );
-        self.close_after_write |= close;
-    }
-
-    pub(super) fn queue_http_text(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
-        append_http_response(
-            &mut self.write_buf,
-            status,
-            text,
-            "text/plain; version=0.0.4; charset=utf-8",
-            body,
-            close,
-        );
+        let _ = write_http_response(&mut self.write_buf, status, text, body, close);
         self.close_after_write |= close;
     }
 

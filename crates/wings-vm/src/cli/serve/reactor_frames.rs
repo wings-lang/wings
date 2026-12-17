@@ -254,12 +254,6 @@ pub(super) fn dispatch_http_frame(
         conn.queue_http_json(200, "OK", &bufs.out, close_conn);
         return true;
     }
-    if is_get && path == "/metrics/prometheus" {
-        conn.advance_read(total_len);
-        let text = cli::metrics::prometheus(&handle.metrics());
-        conn.queue_http_text(200, "OK", text.as_bytes(), close_conn);
-        return true;
-    }
     if is_get && path == "/faults" {
         conn.advance_read(total_len);
         bufs.out.clear();

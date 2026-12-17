@@ -163,7 +163,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prometheus_text_includes_core_gauges_and_counters() {
+    fn metrics_json_includes_counters_histograms_and_handler_samples() {
         let metrics = SchedulerMetrics {
             reactor_wake_writes: 2,
             workers: 4,
@@ -196,28 +196,31 @@ mod tests {
             allocator_slack_bytes: 256,
             process_rss_bytes: Some(4096),
         };
-        let text = crate::prometheus(&metrics);
-        assert!(text.contains("wings_vm_reactor_wake_writes_total 2\n"));
-        assert!(text.contains("wings_vm_workers 4"));
-        assert!(text.contains("wings_vm_completed_messages_total 100"));
-        assert!(text.contains("wings_vm_rejected_messages_total 3"));
-        assert!(text.contains("wings_vm_requests_active 7"));
-        assert!(text.contains("wings_vm_requests_completed_total{outcome=\"timed_out\"} 4"));
-        assert!(text.contains("wings_vm_timers_pending 6"));
+        let snapshot = serde_json::to_value(&metrics).unwrap();
+        assert_eq!(snapshot["reactor_wake_writes"], 2);
+        assert_eq!(snapshot["workers"], 4);
+        assert_eq!(snapshot["completed_messages"], 100);
+        assert_eq!(snapshot["rejected_messages"], 3);
+        assert_eq!(snapshot["requests_active"], 7);
+        assert_eq!(snapshot["requests_timed_out"], 4);
+        assert_eq!(snapshot["timers_pending"], 6);
         for name in [
-            "wings_vm_ask_lifecycle_seconds",
-            "wings_vm_ask_timeout_lag_seconds",
-            "wings_vm_execution_slice_seconds",
-            "wings_vm_schedule_delay_seconds",
-            "wings_vm_gc_pause_seconds",
+            "ask_lifecycle",
+            "ask_timeout_lag",
+            "execution_slice",
+            "schedule_delay",
+            "gc_pause",
         ] {
-            assert!(text.contains(&format!("# TYPE {name} histogram")), "{name}");
-            assert!(text.contains(&format!("{name}_count 0")), "{name}");
+            let histogram = &snapshot["latencies"][name];
+            assert!(histogram["buckets"].is_array(), "{name}");
+            assert_eq!(histogram["count"], 0, "{name}");
+            assert_eq!(histogram["sum_ns"], 0, "{name}");
+            assert_eq!(histogram["max_ns"], 0, "{name}");
         }
-        assert!(text.contains(
-            "wings_vm_handler_execution_seconds_count{actor=\"Counter\",handler=\"inc\"} 3"
-        ));
-        assert!(text.contains("wings_vm_process_rss_bytes 4096"));
+        assert_eq!(snapshot["handlers"][0]["actor"], "Counter");
+        assert_eq!(snapshot["handlers"][0]["handler"], "inc");
+        assert_eq!(snapshot["handlers"][0]["samples"], 3);
+        assert_eq!(snapshot["process_rss_bytes"], 4096);
     }
 
     #[test]

@@ -5,22 +5,45 @@ order: 6
 # Metrics and diagnostics
 
 ```sh
-curl -s http://127.0.0.1:8080/metrics/prometheus
-curl -s http://127.0.0.1:8080/faults
+curl -fsS http://127.0.0.1:8080/metrics
+curl -fsS http://127.0.0.1:8080/faults
 ```
 
 ## Metrics
 
+`wings-vm serve --http` exposes `GET /healthz` (`503` while draining), [`GET /readyz`](serve.md), `GET /metrics` and `GET /faults`. `GET /metrics` returns the same read-only snapshot as `SchedulerHandle::metrics()` in JSON. It includes workers, drain and shutdown status, actor and message counts, faults, pending timers, `.ask` outcomes, latency samples, `WingsAllocator` requested, usable and slack bytes, and process RSS when available.
+
+`queued_messages` is an O(1) sum of thread-sharded gauges. Mailboxes update them on push, pop, restore and retirement. The snapshot reads shards in sequence, while `drain()` checks the mailboxes directly to confirm completion.
+
 `rejected_messages` counts external scheduler submissions refused during drain, on request table exhaustion, or by resource admission. Invalid arguments and unknown routes do not count. HTTP 503 also covers unavailable actors, so compare both counters when investigating overload.
 
-`reactor_wake_writes` (`wings_vm_reactor_wake_writes_total`) counts successful pipe writes to wake network reactors, including connection handoffs. A shard checks for new notifications before sleeping. Replies arriving while it is active can share a poll cycle without a pipe write, so this counter is not a request count.
+`reactor_wake_writes` counts successful pipe writes to wake network reactors, including connection handoffs. A shard checks for new notifications before sleeping. Replies arriving while it is active can share a poll cycle without a pipe write, so this counter is not a request count.
 
-`SchedulerHandle::metrics()` returns a read-only `SchedulerMetrics` snapshot (workers, draining/closed state, live/active actors, queued/completed/failed/rejected messages, fault count, pending `.ask` requests and their reply/timeout/cancel/failure totals, pending timers, five latency histograms, `WingsAllocator` requested/usable/fragmentation bytes, and process RSS) with Prometheus text export (`wings_vm::prometheus(&snapshot)`). `queued_messages` is read in O(1) from a thread-sharded gauge that every mailbox updates on push, pop, restore and retirement; it is a sampled sum (shards are read one after another), while `drain()` still confirms completion with an exact scan of the mailboxes.
-  The latency histograms use fixed power-of-two nanosecond buckets (the first holds everything up to 256 ns, so quantiles are upper bounds that can overstate by up to 2x) and are exported in Prometheus histogram form: `wings_vm_ask_lifecycle_seconds` (an `.ask` call until its completion is queued for the owner), `wings_vm_ask_timeout_lag_seconds` (how far past its deadline a request was when it was timed out), `wings_vm_execution_slice_seconds` (a worker running one handler or preemption slice, sampled one in 64), `wings_vm_schedule_delay_seconds` (an actor becoming runnable until a worker claims it, sampled at one in 16 queue positions; this is how long the message that woke the actor waited in its mailbox, which is the only queue wait recorded because timing every message, or stamping a sampled subset of slots, cost 5 to 9% of message throughput in the closed-loop probe), and `wings_vm_gc_pause_seconds` (process-wide, like the allocator counters).
+## Latency and faults
 
-Each histogram also reports its exact maximum as `<name>_max`. `SchedulerMetrics.handlers` and `wings_vm_handler_execution_seconds{actor,handler}` give the sampled execution time per actor handler as a count, sum and maximum (about one call in 64, so divide nothing: the mean is `sum / count`). Optional lock contention observation supports power-of-two timing sampling (`SchedulerConfig::lock_statistics_sample_stride`) to skip `Instant::now()` on unsampled acquisitions. Managed actor faults also append structured `FaultReport` records into a bounded 64-entry ring buffer (`recent_faults()` / `drain_faults()`).
+Each histogram in `latencies` contains `count`, `sum_ns`, the exact `max_ns`, and 28 **non-cumulative** bucket counts. The first upper bound is 256 ns, each subsequent finite bound doubles, and the final bucket is unbounded. A finite bucket's upper bound is an estimate of the quantile, not an exact duration.
 
-`wings-vm serve --http` exposes `GET /healthz` (`503` while draining), [`GET /readyz`](serve.md), `GET /metrics`, `GET /metrics/prometheus`, and `GET /faults`. To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md).
+| Field | Interval | Samples |
+| --- | --- | --- |
+| `ask_lifecycle` | `.ask` until completion is queued for its owner | All |
+| `ask_timeout_lag` | Deadline to actual timeout | All timeouts |
+| `execution_slice` | Worker running a handler or preemption slice | 1 in 64 |
+| `schedule_delay` | Actor becoming runnable until a worker claims it | 1 in 16 queue positions |
+| `gc_pause` | Process-wide garbage collection | All |
+
+`schedule_delay` only measures the wait of the message that woke the actor. Timing every message or stamping sampled slots reduced throughput by 5 to 9% in the closed-loop probe. Rows in `handlers` report `samples`, `sum_ns` and `max_ns` per actor and handler. The sampled mean is `sum_ns / samples` when `samples` is nonzero. `SchedulerConfig::lock_statistics_sample_stride` allows power-of-two sampling to skip clock reads on unsampled lock acquisitions.
+
+Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_faults()`). To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md).
+
+## Prometheus
+
+The VM serves JSON only. For text exposition, run the optional [wings-metrics exporter](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter) from that checkout with Python 3.9+:
+
+```sh
+python3 tools/prometheus.py --vm-port 8080 --listen 9108
+```
+
+Point the local scraper at `http://127.0.0.1:9108/metrics`. The exporter reads `127.0.0.1:8080/metrics` on each scrape, converts nanoseconds to seconds and accumulates histogram buckets. It returns `502` for invalid snapshots, snapshots larger than 4 MiB or a failed upstream request. The VM and Wings applications do not need Python.
 
 ## Graceful drain
 

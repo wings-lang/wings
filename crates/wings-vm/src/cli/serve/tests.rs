@@ -636,6 +636,26 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
     let health = exchange(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     assert!(health.starts_with("HTTP/1.1 200 OK"), "got: {health}");
 
+    let metrics =
+        exchange(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let (headers, body) = metrics.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK"));
+    assert!(headers.contains("Content-Type: application/json"));
+    let snapshot: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert!(snapshot["queued_messages"].is_u64());
+    assert!(snapshot["handlers"].is_array());
+    assert_eq!(
+        snapshot["latencies"]["gc_pause"]["buckets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        crate::latency::BUCKETS
+    );
+    let unknown = exchange(
+        b"GET /metrics/prometheus HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(unknown.starts_with("HTTP/1.1 404 Not Found"));
+
     let changed_host = exchange(
         b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n\
           GET /healthz HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n",

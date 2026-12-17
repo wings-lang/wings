@@ -2253,7 +2253,6 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
     let metrics = handle.metrics();
     assert!(metrics.completed_messages >= 1);
     assert!(metrics.failed_messages >= 1);
-    assert!(crate::prometheus(&metrics).contains("wings_vm_completed_messages_total"));
 
     // 3. Graceful drain completes cleanly and rejects subsequent ingress.
     let report = handle.drain(Duration::from_secs(2));

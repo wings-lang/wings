@@ -250,21 +250,18 @@ mod tests {
     }
 
     #[test]
-    fn prometheus_text_is_cumulative_and_ends_with_sum_and_count() {
+    fn snapshot_keeps_individual_counts_including_the_unbounded_bucket() {
         let histogram = Histogram::default();
         histogram.record_ns(100);
         histogram.record_ns(600);
         histogram.record_ns(u64::MAX);
-        let mut text = String::new();
-        histogram
-            .snapshot()
-            .write_prometheus(&mut text, "wings_vm_test_seconds", "A test.");
-        assert!(text.contains("# TYPE wings_vm_test_seconds histogram"));
-        assert!(text.contains("wings_vm_test_seconds_bucket{le=\"2.56e-7\"} 1"));
-        assert!(text.contains("wings_vm_test_seconds_bucket{le=\"1.024e-6\"} 2"));
-        assert!(text.contains("wings_vm_test_seconds_bucket{le=\"+Inf\"} 3"));
-        assert!(text.contains("wings_vm_test_seconds_count 3"));
-        assert!(text.contains("wings_vm_test_seconds_max "));
+        let snapshot = histogram.snapshot();
+        assert_eq!(snapshot.buckets.len(), BUCKETS);
+        assert_eq!(&snapshot.buckets[..3], &[1, 0, 1]);
+        assert_eq!(snapshot.buckets[BUCKETS - 1], 1);
+        assert_eq!(snapshot.count, 3);
+        assert_eq!(snapshot.max_ns, u64::MAX);
+        assert_eq!(snapshot.quantile_upper_ns(1.0), None);
     }
 
     #[test]

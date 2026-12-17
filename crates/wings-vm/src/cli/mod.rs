@@ -1,6 +1,5 @@
 pub mod args;
 pub mod io;
-pub mod metrics;
 pub mod record;
 pub mod report;
 pub mod serve;
