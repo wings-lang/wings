@@ -28,6 +28,12 @@ sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
 
 The probe binds separate loopback source addresses, checks one HTTP request per socket, expects HTTP 503 at the connection limit and reuses the same sockets after the idle interval. It checks admission after releasing one slot and waits for the server descriptor count to recover. `server_rss_kib` covers the server process only. The cgroup includes the client and kernel charges as well. `serial_get` samples 4,096 sequential round trips on up to 64 sockets; it does not measure concurrent throughput. The probe allows up to 1,000,000 connections. Both processes need at least `connections + 128` descriptors each and the system must accommodate both ends of every socket. Keep the opening and reuse passes within the [idle timeout](../applications/limits.md).
 
+To measure concurrent traffic on those same sockets, compile `cc -std=c11 -O3 scripts/keepalive_load.c -o target/keepalive-load` and append `--load-client "$PWD/target/keepalive-load"` to the probe command. After `serial_get`, the client runs 64 closed-loop lanes on 64 fixed sockets, then rotates the lanes across the first 4,096 sockets if available. With at least 8,192 sockets it repeats the rotation on the last 4,096. Each lane sends `POST /get` only after verifying the complete previous response. Each pool gets a 1-second warmup and a 5-second sample.
+
+`concurrent_get` reports the zero-based pool offset (`first`), QPS including the final drain, CPU microseconds per completed request for each process, and p99 and p99.9 round trips in microseconds (last bucket: 1 second or more). Compare the two rotations to check whether connection age affects the result. Match `tcp_ehash_entries` across runs: on Linux a negative value indicates a shared TCP socket hash table. The probe reads this setting when available but does not change it.
+
+`--connections` sets the number of open sockets, not the request concurrency. The remaining sockets stay idle during each sample. Allow time for the samples and memory for the extra client process. The probe then checks the Counter state on every original socket.
+
 ## Optimization Discipline
 
 Aggressive throughput or memory optimizations (superblock check coalescing, fiber reuse, lock-free mailbox batching, buffer pooling, compact object layouts, or future generational/compacting GC) must follow three rules:

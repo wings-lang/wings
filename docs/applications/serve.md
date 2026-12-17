@@ -69,6 +69,8 @@ The idle timer starts at accept and resets on successful I/O. It applies while w
 
 Each reactor can retain full I/O state for up to 1,024 recently activated idle sockets. Other idle sockets keep the same descriptor, connection ticket and last activity time without retaining request buffers. Partial frames, pending requests and unsent replies keep their state until handled or timed out. Returning to compact storage never reconnects the socket or resets the idle deadline.
 
+When a compact socket becomes active, its reactor may reuse the charged buffer capacity of an idle socket. The connection ticket, descriptor and timeout stay with their original socket. Each HTTP reactor can retain one validated POST request head of up to 512 bytes for a simple handler path. Reuse requires an exact match of the local address and all header bytes, including the request line. Requests with queries, Origin, cookies, authorization or unrecognized fields skip this cache. Each request body is parsed separately.
+
 ## Reactor routing
 
 TCP and HTTP use native `kqueue` / `epoll` loops. `--reactors N` sets the network shard count, defaulting to the scheduler worker count. Use `1 <= entry-instances <= reactors <= workers <= 16`. For example, `--workers 2 --reactors 1` keeps two workers for actor execution but handles all connections on one network thread. This can reduce wakeups, but a busy network thread can increase P99. Compare both at the same arrival rate using [Rooms](../examples/rooms.md).
