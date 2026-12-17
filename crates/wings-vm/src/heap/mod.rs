@@ -1,4 +1,5 @@
 mod byte_view;
+mod compact;
 mod gc;
 #[cfg(test)]
 mod gc_tests;
