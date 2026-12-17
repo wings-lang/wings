@@ -1,65 +1,20 @@
-import "@web" { Principal, permits, arguments, response }
-import "@journal" { load, append, replay }
-import "@url" { target, parameter, Parameter }
-import "@data" { project, integer, text }
+import "@web" { response }
+import "@url" { target }
+import "@data" { int_field }
 import "@time" { utc }
 import "@log" { line, Level }
 import "@metrics" { summary }
 
 actor Main {
-  on metrics -> bool {
-    let snapshot = json::object().set("live_actors", json::int(5)).set("queued_messages", json::int(2))
-    if summary(snapshot) != null { return false }
-    let formatted = summary(snapshot.set("failed_messages", json::int(0)).set("rejected_messages", json::int(1))) else { return false }
-    formatted == "actors=5 queued=2 failed=0 rejected=1"
-  }
-
-  on url -> bool {
-    let parsed = target("/search?q=a%26b&id=7") else { return false }
-    if parsed.path != "/search" { return false }
-    match parameter("q=1&%71=2", "q") { Parameter::Duplicate => {}, _ => { return false } }
-    match parameter("q=%FF%", "q") { Parameter::Invalid => {}, _ => { return false } }
-    match parameter(parsed.query, "q") { Parameter::Found(raw) => raw.to_str() == "a&b", _ => false }
-  }
-
-  on data -> bool {
-    let input = json::object().set("name", json::str("alice")).set("id", json::int(9))
-    let output = project(input, ["id"]) else { return false }
-    let id = integer(output, "id", 1, 9) else { return false }
-    id == 9 && output.len() == 1 && text(input, "name", 4) == null && integer(input, "id", 1, 8) == null
-  }
-
-  on calendar -> bool {
-    let before = utc(-1) else { return false }
-    let leap = utc(951782400000) else { return false }
-    let march = utc(4107542400000) else { return false }
-    before.year == 1969 && before.day == 31 && before.millis == 999 && leap.month == 2 && leap.day == 29 && march.month == 3 && march.day == 1
-  }
-
-  on logging -> bool {
-    if line(Level::Warn, Level::Info, 0, "skip", json::null()) != null { return false }
-    let logged = line(Level::Info, Level::Warn, 0, "a\nb", json::null()) else { return false }
-    let record = json::parse(logged) else { return false }
-    let message = text(record, "message", 3) else { return false }
-    message == "a\nb"
-  }
-
-  on web -> bool {
-    let owned = json::object().set("edit", json::bool(true))
-    let user = Principal("alice", 123, owned)
-    if !permits(user, "edit", 122) || permits(user, "edit", 123) || permits(user, "admin", 100) { return false }
-    let payload = response(201, json::str("ok"))
-    let args = arguments(payload, ["data", "status"]) else { return false }
-    args == json::array([json::str("ok"), json::int(201)]) && arguments(payload, ["unknown"]) == null
-  }
-
-  on journal -> bool {
-    let initial = json::object()
-    let first = replay(b"{\"snapshot\":null,\"events\":[],\"revision\":0}", initial) else { return false }
-    if first.revision != 0 || first.snapshot != initial { return false }
-    if replay(b"{\"snapshot\":null,\"events\":[],\"revision\":5}", initial) != null { return false }
-    let packet = json::parse(append(9, 4, initial, json::int(5), 4).to_str()) else { return false }
-    let expected = packet.get("expected") else { return false }
-    load(9).to_str() == "{\"stream\":9}" && packet.get("snapshot") != null && expected == json::int(4)
+  on report(request: str, raw: str) -> str {
+    let route = target(request) else { return response(400, json::null()).render() }
+    let snapshot = json::parse(raw) else { return response(400, json::null()).render() }
+    let message = summary(snapshot) else { return response(422, json::null()).render() }
+    if route.path == "/summary" { return response(200, json::str(message)).render() }
+    if route.path != "/log" { return response(404, json::null()).render() }
+    let timestamp = int_field(snapshot, "time_ms") else { return response(422, json::null()).render() }
+    let date = utc(timestamp) else { return response(422, json::null()).render() }
+    let fields = json::object().set("utc_year", json::int(date.year))
+    line(Level::Info, Level::Info, timestamp, message, fields) ?? fail("missing log line")
   }
 }

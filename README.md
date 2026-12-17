@@ -34,7 +34,7 @@ The published CLI is `0.0.4`. Build from source to try [Wings Rooms](docs/exampl
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
 ```
 
-The source build provides the unified `wings` command. Create an application, a library (`--lib`) or an HTTP service (`--template ./packages/wings-templates/api` from the checkout) offline. See [Create a project](docs/getting-started/project.md) to connect a local library.
+The source build provides the unified `wings` command. Create an application or a library (`--lib`) offline. See [Create a project](docs/getting-started/project.md) to connect a local library or use the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins

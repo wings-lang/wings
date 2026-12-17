@@ -34,7 +34,7 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
 ```
 
-源码版提供统一命令 `wings`，可离线创建应用、库（`--lib`）或 HTTP 服务（在仓库根目录用 `--template ./packages/wings-templates/api`）。接入本地库的步骤见[创建工程](docs/zh/getting-started/project.md)。
+源码版提供统一命令 `wings`，可离线创建应用或库（`--lib`）。接入本地库或使用 [wings-web](https://github.com/wings-lang/wings-web) 提供的可选 HTTP 模板，见[创建工程](docs/zh/getting-started/project.md)。
 
 ```sh
 cargo build --locked -p wings-compile -p wings-vm --bins

@@ -1,7 +1,0 @@
-{
-  "name": "wings-web",
-  "version": "0.0.1",
-  "kind": "lib",
-  "wings": "0.0.6",
-  "entry": "src/lib.wings"
-}

@@ -38,11 +38,14 @@ Expect `{"reply":42}`. Libraries can be checked on their own, but need an applic
 
 ## Start an HTTP API
 
-From the repository root, select the local API template. A template path must be absolute or start with `./` or `../`. Only `main.wings` and `README.md` are read (regular UTF-8 files up to 64 KiB each). No template hooks run.
+The API starter lives in [wings-web](https://github.com/wings-lang/wings-web). Clone it once in a working directory. If you already have a checkout, skip the clone and point `--template` at its `templates/api` directory. Initialization is offline and does not add a package dependency.
 
 ```sh
-wings init api --template ./packages/wings-templates/api
+git clone https://github.com/wings-lang/wings-web.git
+wings init api --template ./wings-web/templates/api
 wings run api -- --http 127.0.0.1:8080
 ```
+
+A template path must be absolute or start with `./` or `../`. Only `main.wings` and `README.md` are read (regular UTF-8 files up to 64 KiB each). No template hooks run.
 
 In another terminal, run `curl -s -H 'Content-Type: application/json' -d '[20,22]' http://127.0.0.1:8080/add`. The handler returns `42`. For deployment, see [Build and bundle](../applications/build.md).

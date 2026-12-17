@@ -53,16 +53,15 @@ wings build-exe . --frozen -o service
 
 未发布的库可在根清单中用 `{"vendor":"sha256:<摘要>"}` 代替 `url` 和 `hash`。提供只有一个顶层目录、其中包含 `wings.json` 的 tar.gz。这种依赖即使在 `fetch` 时也必须存在对应的项目归档，不下载、不读全局缓存。
 
-## 本地库
-
-[包示例](../../../examples/packages/src/main.wings) 从 `packages/` 导入本地 Wings 源码库。这些包不会自动导入，也未发布。在应用目录执行 `wings add web ../path/to/packages/wings-web`，然后使用 `import "@web" { arguments, permits, response }`。
-
-- `wings-web` 将 JSON 字段映射为位置参数，检查已验证身份的权限。不能信任请求方自行提供的身份。`response` 构造业务响应，不改变 HTTP 头或传输层状态码。
-- `wings-journal` 构造读取、条件追加请求并校验回放快照。调用方 Actor 持有 `io.journal` 授权，负责应用业务事件。
-- `wings-url` 拆分不超过 2,048 字节的 ASCII 请求目标。查询参数按百分号解码为字节，保留字面 `+`，区分缺失、格式错误和重复参数。
-- `wings-json` 提取必需字段，校验整数范围和 UTF-8 字节数。`wings-log` 过滤并格式化 JSON 行，不负责输出。`wings-time` 将传入的 Unix 毫秒转换为公元 1 至 9999 年的 UTC 日期时间，不读取时钟。
-
 每个归档只允许一个顶层目录，仅接受普通文件和目录。单包上限为压缩 8 MiB、展开 32 MiB、4,096 个条目；按摘要去重后整张图上限为压缩 64 MiB、展开 128 MiB。加载器直接使用校验过的字节。LSP 返回只读的 `wings-pkg:` 位置，客户端可用 `wings/packageSource` 请求和 `{ "uri": "..." }` 参数获取文本。重命名导入时请使用显式本地别名。
+
+## 使用独立库
+
+[指标快照示例](../../../examples/packages/src/main.wings)导入来自独立仓库的库。[项目清单](../../../examples/packages/wings.json)按提交和摘要固定每个归档。在 Wings 仓库根目录执行 `wings check examples/packages --frozen`，无需联网、全局缓存或同级仓库即可检查工程。
+
+- [wings-url](https://github.com/wings-lang/wings-url) 拆分请求目标。[wings-web](https://github.com/wings-lang/wings-web) 构造 JSON 业务响应，不改变 HTTP 头或传输层状态码。
+- [wings-metrics](https://github.com/wings-lang/wings-metrics) 汇总计数器。[wings-json](https://github.com/wings-lang/wings-json) 读取时间戳，[wings-time](https://github.com/wings-lang/wings-time) 将它转换为 UTC，[wings-log](https://github.com/wings-lang/wings-log) 格式化日志行。调用方提供快照并控制输出。
+- [Agent 示例](../examples/agent.md)用 [wings-http](https://github.com/wings-lang/wings-http) 编解码 HTTP 报文，用 [wings-journal](https://github.com/wings-lang/wings-journal) 构造条件追加请求并校验回放记录。调用方 Actor 持有宿主授权。
 
 [创建多文件工程](../getting-started/project.md)
 

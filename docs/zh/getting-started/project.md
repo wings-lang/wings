@@ -38,11 +38,14 @@ echo '{"message":"calculate","args":[21]}' | wings run
 
 ## 启动 HTTP API
 
-在仓库根目录选择本地 API 模板。模板路径须为绝对路径或以 `./`、`../` 开头。只读取 `main.wings` 和 `README.md` 两个 UTF-8 普通文件，每个最多 64 KiB，不执行模板脚本。
+API 模板由 [wings-web](https://github.com/wings-lang/wings-web) 提供。在工作目录中克隆一次即可。已有本地副本时，跳过克隆，将 `--template` 指向其中的 `templates/api` 目录。初始化可离线完成，不会添加包依赖。
 
 ```sh
-wings init api --template ./packages/wings-templates/api
+git clone https://github.com/wings-lang/wings-web.git
+wings init api --template ./wings-web/templates/api
 wings run api -- --http 127.0.0.1:8080
 ```
+
+模板路径须为绝对路径或以 `./`、`../` 开头。只读取 `main.wings` 和 `README.md` 两个 UTF-8 普通文件，每个最多 64 KiB，不执行模板脚本。
 
 另开终端执行 `curl -s -H 'Content-Type: application/json' -d '[20,22]' http://127.0.0.1:8080/add`，处理器返回 `42`。部署步骤见[构建与应用打包](../applications/build.md)。

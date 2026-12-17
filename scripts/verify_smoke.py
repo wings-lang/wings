@@ -121,15 +121,27 @@ def verify_native(compiler, vm, parent):
                     aot.kill_group(child)
 
 
-def verify_executable(compiler, parent):
-    checks = ["web", "journal", "url", "data", "calendar", "logging", "metrics"]
-    messages = "".join(json.dumps({"message": name, "args": []}) + "\n" for name in checks)
-    result = aot.command([compiler, "run", aot.ROOT / "examples/packages"], messages)
-    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": True}] * len(checks):
-        raise ValueError(f"package checks {checks} failed: {result.stdout}")
+def verify_packages(compiler):
+    snapshot = {"live_actors": 5, "queued_messages": 2, "failed_messages": 0, "rejected_messages": 1, "time_ms": -1}
+    requests = [("/summary", snapshot), ("/log", snapshot), ("/summary", {})]
+    messages = "".join(json.dumps({"message": "report", "args": [path, json.dumps(data)]}) + "\n"
+                       for path, data in requests)
+    result = aot.command([compiler, "run", aot.ROOT / "examples/packages", "--frozen"], messages)
+    replies = [json.loads(json.loads(line)["reply"]["string"]) for line in result.stdout.splitlines()]
+    summary = "actors=5 queued=2 failed=0 rejected=1"
+    if replies != [{"status": 200, "data": summary},
+                   {"level": "info", "time_ms": -1, "message": summary, "fields": {"utc_year": 1969}},
+                   {"status": 422, "data": None}]:
+        raise ValueError(f"unexpected frozen package replies: {replies}")
 
+
+def verify_executable(compiler, parent):
     project = parent / "sample api"
-    aot.command([compiler, "init", project, "--template", aot.ROOT / "packages/wings-templates/api"])
+    template = parent / "local template"
+    template.mkdir()
+    (template / "main.wings").write_text("actor Main { on add(left: int, right: int) -> int => left + right }\n")
+    (template / "README.md").write_text("Local template\n")
+    aot.command([compiler, "init", project, "--template", template])
     result = aot.command([compiler, "run", project, "--", "--workers", "1"], '{"message":"add","args":[20,22]}\n')
     if json.loads(result.stdout) != {"reply": 42}:
         raise ValueError(f"unexpected API template reply: {result.stdout}")
@@ -195,6 +207,7 @@ def main():
         verify_scalar_gc(compiler, vm, parent)
         verify_native(compiler, vm, parent)
         verify_module_identities(compiler, vm, parent)
+        verify_packages(compiler)
         schema_source = parent / "message-schema.wings"
         schema_source.write_text(
             "struct Pair { left: int; right: int }\n"
