@@ -41,7 +41,7 @@ mod sra_alias;
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
-pub use executable::build_exe;
+pub use executable::{Listener, build_exe};
 use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;

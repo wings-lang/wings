@@ -18,6 +18,7 @@ mod cli;
 mod control_flag;
 mod detached;
 mod driver;
+mod drivers;
 mod error;
 mod execution;
 mod heap;
@@ -62,7 +63,8 @@ pub use allocator::{
 pub use async_driver::{AsyncDriverConfig, AsyncHostCapability};
 pub use cli::args::Embedded;
 pub use detached::DetachedProcess;
-pub use driver::execute;
+pub use driver::{execute, execute_linked};
+pub use drivers::Drivers;
 pub use error::VmError;
 pub use execution::{
     ExecutionFault, ExecutionPhase, ExecutionSnapshot, ExecutionStatus, INVOCATION_OVERHEAD,

@@ -91,17 +91,17 @@ fn stdio_request_errors_are_isolated_and_processing_continues() {
 
 #[test]
 fn serve_protocol_metadata_and_rejections_match_wire_contract() {
-    assert_eq!(ServeProtocol::Tcp.scheme(), "tcp");
-    assert_eq!(ServeProtocol::Tcp.label(), "TCP");
-    assert_eq!(ServeProtocol::Http.scheme(), "http");
-    assert_eq!(ServeProtocol::Http.label(), "HTTP");
+    assert_eq!(ServeProtocol::TCP.scheme(), "tcp");
+    assert_eq!(ServeProtocol::TCP.label(), "TCP");
+    assert_eq!(ServeProtocol::HTTP.scheme(), "http");
+    assert_eq!(ServeProtocol::HTTP.label(), "HTTP");
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
 
     let mut client_tcp = TcpStream::connect(addr).unwrap();
     let (mut server_tcp, _) = listener.accept().unwrap();
-    ServeProtocol::Tcp.write_rejection(&mut server_tcp, b"{\"error\":\"server_busy\"}\n");
+    ServeProtocol::TCP.write_rejection(&mut server_tcp, b"{\"error\":\"server_busy\"}\n");
     drop(server_tcp);
     let mut tcp_buf = String::new();
     client_tcp.read_to_string(&mut tcp_buf).unwrap();
@@ -109,7 +109,7 @@ fn serve_protocol_metadata_and_rejections_match_wire_contract() {
 
     let mut client_http = TcpStream::connect(addr).unwrap();
     let (mut server_http, _) = listener.accept().unwrap();
-    ServeProtocol::Http.write_rejection(&mut server_http, b"{\"error\":\"server_busy\"}\n");
+    ServeProtocol::HTTP.write_rejection(&mut server_http, b"{\"error\":\"server_busy\"}\n");
     drop(server_http);
     let mut http_buf = String::new();
     client_http.read_to_string(&mut http_buf).unwrap();
@@ -151,7 +151,7 @@ fn reactor_handles_64_concurrent_keepalive_http_connections_without_blocking() {
     let handle_reactor = handle.clone();
     let server = thread::spawn(move || {
         reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::Http,
+            ServeProtocol::HTTP,
             listener,
             1,
             &stop_reactor,
@@ -240,7 +240,7 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
     let handle_reactor = handle.clone();
     let server = thread::spawn(move || {
         reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::Http,
+            ServeProtocol::HTTP,
             listener,
             2,
             &stop_reactor,
@@ -390,7 +390,7 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
     let handle_tcp = handle.clone();
     let tcp_server = thread::spawn(move || {
         reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::Tcp,
+            ServeProtocol::TCP,
             tcp_listener,
             4,
             &stop_tcp,
@@ -567,7 +567,7 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
     let handle_reactor = handle.clone();
     let server = thread::spawn(move || {
         reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::Http,
+            ServeProtocol::HTTP,
             listener,
             2,
             &stop_reactor,

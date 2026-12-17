@@ -133,35 +133,44 @@ fn write_stdio_error(out: &mut Vec<u8>, err: &RpcError) {
     out.push(b'\n');
 }
 
+type DispatchFrame = fn(
+    &mut reactor::ReactorConn,
+    &cli::Adapter,
+    Option<ShardEntry<'_>>,
+    &SchedulerHandle,
+    u64,
+    &mut reactor::ReactorBuffers,
+) -> bool;
+
 #[derive(Clone, Copy)]
-enum ServeProtocol {
-    Tcp,
-    Http,
+struct ServeProtocol {
+    http: bool,
+    dispatch: DispatchFrame,
 }
 
 impl ServeProtocol {
+    const TCP: Self = Self {
+        http: false,
+        dispatch: reactor_frames::dispatch_tcp_frame,
+    };
+    const HTTP: Self = Self {
+        http: true,
+        dispatch: reactor_frames::dispatch_http_frame,
+    };
+
     fn scheme(self) -> &'static str {
-        match self {
-            Self::Tcp => "tcp",
-            Self::Http => "http",
-        }
+        if self.http { "http" } else { "tcp" }
     }
 
     fn label(self) -> &'static str {
-        match self {
-            Self::Tcp => "TCP",
-            Self::Http => "HTTP",
-        }
+        if self.http { "HTTP" } else { "TCP" }
     }
 
     fn write_rejection(self, stream: &mut TcpStream, body: &[u8]) {
-        match self {
-            Self::Tcp => {
-                let _ = stream.write_all(body);
-            }
-            Self::Http => {
-                let _ = write_http_response(stream, 503, "Service Unavailable", body, true);
-            }
+        if self.http {
+            let _ = write_http_response(stream, 503, "Service Unavailable", body, true);
+        } else {
+            let _ = stream.write_all(body);
         }
     }
 }

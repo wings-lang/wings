@@ -21,11 +21,13 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_vm::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 8 and bundle format 9. For example, build and serve the multi-actor Rooms project:
 
 ```sh
-target/release/wings build-exe examples/rooms -o target/rooms-server
+target/release/wings build-exe examples/rooms --listen http -o target/rooms-server
 ./target/rooms-server --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
-The executable reads JSON Lines from stdin by default. Pass [service options](serve.md) such as `--workers`, `--tcp` or `--http` directly. It runs only the embedded application, so omit `serve`, `--trusted` and the bundle path. Only build and run trusted code.
+The executable reads JSON Lines from stdin by default. Choose `--listen http` or `--listen tcp` at build time to also support the matching [service option](serve.md) at startup. An omitted listener cannot be enabled later. A standalone program runs only its embedded application: omit `serve`, `--trusted` and the bundle path. The general-purpose `wings-vm serve` still supports both listeners.
+
+The linker selects outbound TCP, journal, clock and process ports from the actual calls of retained actors across packages. `requires` checks package declarations; unused declarations add no driver. Listening does not require or grant outbound `io.tcp`. Linking is not authorization: grant capabilities explicitly at startup, for example `--host-io io.tcp,clock.now_ms --journal-dir DIR`. Custom archives must implement the matching `wings_start_linked` and selected `wings_link_*` entry points.
 
 Deploy just the executable. It loads the embedded bundle in memory without extracting files and needs neither LLVM nor a separate VM. Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
 
@@ -40,7 +42,7 @@ For profile-guided optimization, `scripts/build_pgo.py` automates the full pipel
 ```sh
 rustup component add llvm-tools
 python3 scripts/build_pgo.py
-target/pgo-dist/release/wings build-exe examples/rooms -o target/rooms-server
+target/pgo-dist/release/wings build-exe examples/rooms --listen http -o target/rooms-server
 ```
 
 PGO only optimizes the native runtime (scheduler, mailboxes, GC, ingress); actor code is compiled per artifact by LLVM at `build` time and is unaffected. Keep training traffic representative of production — the profile is only as good as its coverage.

@@ -1,0 +1,71 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::cli::{args::Network, serve::HttpRoute};
+use crate::{
+    AsyncHostCapability, HostCapabilityRegistry, LocalWorker, ResourceAccount, Resources,
+    ScalarModule, SchedulerSupervisor,
+};
+
+pub(crate) type NetworkFactory = fn(usize) -> Box<dyn crate::async_driver::NetworkDriver>;
+type JournalFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
+type PortFactory = fn(&str, Option<&Path>) -> Result<crate::port::PortConfig, String>;
+type Listener = fn(
+    Network,
+    &ResourceAccount,
+    &ScalarModule,
+    usize,
+    Resources,
+    Option<usize>,
+    Option<HttpRoute<'_>>,
+    &mut SchedulerSupervisor,
+    Option<&mut LocalWorker>,
+    u64,
+) -> Result<(), String>;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drivers {
+    pub(crate) network: Option<NetworkFactory>,
+    pub(crate) journal: Option<JournalFactory>,
+    pub(crate) clock: Option<fn() -> HostCapabilityRegistry>,
+    pub(crate) port: Option<PortFactory>,
+    pub(crate) http: Option<Listener>,
+    pub(crate) tcp: Option<Listener>,
+}
+
+impl Drivers {
+    pub fn full() -> Self {
+        let mut drivers = Self::default();
+        drivers.outbound();
+        drivers.storage();
+        drivers.time();
+        drivers.ports();
+        drivers.http_listener();
+        drivers.tcp_listener();
+        drivers
+    }
+
+    pub fn outbound(&mut self) {
+        self.network = Some(crate::tcp_io::network);
+    }
+
+    pub fn storage(&mut self) {
+        self.journal = Some(|path| Ok(Arc::new(crate::JournalCapability::open(path)?)));
+    }
+
+    pub fn time(&mut self) {
+        self.clock = Some(HostCapabilityRegistry::with_builtins);
+    }
+
+    pub fn ports(&mut self) {
+        self.port = Some(crate::port::PortConfig::new);
+    }
+
+    pub fn tcp_listener(&mut self) {
+        self.tcp = Some(crate::cli::serve::serve_network::<false>);
+    }
+
+    pub fn http_listener(&mut self) {
+        self.http = Some(crate::cli::serve::serve_network::<true>);
+    }
+}

@@ -147,6 +147,7 @@ impl HandoffQueue {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn serve_reactor(
+    protocol: ServeProtocol,
     network: Network,
     app_tenant: &ResourceAccount,
     entry: ShardEntry<'_>,
@@ -154,9 +155,8 @@ pub(super) fn serve_reactor(
     local: Option<&mut wings_vm::LocalWorker>,
     max_steps: u64,
 ) -> Result<(), String> {
-    let (protocol, addr) = match network.endpoint {
-        ListenEndpoint::Tcp(addr) => (ServeProtocol::Tcp, addr),
-        ListenEndpoint::Http(addr) => (ServeProtocol::Http, addr),
+    let addr = match network.endpoint {
+        ListenEndpoint::Tcp(addr) | ListenEndpoint::Http(addr) => addr,
     };
     let listener = TcpListener::bind(addr)
         .map_err(|e| format!("failed to bind {} {addr}: {e}", protocol.label()))?;

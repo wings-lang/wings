@@ -36,8 +36,8 @@ impl std::error::Error for HostcallError {}
 #[derive(Clone, Debug)]
 pub struct CapabilityGrant {
     allowed: BTreeSet<String>,
-    pub(crate) ports: BTreeMap<String, Arc<crate::port::Port>>,
-    pub(crate) tcp: Option<Arc<crate::tcp_io::Sessions>>,
+    pub(crate) ports: BTreeMap<String, crate::port::Binding>,
+    pub(crate) tcp: Option<Arc<dyn crate::async_driver::ConnectionSet>>,
     max_response_bytes: usize,
 }
 

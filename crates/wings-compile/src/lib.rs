@@ -86,9 +86,22 @@ fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_
     })
 }
 
-pub fn build_exe(analysis: &Analysis, output: &Path, runtime: &Path) -> Result<(), String> {
+pub use wings_codegen::Listener;
+
+pub fn build_exe(
+    analysis: &Analysis,
+    output: &Path,
+    runtime: &Path,
+    listener: Option<Listener>,
+) -> Result<(), String> {
     let options = bundle_options(analysis)?;
-    wings_codegen::build_exe(&lower::lower_app(analysis)?, output, runtime, options)
+    wings_codegen::build_exe(
+        &lower::lower_app(analysis)?,
+        output,
+        runtime,
+        options,
+        listener,
+    )
 }
 
 pub fn build_with_frame_limit(

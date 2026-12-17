@@ -136,6 +136,11 @@ def verify_executable(compiler, parent):
         raise ValueError(f"unexpected standalone help: {help_text}")
     aot.command([binary, "--trusted", parent], expected=2)
     aot.command([binary, "--workers", "0"], expected=2)
+    for arguments in [["--tcp", "127.0.0.1:0"], ["--http", "127.0.0.1:0"],
+                      ["--host-io", "io.tcp"], ["--journal-dir", parent]]:
+        error = aot.command([binary, *arguments], expected=1)
+        if "not linked" not in error.stderr:
+            raise ValueError(f"unexpected driver error: {error.stderr}")
     result = aot.command([binary], '{"message":"inc","args":[3]}\n{"message":"get","args":[]}\n')
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 3}, {"reply": 3}]:
         raise ValueError(f"standalone counter replies differ: {result.stdout}")
@@ -143,8 +148,10 @@ def verify_executable(compiler, parent):
         raise ValueError("standalone executable left files next to the binary")
 
     rooms = parent / "rooms-server"
-    aot.command([compiler, "build-exe", aot.ROOT / "examples/rooms", "-o", rooms])
+    aot.command([compiler, "build-exe", aot.ROOT / "examples/rooms", "--listen", "http", "-o", rooms])
     aot.command([rooms, "--help"], timeout=150)
+    aot.command([rooms, "--tcp", "127.0.0.1:0"], expected=1)
+    aot.command([rooms, "--host-io", "io.tcp"], expected=1)
     with verify_rooms.serve(rooms, None, 16) as address:
         verify_rooms.check_rooms(address)
 

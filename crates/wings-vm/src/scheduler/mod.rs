@@ -98,6 +98,7 @@ static NEXT_SCHEDULER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerConfig {
+    pub drivers: crate::Drivers,
     pub workers: usize,
     pub max_spin: Duration,
     pub capacity: usize,
@@ -120,7 +121,14 @@ pub struct SchedulerConfig {
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
+        Self::with_drivers(crate::Drivers::full())
+    }
+}
+
+impl SchedulerConfig {
+    pub(crate) fn with_drivers(drivers: crate::Drivers) -> Self {
         Self {
+            drivers,
             workers: 2,
             max_spin: Duration::from_micros(1500),
             capacity: 64,
@@ -485,8 +493,14 @@ impl Scheduler {
             queue_gauge: queue_gauge::QueueGauge::new(),
             latency: crate::latency::SchedulerLatency::new(config.workers),
             handler_latency: handler_latency::HandlerLatency::new(config.workers),
-            host_capabilities: crate::HostCapabilityRegistry::with_builtins(),
-            async_driver: crate::async_driver::AsyncDriver::new(crate::AsyncDriverConfig::default()),
+            host_capabilities: config
+                .drivers
+                .clock
+                .map_or_else(crate::HostCapabilityRegistry::new, |create| create()),
+            async_driver: crate::async_driver::AsyncDriver::configured(
+                crate::AsyncDriverConfig::default(),
+                config.drivers.network,
+            ),
             default_capability_grant: std::sync::RwLock::new(crate::CapabilityGrant::default()),
             suspended_steal: crate::native_sync::mutex(std::collections::VecDeque::new()),
             suspended_steal_count: AtomicUsize::new(0),

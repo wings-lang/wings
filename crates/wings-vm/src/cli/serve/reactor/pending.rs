@@ -37,9 +37,9 @@ pub(super) fn poll_pending_requests(
                 i += 1;
                 continue;
             }
-            Ok(true) => match protocol {
-                ServeProtocol::Tcp => conn.write_buf.extend_from_slice(&bufs.out),
-                ServeProtocol::Http => {
+            Ok(true) => match protocol.http {
+                false => conn.write_buf.extend_from_slice(&bufs.out),
+                true => {
                     conn.queue_http_json(200, "OK", &bufs.out, pending.http_close);
                 }
             },

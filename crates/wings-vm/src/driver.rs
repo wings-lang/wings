@@ -10,6 +10,14 @@ type Extensions = [std::sync::Arc<dyn wings_vm::AsyncHostCapability>];
 use crate::cli::{self, args as cli_args, io as cli_io, report as cli_report, serve as cli_serve};
 
 pub fn execute(embedded: Option<cli_args::Embedded>, extensions: &Extensions) -> u8 {
+    execute_linked(embedded, extensions, crate::Drivers::full())
+}
+
+pub fn execute_linked(
+    embedded: Option<cli_args::Embedded>,
+    extensions: &Extensions,
+    drivers: crate::Drivers,
+) -> u8 {
     let limits = Resources {
         bytes: 16 << 20,
         processes: 1,
@@ -30,7 +38,7 @@ pub fn execute(embedded: Option<cli_args::Embedded>, extensions: &Extensions) ->
             return 1;
         }
     };
-    match start(&vm, &mut reporter, embedded, extensions) {
+    match start(&vm, &mut reporter, embedded, extensions, drivers) {
         Ok(code) => code,
         Err(error) => {
             reporter.report(format_args!("wings-vm: {error}"));
@@ -44,6 +52,7 @@ fn start(
     reporter: &mut cli_report::Reporter,
     embedded: Option<cli_args::Embedded>,
     extensions: &Extensions,
+    drivers: crate::Drivers,
 ) -> Result<u8, String> {
     let limits = vm.limit();
     let tenant = vm.tenant_accounted(limits)?;
@@ -108,6 +117,7 @@ fn start(
                 host_io,
                 journal_dir.as_deref().map(Path::new),
                 extensions,
+                drivers,
             )?;
         }
     }
@@ -132,7 +142,25 @@ fn serve(
     host_io: &[String],
     journal_dir: Option<&Path>,
     extensions: &Extensions,
+    drivers: crate::Drivers,
 ) -> Result<(), String> {
+    let listener = listen
+        .map(|network| match network.endpoint {
+            cli_args::ListenEndpoint::Http(_) => drivers
+                .http
+                .ok_or("HTTP listener not linked; build with --listen http"),
+            cli_args::ListenEndpoint::Tcp(_) => drivers
+                .tcp
+                .ok_or("TCP listener not linked; build with --listen tcp"),
+        })
+        .transpose()?;
+    for name in host_io {
+        if (name == crate::TCP_IO_CAPABILITY && drivers.network.is_none())
+            || (name == "clock.now_ms" && drivers.clock.is_none())
+        {
+            return Err(format!("host capability {name} not linked"));
+        }
+    }
     let actor_cap = actors as u64;
     let app_limits = Resources {
         bytes: (256u64 << 20).max(actor_cap.saturating_mul(2048)),
@@ -161,7 +189,7 @@ fn serve(
         max_spin,
         capacity: actors,
         requests,
-        ..SchedulerConfig::default()
+        ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
     let route = http_route
@@ -177,10 +205,12 @@ fn serve(
         .manifest()
         .uses_heap
         .then_some(heap_records.unwrap_or(256));
-    let journal = journal_dir
-        .map(wings_vm::JournalCapability::open)
-        .transpose()
-        .map_err(|error| format!("--journal-dir: {error}"))?;
+    let journal = if let Some(path) = journal_dir {
+        let open = drivers.journal.ok_or("io.journal not linked")?;
+        Some(open(path).map_err(|error| format!("--journal-dir: {error}"))?)
+    } else {
+        None
+    };
     let grants = |handle: &wings_vm::SchedulerHandle| -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
         for extension in extensions {
@@ -196,7 +226,7 @@ fn serve(
             handle.grant_default_capability(name);
         }
         if let Some(journal) = journal {
-            handle.register_async_capability(std::sync::Arc::new(journal));
+            handle.register_async_capability(journal);
             handle.grant_default_capability(wings_vm::JOURNAL_CAPABILITY);
         }
         for capability in host_io {
@@ -215,7 +245,8 @@ fn serve(
                     cli_args::Application::Directory(path) => Some(Path::new(path)),
                     cli_args::Application::Embedded(_) => None,
                 };
-                let config = crate::port::PortConfig::new(capability, directory)?;
+                let create = drivers.port.ok_or("process port not linked")?;
+                let config = create(capability, directory)?;
                 let name = config.name.clone();
                 handle.register_port(config)?;
                 handle.grant_default_capability(&name);
@@ -228,7 +259,7 @@ fn serve(
         }
         Ok(())
     };
-    let Some(network) = listen else {
+    let Some((network, serve_network)) = listen.zip(listener) else {
         let scheduler = Scheduler::new(&app_tenant, config)?;
         let handle = scheduler.handle();
         handle.register_modules(&modules)?;
@@ -255,7 +286,7 @@ fn serve(
             )?;
         }
         grants(&handle)?;
-        cli_serve::serve_network(
+        serve_network(
             network,
             &app_tenant,
             entry_module,
