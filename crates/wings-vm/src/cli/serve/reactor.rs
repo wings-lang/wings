@@ -346,8 +346,7 @@ pub(super) fn run_reactor_shard(
         poller.register_fixed(fd, TOKEN_SIGNAL_WAKE);
     }
 
-    let idle_timeout = Duration::from_secs(connections.limits.idle_secs.into());
-    let mut slab = ConnSlab::new(&connections.storage, idle_timeout);
+    let mut slab = ConnSlab::new(&connections.storage, connections.limits);
     let mut pending_slots = ChargedVec::default();
     let mut events: Vec<PollerEvent> = Vec::with_capacity(128);
     let mut bufs = ReactorBuffers::default();

@@ -13,13 +13,15 @@ struct Page {
 
 pub(super) struct Pages {
     directory: ChargedVec<Page>,
+    page_limit: usize,
     available: u32,
 }
 
 impl Pages {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(max_connections: usize) -> Self {
         Self {
             directory: ChargedVec::default(),
+            page_limit: max_connections.div_ceil(PAGE_SIZE),
             available: NONE,
         }
     }
@@ -39,8 +41,11 @@ impl Pages {
 
     pub(super) fn allocate(&mut self, storage: &ResourceAccount) -> Option<usize> {
         if self.available == NONE {
-            if self.extent() == ConnectionLimits::MAX {
+            if self.directory.items.len() == self.page_limit {
                 return None;
+            }
+            if self.directory.items.is_empty() {
+                self.directory.grow(storage, self.page_limit).ok()?;
             }
             let page = Page {
                 slots: ChargedVec::default(),
@@ -128,7 +133,7 @@ mod tests {
             bytes: 1 << 20,
             ..Resources::default()
         });
-        let mut pages = Pages::new();
+        let mut pages = Pages::new(2 * PAGE_SIZE);
         for slot in 0..PAGE_SIZE {
             assert_eq!(pages.allocate(&account), Some(slot));
         }

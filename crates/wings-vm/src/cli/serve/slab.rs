@@ -32,7 +32,9 @@ impl<T> Default for ChargedVec<T> {
 
 impl<T> ChargedVec<T> {
     pub(super) fn push(&mut self, account: &ResourceAccount, item: T) -> Result<(), T> {
-        if self.items.len() == self.items.capacity() && self.grow(account).is_err() {
+        if self.items.len() == self.items.capacity()
+            && self.grow(account, (self.items.len() * 2).max(16)).is_err()
+        {
             return Err(item);
         }
         self.items.push(item);
@@ -40,8 +42,7 @@ impl<T> ChargedVec<T> {
     }
 
     #[cold]
-    fn grow(&mut self, account: &ResourceAccount) -> Result<(), String> {
-        let capacity = (self.items.len() * 2).max(16);
+    fn grow(&mut self, account: &ResourceAccount, capacity: usize) -> Result<(), String> {
         let mut charge = account.reserve(Resources {
             bytes: (size_of::<T>() * capacity) as u64,
             ..Resources::default()
@@ -84,14 +85,14 @@ pub(super) struct ConnSlab {
 }
 
 impl ConnSlab {
-    pub(super) fn new(storage: &ResourceAccount, idle_timeout: Duration) -> Self {
+    pub(super) fn new(storage: &ResourceAccount, limits: ConnectionLimits) -> Self {
         Self {
-            slots: Pages::new(),
+            slots: Pages::new(limits.max as usize),
             recent: [0; HOT_SLOTS],
             next_hot: 0,
             active: 0,
             storage: storage.clone(),
-            idle_timeout,
+            idle_timeout: Duration::from_secs(limits.idle_secs.into()),
             heads: [NONE; BUCKETS],
             cursor: 0,
             next_tick: Instant::now() + TICK,
@@ -146,6 +147,7 @@ impl ConnSlab {
         Some((slot, conn))
     }
 
+    #[inline]
     pub(super) fn on_event(
         &mut self,
         event: PollerEvent,
@@ -154,36 +156,53 @@ impl ConnSlab {
         poller: &mut ReactorPoller,
     ) -> Option<(usize, &mut ReactorConn)> {
         let (slot, state) = self.lookup(event.token)?;
-        if event.error {
+        if event.error
+            || (matches!(state, State::Idle(_)) && !self.activate(slot, event, tenant, protocol))
+        {
             self.close_slot(slot, poller);
             return None;
-        }
-        if let State::Idle(idle) = state {
-            if !event.readable {
-                return None;
-            }
-            let Ok((account, charge)) = active_account(tenant) else {
-                protocol.write_rejection(&mut idle.stream, b"{\"error\":\"resource_exhausted\"}\n");
-                self.close_slot(slot, poller);
-                return None;
-            };
-            let State::Idle(idle) = std::mem::replace(state, State::Vacant) else {
-                unreachable!()
-            };
-            *state = State::Active(Box::new(ReactorConn::new(idle, account, charge)));
-            let previous = std::mem::replace(&mut self.recent[self.next_hot], event.token);
-            self.next_hot = (self.next_hot + 1) % HOT_SLOTS;
-            if previous != 0 && previous != event.token {
-                if let Some((old, conn)) = self.get_mut_by_token(previous) {
-                    conn.evicted = true;
-                    self.park(old);
-                }
-            }
         }
         let State::Active(conn) = &mut self.slots[slot].conn else {
             return None;
         };
         Some((slot, conn))
+    }
+
+    #[inline(never)]
+    fn activate(
+        &mut self,
+        slot: usize,
+        event: PollerEvent,
+        tenant: &ResourceAccount,
+        protocol: ServeProtocol,
+    ) -> bool {
+        if !event.readable {
+            return true;
+        }
+        let state = &mut self.slots[slot].conn;
+        let State::Idle(idle) = state else {
+            unreachable!()
+        };
+        if event.hangup && matches!(idle.stream.peek(&mut [0]), Ok(0)) {
+            return false;
+        }
+        let Ok((account, charge)) = active_account(tenant) else {
+            protocol.write_rejection(&mut idle.stream, b"{\"error\":\"resource_exhausted\"}\n");
+            return false;
+        };
+        let State::Idle(idle) = std::mem::replace(state, State::Vacant) else {
+            unreachable!()
+        };
+        *state = State::Active(Box::new(ReactorConn::new(idle, account, charge)));
+        let previous = std::mem::replace(&mut self.recent[self.next_hot], event.token);
+        self.next_hot = (self.next_hot + 1) % HOT_SLOTS;
+        if previous != 0 && previous != event.token {
+            if let Some((old, conn)) = self.get_mut_by_token(previous) {
+                conn.evicted = true;
+                self.park(old);
+            }
+        }
+        true
     }
 
     pub(super) fn park(&mut self, slot: usize) {
@@ -324,6 +343,7 @@ mod tests {
             readable: true,
             writable: false,
             error: false,
+            hangup: false,
         }
     }
 
@@ -336,7 +356,7 @@ mod tests {
         let vm = ResourceAccount::vm(limits);
         let tenant = vm.tenant_accounted(limits).unwrap();
         let storage = tenant.process_accounted(limits).unwrap();
-        let mut slab = ConnSlab::new(&storage, Duration::from_secs(300));
+        let mut slab = ConnSlab::new(&storage, ConnectionLimits::default());
         let mut poller = ReactorPoller::new().unwrap();
         let tickets = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -401,6 +421,58 @@ mod tests {
     }
 
     #[test]
+    fn idle_hangup_skips_activation_unless_input_is_still_buffered() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            ..Resources::default()
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant_accounted(limits).unwrap();
+        let storage = tenant.process_accounted(limits).unwrap();
+        let mut slab = ConnSlab::new(&storage, ConnectionLimits::default());
+        let mut poller = ReactorPoller::new().unwrap();
+        let tickets = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        for generation in 1..=2 {
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let stream = listener.accept().unwrap().0;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let ticket = ActiveConnTicket::try_acquire(&tickets, 1).unwrap();
+            slab.register(
+                IdleConn {
+                    stream,
+                    ticket,
+                    last_activity: Instant::now(),
+                },
+                &mut poller,
+                ServeProtocol::TCP,
+            );
+            if generation == 2 {
+                client.write_all(b"data").unwrap();
+            }
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let event = PollerEvent {
+                hangup: true,
+                ..readable(token(0, generation))
+            };
+            let result = slab.on_event(event, &tenant, ServeProtocol::TCP, &mut poller);
+            if generation == 1 {
+                assert!(result.is_none());
+                assert_eq!(slab.next_hot, 0);
+            } else {
+                let (slot, conn) = result.unwrap();
+                let mut bytes = [0; 4];
+                conn.stream.read_exact(&mut bytes).unwrap();
+                assert_eq!(&bytes, b"data");
+                slab.close_slot(slot, &mut poller);
+            }
+            assert_eq!(tickets.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
     fn denied_activation_releases_the_connection_ticket_and_account() {
         let limits = Resources {
             bytes: 1 << 20,
@@ -409,7 +481,7 @@ mod tests {
         let vm = ResourceAccount::vm(limits);
         let tenant = vm.tenant_accounted(limits).unwrap();
         let storage = tenant.process_accounted(limits).unwrap();
-        let mut slab = ConnSlab::new(&storage, Duration::from_secs(300));
+        let mut slab = ConnSlab::new(&storage, ConnectionLimits::default());
         let mut poller = ReactorPoller::new().unwrap();
         let tickets = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -488,7 +560,13 @@ mod tests {
             bytes: 1 << 20,
             ..Resources::default()
         });
-        let mut slab = ConnSlab::new(&vm, Duration::from_secs(1));
+        let mut slab = ConnSlab::new(
+            &vm,
+            ConnectionLimits {
+                max: 3,
+                idle_secs: 1,
+            },
+        );
         let start = slab.next_tick - TICK;
         let tickets = Arc::new(AtomicUsize::new(0));
         let mut poller = ReactorPoller::new().unwrap();

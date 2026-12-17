@@ -12,6 +12,7 @@ pub(super) struct PollerEvent {
     pub(super) readable: bool,
     pub(super) writable: bool,
     pub(super) error: bool,
+    pub(super) hangup: bool,
 }
 
 pub(super) const MAX_BATCH_EVENTS: usize = 128;
@@ -157,6 +158,7 @@ mod imp {
                         readable,
                         writable,
                         error,
+                        hangup: ev.flags & libc::EV_EOF != 0,
                     });
                 }
             }
@@ -274,6 +276,7 @@ mod imp {
                     readable,
                     writable,
                     error,
+                    hangup: hup,
                 });
             }
         }
