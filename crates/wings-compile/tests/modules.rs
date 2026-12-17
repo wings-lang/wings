@@ -62,10 +62,19 @@ fn app(entry: &str) -> Manifest {
 #[test]
 fn embedded_templates_are_checkable_and_never_overwrite_files() {
     let dir = TempDir::new();
+    let template = dir.0.join("template");
+    fs::create_dir(&template).unwrap();
+    fs::write(
+        template.join("main.wings"),
+        "actor Main { on ping -> int => 1 }",
+    )
+    .unwrap();
+    fs::write(template.join("README.md"), "Local API").unwrap();
+    fs::write(template.join("install.sh"), "exit 1").unwrap();
     for (name, args) in [
         ("app", &["init", "app"][..]),
         ("library", &["init", "library", "--lib"]),
-        ("web", &["init", "web", "--template", "api"]),
+        ("web", &["init", "web", "--template", "./template"]),
     ] {
         dir.success(".", args);
         let root = dir.0.join(name);
@@ -88,6 +97,15 @@ fn embedded_templates_are_checkable_and_never_overwrite_files() {
             .success()
     );
     assert!(!dir.0.join("other").exists());
+    assert!(!dir.0.join("web/install.sh").exists());
+    fs::remove_file(template.join("README.md")).unwrap();
+    std::os::unix::fs::symlink("main.wings", template.join("README.md")).unwrap();
+    assert!(
+        !dir.cli(".", &["init", "unsafe", "--template", "./template"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("unsafe").exists());
 }
 
 #[test]

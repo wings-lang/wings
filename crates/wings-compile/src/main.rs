@@ -8,7 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|api]
+const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<local-directory>]
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
        wings check [input] [--frozen]

@@ -4,7 +4,7 @@ order: 4
 
 # 创建多文件工程
 
-使用[源码版工具链](install.md)，将 `wings` 和 `wings-vm` 放在同一目录。模板内嵌在 `wings` 中，初始化不需要联网。目标目录必须为空或尚不存在。`wings init .` 使用当前目录。
+使用[源码版工具链](install.md)，将 `wings` 和 `wings-vm` 放在同一目录。基础应用和库模板内嵌在 `wings` 中，初始化不需要联网。目标目录必须为空或尚不存在。`wings init .` 使用当前目录。
 
 ## 创建应用和库
 
@@ -38,8 +38,10 @@ echo '{"message":"calculate","args":[21]}' | wings run
 
 ## 启动 HTTP API
 
+在仓库根目录选择本地 API 模板。模板路径须为绝对路径或以 `./`、`../` 开头。只读取 `main.wings` 和 `README.md` 两个 UTF-8 普通文件，每个最多 64 KiB，不执行模板脚本。
+
 ```sh
-wings init api --template api
+wings init api --template ./packages/wings-templates/api
 wings run api -- --http 127.0.0.1:8080
 ```
 

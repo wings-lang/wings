@@ -4,7 +4,7 @@ order: 4
 
 # Create a project
 
-Use the [source build](install.md) with `wings` and `wings-vm` in the same directory. Templates ship inside `wings`; initialization needs no network access. Use a new or empty directory. `wings init .` uses the current directory.
+Use the [source build](install.md) with `wings` and `wings-vm` in the same directory. The basic app and library templates ship inside `wings`; initialization needs no network access. Use a new or empty directory. `wings init .` uses the current directory.
 
 ## Create an app and a library
 
@@ -38,8 +38,10 @@ Expect `{"reply":42}`. Libraries can be checked on their own, but need an applic
 
 ## Start an HTTP API
 
+From the repository root, select the local API template. A template path must be absolute or start with `./` or `../`. Only `main.wings` and `README.md` are read (regular UTF-8 files up to 64 KiB each). No template hooks run.
+
 ```sh
-wings init api --template api
+wings init api --template ./packages/wings-templates/api
 wings run api -- --http 127.0.0.1:8080
 ```
 

@@ -129,7 +129,7 @@ def verify_executable(compiler, parent):
         raise ValueError(f"package checks {checks} failed: {result.stdout}")
 
     project = parent / "sample api"
-    aot.command([compiler, "init", project, "--template", "api"])
+    aot.command([compiler, "init", project, "--template", aot.ROOT / "packages/wings-templates/api"])
     result = aot.command([compiler, "run", project, "--", "--workers", "1"], '{"message":"add","args":[20,22]}\n')
     if json.loads(result.stdout) != {"reply": 42}:
         raise ValueError(f"unexpected API template reply: {result.stdout}")
