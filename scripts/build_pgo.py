@@ -76,8 +76,12 @@ def cargo_build(target_dir, rustflags, jobs=None, examples=False):
 
 def write_workload_source(parent):
     source = parent / "workload.wings"
+    shutil.copyfile(ROOT / "examples/agent/wings-http/src/request.wings", parent / "request.wings")
     source.write_text('''
+import "./request" { request }
+
 actor Workload {
+  state pending = false
   on echo(value: int) -> int { value }
 
   on churn(rounds: int) -> int {
@@ -105,12 +109,13 @@ actor Workload {
   }
 
   on http_case(url: str) -> int {
-    let request = json::object().set("method", json::str("GET")).set("url", json::str(url))
-    hostcall_async("io.http", request.render().bytes(), 2000ms, then: io_done)
+    if pending { return 0 }
+    pending = true
+    hostcall_async("io.tcp", request(0, "GET", url, b"", false), 2000ms, then: io_done)
     1
   }
 
-  on reply io_done(id: req, res: Reply<bytes>) {}
+  on reply io_done(id: req, res: Reply<bytes>) { pending = false }
 
   on fired {}
 
@@ -130,7 +135,7 @@ def train(vm, compiler, artifact_parent, seconds):
     # timers, actor invocation scheduling.
     deadline = time.monotonic() + max(4, seconds * 2 // 3)
     proc = subprocess.Popen(
-        [vm, "serve", "--trusted", artifact, "--workers", "4"],
+        [vm, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     counter = 0
     while time.monotonic() < deadline:
@@ -191,8 +196,6 @@ def train(vm, compiler, artifact_parent, seconds):
     server.terminate()
     server.wait(timeout=10)
 
-    # Phase 3: the io.http asynchronous capability — DNS/connect/socket slices,
-    # chunked and content-length framing, driver-pool completion delivery.
     upstream = subprocess.Popen(
         [sys.executable, "-c", STUB_SOURCE],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -203,7 +206,7 @@ def train(vm, compiler, artifact_parent, seconds):
         except OSError:
             time.sleep(0.1)
     io_proc = subprocess.Popen(
-        [vm, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.http"],
+        [vm, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     end = time.monotonic() + max(3, seconds // 3)
     url = f"http://127.0.0.1:{STUB_PORT}/ping"

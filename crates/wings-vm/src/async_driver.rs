@@ -73,6 +73,8 @@ impl Drop for JobInflightGuard {
 }
 
 struct DriverInner {
+    network: Mutex<Option<tokio::runtime::Runtime>>,
+    sockets: Arc<tokio::sync::Semaphore>,
     ports: RwLock<BTreeMap<String, crate::port::PortConfig>>,
     config: AsyncDriverConfig,
     capabilities: RwLock<BTreeMap<String, Arc<dyn AsyncHostCapability>>>,
@@ -96,6 +98,8 @@ impl AsyncDriver {
         let max_inflight = config.max_inflight.clamp(1, 65536);
         Self {
             inner: Arc::new(DriverInner {
+                network: Mutex::new(None),
+                sockets: Arc::new(tokio::sync::Semaphore::new(max_inflight)),
                 ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
@@ -144,6 +148,10 @@ impl AsyncDriver {
     }
 
     pub(crate) fn bind(&self, name: &str, grant: &mut CapabilityGrant) -> bool {
+        if name == crate::TCP_IO_CAPABILITY {
+            grant.tcp = Some(Arc::new(crate::tcp_io::Sessions::default()));
+            return true;
+        }
         if let Ok(ports) = self.inner.ports.read() {
             if let Some(config) = ports.get(name) {
                 grant.ports.insert(
@@ -154,6 +162,79 @@ impl AsyncDriver {
             }
         }
         self.contains(name)
+    }
+
+    pub(crate) fn submit_tcp(
+        &self,
+        request: Arc<crate::tcp_io::Request>,
+        account: &ResourceAccount,
+        deadline: Instant,
+        response_limit: usize,
+        payload: &[u8],
+        callback: AsyncCompletion,
+    ) -> Result<u64, HostcallError> {
+        let mut network = self
+            .inner
+            .network
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(HostcallError::Cancelled);
+        }
+        if network.is_none() {
+            *network = Some(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .max_blocking_threads(4)
+                    .thread_name("wings-net")
+                    .enable_io()
+                    .enable_time()
+                    .build()
+                    .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
+            );
+        }
+        let runtime = network.as_ref().ok_or(HostcallError::Cancelled)?;
+        {
+            let mut state = self
+                .inner
+                .queue
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            self.admit(&mut state)?;
+        }
+        let inflight = JobInflightGuard(self.inner.clone());
+        let mut job = request.start(
+            account,
+            payload,
+            deadline,
+            response_limit,
+            self.inner.sockets.clone(),
+        )?;
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut completion = NetworkCompletion {
+            id,
+            callback: Some(callback),
+        };
+        runtime.spawn(async move {
+            let outcome = job.run().await;
+            drop(job);
+            drop(inflight);
+            completion.finish(outcome);
+        });
+        Ok(id)
+    }
+
+    fn admit(&self, state: &mut QueueState) -> Result<(), HostcallError> {
+        if state.closed {
+            return Err(HostcallError::Cancelled);
+        }
+        if state.inflight >= self.inner.config.max_inflight {
+            return Err(HostcallError::ResourceExhausted(
+                "async I/O driver inflight limit reached".into(),
+            ));
+        }
+        state.inflight += 1;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -209,15 +290,7 @@ impl AsyncDriver {
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if state.closed {
-                return Err(HostcallError::Cancelled);
-            }
-            if state.inflight >= self.inner.config.max_inflight {
-                return Err(HostcallError::ResourceExhausted(
-                    "async I/O driver inflight limit reached".into(),
-                ));
-            }
-            state.inflight += 1;
+            self.admit(&mut state)?;
             state.jobs.push_back(PendingJob {
                 request_id,
                 handler,
@@ -305,6 +378,15 @@ impl AsyncDriver {
         // Queued jobs never started: complete them as cancelled so every
         // accepted submission still observes exactly one completion.
         complete_without_running(dropped_jobs, wings_abi::STATUS_CANCELLED);
+        let network = self
+            .inner
+            .network
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(runtime) = network {
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
         let handles: Vec<_> = {
             let mut threads = self
                 .inner
@@ -316,6 +398,25 @@ impl AsyncDriver {
         for handle in handles {
             let _ = handle.join();
         }
+    }
+}
+
+struct NetworkCompletion {
+    id: u64,
+    callback: Option<AsyncCompletion>,
+}
+
+impl NetworkCompletion {
+    fn finish(&mut self, outcome: Result<HostcallResponse, HostcallError>) {
+        if let Some(callback) = self.callback.take() {
+            complete_job(self.id, callback, outcome);
+        }
+    }
+}
+
+impl Drop for NetworkCompletion {
+    fn drop(&mut self) {
+        self.finish(Err(HostcallError::Cancelled));
     }
 }
 
@@ -391,21 +492,31 @@ fn driver_worker_loop(inner: Arc<DriverInner>) {
         drop(_payload_charge);
         drop(payload);
 
-        let (status, response) = match outcome {
-            Ok(resp) if resp.as_slice().len() <= max_response_bytes => {
-                (wings_abi::STATUS_OK, Some(resp))
-            }
-            Ok(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, None),
-            Err(HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, None),
-            Err(HostcallError::Timeout) => (wings_abi::STATUS_TIMEOUT, None),
-            Err(HostcallError::ResourceExhausted(_)) => (wings_abi::STATUS_HEAP_EXHAUSTED, None),
-            Err(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, None),
-        };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            on_complete(request_id, status, response);
-        }));
+        let outcome = outcome.and_then(|response| {
+            (response.as_slice().len() <= max_response_bytes)
+                .then_some(response)
+                .ok_or(HostcallError::PayloadTooLarge)
+        });
+        complete_job(request_id, on_complete, outcome);
         drop(inflight);
     }
+}
+
+fn complete_job(
+    request_id: u64,
+    on_complete: AsyncCompletion,
+    outcome: Result<HostcallResponse, HostcallError>,
+) {
+    let (status, response) = match outcome {
+        Ok(resp) => (wings_abi::STATUS_OK, Some(resp)),
+        Err(HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, None),
+        Err(HostcallError::Timeout) => (wings_abi::STATUS_TIMEOUT, None),
+        Err(HostcallError::ResourceExhausted(_)) => (wings_abi::STATUS_HEAP_EXHAUSTED, None),
+        Err(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, None),
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_complete(request_id, status, response);
+    }));
 }
 
 #[cfg(test)]

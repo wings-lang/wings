@@ -32,7 +32,7 @@ actor Agent {
   state pending: req? = null
 
   on ask(text: str) {
-    pending = hostcall_async("io.http", text.bytes(), 30_000, then: io_done)
+    pending = hostcall_async("port.echo", text.bytes(), 30_000, then: io_done)
   }
 
   on reply io_done(id: req, res: Reply<bytes>) {
@@ -82,18 +82,17 @@ actor Calculator {
 
 端口使用异步驱动池，每个 Actor 的每个别名按需启动独立子进程。同一子进程应串行调用，并发调用可能失败。交换中断、帧异常或连接断开时丢弃会话，失败后需重新打开资源。取消不能撤销已提交的副作用。Actor 退出会释放会话。每项注册最多 32 个子进程，每个子进程在 Actor 账本预留 2 MiB；这不是操作系统内存上限。只构建和运行可信代码：编译器校验声明，不保证外部 ABI 正确或行为安全，子进程也不是安全沙箱。暂不支持通用回调、任意指针运算或自定义编译参数。
 
-## 内置 `io.http` 能力
+## 出站 TCP：`io.tcp`
 
-`io.http` 是一个有界的纯 HTTP/1.1 客户端；CLI 在 `serve` 传入 `--host-io io.http` 时将其注册到异步驱动池。Rust 宿主可以用 `register_async_capability(Arc::new(HttpIoCapability))` 加授权手动接线。载荷与响应均为规范化 JSON 文本：
+`--host-io io.tcp` 允许声明该能力的 Actor 主动连接 TCP 地址，不会开启监听端口。它并不限制目标地址或协议，只对可信应用授权。Rust 宿主使用 `handle.grant_default_capability("io.tcp")`。每个调度器按需启动一个网络事件循环，连接、读写不占用阻塞驱动池，域名解析使用受限的阻塞线程。
 
-- 载荷：`{"method": "POST", "url": "http://host/path", "body": "..."}`——`method`（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD` 之一）与 `body` 可选，默认 `GET` 与空串；`url` 上限 2,048 字节，body 上限 48 KiB。
-- 响应：`{"status": 200, "body": "..."}`——body 是 JSON 字符串；JSON 文档正文需要对该字符串再执行一次 `json::parse` 嵌套解码。
+`hostcall_async` 的载荷以两个字节开头：Actor 私有通道号（0 到 15）和操作码。操作 1（新建）和 2（允许复用）后接八字节大端地址长度、UTF-8 的 `host:port` 和待发送字节。写完后返回最多 16 KiB 数据。操作 0 继续读取，空结果表示 EOF；操作 3 关闭通道。每条通道同时只能有一次操作，取消、超时、Actor 退出或空闲 30 秒会释放连接。每个调度器默认最多 1024 条出站连接。取消不能撤回已发送的数据。
 
-实现刻意保持严格：仅支持 `http` 方案（TLS 是明确的延后边界——服务应放在回环地址或终止 TLS 的代理之后）、不支持重定向、不复用连接、不支持自定义请求头、响应正文必须是 48 KiB 内的合法 UTF-8。请求始终携带 `Connection: close`，因此无长度响应按连接关闭读取。每个阶段在 20 毫秒粒度之间检查请求的截止时间与取消标记，遵循上一节的协作规则。
+[Agent 示例](../examples/agent.md)内含 `wings-http` 0.0.1 的协议源码。它处理纯 HTTP/1.1、连接复用、Content-Length、分块和读到 EOF 的响应。URL 上限 2048 字节，响应头上限 8 KiB，正文上限 48 KiB，总报文上限 64 KiB。不支持 TLS、自动重定向和自动重试。
 
 ## 本地日志：`io.journal`
 
-`serve --journal-dir DIR` 为实际需要日志的 Actor 启用这项异步能力。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.http` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。
+`serve --journal-dir DIR` 为实际需要日志的 Actor 启用这项异步能力。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.tcp` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。
 
 通过 `hostcall_async` 发送 JSON 字节。Actor 只指定流编号（`1..=65535`），不传文件路径。
 

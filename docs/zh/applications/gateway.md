@@ -38,7 +38,7 @@ target/debug/wings-vm serve --trusted target/rooms --workers 2 \
 
 ```sh
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
-  --host-io io.http --journal-dir "$HOME/.wings/agent-journal" --http 127.0.0.1:8082 \
+  --host-io io.tcp,clock.now_ms --journal-dir "$HOME/.wings/agent-journal" --http 127.0.0.1:8082 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
 

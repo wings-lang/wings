@@ -37,6 +37,7 @@ impl std::error::Error for HostcallError {}
 pub struct CapabilityGrant {
     allowed: BTreeSet<String>,
     pub(crate) ports: BTreeMap<String, Arc<crate::port::Port>>,
+    pub(crate) tcp: Option<Arc<crate::tcp_io::Sessions>>,
     max_response_bytes: usize,
 }
 
@@ -51,6 +52,7 @@ impl CapabilityGrant {
         Self {
             allowed: capabilities.into_iter().map(Into::into).collect(),
             ports: BTreeMap::new(),
+            tcp: None,
             max_response_bytes: MAX_HOSTCALL_PAYLOAD_BYTES,
         }
     }

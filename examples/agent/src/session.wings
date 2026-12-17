@@ -1,4 +1,5 @@
 import "./history" { Receipt, number, text, requests, receipt, intent, finish, completion, apply_event, recover, append }
+import "@http" { request, receive, read_more }
 
 pub struct SessionStatus {
   busy: int,
@@ -14,6 +15,8 @@ pub struct SessionStatus {
 struct Config { stream: int, url: str, budget: int }
 struct Journal { phase: str, revision: int, writing: json, waiting: json }
 struct Lanes { first: json, second: json, result: str }
+struct Transfer { buffered: bytes, reuse: bool, deadline: int }
+struct Transfers { first: Transfer, second: Transfer }
 
 fn reserve(lanes: Lanes, phase: str, view: json, event: json) -> Lanes {
   if phase != "ready" { return Lanes { result: phase, ..lanes } }
@@ -39,16 +42,17 @@ fn reserve(lanes: Lanes, phase: str, view: json, event: json) -> Lanes {
   if lanes.first.len() == 0 { Lanes(event, lanes.second, "inflight") } else { Lanes(lanes.first, event, "inflight") }
 }
 
-fn request_bytes(service: str, command: json) -> bytes {
+fn request_bytes(service: str, command: json, lane: int, reuse: bool) -> bytes {
+  if service.bytes().len() > 2048 { return b"" }
   let method = text(command, "method")
   let note_id = number(command, "note")
   let url = if method == "POST" { f"{service}/notes" } else { f"{service}/notes/{note_id}" }
-  var payload = json::object().set("method", json::str(method)).set("url", json::str(url))
+  var body = b""
   if method == "POST" || method == "PUT" {
     let note = json::object().set("title", json::str(text(command, "title")))
-    payload = payload.set("body", json::str(note.render()))
+    body = note.render().bytes()
   }
-  payload.render().bytes()
+  request(lane, method, url, body, reuse)
 }
 
 pub actor Session(stream: int, service: str, budget: int) {
@@ -58,6 +62,7 @@ pub actor Session(stream: int, service: str, budget: int) {
   state lanes = Lanes(json::object(), json::object(), "")
   state lane_a: req? = null
   state lane_b: req? = null
+  state transfers = Transfers(Transfer(b"", false, 0), Transfer(b"", false, 0))
   state stale = 0
 
   on start(owner: pid) {
@@ -141,8 +146,21 @@ pub actor Session(stream: int, service: str, budget: int) {
           if slot.get("cancel") != null {
             self.tell(record(finish(key, "cancelled")))
           } else {
-            let handle = hostcall_async("io.http", request_bytes(config.url, command), config.budget, then: http_done)
-            if first { lane_a = handle } else { lane_b = handle }
+            let lane = if first { 0 } else { 1 }
+            let packet = request_bytes(config.url, command, lane, if first { transfers.first.reuse } else { transfers.second.reuse })
+            if packet.len() == 0 {
+              self.tell(record(finish(key, "failed")))
+            } else {
+              let deadline = hostcall("clock.now_ms", b"", 1s).i64_at(0) + config.budget
+              let handle = hostcall_async("io.tcp", packet, config.budget, then: http_done)
+              if first {
+                transfers.first = Transfer(b"", false, deadline)
+                lane_a = handle
+              } else {
+                transfers.second = Transfer(b"", false, deadline)
+                lane_b = handle
+              }
+            }
           }
         } else {
           if first { lanes.first = json::object() } else { lanes.second = json::object() }
@@ -166,30 +184,51 @@ pub actor Session(stream: int, service: str, budget: int) {
   }
 
   on reply http_done(id: req, res: Reply<bytes>) {
-    var key = 0
+    var lane = -1
     if let current = lane_a {
       if id == current {
         lane_a = null
-        key = number(lanes.first, "key")
+        lane = 0
       }
     }
     if let current = lane_b {
       if id == current {
         lane_b = null
-        key = number(lanes.second, "key")
+        lane = 1
       }
     }
-    if key == 0 {
-      stale += 1
-    } else {
-      let event = match res {
-        Reply::Ok(raw) => completion(key, raw),
-        Reply::Timeout => finish(key, "timed_out"),
-        Reply::Cancelled => finish(key, "cancelled"),
-        _ => finish(key, "failed"),
+    if lane < 0 { stale += 1; return }
+    let slot = if lane == 0 { lanes.first } else { lanes.second }
+    let key = number(slot, "key")
+    var transfer = if lane == 0 { transfers.first } else { transfers.second }
+    var event = finish(key, "failed")
+    match res {
+      Reply::Ok(raw) => {
+        let response = receive(transfer.buffered, raw, false)
+        if response.status == 0 {
+          let remaining = transfer.deadline - hostcall("clock.now_ms", b"", 1s).i64_at(0)
+          if slot.get("cancel") != null {
+            event = finish(key, "cancelled")
+          } else if remaining <= 0 || remaining > config.budget {
+            event = finish(key, "timed_out")
+          } else {
+            let next = hostcall_async("io.tcp", read_more(lane), remaining, then: http_done)
+            if lane == 0 { transfers.first.buffered = response.body; lane_a = next }
+            else { transfers.second.buffered = response.body; lane_b = next }
+            return
+          }
+        } else if response.status > 0 {
+          transfer.reuse = response.reusable
+          event = completion(key, response.status, response.body)
+        }
       }
-      self.tell(record(event))
+      Reply::Timeout => { event = finish(key, "timed_out") }
+      Reply::Cancelled => { event = finish(key, "cancelled") }
+      _ => {}
     }
+    transfer.buffered = b""
+    if lane == 0 { transfers.first = transfer } else { transfers.second = transfer }
+    self.tell(record(event))
   }
 
   on recovery -> str => journal.phase

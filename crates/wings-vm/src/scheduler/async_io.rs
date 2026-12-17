@@ -75,12 +75,22 @@ impl Shared {
         let Some(deadline) = Instant::now().checked_add(timeout) else {
             return Err(io_denied(crate::HostcallError::Timeout));
         };
-        let io_cancel = grant
-            .ports
-            .get(capability)
-            .map(|port| port.request(&account))
-            .transpose()
-            .map_err(crate::HostcallError::ResourceExhausted)?;
+        let io_cancel = if capability == crate::TCP_IO_CAPABILITY {
+            let sessions = grant
+                .tcp
+                .as_ref()
+                .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
+            Some(envelope::IoCancel::Tcp(
+                sessions.request(&account, payload)?,
+            ))
+        } else {
+            grant
+                .ports
+                .get(capability)
+                .map(|port| port.request(&account).map(envelope::IoCancel::Port))
+                .transpose()
+                .map_err(crate::HostcallError::ResourceExhausted)?
+        };
         let Some((req_index, req_gen)) = self.requests.claim_slot(thread_request_hint()) else {
             return Err(io_denied(crate::HostcallError::ResourceExhausted(
                 "request table is full".into(),
@@ -140,15 +150,7 @@ impl Shared {
 
         let shared = Arc::clone(self);
         let completion_account = account.clone();
-        let submitted = self.async_driver.submit(
-            &grant,
-            &account,
-            io_cancel
-                .as_ref()
-                .map_or(&cancellation, |request| &request.token),
-            timeout,
-            capability,
-            payload,
+        let callback: crate::async_driver::AsyncCompletion =
             Box::new(move |_job_id, status, response| {
                 let outcome = match status {
                     wings_abi::STATUS_OK => match response {
@@ -166,8 +168,29 @@ impl Shared {
                     _ => crate::RequestOutcome::Failed,
                 };
                 shared.complete_async_io(req_index, req_gen, outcome);
-            }),
-        );
+            });
+        let submitted = match io_cancel {
+            Some(envelope::IoCancel::Tcp(request)) => self.async_driver.submit_tcp(
+                request,
+                &account,
+                deadline,
+                grant.max_response_bytes(),
+                payload,
+                callback,
+            ),
+            other => self.async_driver.submit(
+                &grant,
+                &account,
+                match &other {
+                    Some(envelope::IoCancel::Port(request)) => &request.token,
+                    _ => &cancellation,
+                },
+                timeout,
+                capability,
+                payload,
+                callback,
+            ),
+        };
         match submitted {
             Ok(_job_id) => {
                 if let Some(item) = self.requests.finish_stage(req_index) {

@@ -32,7 +32,7 @@ actor Agent {
   state pending: req? = null
 
   on ask(text: str) {
-    pending = hostcall_async("io.http", text.bytes(), 30_000, then: io_done)
+    pending = hostcall_async("port.echo", text.bytes(), 30_000, then: io_done)
   }
 
   on reply io_done(id: req, res: Reply<bytes>) {
@@ -82,18 +82,17 @@ For an existing trusted executable, declare `port.echo`, invoke `hostcall_async(
 
 Ports run on the async driver pool. Each actor has a separate lazy child per alias. Serialize calls to that child: concurrent calls may fail. An interrupted, malformed or disconnected exchange discards the session; reopen resources after failure. Cancellation cannot undo committed side effects. Actor exit releases the session. Each registration admits up to 32 children, reserving 2 MiB per child against the actor account. This reservation is not an OS memory limit. Only build and run trusted code: the compiler checks declarations, not foreign ABI correctness or behavior. A subprocess is not a security sandbox. General callbacks, arbitrary pointer arithmetic and custom compiler flags are not supported.
 
-## The built-in `io.http` capability
+## Outbound TCP: `io.tcp`
 
-`io.http` is a bounded plain-HTTP/1.1 client registered on the driver pool by the CLI when `--host-io io.http` is passed to `serve`. Rust hosts can wire it manually with `register_async_capability(Arc::new(HttpIoCapability))` plus a grant. Payload and response are canonical-shaped JSON text:
+`--host-io io.tcp` allows declaring actors to open outbound TCP connections. It does not open a listener or restrict destinations or protocols. Grant it only to trusted applications. Rust hosts use `handle.grant_default_capability("io.tcp")`. Each scheduler starts a network event loop on demand. Connecting, reading and writing do not occupy the blocking driver pool. DNS uses bounded blocking workers.
 
-- payload: `{"method": "POST", "url": "http://host/path", "body": "..."}` — `method` (one of `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`) and `body` are optional and default to `GET` and empty; `url` is limited to 2,048 bytes and the body to 48 KiB.
-- response: `{"status": 200, "body": "..."}` — the body is a JSON string; decode a JSON document body with a nested `json::parse` of that string.
+The `hostcall_async` payload starts with two bytes: an actor-local lane (0 to 15) and an operation. Operations 1 (connect) and 2 (allow reuse) take an eight-byte big-endian address length, UTF-8 `host:port`, and bytes to send. The result is one read of up to 16 KiB after writing. Operation 0 reads more; empty means EOF. Operation 3 closes the lane. Allow one operation per lane. Cancellation, timeout, actor exit or 30 seconds of inactivity release the connection. Each scheduler defaults to 1024 outbound connections. Cancellation cannot retract sent bytes.
 
-The implementation is deliberately strict: only the `http` scheme (TLS is a deferred boundary — place the service on loopback or behind a terminating proxy), no redirects, no connection reuse, no custom headers, and response bodies must be valid UTF-8 within 48 KiB. `Connection: close` is always sent, so length-less responses are read to end-of-stream. Every stage checks the request's deadline and cancellation between 20 ms socket slices, matching the cooperative rules in the previous section.
+The [agent example](../examples/agent.md) includes the protocol sources from `wings-http` 0.0.1. It handles plain HTTP/1.1, connection reuse, Content-Length, chunked and EOF-delimited responses. Limits: 2048 URL bytes, 8 KiB response headers, 48 KiB bodies and 64 KiB total wire data. No TLS, automatic redirects or automatic retries.
 
 ## Local journal: `io.journal`
 
-`serve --journal-dir DIR` enables this asynchronous capability for actors that require it. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.http` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.
+`serve --journal-dir DIR` enables this asynchronous capability for actors that require it. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.tcp` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.
 
 Send JSON bytes with `hostcall_async`. Actors select a stream number (`1..=65535`), never a filesystem path.
 

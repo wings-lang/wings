@@ -23,7 +23,6 @@ mod execution;
 mod heap;
 mod host_values;
 mod hostcall;
-mod http_io;
 mod ingress_requests;
 mod journal;
 mod latency;
@@ -44,6 +43,7 @@ mod resources;
 mod scheduler;
 mod stack_pool;
 mod supervision;
+mod tcp_io;
 mod telemetry;
 mod timer;
 
@@ -77,7 +77,6 @@ pub use hostcall::{
     CapabilityGrant, ClockCapability, HostCapability, HostCapabilityRegistry, HostcallContext,
     HostcallError, HostcallResponse, MAX_HOSTCALL_PAYLOAD_BYTES,
 };
-pub use http_io::{HTTP_IO_CAPABILITY, HttpIoCapability};
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
 pub use journal::{JOURNAL_CAPABILITY, JournalCapability};
 pub use latency::HistogramSnapshot;
@@ -107,6 +106,7 @@ pub use scheduler::{
 pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
 pub use stack_pool::{StackPool, StackPoolStats};
 pub use supervision::RestartPolicy;
+pub use tcp_io::TCP_IO_CAPABILITY;
 pub use telemetry::{
     DrainReport, FaultReport, MAX_FAULT_REPORTS, SchedulerLatencies, SchedulerMetrics,
 };
