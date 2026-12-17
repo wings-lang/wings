@@ -4,7 +4,7 @@ order: 6
 
 # AI agent sessions
 
-The [registry](../../examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](../../examples/agent/src/session.wings). Every session drives a plain-HTTP notes service through the asynchronous [`io.http` capability](../applications/hostcall.md): CRUD operations build the request document with the `json` type, submissions go to the driver pool with `hostcall_async`, and replies arrive out of order on one completion handler.
+The [registry](../../examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](../../examples/agent/src/session.wings). The example includes the protocol-only entry of `wings-http` 0.0.1 and connects to a plain HTTP notes service via [`io.tcp`](../applications/hostcall.md). Each session has two independent lanes that reuse connections and can finish out of order. `clock.now_ms` tracks the remaining time across reads.
 
 For a fixed upstream, access logs and concurrent tests, see [gateway deployment](../applications/gateway.md). Only trusted clients should use the direct endpoint below: `open` accepts a caller-supplied service URL.
 
@@ -17,7 +17,7 @@ cargo build --locked -p wings-compile -p wings-vm --bins
 target/debug/wings build-app examples/agent -o target/agent
 mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
-  --host-io io.http --journal-dir target/agent-journal --http 127.0.0.1:8080 \
+  --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
 

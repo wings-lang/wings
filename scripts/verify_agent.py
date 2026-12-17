@@ -1,7 +1,7 @@
 """End-to-end verification for the AI agent example (milestones 0.0.7 and 0.0.8).
 
 Spins up a stateful plain-HTTP notes CRUD service on loopback and serves
-`examples/agent` with `io.http` and a private journal directory. The checks cover
+`examples/agent` with `io.tcp` and a private journal directory. The checks cover
 out-of-order reply correlation, CRUD round trips, timeouts, cancellation and
 the progress of a sibling session, restart recovery and request deduplication.
 """
@@ -298,7 +298,7 @@ def check_recovery(client, service, snapshots, original, calls):
 def verify(compiler, vm, bundle):
     aot.command([compiler, "build-app", aot.ROOT / "examples/agent", "-o", bundle])
     with tempfile.TemporaryDirectory(prefix="wings-journal-") as store, notes_service() as service:
-        options = (vm, bundle, 64, "--host-io", "io.http", "--journal-dir", store)
+        options = (vm, bundle, 64, "--host-io", "io.tcp,clock.now_ms", "--journal-dir", store)
         with serve(*options, route=ROUTE, kill_on_exit=True) as address:
             with closing(HTTPConnection(address, timeout=5)) as client:
                 for session in range(1, 5):

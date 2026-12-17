@@ -4,7 +4,7 @@ order: 6
 
 # AI agent 会话
 
-[注册表](../../../examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](../../../examples/agent/src/session.wings)。每个会话通过异步 [`io.http` 能力](../applications/hostcall.md)驱动一个纯 HTTP 的笔记服务：CRUD 操作用 `json` 类型构造请求文档，`hostcall_async` 把提交送入驱动池，响应乱序抵达同一个完成处理器。
+[注册表](../../../examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](../../../examples/agent/src/session.wings)。示例随附 `wings-http` 0.0.1 的纯协议入口，通过 [`io.tcp`](../applications/hostcall.md) 访问纯 HTTP 笔记服务。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
 
 如需固定上游地址、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。下方的直连接口只适合可信客户端，`open` 接受调用者提供的服务地址。
 
@@ -17,7 +17,7 @@ cargo build --locked -p wings-compile -p wings-vm --bins
 target/debug/wings build-app examples/agent -o target/agent
 mkdir -p target/agent-journal
 target/debug/wings-vm serve --trusted target/agent --workers 2 \
-  --host-io io.http --journal-dir target/agent-journal --http 127.0.0.1:8080 \
+  --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
 

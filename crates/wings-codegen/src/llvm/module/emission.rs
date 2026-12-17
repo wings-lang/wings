@@ -93,7 +93,11 @@ pub(super) fn emit_object(
         return Err(format!("LLVM module verification failed: {message}")).into();
     }
     let options = unsafe { LLVMCreatePassBuilderOptions() };
-    let passes = c"default<O3>";
+    let passes = if cfg!(debug_assertions) {
+        c"function(sroa,simplifycfg,early-cse)"
+    } else {
+        c"default<O3>"
+    };
     let pass_error = unsafe { LLVMRunPasses(module, passes.as_ptr(), target_machine, options) };
     unsafe { LLVMDisposePassBuilderOptions(options) };
     if !pass_error.is_null() {

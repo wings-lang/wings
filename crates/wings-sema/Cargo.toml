@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 flate2 = "1.1"
+semver = { version = "1", features = ["serde"] }
 sha2 = "0.10"
 tar = { version = "0.4.46", default-features = false }
 serde.workspace = true

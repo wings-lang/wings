@@ -1,0 +1,134 @@
+pub struct Response { status: int, body: bytes, reusable: bool }
+
+fn invalid() -> Response => Response(-1, b"", false)
+
+fn partial(raw: bytes, eof: bool) -> Response {
+  if eof { invalid() } else { Response(0, raw, false) }
+}
+
+fn line_end(raw: bytes, start: int, limit: int) -> int {
+  var cursor = start
+  while cursor < raw.len() && cursor < limit {
+    let digit = raw.at(cursor)
+    if digit == 13 {
+      if cursor + 1 == raw.len() { return -1 }
+      if raw.at(cursor + 1) != 10 { return -2 }
+      return cursor
+    }
+    if (digit < 32 && digit != 9) || digit == 127 { return -2 }
+    cursor += 1
+  }
+  if cursor >= limit { -2 } else { -1 }
+}
+
+fn same(raw: bytes, start: int, end: int, word: bytes) -> bool {
+  if end - start != word.len() { return false }
+  for offset in 0..word.len() {
+    let digit = raw.at(start + offset)
+    let lower = if digit >= 65 && digit <= 90 { digit + 32 } else { digit }
+    if lower != word.at(offset) { return false }
+  }
+  true
+}
+
+fn number(raw: bytes, start: int, end: int, base: int) -> int {
+  if start == end { return -1 }
+  var value = 0
+  for index in start..end {
+    let digit = raw.at(index)
+    let code = if digit >= 48 && digit <= 57 { digit - 48 } else if (digit | 32) >= 97 && (digit | 32) <= 102 { (digit | 32) - 87 } else { -1 }
+    if code < 0 || code >= base { return -1 }
+    value = value * base + code
+    if value > 49152 { return -1 }
+  }
+  value
+}
+
+fn chunks(raw: bytes, start: int, eof: bool, status: int, keep: bool) -> Response {
+  var cursor = start
+  var body = b""
+  for count in 0..257 {
+    let end = line_end(raw, cursor, cursor + 256)
+    if end == -1 { return partial(raw, eof) }
+    if end < 0 { return invalid() }
+    var mark = cursor
+    while mark < end && raw.at(mark) != 59 { mark += 1 }
+    let size = number(raw, cursor, mark, 16)
+    if size < 0 || size + body.len() > 49152 { return invalid() }
+    cursor = end + 2
+    if size == 0 {
+      let limit = cursor + 8192
+      while cursor < limit {
+        let trailer = line_end(raw, cursor, limit)
+        if trailer == -1 { return partial(raw, eof) }
+        if trailer < 0 { return invalid() }
+        if trailer == cursor {
+          if cursor + 2 != raw.len() { return invalid() }
+          return Response(status, body, keep && !eof)
+        }
+        cursor = trailer + 2
+      }
+      return invalid()
+    }
+    let next = cursor + size
+    if raw.len() < next + 2 { return partial(raw, eof) }
+    if raw.at(next) != 13 || raw.at(next + 1) != 10 { return invalid() }
+    body = body + raw.slice(cursor, size)
+    cursor = next + 2
+  }
+  invalid()
+}
+
+pub fn receive(buffered: bytes, fragment: bytes, head: bool) -> Response {
+  if buffered.len() + fragment.len() > 65536 { return invalid() }
+  let raw = if buffered.len() == 0 { fragment } else { buffered + fragment }
+  let eof = fragment.len() == 0
+  let line = line_end(raw, 0, 8191)
+  if line == -1 { return partial(raw, eof) }
+  if line < 12 || !same(raw, 0, 7, b"http/1.") || raw.at(8) != 32 || (line > 12 && raw.at(12) != 32) { return invalid() }
+  let status = number(raw, 9, 12, 10)
+  if status < 200 || status > 599 || (raw.at(7) != 48 && raw.at(7) != 49) { return invalid() }
+  var keep = raw.at(7) == 49
+  var cursor = line + 2
+  var length = -1
+  var chunked = false
+  while true {
+    let end = line_end(raw, cursor, 8191)
+    if end == -1 { return partial(raw, eof) }
+    if end < 0 { return invalid() }
+    if end == cursor {
+      cursor += 2
+      break
+    }
+    var colon = cursor
+    while colon < end && raw.at(colon) != 58 {
+      if raw.at(colon) <= 32 || raw.at(colon) > 126 { return invalid() }
+      colon += 1
+    }
+    if colon == cursor || colon == end { return invalid() }
+    var start = colon + 1
+    while start < end && (raw.at(start) == 32 || raw.at(start) == 9) { start += 1 }
+    var last = end
+    while last > start && (raw.at(last - 1) == 32 || raw.at(last - 1) == 9) { last -= 1 }
+    if same(raw, cursor, colon, b"content-length") {
+      if length >= 0 || chunked { return invalid() }
+      length = number(raw, start, last, 10)
+      if length < 0 { return invalid() }
+    } else if same(raw, cursor, colon, b"transfer-encoding") {
+      if chunked || length >= 0 || !same(raw, start, last, b"chunked") { return invalid() }
+      chunked = true
+    } else if same(raw, cursor, colon, b"connection") {
+      if !same(raw, start, last, b"keep-alive") { keep = false }
+    }
+    cursor = end + 2
+  }
+  let available = raw.len() - cursor
+  if head || status == 204 || status == 304 {
+    if available != 0 { return invalid() }
+    return Response(status, b"", keep && !eof)
+  }
+  if chunked { return chunks(raw, cursor, eof, status, keep) }
+  if available > 49152 || (length >= 0 && available > length) { return invalid() }
+  if length < 0 && !eof || available < length { return partial(raw, eof) }
+  Response(status, raw.slice(cursor, available), keep && !eof && length >= 0)
+}

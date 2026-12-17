@@ -16,7 +16,7 @@ cd service
 wings add math ../arithmetic
 ```
 
-库从 `src/lib.wings` 导出 `twice`。`add` 将库目录以别名 `math` 写入应用的 `wings.json`。自动填写的编译器版本必须与 `wings --version` 一致。
+库从 `src/lib.wings` 导出 `twice`。`add` 将库目录以别名 `math` 写入应用的 `wings.json`。自动填写的编译器版本必须与 `wings --version` 一致。`wings init --lib` 默认将库自身的 `version` 设置为 `0.0.1`。
 
 ## 调用库函数
 

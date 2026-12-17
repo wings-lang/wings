@@ -1,0 +1,304 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+
+use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
+
+pub const TCP_IO_CAPABILITY: &str = "io.tcp";
+const LANES: u8 = 16;
+const READ: u8 = 0;
+const CONNECT: u8 = 1;
+const REUSE: u8 = 2;
+const CLOSE: u8 = 3;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Default)]
+pub(crate) struct Sessions(Mutex<BTreeMap<u8, Slot>>);
+
+impl std::fmt::Debug for Sessions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TcpSessions")
+    }
+}
+
+struct Connection {
+    stream: TcpStream,
+    endpoint: String,
+    last_read: Instant,
+    _permit: OwnedSemaphorePermit,
+    _charge: Reservation,
+}
+
+struct Slot {
+    signal: Arc<Notify>,
+    idle: Option<Connection>,
+    expiry: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(expiry) = self.expiry.take() {
+            expiry.abort();
+        }
+    }
+}
+
+pub(crate) struct Request {
+    sessions: Arc<Sessions>,
+    lane: u8,
+    signal: Arc<Notify>,
+    _charge: Reservation,
+}
+
+pub(crate) struct Job {
+    request: Arc<Request>,
+    connection: Option<Connection>,
+    account: ResourceAccount,
+    payload: Vec<u8>,
+    deadline: Instant,
+    limit: usize,
+    sockets: Arc<Semaphore>,
+    _charge: Reservation,
+}
+
+fn failed(message: impl ToString) -> HostcallError {
+    HostcallError::ExecutionFailed(message.to_string())
+}
+
+fn reserve(account: &ResourceAccount, bytes: usize) -> Result<Reservation, HostcallError> {
+    account
+        .reserve(Resources {
+            bytes: bytes as u64,
+            ..Resources::default()
+        })
+        .map_err(HostcallError::ResourceExhausted)
+}
+
+impl Sessions {
+    pub(crate) fn request(
+        self: &Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+    ) -> Result<Arc<Request>, HostcallError> {
+        let [lane, operation, rest @ ..] = payload else {
+            return Err(failed("missing TCP operation"));
+        };
+        if *lane >= LANES
+            || !matches!(*operation, READ | CONNECT | REUSE | CLOSE)
+            || (matches!(*operation, READ | CLOSE) && !rest.is_empty())
+        {
+            return Err(failed("invalid TCP lane or operation"));
+        }
+        let charge = reserve(account, 256)?;
+        Ok(Arc::new(Request {
+            sessions: self.clone(),
+            lane: *lane,
+            signal: Arc::new(Notify::new()),
+            _charge: charge,
+        }))
+    }
+}
+
+impl Request {
+    pub(crate) fn cancel(&self) {
+        self.signal.notify_one();
+        self.remove(false);
+    }
+
+    fn remove(&self, busy_only: bool) {
+        let mut slots = self
+            .sessions
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if slots.get(&self.lane).is_some_and(|slot| {
+            Arc::ptr_eq(&slot.signal, &self.signal) && (!busy_only || slot.idle.is_none())
+        }) {
+            slots.remove(&self.lane);
+        }
+    }
+
+    pub(crate) fn start(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+        deadline: Instant,
+        limit: usize,
+        sockets: Arc<Semaphore>,
+    ) -> Result<Job, HostcallError> {
+        if limit == 0 {
+            return Err(HostcallError::PayloadTooLarge);
+        }
+        let charge = reserve(account, payload.len() + 2048)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(payload.len())
+            .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+        data.extend_from_slice(payload);
+        let connection = {
+            let mut slots = self
+                .sessions
+                .0
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if slots
+                .get(&self.lane)
+                .is_some_and(|slot| slot.idle.is_none())
+            {
+                return Err(failed("TCP lane busy"));
+            }
+            slots
+                .insert(
+                    self.lane,
+                    Slot {
+                        signal: self.signal.clone(),
+                        idle: None,
+                        expiry: None,
+                    },
+                )
+                .and_then(|mut slot| slot.idle.take())
+        };
+        Ok(Job {
+            request: self,
+            connection,
+            account: account.clone(),
+            payload: data,
+            deadline,
+            limit,
+            sockets,
+            _charge: charge,
+        })
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.request.remove(true);
+    }
+}
+
+impl Job {
+    pub(crate) async fn run(&mut self) -> Result<HostcallResponse, HostcallError> {
+        if Instant::now() >= self.deadline {
+            return Err(HostcallError::Timeout);
+        }
+        let signal = self.request.signal.clone();
+        tokio::select! {
+            biased;
+            _ = signal.notified() => Err(HostcallError::Cancelled),
+            _ = tokio::time::sleep_until(self.deadline.into()) => Err(HostcallError::Timeout),
+            result = self.exchange() => result,
+        }
+    }
+
+    async fn exchange(&mut self) -> Result<HostcallResponse, HostcallError> {
+        let mut connection = match self.payload[1] {
+            CLOSE => return HostcallResponse::from_bytes(&self.account, self.limit, &[]),
+            READ => self
+                .connection
+                .take()
+                .ok_or_else(|| failed("TCP lane closed"))?,
+            operation => {
+                let length = self
+                    .payload
+                    .get(2..10)
+                    .ok_or_else(|| failed("missing TCP address"))?;
+                let length = u64::from_be_bytes(length.try_into().map_err(failed)?);
+                if !(3..=320).contains(&length) {
+                    return Err(failed("invalid TCP address length"));
+                }
+                let end = 10 + length as usize;
+                let endpoint = std::str::from_utf8(
+                    self.payload
+                        .get(10..end)
+                        .ok_or_else(|| failed("truncated TCP address"))?,
+                )
+                .map_err(failed)?;
+                let idle = self.connection.take().filter(|connection| {
+                    operation == REUSE
+                        && connection.endpoint == endpoint
+                        && connection.last_read.elapsed() < IDLE_TIMEOUT
+                        && connection
+                            .stream
+                            .try_read(&mut [0])
+                            .is_err_and(|err| err.kind() == io::ErrorKind::WouldBlock)
+                });
+                let mut connection = match idle {
+                    Some(connection) => connection,
+                    None => {
+                        let permit = self.sockets.clone().try_acquire_owned().map_err(|_| {
+                            HostcallError::ResourceExhausted("TCP connection limit".into())
+                        })?;
+                        let charge = reserve(&self.account, 4096)?;
+                        let stream = TcpStream::connect(endpoint).await.map_err(failed)?;
+                        stream.set_nodelay(true).map_err(failed)?;
+                        Connection {
+                            stream,
+                            endpoint: endpoint.to_owned(),
+                            last_read: Instant::now(),
+                            _permit: permit,
+                            _charge: charge,
+                        }
+                    }
+                };
+                connection
+                    .stream
+                    .write_all(&self.payload[end..])
+                    .await
+                    .map_err(failed)?;
+                connection
+            }
+        };
+        loop {
+            connection.stream.readable().await.map_err(failed)?;
+            let mut buffer = [0u8; 16384];
+            let limit = self.limit.min(buffer.len());
+            let length = match connection.stream.try_read(&mut buffer[..limit]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                result => result.map_err(failed)?,
+            };
+            let response =
+                HostcallResponse::from_bytes(&self.account, self.limit, &buffer[..length])?;
+            if length != 0 {
+                connection.last_read = Instant::now();
+                let mut slots = self
+                    .request
+                    .sessions
+                    .0
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let slot = slots
+                    .get_mut(&self.request.lane)
+                    .filter(|slot| Arc::ptr_eq(&slot.signal, &self.request.signal))
+                    .ok_or(HostcallError::Cancelled)?;
+                slot.idle = Some(connection);
+                let owner = Arc::downgrade(&self.request.sessions);
+                let signal = self.request.signal.clone();
+                let lane = self.request.lane;
+                slot.expiry = Some(
+                    tokio::spawn(async move {
+                        tokio::time::sleep(IDLE_TIMEOUT).await;
+                        if let Some(owner) = owner.upgrade() {
+                            let mut slots = owner.0.lock().unwrap_or_else(|err| err.into_inner());
+                            if slots
+                                .get(&lane)
+                                .is_some_and(|current| Arc::ptr_eq(&current.signal, &signal))
+                            {
+                                slots.remove(&lane);
+                            }
+                        }
+                    })
+                    .abort_handle(),
+                );
+            }
+            return Ok(response);
+        }
+    }
+}

@@ -38,7 +38,7 @@ The workspace is organized into 11 focused crates along a strict Directed Acycli
 | `wings-abi` | lib | Managed C ABI layouts (`ScalarContext`, `EffectRequest`, `ShadowFrame`), status codes, type schemas | Pure contract definitions; no compiler or runtime logic |
 | `wings-ir` | lib | Validated managed IR, frame/step accounting, backward CFG live-reference root analysis | Depends only on `wings-abi` and `wings-analysis` |
 | `wings-artifact` | lib | Bounded serialization & validation for `manifest.json` and multi-actor `bundle.json` | Depends only on `wings-abi` and `serde` |
-| `wings-codegen` | lib | IR optimization, LLVM O3 relocatable-object emission, exact PEI-final frame feedback, safepoints | Isolates LLVM and its C++ emitter shim |
+| `wings-codegen` | lib | IR optimization, LLVM relocatable-object emission (function simplification in debug, O3 in release), exact PEI-final frame feedback, safepoints | Isolates LLVM and its C++ emitter shim |
 | `wings-compile` | bin + lib | The `wings` CLI: offline templates, local and pinned GitHub packages, checking, HIR lowering (`lower`), builds and `run` via a separate VM process | Compiler toolchain entry point |
 | `wings-vm` | bin + lib | Native loader, coroutine execution, precise GC, M:N scheduler, 3-level ledger, `run` / `serve` CLI | **Must never depend on** frontend, IR, `wings-codegen`, or `wings-compile` (including dev-deps) |
 

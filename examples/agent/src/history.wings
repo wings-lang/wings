@@ -24,11 +24,8 @@ pub fn finish(key: int, outcome: str) -> json {
   json::object().set("key", json::int(key)).set("outcome", json::str(outcome))
 }
 
-pub fn completion(key: int, raw: bytes) -> json {
-  let envelope = json::parse(raw.to_str()) ?? json::object()
-  let status = number(envelope, "status")
-  if status == 0 { return finish(key, "failed") }
-  let note = json::parse(text(envelope, "body")) ?? json::object()
+pub fn completion(key: int, status: int, body: bytes) -> json {
+  let note = json::parse(body.to_str()) ?? json::object()
   let title = text(note, "title")
   let event = finish(key, "completed").set("status", json::int(status)).set("note", json::int(number(note, "id")))
   if title.len() <= 384 && json::str(title).render().bytes().len() <= 384 {

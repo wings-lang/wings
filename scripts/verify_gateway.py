@@ -216,7 +216,7 @@ def verify(vm, parent, clients=2, rounds=1):
             with ExitStack() as stack:
                 room_stack = stack.enter_context(ExitStack())
                 rooms = room_stack.enter_context(serve(vm, parent / 'rooms', 64))
-                agent = stack.enter_context(serve(vm, parent / 'agent', 64, '--host-io', 'io.http',
+                agent = stack.enter_context(serve(vm, parent / 'agent', 64, '--host-io', 'io.tcp,clock.now_ms',
                                                   '--journal-dir', store, route=ROUTE))
                 address = stack.enter_context(gateway(rooms, agent, service, token, log))
                 client = stack.enter_context(closing(Client(address, token)))

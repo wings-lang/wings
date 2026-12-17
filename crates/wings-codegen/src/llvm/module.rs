@@ -244,7 +244,11 @@ impl ObjectModule {
                 triple_c.as_ptr(),
                 cpu.as_ptr(),
                 features.as_ptr(),
-                LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+                if cfg!(debug_assertions) {
+                    LLVMCodeGenOptLevel::LLVMCodeGenLevelLess
+                } else {
+                    LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive
+                },
                 LLVMRelocMode::LLVMRelocPIC,
                 LLVMCodeModel::LLVMCodeModelDefault,
             )

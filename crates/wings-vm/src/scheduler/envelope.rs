@@ -402,8 +402,23 @@ impl Pending {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum IoCancel {
+    Port(crate::port::PortRequest),
+    Tcp(Arc<crate::tcp_io::Request>),
+}
+
+impl IoCancel {
+    fn cancel(&self) {
+        match self {
+            Self::Port(request) => request.cancel(),
+            Self::Tcp(request) => request.cancel(),
+        }
+    }
+}
+
 pub(super) struct Completion {
-    pub(super) io_cancel: Option<crate::port::PortRequest>,
+    pub(super) io_cancel: Option<IoCancel>,
     pub(super) owner_account: ResourceAccount,
     pub(super) handler: HandlerId,
     pub(super) max_steps: u64,

@@ -76,17 +76,23 @@ impl PreparedActor {
             supervisor: program.supervisor.clone(),
         };
         manifest.encode()?;
-        let procedures = inline::optimize_procedures(&program.functions);
+        let mut procedures = inline::optimize_procedures(&program.functions);
         let prepare_handler = |function: &Function| {
             let mut inlined = inline::inline_small_leaf_calls(function, &procedures);
             constfold::optimize_function(&mut inlined);
-            PreparedBody::new(inlined, false)
+            inlined
         };
-        let initializer = prepare_handler(&program.initializer);
-        let handlers = program
+        let mut initializer = prepare_handler(&program.initializer);
+        let mut handlers: Vec<_> = program
             .handlers
             .iter()
             .map(|handler| prepare_handler(&handler.function))
+            .collect();
+        retain_called(&mut procedures, &mut initializer, &mut handlers);
+        let initializer = PreparedBody::new(initializer, false);
+        let handlers = handlers
+            .into_iter()
+            .map(|body| PreparedBody::new(body, false))
             .collect();
         let procedures = procedures
             .into_iter()
@@ -104,5 +110,97 @@ impl PreparedActor {
             initializer,
             handlers,
         })
+    }
+}
+
+fn retain_called(
+    procedures: &mut Vec<wings_ir::Procedure>,
+    initializer: &mut Function,
+    handlers: &mut [Function],
+) {
+    fn calls(body: &Function) -> impl Iterator<Item = usize> + '_ {
+        body.instructions
+            .iter()
+            .filter_map(|instruction| match instruction.operation {
+                Operation::Call { function, .. } => Some(function),
+                _ => None,
+            })
+    }
+
+    let mut live = vec![false; procedures.len()];
+    let mut pending: Vec<_> = calls(initializer)
+        .chain(handlers.iter().flat_map(calls))
+        .collect();
+    while let Some(index) = pending.pop() {
+        if !live[index] {
+            live[index] = true;
+            pending.extend(calls(&procedures[index].function));
+        }
+    }
+    if live.iter().all(|used| *used) {
+        return;
+    }
+    let mut indices = Vec::with_capacity(live.len());
+    let mut next = 0;
+    procedures.retain(|_| {
+        let used = live[indices.len()];
+        indices.push(next);
+        next += usize::from(used);
+        used
+    });
+    for body in std::iter::once(initializer).chain(handlers).chain(
+        procedures
+            .iter_mut()
+            .map(|procedure| &mut procedure.function),
+    ) {
+        for instruction in &mut body.instructions {
+            if let Operation::Call { function, .. } = &mut instruction.operation {
+                *function = indices[*function];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wings_abi::ValueType;
+    use wings_ir::{Instruction, Procedure};
+
+    #[test]
+    fn compaction_preserves_initializer_handler_and_recursive_calls() {
+        let call = |function| Function {
+            instructions: vec![Instruction {
+                ty: ValueType::Int,
+                operation: Operation::Call {
+                    function,
+                    arguments: Vec::new(),
+                },
+            }],
+            state: 0,
+            reply: 0,
+        };
+        let mut procedures = [0, 1, 4, 3, 2]
+            .into_iter()
+            .enumerate()
+            .map(|(index, target)| Procedure {
+                name: index.to_string(),
+                parameters: Vec::new(),
+                result: ValueType::Int,
+                function: call(target),
+            })
+            .collect();
+        let mut initializer = call(1);
+        let mut handlers = [call(4)];
+        retain_called(&mut procedures, &mut initializer, &mut handlers);
+        let target = |body: &Function| match body.instructions[0].operation {
+            Operation::Call { function, .. } => function,
+            _ => unreachable!(),
+        };
+        assert_eq!(procedures.len(), 3);
+        assert_eq!(target(&initializer), 0);
+        assert_eq!(target(&handlers[0]), 2);
+        assert_eq!(target(&procedures[1].function), 2);
+        assert_eq!(target(&procedures[2].function), 1);
     }
 }

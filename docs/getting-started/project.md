@@ -16,7 +16,7 @@ cd service
 wings add math ../arithmetic
 ```
 
-The library exports `twice` from `src/lib.wings`. `add` records its directory under the alias `math` in the application's `wings.json`. The generated compiler version must match `wings --version`.
+The library exports `twice` from `src/lib.wings`. `add` records its directory under the alias `math` in the application's `wings.json`. The generated compiler version must match `wings --version`. `wings init --lib` sets the library’s own `version` to `0.0.1`.
 
 ## Use the library
 

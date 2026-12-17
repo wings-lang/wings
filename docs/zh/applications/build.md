@@ -35,7 +35,7 @@ target/release/wings build-exe examples/rooms -o target/rooms-server
 
 Release 构建默认启用 thin LTO、单编译单元与符号裁剪（workspace 清单中的 `[profile.release]`）。`build-exe` 会单独链接运行时静态库和应用。Release 版编译器在最终链接时还会裁剪 macOS 的局部符号或 Linux 的普通符号表。调试原生代码时请使用调试版编译器和运行时静态库。文件大小取决于应用，不代表常驻内存用量。
 
-脚本 `scripts/build_pgo.py` 在单机上自动化完整的 PGO（按画像优化）流水线：先用 `-Cprofile-generate` 构建插桩二进制，用代表性运行时负载训练（消息传递、分配与 GC 搅动、定时器、ask/reply 流量、HTTP 接入），再用 rustup `llvm-tools` 的 `llvm-profdata` 合并画像并以 `-Cprofile-use` 重建。产物以 cargo target 目录结构落在 `target/pgo-dist/release`，并附带经 PGO 的 `libwings_runtime.a`——在旁边构建的单文件应用同样继承优化：
+脚本 `scripts/build_pgo.py` 在单机上自动化完整的 PGO（按画像优化）流水线：先用 `-Cprofile-generate` 构建插桩二进制，用代表性运行时负载训练（消息传递、分配与 GC 搅动、定时器、ask/reply 流量、HTTP 接入、通过 `io.tcp` 发起的出站 TCP 请求），再用 rustup `llvm-tools` 的 `llvm-profdata` 合并画像并以 `-Cprofile-use` 重建。产物以 cargo target 目录结构落在 `target/pgo-dist/release`，并附带经 PGO 的 `libwings_runtime.a`——在旁边构建的单文件应用同样继承优化：
 
 ```sh
 rustup component add llvm-tools

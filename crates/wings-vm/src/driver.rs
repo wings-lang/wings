@@ -187,7 +187,7 @@ fn serve(
             let name = extension.name();
             if matches!(
                 name,
-                wings_vm::HTTP_IO_CAPABILITY | wings_vm::JOURNAL_CAPABILITY | "clock.now_ms"
+                wings_vm::TCP_IO_CAPABILITY | wings_vm::JOURNAL_CAPABILITY | "clock.now_ms"
             ) || !names.insert(name)
             {
                 return Err(format!("reserved or duplicate extension: {name}"));
@@ -220,9 +220,6 @@ fn serve(
                 handle.register_port(config)?;
                 handle.grant_default_capability(&name);
                 continue;
-            }
-            if capability == wings_vm::HTTP_IO_CAPABILITY {
-                handle.register_async_capability(std::sync::Arc::new(wings_vm::HttpIoCapability));
             }
             handle.grant_default_capability(capability);
         }

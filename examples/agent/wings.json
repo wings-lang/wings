@@ -4,5 +4,6 @@
   "wings": "0.0.6",
   "entry": "src/main.wings",
   "start": "Registry",
-  "requires": ["io.http", "io.journal"]
+  "dependencies": { "http": { "path": "wings-http" } },
+  "requires": ["io.tcp", "clock.now_ms", "io.journal"]
 }
