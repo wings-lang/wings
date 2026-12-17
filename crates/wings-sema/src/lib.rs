@@ -54,10 +54,8 @@ pub(crate) struct ModuleVisibility {
 
 pub fn analyze(text: &str) -> Analysis {
     let parsed = parse(text);
-    let actor_count = parsed.program.actors.len();
-    let sup_count = parsed.program.supervisors.len();
-    let fn_count = parsed.program.functions.len();
-    analyze_parsed(parsed, text.len(), actor_count, sup_count, fn_count)
+    let counts = model::declaration_counts(&parsed.program);
+    analyze_parsed(parsed, text.len(), counts.0, counts.1, counts.2)
 }
 
 pub(crate) fn analyze_parsed(
@@ -108,9 +106,7 @@ pub(crate) fn analyze_merged_parsed(
     sources: ProgramSources,
     fallback: SourceId,
 ) -> Analysis {
-    let actor_count = parsed.program.actors.len();
-    let sup_count = parsed.program.supervisors.len();
-    let function_count = parsed.program.functions.len();
+    let (actor_count, sup_count, function_count) = model::declaration_counts(&parsed.program);
     analyze_parsed_with_context(
         parsed,
         0,
@@ -147,6 +143,7 @@ fn analyze_parsed_with_context(
         actor_structs: HashMap::new(),
         actor_enums: HashMap::new(),
         target_actors: HashMap::new(),
+        actor_targets: Default::default(),
         optional_expr_types: HashMap::new(),
         list_elem_types: HashMap::new(),
         map_types: HashMap::new(),
@@ -426,14 +423,12 @@ fn analyze_parsed_with_context(
             })
             .collect();
         actor_tables.push(ActorTables {
-            native: Vec::new(),
-            capabilities: Default::default(),
             init_parameters: init_params,
             structs,
             enums,
             type_order,
             handlers,
-            functions: Vec::new(),
+            ..ActorTables::default()
         });
         if actor_index >= local_actor_count {
             checker.diagnostics.truncate(diag_checkpoint);
@@ -495,6 +490,7 @@ fn analyze_parsed_with_context(
         checker.capabilities.clear();
         actor_tables[actor_index].native = checker.check_native_libraries(&actor.native);
         checker.check_actor_handlers(actor, handler_types, &state_scope);
+        actor_tables[actor_index].targets = std::mem::take(&mut checker.actor_targets);
         actor_tables[actor_index].capabilities = std::mem::take(&mut checker.capabilities);
     }
 
@@ -565,6 +561,7 @@ struct Checker {
     actor_structs: HashMap<String, StructMap>,
     actor_enums: HashMap<String, EnumMap>,
     target_actors: HashMap<(SourceId, Span), String>,
+    actor_targets: std::collections::BTreeSet<String>,
     optional_expr_types: HashMap<(SourceId, Span), Type>,
     list_elem_types: HashMap<(SourceId, Span), Type>,
     map_types: HashMap<(SourceId, Span), (Type, Type)>,

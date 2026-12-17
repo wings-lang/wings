@@ -31,6 +31,8 @@ pub struct Manifest {
     pub kind: PackageKind,
     pub wings: String,
     pub entry: PathBuf,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exports: BTreeMap<String, PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
     #[serde(
@@ -82,6 +84,7 @@ impl Manifest {
             kind,
             wings: env!("CARGO_PKG_VERSION").into(),
             entry: entry.into(),
+            exports: BTreeMap::new(),
             start,
             dependencies: BTreeMap::new(),
             requires: Vec::new(),
@@ -150,6 +153,18 @@ impl Manifest {
             (PackageKind::Lib, None) => {}
             (PackageKind::App, _) => return Err("app requires a start actor".into()),
             (PackageKind::Lib, _) => return Err("lib cannot declare a start actor".into()),
+        }
+        for (alias, path) in &self.exports {
+            if self.kind != PackageKind::Lib
+                || alias.is_empty()
+                || !alias
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                || path.is_absolute()
+                || path.extension().is_none_or(|ext| ext != "wings")
+            {
+                return Err(format!("invalid library export '{alias}'"));
+            }
         }
         let mut seen = std::collections::BTreeSet::new();
         for name in &self.requires {

@@ -296,7 +296,7 @@ def check_recovery(client, service, snapshots, original, calls):
 
 
 def verify(compiler, vm, bundle):
-    aot.command([compiler, "build-app", aot.ROOT / "examples/agent", "-o", bundle])
+    aot.command([compiler, "build-app", aot.ROOT / "examples/agent", "--frozen", "-o", bundle])
     with tempfile.TemporaryDirectory(prefix="wings-journal-") as store, notes_service() as service:
         options = (vm, bundle, 64, "--host-io", "io.tcp,clock.now_ms", "--journal-dir", store)
         with serve(*options, route=ROUTE, kill_on_exit=True) as address:

@@ -33,6 +33,7 @@ struct Package {
     requires: Vec<String>,
     archive: Option<Arc<archive::Archive>>,
     entry: PathBuf,
+    exports: BTreeMap<String, PathBuf>,
     dependencies: BTreeMap<String, PathBuf>,
     depth: usize,
 }
@@ -183,7 +184,10 @@ impl Project {
     pub(crate) fn library_entries(&self) -> impl Iterator<Item = &Path> {
         self.packages
             .values()
-            .map(|package| package.entry.as_path())
+            .flat_map(|package| {
+                std::iter::once(package.entry.as_path())
+                    .chain(package.exports.values().map(PathBuf::as_path))
+            })
             .filter(|entry| {
                 !matches!(self.target, Some(Target::App(_)))
                     || Some(*entry) != self.entry.as_deref()
@@ -227,10 +231,20 @@ impl Project {
     pub(crate) fn resolve(&self, from: &Path, spec: &str) -> Result<PathBuf, String> {
         let owner = self.owner(from);
         if let Some(alias) = spec.strip_prefix('@') {
-            return owner
+            let (alias, export) = alias
+                .split_once('/')
+                .map_or((alias, None), |(name, key)| (name, Some(key)));
+            let entry = owner
                 .and_then(|(_, package)| package.dependencies.get(alias))
-                .cloned()
-                .ok_or_else(|| format!("unknown local dependency '{spec}'"));
+                .ok_or_else(|| format!("unknown local dependency '{spec}'"))?;
+            return match export {
+                None => Ok(entry.clone()),
+                Some(key) => self
+                    .owner(entry)
+                    .and_then(|(_, package)| package.exports.get(key))
+                    .cloned()
+                    .ok_or_else(|| format!("unknown library entry '{spec}'")),
+            };
         }
         let path = resolve_import_path(from, spec);
         if let Some((root, package)) = owner {
@@ -344,17 +358,25 @@ impl Graph<'_> {
                 manifest
             }
         };
-        let entry = normalize_path(&root.join(&manifest.entry));
-        check_source(root, &entry, archive.as_deref())?;
-        if !archive.as_ref().map_or_else(
-            || entry.is_file(),
-            |contents| {
-                contents
-                    .files
-                    .contains_key(entry.strip_prefix(root).unwrap())
-            },
-        ) {
-            return Err(format!("missing package entry: {}", entry.display()));
+        let resolve_entry = |relative: &Path| -> Result<PathBuf, String> {
+            let entry = normalize_path(&root.join(relative));
+            check_source(root, &entry, archive.as_deref())?;
+            if !archive.as_ref().map_or_else(
+                || entry.is_file(),
+                |contents| {
+                    contents
+                        .files
+                        .contains_key(entry.strip_prefix(root).unwrap())
+                },
+            ) {
+                return Err(format!("missing package entry: {}", entry.display()));
+            }
+            Ok(entry)
+        };
+        let entry = resolve_entry(&manifest.entry)?;
+        let mut exports = BTreeMap::new();
+        for (name, path) in manifest.exports {
+            exports.insert(name, resolve_entry(&path)?);
         }
         self.edges += manifest.dependencies.len();
         if self.edges > MAX_EDGES {
@@ -393,6 +415,7 @@ impl Graph<'_> {
                 archive,
                 requires: manifest.requires,
                 entry,
+                exports,
                 dependencies,
                 depth,
             },

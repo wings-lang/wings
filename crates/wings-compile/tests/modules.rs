@@ -140,6 +140,72 @@ fn local_packages_scope_aliases_and_validate_changes_before_writing() {
 }
 
 #[test]
+fn package_exports_and_actor_reachability_are_independent_of_grants() {
+    let dir = TempDir::new();
+    dir.success(".", &["init", "service"]);
+    dir.success(".", &["init", "net", "--lib"]);
+    dir.success("service", &["add", "net", "../net"]);
+    let path = dir.0.join("net/wings.json");
+    let mut manifest = Manifest::read(&path).unwrap();
+    manifest
+        .exports
+        .insert("protocol".into(), "src/protocol.wings".into());
+    fs::write(&path, manifest.encode().unwrap()).unwrap();
+    fs::write(
+        dir.0.join("net/src/protocol.wings"),
+        "pub fn size() -> int => 42",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("net/src/lib.wings"),
+        r#"pub import "./protocol" { size }
+        pub actor Client { on read -> bytes => hostcall("clock.now_ms", b"", 1s) }"#,
+    )
+    .unwrap();
+    let entry = dir.0.join("service/src/main.wings");
+    fs::write(
+        &entry,
+        "import \"@net/protocol\" { size } actor Main { on get -> int => size() }",
+    )
+    .unwrap();
+    dir.success("service", &["check"]);
+    fs::write(
+        &entry,
+        "import \"@net\" { size } actor Main { on get -> int => size() }",
+    )
+    .unwrap();
+    assert!(String::from_utf8_lossy(&dir.cli("service", &["check"]).stderr).contains("M013"));
+    manifest.requires.push("clock.now_ms".into());
+    fs::write(&path, manifest.encode().unwrap()).unwrap();
+    dir.success("service", &["build-app"]);
+    let bundle = |name: &str| -> serde_json::Value {
+        serde_json::from_reader(
+            fs::File::open(dir.0.join("service/target").join(name).join("bundle.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(bundle("app")["actors"].as_array().unwrap().len(), 1);
+    fs::write(
+        &entry,
+        "import \"@net\" { Client } actor Main { on start { let child = spawn Client() } }",
+    )
+    .unwrap();
+    dir.success("service", &["build-app", "-o", "target/client"]);
+    let actors = bundle("client");
+    let actors = actors["actors"].as_array().unwrap();
+    assert_eq!(actors.len(), 2);
+    assert_eq!(
+        actors
+            .iter()
+            .filter(|actor| actor["capabilities"]
+                .as_array()
+                .is_some_and(|caps| !caps.is_empty()))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn library_entry_must_expose_types_used_by_public_signatures() {
     let dir = TempDir::new();
     dir.success(".", &["init", "store", "--lib"]);

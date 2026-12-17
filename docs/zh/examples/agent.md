@@ -4,7 +4,7 @@ order: 6
 
 # AI agent 会话
 
-[注册表](../../../examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](../../../examples/agent/src/session.wings)。示例随附 `wings-http` 0.0.1 的纯协议入口，通过 [`io.tcp`](../applications/hostcall.md) 访问纯 HTTP 笔记服务。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
+[注册表](../../../examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](../../../examples/agent/src/session.wings)。示例固定 `wings-http` 0.0.1 的提交和摘要，随附离线归档，通过协议函数和 [`io.tcp`](../applications/hostcall.md) 访问纯 HTTP 笔记服务。未使用的客户端 Actor 不进入应用包。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
 
 如需固定上游地址、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。下方的直连接口只适合可信客户端，`open` 接受调用者提供的服务地址。
 

@@ -33,6 +33,10 @@ The library entry must export the named types used in its public function signat
 
 ## Pin and vendor dependencies
 
+A library may declare named entries with `"exports": {"protocol": "src/protocol.wings"}`. Import `@http/protocol` to load that public API independently of `@http`. Other subpaths are private. Each selected entry must export the types used in its public signatures.
+
+For an app with `start`, `build-app` and `build-exe` retain the start actor, public actor exports, typed PID reply targets, spawned actors, message targets and supervised children transitively. Type checks and package capability checks run before pruning. Unused actors do not contribute host requirements. Loose source files without an explicit start retain all actors.
+
 Only `wings fetch` downloads packages. Set `URL` to `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`, replacing `COMMIT` with all 40 hexadecimal digits. The package must be a library with `wings.json` at the repository root. Fetch uses `curl` and its proxy environment to contact the matching HTTPS `codeload.github.com` endpoint directly, without following redirects. It does not run package scripts.
 
 ```sh

@@ -4,7 +4,7 @@ order: 6
 
 # AI agent sessions
 
-The [registry](../../examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](../../examples/agent/src/session.wings). The example includes the protocol-only entry of `wings-http` 0.0.1 and connects to a plain HTTP notes service via [`io.tcp`](../applications/hostcall.md). Each session has two independent lanes that reuse connections and can finish out of order. `clock.now_ms` tracks the remaining time across reads.
+The [registry](../../examples/agent/src/main.wings) maps each session ID to a distinct [Session actor](../../examples/agent/src/session.wings). The example pins and vendors `wings-http` 0.0.1 and uses its protocol functions over [`io.tcp`](../applications/hostcall.md). The unused client actor is omitted from the bundle. Each session has two independent lanes that reuse connections and can finish out of order. `clock.now_ms` tracks the remaining time across reads.
 
 For a fixed upstream, access logs and concurrent tests, see [gateway deployment](../applications/gateway.md). Only trusted clients should use the direct endpoint below: `open` accepts a caller-supplied service URL.
 

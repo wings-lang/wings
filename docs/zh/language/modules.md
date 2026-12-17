@@ -33,6 +33,10 @@ pub import "./model" { Row as SearchRow }
 
 ## 固定依赖与离线镜像
 
+库可以用 `"exports": {"protocol": "src/protocol.wings"}` 声明具名入口。导入 `@http/protocol` 可以单独加载该公开接口，无需导入 `@http`。其他子路径保持私有，每个选中的入口须导出其公开签名所用的类型。
+
+应用指定 `start` 时，`build-app` 和 `build-exe` 从启动 Actor 和公开导出的 Actor 出发，递归保留类型化 PID 回复目标、派生目标、消息目标和受监督子项。类型与包能力检查先于裁剪执行，未使用的 Actor 不增加宿主需求。没有显式入口的散装源码保留全部 Actor。
+
 只有 `wings fetch` 会下载依赖。将 `URL` 设为 `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`，其中 `COMMIT` 是完整的 40 位十六进制提交号。仓库根目录必须有库清单 `wings.json`。下载使用 `curl` 及其代理环境变量，直接访问对应的 `codeload.github.com` HTTPS 端点，不跟随重定向，不执行包内脚本。
 
 ```sh

@@ -151,17 +151,9 @@ fn compile(
         if action == "run" {
             return run(analysis, options);
         }
-        for (actor, table) in analysis
-            .parsed
-            .program
-            .actors
-            .iter()
-            .zip(&analysis.actor_tables)
-        {
-            for (name, asynchronous) in table.capabilities.keys() {
-                let mode = if *asynchronous { "async" } else { "sync" };
-                eprintln!("{} requires {mode} {name}", actor.name.text);
-            }
+        for (actor, name, asynchronous) in wings_compile::requirements(analysis) {
+            let mode = if asynchronous { "async" } else { "sync" };
+            eprintln!("{actor} requires {mode} {name}");
         }
         let output = match output {
             Some(path) => path,

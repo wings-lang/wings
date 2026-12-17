@@ -203,6 +203,7 @@ impl Checker {
                 }
             }
         }
+        self.actor_targets.insert(actor_name.text.clone());
         Type::ActorPid(actor_name.text.clone())
     }
 }

@@ -4,6 +4,15 @@
   "wings": "0.0.6",
   "entry": "src/main.wings",
   "start": "Registry",
-  "dependencies": { "http": { "path": "wings-http" } },
-  "requires": ["io.tcp", "clock.now_ms", "io.journal"]
+  "dependencies": {
+    "http": {
+      "url": "https://github.com/wings-lang/wings-http/archive/3c2b7901f748f2d50586c6e82c48ba874fc7a855.tar.gz",
+      "hash": "sha256:84a77e50d2edeed9a434f93d3e61a65358bb17b99a8d610dea669e916858ccb3"
+    }
+  },
+  "requires": [
+    "io.tcp",
+    "clock.now_ms",
+    "io.journal"
+  ]
 }

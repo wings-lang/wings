@@ -14,6 +14,22 @@ pub fn check_file(path: &Path) -> ModuleAnalysis {
     analyze_file(path)
 }
 
+pub fn requirements(analysis: &Analysis) -> impl Iterator<Item = (&str, &str, bool)> {
+    let live = lower::retained(analysis);
+    analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .zip(&analysis.actor_tables)
+        .filter(move |(actor, _)| live.contains(actor.name.text.as_str()))
+        .flat_map(|(actor, table)| {
+            table.capabilities.keys().map(move |(name, asynchronous)| {
+                (actor.name.text.as_str(), name.as_str(), *asynchronous)
+            })
+        })
+}
+
 /// Builds from an already-completed [`Analysis`] so callers that ran [`check`]
 /// never pay for a second lex+parse+sema pass. Dirty analyses are rejected by
 /// the lowering layer instead of being silently re-checked.
