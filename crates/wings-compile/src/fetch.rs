@@ -82,6 +82,13 @@ fn fetch(
     }
     let encoded = manifest.encode()?;
     let project = Project::resolve_with(&path, manifest, vendor, &mut |url, hash| {
+        let Some(url) = url else {
+            let bytes = archive::cached(root, hash, true)?
+                .ok_or_else(|| format!("missing vendored archive {hash}"))?;
+            let bytes: Arc<[u8]> = bytes.into();
+            archives.insert(hash.to_owned(), bytes.clone());
+            return Ok(bytes);
+        };
         if let Some(bytes) = archives.get(hash) {
             return Ok(bytes.clone());
         }

@@ -51,6 +51,8 @@ wings build-exe . --frozen -o service
 
 默认先读 `vendor/sha256/<摘要>.tar.gz`，再读 `$WINGS_CACHE_DIR/packages/sha256`（`WINGS_CACHE_DIR` 默认为 `$XDG_CACHE_HOME/wings` 或 `~/.cache/wings`）。已有文件损坏时报错，不回退。离线 CI 需要一起提交根源码、清单和 `vendor/sha256`。`--vendor` 和 `--frozen` 均拒绝所有 `path` 依赖。检查、运行和三种构建命令加上 `--frozen` 后不读全局缓存。运行时不再使用包图。
 
+未发布的库可在根清单中用 `{"vendor":"sha256:<摘要>"}` 代替 `url` 和 `hash`。提供只有一个顶层目录、其中包含 `wings.json` 的 tar.gz。这种依赖即使在 `fetch` 时也必须存在对应的项目归档，不下载、不读全局缓存。
+
 每个归档只允许一个顶层目录，仅接受普通文件和目录。单包上限为压缩 8 MiB、展开 32 MiB、4,096 个条目；按摘要去重后整张图上限为压缩 64 MiB、展开 128 MiB。加载器直接使用校验过的字节。LSP 返回只读的 `wings-pkg:` 位置，客户端可用 `wings/packageSource` 请求和 `{ "uri": "..." }` 参数获取文本。重命名导入时请使用显式本地别名。
 
 [创建多文件工程](../getting-started/project.md)

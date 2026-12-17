@@ -51,6 +51,8 @@ For an existing alias, including a `path` dependency, use `wings fetch . --updat
 
 Resolution checks `vendor/sha256/<digest>.tar.gz` first, then `$WINGS_CACHE_DIR/packages/sha256` (default: `$XDG_CACHE_HOME/wings` or `~/.cache/wings` for `WINGS_CACHE_DIR`). A corrupt file is an error, not a cache miss. Commit `vendor/sha256` with the root sources and manifest for offline CI. `--vendor` and `--frozen` reject all `path` dependencies. Frozen checks, runs and all three builds ignore the global cache. Runtime binaries do not use the package graph.
 
+For an unpublished library the root manifest can use `{"vendor":"sha256:<digest>"}` instead of `url` and `hash`. Supply a tar.gz with a single top-level directory and `wings.json` inside it. This pin always requires the matching project archive, even during `fetch`; it never downloads or reads the global cache.
+
 Archives have one enclosing directory, regular files and directories only. Limits are 8 MiB compressed, 32 MiB expanded and 4,096 entries per archive; the graph allows 64 MiB compressed and 128 MiB expanded after digest deduplication. The loader reads verified bytes directly. The LSP returns read-only `wings-pkg:` locations; clients can request `wings/packageSource` with `{ "uri": "..." }` for the text. Use an explicit local alias to rename an import.
 
 [Create a project](../getting-started/project.md)

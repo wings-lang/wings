@@ -19,6 +19,7 @@ pub enum PackageKind {
 #[serde(untagged, deny_unknown_fields)]
 pub enum Dependency {
     Local { path: PathBuf },
+    Vendored { vendor: String },
     Remote { url: String, hash: String },
 }
 
@@ -183,6 +184,9 @@ impl Manifest {
                 return Err(format!("invalid dependency alias '{alias}'"));
             }
             match dependency {
+                Dependency::Vendored { vendor } => {
+                    super::archive::digest(vendor).map_err(|err| format!("@{alias}: {err}"))?;
+                }
                 Dependency::Local { path } => {
                     if path.is_absolute() || path.as_os_str().is_empty() {
                         return Err(format!("@{alias} requires a relative package directory"));

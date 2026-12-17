@@ -93,7 +93,12 @@ impl Project {
 
     fn offline(path: &Path, manifest: Manifest, frozen: bool) -> Result<Self, String> {
         let root = path.parent().ok_or("missing package directory")?;
-        Self::resolve_with(path, manifest, frozen, &mut |_, hash| {
+        Self::resolve_with(path, manifest, frozen, &mut |url, hash| {
+            if url.is_none() {
+                return archive::cached(root, hash, true)?
+                    .map(Arc::from)
+                    .ok_or_else(|| format!("missing vendored archive {hash}"));
+            }
             archive::cached(root, hash, frozen)?
                 .ok_or_else(|| {
                     format!(
@@ -301,7 +306,7 @@ fn check_source(
     Ok(())
 }
 
-type LoadArchive<'loader> = dyn FnMut(&str, &str) -> Result<Arc<[u8]>, String> + 'loader;
+type LoadArchive<'loader> = dyn FnMut(Option<&str>, &str) -> Result<Arc<[u8]>, String> + 'loader;
 
 struct Graph<'graph> {
     root: &'graph Path,
@@ -318,7 +323,7 @@ impl Graph<'_> {
         &mut self,
         root: &Path,
         initial: Option<Manifest>,
-        remote: Option<(&str, &str)>,
+        remote: Option<(Option<&str>, &str)>,
     ) -> Result<usize, String> {
         if let Some(package) = self.packages.get(root) {
             if package.archive.is_some() != remote.is_some() {
@@ -343,7 +348,7 @@ impl Graph<'_> {
                     let (contents, manifest) = self
                         .budget
                         .decode(&bytes, hash)
-                        .map_err(|err| format!("{url} ({hash}): {err}"))?;
+                        .map_err(|err| format!("{} ({hash}): {err}", url.unwrap_or("vendor")))?;
                     archive = Some(Arc::new(contents));
                     manifest
                 } else {
@@ -396,8 +401,21 @@ impl Graph<'_> {
                 }
                 Dependency::Remote { url, hash } => (
                     self.root.join("vendor/sha256").join(archive::digest(hash)?),
-                    Some((url.as_str(), hash.as_str())),
+                    Some((Some(url.as_str()), hash.as_str())),
                 ),
+                Dependency::Vendored { vendor } => {
+                    if remote.is_some() || root != self.root {
+                        return Err(format!("@{alias}: vendor pins require a root manifest"));
+                    }
+                    let directory = self
+                        .root
+                        .join("vendor/sha256")
+                        .join(archive::digest(vendor)?);
+                    if self.packages.contains_key(&directory) {
+                        (self.load)(None, vendor)?;
+                    }
+                    (directory, Some((None, vendor.as_str())))
+                }
             };
             let child_depth = self
                 .visit(&directory, None, source)
