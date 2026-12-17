@@ -1,0 +1,18 @@
+actor Probe {
+  state count = 0
+  state child: pid<Probe>? = null
+
+  on read -> int => count
+  on next -> int { count += 1; count }
+  on bump(key: int) -> int { count += 1; count }
+  on reset(key: int) -> int { fail("test failure") }
+  on crash -> int { fail("test failure") }
+  on occupy -> int {
+    let target = spawn Probe()
+    target.send_after(1s, release)
+    child = target
+    1
+  }
+  on release {}
+  on lookup(key: int) -> pid<Probe>? => child
+}

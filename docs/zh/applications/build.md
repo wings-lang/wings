@@ -18,11 +18,11 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_vm::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 8、应用包格式 9。例如，构建并启动多 Actor 的 Rooms 工程：
+输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_vm::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 8、应用包格式 9。例如，构建并启动多 Actor 会话示例：
 
 ```sh
-target/release/wings build-exe examples/rooms --listen http -o target/rooms-server
-./target/rooms-server --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
+target/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
+./target/session-server --http 127.0.0.1:8080
 ```
 
 程序默认从标准输入读取 JSON Lines。构建时指定 `--listen http` 或 `--listen tcp`，启动时才可传入相应的[监听参数](serve.md)。未编入的监听模式不能在启动时开启。程序只运行内嵌的应用，不接受 `serve`、`--trusted` 或外部应用包路径。通用的 `wings-vm serve` 仍支持两种监听模式。
@@ -42,7 +42,7 @@ Release 构建默认启用 thin LTO、单编译单元与符号裁剪（workspace
 ```sh
 rustup component add llvm-tools
 python3 scripts/build_pgo.py
-target/pgo-dist/release/wings build-exe examples/rooms --listen http -o target/rooms-server
+target/pgo-dist/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
 ```
 
 PGO 只优化原生运行时（调度器、邮箱、GC、网络接入）；Actor 代码由 `build` 时 LLVM 按产物独立编译，不受影响。训练流量须代表生产形态——画像质量取决于覆盖率。

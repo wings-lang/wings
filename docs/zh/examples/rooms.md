@@ -4,18 +4,18 @@ order: 5
 
 # Wings Rooms 实时房间
 
-[注册表](../../../examples/rooms/src/main.wings)将每个房间 ID 映射到独立的 [Room Actor](../../../examples/rooms/src/room.wings)。只有这个 Actor 维护该房间的成员表。客户端在原 HTTP 请求中直接收到房间的处理结果。
+[注册表](https://github.com/wings-lang/wings-examples/blob/main/examples/rooms/src/main.wings)将每个房间 ID 映射到独立的 [Room Actor](https://github.com/wings-lang/wings-examples/blob/main/examples/rooms/src/room.wings)。只有这个 Actor 维护该房间的成员表。客户端在原 HTTP 请求中直接收到房间的处理结果。
 
 如需鉴权、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。
 
 ## 从源码运行
 
-在仓库根目录执行以下命令。已发布的 `0.0.4` 工具不支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-vm` 加入每个终端的 `PATH`。已发布的 `0.0.4` 工具不支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
-target/debug/wings build-app examples/rooms -o target/rooms
-target/debug/wings-vm serve --trusted target/rooms --workers 2 \
+mkdir -p target
+wings build-app examples/rooms -o target/rooms
+wings-vm serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
@@ -60,16 +60,17 @@ target/rooms-server --http 127.0.0.1:8080 --http-mode local --workers 2 \
 
 偶数房间号由 0 号目录管理，奇数由 1 号目录管理。每个目录最多容纳 128 个房间，独立重启。`--actors` 要同时容纳目录和房间。键分布不均时，一个分片可能已满而另一个仍为空。单个热门房间仍只有一个邮箱。
 
-构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收、过载和入口重启。只有测试副本会缩短空闲窗口。
+构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收。只有测试副本会缩短空闲窗口。
 
 ## 对比 HTTP 路径
 
 `vm.gauges` 对比预热结束和恢复探针结束时的在用堆字节数、请求槽和排队消息数。这是两个时点的采样，不代表累计分配次数或 RSS 峰值。
 
-按 [Release 构建说明](../applications/build.md)生成 `target/rooms-server`。单阶段对照把同一个 Room Actor 编译为入口。需要支持成功响应分组统计的 `oha` 和 Python `psutil`，Node 对照和[网关](../applications/gateway.md)需要 Node.js 22 或更高版本。
+使用 [Release 编译器和运行时静态库](../applications/build.md)。单阶段对照把同一个 Room Actor 编译为入口。需要支持成功响应分组统计的 `oha` 和 Python `psutil`，Node 对照和[网关](../applications/gateway.md)需要 Node.js 22 或更高版本。
 
 ```sh
-target/release/wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
+wings build-exe examples/rooms --listen http -o target/rooms-server
+wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14

@@ -57,7 +57,7 @@ Archives have one enclosing directory, regular files and directories only. Limit
 
 ## Using independent libraries
 
-The [snapshot example](../../examples/packages/src/main.wings) imports libraries from separate repositories. Its [manifest](../../examples/packages/wings.json) pins each archive by commit and digest. From the Wings checkout, run `wings check examples/packages --frozen` to check the project without a network connection, global cache or sibling checkouts.
+The [snapshot example](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/src/main.wings) imports libraries from separate repositories. Its [manifest](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/wings.json) pins each archive by commit and digest. From the [wings-examples](https://github.com/wings-lang/wings-examples) checkout, run `wings check examples/packages --frozen` to check the project without a network connection, global cache or sibling checkouts.
 
 - [wings-url](https://github.com/wings-lang/wings-url) splits the request target. [wings-web](https://github.com/wings-lang/wings-web) builds a JSON envelope, not HTTP headers or a transport status.
 - [wings-metrics](https://github.com/wings-lang/wings-metrics) summarizes counters. [wings-json](https://github.com/wings-lang/wings-json) reads the timestamp, [wings-time](https://github.com/wings-lang/wings-time) converts it to UTC and [wings-log](https://github.com/wings-lang/wings-log) formats a log line. The caller supplies the snapshot and controls output.

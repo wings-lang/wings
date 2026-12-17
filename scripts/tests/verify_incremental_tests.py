@@ -77,8 +77,8 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertIn("python", {task["name"] for task in plan["tasks"]})
 
     def test_smoke_script_changes_select_built_smoke_and_dependent_inputs(self):
-        for script in ("scripts/verify_smoke.py", "scripts/verify_rooms.py", "scripts/verify_agent.py",
-                       "scripts/verify_gateway.py", "examples/gateway/server.mjs", "examples/gateway/lookup.mjs"):
+        for script in ("scripts/verify_smoke.py", "scripts/verify_http.py", "scripts/aot_support.py",
+                       "examples/ingress-probe.wings"):
             plan = self.plan([script])
             smoke = next(task for task in plan["tasks"] if task["name"] == "aot-smoke")
             self.assertIn("--target-dir", smoke["commands"][0])

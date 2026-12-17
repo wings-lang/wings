@@ -18,11 +18,11 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_vm::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 8 and bundle format 9. For example, build and serve the multi-actor Rooms project:
+The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_vm::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 8 and bundle format 9. For example, build and serve the session example:
 
 ```sh
-target/release/wings build-exe examples/rooms --listen http -o target/rooms-server
-./target/rooms-server --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
+target/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
+./target/session-server --http 127.0.0.1:8080
 ```
 
 The executable reads JSON Lines from stdin by default. Choose `--listen http` or `--listen tcp` at build time to also support the matching [service option](serve.md) at startup. An omitted listener cannot be enabled later. A standalone program runs only its embedded application: omit `serve`, `--trusted` and the bundle path. The general-purpose `wings-vm serve` still supports both listeners.
@@ -42,7 +42,7 @@ For profile-guided optimization, `scripts/build_pgo.py` automates the full pipel
 ```sh
 rustup component add llvm-tools
 python3 scripts/build_pgo.py
-target/pgo-dist/release/wings build-exe examples/rooms --listen http -o target/rooms-server
+target/pgo-dist/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
 ```
 
 PGO only optimizes the native runtime (scheduler, mailboxes, GC, ingress); actor code is compiled per artifact by LLVM at `build` time and is unaffected. Keep training traffic representative of production — the profile is only as good as its coverage.

@@ -4,40 +4,40 @@ order: 8
 
 # 通过同一网关部署 Rooms 和 Agent
 
-[示例网关](../../../examples/gateway/server.mjs)在回环地址为可信 HTTP 客户端提供服务，需要 Node.js 22 或更高版本，无需安装 npm 包。两个应用各用一个 VM，可独立运行。请求未启动的后端会得到 HTTP 502。
+[示例网关](https://github.com/wings-lang/wings-examples/blob/main/examples/gateway/server.mjs)在回环地址为可信 HTTP 客户端提供服务，需要 Node.js 22 或更高版本，无需安装 npm 包。两个应用各用一个 VM，可独立运行。请求未启动的后端会得到 HTTP 502。
 
 ## 先运行测试
 
-在仓库根目录执行：
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-vm` 加入每个终端的 `PATH`。
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
+mkdir -p target
 python3 scripts/verify_gateway.py --clients 4 --rounds 2
 ```
 
 每次运行都重新构建应用包，使用临时端口、存储目录和日志文件，检查鉴权、重连、后端下线、重启及日志查询。Rooms 重启后房间清空。Agent 重新打开日志后返回原回执，不会再次向上游发送 POST。
 
-每个并发客户端独占一个房间和一个会话。每轮依次验证加入、查成员、退出、再次查成员，以及笔记创建、重复提交、读取、更新和删除。两个参数的范围均为 `1..8`，八轮正好用完每个会话的 32 个业务请求 ID。JSON 摘要中的 HTTP 吞吐量包含初始化和轮询，p50/p95 是含等待时间的完整业务循环耗时，单位为毫秒。这是本地检查，不设性能门槛。AOT 冒烟使用两个客户端跑一轮。
+每个并发客户端独占一个房间和一个会话。每轮依次验证加入、查成员、退出、再次查成员，以及笔记创建、重复提交、读取、更新和删除。两个参数的范围均为 `1..8`，八轮正好用完每个会话的 32 个业务请求 ID。JSON 摘要中的 HTTP 吞吐量包含初始化和轮询，p50/p95 是含等待时间的完整业务循环耗时，单位为毫秒。这是本地检查，不设性能门槛。`python3 scripts/verify_examples.py` 使用两个客户端跑一轮。
 
 ## 启动后端
 
 手动部署时，首次构建所需的应用包，输出目录不能已存在。Agent 恢复日志放在构建目录之外，只允许一个 VM 写入。
 
 ```sh
-target/debug/wings build-app examples/rooms -o target/rooms
-target/debug/wings build-app examples/agent -o target/agent
+wings build-app examples/rooms -o target/rooms
+wings build-app examples/agent --frozen -o target/agent
 mkdir -p -m 700 "$HOME/.wings/agent-journal"
 ```
 
 分别在独立终端运行各服务。最后一条命令启动仅供开发的内存笔记服务，退出即丢失笔记。重启 Agent 时请保持该服务运行，或改用持久化笔记服务。
 
 ```sh
-target/debug/wings-vm serve --trusted target/rooms --workers 2 \
+wings-vm serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8081 --http-route rooms:Room:join,leave,members
 ```
 
 ```sh
-target/debug/wings-vm serve --trusted target/agent --workers 2 \
+wings-vm serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir "$HOME/.wings/agent-journal" --http 127.0.0.1:8082 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```

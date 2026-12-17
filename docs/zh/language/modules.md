@@ -57,7 +57,7 @@ wings build-exe . --frozen -o service
 
 ## 使用独立库
 
-[指标快照示例](../../../examples/packages/src/main.wings)导入来自独立仓库的库。[项目清单](../../../examples/packages/wings.json)按提交和摘要固定每个归档。在 Wings 仓库根目录执行 `wings check examples/packages --frozen`，无需联网、全局缓存或同级仓库即可检查工程。
+[指标快照示例](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/src/main.wings)导入来自独立仓库的库。[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/wings.json)按提交和摘要固定每个归档。在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行 `wings check examples/packages --frozen`，无需联网、全局缓存或同级仓库即可检查工程。
 
 - [wings-url](https://github.com/wings-lang/wings-url) 拆分请求目标。[wings-web](https://github.com/wings-lang/wings-web) 构造 JSON 业务响应，不改变 HTTP 头或传输层状态码。
 - [wings-metrics](https://github.com/wings-lang/wings-metrics) 汇总计数器。[wings-json](https://github.com/wings-lang/wings-json) 读取时间戳，[wings-time](https://github.com/wings-lang/wings-time) 将它转换为 UTC，[wings-log](https://github.com/wings-lang/wings-log) 格式化日志行。调用方提供快照并控制输出。
