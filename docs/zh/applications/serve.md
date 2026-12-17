@@ -69,6 +69,8 @@ wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
 
 每个分片最多为 1,024 条最近激活的空闲连接保留完整读写状态。其余空闲连接只保留原描述符、连接计数票据和最后活动时间，不保留请求缓冲区。半包、在途请求和未写完的回复会保留状态直到处理完成或超时。切回紧凑存储不会重连，也不会重置空闲截止时间。
 
+紧凑连接重新活跃时，分片可以复用一条空闲连接已计费的缓冲区容量。连接票据、描述符和超时时间仍归原连接所有。每个 HTTP 分片可保留一份已校验的简单 handler 路径 POST 请求头，最多 512 字节。本地地址及包含请求行在内的全部头部字节都相同时才复用校验结果。带查询参数、Origin、Cookie、Authorization 或未知字段的请求不使用这个缓存。每次都单独解析请求正文。
+
 ## Reactor 路由
 
 TCP 和 HTTP 使用原生 `kqueue` / `epoll` 事件循环。`--reactors N` 指定网络分片数，默认与调度 worker 数相同。数量须满足 `1 <= entry-instances <= reactors <= workers <= 16`。例如 `--workers 2 --reactors 1` 保留两个 worker 执行 Actor，用一个网络线程处理所有连接。这样可能减少唤醒次数，但网络线程繁忙时也可能增加 P99。可用 [Rooms](../examples/rooms.md) 在相同到达率下对比。

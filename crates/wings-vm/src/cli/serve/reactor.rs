@@ -25,6 +25,7 @@ pub(super) const MAX_REACTOR_WRITE_BUF_BYTES: usize = 1 << 20;
 
 #[derive(Default)]
 pub(super) struct ReactorBuffers {
+    pub(super) post_head: Option<http::PostHead>,
     pub(super) json: JsonScratch,
     pub(super) byte_args: Vec<u8>,
     pub(super) out: Vec<u8>,
@@ -129,6 +130,21 @@ impl ReactorConn {
             && !self.eof_seen
             && self.reg_read
             && !self.reg_write
+    }
+
+    pub(super) fn exchange_idle(&mut self, idle: &mut IdleConn) {
+        debug_assert!(self.can_park());
+        std::mem::swap(&mut self.stream, &mut idle.stream);
+        std::mem::swap(&mut self.ticket, &mut idle.ticket);
+        std::mem::swap(&mut self.last_activity, &mut idle.last_activity);
+        self.local_addr.take();
+        self.read_buf.clear();
+        self.read_pos = 0;
+        self.write_buf.clear();
+        self.write_pos = 0;
+        self.write_progress_at = None;
+        self.mute_read_while_pending = false;
+        self.evicted = false;
     }
 
     pub(super) fn into_idle(self) -> IdleConn {

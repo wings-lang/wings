@@ -317,6 +317,28 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
     assert_eq!(text.matches("HTTP/1.1 200 OK").count(), 2, "got: {text}");
     drop(pipe_client);
 
+    let mut posts = TcpStream::connect(addr).unwrap();
+    posts
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let head = "POST /get HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n";
+    write!(posts, "{head}[]{head}xx{head}[]GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+    let mut responses = String::new();
+    posts.read_to_string(&mut responses).unwrap();
+    let statuses: Vec<_> = responses
+        .lines()
+        .filter_map(|line| line.strip_prefix("HTTP/1.1 "))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "404 Not Found",
+            "400 Bad Request",
+            "404 Not Found",
+            "200 OK"
+        ]
+    );
+
     stop.store(true, Ordering::Release);
     server.join().unwrap();
     drop((handle, scheduler, tenant));
@@ -779,7 +801,7 @@ fn json_scratch_rejects_oversized_object_fields() {
 fn connection_header_parses_comma_separated_tokens() {
     let lines =
         "Host: localhost\r\nConnection: Upgrade, close\r\nContent-Length: 4\r\n".split("\r\n");
-    let headers = scan_http_request_headers(lines, false).unwrap();
+    let headers = http::scan_http_request_headers(lines, false).unwrap();
     let content_len = headers.content_length;
     let close_conn = headers.close_conn;
     assert_eq!(content_len, 4);

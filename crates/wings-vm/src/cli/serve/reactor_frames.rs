@@ -111,10 +111,13 @@ pub(super) fn dispatch_tcp_frame(
 fn reject_http_header_request(
     conn: &mut ReactorConn,
     bufs: &mut ReactorBuffers,
-    status: u16,
-    reason: &str,
-    message: &str,
+    error: http::HeadError,
 ) {
+    let (status, reason, message) = match error {
+        http::HeadError::BadRequest(msg) => (400, "Bad Request", msg),
+        http::HeadError::Forbidden(msg) => (403, "Forbidden", msg),
+        http::HeadError::UnsupportedMediaType(msg) => (415, "Unsupported Media Type", msg),
+    };
     bufs.out.clear();
     let _ = serde_json::to_writer(&mut bufs.out, &ErrorResponse { error: message });
     bufs.out.push(b'\n');
@@ -130,90 +133,27 @@ pub(super) fn dispatch_http_frame(
     bufs: &mut ReactorBuffers,
 ) -> bool {
     let unconsumed = &conn.read_buf[conn.read_pos..];
-    let header_scan = &unconsumed[..unconsumed.len().min(MAX_HTTP_HEADERS_BYTES)];
-    let Some(header_end) = header_scan
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|pos| pos + 4)
-    else {
-        if unconsumed.len() >= MAX_HTTP_HEADERS_BYTES {
-            conn.queue_http_json(
-                400,
-                "Bad Request",
-                b"{\"error\":\"HTTP headers exceed 8 KiB\"}\n",
-                true,
-            );
-        }
-        return true;
-    };
-    let Ok(header_str) = std::str::from_utf8(&unconsumed[..header_end]) else {
-        conn.queue_http_json(
-            400,
-            "Bad Request",
-            b"{\"error\":\"invalid UTF-8 HTTP headers\"}\n",
-            true,
-        );
-        return true;
-    };
-    let mut lines = header_str.split("\r\n");
-    let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let raw_target = parts.next().unwrap_or("");
-    let version = parts.next().unwrap_or("");
-    if method.is_empty()
-        || raw_target.is_empty()
-        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
-        || parts.next().is_some()
-    {
-        conn.queue_http_json(
-            400,
-            "Bad Request",
-            b"{\"error\":\"malformed HTTP request line\"}\n",
-            true,
-        );
-        return true;
-    }
-    let headers = match scan_http_request_headers(lines, version == "HTTP/1.0") {
-        Ok(headers) => headers,
-        Err(msg) => {
-            reject_http_header_request(conn, bufs, 400, "Bad Request", msg);
+    let address = *conn
+        .local_addr
+        .get_or_init(|| conn.stream.local_addr().ok());
+    let http::RequestHead {
+        method,
+        path,
+        header_end,
+        body_len,
+        close_conn,
+    } = match http::parse_request_head(unconsumed, address, &mut bufs.post_head) {
+        Ok(Some(head)) => head,
+        Ok(None) => return true,
+        Err(err) => {
+            reject_http_header_request(conn, bufs, err);
             return true;
         }
     };
-    let close_conn = headers.close_conn;
-    let path = raw_target.split('?').next().unwrap_or(raw_target);
     let is_get = method == "GET";
     let is_post = method == "POST";
-    let Some(local_addr) = *conn
-        .local_addr
-        .get_or_init(|| conn.stream.local_addr().ok())
-    else {
-        reject_http_header_request(
-            conn,
-            bufs,
-            400,
-            "Bad Request",
-            "missing local socket address",
-        );
-        return true;
-    };
-    if let Err(msg) = headers.validate_host(version, local_addr) {
-        reject_http_header_request(conn, bufs, 403, "Forbidden", msg);
-        return true;
-    }
-    if let Err(msg) = headers.validate_origin() {
-        reject_http_header_request(conn, bufs, 403, "Forbidden", msg);
-        return true;
-    }
-    if is_post {
-        if let Err(msg) = headers.validate_rpc_content_type() {
-            reject_http_header_request(conn, bufs, 415, "Unsupported Media Type", msg);
-            return true;
-        }
-    }
 
-    let total_len = header_end + headers.content_length;
+    let total_len = header_end + body_len;
     if unconsumed.len() < total_len {
         return true;
     }
