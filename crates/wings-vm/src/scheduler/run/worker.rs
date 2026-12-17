@@ -122,12 +122,11 @@ impl Worker {
             (Some(fused), WakeSignal::NONE, false)
         } else {
             let mask = shared.run_queues.ready_mask.load(Ordering::Acquire);
-            let can_steal = (mask & !watch) != 0 && shared.run_queues.has_stealable(index);
             if !had_local
                 && self.hot
                 && shared.run_queues.is_empty(index)
                 && (mask & watch) == 0
-                && !can_steal
+                && ((mask & !watch) == 0 || !shared.run_queues.has_stealable(index))
                 && !shared.has_stealable_suspended()
                 && !timer_due
             {
