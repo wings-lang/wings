@@ -354,7 +354,9 @@ impl AotHeap {
     pub(crate) fn commit_list(&mut self, encoded: i64) -> Result<(), String> {
         let reference = self.list_reference(encoded as u64)?;
         self.heap.pin_shared(reference);
-        self.committed = Some(reference);
+        if self.committed.replace(reference) != Some(reference) {
+            self.heap.mark_hibernate_needed();
+        }
         Ok(())
     }
 
@@ -370,9 +372,12 @@ impl AotHeap {
             self.heap.pin_shared(reference);
             let previous = self.committed.replace(reference);
             if let Some(old_ref) = previous {
-                if old_ref != reference && self.incoming_mask == 0 && self.roots.is_empty() {
-                    self.heap.try_recycle_sole_leaf(old_ref, reference);
-                    self.refresh_cached_handles();
+                if old_ref != reference {
+                    self.heap.mark_hibernate_needed();
+                    if self.incoming_mask == 0 && self.roots.is_empty() {
+                        self.heap.try_recycle_sole_leaf(old_ref, reference);
+                        self.refresh_cached_handles();
+                    }
                 }
             }
             Ok(())
@@ -386,9 +391,12 @@ impl AotHeap {
             self.heap.pin_shared(reference);
             let previous = self.committed.replace(reference);
             if let Some(old_ref) = previous {
-                if old_ref != reference && self.incoming_mask == 0 && self.roots.is_empty() {
-                    self.heap.try_recycle_sole_leaf(old_ref, reference);
-                    self.refresh_cached_handles();
+                if old_ref != reference {
+                    self.heap.mark_hibernate_needed();
+                    if self.incoming_mask == 0 && self.roots.is_empty() {
+                        self.heap.try_recycle_sole_leaf(old_ref, reference);
+                        self.refresh_cached_handles();
+                    }
                 }
             }
             Ok(())
@@ -397,9 +405,12 @@ impl AotHeap {
             self.heap.bytes(reference)?;
             let previous = self.committed.replace(reference);
             if let Some(old_ref) = previous {
-                if old_ref != reference && self.incoming_mask == 0 && self.roots.is_empty() {
-                    self.heap.try_recycle_sole_leaf(old_ref, reference);
-                    self.refresh_cached_handles();
+                if old_ref != reference {
+                    self.heap.mark_hibernate_needed();
+                    if self.incoming_mask == 0 && self.roots.is_empty() {
+                        self.heap.try_recycle_sole_leaf(old_ref, reference);
+                        self.refresh_cached_handles();
+                    }
                 }
             }
             Ok(())
@@ -407,7 +418,9 @@ impl AotHeap {
             let reference = self.heap.import_reference(encoded as u64)?;
             self.heap.map(reference)?;
             self.heap.pin_shared(reference);
-            self.committed = Some(reference);
+            if self.committed.replace(reference) != Some(reference) {
+                self.heap.mark_hibernate_needed();
+            }
             Ok(())
         } else if ty.is_list() {
             self.commit_list(encoded)

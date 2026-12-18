@@ -243,11 +243,18 @@ impl RecordHeap {
                     if self.maps.is_empty() {
                         self.maps = MapStorage::Empty;
                     }
+                    let reclaimed = collection.before - collection.retained;
+                    if reclaimed > 0
+                        && self.is_expanded()
+                        && self.allocated <= (self.slots.len() / 2).max(self.min_capacity)
+                    {
+                        self.hibernate_needed = true;
+                    }
                     self.collections = self.collections.saturating_add(1);
                     return Some(CollectionStats {
                         before: collection.before,
                         retained: collection.retained,
-                        reclaimed: collection.before - collection.retained,
+                        reclaimed,
                     });
                 }
             }

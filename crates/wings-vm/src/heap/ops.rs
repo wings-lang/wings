@@ -390,6 +390,13 @@ impl RecordHeap {
     }
 
     #[inline]
+    pub(crate) fn mark_hibernate_needed(&mut self) {
+        if self.is_expanded() {
+            self.hibernate_needed = true;
+        }
+    }
+
+    #[inline]
     pub(crate) fn clear_hibernate_needed(&mut self) {
         self.hibernate_needed = false;
     }
