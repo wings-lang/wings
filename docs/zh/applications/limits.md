@@ -11,6 +11,7 @@ order: 7
 | `--workers` | 2（local HTTP 为 1） | 1–16 |
 | `--reactors` | workers | entry-instances 到 workers；local HTTP 须等于 workers |
 | `--max-connections` | 65,536 | 1–1,048,576，所有 HTTP 或 TCP 分片合计 |
+| `--inbound-max-sockets` | 1,024 | 1–65,536，按调度器限制 `io.tcp.listen` |
 | `--idle-timeout-secs` | 300 | 1–86,400 秒，仅 HTTP 或 TCP |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
@@ -19,6 +20,10 @@ order: 7
 | `--heap-records` | 256 | 1–1,024 |
 
 ## 网络限制
+
+`--inbound-max-sockets`（`SchedulerConfig::inbound_max_sockets`）合计监听器和已接入连接。它不授予[入站 TCP](hostcall.md) 权限，也不改变 reactor 连接数、出站连接数或异步操作并发上限。每个 Actor 最多持有 16 个监听器和 1,024 条连接。每个监听器基础预留 2 KiB，每条连接基础预留 4 KiB，写队列和系统内存另计。
+
+显式授予 `--host-io io.tcp.listen` 后，CLI 按每个配置的 socket 至少 16 KiB 和一条消息设置 VM、租户共享额度上限，不预分配。声明监听能力的子 Actor 进程上限为 16 MiB，消息和请求各不超过 1,024，且受 `--messages` 和 `--requests` 约束。异步驱动默认仍允许 1,024 个并发操作。建立订阅和异步写需要请求槽，空闲订阅不占用请求槽。
 
 连接上限用于准入，连接槽按需增长，不预留等量容量。实际能维持多少连接取决于进程文件描述符上限、内核套接字内存以及租户和 VM 共享的字节预算。需为监听器、唤醒管道、文件和出站连接留出描述符。单独调高 `--max-connections` 不会增加这些预算。
 

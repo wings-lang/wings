@@ -11,11 +11,14 @@ use crate::{
 
 pub const DEFAULT_ASYNC_DRIVER_WORKERS: usize = 2;
 pub const DEFAULT_ASYNC_DRIVER_MAX_INFLIGHT: usize = 1024;
+pub const DEFAULT_INBOUND_MAX_SOCKETS: usize = 1024;
+pub const MAX_INBOUND_SOCKETS: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AsyncDriverConfig {
     pub workers: usize,
     pub max_inflight: usize,
+    pub inbound_max_sockets: usize,
 }
 
 impl Default for AsyncDriverConfig {
@@ -23,6 +26,7 @@ impl Default for AsyncDriverConfig {
         Self {
             workers: DEFAULT_ASYNC_DRIVER_WORKERS,
             max_inflight: DEFAULT_ASYNC_DRIVER_MAX_INFLIGHT,
+            inbound_max_sockets: DEFAULT_INBOUND_MAX_SOCKETS,
         }
     }
 }
@@ -141,14 +145,16 @@ impl AsyncDriver {
     ) -> Self {
         let workers = config.workers.clamp(1, 16);
         let max_inflight = config.max_inflight.clamp(1, 65536);
+        let inbound_max_sockets = config.inbound_max_sockets.clamp(1, MAX_INBOUND_SOCKETS);
         Self {
             inner: Arc::new(DriverInner {
                 network: network.map(|create| create(max_inflight)),
-                inbound: inbound.map(|create| create(max_inflight)),
+                inbound: inbound.map(|create| create(inbound_max_sockets)),
                 ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
                     max_inflight,
+                    inbound_max_sockets,
                 },
                 capabilities: RwLock::new(BTreeMap::new()),
                 queue: crate::native_sync::mutex(QueueState {
@@ -596,6 +602,7 @@ mod tests {
         let driver = AsyncDriver::new(AsyncDriverConfig {
             workers: 1,
             max_inflight: 4,
+            ..AsyncDriverConfig::default()
         });
         driver.register(Arc::new(SlowReverseCapability {
             delay: Duration::ZERO,
@@ -654,6 +661,7 @@ mod tests {
         let driver = AsyncDriver::new(AsyncDriverConfig {
             workers: 1,
             max_inflight: 4,
+            ..AsyncDriverConfig::default()
         });
         driver.register(Arc::new(SlowReverseCapability {
             delay: Duration::from_millis(100),
@@ -695,6 +703,7 @@ mod tests {
         let driver = AsyncDriver::new(AsyncDriverConfig {
             workers: 1,
             max_inflight: 4,
+            ..AsyncDriverConfig::default()
         });
         driver.register(Arc::new(SlowReverseCapability {
             delay: Duration::from_millis(15),

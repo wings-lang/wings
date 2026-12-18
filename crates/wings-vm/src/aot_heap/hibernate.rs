@@ -1,5 +1,19 @@
 use super::*;
 
+pub(super) unsafe fn root_incoming(
+    context: &mut ScalarContext,
+    index: usize,
+    encoded: u64,
+) -> Result<(), u32> {
+    let heap = unsafe { ops::heap_mut(context.heap_data.cast::<AotHeap>()) };
+    let reference = heap
+        .heap
+        .import_reference(encoded)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    heap.heap.pin_shared(reference);
+    heap.set_incoming(index, reference.encoded())
+}
+
 impl AotHeap {
     pub(super) fn set_incoming(&mut self, index: usize, encoded: u64) -> Result<(), u32> {
         let bit = 1u64 << index;

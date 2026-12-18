@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore};
 
@@ -39,6 +38,7 @@ pub(super) const LISTENER_BASE_CHARGE: usize = 2048;
 mod ops;
 #[cfg(test)]
 mod tests;
+mod write;
 
 use ops::execute_op;
 
@@ -78,6 +78,7 @@ impl NetworkDriver for Arc<InboundNetwork> {
 pub(super) struct SessionState {
     listeners: Vec<ListenerSlot>,
     conns: Vec<ConnSlot>,
+    free_conns: Vec<usize>,
 }
 
 struct ListenerSlot {
@@ -88,6 +89,7 @@ struct ListenerSlot {
 pub(super) struct ListenerEntry {
     pub(super) listener: TcpListener,
     pub(super) closed: AtomicBool,
+    closed_notify: Notify,
     pub(super) _permit: OwnedSemaphorePermit,
     pub(super) _charge: Reservation,
 }
@@ -111,9 +113,9 @@ impl WriteQueue {
 
 pub(super) struct ConnEntry {
     pub(super) read_half: AsyncMutex<tokio::net::tcp::OwnedReadHalf>,
-    pub(super) write_half: AsyncMutex<tokio::net::tcp::OwnedWriteHalf>,
+    write_half: tokio::net::tcp::OwnedWriteHalf,
     pub(super) write_queue: Mutex<WriteQueue>,
-    pub(super) writable_notify: Notify,
+    writable_notify: Notify,
     pub(super) subscribed: AtomicBool,
     pub(super) closed: AtomicBool,
     pub(super) closed_notify: Notify,
@@ -125,8 +127,7 @@ impl ConnEntry {
     pub(super) fn mark_closed(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             if let Ok(mut q) = self.write_queue.lock() {
-                q.buf.clear();
-                q.buf.shrink_to_fit();
+                q.buf = Vec::new();
                 q.offset = 0;
                 q._charge = None;
             }
@@ -232,6 +233,7 @@ impl InboundSessions {
             && let Some(entry) = slot.entry.take()
         {
             entry.closed.store(true, Ordering::Release);
+            entry.closed_notify.notify_waiters();
             slot.generation = slot.generation.wrapping_add(1).max(1);
             return true;
         }
@@ -240,12 +242,10 @@ impl InboundSessions {
 
     pub(super) fn alloc_conn(&self, entry: Arc<ConnEntry>) -> Result<u64, HostcallError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        for (idx, slot) in state.conns.iter_mut().enumerate() {
-            if slot.entry.is_none() {
-                slot.generation = slot.generation.wrapping_add(1).max(1);
-                slot.entry = Some(entry);
-                return Ok(encode_handle(idx, slot.generation));
-            }
+        if let Some(idx) = state.free_conns.pop() {
+            let slot = &mut state.conns[idx];
+            slot.entry = Some(entry);
+            return Ok(encode_handle(idx, slot.generation));
         }
         if state.conns.len() >= MAX_CONNS_PER_ACTOR {
             return Err(HostcallError::ResourceExhausted(
@@ -279,6 +279,7 @@ impl InboundSessions {
         {
             entry.mark_closed();
             slot.generation = slot.generation.wrapping_add(1).max(1);
+            state.free_conns.push(idx);
             return true;
         }
         false

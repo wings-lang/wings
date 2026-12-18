@@ -97,6 +97,7 @@ fn start(
             http_route,
             route_messages,
             listen,
+            inbound_max_sockets,
             host_io,
             journal_dir,
         } => {
@@ -114,6 +115,7 @@ fn start(
                 http_route.as_deref(),
                 *route_messages,
                 *listen,
+                *inbound_max_sockets,
                 host_io,
                 journal_dir.as_deref().map(Path::new),
                 extensions,
@@ -139,6 +141,7 @@ fn serve(
     http_route: Option<&str>,
     route_messages: Option<usize>,
     listen: Option<cli_args::Network>,
+    inbound_max_sockets: usize,
     host_io: &[String],
     journal_dir: Option<&Path>,
     extensions: &Extensions,
@@ -163,10 +166,20 @@ fn serve(
         }
     }
     let actor_cap = actors as u64;
+    let inbound_slots = if host_io
+        .iter()
+        .any(|name| name == crate::TCP_LISTEN_CAPABILITY)
+    {
+        inbound_max_sockets as u64
+    } else {
+        0
+    };
     let app_limits = Resources {
-        bytes: (256u64 << 20).max(actor_cap.saturating_mul(2048)),
+        bytes: (256u64 << 20)
+            .max(actor_cap.saturating_mul(2048))
+            .max(inbound_slots * 16_384),
         processes: actor_cap,
-        messages: 4096u64.max(actor_cap.saturating_mul(16)),
+        messages: 4096u64.max(actor_cap.saturating_mul(16)).max(inbound_slots),
         requests: requests as u64,
     };
     let app_vm = ResourceAccount::vm_accounted(app_limits)?;
@@ -190,6 +203,7 @@ fn serve(
         max_spin,
         capacity: actors,
         requests,
+        inbound_max_sockets,
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
@@ -270,6 +284,27 @@ fn serve(
         }
         for module in &modules {
             handle.validate_capabilities(module)?;
+            if module
+                .manifest()
+                .capabilities
+                .iter()
+                .any(|(name, asynchronous)| {
+                    *asynchronous && name == wings_vm::TCP_LISTEN_CAPABILITY
+                })
+            {
+                handle.set_actor_policy(
+                    module,
+                    wings_vm::ActorSpawnPolicy {
+                        heap_records: heap_records.or(Some(256)),
+                        limits: Some(Resources {
+                            bytes: 16 << 20,
+                            messages: (messages as u64).min(1024),
+                            requests: (requests as u64).min(1024),
+                            ..wings_vm::ActorSpawnPolicy::bounded_child_limits(actor_limits)
+                        }),
+                    },
+                )?;
+            }
         }
         Ok(())
     };

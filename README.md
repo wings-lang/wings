@@ -73,6 +73,8 @@ HTTP and TCP listeners default to `--max-connections 65536 --idle-timeout-secs 3
 
 `serve` also accepts `--actors <1..=2097152>` (default `256`), `--messages <1..=16384>`, and `--requests <1..=16384>` to size the scheduler actor slot table, the entry actor's message quota (its mailbox bound), and in-flight request table. Multiple `--entry-instances` have independent `state`. By default the network shard selects the entry. Add `--http-partition first-int` to select it by business ID across connections, as in [Rooms](docs/examples/rooms.md).
 
+For Wings applications that own TCP listeners, grant `--host-io io.tcp.listen`. Set `--inbound-max-sockets` separately to bound listeners and accepted connections together (default 1,024). See [network limits](docs/applications/limits.md) and [streaming probes](docs/benchmarks/profiling.md).
+
 ### 3. Build a Standalone Executable
 
 Build the compiler and matching runtime archive once from the source tree. Choose a new output filename for each build.

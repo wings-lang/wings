@@ -2,6 +2,7 @@ actor WsEchoServer {
   state listener: int = 0
   state port: int = 0
   state handshaked: map<int, int> = #{}
+  state recv_bufs: map<int, bytes> = #{}
   state frames_echoed: int = 0
   state disconnects: int = 0
 
@@ -16,6 +17,10 @@ actor WsEchoServer {
 
   fn write_payload(h: int, data: bytes) -> bytes {
     bytes::fill(9, 0).set(0, 4).set_i64(1, h) + data
+  }
+
+  fn subscribe_payload(h: int, handler: str) -> bytes {
+    bytes::fill(9, 0).set(0, 9).set_i64(1, h) + handler.bytes()
   }
 
   fn bytes_starts_with(buf: bytes, prefix: bytes) -> bool {
@@ -45,8 +50,14 @@ actor WsEchoServer {
   }
 
   fn encode_text_frame(payload: bytes) -> bytes {
-    let hdr = bytes::fill(2, 0).set(0, 129).set(1, payload.len())
-    hdr + payload
+    let n = payload.len()
+    if n < 126 {
+      let hdr = bytes::fill(2, 0).set(0, 129).set(1, n)
+      hdr + payload
+    } else {
+      let hdr = bytes::fill(4, 0).set(0, 129).set(1, 126).set(2, (n >> 8) & 255).set(3, n & 255)
+      hdr + payload
+    }
   }
 
   on start(addr: str) {
@@ -58,6 +69,7 @@ actor WsEchoServer {
       handshaked = handshaked.remove(conn)
       disconnects = disconnects + 1
     }
+    recv_bufs = recv_bufs.remove(conn)
     let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
   }
 
@@ -79,22 +91,17 @@ actor WsEchoServer {
       Reply::Ok(body) => {
         if body.len() >= 8 {
           let conn = body.i64_at(0)
-          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 5000, then: on_read)
-        }
-        if listener != 0 {
-          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
-        }
-      },
-      Reply::Timeout => {
-        if listener != 0 {
-          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 5000, then: on_handshake_read)
         }
       },
       _ => {}
     }
+    if listener != 0 {
+      let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+    }
   }
 
-  on reply on_read(id: req, res: Reply<bytes>) {
+  on reply on_handshake_read(id: req, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
         if body.len() >= 9 {
@@ -105,37 +112,14 @@ actor WsEchoServer {
             return
           }
           let raw = body.slice(9, body.len() - 9)
-          if !handshaked.contains(conn) {
-            if bytes_starts_with(raw, b"GET /ws ") {
-              let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
-              handshaked = handshaked.set(conn, 1)
-              let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_write)
-              let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 10000, then: on_read)
-            } else {
-              let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
-              let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close)
-            }
+          if bytes_starts_with(raw, b"GET /ws ") {
+            let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
+            handshaked = handshaked.set(conn, 1)
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_write)
+            let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_ws_data"), 5000, then: on_subscribed)
           } else {
-            if raw.len() >= 2 {
-              let opcode = raw.at(0) & 15
-              let b1 = raw.at(1)
-              let masked = (b1 & 128) != 0
-              let plen = b1 & 127
-              if opcode == 8 {
-                let close_frame = bytes::fill(2, 0).set(0, 136).set(1, 0)
-                let _ = hostcall_async("io.tcp.listen", write_payload(conn, close_frame), 5000, then: on_write_close)
-              } else if opcode == 1 && masked && plen < 126 && raw.len() >= 6 + plen {
-                let payload = unmask_payload(raw, 2, plen)
-                let frame = encode_text_frame(payload)
-                frames_echoed = frames_echoed + 1
-                let _ = hostcall_async("io.tcp.listen", write_payload(conn, frame), 5000, then: on_write)
-                let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 10000, then: on_read)
-              } else {
-                self.tell(drop_conn(conn))
-              }
-            } else {
-              self.tell(drop_conn(conn))
-            }
+            let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close)
           }
         }
       },
@@ -143,10 +127,87 @@ actor WsEchoServer {
     }
   }
 
+  on on_ws_data(frame: bytes) {
+    if frame.len() < 9 {
+      return
+    }
+    let status = frame.at(0)
+    let conn = frame.i64_at(1)
+    if status != 0 {
+      self.tell(drop_conn(conn))
+      return
+    }
+    if !handshaked.contains(conn) {
+      return
+    }
+    let chunk = frame.slice(9, frame.len() - 9)
+    var buf = chunk
+    if let prev = recv_bufs.get(conn) {
+      buf = prev + chunk
+    }
+    var offset = 0
+    var closed = false
+    var replies = b""
+    while offset + 2 <= buf.len() {
+      let b0 = buf.at(offset)
+      let b1 = buf.at(offset + 1)
+      let opcode = b0 & 15
+      let masked = (b1 & 128) != 0
+      let plen_code = b1 & 127
+      var hdr_len = 2
+      var plen = plen_code
+      if plen_code == 126 {
+        if offset + 4 > buf.len() {
+          break
+        }
+        plen = (buf.at(offset + 2) << 8) | buf.at(offset + 3)
+        hdr_len = 4
+      } else if plen_code == 127 {
+        self.tell(drop_conn(conn))
+        closed = true
+        break
+      }
+      if !masked || (b0 & 240) != 128 || plen > 4096 || (opcode == 8 && plen > 125) {
+        self.tell(drop_conn(conn))
+        return
+      }
+      let frame_len = hdr_len + 4 + plen
+      if offset + frame_len > buf.len() {
+        break
+      }
+      if opcode == 8 {
+        let close_frame = bytes::fill(2, 0).set(0, 136).set(1, 0)
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies + close_frame), 5000, then: on_write_close)
+        closed = true
+        offset = offset + frame_len
+        break
+      } else if opcode == 1 {
+        let payload = unmask_payload(buf, offset + hdr_len, plen)
+        replies = replies + encode_text_frame(payload)
+        frames_echoed = frames_echoed + 1
+        offset = offset + frame_len
+      } else {
+        self.tell(drop_conn(conn))
+        closed = true
+        break
+      }
+    }
+    if !closed && replies.len() != 0 {
+      let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write)
+    }
+    if closed || offset == buf.len() {
+      recv_bufs = recv_bufs.remove(conn)
+    } else {
+      recv_bufs = recv_bufs.set(conn, buf.slice(offset, buf.len() - offset))
+    }
+  }
+
+  on reply on_subscribed(id: req, res: Reply<bytes>) {}
+
   on reply on_write(id: req, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
-        if body.len() >= 9 && body.at(0) == 1 {
+        if body.len() >= 9 && body.at(0) != 0 {
           self.tell(drop_conn(body.i64_at(1)))
         }
       },

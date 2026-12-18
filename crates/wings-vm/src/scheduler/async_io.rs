@@ -120,9 +120,10 @@ impl Shared {
                 .as_ref()
                 .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
             let sink = event_handler.map(|target| -> crate::async_driver::EventSink {
-                let shared = Arc::clone(self);
+                let shared = Arc::downgrade(self);
                 Arc::new(move |frame: &[u8]| {
-                    SchedulerHandle::new(Arc::clone(&shared)).send_values(
+                    let shared = shared.upgrade().ok_or(crate::VmError::SchedulerClosed)?;
+                    SchedulerHandle::new(shared).send_values(
                         pid,
                         &target,
                         &[MessageValue::Bytes(frame)],

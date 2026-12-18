@@ -1,0 +1,31 @@
+import unittest
+
+from measure_mixed_http import attach_scaling_ratios, expected_work_result
+from measure_thread_cpu import cpu_delta_ms
+from mixed_clients import percentile
+from verify_http_sse import parse_sse_events
+
+
+class ProbeTests(unittest.TestCase):
+    def test_event_boundaries_and_multiple_frames(self):
+        data = b': connected\n\nid: 1\ndata: msg-1\n\nid: 2\ndata: msg-2\n\n'
+        for split in range(len(data) + 1):
+            first, tail = parse_sse_events(data[:split])
+            second, tail = parse_sse_events(tail + data[split:])
+            self.assertEqual(first + second, [(1, 'msg-1'), (2, 'msg-2')])
+            self.assertEqual(tail, b'')
+
+    def test_scaling_needs_verified_baseline_for_same_runtime(self):
+        rows = [dict(runtime_key=key, workers=workers, cpu_rate_per_s=rate, verified=valid)
+                for key, workers, rate, valid in [
+                    ('wings', 4, 320, True), ('wings', 1, 100, True),
+                    ('go', 1, 120, False), ('go', 4, 380, True), ('wings', 8, 600, False)]]
+        attach_scaling_ratios(rows)
+        self.assertEqual([row['cpu_speedup_vs_1w'] for row in rows], [3.2, 1, None, None, None])
+
+    def test_cpu_result_and_sampling_boundaries(self):
+        self.assertEqual(expected_work_result(2), (12345 * 1103515245 + 12346) & 0x7fffffff)
+        self.assertIsNone(percentile([], .999))
+        self.assertEqual(percentile([.001] * 99 + [.009], .999), 9)
+        self.assertEqual(cpu_delta_ms({'worker': 1, 'old': 2}, {'worker': 1.1, 'new': 3}),
+                         {'worker': 100.0})

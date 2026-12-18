@@ -11,6 +11,7 @@ The following flags configure `wings-vm serve`. Actor slots, sockets and request
 | `--workers` | 2 (1 for local HTTP) | 1–16 |
 | `--reactors` | workers | entry-instances–workers; equal to workers for local HTTP |
 | `--max-connections` | 65,536 | 1–1,048,576 across all HTTP or TCP reactors |
+| `--inbound-max-sockets` | 1,024 | 1–65,536 per scheduler for `io.tcp.listen` |
 | `--idle-timeout-secs` | 300 | 1–86,400 seconds, HTTP or TCP only |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
@@ -19,6 +20,10 @@ The following flags configure `wings-vm serve`. Actor slots, sockets and request
 | `--heap-records` | 256 | 1–1,024 |
 
 ## Network limits
+
+`--inbound-max-sockets` (`SchedulerConfig::inbound_max_sockets`) counts listeners and accepted sockets together. It neither grants [inbound TCP](hostcall.md) nor changes reactor limits, outbound sockets or asynchronous operation concurrency. Each actor can own up to 16 listeners and 1,024 connections. Base reservations are 2 KiB per listener and 4 KiB per connection, separate from queued writes and OS memory.
+
+With `--host-io io.tcp.listen`, the CLI sizes the shared VM and tenant ceilings to at least 16 KiB and one message per configured socket, without allocating them upfront. Spawned listener modules have a 16 MiB process ceiling and at most 1,024 messages and requests each, capped by `--messages` and `--requests`. The async driver still defaults to 1,024 simultaneous operations. Subscription setup and writes need request slots; idle subscriptions do not.
 
 The connection limit is an admission ceiling, not reserved capacity. Connection slots grow on demand. Actual capacity depends on the process file descriptor limit, kernel socket memory and the shared tenant and VM byte budgets. Leave descriptors for listeners, wake pipes, files and outbound sockets. Raising `--max-connections` alone does not increase any of those budgets.
 

@@ -151,3 +151,48 @@ fn local_http_owns_one_worker_per_reactor_and_does_not_spin() {
         assert!(parse(&account, &invalid).is_err());
     }
 }
+
+#[test]
+fn inbound_max_sockets_is_bounded_and_serve_only() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
+
+    let default_startup = parse(&account, base).unwrap();
+    assert!(matches!(
+        default_startup.command(),
+        Command::Serve {
+            inbound_max_sockets,
+            ..
+        } if *inbound_max_sockets == crate::DEFAULT_INBOUND_MAX_SOCKETS
+    ));
+
+    for valid in [1usize, 1024, crate::MAX_INBOUND_SOCKETS] {
+        let value = valid.to_string();
+        let startup = parse(
+            &account,
+            &[base, &[b"--inbound-max-sockets", value.as_bytes()]].concat(),
+        )
+        .unwrap();
+        assert!(matches!(
+            startup.command(),
+            Command::Serve {
+                inbound_max_sockets,
+                ..
+            } if *inbound_max_sockets == valid
+        ));
+    }
+
+    let overflow = (crate::MAX_INBOUND_SOCKETS + 1).to_string();
+    let option: &[&[u8]] = &[b"--inbound-max-sockets", b"2048"];
+    for invalid in [
+        [run, option].concat(),
+        [base, option, option].concat(),
+        [base, &[b"--inbound-max-sockets", b"0"]].concat(),
+        [base, &[b"--inbound-max-sockets", b"-1"]].concat(),
+        [base, &[b"--inbound-max-sockets", b"bad"]].concat(),
+        [base, &[b"--inbound-max-sockets", overflow.as_bytes()]].concat(),
+    ] {
+        assert!(parse(&account, &invalid).is_err());
+    }
+}

@@ -16,6 +16,7 @@ macro_rules! serve_usage {
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
+            " [--inbound-max-sockets <1..=65536>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
             " [--host-io io.tcp,io.tcp.listen,clock.now_ms] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
@@ -27,7 +28,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-vm run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-vm serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 39;
+const MAX_ARGUMENTS: usize = 41;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -75,9 +76,10 @@ pub enum Command {
         messages: usize,
         requests: usize,
         entry_instances: usize,
-        http_route: Option<String>,
+        http_route: Option<Box<str>>,
         route_messages: Option<usize>,
         listen: Option<Network>,
+        inbound_max_sockets: usize,
         host_io: Vec<String>,
         journal_dir: Option<OsString>,
     },
@@ -130,6 +132,7 @@ impl Startup {
             let mut reactors = None;
             let mut max_connections = None;
             let mut idle_timeout = None;
+            let mut inbound_max_sockets = None;
             let mut max_spin = None;
             let mut actors = None;
             let mut messages = None;
@@ -182,6 +185,13 @@ impl Startup {
                         idle_timeout =
                             Some(parse_bounded(option[1], 1..=86400, "--idle-timeout-secs")?);
                     }
+                    b"--inbound-max-sockets" if is_serve && inbound_max_sockets.is_none() => {
+                        inbound_max_sockets = Some(parse_bounded(
+                            option[1],
+                            1..=wings_vm::MAX_INBOUND_SOCKETS,
+                            "--inbound-max-sockets",
+                        )?);
+                    }
                     b"--spin-us" if is_serve && max_spin.is_none() => {
                         let micros = parse_bounded(option[1], 0..=1500, "--spin-us")?;
                         max_spin = Some(std::time::Duration::from_micros(micros as u64));
@@ -226,7 +236,7 @@ impl Startup {
                     b"--http-route" if is_serve && http_route.is_none() => {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "--http-route requires a UTF-8 route")?;
-                        http_route = Some(spec.to_owned());
+                        http_route = Some(Box::from(spec));
                     }
                     b"--route-messages" if is_serve && route_messages.is_none() => {
                         route_messages = Some(parse_bounded(
@@ -359,6 +369,8 @@ impl Startup {
                         local,
                         keyed,
                     }),
+                    inbound_max_sockets: inbound_max_sockets
+                        .unwrap_or(wings_vm::DEFAULT_INBOUND_MAX_SOCKETS),
                     host_io,
                     journal_dir,
                 }

@@ -323,6 +323,8 @@ impl StoredBuffer {
             ByteStorage::View(..) => None,
             ByteStorage::Owned(vec) => {
                 let owned = std::mem::take(vec);
+                #[cfg(feature = "transfer-probe")]
+                crate::allocator::record_payload_copy(owned.len());
                 let shared: Arc<[u8]> = Arc::from(owned);
                 self.storage = ByteStorage::Shared(Arc::clone(&shared));
                 Some(shared)

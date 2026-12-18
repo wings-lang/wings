@@ -16,17 +16,21 @@ pub actor CpuWorker {
 
 actor MixedHttp {
   state count = 0
-  state worker: pid<CpuWorker>? = null
+  state workers: map<int, pid<CpuWorker>> = #{}
 
-  on init -> int {
-    if worker == null {
-      worker = spawn CpuWorker()
+  on init(worker_count: int) -> int {
+    var i = 1
+    while i <= worker_count {
+      if !workers.contains(i) {
+        workers = workers.set(i, spawn CpuWorker())
+      }
+      i = i + 1
     }
-    1
+    workers.len()
   }
 
   on workers(id: int) -> pid<CpuWorker>? {
-    worker
+    workers.get(id)
   }
 
   on inc(by: int) -> int {

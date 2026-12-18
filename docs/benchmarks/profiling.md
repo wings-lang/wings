@@ -58,5 +58,25 @@ The paired workloads do not isolate the cost of many outstanding actor `.ask` re
 
 ## Mixed HTTP+CPU and per-thread sampling
 
-- `scripts/measure_mixed_http.py` compares short HTTP requests (`/inc`) alone versus overlaid with background CPU-bound requests (`/cpu`) across Wings (`examples/mixed-http.wings`, isolating `/cpu` on a separate `CpuWorker` actor with default `slice_steps = 4096`), Bun, Go, Node.js, and BEAM at a fixed arrival rate, reporting p50/p99/p99.9, rejections, timeouts, and CPU completion rate, with optional `--sweep-workers` multi-core sweeps. In a local Apple Silicon release run (`5,000 req/s`, `workers = 2`, `cpu-iters = 500,000`), Wings held mixed `/inc` p99 at `0.273 ms` (p99.9 `0.728 ms`) while sustaining `703.4/s` background `/cpu` completions.
-- `scripts/measure_thread_cpu.py <PID>` samples per-thread CPU time (and Linux voluntary/nonvoluntary context switches via `/proc/<pid>/task`) to separate worker, network, and timer thread usage before tuning thread counts.
+Build `wings` and `wings-vm` in release mode. Keep one `/inc` counter. Use one CPU client and actor for isolation, then keep a larger actor and client count fixed while varying workers. Each client targets `/workers/<id>/cpu` in `examples/mixed-http.wings`.
+
+```bash
+python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000
+python3 scripts/measure_mixed_http.py --runtimes wings --sweep-workers 1 2 4 8 \
+  --cpu-actors 16 --cpu-clients 16 --cpu-iters 500000 --rate 5000
+```
+
+The short-request process and CPU clients use one monotonic window. Check counter replies, CPU mismatches, errors, rejections, timeouts, missed sends, late completions and dispatch lag before interpreting p99/p99.9 or speedup. Latencies start at dispatch. `--cpu-only` omits `/inc`. The Go and BEAM settings control `GOMAXPROCS` and `+S`; Bun and Node.js run once per sweep as single instances. These settings do not enforce equal CPU quotas. `scripts/measure_thread_cpu.py` identifies Linux threads by TID; macOS `ps -M` row deltas are approximate and can be misattributed if thread order changes.
+
+Historical `oha` sample only: on local Apple Silicon with 2 workers, one CPU actor, 500,000 iterations and 5,000 req/s, mixed `/inc` p99 was 0.273 ms and p99.9 was 0.728 ms with 703.4 CPU completions/s. The new client checks every reply; results are not directly comparable.
+
+## Streaming delivery
+
+```bash
+python3 scripts/verify_ws.py
+python3 scripts/verify_http_sse.py
+python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
+  --slow-clients 0 --messages 3 --inbound-max-sockets 10020
+```
+
+Each shard owns one loopback listener. Budget one descriptor per client and enough [inbound sockets](../applications/limits.md) for all listeners and clients. SSE measures the initial comment separately from complete sequenced events, including client read time. It checks missing, duplicate, malformed and reordered messages, reports delayed readers separately and checks disconnects in batches (`--close-batch`). RSS includes the server's allocator and runtime; the 4 KiB connection reservation is not RSS. A delayed reader need not fill the kernel buffer. The VM slow-reader test separately forces write backpressure and checks autonomous drainage. WebSocket checks cover split and coalesced frames, close and reconnect, not a capacity run.
