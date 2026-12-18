@@ -6,7 +6,7 @@ order: 5
 
 ## 吞吐测试模式
 
-用同一计数器产物运行 `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`。比较不同 worker 数量时固定生产线程数 `PRODUCERS`，并保持 `ACTORS × PER_ACTOR` 小于 `2^22`。单向 `set` 的吞吐计时持续到最后一批 `get` 回复到达，探针还会核对消息完成数与资源退账。
+用同一计数器产物运行 `scheduler_throughput [--observe-locks] --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`。比较不同 worker 数量时固定生产线程数 `PRODUCERS`，并保持 `ACTORS × PER_ACTOR` 小于 `2^22`。传入 `--observe-locks` 会附加各 worker 的互斥锁各阶段等待/持有统计、worker 线程 CPU 以及 `FastSlot`/邮箱自旋竞争统计。单向 `set` 的吞吐计时持续到最后一批 `get` 回复到达，探针还会核对消息完成数与资源退账。
 
 - `burst`（默认）逐个向分配的 Actor 集中投递；`round-robin` 在每个生产线程分配到的 Actor 之间轮转投递。
 - `shared` 将每个 Actor 的消息分给多个生产线程。设 `ACTORS=1` 可单独观察同一邮箱的争用。
@@ -61,22 +61,27 @@ sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
 先构建 release 版 `wings` 和 `wings-vm`。保留单个 `/inc` 计数器。测隔离时用一个计算客户端和一个计算 Actor；测扩展时固定较多的 Actor 和客户端，只改变 worker 数。每个客户端通过 `/workers/<id>/cpu` 访问 `examples/mixed-http.wings` 中的计算 Actor。
 
 ```bash
-python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000
+python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000 --warmup-seconds 2
 python3 scripts/measure_mixed_http.py --runtimes wings --sweep-workers 1 2 4 8 \
-  --cpu-actors 16 --cpu-clients 16 --cpu-iters 500000 --rate 5000
+  --cpu-actors 16 --cpu-clients 16 --cpu-iters 500000 --rate 5000 --warmup-seconds 2
+python3 scripts/measure_mixed_http.py --runtimes wings go beam bun node --workers 2 \
+  --cpu-iters 500000 --rate 5000 --warmup-seconds 2 --cpu-quota 200%
 ```
 
-短请求进程与计算客户端按同一单调时钟窗口采样。先检查计数器回包、计算结果不符、错误、拒绝、超时、漏发、跨窗口完成数和发压延迟，再解读 p99、p99.9 和扩展比。请求延迟从实际发出时计起。`--cpu-only` 跳过 `/inc`。Go、BEAM 分别设置 `GOMAXPROCS`、`+S`，Bun 和 Node.js 每轮扫描各跑一次单实例。这些参数不保证相等的 CPU 配额。`scripts/measure_thread_cpu.py` 在 Linux 按 TID 识别线程；macOS 的 `ps -M` 按行估算，线程顺序改变时可能归错。
+短请求进程与计算客户端先执行独立预热（`--warmup-seconds`），再按同一单调时钟窗口采样。先检查计数器回包、计算结果不符、错误、拒绝、超时、漏发、跨窗口完成数和发压延迟，再解读 p99、p99.9 和扩展比。请求延迟从实际发出时计起。`--cpu-only` 跳过 `/inc`。`--server-cpus` 与 `--client-cpus` 在 Linux 上分别绑定服务端与客户端亲和核，`--cpu-quota` 通过 `systemd-run` 的 `CPUQuota=` 为每个运行时施加相同的硬 cgroup CPU 配额。报告在 `by_class` 中将单实例（`single_instance`：Bun、Node.js）与多 worker（`multi_worker`：Wings、Go、BEAM）分开列出；未启用 `--cpu-quota` 时，`GOMAXPROCS` 与 `+S` 只控制 worker 数量，不保证相等的硬 CPU 配额。`scripts/measure_thread_cpu.py` 在 Linux 按 TID 识别线程；macOS 的 `ps -M` 按行估算，线程顺序改变时可能归错。
 
-历史 `oha` 样本：本机 Apple Silicon，2 workers、一个计算 Actor、每次 500,000 轮、目标 5,000 req/s，混跑 `/inc` p99 为 0.273 ms，p99.9 为 0.728 ms，计算完成率 703.4/s。新客户端逐条校验响应，结果不可直接对比。
+本机 Apple Silicon release 探针样本（非硬配额裸金属正式验收）：16 个计算 Actor/客户端（500,000 轮）纯计算扩展比相对 1 worker 在 4 workers 达 `5.68×`、8 workers 达 `7.06×`；2 workers、5,000 req/s 混跑短请求隔离测得 `/inc` p99 `0.285 ms`、p99.9 `0.363 ms`（后台计算完成率 `863.6/s`，零错误/拒绝/不符），同条件 Go（`p=2`）p99 `0.400 ms` / p99.9 `1.158 ms`，BEAM（`+S=2`）p99 `0.308 ms` / p99.9 `0.503 ms`，单实例 Bun / Node.js p99 分别为 `2.574 ms` / `1.427 ms`。
 
 ## 流式消息送达
 
 ```bash
 python3 scripts/verify_ws.py
+python3 scripts/verify_ws.py --shards 20 --conns-per-shard 500 --inbound-max-sockets 10100
 python3 scripts/verify_http_sse.py
 python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
-  --slow-clients 0 --messages 3 --inbound-max-sockets 10020
+  --slow-clients 0 --messages 3 --inbound-max-sockets 10100 --reconnect-rounds 2
 ```
 
-每个分片持有一个回环监听器。客户端每条连接需一个描述符，服务端[入站额度](../applications/limits.md)需覆盖全部监听器和连接。SSE 初始注释与带序号的完整事件分别计时，送达延迟包含客户端读取耗时。脚本检查遗漏、重复、内容错误和乱序，单列延迟读取的客户端，分批检查断开（`--close-batch`）。RSS 包含服务端分配器和运行时，不能与每条连接 4 KiB 的基础预留等同。延迟读取未必填满内核缓冲区，VM 另有慢端测试强制触发背压并检查自动排空。WebSocket 只验证分段、多帧、关闭和重连，未测容量。
+每个分片持有一个回环监听器。客户端每条连接需一个描述符，服务端[入站额度](../applications/limits.md)需覆盖全部监听器和连接。SSE 初始注释与带序号的完整事件分别计时，并拆分报告 RPC 派发（`rpc_dispatch_*`）、首字节（`first_byte_*`）、客户端排空墙钟（`drain_wall_*`）和客户端读 CPU（`client_read_cpu_ms`）。脚本检查遗漏、重复、内容错误和乱序，单列延迟读取的客户端，分批检查断开（`--close-batch`），支持多轮重连校验（`--reconnect-rounds`）与跨分片源端口复用（`--source-port-base`，避免 5 万连接时临时端口耗尽）。RSS 包含服务端分配器和运行时，不能与每条连接 4 KiB 的基础预留等同。延迟读取未必填满内核缓冲区，VM 另有慢端测试强制触发背压并检查自动排空。
+
+`verify_ws.py` 除验证分段、多帧、关闭和重连外，也支持 `--shards` / `--conns-per-shard` 在 `examples/ws-echo-server.wings` 上测量分片稳态连接回显吞吐、回显 p99、慢端排空和重连成功率（仅测固定握手回显示例，不外推到完整 RFC 6455 服务）。本机 Apple Silicon 下，1k、10k、50k SSE/WS 连接稳态 `io.tcp.listen` 每连接 RSS 增量均约 `1.73–1.85 KiB/conn`，零错误且断开后连接与订阅数归零（`after_disconnect_subs == 0` / `after_disconnect_open == 0`）。
