@@ -21,6 +21,7 @@ fn registrations(programs: &[Program], listener: Option<Listener>) -> String {
     for (name, asynchronous) in programs.iter().flat_map(|program| &program.capabilities) {
         let driver = match (name.as_str(), *asynchronous) {
             ("io.tcp", true) => "outbound",
+            ("io.tcp.listen", true) => "inbound",
             ("io.journal", true) => "journal",
             ("clock.now_ms", false) => "clock",
             (name, true) if name.starts_with("port.") || name.starts_with("native.") => "ports",

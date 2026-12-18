@@ -38,6 +38,7 @@ pub struct CapabilityGrant {
     allowed: BTreeSet<String>,
     pub(crate) ports: BTreeMap<String, crate::port::Binding>,
     pub(crate) tcp: Option<Arc<dyn crate::async_driver::ConnectionSet>>,
+    pub(crate) tcp_listen: Option<Arc<dyn crate::async_driver::ConnectionSet>>,
     max_response_bytes: usize,
 }
 
@@ -53,6 +54,7 @@ impl CapabilityGrant {
             allowed: capabilities.into_iter().map(Into::into).collect(),
             ports: BTreeMap::new(),
             tcp: None,
+            tcp_listen: None,
             max_response_bytes: MAX_HOSTCALL_PAYLOAD_BYTES,
         }
     }

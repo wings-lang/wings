@@ -100,6 +100,7 @@ impl Drop for JobInflightGuard {
 
 struct DriverInner {
     network: Option<Box<dyn NetworkDriver>>,
+    inbound: Option<Box<dyn NetworkDriver>>,
     ports: RwLock<BTreeMap<String, crate::port::PortConfig>>,
     config: AsyncDriverConfig,
     capabilities: RwLock<BTreeMap<String, Arc<dyn AsyncHostCapability>>>,
@@ -120,18 +121,20 @@ pub(crate) struct AsyncDriver {
 impl AsyncDriver {
     #[cfg(test)]
     fn new(config: AsyncDriverConfig) -> Self {
-        Self::configured(config, None)
+        Self::configured(config, None, None)
     }
 
     pub(crate) fn configured(
         config: AsyncDriverConfig,
         network: Option<crate::drivers::NetworkFactory>,
+        inbound: Option<crate::drivers::NetworkFactory>,
     ) -> Self {
         let workers = config.workers.clamp(1, 16);
         let max_inflight = config.max_inflight.clamp(1, 65536);
         Self {
             inner: Arc::new(DriverInner {
                 network: network.map(|create| create(max_inflight)),
+                inbound: inbound.map(|create| create(max_inflight)),
                 ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
@@ -183,6 +186,10 @@ impl AsyncDriver {
         if name == crate::TCP_IO_CAPABILITY {
             grant.tcp = self.inner.network.as_ref().map(|driver| driver.bind());
             return grant.tcp.is_some();
+        }
+        if name == crate::TCP_LISTEN_CAPABILITY {
+            grant.tcp_listen = self.inner.inbound.as_ref().map(|driver| driver.bind());
+            return grant.tcp_listen.is_some();
         }
         if let Ok(ports) = self.inner.ports.read() {
             if let Some(config) = ports.get(name) {
@@ -360,6 +367,9 @@ impl AsyncDriver {
         complete_without_running(dropped_jobs, wings_abi::STATUS_CANCELLED);
         if let Some(network) = &self.inner.network {
             network.shutdown();
+        }
+        if let Some(inbound) = &self.inner.inbound {
+            inbound.shutdown();
         }
         let handles: Vec<_> = {
             let mut threads = self

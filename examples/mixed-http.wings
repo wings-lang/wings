@@ -1,0 +1,27 @@
+actor MixedHttp {
+  state count = 0
+
+  fn work_step(n: int) -> int {
+    var acc = 0
+    var i = 0
+    while i < n {
+      acc = (acc * 1103515245 + 12345 + i) & 2147483647
+      i = i + 1
+    }
+    acc
+  }
+
+  on inc(by: int) -> int {
+    let next = count + by
+    count = next
+    next
+  }
+
+  on cpu(iters: int) -> int {
+    work_step(iters)
+  }
+
+  on get -> int {
+    count
+  }
+}

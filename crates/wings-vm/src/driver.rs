@@ -156,6 +156,7 @@ fn serve(
         .transpose()?;
     for name in host_io {
         if (name == crate::TCP_IO_CAPABILITY && drivers.network.is_none())
+            || (name == crate::TCP_LISTEN_CAPABILITY && drivers.inbound.is_none())
             || (name == "clock.now_ms" && drivers.clock.is_none())
         {
             return Err(format!("host capability {name} not linked"));
@@ -227,7 +228,10 @@ fn serve(
             let name = extension.name();
             if matches!(
                 name,
-                wings_vm::TCP_IO_CAPABILITY | wings_vm::JOURNAL_CAPABILITY | "clock.now_ms"
+                wings_vm::TCP_IO_CAPABILITY
+                    | wings_vm::TCP_LISTEN_CAPABILITY
+                    | wings_vm::JOURNAL_CAPABILITY
+                    | "clock.now_ms"
             ) || !names.insert(name)
             {
                 return Err(format!("reserved or duplicate extension: {name}"));

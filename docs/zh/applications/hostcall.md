@@ -90,6 +90,21 @@ actor Calculator {
 
 [Agent 示例](../examples/agent.md)内含 `wings-http` 0.0.1 的协议源码。它处理纯 HTTP/1.1、连接复用、Content-Length、分块和读到 EOF 的响应。URL 上限 2048 字节，响应头上限 8 KiB，正文上限 48 KiB，总报文上限 64 KiB。不支持 TLS、自动重定向和自动重试。
 
+## 入站 TCP：`io.tcp.listen`
+
+`--host-io io.tcp.listen` 向声明该能力的 Actor 授予显式入站 TCP 监听能力，让独立 Wings 包或应用实现服务端 HTTP、SSE 与 WebSocket，而无需将业务协议写入调度器。VM 不向应用暴露原始文件描述符，按 Actor 校验监听器和连接句柄的归属与代次，为每条连接设置 64 KiB 写队列上限，并在断开、取消或 Actor 退出时自动退还连接配额与字节预留。
+
+载荷首字节编码操作码：
+
+- `1`（绑定）：8 字节大端地址长度 + UTF-8 `ip:port`；返回 8 字节监听器句柄 + 2 字节大端实际端口。
+- `2`（接入）：8 字节监听器句柄；返回 8 字节连接句柄。
+- `3`（分段读）：8 字节连接句柄 + 可选 4 字节读取上限（最大 16 KiB）；返回 1 字节状态（`0` 正常、`1` 已断开）+ 8 字节句柄 + 读取字节。
+- `4`（写）：8 字节连接句柄 + 待写字节；返回 1 字节状态（`0` 正常、`1` 已断开、`2` 写队列满/背压）+ 8 字节句柄。
+- `5`（等待可写）/ `6`（等待断开）：8 字节连接句柄；在写队列回落到低水位或对端断开时通知所属 Actor。
+- `7`（关闭连接）/ `8`（关闭监听器）：8 字节句柄；释放资源并递增槽位代次，防止旧句柄写入复用后的连接槽。
+
+`examples/http-sse-server.wings`（`scripts/verify_http_sse.py`）与 `examples/ws-echo-server.wings`（`scripts/verify_ws.py`）展示了完全在 Wings 中基于 `io.tcp.listen` 实现真实 HTTP 状态码/响应头、SSE 广播退订与 WebSocket 双向帧编解码。
+
 ## 本地日志：`io.journal`
 
 `serve --journal-dir DIR` 为实际需要日志的 Actor 启用这项异步能力。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.tcp` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。

@@ -90,6 +90,21 @@ The `hostcall_async` payload starts with two bytes: an actor-local lane (0 to 15
 
 The [agent example](../examples/agent.md) includes the protocol sources from `wings-http` 0.0.1. It handles plain HTTP/1.1, connection reuse, Content-Length, chunked and EOF-delimited responses. Limits: 2048 URL bytes, 8 KiB response headers, 48 KiB bodies and 64 KiB total wire data. No TLS, automatic redirects or automatic retries.
 
+## Inbound TCP: `io.tcp.listen`
+
+`--host-io io.tcp.listen` grants declaring actors explicit inbound TCP listening without mixing business protocols into the VM scheduler. Raw file descriptors are never exposed: the VM tracks actor-scoped listener and connection handles with generation checks, bounds per-connection write queues (64 KiB), and refunds permits and byte reservations on close, cancellation, or actor exit.
+
+Operations encoded in the first payload byte:
+
+- `1` (bind): 8-byte big-endian address length + UTF-8 `ip:port`; returns 8-byte listener handle + 2-byte big-endian bound port.
+- `2` (accept): 8-byte listener handle; returns 8-byte connection handle.
+- `3` (read): 8-byte connection handle + optional 4-byte max chunk (up to 16 KiB); returns 1-byte status (`0` OK, `1` disconnected) + 8-byte handle + bytes.
+- `4` (write): 8-byte connection handle + bytes; returns 1-byte status (`0` OK, `1` disconnected, `2` write queue full / backpressure) + 8-byte handle.
+- `5` (wait writable) / `6` (wait close): 8-byte connection handle; notifies when write pressure drops below the low watermark or when the peer disconnects.
+- `7` (close connection) / `8` (close listener): 8-byte handle; closes the resource and bumps its slot generation so stale handles cannot write into a reused slot.
+
+`examples/http-sse-server.wings` (`scripts/verify_http_sse.py`) and `examples/ws-echo-server.wings` (`scripts/verify_ws.py`) implement HTTP status/headers, SSE broadcast with disconnect cleanup, and bidirectional WebSocket frames purely in Wings over `io.tcp.listen`.
+
 ## Local journal: `io.journal`
 
 `serve --journal-dir DIR` enables this asynchronous capability for actors that require it. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.tcp` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.

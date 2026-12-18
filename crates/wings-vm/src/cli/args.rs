@@ -17,7 +17,7 @@ macro_rules! serve_usage {
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
-            " [--host-io io.tcp,clock.now_ms] [--journal-dir <directory>]",
+            " [--host-io io.tcp,io.tcp.listen,clock.now_ms] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
     };
@@ -268,9 +268,14 @@ impl Startup {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "--host-io requires a UTF-8 capability list")?;
                         for name in spec.split(',').map(str::trim) {
-                            if !matches!(name, wings_vm::TCP_IO_CAPABILITY | "clock.now_ms") {
+                            if !matches!(
+                                name,
+                                wings_vm::TCP_IO_CAPABILITY
+                                    | wings_vm::TCP_LISTEN_CAPABILITY
+                                    | "clock.now_ms"
+                            ) {
                                 return Err(format!(
-                                    "unknown host I/O capability '{name}' (available: io.tcp, clock.now_ms)"
+                                    "unknown host I/O capability '{name}' (available: io.tcp, io.tcp.listen, clock.now_ms)"
                                 ));
                             }
                             if !host_io.iter().any(|seen| seen == name) {

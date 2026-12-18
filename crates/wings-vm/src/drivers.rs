@@ -26,6 +26,7 @@ type Listener = fn(
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Drivers {
     pub(crate) network: Option<NetworkFactory>,
+    pub(crate) inbound: Option<NetworkFactory>,
     pub(crate) journal: Option<JournalFactory>,
     pub(crate) clock: Option<fn() -> HostCapabilityRegistry>,
     pub(crate) port: Option<PortFactory>,
@@ -37,6 +38,7 @@ impl Drivers {
     pub fn full() -> Self {
         let mut drivers = Self::default();
         drivers.outbound();
+        drivers.inbound();
         drivers.storage();
         drivers.time();
         drivers.ports();
@@ -47,6 +49,10 @@ impl Drivers {
 
     pub fn outbound(&mut self) {
         self.network = Some(crate::tcp_io::network);
+    }
+
+    pub fn inbound(&mut self) {
+        self.inbound = Some(crate::tcp_listen::inbound_network);
     }
 
     pub fn storage(&mut self) {
