@@ -77,10 +77,10 @@ def run_oha(port, path, body, duration, rate, concurrency):
     }
 
 
-def cpu_background_driver(port, iters, stop_event, result_box):
+def cpu_background_driver(port, iters, stop_event, result_box, path="cpu"):
     completed = 0
     errors = 0
-    url = f"http://127.0.0.1:{port}/cpu"
+    url = f"http://127.0.0.1:{port}/{path}"
     body = json.dumps([iters]).encode()
     while not stop_event.is_set():
         try:
@@ -108,6 +108,8 @@ def start_wings(artifact_dir, port, workers, http_mode, entry_instances):
         "--http-mode", http_mode,
         "--workers", str(workers),
         "--entry-instances", str(entry_instances),
+        "--http-route", "workers:CpuWorker:cpu",
+        "--route-messages", "256",
         "--messages", "4096",
         "--requests", "4096",
         "--max-steps", "50000000",
@@ -256,9 +258,18 @@ def start_beam(tmp_dir, port, workers):
     )
 
 
-def measure_runtime(name, proc, port, args):
+def measure_runtime(name, proc, port, args, cpu_path="cpu", init_wings=False):
     try:
         wait_http_ready(port)
+        if init_wings:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/init",
+                data=b"[]",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                assert resp.status == 200
         # Warmup
         run_oha(port, "inc", "[1]", 1, args.rate, args.concurrency)
         alone = run_oha(port, "inc", "[1]", args.seconds, args.rate, args.concurrency)
@@ -272,7 +283,7 @@ def measure_runtime(name, proc, port, args):
             cpu_boxes.append(box)
             th = threading.Thread(
                 target=cpu_background_driver,
-                args=(port, args.cpu_iters, stop, box),
+                args=(port, args.cpu_iters, stop, box, cpu_path),
                 daemon=True,
             )
             th.start()
@@ -327,7 +338,7 @@ def main():
         if "wings" in args.runtimes:
             wings_bin = ROOT / "target" / "release" / "wings"
             subprocess.run(
-                [str(wings_bin), "build", str(ROOT / "examples" / "mixed-http.wings"), "-o", str(artifact)],
+                [str(wings_bin), "build-app", str(ROOT / "examples" / "mixed-http.wings"), "-o", str(artifact)],
                 check=True,
                 capture_output=True,
             )
@@ -335,10 +346,14 @@ def main():
         for workers in worker_list:
             for rt in args.runtimes:
                 port = free_port()
+                cpu_path = "cpu"
+                init_wings = False
                 if rt == "wings":
-                    entries = min(args.entry_instances, workers)
+                    entries = 1
                     proc = start_wings(artifact, port, workers, args.http_mode, entries)
                     label = f"wings({args.http_mode},w={workers},e={entries})"
+                    cpu_path = "workers/1/cpu"
+                    init_wings = True
                 elif rt == "bun":
                     proc = start_node_like("bun", tmp_dir, port)
                     label = f"bun(w={workers})"
@@ -351,7 +366,7 @@ def main():
                 elif rt == "beam":
                     proc = start_beam(tmp_dir, port, workers)
                     label = f"beam(+S={workers})"
-                results.append(measure_runtime(label, proc, port, args))
+                results.append(measure_runtime(label, proc, port, args, cpu_path=cpu_path, init_wings=init_wings))
     print(json.dumps({"params": vars(args), "results": results}, indent=2))
 
 

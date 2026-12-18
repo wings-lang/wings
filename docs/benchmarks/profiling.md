@@ -58,5 +58,5 @@ The paired workloads do not isolate the cost of many outstanding actor `.ask` re
 
 ## Mixed HTTP+CPU and per-thread sampling
 
-- `scripts/measure_mixed_http.py` compares short HTTP requests (`/inc`) alone versus overlaid with background CPU-bound requests (`/cpu`) across Wings (`examples/mixed-http.wings`), Bun, Go, Node.js, and BEAM at a fixed arrival rate, reporting p50/p99/p99.9, rejections, timeouts, and CPU completion rate, with optional `--sweep-workers` multi-core sweeps.
+- `scripts/measure_mixed_http.py` compares short HTTP requests (`/inc`) alone versus overlaid with background CPU-bound requests (`/cpu`) across Wings (`examples/mixed-http.wings`, isolating `/cpu` on a separate `CpuWorker` actor with default `slice_steps = 4096`), Bun, Go, Node.js, and BEAM at a fixed arrival rate, reporting p50/p99/p99.9, rejections, timeouts, and CPU completion rate, with optional `--sweep-workers` multi-core sweeps. In a local Apple Silicon release run (`5,000 req/s`, `workers = 2`, `cpu-iters = 500,000`), Wings held mixed `/inc` p99 at `0.273 ms` (p99.9 `0.728 ms`) while sustaining `703.4/s` background `/cpu` completions.
 - `scripts/measure_thread_cpu.py <PID>` samples per-thread CPU time (and Linux voluntary/nonvoluntary context switches via `/proc/<pid>/task`) to separate worker, network, and timer thread usage before tuning thread counts.

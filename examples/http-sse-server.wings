@@ -21,6 +21,10 @@ actor HttpSseServer {
     bytes::fill(9, 0).set(0, 4).set_i64(1, h) + data
   }
 
+  fn subscribe_payload(h: int, handler: str) -> bytes {
+    bytes::fill(9, 0).set(0, 9).set_i64(1, h) + handler.bytes()
+  }
+
   fn bytes_starts_with(buf: bytes, prefix: bytes) -> bool {
     if buf.len() < prefix.len() {
       return false
@@ -92,7 +96,7 @@ actor HttpSseServer {
             let hdr = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
             subscribers = subscribers.set(conn, 1)
             let _ = hostcall_async("io.tcp.listen", write_payload(conn, hdr), 5000, then: on_write_done)
-            let _ = hostcall_async("io.tcp.listen", handle_payload(6, conn), 30000, then: on_disconnect)
+            let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_tcp_event"), 5000, then: on_subscribed)
           } else if bytes_starts_with(raw, b"GET /health ") {
             let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
             let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_oneshot_write)
@@ -167,17 +171,14 @@ actor HttpSseServer {
     }
   }
 
-  on reply on_disconnect(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 9 {
-          let conn = body.i64_at(1)
-          self.tell(drop_sub(conn))
-        }
-      },
-      _ => {}
+  on on_tcp_event(frame: bytes) {
+    if frame.len() >= 9 && frame.at(0) == 1 {
+      let conn = frame.i64_at(1)
+      self.tell(drop_sub(conn))
     }
   }
+
+  on reply on_subscribed(id: req, res: Reply<bytes>) {}
 
   on reply on_closed(id: req, res: Reply<bytes>) {}
 

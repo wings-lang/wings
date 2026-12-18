@@ -8,7 +8,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::async_driver::{
-    AsyncCompletion, AsyncDriver, ConnectionSet, NetworkCompletion, NetworkDriver, NetworkRequest,
+    AsyncCompletion, AsyncDriver, ConnectionSet, EventSink, NetworkCompletion, NetworkDriver,
+    NetworkRequest,
 };
 use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
 
@@ -22,6 +23,7 @@ pub(super) const OP_WAIT_WRITABLE: u8 = 5;
 pub(super) const OP_WAIT_CLOSE: u8 = 6;
 pub(super) const OP_CLOSE_CONN: u8 = 7;
 pub(super) const OP_CLOSE_LISTENER: u8 = 8;
+pub(crate) const OP_SUBSCRIBE: u8 = 9;
 
 pub(super) const STATUS_OK: u8 = 0;
 pub(super) const STATUS_DISCONNECTED: u8 = 1;
@@ -112,6 +114,7 @@ pub(super) struct ConnEntry {
     pub(super) write_half: AsyncMutex<tokio::net::tcp::OwnedWriteHalf>,
     pub(super) write_queue: Mutex<WriteQueue>,
     pub(super) writable_notify: Notify,
+    pub(super) subscribed: AtomicBool,
     pub(super) closed: AtomicBool,
     pub(super) closed_notify: Notify,
     pub(super) _permit: OwnedSemaphorePermit,
@@ -285,6 +288,7 @@ impl InboundSessions {
 struct InboundRequest {
     sessions: Arc<InboundSessions>,
     signal: Arc<Notify>,
+    event_sink: Option<EventSink>,
     _charge: Reservation,
 }
 
@@ -293,6 +297,15 @@ impl ConnectionSet for InboundSessions {
         self: Arc<Self>,
         account: &ResourceAccount,
         payload: &[u8],
+    ) -> Result<Arc<dyn NetworkRequest>, HostcallError> {
+        self.prepare_with_sink(account, payload, None)
+    }
+
+    fn prepare_with_sink(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+        sink: Option<EventSink>,
     ) -> Result<Arc<dyn NetworkRequest>, HostcallError> {
         let Some(&op) = payload.first() else {
             return Err(failed("missing inbound TCP operation"));
@@ -307,13 +320,18 @@ impl ConnectionSet for InboundSessions {
                 | OP_WAIT_CLOSE
                 | OP_CLOSE_CONN
                 | OP_CLOSE_LISTENER
+                | OP_SUBSCRIBE
         ) {
             return Err(failed("invalid inbound TCP operation"));
+        }
+        if op == OP_SUBSCRIBE && sink.is_none() {
+            return Err(failed("missing inbound TCP subscribe event sink"));
         }
         let charge = reserve(account, 256)?;
         Ok(Arc::new(InboundRequest {
             sessions: self,
             signal: Arc::new(Notify::new()),
+            event_sink: sink,
             _charge: charge,
         }))
     }
@@ -393,6 +411,6 @@ async fn run_job(
         biased;
         _ = signal.notified() => Err(HostcallError::Cancelled),
         _ = tokio::time::sleep_until(deadline.into()) => Err(HostcallError::Timeout),
-        res = execute_op(&req.sessions, account, payload, limit, sockets) => res,
+        res = execute_op(&req.sessions, account, payload, limit, sockets, req.event_sink.clone()) => res,
     }
 }

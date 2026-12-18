@@ -25,6 +25,7 @@ pub(super) async fn execute_op(
     payload: &[u8],
     limit: usize,
     sockets: Arc<Semaphore>,
+    event_sink: Option<EventSink>,
 ) -> Result<HostcallResponse, HostcallError> {
     match payload[0] {
         OP_BIND => op_bind(sessions, account, payload, limit, sockets).await,
@@ -51,6 +52,7 @@ pub(super) async fn execute_op(
             };
             status_with_handle(account, limit, status, handle)
         }
+        OP_SUBSCRIBE => op_subscribe(sessions, account, payload, limit, event_sink).await,
         _ => Err(failed("invalid inbound TCP operation")),
     }
 }
@@ -122,6 +124,7 @@ async fn op_accept(
             _charge: None,
         }),
         writable_notify: Notify::new(),
+        subscribed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         closed_notify: Notify::new(),
         _permit: permit,
@@ -362,4 +365,99 @@ async fn op_wait_close(
             }
         }
     }
+}
+
+enum SubscribeRead {
+    Continue,
+    Disconnected,
+    SinkClosed,
+}
+
+fn read_subscribe_chunk(
+    reader: &tokio::net::tcp::OwnedReadHalf,
+    handle: u64,
+    read_cap: usize,
+    sink: &EventSink,
+) -> SubscribeRead {
+    let chunk_cap = read_cap.min(4096);
+    let mut buf = [0u8; 4096 + 9];
+    buf[0] = STATUS_OK;
+    buf[1..9].copy_from_slice(&handle.to_be_bytes());
+    match reader.try_read(&mut buf[9..9 + chunk_cap]) {
+        Ok(0) => SubscribeRead::Disconnected,
+        Ok(n) => {
+            if sink(&buf[..9 + n]).is_ok() {
+                SubscribeRead::Continue
+            } else {
+                SubscribeRead::SinkClosed
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => SubscribeRead::Continue,
+        Err(_) => SubscribeRead::Disconnected,
+    }
+}
+
+async fn op_subscribe(
+    sessions: &Arc<InboundSessions>,
+    account: &ResourceAccount,
+    payload: &[u8],
+    limit: usize,
+    event_sink: Option<EventSink>,
+) -> Result<HostcallResponse, HostcallError> {
+    let handle = parse_handle_arg(payload)?;
+    let Some(sink) = event_sink else {
+        return Err(failed("missing inbound TCP subscribe event sink"));
+    };
+    let Some(conn) = sessions.get_conn(handle) else {
+        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
+    };
+    if conn.is_closed() {
+        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
+    }
+    let read_cap = MAX_READ_CHUNK.min(limit.saturating_sub(9));
+    if read_cap == 0 {
+        return Err(HostcallError::PayloadTooLarge);
+    }
+    if conn.subscribed.swap(true, Ordering::AcqRel) {
+        return Err(failed("inbound TCP connection already subscribed"));
+    }
+    tokio::spawn(async move {
+        let reader = conn.read_half.lock().await;
+        let mut close_frame = [0u8; 9];
+        close_frame[0] = STATUS_DISCONNECTED;
+        close_frame[1..9].copy_from_slice(&handle.to_be_bytes());
+        loop {
+            if conn.is_closed() {
+                let _ = sink(&close_frame);
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = conn.closed_notify.notified() => {
+                    let _ = sink(&close_frame);
+                    break;
+                }
+                ready = reader.readable() => {
+                    if ready.is_err() {
+                        conn.mark_closed();
+                        let _ = sink(&close_frame);
+                        break;
+                    }
+                }
+            }
+            match read_subscribe_chunk(&reader, handle, read_cap, &sink) {
+                SubscribeRead::Continue => {}
+                SubscribeRead::Disconnected => {
+                    conn.mark_closed();
+                    let _ = sink(&close_frame);
+                    break;
+                }
+                SubscribeRead::SinkClosed => {
+                    conn.mark_closed();
+                    break;
+                }
+            }
+        }
+    });
+    status_with_handle(account, limit, STATUS_OK, handle)
 }

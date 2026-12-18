@@ -58,5 +58,5 @@ sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
 
 ## 混合 HTTP+CPU 与逐线程采样
 
-- `scripts/measure_mixed_http.py` 在固定请求到达率下对比单独运行短请求（`/inc`）与叠加后台 CPU 任务（`/cpu`）两种情况，覆盖 Wings（`examples/mixed-http.wings`）、Bun、Go、Node.js 与 BEAM，报告 p50/p99/p99.9、拒绝数、超时数与计算完成率，并支持 `--sweep-workers` 多核扫描。
+- `scripts/measure_mixed_http.py` 在固定请求到达率下对比单独运行短请求（`/inc`）与叠加后台 CPU 任务（`/cpu`）两种情况，覆盖 Wings（`examples/mixed-http.wings`，将 `/cpu` 隔离至独立 `CpuWorker` Actor，默认 `slice_steps = 4096`）、Bun、Go、Node.js 与 BEAM，报告 p50/p99/p99.9、拒绝数、超时数与计算完成率，并支持 `--sweep-workers` 多核扫描。在一次本机 Apple Silicon release 测量中（`5,000 req/s`、`workers = 2`、`cpu-iters = 500,000`），Wings 混跑 `/inc` p99 保持在 `0.273 ms`（p99.9 `0.728 ms`），同时后台 `/cpu` 吞吐达到 `703.4/s`。
 - `scripts/measure_thread_cpu.py <PID>` 采样目标进程的逐线程 CPU 时间（Linux 下同时读取 `/proc/<pid>/task` 的主动/被动上下文切换计数），用于在调整线程结构前分开归因 worker、网络与定时器线程开销。

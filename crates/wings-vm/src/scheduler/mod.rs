@@ -133,7 +133,7 @@ impl SchedulerConfig {
             max_spin: Duration::from_micros(1500),
             capacity: 64,
             requests: 64,
-            slice_steps: 64,
+            slice_steps: 4096,
             quantum: Duration::from_millis(1),
             yield_samples: 0,
             slice_samples: 0,

@@ -21,5 +21,5 @@ order: 4
 
 ## 有堆 Actor 与大载荷传递
 
-- `scheduler_heap_memory`（`examples/heap-actor-probe.wings` 对照 `examples/counter.wings`）在创建、突发激活（含 `str`、`[int]`、`map<int, str>` 状态）、清空排空、再次激活与退出阶段分别记录 `WingsAllocator` 堆增量、OS RSS/footprint、VM 配额余额与唤醒延迟。在一次本机 Apple Silicon release 测量中（1,000 个 Actor、8 轮突发），有堆 Actor 从创建时的 `1,136 B/Actor` 增至突发后的 `4,359 B/Actor`，清空状态后回落至 `3,672 B/Actor`，退出后 VM 配额完全退账为 `0`。
+- `scheduler_heap_memory`（`examples/heap-actor-probe.wings` 对照 `examples/counter.wings`）在创建、突发激活（含 `str`、`[int]`、`map<int, str>` 状态）、清空排空、再次激活与退出阶段分别记录 `WingsAllocator` 堆增量、OS RSS/footprint、VM 配额余额与唤醒延迟。在一次本机 Apple Silicon release 测量中（1,000 个 Actor、8 轮突发），有堆 Actor 从创建时的 `1,136 B/Actor` 增至突发后的 `4,359 B/Actor`，清空状态并触发空闲堆休眠收缩后回落至 `1,514 B/Actor`（回收约 83% 突发增量），退出后 VM 配额完全退账为 `0`。
 - `scheduler_payload_transfer`（`examples/string-values.wings`）分别测量 `>= 256 B` 大载荷重复投递/回显延迟、分配器增量与 JSON 编码开销，避免将内部引用共享等同于网络输出开销。

@@ -235,4 +235,78 @@ mod tests {
         drop(heap);
         assert_eq!(vm.used(), Resources::default());
     }
+
+    #[test]
+    fn expanded_heap_retriggers_hibernation_after_later_state_clear() {
+        let limits = Resources {
+            bytes: 4 << 20,
+            processes: 4,
+            messages: 32,
+            requests: 8,
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let mut heap = AotHeap::new_with_records(
+            &process,
+            64,
+            &[wings_abi::RecordSchema {
+                name: "$State".into(),
+                fields: vec![("items".into(), wings_abi::ValueType::ListRef)],
+            }],
+        )
+        .unwrap();
+        let base_cap = heap.stats().capacity;
+        let layout = heap.named_layout(0).unwrap();
+        let empty = heap
+            .heap
+            .allocate(heap.heap.layout_for_index(0), &[RecordValue::Unit])
+            .unwrap();
+        let mut list = empty;
+        for i in 0..20i64 {
+            list = heap
+                .heap
+                .allocate(
+                    heap.heap.layout_for_index(1),
+                    &[RecordValue::Int(i), RecordValue::Ref(list)],
+                )
+                .unwrap();
+        }
+        let full_state = heap
+            .heap
+            .allocate(layout, &[RecordValue::Ref(list)])
+            .unwrap();
+        heap.commit_typed(
+            wings_abi::ValueType::RecordRef(0),
+            full_state.encoded() as i64,
+        )
+        .unwrap();
+        assert!(heap.stats().capacity >= 32);
+
+        // First idle while state is still large: cannot shrink, clears hibernate_needed.
+        heap.hibernate_if_expanded();
+        let expanded_cap = heap.stats().capacity;
+        assert!(expanded_cap >= 32);
+        assert!(!heap.heap.needs_hibernation());
+
+        // Later handler clears state back to empty list: commit must re-arm hibernation.
+        let cleared_state = heap
+            .heap
+            .allocate(layout, &[RecordValue::Ref(empty)])
+            .unwrap();
+        heap.commit_typed(
+            wings_abi::ValueType::RecordRef(0),
+            cleared_state.encoded() as i64,
+        )
+        .unwrap();
+        assert!(heap.heap.needs_hibernation());
+
+        heap.hibernate_if_expanded();
+        assert!(heap.stats().capacity < expanded_cap);
+        assert!(heap.stats().capacity <= base_cap.max(4));
+        assert_eq!(heap.stats().allocated, 2);
+
+        drop(heap);
+        assert_eq!(vm.used(), Resources::default());
+    }
 }

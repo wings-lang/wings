@@ -54,6 +54,7 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
         &bind_payload("127.0.0.1:0"),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -83,6 +84,7 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
         &handle_payload(OP_ACCEPT, listener_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -90,7 +92,7 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
 
     let mut read_req = handle_payload(OP_READ, conn_handle);
     read_req.extend_from_slice(&1024u32.to_be_bytes());
-    let read_resp = execute_op(&sessions, &actor, &read_req, 65536, sockets.clone())
+    let read_resp = execute_op(&sessions, &actor, &read_req, 65536, sockets.clone(), None)
         .await
         .unwrap();
     assert_eq!(read_resp.as_slice()[0], STATUS_OK);
@@ -102,7 +104,7 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
 
     let mut write_req = handle_payload(OP_WRITE, conn_handle);
     write_req.extend_from_slice(b"hello");
-    let write_resp = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone())
+    let write_resp = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone(), None)
         .await
         .unwrap();
     assert_eq!(write_resp.as_slice()[0], STATUS_OK);
@@ -110,7 +112,7 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
     client_task.await.unwrap();
 
     // Peer closed -> READ reports STATUS_DISCONNECTED.
-    let eof_resp = execute_op(&sessions, &actor, &read_req, 65536, sockets.clone())
+    let eof_resp = execute_op(&sessions, &actor, &read_req, 65536, sockets.clone(), None)
         .await
         .unwrap();
     assert_eq!(eof_resp.as_slice()[0], STATUS_DISCONNECTED);
@@ -122,12 +124,13 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
         &handle_payload(OP_CLOSE_CONN, conn_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
     assert_eq!(close_resp.as_slice()[0], STATUS_OK);
 
-    let stale_write = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone())
+    let stale_write = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone(), None)
         .await
         .unwrap();
     assert_eq!(stale_write.as_slice()[0], STATUS_DISCONNECTED);
@@ -138,6 +141,7 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
         &handle_payload(OP_CLOSE_LISTENER, listener_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -170,6 +174,7 @@ async fn wait_close_notifies_on_peer_disconnect_and_drop_refunds_quota() {
         &bind_payload("127.0.0.1:0"),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -190,6 +195,7 @@ async fn wait_close_notifies_on_peer_disconnect_and_drop_refunds_quota() {
         &handle_payload(OP_ACCEPT, listener_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -201,6 +207,7 @@ async fn wait_close_notifies_on_peer_disconnect_and_drop_refunds_quota() {
         &handle_payload(OP_WAIT_CLOSE, conn_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -230,6 +237,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         &bind_payload("127.0.0.1:0"),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -258,6 +266,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         &handle_payload(OP_ACCEPT, listener_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -268,7 +277,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
     write_req.extend_from_slice(&[b'x'; 16384]);
     let mut saw_backpressure = false;
     for _ in 0..256 {
-        let wr = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone())
+        let wr = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone(), None)
             .await
             .unwrap();
         if wr.as_slice()[0] == STATUS_WOULD_BLOCK {
@@ -288,7 +297,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
     let actor_bg = actor.clone();
     let sockets_bg = sockets.clone();
     let waiter = tokio::spawn(async move {
-        execute_op(&sessions_bg, &actor_bg, &wait_req, 65536, sockets_bg)
+        execute_op(&sessions_bg, &actor_bg, &wait_req, 65536, sockets_bg, None)
             .await
             .unwrap()
     });
@@ -305,6 +314,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         &handle_payload(OP_CLOSE_CONN, conn_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -314,6 +324,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         &handle_payload(OP_CLOSE_LISTENER, listener_handle),
         65536,
         sockets.clone(),
+        None,
     )
     .await
     .unwrap();
@@ -322,6 +333,128 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         .unwrap()
         .unwrap();
     drop((resp, accept_resp, writable));
+    drop(sessions);
+    assert_eq!(sockets.available_permits(), 16);
+    assert_eq!(vm.used(), baseline);
+}
+
+#[tokio::test]
+async fn subscribe_pushes_reads_and_disconnect_and_rejects_duplicate() {
+    let (vm, actor) = accounts();
+    let baseline = vm.used();
+    let (sessions, sockets) = sessions();
+
+    let resp = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let listener_handle = u64::from_be_bytes(resp.as_slice()[0..8].try_into().unwrap());
+    let port = u16::from_be_bytes(resp.as_slice()[8..10].try_into().unwrap());
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let sink: EventSink =
+        Arc::new(move |frame: &[u8]| tx.send(frame.to_vec()).map_err(|_| "closed".to_string()));
+
+    let client = tokio::spawn(async move {
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
+        stream.write_all(b"ping-1").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(stream);
+    });
+
+    let accept_resp = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_ACCEPT, listener_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let conn_handle = u64::from_be_bytes(accept_resp.as_slice().try_into().unwrap());
+
+    let mut sub_req = handle_payload(OP_SUBSCRIBE, conn_handle);
+    sub_req.extend_from_slice(b"on_tcp_event");
+    let sub_resp = execute_op(
+        &sessions,
+        &actor,
+        &sub_req,
+        65536,
+        sockets.clone(),
+        Some(sink.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sub_resp.as_slice()[0], STATUS_OK);
+    assert_eq!(
+        u64::from_be_bytes(sub_resp.as_slice()[1..9].try_into().unwrap()),
+        conn_handle
+    );
+
+    // Duplicate subscription on the same connection must be rejected.
+    let dup_err = execute_op(
+        &sessions,
+        &actor,
+        &sub_req,
+        65536,
+        sockets.clone(),
+        Some(sink),
+    )
+    .await;
+    assert!(dup_err.is_err());
+
+    let mut received = Vec::new();
+    let mut saw_disconnect = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !saw_disconnect {
+        let frame = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            u64::from_be_bytes(frame[1..9].try_into().unwrap()),
+            conn_handle
+        );
+        if frame[0] == STATUS_OK {
+            received.extend_from_slice(&frame[9..]);
+        } else {
+            assert_eq!(frame[0], STATUS_DISCONNECTED);
+            saw_disconnect = true;
+        }
+    }
+    assert_eq!(received, b"ping-1");
+    client.await.unwrap();
+
+    let _ = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_CLOSE_CONN, conn_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let _ = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_CLOSE_LISTENER, listener_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    drop((resp, accept_resp, sub_resp));
     drop(sessions);
     assert_eq!(sockets.available_permits(), 16);
     assert_eq!(vm.used(), baseline);

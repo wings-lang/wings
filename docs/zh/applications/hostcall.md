@@ -102,8 +102,9 @@ actor Calculator {
 - `4`（写）：8 字节连接句柄 + 待写字节；返回 1 字节状态（`0` 正常、`1` 已断开、`2` 写队列满/背压）+ 8 字节句柄。
 - `5`（等待可写）/ `6`（等待断开）：8 字节连接句柄；在写队列回落到低水位或对端断开时通知所属 Actor。
 - `7`（关闭连接）/ `8`（关闭监听器）：8 字节句柄；释放资源并递增槽位代次，防止旧句柄写入复用后的连接槽。
+- `9`（事件订阅）：8 字节连接句柄 + UTF-8 单向处理器名（`on handler(frame: bytes)`）。提交后立即返回 `[0, handle]` 并释放请求表槽位，由后台轻量读取任务持续将可读数据（`[0, handle, data...]`）与断开事件（`[1, handle]`）直接推入目标 Actor 邮箱，使长连接事件监听不再受调度器 16,384 请求槽上限约束。
 
-`examples/http-sse-server.wings`（`scripts/verify_http_sse.py`）与 `examples/ws-echo-server.wings`（`scripts/verify_ws.py`）展示了完全在 Wings 中基于 `io.tcp.listen` 实现真实 HTTP 状态码/响应头、SSE 广播退订与 WebSocket 双向帧编解码。
+`examples/http-sse-server.wings`（`scripts/verify_http_sse.py`）与 `examples/ws-echo-server.wings`（`scripts/verify_ws.py`）展示了完全在 Wings 中基于 `io.tcp.listen` 实现真实 HTTP 状态码/响应头、无请求槽占用的 SSE 广播退订与 WebSocket 双向帧编解码。
 
 ## 本地日志：`io.journal`
 

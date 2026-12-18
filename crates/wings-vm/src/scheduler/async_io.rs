@@ -24,7 +24,7 @@ impl Shared {
         timeout: Duration,
         max_steps: u64,
     ) -> Result<i64, crate::HostcallError> {
-        let (account, grant, cancellation, handler_id) = {
+        let (account, grant, cancellation, handler_id, event_handler) = {
             let state = self.lock();
             if state.closed {
                 return Err(crate::HostcallError::Cancelled);
@@ -51,11 +51,46 @@ impl Shared {
                     "async I/O callback must be a completion handler accepting (req, int, bytes) without context".into(),
                 ));
             }
+            let event_handler = if capability == crate::TCP_LISTEN_CAPABILITY
+                && payload.first() == Some(&crate::tcp_listen::OP_SUBSCRIBE)
+            {
+                let raw_name = payload.get(9..).filter(|s| !s.is_empty()).ok_or_else(|| {
+                    crate::HostcallError::ExecutionFailed(
+                        "missing inbound TCP subscribe handler name".into(),
+                    )
+                })?;
+                let name = std::str::from_utf8(raw_name).map_err(|_| {
+                    crate::HostcallError::ExecutionFailed(
+                        "invalid UTF-8 in inbound TCP subscribe handler name".into(),
+                    )
+                })?;
+                let target = actor.module().handler(name).map_err(|_| {
+                    crate::HostcallError::ExecutionFailed(format!(
+                        "unknown inbound TCP subscribe handler '{name}'"
+                    ))
+                })?;
+                let schema = target.schema();
+                if schema.is_system()
+                    || schema.reply.is_some()
+                    || !matches!(
+                        schema.parameters.as_slice(),
+                        [(_, wings_abi::ValueType::BytesRef)]
+                    )
+                {
+                    return Err(crate::HostcallError::ExecutionFailed(
+                        "inbound TCP subscribe handler must be a one-way handler accepting a single bytes parameter".into(),
+                    ));
+                }
+                Some(target)
+            } else {
+                None
+            };
             (
                 actor.account().clone(),
                 actor.capability_grant.clone(),
                 actor.mailbox.inner.cancellation_token(),
                 handler_id,
+                event_handler,
             )
         };
 
@@ -84,8 +119,21 @@ impl Shared {
                 .tcp_listen
                 .as_ref()
                 .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
+            let sink = event_handler.map(|target| -> crate::async_driver::EventSink {
+                let shared = Arc::clone(self);
+                Arc::new(move |frame: &[u8]| {
+                    SchedulerHandle::new(Arc::clone(&shared)).send_values(
+                        pid,
+                        &target,
+                        &[MessageValue::Bytes(frame)],
+                        max_steps,
+                    )
+                })
+            });
             Some(envelope::IoCancel::Tcp(
-                sessions.clone().prepare(&account, payload)?,
+                sessions
+                    .clone()
+                    .prepare_with_sink(&account, payload, sink)?,
             ))
         } else {
             grant
