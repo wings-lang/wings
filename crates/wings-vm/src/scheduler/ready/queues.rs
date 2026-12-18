@@ -284,6 +284,7 @@ impl RunQueues {
         &self,
         slot_index: usize,
         last_worker: Option<usize>,
+        hysteresis: bool,
     ) -> usize {
         let workers = self.queues.len();
         if workers <= 1 {
@@ -320,13 +321,14 @@ impl RunQueues {
         }
         let mut best = preferred;
         let mut best_load = self.queues[preferred].load();
+        let margin = usize::from(hysteresis);
         for offset in 1..workers {
             let candidate = (preferred + offset) % workers;
             let load = self.queues[candidate].load();
             if load == 0 {
                 return candidate;
             }
-            if load < best_load {
+            if load + margin < best_load {
                 best = candidate;
                 best_load = load;
             }
@@ -454,7 +456,8 @@ impl RunQueues {
         let slot_index = mailbox.inner.pid.slot as usize;
         let worker = match source {
             WakeSource::Request(Some(origin)) => origin,
-            _ => self.select_worker(slot_index, last_worker),
+            WakeSource::Request(None) => self.select_worker(slot_index, last_worker, false),
+            _ => self.select_worker(slot_index, last_worker, true),
         };
         match source {
             WakeSource::Worker(origin) if origin == worker => {
@@ -486,7 +489,7 @@ impl RunQueues {
         let last_worker = exec.last_worker();
         let slot_index = mailbox.inner.pid.slot as usize;
         drop(exec);
-        let worker = self.select_worker(slot_index, last_worker);
+        let worker = self.select_worker(slot_index, last_worker, true);
         self.push_deferred(worker, mailbox)
     }
 
@@ -512,7 +515,7 @@ impl RunQueues {
         let last_worker = exec.last_worker();
         let slot_index = mailbox.inner.pid.slot as usize;
         drop(exec);
-        let worker = self.select_worker(slot_index, last_worker);
+        let worker = self.select_worker(slot_index, last_worker, true);
         self.push_deferred(worker, mailbox)
     }
 

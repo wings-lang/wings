@@ -10,9 +10,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use wings_vm::{
-    ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig, WingsAllocator,
+    ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig,
+    SchedulerContentionMetrics, SchedulerLockMetrics, WingsAllocator,
 };
 
 #[global_allocator]
@@ -32,6 +33,27 @@ struct Sample {
     send_rate: f64,
     migrations: u64,
     latencies: Vec<u64>,
+    lock_stats: Option<Value>,
+}
+
+fn lock_metrics_json(value: SchedulerLockMetrics) -> Value {
+    json!({
+        "acquisitions": value.acquisitions,
+        "wait_ns": value.wait_ns,
+        "held_ns": value.held_ns,
+        "max_wait_ns": value.max_wait_ns,
+        "max_held_ns": value.max_held_ns,
+    })
+}
+
+fn contention_json(value: SchedulerContentionMetrics) -> Value {
+    json!({
+        "contended": value.contended_acquisitions,
+        "failed": value.failed_attempts,
+        "yields": value.yield_calls,
+        "wait_ns": value.wait_ns,
+        "max_wait_ns": value.max_wait_ns,
+    })
 }
 
 fn one_run(
@@ -41,6 +63,7 @@ fn one_run(
     per_actor: usize,
     producers: usize,
     mode: &str,
+    observe_locks: bool,
 ) -> Result<Sample, String> {
     let vm = ResourceAccount::vm(limits(actors as u64));
     let module = unsafe { ScalarModule::load_accounted(directory, &vm) }?;
@@ -51,6 +74,7 @@ fn one_run(
             workers,
             capacity: actors + 4,
             requests: 64,
+            lock_statistics: observe_locks,
             ..SchedulerConfig::default()
         },
     )?;
@@ -144,7 +168,35 @@ fn one_run(
     for pid in pids {
         migrations += handle.snapshot(pid)?.migrations;
     }
-    drop((handle, scheduler, set, get, module, tenant));
+    drop(scheduler);
+    let lock_stats = if observe_locks {
+        let mut rows = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            if let Some(value) = handle.lock_statistics(worker)? {
+                rows.push(json!({
+                    "worker": worker,
+                    "claim": lock_metrics_json(value.claim),
+                    "start": lock_metrics_json(value.start),
+                    "snapshot": lock_metrics_json(value.snapshot),
+                    "finish": lock_metrics_json(value.finish),
+                    "worker_cpu_ns": match value.worker_cpu {
+                        wings_vm::SchedulerWorkerCpu::Nanoseconds(ns) => Some(ns),
+                        _ => None,
+                    },
+                }));
+            }
+        }
+        let contention = handle.contention_statistics().map(|c| {
+            json!({
+                "fast_slot": contention_json(c.fast_slot),
+                "mailbox": contention_json(c.mailbox),
+            })
+        });
+        Some(json!({"workers": rows, "contention": contention}))
+    } else {
+        None
+    };
+    drop((handle, set, get, module, tenant));
     if vm.used() != Resources::default() {
         return Err("throughput probe resource leak".into());
     }
@@ -154,14 +206,23 @@ fn one_run(
         send_rate: messages / sent,
         migrations,
         latencies,
+        lock_stats,
     })
 }
 
 fn main() {
-    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let mut observe_locks = false;
+    let mut arguments = Vec::new();
+    for arg in std::env::args().skip(1) {
+        if arg == "--observe-locks" {
+            observe_locks = true;
+        } else {
+            arguments.push(arg);
+        }
+    }
     if !(2..=8).contains(&arguments.len()) || arguments[0] != "--trusted" {
         eprintln!(
-            "usage: scheduler_throughput --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|mixed]"
+            "usage: scheduler_throughput [--observe-locks] --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|mixed]"
         );
         std::process::exit(2);
     }
@@ -189,6 +250,7 @@ fn main() {
     let mut send_rates = Vec::new();
     let mut migrations = Vec::new();
     let mut beats = Vec::new();
+    let mut last_locks = None;
     for _ in 0..reps {
         match one_run(
             Path::new(&arguments[1]),
@@ -197,12 +259,14 @@ fn main() {
             per_actor,
             producers,
             mode,
+            observe_locks,
         ) {
             Ok(sample) => {
                 rates.push(sample.rate);
                 send_rates.push(sample.send_rate);
                 migrations.push(sample.migrations);
                 beats.extend(sample.latencies);
+                last_locks = sample.lock_stats;
             }
             Err(error) => {
                 eprintln!("{error}");
@@ -214,12 +278,16 @@ fn main() {
     send_rates.sort_by(f64::total_cmp);
     migrations.sort_unstable();
     beats.sort_unstable();
-    println!(
-        "{}",
-        json!({"workers": workers, "producers": producers, "actors": actors, "per_actor": per_actor,
-        "mode": mode, "heartbeat_samples": beats.len(), "heartbeat_p99_ns": beats.get(beats.len() * 99 / 100),
+    let mut report = json!({
+        "workers": workers, "producers": producers, "actors": actors, "per_actor": per_actor,
+        "mode": mode, "heartbeat_samples": beats.len(),
+        "heartbeat_p99_ns": beats.get(beats.len() * 99 / 100),
         "send_per_second_median": send_rates[reps / 2], "migrations_median": migrations[reps / 2],
         "reps": reps, "messages_per_second_median": rates[rates.len() / 2],
-        "min": rates[0], "max": rates[rates.len() - 1]})
-    );
+        "min": rates[0], "max": rates[rates.len() - 1],
+    });
+    if let Some(locks) = last_locks {
+        report["lock_statistics"] = locks;
+    }
+    println!("{report}");
 }

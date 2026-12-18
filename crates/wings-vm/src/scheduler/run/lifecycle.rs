@@ -243,10 +243,7 @@ pub(super) fn finish(
     )
 }
 
-/// Idle-transition housekeeping: when a completed actor drains its mailbox
-/// and is not re-enqueued, release the retained execution snapshot (the
-/// `Box` would otherwise stay resident for the actor's entire lifetime).
-/// A no-op for busy actors and stopping/retired mailboxes.
+/// Releases the retained execution snapshot once an actor drains its mailbox.
 pub(super) fn hibernate_idle_actor(mailbox: &SharedMailbox) {
     let mut exec = mailbox.exec_lock();
     if exec.owner().is_none() && !exec.retired() && mailbox.owner_is_empty() {
@@ -254,10 +251,7 @@ pub(super) fn hibernate_idle_actor(mailbox: &SharedMailbox) {
     }
 }
 
-/// Commits one completed message and releases ownership. On the healthy
-/// non-Language-reply path, ownership release and re-enqueue stay on the
-/// per-actor `exec_lock` and per-worker `RunQueues` without touching the
-/// global `Mutex<State>`.
+/// Commits one completed message and releases ownership off global `Mutex<State>` when healthy.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish_process(
     shared: &Arc<Shared>,
@@ -329,7 +323,11 @@ pub(super) fn finish_process(
                     exec.set_queued(true);
                     let last_worker = exec.last_worker();
                     let slot_index = pid.slot as usize;
-                    Some(shared.run_queues.select_worker(slot_index, last_worker))
+                    Some(
+                        shared
+                            .run_queues
+                            .select_worker(slot_index, last_worker, true),
+                    )
                 } else {
                     None
                 };
