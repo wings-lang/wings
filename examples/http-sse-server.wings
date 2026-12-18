@@ -1,195 +1,292 @@
-actor HttpSseServer {
-  state listener: int = 0
-  state port: int = 0
+struct ShardStats {
+  subs: int,
+  writes: int,
+  disconnects: int,
+  backpressure: int,
+  errors: int
+}
+
+pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
+  state owner = parent
+  state shard = index
+  state listener = 0
   state subscribers: map<int, int> = #{}
-  state paused: map<int, int> = #{}
-  state events_sent: int = 0
-  state disconnects: int = 0
-  state backpressures: int = 0
-  state req_count: int = 0
+  state pending: map<int, int> = #{}
+  state frame = b""
+  state inflight = 0
+  state totals = ShardStats { subs: 0, writes: 0, disconnects: 0, backpressure: 0, errors: 0 }
 
-  fn bind_payload(addr: str) -> bytes {
-    let raw = addr.bytes()
-    bytes::fill(9, 0).set(0, 1).set_i64(1, raw.len()) + raw
+  fn command(op: int, handle: int) -> bytes {
+    bytes::fill(9, 0).set(0, op).set_i64(1, handle)
   }
 
-  fn handle_payload(op: int, h: int) -> bytes {
-    bytes::fill(9, 0).set(0, op).set_i64(1, h)
-  }
-
-  fn write_payload(h: int, data: bytes) -> bytes {
-    bytes::fill(9, 0).set(0, 4).set_i64(1, h) + data
-  }
-
-  fn subscribe_payload(h: int, handler: str) -> bytes {
-    bytes::fill(9, 0).set(0, 9).set_i64(1, h) + handler.bytes()
-  }
-
-  fn bytes_starts_with(buf: bytes, prefix: bytes) -> bool {
-    if buf.len() < prefix.len() {
-      return false
-    }
-    var i = 0
-    while i < prefix.len() {
-      if buf.at(i) != prefix.at(i) {
-        return false
-      }
-      i = i + 1
+  fn starts_with(buf: bytes, prefix: bytes) -> bool {
+    if buf.len() < prefix.len() { return false }
+    var offset = 0
+    while offset < prefix.len() {
+      if buf.at(offset) != prefix.at(offset) { return false }
+      offset += 1
     }
     true
   }
 
-  on start(addr: str) {
-    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5000, then: on_bound)
+  fn add(prev: ShardStats, writes: int, closed: int, blocked: int, errors: int) -> ShardStats {
+    ShardStats {
+      subs: 0, writes: prev.writes + writes, disconnects: prev.disconnects + closed,
+      backpressure: prev.backpressure + blocked, errors: prev.errors + errors
+    }
   }
 
-  on drop_sub(conn: int) {
+  on start(addr: str) {
+    let raw = addr.bytes()
+    let _ = hostcall_async("io.tcp.listen", command(1, raw.len()) + raw, 5s, then: bound)
+  }
+
+  on reply bound(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => {
+        listener = body.i64_at(0)
+        owner.tell(register_port(shard, body.at(8) * 256 + body.at(9)))
+        let _ = hostcall_async("io.tcp.listen", command(2, listener), 30s, then: accepted)
+      },
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+  }
+
+  on reply accepted(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => {
+        let _ = hostcall_async("io.tcp.listen", command(3, body.i64_at(0)), 5s, then: request_read)
+      },
+      Reply::Timeout => {},
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+    if listener != 0 {
+      let _ = hostcall_async("io.tcp.listen", command(2, listener), 30s, then: accepted)
+    }
+  }
+
+  on reply request_read(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => {
+        let conn = body.i64_at(1)
+        if body.at(0) != 0 {
+          let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
+          return
+        }
+        let raw = body.slice(9, body.len() - 9)
+        if starts_with(raw, b"GET /events ") {
+          let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
+          subscribers = subscribers.set(conn, 1)
+          let _ = hostcall_async("io.tcp.listen", command(4, conn) + header, 5s, then: opened)
+        } else {
+          let response = if starts_with(raw, b"GET /health ") {
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+          } else {
+            b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+          }
+          let _ = hostcall_async("io.tcp.listen", command(4, conn) + response, 5s, then: responded)
+        }
+      },
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+  }
+
+  on reply responded(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => {
+        let _ = hostcall_async("io.tcp.listen", command(7, body.i64_at(1)), 5s, then: closed)
+      },
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+  }
+
+  on reply opened(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => {
+        let conn = body.i64_at(1)
+        if body.at(0) == 0 {
+          let _ = hostcall_async("io.tcp.listen", command(9, conn) + b"tcp_event", 5s, then: subscribed)
+        } else {
+          self.tell(remove(conn))
+        }
+      },
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+  }
+
+  on reply subscribed(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => { if body.at(0) != 0 { self.tell(remove(body.i64_at(1))) } },
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+  }
+
+  on tcp_event(body: bytes) {
+    if body.at(0) == 1 {
+      let conn = body.i64_at(1)
+      if subscribers.contains(conn) {
+        subscribers = subscribers.remove(conn)
+        pending = pending.remove(conn)
+        totals = add(totals, 0, 1, 0, 0)
+      }
+    }
+  }
+
+  on remove(conn: int) {
     if subscribers.contains(conn) {
       subscribers = subscribers.remove(conn)
-      paused = paused.remove(conn)
-      disconnects = disconnects + 1
-      let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
+      pending = pending.remove(conn)
+      totals = add(totals, 0, 1, 0, 0)
+      let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
     }
   }
 
-  on reply on_bound(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 10 {
-          listener = body.i64_at(0)
-          port = body.at(8) * 256 + body.at(9)
-          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
-        }
-      },
-      _ => {}
+  on publish(data: bytes) {
+    pending = subscribers
+    frame = data
+    self.tell(drain())
+  }
+
+  on drain {
+    if inflight != 0 { return }
+    for (conn, _) in pending {
+      if inflight == 8 { break }
+      pending = pending.remove(conn)
+      inflight += 1
+      let _ = hostcall_async("io.tcp.listen", command(4, conn) + frame, 5s, then: written)
+    }
+    if inflight == 0 {
+      frame = b""
+      owner.tell(finished(shard))
     }
   }
 
-  on reply on_accept(id: req, res: Reply<bytes>) {
-    match res {
+  on reply written(id: req, result: Reply<bytes>) {
+    match result {
       Reply::Ok(body) => {
-        if body.len() >= 8 {
-          let conn = body.i64_at(0)
-          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 5000, then: on_req_read)
+        let conn = body.i64_at(1)
+        if body.at(0) == 2 {
+          totals = add(totals, 0, 0, 1, 0)
+          let _ = hostcall_async("io.tcp.listen", command(5, conn), 10s, then: writable)
+          return
         }
-        if listener != 0 {
-          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+        if body.at(0) == 0 {
+          totals = add(totals, 1, 0, 0, 0)
+        } else {
+          self.tell(remove(conn))
         }
       },
-      Reply::Timeout => {
-        if listener != 0 {
-          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+    inflight -= 1
+    if inflight == 0 { self.tell(drain()) }
+  }
+
+  on reply writable(id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(body) => {
+        let conn = body.i64_at(1)
+        if body.at(0) == 0 && subscribers.contains(conn) {
+          pending = pending.set(conn, 1)
+        } else {
+          self.tell(remove(conn))
         }
       },
-      _ => {}
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+    inflight -= 1
+    if inflight == 0 { self.tell(drain()) }
+  }
+
+  on report {
+    owner.tell(update(shard, subscribers.len(), totals))
+  }
+
+  on reply closed(id: req, result: Reply<bytes>) {}
+
+  on stop_server {
+    if listener != 0 {
+      let _ = hostcall_async("io.tcp.listen", command(8, listener), 5s, then: closed)
+      listener = 0
+    }
+  }
+}
+
+actor HttpSseServer {
+  state shards: map<int, pid<SseShard>> = #{}
+  state ports: map<int, int> = #{}
+  state summaries: map<int, ShardStats> = #{}
+  state remaining: map<int, pid<SseShard>> = #{}
+  state active = 0
+  state current = b""
+  state seq = 0
+
+  on start_shards(count: int, addr: str) -> int {
+    var index = 0
+    while index < count {
+      if !shards.contains(index) {
+        let child = spawn SseShard(self, index)
+        shards = shards.set(index, child)
+        child.tell(start(addr))
+      }
+      index += 1
+    }
+    shards.len()
+  }
+
+  on register_port(index: int, port: int) { ports = ports.set(index, port) }
+  on shard_port(index: int) -> int { ports.get(index) ?? 0 }
+  on finished(index: int) {
+    active -= 1
+    if active == 0 {
+      if remaining.len() == 0 { current = b"" }
+      else { self.tell(publish_batch()) }
     }
   }
 
-  on reply on_req_read(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 9 && body.at(0) == 0 {
-          let conn = body.i64_at(1)
-          let raw = body.slice(9, body.len() - 9)
-          req_count = req_count + 1
-          if bytes_starts_with(raw, b"GET /events ") {
-            let hdr = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
-            subscribers = subscribers.set(conn, 1)
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, hdr), 5000, then: on_write_done)
-            let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_tcp_event"), 5000, then: on_subscribed)
-          } else if bytes_starts_with(raw, b"GET /health ") {
-            let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_oneshot_write)
-          } else {
-            let resp = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_oneshot_write)
-          }
-        }
-      },
-      _ => {}
+  on publish_batch {
+    for (index, child) in remaining {
+      if active == 8 { break }
+      remaining = remaining.remove(index)
+      active += 1
+      child.tell(publish(current))
     }
   }
 
   on broadcast(msg: str) -> int {
-    let frame = f"data: {msg}\n\n".bytes()
-    var sent = 0
-    for (conn, _) in subscribers {
-      if !paused.contains(conn) {
-        let _ = hostcall_async("io.tcp.listen", write_payload(conn, frame), 5000, then: on_write_done)
-        sent = sent + 1
-      }
-    }
-    events_sent = events_sent + sent
-    sent
+    if current.len() != 0 || shards.len() == 0 { return 0 }
+    seq += 1
+    current = f"id: {seq}\ndata: {msg}\n\n".bytes()
+    remaining = shards
+    self.tell(publish_batch())
+    seq
   }
 
-  on reply on_write_done(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 9 {
-          let status = body.at(0)
-          let conn = body.i64_at(1)
-          if status == 1 {
-            self.tell(drop_sub(conn))
-          } else if status == 2 {
-            backpressures = backpressures + 1
-            paused = paused.set(conn, 1)
-            let _ = hostcall_async("io.tcp.listen", handle_payload(5, conn), 10000, then: on_writable)
-          }
-        }
-      },
-      _ => {}
-    }
+  on update(index: int, subs: int, totals: ShardStats) {
+    summaries = summaries.set(index, ShardStats {
+      subs: subs, writes: totals.writes, disconnects: totals.disconnects,
+      backpressure: totals.backpressure, errors: totals.errors
+    })
   }
 
-  on reply on_writable(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 9 {
-          let status = body.at(0)
-          let conn = body.i64_at(1)
-          if status == 0 {
-            paused = paused.remove(conn)
-          } else {
-            self.tell(drop_sub(conn))
-          }
-        }
-      },
-      _ => {}
-    }
-  }
-
-  on reply on_oneshot_write(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 9 {
-          let conn = body.i64_at(1)
-          let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
-        }
-      },
-      _ => {}
-    }
-  }
-
-  on on_tcp_event(frame: bytes) {
-    if frame.len() >= 9 && frame.at(0) == 1 {
-      let conn = frame.i64_at(1)
-      self.tell(drop_sub(conn))
-    }
-  }
-
-  on reply on_subscribed(id: req, res: Reply<bytes>) {}
-
-  on reply on_closed(id: req, res: Reply<bytes>) {}
-
-  on stop_server {
-    if listener != 0 {
-      let _ = hostcall_async("io.tcp.listen", handle_payload(8, listener), 5000, then: on_closed)
-      listener = 0
-    }
-  }
+  on sync_shards { for (_, child) in shards { child.tell(report()) } }
 
   on stats -> [int] {
-    [port, subscribers.len(), events_sent, disconnects, backpressures, req_count]
+    var subs = 0
+    var writes = 0
+    var disc = 0
+    var bp = 0
+    var errors = 0
+    for (_, counts) in summaries {
+      subs += counts.subs
+      writes += counts.writes
+      disc += counts.disconnects
+      bp += counts.backpressure
+      errors += counts.errors
+    }
+    [ports.len(), subs, writes, disc, bp, errors, active + remaining.len(), summaries.len(), seq]
   }
+
+  on stop_server { for (_, child) in shards { child.tell(stop_server()) } }
 }

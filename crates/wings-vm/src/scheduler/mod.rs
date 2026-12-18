@@ -114,6 +114,8 @@ pub struct SchedulerConfig {
     pub max_timers: usize,
     /// Scheduler-wide ceiling for live `monitor` entries.
     pub max_monitors: usize,
+    /// Scheduler-wide socket limit for `io.tcp.listen`, including listeners.
+    pub inbound_max_sockets: usize,
     /// Opt-in diagnostic tracing for selected external requests. Disabled by
     /// default and never used by the normal benchmark measurement path.
     pub request_trace: Option<crate::RequestTraceConfig>,
@@ -141,6 +143,7 @@ impl SchedulerConfig {
             lock_statistics_sample_stride: 1,
             max_timers: 1024,
             max_monitors: 1024,
+            inbound_max_sockets: crate::async_driver::DEFAULT_INBOUND_MAX_SOCKETS,
             request_trace: None,
         }
     }
@@ -507,7 +510,10 @@ impl Scheduler {
                 .clock
                 .map_or_else(crate::HostCapabilityRegistry::new, |create| create()),
             async_driver: crate::async_driver::AsyncDriver::configured(
-                crate::AsyncDriverConfig::default(),
+                crate::AsyncDriverConfig {
+                    inbound_max_sockets: config.inbound_max_sockets,
+                    ..crate::AsyncDriverConfig::default()
+                },
                 config.drivers.network,
                 config.drivers.inbound,
             ),

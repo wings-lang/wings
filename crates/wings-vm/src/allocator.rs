@@ -10,6 +10,12 @@ pub struct NativeAllocatorStats {
     pub peak_usable_bytes: u64,
     pub limit_bytes: u64,
     pub rejected_allocations: u64,
+    #[cfg(feature = "transfer-probe")]
+    pub total_allocations: u64,
+    #[cfg(feature = "transfer-probe")]
+    pub total_allocated_bytes: u64,
+    #[cfg(feature = "transfer-probe")]
+    pub payload_copy_bytes: u64,
 }
 
 /// Global Rust heap ledger and optional hard-ceiling enforcement wrapper over [`System`].
@@ -110,6 +116,12 @@ struct GlobalCounters {
     usable: AtomicI64,
     peak_usable: AtomicU64,
     rejected: AtomicU64,
+    #[cfg(feature = "transfer-probe")]
+    total_allocations: AtomicU64,
+    #[cfg(feature = "transfer-probe")]
+    total_allocated_bytes: AtomicU64,
+    #[cfg(feature = "transfer-probe")]
+    payload_copy_bytes: AtomicU64,
 }
 
 static ACTIVE_LIMIT: LimitLine = LimitLine(AtomicU64::new(0));
@@ -118,7 +130,30 @@ static ACTIVE_COUNTERS: GlobalCounters = GlobalCounters {
     usable: AtomicI64::new(0),
     peak_usable: AtomicU64::new(0),
     rejected: AtomicU64::new(0),
+    #[cfg(feature = "transfer-probe")]
+    total_allocations: AtomicU64::new(0),
+    #[cfg(feature = "transfer-probe")]
+    total_allocated_bytes: AtomicU64::new(0),
+    #[cfg(feature = "transfer-probe")]
+    payload_copy_bytes: AtomicU64::new(0),
 };
+
+#[cfg(feature = "transfer-probe")]
+fn record_allocation(bytes: u64) {
+    ACTIVE_COUNTERS
+        .total_allocations
+        .fetch_add(1, Ordering::Relaxed);
+    ACTIVE_COUNTERS
+        .total_allocated_bytes
+        .fetch_add(bytes, Ordering::Relaxed);
+}
+
+#[cfg(feature = "transfer-probe")]
+pub(crate) fn record_payload_copy(bytes: usize) {
+    ACTIVE_COUNTERS
+        .payload_copy_bytes
+        .fetch_add(bytes as u64, Ordering::Relaxed);
+}
 
 // Deltas are accumulated per thread and flushed in batches so `alloc`/`dealloc`
 // on the hot path pays zero global RMWs. The global ledger lags by at most
@@ -130,6 +165,13 @@ const FLUSH_AT: i64 = 1 << 16;
 struct ActivePending {
     requested: i64,
     usable: i64,
+}
+
+impl ActivePending {
+    const ZERO: Self = Self {
+        requested: 0,
+        usable: 0,
+    };
 }
 
 struct ActiveLedger {
@@ -145,10 +187,7 @@ impl Drop for ActiveLedger {
 thread_local! {
     static ACTIVE_LEDGER: ActiveLedger = const {
         ActiveLedger {
-            pending: Cell::new(ActivePending {
-                requested: 0,
-                usable: 0,
-            }),
+            pending: Cell::new(ActivePending::ZERO),
         }
     };
 }
@@ -193,10 +232,7 @@ fn active_add(req_delta: i64, usable_delta: i64) {
             || pending.requested.unsigned_abs() >= FLUSH_AT as u64
         {
             flush_active(pending);
-            pending = ActivePending {
-                requested: 0,
-                usable: 0,
-            };
+            pending = ActivePending::ZERO;
         }
         ledger.pending.set(pending);
     });
@@ -214,10 +250,7 @@ fn active_sync() {
     let _ = ACTIVE_LEDGER.try_with(|ledger| {
         let pending = ledger.pending.get();
         flush_active(pending);
-        ledger.pending.set(ActivePending {
-            requested: 0,
-            usable: 0,
-        });
+        ledger.pending.set(ActivePending::ZERO);
     });
 }
 
@@ -276,6 +309,14 @@ pub fn global_allocator_stats() -> NativeAllocatorStats {
         peak_usable_bytes: ACTIVE_COUNTERS.peak_usable.load(Ordering::Acquire),
         limit_bytes: ACTIVE_LIMIT.0.load(Ordering::Acquire),
         rejected_allocations: ACTIVE_COUNTERS.rejected.load(Ordering::Acquire),
+        #[cfg(feature = "transfer-probe")]
+        total_allocations: ACTIVE_COUNTERS.total_allocations.load(Ordering::Acquire),
+        #[cfg(feature = "transfer-probe")]
+        total_allocated_bytes: ACTIVE_COUNTERS
+            .total_allocated_bytes
+            .load(Ordering::Acquire),
+        #[cfg(feature = "transfer-probe")]
+        payload_copy_bytes: ACTIVE_COUNTERS.payload_copy_bytes.load(Ordering::Acquire),
     }
 }
 
@@ -354,6 +395,8 @@ unsafe impl GlobalAlloc for WingsAllocator {
                 self.adjust_active(0, actual as i64 - estimate as i64);
             }
         }
+        #[cfg(feature = "transfer-probe")]
+        record_allocation(req);
         ptr
     }
 
@@ -375,6 +418,8 @@ unsafe impl GlobalAlloc for WingsAllocator {
                 self.adjust_active(0, actual as i64 - estimate as i64);
             }
         }
+        #[cfg(feature = "transfer-probe")]
+        record_allocation(req);
         ptr
     }
 
@@ -421,6 +466,8 @@ unsafe impl GlobalAlloc for WingsAllocator {
         } else {
             self.adjust_active(req_delta, usable_delta);
         }
+        #[cfg(feature = "transfer-probe")]
+        record_allocation(new_req);
         resized
     }
 

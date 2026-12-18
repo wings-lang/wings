@@ -1,3 +1,4 @@
+use super::hibernate::root_incoming;
 use crate::message_values::SharedSegment;
 
 use super::*;
@@ -60,6 +61,8 @@ pub(crate) unsafe fn export_lists(
             current = tail;
         }
         *argument = ListPayload::encode(start, payload.len() - start);
+        #[cfg(feature = "transfer-probe")]
+        crate::allocator::record_payload_copy((payload.len() - start) * size_of::<i64>());
     }
     if !typed_entries.is_empty() {
         let account = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
@@ -291,6 +294,8 @@ pub(super) unsafe fn export_heap_buffers(
             offset = end;
         }
         *argument = ListPayload::encode(start, len);
+        #[cfg(feature = "transfer-probe")]
+        crate::allocator::record_payload_copy(len);
     }
     Ok(payload)
 }
@@ -540,6 +545,8 @@ pub(crate) unsafe fn import_arguments_typed(
                 }?
             } else {
                 let data = bytes.segment_slice(index, *argument);
+                #[cfg(feature = "transfer-probe")]
+                crate::allocator::record_payload_copy(data.len());
                 if is_string {
                     if (bytes.validated_utf8_mask & bit) != 0 {
                         let cached_chars = bytes.inline_char_len(index);
@@ -578,6 +585,8 @@ pub(crate) unsafe fn import_arguments_typed(
         let mut encoded = unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) }?;
         unsafe { root_incoming(context, index, encoded) }?;
         let (start, length) = ListPayload::segment(*argument);
+        #[cfg(feature = "transfer-probe")]
+        crate::allocator::record_payload_copy(length * size_of::<i64>());
         for value in lists.values[start..start + length].iter().rev() {
             crate::execution::runtime_checkpoint(context, true)?;
             let heap = unsafe { &*context.heap_data.cast::<AotHeap>() };
@@ -598,18 +607,4 @@ pub(crate) unsafe fn import_arguments_typed(
         *argument = encoded as i64;
     }
     Ok(())
-}
-
-unsafe fn root_incoming(
-    context: &mut ScalarContext,
-    index: usize,
-    encoded: u64,
-) -> Result<(), u32> {
-    let heap = unsafe { &mut *context.heap_data.cast::<AotHeap>() };
-    let reference = heap
-        .heap
-        .import_reference(encoded)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    heap.heap.pin_shared(reference);
-    heap.set_incoming(index, reference.encoded())
 }

@@ -61,7 +61,9 @@ mod tests;
 pub use allocator::{
     NativeAllocatorStats, WingsAllocator, allocator_usable_size, global_allocator_stats,
 };
-pub use async_driver::{AsyncDriverConfig, AsyncHostCapability};
+pub use async_driver::{
+    AsyncDriverConfig, AsyncHostCapability, DEFAULT_INBOUND_MAX_SOCKETS, MAX_INBOUND_SOCKETS,
+};
 pub use cli::args::Embedded;
 pub use detached::DetachedProcess;
 pub use driver::{execute, execute_linked};

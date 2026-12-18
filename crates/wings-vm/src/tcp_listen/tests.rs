@@ -253,11 +253,14 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
             .unwrap();
         resume_client.notified().await;
         let mut sink = [0u8; 16384];
+        let mut received = 0;
         while let Ok(n) = stream.read(&mut sink).await {
             if n == 0 {
                 break;
             }
+            received += n;
         }
+        received
     });
 
     let accept_resp = execute_op(
@@ -276,6 +279,7 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
     let mut write_req = handle_payload(OP_WRITE, conn_handle);
     write_req.extend_from_slice(&[b'x'; 16384]);
     let mut saw_backpressure = false;
+    let mut submitted = 0;
     for _ in 0..256 {
         let wr = execute_op(&sessions, &actor, &write_req, 65536, sockets.clone(), None)
             .await
@@ -285,13 +289,17 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
             break;
         }
         assert_eq!(wr.as_slice()[0], STATUS_OK);
+        submitted += write_req.len() - 9;
+        tokio::task::yield_now().await;
     }
     assert!(
         saw_backpressure,
         "expected STATUS_WOULD_BLOCK on slow reader"
     );
 
-    // Wake slow client so OP_WAIT_WRITABLE drains the queue and returns STATUS_OK.
+    // Wake slow client so background drainer flushes the remaining queued bytes
+    // even WITHOUT another OP_WRITE call, shrinking the write buffer and
+    // refunding the queue reservation.
     let wait_req = handle_payload(OP_WAIT_WRITABLE, conn_handle);
     let sessions_bg = sessions.clone();
     let actor_bg = actor.clone();
@@ -307,6 +315,30 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         .unwrap()
         .unwrap();
     assert_eq!(writable.as_slice()[0], STATUS_OK);
+
+    // Confirm the write queue drains completely to 0 pending bytes and releases
+    // oversized buffer capacity without needing a subsequent OP_WRITE.
+    let conn_entry = sessions.get_conn(conn_handle).unwrap();
+    let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let (pending, cap, has_charge) = {
+            let q = conn_entry.write_queue.lock().unwrap();
+            (q.pending_len(), q.buf.capacity(), q._charge.is_some())
+        };
+        if pending == 0 && !has_charge {
+            assert!(
+                cap <= 4096,
+                "expected drained write buffer capacity <= 4096, got {cap}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < drain_deadline,
+            "write queue failed to drain autonomously: pending={pending}, has_charge={has_charge}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(conn_entry);
 
     let _ = execute_op(
         &sessions,
@@ -328,10 +360,11 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
     )
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), client)
+    let received = tokio::time::timeout(Duration::from_secs(3), client)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(received, submitted);
     drop((resp, accept_resp, writable));
     drop(sessions);
     assert_eq!(sockets.available_permits(), 16);
@@ -457,5 +490,183 @@ async fn subscribe_pushes_reads_and_disconnect_and_rejects_duplicate() {
     drop((resp, accept_resp, sub_resp));
     drop(sessions);
     assert_eq!(sockets.available_permits(), 16);
+    assert_eq!(vm.used(), baseline);
+}
+
+#[tokio::test]
+async fn dropping_owner_releases_a_subscribed_socket_with_an_idle_peer() {
+    let (vm, actor) = accounts();
+    let baseline = vm.used();
+    let (sessions, sockets) = sessions();
+    let call = |payload: Vec<u8>, sink| {
+        let sessions = sessions.clone();
+        let sockets = sockets.clone();
+        let actor = actor.clone();
+        async move {
+            execute_op(&sessions, &actor, &payload, 65536, sockets, sink)
+                .await
+                .unwrap()
+        }
+    };
+    let bound = call(bind_payload("127.0.0.1:0"), None).await;
+    let listener = u64::from_be_bytes(bound.as_slice()[..8].try_into().unwrap());
+    let port = u16::from_be_bytes(bound.as_slice()[8..].try_into().unwrap());
+    let mut peer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let accepted = call(handle_payload(OP_ACCEPT, listener), None).await;
+    let conn = u64::from_be_bytes(accepted.as_slice().try_into().unwrap());
+    let sink: EventSink = Arc::new(|_| Ok(()));
+    let sub = call(handle_payload(OP_SUBSCRIBE, conn), Some(sink)).await;
+    assert_eq!(sub.as_slice()[0], STATUS_OK);
+    tokio::task::yield_now().await;
+    drop((bound, accepted, sub, sessions));
+    let mut buffer = [0; 1];
+    let received = tokio::time::timeout(Duration::from_secs(2), peer.read(&mut buffer))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, 0);
+    assert_eq!(sockets.available_permits(), 16);
+    assert_eq!(vm.used(), baseline);
+}
+
+#[tokio::test]
+async fn socket_quota_exhaustion_rejection_refund_and_reconnect() {
+    let (vm, actor) = accounts();
+    let baseline = vm.used();
+    // 1 listener + 3 connections = 4 total socket permits.
+    let sockets = Arc::new(Semaphore::new(4));
+    let network = Arc::new(InboundNetwork {
+        runtime: Mutex::new(None),
+        sockets: sockets.clone(),
+    });
+    let sessions = Arc::new(InboundSessions {
+        state: Mutex::new(SessionState::default()),
+        network,
+    });
+
+    let resp = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let listener_handle = u64::from_be_bytes(resp.as_slice()[0..8].try_into().unwrap());
+    let port = u16::from_be_bytes(resp.as_slice()[8..10].try_into().unwrap());
+    assert_eq!(sockets.available_permits(), 3);
+
+    // Fill all 3 connection permits.
+    let mut clients = Vec::new();
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let client = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
+        let accepted = execute_op(
+            &sessions,
+            &actor,
+            &handle_payload(OP_ACCEPT, listener_handle),
+            65536,
+            sockets.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        handles.push(u64::from_be_bytes(accepted.as_slice().try_into().unwrap()));
+        clients.push(client);
+    }
+    assert_eq!(sockets.available_permits(), 0);
+
+    // 4th connection exceeds the socket semaphore and must return ResourceExhausted.
+    let _extra = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    let rejected = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_ACCEPT, listener_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await;
+    assert!(matches!(rejected, Err(HostcallError::ResourceExhausted(_))));
+    assert_eq!(sockets.available_permits(), 0);
+
+    // Closing one connection must refund its permit, recycle the free slot with
+    // incremented generation, and allow a fresh reconnect.
+    let closed_handle = handles.remove(0);
+    drop(clients.remove(0));
+    let close_resp = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_CLOSE_CONN, closed_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(close_resp.as_slice()[0], STATUS_OK);
+    assert_eq!(sockets.available_permits(), 1);
+
+    let reconnect_client = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    let reaccepted = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_ACCEPT, listener_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let new_handle = u64::from_be_bytes(reaccepted.as_slice().try_into().unwrap());
+    assert!(!sessions.close_conn(closed_handle));
+    assert!(sessions.get_conn(closed_handle).is_none());
+    assert!(sessions.get_conn(new_handle).is_some());
+    assert_eq!(
+        decode_handle(new_handle).0,
+        decode_handle(closed_handle).0,
+        "O(1) free-list must reuse freed slot index"
+    );
+    assert_ne!(
+        decode_handle(new_handle).1,
+        decode_handle(closed_handle).1,
+        "reused slot must advance generation"
+    );
+    handles.push(new_handle);
+    clients.push(reconnect_client);
+
+    // Close all connections and listener and verify exact quota & permit refund.
+    for h in handles {
+        let _ = execute_op(
+            &sessions,
+            &actor,
+            &handle_payload(OP_CLOSE_CONN, h),
+            65536,
+            sockets.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let _ = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_CLOSE_LISTENER, listener_handle),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    drop((resp, close_resp, reaccepted, clients, sessions));
+    assert_eq!(sockets.available_permits(), 4);
     assert_eq!(vm.used(), baseline);
 }

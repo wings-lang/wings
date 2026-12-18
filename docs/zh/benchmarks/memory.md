@@ -16,10 +16,22 @@ order: 4
 
 - **抓取开销与在途 `.ask` 探针（本机 Apple M3 Pro，release，单次有界运行）**：
   - `scheduler_metrics`（1,000 至 1,000,000 个空闲 Actor，外加一条闭环请求流，各 3 s 有/无 1 kHz `metrics()` 抓取）：抓取 p50 约 `1.5 µs`，两个窗口的请求服务 p99 均约 `23 µs`。每秒一次的精确邮箱扫描在 1,000,000 个 Actor 时最长约 `94 ms`，只占用抓取线程。
-  - `scheduler_asks`（`examples/ask-load.wings`，10 个 owner 及其子 Actor 共 2,000 个在途 ask）：立即回复约 `606k asks/s`，延迟回复采样峰值达到 `1,819` 个在途 ask，`5 ms` 超时全部返回 `Timeout`（排空约 `8.7 s`，因为子 Actor 仍要执行已入队的工作）。这些运行不测量单个 ask 的延迟或超时滞后，目前也没有对应的阶段时间戳。
-  - `scheduler_asks` 现在驱动至多 16,000 个在途 ask（请求表容量 `16,384`）：每个场景下 16,000 个全部完成，延迟回复场景峰值同时在途 `5,809` 个。此前单账户 `2,047` 的上限已取消（见[配置与限制](../applications/limits.md)）。
+  - `scheduler_asks`（`examples/ask-load.wings`，10 个 owner 及其子 Actor 共发起 2,000 次 ask）：立即回复约 `606k asks/s`，延迟回复采样峰值达到 `1,819` 个在途 ask，`5 ms` 超时全部返回 `Timeout`（排空约 `8.7 s`，因为子 Actor 仍要执行已入队的工作）。这组测量没有记录单个 ask 的延迟或超时滞后。
+  - 另一次 `scheduler_asks` 测量使用 `16,384` 槽请求表，每个场景均完成 16,000 次 ask。延迟回复场景同时在途的采样峰值为 `5,809` 个。此前单账户 `2,047` 的上限已取消（见[配置与限制](../applications/limits.md)）。
 
 ## 有堆 Actor 与大载荷传递
 
-- `scheduler_heap_memory`（`examples/heap-actor-probe.wings` 对照 `examples/counter.wings`）在创建、突发激活（含 `str`、`[int]`、`map<int, str>` 状态）、清空排空、再次激活与退出阶段分别记录 `WingsAllocator` 堆增量、OS RSS/footprint、VM 配额余额与唤醒延迟。在一次本机 Apple Silicon release 测量中（1,000 个 Actor、8 轮突发），有堆 Actor 从创建时的 `1,136 B/Actor` 增至突发后的 `4,359 B/Actor`，清空状态并触发空闲堆休眠收缩后回落至 `1,514 B/Actor`（回收约 83% 突发增量），退出后 VM 配额完全退账为 `0`。
+- `scheduler_heap_memory`（`examples/heap-actor-probe.wings` 对照 `examples/counter.wings`）在创建、突发激活（含 `str`、`[int]`、`map<int, str>` 状态）、清空排空、再次激活与退出阶段分别记录 `WingsAllocator` 堆增量、OS RSS/footprint、VM 配额余额与唤醒延迟。在一次本机 Apple Silicon release 测量中（1,000 个 Actor、8 轮突发），堆用量从创建时的 `1,136 B/Actor` 增至突发后的 `4,359 B/Actor`。清空状态并触发空闲堆休眠收缩后，堆用量回落至 `1,514 B/Actor`，回收了约 88.3% 的突发增量，计算方式为 `(4,359 - 1,514) / (4,359 - 1,136)`。退出后 VM 字节用量归零。
 - `scheduler_payload_transfer`（`examples/string-values.wings`）分别测量 `>= 256 B` 大载荷重复投递/回显延迟、分配器增量与 JSON 编码开销，避免将内部引用共享等同于网络输出开销。
+
+## 跨 Actor 传递
+
+```bash
+target/release/wings build examples/transfer-probe.wings -o target/transfer-probe
+cargo run --release --locked -p wings-vm --features transfer-probe \
+  --example scheduler_transfer -- --trusted target/transfer-probe 8
+```
+
+预热一轮后，每轮等待 A → B → C 的 C 或扇出到的全部 100、1,000 个接收方回执。各轮复用输入：256 B、4 KiB、64 KiB 的 `bytes` 和 ASCII `str`，32 个元素的 `[int]`，以及 10 字节 `json` 文档。`map` 单独在 Actor 内测量，每轮对 128 个键执行 1,000 次更新。一次操作指载荷传递一跳或一次 map 更新，不含回执条数。
+
+可选计数器统计成功的 Rust 分配和重新分配。进程 CPU 与分配量包含回执和宿主轮询。复制字节只统计缓冲区转为共享存储、内联导出与导入（含标量列表元素），不含分配器搬移或协议编码。GC p99 是直方图桶上界，无有限样本时为 `null`。分别对比清空前后的分配器堆和 VM 配额；`wake_ns` 测暂停 20 ms 后首次查询入口 Actor 的耗时。探针检查退出时 VM 用量归零。不要用开启计数的构建做吞吐验收。

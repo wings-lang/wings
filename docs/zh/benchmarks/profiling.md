@@ -58,5 +58,25 @@ sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
 
 ## 混合 HTTP+CPU 与逐线程采样
 
-- `scripts/measure_mixed_http.py` 在固定请求到达率下对比单独运行短请求（`/inc`）与叠加后台 CPU 任务（`/cpu`）两种情况，覆盖 Wings（`examples/mixed-http.wings`，将 `/cpu` 隔离至独立 `CpuWorker` Actor，默认 `slice_steps = 4096`）、Bun、Go、Node.js 与 BEAM，报告 p50/p99/p99.9、拒绝数、超时数与计算完成率，并支持 `--sweep-workers` 多核扫描。在一次本机 Apple Silicon release 测量中（`5,000 req/s`、`workers = 2`、`cpu-iters = 500,000`），Wings 混跑 `/inc` p99 保持在 `0.273 ms`（p99.9 `0.728 ms`），同时后台 `/cpu` 吞吐达到 `703.4/s`。
-- `scripts/measure_thread_cpu.py <PID>` 采样目标进程的逐线程 CPU 时间（Linux 下同时读取 `/proc/<pid>/task` 的主动/被动上下文切换计数），用于在调整线程结构前分开归因 worker、网络与定时器线程开销。
+先构建 release 版 `wings` 和 `wings-vm`。保留单个 `/inc` 计数器。测隔离时用一个计算客户端和一个计算 Actor；测扩展时固定较多的 Actor 和客户端，只改变 worker 数。每个客户端通过 `/workers/<id>/cpu` 访问 `examples/mixed-http.wings` 中的计算 Actor。
+
+```bash
+python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000
+python3 scripts/measure_mixed_http.py --runtimes wings --sweep-workers 1 2 4 8 \
+  --cpu-actors 16 --cpu-clients 16 --cpu-iters 500000 --rate 5000
+```
+
+短请求进程与计算客户端按同一单调时钟窗口采样。先检查计数器回包、计算结果不符、错误、拒绝、超时、漏发、跨窗口完成数和发压延迟，再解读 p99、p99.9 和扩展比。请求延迟从实际发出时计起。`--cpu-only` 跳过 `/inc`。Go、BEAM 分别设置 `GOMAXPROCS`、`+S`，Bun 和 Node.js 每轮扫描各跑一次单实例。这些参数不保证相等的 CPU 配额。`scripts/measure_thread_cpu.py` 在 Linux 按 TID 识别线程；macOS 的 `ps -M` 按行估算，线程顺序改变时可能归错。
+
+历史 `oha` 样本：本机 Apple Silicon，2 workers、一个计算 Actor、每次 500,000 轮、目标 5,000 req/s，混跑 `/inc` p99 为 0.273 ms，p99.9 为 0.728 ms，计算完成率 703.4/s。新客户端逐条校验响应，结果不可直接对比。
+
+## 流式消息送达
+
+```bash
+python3 scripts/verify_ws.py
+python3 scripts/verify_http_sse.py
+python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
+  --slow-clients 0 --messages 3 --inbound-max-sockets 10020
+```
+
+每个分片持有一个回环监听器。客户端每条连接需一个描述符，服务端[入站额度](../applications/limits.md)需覆盖全部监听器和连接。SSE 初始注释与带序号的完整事件分别计时，送达延迟包含客户端读取耗时。脚本检查遗漏、重复、内容错误和乱序，单列延迟读取的客户端，分批检查断开（`--close-batch`）。RSS 包含服务端分配器和运行时，不能与每条连接 4 KiB 的基础预留等同。延迟读取未必填满内核缓冲区，VM 另有慢端测试强制触发背压并检查自动排空。WebSocket 只验证分段、多帧、关闭和重连，未测容量。

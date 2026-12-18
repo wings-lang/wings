@@ -104,7 +104,9 @@ Operations encoded in the first payload byte:
 - `7` (close connection) / `8` (close listener): 8-byte handle; closes the resource and bumps its slot generation so stale handles cannot write into a reused slot.
 - `9` (subscribe): 8-byte connection handle + UTF-8 one-way handler name (`on handler(frame: bytes)`). Returns immediately (`[0, handle]`) and releases its request-table slot right away while a lightweight background reader pushes incoming chunks (`[0, handle, data...]`) and disconnect notices (`[1, handle]`) directly to the actor's mailbox, allowing subscribed connections to exceed the scheduler's 16,384-entry request table without pinning request slots.
 
-`examples/http-sse-server.wings` (`scripts/verify_http_sse.py`) and `examples/ws-echo-server.wings` (`scripts/verify_ws.py`) implement HTTP status/headers, SSE broadcast with request-slot-free disconnect cleanup, and bidirectional WebSocket frames purely in Wings over `io.tcp.listen`.
+An accepted write may still be queued. The driver drains it on readiness even without another write, then releases the queue buffer and its reservation. Status `2` accepts none of that write. Wait for operation `5` and retry the same data. A successful write is not a client delivery receipt.
+
+`examples/http-sse-server.wings` shards subscribers by listener. At most eight shards broadcast at once, with up to eight writes per shard. A new broadcast returns `0` while the previous one is busy. `examples/ws-echo-server.wings` subscribes after the upgrade and reassembles masked text frames up to 4 KiB across TCP chunks. Its fixed handshake response is for the [local probes](../benchmarks/profiling.md), not a complete WebSocket implementation.
 
 ## Local journal: `io.journal`
 

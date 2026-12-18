@@ -73,6 +73,8 @@ HTTP 和 TCP 监听器默认使用 `--max-connections 65536 --idle-timeout-secs 
 
 `serve` 还支持 `--actors <1..=2097152>`（默认 `256`）、`--messages <1..=16384>` 与 `--requests <1..=16384>`，分别调整调度器 Actor 槽位表、入口 Actor 的消息配额（即其邮箱上界）与在途请求表容量。`--entry-instances` 创建的多个入口各自保存 `state`。默认按网络分片选择入口；要让不同连接按业务 ID 找到同一入口，可加 `--http-partition first-int`，示例见 [Rooms](docs/zh/examples/rooms.md)。
 
+Wings 应用自行监听 TCP 时，需显式授予 `--host-io io.tcp.listen`。用 `--inbound-max-sockets` 单独限制监听器与已接入连接的总数（默认 1,024）。详见[网络限制](docs/zh/applications/limits.md)和[流式通信探针](docs/zh/benchmarks/profiling.md)。
+
 ### 3. 构建单文件可执行程序
 
 先从源码构建一次编译器和配套运行时静态库。每次打包指定一个尚不存在的文件名。

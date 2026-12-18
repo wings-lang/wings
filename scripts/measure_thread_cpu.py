@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -47,14 +48,42 @@ def sample_macos(pid: int):
     threads = []
     for idx, line in enumerate(lines[1:]):
         parts = line.split()
-        if len(parts) >= 7:
+        if idx == 0 and len(parts) >= 8:
             threads.append({
                 "index": idx,
                 "pcpu": float(parts[3]),
                 "state": parts[4],
-                "cpu_time": parts[6],
+                "stime": parts[6],
+                "utime": parts[7],
+            })
+        elif idx > 0 and len(parts) >= 6:
+            threads.append({
+                "index": idx,
+                "pcpu": float(parts[1]),
+                "state": parts[2],
+                "stime": parts[4],
+                "utime": parts[5],
             })
     return threads
+
+
+def thread_times(pid):
+    if sys.platform.startswith('linux'):
+        ticks = os.sysconf('SC_CLK_TCK')
+        return {f"{row['tid']}:{row['name']}": (row['utime_ticks'] + row['stime_ticks']) / ticks
+                for row in sample_linux(pid)}
+    if sys.platform == 'darwin':
+        def seconds(value):
+            minutes, rest = value.split(':')
+            return int(minutes) * 60 + float(rest)
+        return {f"ps_row_{row['index']}": seconds(row['utime']) + seconds(row['stime'])
+                for row in sample_macos(pid)}
+    return {}
+
+
+def cpu_delta_ms(before, after):
+    return {key: round((after[key] - value) * 1000, 2) for key, value in before.items()
+            if key in after and after[key] >= value}
 
 
 def main():

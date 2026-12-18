@@ -1,24 +1,39 @@
 #!/usr/bin/env python3
 """Measure HTTP short-request latency alone vs overlaid with CPU-bound requests.
 
-Supports Wings, Bun, Go, Node.js, and BEAM (Erlang/OTP) under a fixed request rate
-with `oha`, plus multi-core worker sweeps (1, 2, 4, 8).
+Supports two distinct modes:
+- Isolation: single-counter `/inc` alone vs overlaid with background CPU work.
+- Scaling: multiple independent `CpuWorker` actors routed by worker ID across
+  worker counts (e.g., 1, 2, 4, 8) with aligned measurement windows, response
+  verification, per-thread CPU sampling, and speedup relative to 1 worker.
+
+Supports Wings, Bun, Go, Node.js, and BEAM (Erlang/OTP) under a fixed request
+rate with an independent short-request client process.
 """
 
 import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
-import sys
 import tempfile
-import threading
 import time
 import urllib.request
 
+from measure_thread_cpu import cpu_delta_ms, thread_times
+from mixed_clients import cpu_client, short_clients
+
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def expected_work_result(iters: int) -> int:
+    acc = 0
+    for i in range(iters):
+        acc = (acc * 1103515245 + 12345 + i) & 0x7FFFFFFF
+    return acc
 
 
 def free_port():
@@ -43,62 +58,7 @@ def wait_http_ready(port, timeout=10.0):
     raise RuntimeError(f"server on port {port} did not become ready in {timeout}s")
 
 
-def run_oha(port, path, body, duration, rate, concurrency):
-    cmd = [
-        "oha",
-        "--no-tui",
-        "-j",
-        "-z", f"{duration}s",
-        "-c", str(concurrency),
-        "-m", "POST",
-        "-H", "Content-Type: application/json",
-        "-d", body,
-    ]
-    if rate > 0:
-        cmd.extend(["-q", str(rate), "--burst-delay", "1s", "--burst-rate", str(rate)])
-    cmd.append(f"http://127.0.0.1:{port}/{path}")
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    data = json.loads(proc.stdout)
-    status_dist = data.get("statusCodeDistribution", {})
-    ok_count = int(status_dist.get("200", 0))
-    rejected = int(status_dist.get("503", 0)) + int(status_dist.get("429", 0))
-    errors = data.get("errorDistribution", {})
-    timeouts = sum(v for k, v in errors.items() if "timed out" in k.lower() or "timeout" in k.lower())
-    pcts = data.get("latencyPercentiles", {})
-    return {
-        "ok": ok_count,
-        "rps": round(data.get("summary", {}).get("requestsPerSec", 0.0), 1),
-        "p50_ms": round(pcts.get("p50", 0.0) * 1000.0, 3),
-        "p99_ms": round(pcts.get("p99", 0.0) * 1000.0, 3),
-        "p999_ms": round(pcts.get("p99.9", pcts.get("p99", 0.0)) * 1000.0, 3),
-        "rejected": rejected,
-        "timeouts": timeouts,
-        "errors": sum(errors.values()),
-    }
-
-
-def cpu_background_driver(port, iters, stop_event, result_box, path="cpu"):
-    completed = 0
-    errors = 0
-    url = f"http://127.0.0.1:{port}/{path}"
-    body = json.dumps([iters]).encode()
-    while not stop_event.is_set():
-        try:
-            req = urllib.request.Request(
-                url, data=body, headers={"Content-Type": "application/json"}, method="POST"
-            )
-            with urllib.request.urlopen(req, timeout=5.0) as resp:
-                if resp.status == 200:
-                    completed += 1
-                else:
-                    errors += 1
-        except Exception:
-            errors += 1
-    result_box["completed"] = completed
-    result_box["errors"] = errors
-
-
-def start_wings(artifact_dir, port, workers, http_mode, entry_instances):
+def start_wings(artifact_dir, port, workers, http_mode, cpu_actors):
     vm_bin = ROOT / "target" / "release" / "wings-vm"
     cmd = [
         str(vm_bin),
@@ -107,7 +67,7 @@ def start_wings(artifact_dir, port, workers, http_mode, entry_instances):
         "--http", f"127.0.0.1:{port}",
         "--http-mode", http_mode,
         "--workers", str(workers),
-        "--entry-instances", str(entry_instances),
+        "--actors", str(max(256, cpu_actors + 32)),
         "--http-route", "workers:CpuWorker:cpu",
         "--route-messages", "256",
         "--messages", "4096",
@@ -134,7 +94,7 @@ def start_node_like(runtime_bin, tmp_dir, port):
         "    const args = JSON.parse(buf || '[]');\n"
         "    let reply = 0;\n"
         "    if (req.url === '/inc') { count += args[0] || 0; reply = count; }\n"
-        "    else if (req.url === '/cpu') { reply = work(args[0] || 0); }\n"
+        "    else if (req.url === '/cpu' || (req.url && req.url.endsWith('/cpu'))) { reply = work(args[0] || 0); }\n"
         "    else { reply = count; }\n"
         "    const out = JSON.stringify({ reply });\n"
         "    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(out) });\n"
@@ -150,7 +110,7 @@ def start_go(tmp_dir, port, gomaxprocs):
     src = tmp_dir / "main.go"
     src.write_text(
         "package main\n"
-        "import (\"encoding/json\"; \"fmt\"; \"net/http\"; \"sync\")\n"
+        "import (\"encoding/json\"; \"fmt\"; \"net/http\"; \"strings\"; \"sync\")\n"
         "var (mu sync.Mutex; count int64)\n"
         "func work(n int64) int64 {\n"
         "  var acc int64\n"
@@ -162,10 +122,12 @@ def start_go(tmp_dir, port, gomaxprocs):
         "    var args []int64\n"
         "    _ = json.NewDecoder(r.Body).Decode(&args)\n"
         "    var reply int64\n"
-        "    switch r.URL.Path {\n"
-        "    case \"/inc\": mu.Lock(); count += args[0]; reply = count; mu.Unlock()\n"
-        "    case \"/cpu\": reply = work(args[0])\n"
-        "    default: mu.Lock(); reply = count; mu.Unlock()\n"
+        "    if r.URL.Path == \"/inc\" {\n"
+        "      mu.Lock(); count += args[0]; reply = count; mu.Unlock()\n"
+        "    } else if r.URL.Path == \"/cpu\" || strings.HasSuffix(r.URL.Path, \"/cpu\") {\n"
+        "      reply = work(args[0])\n"
+        "    } else {\n"
+        "      mu.Lock(); reply = count; mu.Unlock()\n"
         "    }\n"
         "    w.Header().Set(\"Content-Type\", \"application/json\")\n"
         "    fmt.Fprintf(w, `{\"reply\":%d}`, reply)\n"
@@ -184,6 +146,7 @@ def start_beam(tmp_dir, port, workers):
     script = tmp_dir / "mixed_http.escript"
     script.write_text(
         "#!/usr/bin/env escript\n"
+        "-mode(compile).\n"
         "main([PortStr]) ->\n"
         "  Port = list_to_integer(PortStr),\n"
         "  Counter = spawn(fun() -> counter_loop(0) end),\n"
@@ -194,8 +157,8 @@ def start_beam(tmp_dir, port, workers):
         "    {inc, By, From} -> N1 = N + By, From ! {ok, N1}, counter_loop(N1);\n"
         "    {get, From} -> From ! {ok, N}, counter_loop(N)\n"
         "  end.\n"
-        "work(0, Acc) -> Acc;\n"
-        "work(N, Acc) -> work(N - 1, (Acc * 1103515245 + 12345 + N) band 2147483647).\n"
+        "work(I, N, Acc) when I >= N -> Acc;\n"
+        "work(I, N, Acc) -> work(I + 1, N, (Acc * 1103515245 + 12345 + I) band 2147483647).\n"
         "accept_loop(LSock, Counter) ->\n"
         "  {ok, Sock} = gen_tcp:accept(LSock),\n"
         "  spawn(fun() -> conn_loop(Sock, Counter, <<>>) end),\n"
@@ -245,7 +208,7 @@ def start_beam(tmp_dir, port, workers):
         "        nomatch -> Counter ! {get, self()}, receive {ok, V} -> V end;\n"
         "        _ -> Counter ! {inc, Arg, self()}, receive {ok, V} -> V end\n"
         "      end;\n"
-        "    _ -> work(Arg, 0)\n"
+        "    _ -> work(0, Arg, 0)\n"
         "  end.\n"
     )
     env = os.environ.copy()
@@ -258,49 +221,105 @@ def start_beam(tmp_dir, port, workers):
     )
 
 
-def measure_runtime(name, proc, port, args, cpu_path="cpu", init_wings=False):
+def verify_cpu_response(port, path, iters, expected_reply):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/{path}",
+        data=json.dumps([iters]).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        assert resp.status == 200, f"expected 200 from /{path}, got {resp.status}"
+        payload = json.loads(resp.read())
+        actual = payload.get("reply")
+        assert actual == expected_reply, (
+            f"CPU result mismatch on /{path}: expected {expected_reply}, got {actual}"
+        )
+
+
+def verify_counter_response(port):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/get",
+        data=b"[]",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        assert resp.status == 200
+        payload = json.loads(resp.read())
+        assert isinstance(payload.get("reply"), int), payload
+        return payload["reply"]
+
+
+def measure_runtime(
+    name,
+    runtime_key,
+    workers,
+    proc,
+    port,
+    args,
+    cpu_paths,
+    expected_reply,
+    init_wings=False,
+    cpu_actors=1,
+):
     try:
         wait_http_ready(port)
         if init_wings:
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/init",
-                data=b"[]",
+                data=json.dumps([cpu_actors]).encode(),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
                 assert resp.status == 200
-        # Warmup
-        run_oha(port, "inc", "[1]", 1, args.rate, args.concurrency)
-        alone = run_oha(port, "inc", "[1]", args.seconds, args.rate, args.concurrency)
+                body = json.loads(resp.read())
+                assert body.get("reply") == cpu_actors, body
 
-        stop = threading.Event()
-        cpu_boxes = []
-        threads = []
-        t0 = time.monotonic()
-        for _ in range(args.cpu_clients):
-            box = {}
-            cpu_boxes.append(box)
-            th = threading.Thread(
-                target=cpu_background_driver,
-                args=(port, args.cpu_iters, stop, box, cpu_path),
-                daemon=True,
-            )
-            th.start()
-            threads.append(th)
-        time.sleep(0.2)
-        mixed = run_oha(port, "inc", "[1]", args.seconds, args.rate, args.concurrency)
-        stop.set()
-        for th in threads:
-            th.join(timeout=6.0)
-        elapsed = max(0.001, time.monotonic() - t0)
-        cpu_ok = sum(b.get("completed", 0) for b in cpu_boxes)
+        for path in cpu_paths:
+            verify_cpu_response(port, path, args.cpu_iters, expected_reply)
+        alone = None
+        mixed = None
+        counts = Counter()
+        with ProcessPoolExecutor(1) as short, ThreadPoolExecutor(args.cpu_clients) as background:
+            if not args.cpu_only:
+                short.submit(verify_counter_response, port).result()
+                initial = verify_counter_response(port)
+                start = time.monotonic() + 0.3
+                alone = short.submit(short_clients, port, args.rate, args.concurrency,
+                                     start, start + args.seconds, initial).result()
+                alone['counter_delta'] = verify_counter_response(port) - initial
+            initial = verify_counter_response(port)
+            start = time.monotonic() + 0.3
+            end = start + args.seconds
+            if not args.cpu_only:
+                foreground = short.submit(short_clients, port, args.rate, args.concurrency,
+                                          start, end, initial)
+            clients = [background.submit(cpu_client, port, cpu_paths[idx % len(cpu_paths)],
+                                         args.cpu_iters, expected_reply, start, end)
+                       for idx in range(args.cpu_clients)]
+            time.sleep(max(0, start - time.monotonic()))
+            before = thread_times(proc.pid)
+            time.sleep(max(0, end - time.monotonic()))
+            after = thread_times(proc.pid)
+            for client in clients:
+                counts.update(client.result())
+            if not args.cpu_only:
+                mixed = foreground.result()
+                mixed['counter_delta'] = verify_counter_response(port) - initial
+        valid = counts['mismatches'] == 0 and all(
+            result['mismatches'] == 0 and result['counter_delta'] == result['ok'] + result['late']
+            for result in (alone, mixed) if result is not None
+        )
         return {
-            "runtime": name,
-            "alone": alone,
-            "mixed": mixed,
-            "cpu_completed": cpu_ok,
-            "cpu_rate_per_s": round(cpu_ok / elapsed, 2),
+            'runtime': name, 'runtime_key': runtime_key, 'workers': workers,
+            'cpu_actors': cpu_actors if init_wings else None, 'cpu_clients': args.cpu_clients,
+            'window_seconds': args.seconds, 'alone': alone, 'mixed': mixed,
+            'cpu_completed': counts['ok'], 'cpu_rate_per_s': round(counts['ok'] / args.seconds, 2),
+            'cpu_rejected': counts['rejected'], 'cpu_errors': counts['errors'],
+            'cpu_timeouts': counts['timeouts'], 'cpu_mismatches': counts['mismatches'],
+            'thread_cpu_ms': cpu_delta_ms(before, after), 'verified': valid,
         }
     finally:
         proc.terminate()
@@ -311,6 +330,20 @@ def measure_runtime(name, proc, port, args, cpu_path="cpu", init_wings=False):
             proc.wait()
 
 
+def attach_scaling_ratios(results):
+    baselines = {}
+    for item in results:
+        key = item["runtime_key"]
+        if item['verified'] and item["workers"] == 1 and key not in baselines and item["cpu_rate_per_s"] > 0:
+            baselines[key] = item["cpu_rate_per_s"]
+    for item in results:
+        base = baselines.get(item["runtime_key"])
+        if base and item['verified']:
+            item["cpu_speedup_vs_1w"] = round(item["cpu_rate_per_s"] / base, 2)
+        else:
+            item["cpu_speedup_vs_1w"] = None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtimes", nargs="+", default=["wings", "bun", "go", "node", "beam"],
@@ -319,7 +352,10 @@ def main():
     parser.add_argument("--sweep-workers", nargs="*", type=int, default=None,
                         help="Optional multi-core worker counts to sweep, e.g. 1 2 4 8")
     parser.add_argument("--http-mode", choices=["split", "local"], default="split")
-    parser.add_argument("--entry-instances", type=int, default=2)
+    parser.add_argument("--cpu-actors", type=int, default=1,
+                        help="Independent CpuWorker actors to spawn in Wings (routed via /workers/<id>/cpu)")
+    parser.add_argument("--cpu-only", action="store_true",
+                        help="Skip /inc load and measure independent CPU scaling only")
     parser.add_argument("--seconds", type=int, default=3)
     parser.add_argument("--rate", type=int, default=5000)
     parser.add_argument("--concurrency", type=int, default=16)
@@ -327,10 +363,14 @@ def main():
     parser.add_argument("--cpu-iters", type=int, default=200000)
     args = parser.parse_args()
 
-    if not shutil.which("oha"):
-        print("oha is required on PATH", file=sys.stderr)
-        sys.exit(2)
+    if not 1 <= args.cpu_actors <= 256 or not 1 <= args.cpu_clients <= 256:
+        parser.error('cpu actors and clients must be in 1..256')
+    if min(args.seconds, args.rate, args.cpu_iters, args.concurrency) < 1 or args.concurrency > 256:
+        parser.error('seconds, rate, cpu iterations and concurrency must be positive; concurrency <= 256')
+    if any(not 1 <= workers <= 16 for workers in args.sweep_workers or [args.workers]):
+        parser.error('worker counts must be in 1..16')
 
+    expected_reply = expected_work_result(args.cpu_iters)
     results = []
     with tempfile.TemporaryDirectory(prefix="wings-mixed-http-") as tmp:
         tmp_dir = Path(tmp)
@@ -343,31 +383,59 @@ def main():
                 capture_output=True,
             )
         worker_list = args.sweep_workers if args.sweep_workers else [args.workers]
+        single_instance_done = set()
         for workers in worker_list:
             for rt in args.runtimes:
+                if rt in ("bun", "node"):
+                    if rt in single_instance_done:
+                        continue
+                    single_instance_done.add(rt)
                 port = free_port()
-                cpu_path = "cpu"
+                cpu_paths = [f"workers/{idx}/cpu" for idx in range(1, args.cpu_actors + 1)]
                 init_wings = False
                 if rt == "wings":
-                    entries = 1
-                    proc = start_wings(artifact, port, workers, args.http_mode, entries)
-                    label = f"wings({args.http_mode},w={workers},e={entries})"
-                    cpu_path = "workers/1/cpu"
+                    proc = start_wings(
+                        artifact, port, workers, args.http_mode, args.cpu_actors
+                    )
+                    label = (
+                        f"wings({args.http_mode},w={workers},"
+                        f"cpu_actors={args.cpu_actors})"
+                    )
                     init_wings = True
                 elif rt == "bun":
                     proc = start_node_like("bun", tmp_dir, port)
-                    label = f"bun(w={workers})"
+                    label = "bun(single-instance)"
+                    cpu_paths = ["cpu"]
                 elif rt == "node":
                     proc = start_node_like("node", tmp_dir, port)
-                    label = f"node(w={workers})"
+                    label = "node(single-instance)"
+                    cpu_paths = ["cpu"]
                 elif rt == "go":
                     proc = start_go(tmp_dir, port, workers)
                     label = f"go(p={workers})"
+                    cpu_paths = ["cpu"]
                 elif rt == "beam":
                     proc = start_beam(tmp_dir, port, workers)
                     label = f"beam(+S={workers})"
-                results.append(measure_runtime(label, proc, port, args, cpu_path=cpu_path, init_wings=init_wings))
-    print(json.dumps({"params": vars(args), "results": results}, indent=2))
+                    cpu_paths = ["cpu"]
+                results.append(
+                    measure_runtime(
+                        label,
+                        rt,
+                        1 if rt in ("bun", "node") else workers,
+                        proc,
+                        port,
+                        args,
+                        cpu_paths=cpu_paths,
+                        expected_reply=expected_reply,
+                        init_wings=init_wings,
+                        cpu_actors=args.cpu_actors,
+                    )
+                )
+    attach_scaling_ratios(results)
+    print(json.dumps({"params": vars(args), "expected_cpu_reply": expected_reply, "results": results}, indent=2))
+    if not all(item['verified'] for item in results):
+        raise SystemExit('response verification failed')
 
 
 if __name__ == "__main__":
