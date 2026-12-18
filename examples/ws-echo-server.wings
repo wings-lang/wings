@@ -1,10 +1,18 @@
-actor WsEchoServer {
+struct WsShardStats {
+  open: int,
+  echoed: int,
+  disconnects: int,
+  backpressure: int,
+  errors: int
+}
+
+pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
+  state owner = parent
+  state shard = index
   state listener: int = 0
-  state port: int = 0
   state handshaked: map<int, int> = #{}
   state recv_bufs: map<int, bytes> = #{}
-  state frames_echoed: int = 0
-  state disconnects: int = 0
+  state totals = WsShardStats { open: 0, echoed: 0, disconnects: 0, backpressure: 0, errors: 0 }
 
   fn bind_payload(addr: str) -> bytes {
     let raw = addr.bytes()
@@ -21,6 +29,16 @@ actor WsEchoServer {
 
   fn subscribe_payload(h: int, handler: str) -> bytes {
     bytes::fill(9, 0).set(0, 9).set_i64(1, h) + handler.bytes()
+  }
+
+  fn add(prev: WsShardStats, echoed: int, closed: int, bp: int, errors: int) -> WsShardStats {
+    WsShardStats {
+      open: 0,
+      echoed: prev.echoed + echoed,
+      disconnects: prev.disconnects + closed,
+      backpressure: prev.backpressure + bp,
+      errors: prev.errors + errors
+    }
   }
 
   fn bytes_starts_with(buf: bytes, prefix: bytes) -> bool {
@@ -67,7 +85,7 @@ actor WsEchoServer {
   on drop_conn(conn: int) {
     if handshaked.contains(conn) {
       handshaked = handshaked.remove(conn)
-      disconnects = disconnects + 1
+      totals = add(totals, 0, 1, 0, 0)
     }
     recv_bufs = recv_bufs.remove(conn)
     let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
@@ -78,11 +96,12 @@ actor WsEchoServer {
       Reply::Ok(body) => {
         if body.len() >= 10 {
           listener = body.i64_at(0)
-          port = body.at(8) * 256 + body.at(9)
+          let port = body.at(8) * 256 + body.at(9)
+          owner.tell(register_port(shard, port))
           let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
         }
       },
-      _ => {}
+      _ => { totals = add(totals, 0, 0, 0, 1) }
     }
   }
 
@@ -94,7 +113,8 @@ actor WsEchoServer {
           let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 5000, then: on_handshake_read)
         }
       },
-      _ => {}
+      Reply::Timeout => {},
+      _ => { totals = add(totals, 0, 0, 0, 1) }
     }
     if listener != 0 {
       let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
@@ -123,7 +143,7 @@ actor WsEchoServer {
           }
         }
       },
-      _ => {}
+      _ => { totals = add(totals, 0, 0, 0, 1) }
     }
   }
 
@@ -134,7 +154,11 @@ actor WsEchoServer {
     let status = frame.at(0)
     let conn = frame.i64_at(1)
     if status != 0 {
-      self.tell(drop_conn(conn))
+      if handshaked.contains(conn) {
+        handshaked = handshaked.remove(conn)
+        totals = add(totals, 0, 1, 0, 0)
+      }
+      recv_bufs = recv_bufs.remove(conn)
       return
     }
     if !handshaked.contains(conn) {
@@ -147,6 +171,7 @@ actor WsEchoServer {
     }
     var offset = 0
     var closed = false
+    var echoed = 0
     var replies = b""
     while offset + 2 <= buf.len() {
       let b0 = buf.at(offset)
@@ -184,13 +209,16 @@ actor WsEchoServer {
       } else if opcode == 1 {
         let payload = unmask_payload(buf, offset + hdr_len, plen)
         replies = replies + encode_text_frame(payload)
-        frames_echoed = frames_echoed + 1
+        echoed = echoed + 1
         offset = offset + frame_len
       } else {
         self.tell(drop_conn(conn))
         closed = true
         break
       }
+    }
+    if echoed > 0 {
+      totals = add(totals, echoed, 0, 0, 0)
     }
     if !closed && replies.len() != 0 {
       let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write)
@@ -202,16 +230,30 @@ actor WsEchoServer {
     }
   }
 
-  on reply on_subscribed(id: req, res: Reply<bytes>) {}
-
-  on reply on_write(id: req, res: Reply<bytes>) {
+  on reply on_subscribed(id: req, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
         if body.len() >= 9 && body.at(0) != 0 {
           self.tell(drop_conn(body.i64_at(1)))
         }
       },
-      _ => {}
+      _ => { totals = add(totals, 0, 0, 0, 1) }
+    }
+  }
+
+  on reply on_write(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 {
+          let st = body.at(0)
+          if st == 2 {
+            totals = add(totals, 0, 0, 1, 0)
+          } else if st != 0 {
+            self.tell(drop_conn(body.i64_at(1)))
+          }
+        }
+      },
+      _ => { totals = add(totals, 0, 0, 0, 1) }
     }
   }
 
@@ -228,14 +270,83 @@ actor WsEchoServer {
 
   on reply on_closed(id: req, res: Reply<bytes>) {}
 
+  on report {
+    owner.tell(update(shard, handshaked.len(), totals))
+  }
+
   on stop_server {
     if listener != 0 {
       let _ = hostcall_async("io.tcp.listen", handle_payload(8, listener), 5000, then: on_closed)
       listener = 0
     }
   }
+}
+
+actor WsEchoServer {
+  state shards: map<int, pid<WsShard>> = #{}
+  state ports: map<int, int> = #{}
+  state summaries: map<int, WsShardStats> = #{}
+
+  on start_shards(count: int, addr: str) -> int {
+    var index = 0
+    while index < count {
+      if !shards.contains(index) {
+        let child = spawn WsShard(self, index)
+        shards = shards.set(index, child)
+        child.tell(start(addr))
+      }
+      index += 1
+    }
+    shards.len()
+  }
+
+  on start(addr: str) -> int {
+    if !shards.contains(0) {
+      let child = spawn WsShard(self, 0)
+      shards = shards.set(0, child)
+      child.tell(start(addr))
+    }
+    shards.len()
+  }
+
+  on register_port(index: int, port: int) { ports = ports.set(index, port) }
+  on shard_port(index: int) -> int { ports.get(index) ?? 0 }
+
+  on update(index: int, open: int, totals: WsShardStats) {
+    summaries = summaries.set(index, WsShardStats {
+      open: open,
+      echoed: totals.echoed,
+      disconnects: totals.disconnects,
+      backpressure: totals.backpressure,
+      errors: totals.errors
+    })
+  }
+
+  on sync_shards {
+    for (_, child) in shards {
+      child.tell(report())
+    }
+  }
 
   on stats -> [int] {
-    [port, handshaked.len(), frames_echoed, disconnects]
+    var open = 0
+    var echoed = 0
+    var disc = 0
+    var bp = 0
+    var errors = 0
+    for (_, s) in summaries {
+      open += s.open
+      echoed += s.echoed
+      disc += s.disconnects
+      bp += s.backpressure
+      errors += s.errors
+    }
+    [ports.get(0) ?? 0, open, echoed, disc, bp, errors, summaries.len()]
+  }
+
+  on stop_server {
+    for (_, child) in shards {
+      child.tell(stop_server())
+    }
   }
 }

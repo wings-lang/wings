@@ -9,6 +9,7 @@ from measure_mixed_http import (
 from measure_thread_cpu import cpu_delta_ms
 from mixed_clients import percentile
 from verify_http_sse import parse_sse_events, planned_source_port
+from verify_ws import encode_client_text_frame, parse_server_text_frames
 
 
 class ProbeTests(unittest.TestCase):
@@ -48,3 +49,15 @@ class ProbeTests(unittest.TestCase):
         # 4 shards, base 20000 -> shards 0..3 share 20000 on first slot, 20001 on second slot.
         ports = [planned_source_port(idx, 4, 1, [], 20000) for idx in range(8)]
         self.assertEqual(ports, [20000, 20000, 20000, 20000, 20001, 20001, 20001, 20001])
+
+    def test_ws_server_text_frame_parser_handles_fragments_and_extended_length(self):
+        f1 = bytes([0x81, 5]) + b'hello'
+        payload2 = b'x' * 180
+        f2 = bytes([0x81, 126, 0, 180]) + payload2
+        wire = f1 + f2
+        for split in range(len(wire) + 1):
+            first, rem = parse_server_text_frames(wire[:split])
+            second, rem = parse_server_text_frames(rem + wire[split:])
+            self.assertEqual(first + second, [b'hello', payload2])
+            self.assertEqual(rem, b'')
+        self.assertGreater(len(encode_client_text_frame(payload2)), 180)
