@@ -64,6 +64,17 @@ pub(super) fn try_sync_close_listener(
     status_with_handle(account, limit, status, handle)
 }
 
+pub(super) fn try_sync_subscribe(
+    sessions: &Arc<InboundSessions>,
+    handle_rt: &tokio::runtime::Handle,
+    account: &ResourceAccount,
+    payload: &[u8],
+    limit: usize,
+    event_sink: Option<EventSink>,
+) -> Result<HostcallResponse, HostcallError> {
+    start_subscribe(sessions, handle_rt, account, payload, limit, event_sink)
+}
+
 pub(super) async fn execute_op(
     sessions: &Arc<InboundSessions>,
     account: &ResourceAccount,
@@ -176,10 +187,9 @@ async fn op_accept(
         .try_acquire_owned()
         .map_err(|_| HostcallError::ResourceExhausted("TCP connection limit reached".into()))?;
     let charge = reserve(account, CONN_BASE_CHARGE)?;
-    let (read_half, write_half) = stream.into_split();
     let entry = Arc::new(ConnEntry {
-        read_half: AsyncMutex::new(read_half),
-        write_half,
+        stream,
+        read_lock: AsyncMutex::new(()),
         write_queue: Mutex::new(WriteQueue {
             buf: Vec::new(),
             offset: 0,
@@ -219,7 +229,7 @@ async fn op_read(
     if read_cap == 0 {
         return Err(HostcallError::PayloadTooLarge);
     }
-    let reader = conn.read_half.lock().await;
+    let _read_guard = conn.read_lock.lock().await;
     let mut buf = vec![0u8; read_cap + 9];
     buf[0] = STATUS_OK;
     buf[1..9].copy_from_slice(&handle.to_be_bytes());
@@ -232,14 +242,14 @@ async fn op_read(
             _ = conn.closed_notify.notified() => {
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
-            ready = reader.readable() => {
+            ready = conn.stream.readable() => {
                 if ready.is_err() {
                     conn.mark_closed();
                     return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                 }
             }
         }
-        match reader.try_read(&mut buf[9..]) {
+        match conn.stream.try_read(&mut buf[9..]) {
             Ok(0) => {
                 conn.mark_closed();
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
@@ -270,7 +280,7 @@ async fn op_wait_close(
     if conn.is_closed() {
         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
     }
-    let reader = conn.read_half.lock().await;
+    let _read_guard = conn.read_lock.lock().await;
     let mut peek = [0u8; 1];
     loop {
         if conn.is_closed() {
@@ -281,12 +291,12 @@ async fn op_wait_close(
             _ = conn.closed_notify.notified() => {
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
-            ready = reader.readable() => {
+            ready = conn.stream.readable() => {
                 if ready.is_err() {
                     conn.mark_closed();
                     return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                 }
-                match reader.try_read(&mut peek) {
+                match conn.stream.try_read(&mut peek) {
                     Ok(0) => {
                         conn.mark_closed();
                         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
@@ -318,7 +328,7 @@ async fn push_event_with_backpressure(sink: &EventSink, frame: &[u8]) -> bool {
 }
 
 fn try_read_subscribe_frame(
-    reader: &tokio::net::tcp::OwnedReadHalf,
+    stream: &tokio::net::TcpStream,
     handle: u64,
     read_cap: usize,
     sink: &EventSink,
@@ -328,7 +338,7 @@ fn try_read_subscribe_frame(
     let mut buf = [0u8; 4096 + 9];
     buf[0] = STATUS_OK;
     buf[1..9].copy_from_slice(&handle.to_be_bytes());
-    match reader.try_read(&mut buf[9..9 + chunk_cap]) {
+    match stream.try_read(&mut buf[9..9 + chunk_cap]) {
         Ok(0) => Err(()),
         Ok(count) => {
             let frame = &buf[..9 + count];
@@ -356,6 +366,24 @@ async fn op_subscribe(
     limit: usize,
     event_sink: Option<EventSink>,
 ) -> Result<HostcallResponse, HostcallError> {
+    start_subscribe(
+        sessions,
+        &tokio::runtime::Handle::current(),
+        account,
+        payload,
+        limit,
+        event_sink,
+    )
+}
+
+fn start_subscribe(
+    sessions: &Arc<InboundSessions>,
+    rt: &tokio::runtime::Handle,
+    account: &ResourceAccount,
+    payload: &[u8],
+    limit: usize,
+    event_sink: Option<EventSink>,
+) -> Result<HostcallResponse, HostcallError> {
     let handle = parse_handle_arg(payload)?;
     let Some(sink) = event_sink else {
         return Err(failed("missing inbound TCP subscribe event sink"));
@@ -375,8 +403,8 @@ async fn op_subscribe(
         return Err(failed("inbound TCP connection already subscribed"));
     }
     let sessions_bg = Arc::downgrade(sessions);
-    tokio::spawn(async move {
-        let reader = conn.read_half.lock().await;
+    rt.spawn(async move {
+        let _read_guard = conn.read_lock.lock().await;
         let mut close_frame = [0u8; 9];
         close_frame[0] = STATUS_DISCONNECTED;
         close_frame[1..9].copy_from_slice(&handle.to_be_bytes());
@@ -388,14 +416,19 @@ async fn op_subscribe(
             tokio::select! {
                 biased;
                 _ = closed => break,
-                ready = reader.readable() => {
+                ready = conn.stream.readable() => {
                     if ready.is_err() {
                         break;
                     }
                 }
             }
-            match try_read_subscribe_frame(&reader, handle, read_cap, &sink, conn._charge.account())
-            {
+            match try_read_subscribe_frame(
+                &conn.stream,
+                handle,
+                read_cap,
+                &sink,
+                conn._charge.account(),
+            ) {
                 Ok(None) => {}
                 Ok(Some((frame, _charge))) => {
                     if !push_event_with_backpressure(&sink, &frame).await {
@@ -405,7 +438,7 @@ async fn op_subscribe(
                 Err(()) => break,
             }
         }
-        drop(reader);
+        drop(_read_guard);
         if let Some(sessions) = sessions_bg.upgrade() {
             sessions.close_conn(handle);
             drop(sessions);

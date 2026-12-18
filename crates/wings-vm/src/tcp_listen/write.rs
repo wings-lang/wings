@@ -26,7 +26,7 @@ impl WriteQueue {
 
 impl ConnEntry {
     fn write_now(&self, data: &[u8]) -> io::Result<usize> {
-        match self.write_half.try_write(data) {
+        match self.stream.try_write(data) {
             Ok(0) => Err(io::ErrorKind::WriteZero.into()),
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(0),
             result => result,
@@ -66,7 +66,7 @@ impl ConnEntry {
             tokio::select! {
                 biased;
                 _ = closed => return,
-                ready = self.write_half.writable() => match ready.and_then(|_| self.flush_pending()) {
+                ready = self.stream.writable() => match ready.and_then(|_| self.flush_pending()) {
                     Ok(false) => continue,
                     Ok(true) => return,
                     Err(_) => {

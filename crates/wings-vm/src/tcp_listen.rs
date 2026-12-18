@@ -112,8 +112,8 @@ impl WriteQueue {
 }
 
 pub(super) struct ConnEntry {
-    pub(super) read_half: AsyncMutex<tokio::net::tcp::OwnedReadHalf>,
-    write_half: tokio::net::tcp::OwnedWriteHalf,
+    pub(super) stream: tokio::net::TcpStream,
+    pub(super) read_lock: AsyncMutex<()>,
     pub(super) write_queue: Mutex<WriteQueue>,
     writable_notify: Notify,
     pub(super) subscribed: AtomicBool,
@@ -383,7 +383,10 @@ impl NetworkRequest for InboundRequest {
             id,
             callback: Some(callback),
         };
-        if matches!(payload[0], OP_WRITE | OP_CLOSE_CONN | OP_CLOSE_LISTENER) {
+        if matches!(
+            payload[0],
+            OP_WRITE | OP_CLOSE_CONN | OP_CLOSE_LISTENER | OP_SUBSCRIBE
+        ) {
             let outcome = if Instant::now() >= deadline {
                 Err(HostcallError::Timeout)
             } else {
@@ -397,6 +400,14 @@ impl NetworkRequest for InboundRequest {
                     OP_CLOSE_LISTENER => {
                         ops::try_sync_close_listener(&self.sessions, account, payload, limit)
                     }
+                    OP_SUBSCRIBE => ops::try_sync_subscribe(
+                        &self.sessions,
+                        &rt_handle,
+                        account,
+                        payload,
+                        limit,
+                        self.event_sink.clone(),
+                    ),
                     _ => unreachable!(),
                 }
             };
