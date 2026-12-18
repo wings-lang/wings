@@ -1,0 +1,194 @@
+actor HttpSseServer {
+  state listener: int = 0
+  state port: int = 0
+  state subscribers: map<int, int> = #{}
+  state paused: map<int, int> = #{}
+  state events_sent: int = 0
+  state disconnects: int = 0
+  state backpressures: int = 0
+  state req_count: int = 0
+
+  fn bind_payload(addr: str) -> bytes {
+    let raw = addr.bytes()
+    bytes::fill(9, 0).set(0, 1).set_i64(1, raw.len()) + raw
+  }
+
+  fn handle_payload(op: int, h: int) -> bytes {
+    bytes::fill(9, 0).set(0, op).set_i64(1, h)
+  }
+
+  fn write_payload(h: int, data: bytes) -> bytes {
+    bytes::fill(9, 0).set(0, 4).set_i64(1, h) + data
+  }
+
+  fn bytes_starts_with(buf: bytes, prefix: bytes) -> bool {
+    if buf.len() < prefix.len() {
+      return false
+    }
+    var i = 0
+    while i < prefix.len() {
+      if buf.at(i) != prefix.at(i) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+
+  on start(addr: str) {
+    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5000, then: on_bound)
+  }
+
+  on drop_sub(conn: int) {
+    if subscribers.contains(conn) {
+      subscribers = subscribers.remove(conn)
+      paused = paused.remove(conn)
+      disconnects = disconnects + 1
+      let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
+    }
+  }
+
+  on reply on_bound(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 10 {
+          listener = body.i64_at(0)
+          port = body.at(8) * 256 + body.at(9)
+          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on reply on_accept(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 8 {
+          let conn = body.i64_at(0)
+          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 5000, then: on_req_read)
+        }
+        if listener != 0 {
+          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+        }
+      },
+      Reply::Timeout => {
+        if listener != 0 {
+          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on reply on_req_read(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 && body.at(0) == 0 {
+          let conn = body.i64_at(1)
+          let raw = body.slice(9, body.len() - 9)
+          req_count = req_count + 1
+          if bytes_starts_with(raw, b"GET /events ") {
+            let hdr = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
+            subscribers = subscribers.set(conn, 1)
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, hdr), 5000, then: on_write_done)
+            let _ = hostcall_async("io.tcp.listen", handle_payload(6, conn), 30000, then: on_disconnect)
+          } else if bytes_starts_with(raw, b"GET /health ") {
+            let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_oneshot_write)
+          } else {
+            let resp = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_oneshot_write)
+          }
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on broadcast(msg: str) -> int {
+    let frame = f"data: {msg}\n\n".bytes()
+    var sent = 0
+    for (conn, _) in subscribers {
+      if !paused.contains(conn) {
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, frame), 5000, then: on_write_done)
+        sent = sent + 1
+      }
+    }
+    events_sent = events_sent + sent
+    sent
+  }
+
+  on reply on_write_done(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 {
+          let status = body.at(0)
+          let conn = body.i64_at(1)
+          if status == 1 {
+            self.tell(drop_sub(conn))
+          } else if status == 2 {
+            backpressures = backpressures + 1
+            paused = paused.set(conn, 1)
+            let _ = hostcall_async("io.tcp.listen", handle_payload(5, conn), 10000, then: on_writable)
+          }
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on reply on_writable(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 {
+          let status = body.at(0)
+          let conn = body.i64_at(1)
+          if status == 0 {
+            paused = paused.remove(conn)
+          } else {
+            self.tell(drop_sub(conn))
+          }
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on reply on_oneshot_write(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 {
+          let conn = body.i64_at(1)
+          let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on reply on_disconnect(id: req, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 {
+          let conn = body.i64_at(1)
+          self.tell(drop_sub(conn))
+        }
+      },
+      _ => {}
+    }
+  }
+
+  on reply on_closed(id: req, res: Reply<bytes>) {}
+
+  on stop_server {
+    if listener != 0 {
+      let _ = hostcall_async("io.tcp.listen", handle_payload(8, listener), 5000, then: on_closed)
+      listener = 0
+    }
+  }
+
+  on stats -> [int] {
+    [port, subscribers.len(), events_sent, disconnects, backpressures, req_count]
+  }
+}
