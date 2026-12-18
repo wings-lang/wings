@@ -55,3 +55,8 @@ Additional observers are opt-in so their costs can be A/B tested rather than sil
 The manual benchmark workflow exposes the same switches and uploads the JSON reports and bounded detailed artifacts. Schedstat and request-phase boundaries narrow the interval under study; neither turns whole-cgroup throttling or a sampling-interval counter into proof that a particular worker or runtime thread was stopped.
 
 The paired workloads do not isolate the cost of many outstanding actor `.ask` requests; `scheduler_asks` (up to 16,000 pending asks, with lifecycle and timeout-lag histograms) is the only probe for it and is not a paired comparison. Request shards keep O(1) counts and a deadline index, so a scan is no longer a suspect; profile before changing them.
+
+## Mixed HTTP+CPU and per-thread sampling
+
+- `scripts/measure_mixed_http.py` compares short HTTP requests (`/inc`) alone versus overlaid with background CPU-bound requests (`/cpu`) across Wings (`examples/mixed-http.wings`), Bun, Go, Node.js, and BEAM at a fixed arrival rate, reporting p50/p99/p99.9, rejections, timeouts, and CPU completion rate, with optional `--sweep-workers` multi-core sweeps.
+- `scripts/measure_thread_cpu.py <PID>` samples per-thread CPU time (and Linux voluntary/nonvoluntary context switches via `/proc/<pid>/task`) to separate worker, network, and timer thread usage before tuning thread counts.

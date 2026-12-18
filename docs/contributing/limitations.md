@@ -8,7 +8,7 @@ order: 5
 
 ## Application boundaries
 
-- Maps stay within one actor. Tuples, `protocol`, `float` and raw string literals are deferred.
+- Maps stay within one actor. Tuples, `protocol` and raw string literals are deferred.
 - A supervisor restarts an instance, not its data. The default HTTP health endpoint is not a readiness check.
 - `hostcall` runs on a worker. Keep blocking I/O outside it.
 

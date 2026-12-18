@@ -55,3 +55,8 @@ sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
 手动 benchmark workflow 提供相同开关并上传 JSON 报告及有界详细产物。schedstat 与请求阶段边界只能缩小待排查区间；它们不会把整个 cgroup 的节流计数或采样区间计数变成“某个 worker/runtime 线程被停住”的因果证据。
 
 配对负载未单独测量大量 Actor `.ask` 同时在途的成本；`scheduler_asks`（至多 16,000 个在途 ask，带生命周期与超时滞后直方图）是目前唯一的探针，且不是配对对照。请求分片已使用 O(1) 计数与截止时间索引，扫描不再是嫌疑点；改动前先做剖析。
+
+## 混合 HTTP+CPU 与逐线程采样
+
+- `scripts/measure_mixed_http.py` 在固定请求到达率下对比单独运行短请求（`/inc`）与叠加后台 CPU 任务（`/cpu`）两种情况，覆盖 Wings（`examples/mixed-http.wings`）、Bun、Go、Node.js 与 BEAM，报告 p50/p99/p99.9、拒绝数、超时数与计算完成率，并支持 `--sweep-workers` 多核扫描。
+- `scripts/measure_thread_cpu.py <PID>` 采样目标进程的逐线程 CPU 时间（Linux 下同时读取 `/proc/<pid>/task` 的主动/被动上下文切换计数），用于在调整线程结构前分开归因 worker、网络与定时器线程开销。
