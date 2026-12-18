@@ -199,3 +199,210 @@ impl crate::AsyncHostCapability for BlockingEcho {
         context.respond(payload)
     }
 }
+
+#[test]
+fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SUB_EVENTS: AtomicUsize = AtomicUsize::new(0);
+    static SUB_DISCONNECTS: AtomicUsize = AtomicUsize::new(0);
+    static LAST_REPLY: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+    unsafe fn read_bytes_arg(context: *mut wings_abi::ScalarContext, raw: i64) -> Option<Vec<u8>> {
+        let call = unsafe { (*context).heap_call }?;
+        let len_args = [raw, 0, 0];
+        let mut len: u64 = 0;
+        let status = unsafe {
+            call(
+                context,
+                wings_abi::HEAP_BYTES_LEN,
+                len_args.as_ptr() as usize as u64,
+                &mut len,
+            )
+        };
+        if status != STATUS_OK {
+            return None;
+        }
+        let mut out = Vec::with_capacity(len as usize);
+        for idx in 0..len {
+            let args = [raw, idx as i64, 0];
+            let mut byte: u64 = 0;
+            let status = unsafe {
+                call(
+                    context,
+                    wings_abi::HEAP_BYTE_AT,
+                    args.as_ptr() as usize as u64,
+                    &mut byte,
+                )
+            };
+            if status != STATUS_OK {
+                return None;
+            }
+            out.push(byte as u8);
+        }
+        Some(out)
+    }
+
+    unsafe extern "C" fn on_io_done(
+        _state: i64,
+        _a0: i64,
+        _a1: i64,
+        a2: i64,
+        _arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        let bytes = unsafe { read_bytes_arg(context, a2) };
+        *LAST_REPLY.lock().unwrap() = bytes;
+        STATUS_OK
+    }
+
+    unsafe extern "C" fn on_tcp_event(
+        _state: i64,
+        a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        if let Some(frame) = unsafe { read_bytes_arg(context, a0) } {
+            if frame.first() == Some(&1) {
+                SUB_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
+            } else if frame.first() == Some(&0) {
+                SUB_EVENTS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        STATUS_OK
+    }
+
+    SUB_EVENTS.store(0, Ordering::Relaxed);
+    SUB_DISCONNECTS.store(0, Ordering::Relaxed);
+    *LAST_REPLY.lock().unwrap() = None;
+
+    let vm = ResourceAccount::vm(io_quota());
+    let baseline = vm.used();
+    let tenant = vm.tenant_accounted(io_quota()).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 8,
+            requests: 4,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    handle.grant_default_capability(crate::TCP_LISTEN_CAPABILITY);
+
+    let mut module = completion_module();
+    {
+        let data = Arc::get_mut(&mut module.inner).unwrap();
+        data.manifest.uses_heap = true;
+        data.manifest
+            .capabilities
+            .push((crate::TCP_LISTEN_CAPABILITY.into(), true));
+        let io_done_idx = data.manifest.handlers.len() - 1;
+        let mut entries = data.entries.to_vec();
+        entries[io_done_idx] = on_io_done as ScalarEntry;
+        data.manifest.handlers.push(Handler {
+            name: "TcpEvent".into(),
+            kind: wings_abi::HandlerKind::Message,
+            parameters: vec![("frame".into(), ValueType::BytesRef)],
+            reply: None,
+            source_parameters: None,
+            context: Vec::new(),
+            completion: None,
+        });
+        entries.push(on_tcp_event as ScalarEntry);
+        data.entries = entries.into_boxed_slice();
+    }
+    let actor = handle.spawn_with_heap(&module, io_quota(), 64).unwrap();
+    let callback = module.handler("IoDone").unwrap();
+
+    let await_reply = |handle: &SchedulerHandle, payload: &[u8]| -> Vec<u8> {
+        *LAST_REPLY.lock().unwrap() = None;
+        handle
+            .submit_async_io(
+                actor,
+                &callback,
+                crate::TCP_LISTEN_CAPABILITY,
+                payload,
+                Duration::from_secs(3),
+                4096,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(reply) = LAST_REPLY.lock().unwrap().take() {
+                return reply;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for io.tcp.listen reply"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    // Bind listener.
+    let mut bind = vec![1u8];
+    bind.extend_from_slice(&(b"127.0.0.1:0".len() as u64).to_be_bytes());
+    bind.extend_from_slice(b"127.0.0.1:0");
+    let bound = await_reply(&handle, &bind);
+    let listener = u64::from_be_bytes(bound[0..8].try_into().unwrap());
+    let port = u16::from_be_bytes(bound[8..10].try_into().unwrap());
+
+    // Open and subscribe 10 concurrent connections (2.5x the 4-slot request table).
+    let mut clients = Vec::new();
+    let mut conns = Vec::new();
+    for _ in 0..10 {
+        let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let mut accept = vec![2u8];
+        accept.extend_from_slice(&listener.to_be_bytes());
+        let accepted = await_reply(&handle, &accept);
+        let conn = u64::from_be_bytes(accepted[0..8].try_into().unwrap());
+
+        let mut sub = vec![crate::tcp_listen::OP_SUBSCRIBE];
+        sub.extend_from_slice(&conn.to_be_bytes());
+        sub.extend_from_slice(b"TcpEvent");
+        let sub_reply = await_reply(&handle, &sub);
+        assert_eq!(sub_reply[0], 0);
+
+        stream.write_all(b"hi").unwrap();
+        clients.push(stream);
+        conns.push(conn);
+    }
+
+    // Wait for all 10 data frames to arrive and confirm zero request slots are pinned.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while SUB_EVENTS.load(Ordering::Relaxed) < 10 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(SUB_EVENTS.load(Ordering::Relaxed), 10);
+    assert_eq!(
+        tenant.used().requests,
+        0,
+        "subscribed connections must not pin request slots"
+    );
+
+    // Drop all client sockets and verify all 10 disconnects are pushed.
+    drop(clients);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while SUB_DISCONNECTS.load(Ordering::Relaxed) < 10 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(SUB_DISCONNECTS.load(Ordering::Relaxed), 10);
+
+    for conn in conns {
+        let mut close = vec![7u8];
+        close.extend_from_slice(&conn.to_be_bytes());
+        let _ = await_reply(&handle, &close);
+    }
+    let mut close_l = vec![8u8];
+    close_l.extend_from_slice(&listener.to_be_bytes());
+    let _ = await_reply(&handle, &close_l);
+
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(vm.used(), baseline);
+}

@@ -40,6 +40,7 @@ pub trait AsyncHostCapability: Send + Sync {
 }
 
 pub(crate) type AsyncCompletion = Box<dyn FnOnce(u64, u32, Option<HostcallResponse>) + Send>;
+pub(crate) type EventSink = Arc<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
 
 pub(crate) trait NetworkDriver: Send + Sync {
     fn bind(&self) -> Arc<dyn ConnectionSet>;
@@ -52,6 +53,15 @@ pub(crate) trait ConnectionSet: Send + Sync + std::fmt::Debug {
         account: &ResourceAccount,
         payload: &[u8],
     ) -> Result<Arc<dyn NetworkRequest>, HostcallError>;
+
+    fn prepare_with_sink(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+        _sink: Option<EventSink>,
+    ) -> Result<Arc<dyn NetworkRequest>, HostcallError> {
+        self.prepare(account, payload)
+    }
 }
 
 pub(crate) trait NetworkRequest: Send + Sync {
