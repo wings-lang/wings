@@ -165,9 +165,10 @@ fn builds_async_hostcall_effect_handler() {
                 instruction(
                     ValueType::RequestId,
                     Operation::AsyncHostcall {
-                        callback: 0,
+                        callback: 1,
                         timeout: 1,
                         arguments: vec![2, 3],
+                        context: vec![0],
                     },
                 ),
                 instruction(ValueType::RequestId, Operation::NullRequestId),
@@ -180,6 +181,21 @@ fn builds_async_hostcall_effect_handler() {
             reply: 6,
         },
     ));
+    program.handlers.push(Handler {
+        name: "IoDone".into(),
+        kind: HandlerKind::Reply,
+        parameters: vec![
+            ("id".into(), ValueType::RequestId),
+            ("status".into(), ValueType::Int),
+            ("value".into(), ValueType::BytesRef),
+            ("ctx".into(), ValueType::Int),
+        ],
+        reply: None,
+        source_parameters: None,
+        context: vec![ValueType::Int],
+        completion: None,
+        function: unit_function(),
+    });
     program.validate().unwrap();
     build_and_read(&program, &directory);
     assert!(!library_contains(&directory, &direct_handler_symbol(0)));

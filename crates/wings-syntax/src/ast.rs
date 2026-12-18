@@ -427,6 +427,7 @@ pub enum ExprKind {
         payload: Box<Expr>,
         timeout: Box<Expr>,
         then: Name,
+        then_args: Vec<Expr>,
     },
     If {
         condition: Box<Expr>,

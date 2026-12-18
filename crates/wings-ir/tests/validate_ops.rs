@@ -447,6 +447,28 @@ fn hostcall_validates_timeout_argument_shape_and_result_type() {
 #[test]
 fn async_hostcall_validates_shape_and_returns_request_id() {
     let mut program = valid_program();
+    program.handlers.push(Handler {
+        name: "IoDone".into(),
+        kind: wings_abi::HandlerKind::Reply,
+        parameters: vec![
+            ("id".into(), ValueType::RequestId),
+            ("status".into(), ValueType::Int),
+            ("value".into(), ValueType::BytesRef),
+            ("conn".into(), ValueType::Int),
+        ],
+        reply: None,
+        source_parameters: None,
+        context: vec![ValueType::Int],
+        completion: None,
+        function: Function {
+            instructions: vec![
+                instruction(ValueType::Int, Operation::State),
+                instruction(ValueType::Unit, Operation::Constant(0)),
+            ],
+            state: 0,
+            reply: 1,
+        },
+    });
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
@@ -456,9 +478,10 @@ fn async_hostcall_validates_shape_and_returns_request_id() {
         instruction(
             ValueType::RequestId,
             Operation::AsyncHostcall {
-                callback: 0,
+                callback: 1,
                 timeout: 1,
                 arguments: vec![2, 3],
+                context: vec![0],
             },
         ),
         instruction(ValueType::Int, Operation::Constant(0)),
@@ -470,19 +493,23 @@ fn async_hostcall_validates_shape_and_returns_request_id() {
     // Both payload arguments must stay rooted across the suspension.
     assert!(plan.at[4].contains(&2) && plan.at[4].contains(&3));
 
-    for (timeout, arguments) in [
-        (2, vec![2, 3]),          // timeout must be an integer
-        (usize::MAX, vec![2, 3]), // missing timeout register
-        (1, vec![2]),             // too few arguments
-        (1, vec![2, 3, 3]),       // too many arguments
-        (1, vec![3, 2]),          // swapped argument types
-        (1, vec![1, 3]),          // capability name must be a string
+    for (callback, timeout, arguments, context) in [
+        (0, 1, vec![2, 3], vec![0]),          // callback is not a Reply handler
+        (1, 1, vec![2, 3], vec![]),           // missing context argument
+        (1, 1, vec![2, 3], vec![2]),          // context type mismatch
+        (1, 2, vec![2, 3], vec![0]),          // timeout must be an integer
+        (1, usize::MAX, vec![2, 3], vec![0]), // missing timeout register
+        (1, 1, vec![2], vec![0]),             // too few arguments
+        (1, 1, vec![2, 3, 3], vec![0]),       // too many arguments
+        (1, 1, vec![3, 2], vec![0]),          // swapped argument types
+        (1, 1, vec![1, 3], vec![0]),          // capability name must be a string
     ] {
         let mut invalid = program.clone();
         invalid.handlers[0].function.instructions[4].operation = Operation::AsyncHostcall {
-            callback: 0,
+            callback,
             timeout,
             arguments,
+            context,
         };
         assert!(invalid.validate().is_err());
     }

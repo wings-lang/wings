@@ -25,17 +25,17 @@ The built-in clock returns eight big-endian bytes. Register custom capabilities 
 
 ## Asynchronous I/O
 
-Blocking operations belong on the asynchronous driver pool, never inline on an actor worker. Actors submit jobs with `hostcall_async(capability, payload, timeout_ms, then: handler)` (`EFFECT_ASYNC_HOSTCALL`), which returns a `req` capability immediately and never suspends the caller longer than the submission itself:
+Blocking operations belong on the asynchronous driver pool, never inline on an actor worker. Actors submit jobs with `hostcall_async(capability, payload, timeout_ms, then: handler)` or `hostcall_async(capability, payload, timeout_ms, then: handler(ctx1, ...))` (`EFFECT_ASYNC_HOSTCALL`), which returns a `req` capability immediately and never suspends the caller longer than the submission itself:
 
 ```wings
 actor Agent {
   state pending: req? = null
 
-  on ask(text: str) {
-    pending = hostcall_async("port.echo", text.bytes(), 30_000, then: io_done)
+  on ask(conn: int, text: str) {
+    pending = hostcall_async("port.echo", text.bytes(), 30_000, then: io_done(conn))
   }
 
-  on reply io_done(id: req, res: Reply<bytes>) {
+  on reply io_done(id: req, conn: int, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => { /* response bytes */ },
       Reply::Timeout => { /* the request exceeded timeout_ms */ },
@@ -46,7 +46,7 @@ actor Agent {
 }
 ```
 
-The `then:` handler must be a context-free `on reply` completion handler `(id: req, res: Reply<bytes>)`; response bytes arrive as the `Ok` payload and correlations use `id`, the same `req` value returned by the submission. Timeout and cancellation share the request-table machinery with `.ask`: hub maintenance expires the request at `timeout_ms` even when the native job is still running, and `id.cancel()` completes it as `Reply::Cancelled` immediately. In both cases the driver's late completion is discarded, so every accepted submission delivers exactly one completion. The native job itself is not interruptible: cooperative capabilities observe the actor's cancellation token and deadline through their `HostcallContext`, and a capability that never returns leaks its request slot just like an unresponsive `.ask` target. Because asynchronous completions carry no context arguments, completion handlers with extra context parameters are rejected.
+The `then:` handler must be an `on reply` completion handler `(id: req, ctx..., res: Reply<bytes>)`, using the same callback-context mechanism as `.ask`: response bytes arrive as the `Ok` payload, while captured context arguments (`int`, `bool`, `pid`, `str`, `bytes`, `json`) are delivered on success, timeout, cancellation, and failure alike so cleanup can correlate back to the original handle. Timeout and cancellation share the request-table machinery with `.ask`: hub maintenance expires the request at `timeout_ms` even when the native job is still running, and `id.cancel()` completes it as `Reply::Cancelled` immediately. In both cases the driver's late completion is discarded, so every accepted submission delivers exactly one completion. If submission itself is rejected (for example, unauthorized capability or exhausted request quota), no completion callback fires. The native job itself is not interruptible: cooperative capabilities observe the actor's cancellation token and deadline through their `HostcallContext`, and a capability that never returns leaks its request slot just like an unresponsive `.ask` target.
 
 Rust hosts register implementations with `handle.register_async_capability(...)` and can submit jobs directly through `handle.submit_async_io(pid, callback, capability, payload, timeout, max_steps)`, which returns the encoded request capability. Registered capabilities are still per-actor grants: an actor calling an unregistered or ungranted capability faults with `HostcallRejected` at the submission boundary and no completion is delivered.
 
@@ -98,15 +98,17 @@ Operations encoded in the first payload byte:
 
 - `1` (bind): 8-byte big-endian address length + UTF-8 `ip:port`; returns 8-byte listener handle + 2-byte big-endian bound port.
 - `2` (accept): 8-byte listener handle; returns 8-byte connection handle.
-- `3` (read): 8-byte connection handle + optional 4-byte max chunk (up to 16 KiB); returns 1-byte status (`0` OK, `1` disconnected) + 8-byte handle + bytes.
+- `3` (read): 8-byte connection handle + optional 4-byte max chunk (up to 16 KiB); reserves the read buffer (`read_cap + 9` bytes) through `Process -> Tenant -> VM` before allocating or reading from the socket, hands the reservation directly to the reply on success without double charging, and refunds it on timeout, cancellation, EOF, or actor exit. Returns 1-byte status (`0` OK, `1` disconnected) + 8-byte handle + bytes.
 - `4` (write): 8-byte connection handle + bytes; returns 1-byte status (`0` OK, `1` disconnected, `2` write queue full / backpressure) + 8-byte handle.
 - `5` (wait writable) / `6` (wait close): 8-byte connection handle; notifies when write pressure drops below the low watermark or when the peer disconnects.
 - `7` (close connection) / `8` (close listener): 8-byte handle; closes the resource and bumps its slot generation so stale handles cannot write into a reused slot.
 - `9` (subscribe): 8-byte connection handle + UTF-8 one-way handler name (`on handler(frame: bytes)`). Returns immediately (`[0, handle]`) and releases its request-table slot right away while a lightweight background reader pushes incoming chunks (`[0, handle, data...]`) and disconnect notices (`[1, handle]`) directly to the actor's mailbox, allowing subscribed connections to exceed the scheduler's 16,384-entry request table without pinning request slots.
 
+Operation timeout or cancellation only ends that pending operation; it does not implicitly close the connection. Application logic decides when to issue operation `7` (for example, closing the handle on first-read handshake timeout via `then: on_read(conn)`). Duplicate closes and late callbacks against a recycled slot generation are ignored.
+
 An accepted write may still be queued. The driver drains it on readiness even without another write, then releases the queue buffer and its reservation. Status `2` accepts none of that write. Wait for operation `5` and retry the same data. A successful write is not a client delivery receipt.
 
-`examples/http-sse-server.wings` shards subscribers by listener. At most eight shards broadcast at once, with up to eight writes per shard. A new broadcast returns `0` while the previous one is busy. `examples/ws-echo-server.wings` subscribes after the upgrade and reassembles masked text frames up to 4 KiB across TCP chunks. Its fixed handshake response is for the [local probes](../benchmarks/profiling.md), not a complete WebSocket implementation.
+`examples/http-sse-server.wings` shards subscribers by listener, keeps bounded per-connection (`32 KiB`) and per-shard (`256 KiB`) pending buffers with up to eight concurrent writes per shard, pauses only connections that hit status `2`, and disconnects slow consumers that exceed those bounds so healthy subscribers are never blocked. `examples/ws-echo-server.wings` closes timed-out or failed handshakes via callback context, subscribes after the upgrade, and reassembles masked text frames up to 4 KiB across TCP chunks. Its fixed handshake response is for the [local probes](../benchmarks/profiling.md), not a complete WebSocket implementation.
 
 ## Local journal: `io.journal`
 

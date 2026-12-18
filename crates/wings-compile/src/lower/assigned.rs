@@ -226,6 +226,20 @@ pub(super) fn collect_assigned_expr(
                 collect_assigned_expr(arg, shadowed, out);
             }
         }
+        ExprKind::HostcallAsync {
+            capability,
+            payload,
+            timeout,
+            then_args,
+            ..
+        } => {
+            collect_assigned_expr(capability, shadowed, out);
+            collect_assigned_expr(payload, shadowed, out);
+            collect_assigned_expr(timeout, shadowed, out);
+            for arg in then_args {
+                collect_assigned_expr(arg, shadowed, out);
+            }
+        }
         ExprKind::IfLet {
             pattern,
             value,

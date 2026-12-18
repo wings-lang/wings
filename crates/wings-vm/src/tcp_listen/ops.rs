@@ -229,22 +229,40 @@ async fn op_read(
     if read_cap == 0 {
         return Err(HostcallError::PayloadTooLarge);
     }
+    let buf_len = read_cap + 9;
     let _read_guard = conn.read_lock.lock().await;
-    let mut buf = vec![0u8; read_cap + 9];
+    if conn.is_closed() {
+        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
+    }
+    let mut buf_charge = reserve(account, buf_len)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(buf_len)
+        .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+    let extra_cap = buf.capacity().saturating_sub(buf_len);
+    if extra_cap > 0 {
+        buf_charge.merge(reserve(account, extra_cap)?);
+    }
+    buf.resize(buf_len, 0);
     buf[0] = STATUS_OK;
     buf[1..9].copy_from_slice(&handle.to_be_bytes());
     loop {
         if conn.is_closed() {
+            drop(buf);
+            drop(buf_charge);
             return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
         }
         tokio::select! {
             biased;
             _ = conn.closed_notify.notified() => {
+                drop(buf);
+                drop(buf_charge);
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
             ready = conn.stream.readable() => {
                 if ready.is_err() {
                     conn.mark_closed();
+                    drop(buf);
+                    drop(buf_charge);
                     return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                 }
             }
@@ -252,15 +270,19 @@ async fn op_read(
         match conn.stream.try_read(&mut buf[9..]) {
             Ok(0) => {
                 conn.mark_closed();
+                drop(buf);
+                drop(buf_charge);
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
             Ok(n) => {
                 buf.truncate(9 + n);
-                return HostcallResponse::from_vec(account, limit, buf);
+                return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
             Err(_) => {
                 conn.mark_closed();
+                drop(buf);
+                drop(buf_charge);
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
         }

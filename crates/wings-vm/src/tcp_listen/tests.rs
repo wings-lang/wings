@@ -2,15 +2,20 @@ use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-fn accounts() -> (ResourceAccount, ResourceAccount) {
+fn accounts_all(bytes: u64) -> (ResourceAccount, ResourceAccount, ResourceAccount) {
     let limits = Resources {
-        bytes: 4 << 20,
+        bytes,
         processes: 4,
         ..Resources::default()
     };
     let vm = ResourceAccount::vm(limits);
     let tenant = vm.tenant_accounted(limits).unwrap();
     let actor = tenant.process_accounted(limits).unwrap();
+    (vm, tenant, actor)
+}
+
+fn accounts() -> (ResourceAccount, ResourceAccount) {
+    let (vm, _tenant, actor) = accounts_all(4 << 20);
     (vm, actor)
 }
 
@@ -750,4 +755,230 @@ fn sync_write_and_close_fast_path_completes_and_refunds_without_tokio_spawn() {
     drop((peer, sessions, grant));
     driver.shutdown();
     assert_eq!(vm.used(), baseline);
+}
+
+#[tokio::test]
+async fn op_read_reserves_before_waiting_hands_off_without_double_charge_and_refunds() {
+    let (vm, tenant, actor) = accounts_all(4 << 20);
+    let vm_base = vm.used().bytes;
+    let tenant_base = tenant.used().bytes;
+    let actor_base = actor.used().bytes;
+    let (sessions, sockets) = sessions();
+
+    let bound = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let listener = u64::from_be_bytes(bound.as_slice()[0..8].try_into().unwrap());
+    let port = u16::from_be_bytes(bound.as_slice()[8..10].try_into().unwrap());
+
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let accepted = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_ACCEPT, listener),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let conn = u64::from_be_bytes(accepted.as_slice().try_into().unwrap());
+    drop((bound, accepted));
+
+    let steady_vm = vm.used().bytes;
+    let steady_tenant = tenant.used().bytes;
+    let steady_actor = actor.used().bytes;
+    assert_eq!(
+        steady_actor - actor_base,
+        (LISTENER_BASE_CHARGE + CONN_BASE_CHARGE) as u64
+    );
+
+    let read_cap = 2048u32;
+    let expected_buf = u64::from(read_cap) + 9;
+    let mut read_req = handle_payload(OP_READ, conn);
+    read_req.extend_from_slice(&read_cap.to_be_bytes());
+
+    // 1. Waiting read reserves the full buffer across Process -> Tenant -> VM
+    //    before any socket data arrives, then hands the same reservation to the
+    //    response without double charging.
+    let sessions_bg = sessions.clone();
+    let actor_bg = actor.clone();
+    let sockets_bg = sockets.clone();
+    let req_bg = read_req.clone();
+    let read_task = tokio::spawn(async move {
+        execute_op(&sessions_bg, &actor_bg, &req_bg, 65536, sockets_bg, None).await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if actor.used().bytes >= steady_actor + expected_buf {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "waiting op_read did not reserve buffer: actor={} steady={}",
+            actor.used().bytes,
+            steady_actor
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let waiting_delta = actor.used().bytes - steady_actor;
+    assert!(waiting_delta >= expected_buf);
+    assert_eq!(tenant.used().bytes - steady_tenant, waiting_delta);
+    assert_eq!(vm.used().bytes - steady_vm, waiting_delta);
+
+    client.write_all(b"hello-ledger").await.unwrap();
+    let read_resp = read_task.await.unwrap().unwrap();
+    assert_eq!(read_resp.as_slice()[0], STATUS_OK);
+    assert_eq!(&read_resp.as_slice()[9..], b"hello-ledger");
+    // Handoff preserves the exact reservation without double charging.
+    assert_eq!(read_resp.charged_bytes(), waiting_delta);
+    assert_eq!(actor.used().bytes - steady_actor, waiting_delta);
+    assert_eq!(tenant.used().bytes - steady_tenant, waiting_delta);
+    assert_eq!(vm.used().bytes - steady_vm, waiting_delta);
+
+    drop(read_resp);
+    assert_eq!(actor.used().bytes, steady_actor);
+    assert_eq!(tenant.used().bytes, steady_tenant);
+    assert_eq!(vm.used().bytes, steady_vm);
+
+    // 2. Cancelled / aborted waiting read refunds completely.
+    let sessions_bg = sessions.clone();
+    let actor_bg = actor.clone();
+    let sockets_bg = sockets.clone();
+    let req_bg = read_req.clone();
+    let cancel_task = tokio::spawn(async move {
+        execute_op(&sessions_bg, &actor_bg, &req_bg, 65536, sockets_bg, None).await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while actor.used().bytes < steady_actor + expected_buf {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    cancel_task.abort();
+    let _ = cancel_task.await;
+    assert_eq!(actor.used().bytes, steady_actor);
+    assert_eq!(tenant.used().bytes, steady_tenant);
+    assert_eq!(vm.used().bytes, steady_vm);
+
+    // 3. EOF during waiting read releases the read buffer before constructing
+    //    the 9-byte disconnect reply, then refunds completely when dropped.
+    let sessions_bg = sessions.clone();
+    let actor_bg = actor.clone();
+    let sockets_bg = sockets.clone();
+    let req_bg = read_req.clone();
+    let eof_task = tokio::spawn(async move {
+        execute_op(&sessions_bg, &actor_bg, &req_bg, 65536, sockets_bg, None).await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while actor.used().bytes < steady_actor + expected_buf {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    drop(client);
+    let eof_resp = eof_task.await.unwrap().unwrap();
+    assert_eq!(eof_resp.as_slice()[0], STATUS_DISCONNECTED);
+    assert_eq!(actor.used().bytes - steady_actor, 9);
+    assert_eq!(tenant.used().bytes - steady_tenant, 9);
+    assert_eq!(vm.used().bytes - steady_vm, 9);
+    drop(eof_resp);
+
+    assert!(sessions.close_conn(conn));
+    assert!(sessions.close_listener(listener));
+    drop(sessions);
+    assert_eq!(sockets.available_permits(), 16);
+    assert_eq!(actor.used().bytes, actor_base);
+    assert_eq!(tenant.used().bytes, tenant_base);
+    assert_eq!(vm.used().bytes, vm_base);
+}
+
+#[tokio::test]
+async fn op_read_tight_quota_rejects_without_consuming_socket_data() {
+    // Allow account baselines + listener (2048) + connection (4096) + small
+    // replies (<= 256 bytes headroom), while denying a 4096-byte read buffer.
+    let (vm_probe, tenant_probe, _actor_probe) = accounts_all(1 << 20);
+    let overhead = vm_probe.used().bytes.max(tenant_probe.used().bytes);
+    drop((vm_probe, tenant_probe, _actor_probe));
+    let ceiling = overhead + (LISTENER_BASE_CHARGE + CONN_BASE_CHARGE + 256) as u64;
+    let (vm, tenant, actor) = accounts_all(ceiling);
+    let vm_base = vm.used().bytes;
+    let tenant_base = tenant.used().bytes;
+    let actor_base = actor.used().bytes;
+    let (sessions, sockets) = sessions();
+
+    let bound = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let listener = u64::from_be_bytes(bound.as_slice()[0..8].try_into().unwrap());
+    let port = u16::from_be_bytes(bound.as_slice()[8..10].try_into().unwrap());
+    drop(bound);
+
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    client.write_all(b"preserved-payload").await.unwrap();
+
+    let accepted = execute_op(
+        &sessions,
+        &actor,
+        &handle_payload(OP_ACCEPT, listener),
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    let conn = u64::from_be_bytes(accepted.as_slice().try_into().unwrap());
+    drop(accepted);
+
+    let steady_actor = actor.used().bytes;
+    let steady_tenant = tenant.used().bytes;
+    let steady_vm = vm.used().bytes;
+    let mut oversized_read = handle_payload(OP_READ, conn);
+    oversized_read.extend_from_slice(&4096u32.to_be_bytes());
+    let rejected = execute_op(
+        &sessions,
+        &actor,
+        &oversized_read,
+        65536,
+        sockets.clone(),
+        None,
+    )
+    .await;
+    assert!(matches!(rejected, Err(HostcallError::ResourceExhausted(_))));
+    assert_eq!(actor.used().bytes, steady_actor);
+    assert_eq!(tenant.used().bytes, steady_tenant);
+    assert_eq!(vm.used().bytes, steady_vm);
+
+    // A smaller read that fits the remaining 256-byte headroom must still see
+    // the exact unconsumed bytes on the socket.
+    let mut small_read = handle_payload(OP_READ, conn);
+    small_read.extend_from_slice(&64u32.to_be_bytes());
+    let ok_resp = execute_op(&sessions, &actor, &small_read, 65536, sockets.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.as_slice()[0], STATUS_OK);
+    assert_eq!(&ok_resp.as_slice()[9..], b"preserved-payload");
+    drop(ok_resp);
+
+    drop(client);
+    assert!(sessions.close_conn(conn));
+    assert!(sessions.close_listener(listener));
+    drop(sessions);
+    assert_eq!(sockets.available_permits(), 16);
+    assert_eq!(actor.used().bytes, actor_base);
+    assert_eq!(tenant.used().bytes, tenant_base);
+    assert_eq!(vm.used().bytes, vm_base);
 }

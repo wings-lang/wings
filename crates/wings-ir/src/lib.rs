@@ -208,6 +208,7 @@ pub enum Operation {
         callback: usize,
         timeout: Register,
         arguments: Vec<Register>,
+        context: Vec<Register>,
     },
     Request {
         target: Register,

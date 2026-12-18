@@ -465,6 +465,7 @@ impl Checker {
                 payload,
                 timeout,
                 then,
+                then_args,
             } => {
                 if !self.effects_allowed {
                     self.error(
@@ -492,6 +493,10 @@ impl Checker {
                 }
                 let timeout_ty = self.expression(timeout, scope);
                 self.require(&timeout_ty, &Type::Int, timeout.span);
+                let then_arg_types: Vec<Type> = then_args
+                    .iter()
+                    .map(|arg| self.expression(arg, scope))
+                    .collect();
 
                 if let Some(&then_sym) = self.handlers.get(&then.text) {
                     self.references.push(Reference {
@@ -503,16 +508,10 @@ impl Checker {
                         parameters, kind, ..
                     } = self.symbols[then_sym].ty.clone()
                     {
-                        if kind != HandlerKind::Reply {
+                        if kind != HandlerKind::Reply || parameters.len() < 2 {
                             self.error(
                                 "T018",
                                 "'then:' handler must be declared with 'on reply'",
-                                then.span,
-                            );
-                        } else if parameters.len() != 2 {
-                            self.error(
-                                "T018",
-                                "asynchronous hostcall completions carry no context arguments; the 'then:' handler must be 'on reply <name>(id: req, res: Reply<bytes>)'",
                                 then.span,
                             );
                         } else {
@@ -526,8 +525,27 @@ impl Checker {
                                     then.span,
                                 );
                             }
+                            let expected_ctx = &parameters[1..parameters.len() - 1];
+                            if then_args.len() != expected_ctx.len() {
+                                self.error(
+                                    "T013",
+                                    format!(
+                                        "completion handler '{}' expects {} context argument(s), found {}",
+                                        then.text,
+                                        expected_ctx.len(),
+                                        then_args.len()
+                                    ),
+                                    then.span,
+                                );
+                            }
+                            for ((actual, (_, expected)), arg) in
+                                then_arg_types.iter().zip(expected_ctx).zip(then_args)
+                            {
+                                self.require(actual, expected, arg.span);
+                            }
+                            let reply_param = &parameters[parameters.len() - 1].1;
                             self.require(
-                                &parameters[1].1,
+                                reply_param,
                                 &Type::Reply(Box::new(Type::Bytes)),
                                 then.span,
                             );

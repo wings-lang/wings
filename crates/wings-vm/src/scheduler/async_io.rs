@@ -15,6 +15,7 @@ impl Shared {
     /// discarded without re-running the handler. The driver job itself is not
     /// interruptible; cooperative capabilities observe the caller's
     /// cancellation token and deadline on their own.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_async_io(
         self: &Arc<Self>,
         pid: SchedulerPid,
@@ -23,6 +24,7 @@ impl Shared {
         payload: &[u8],
         timeout: Duration,
         max_steps: u64,
+        completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
     ) -> Result<i64, crate::HostcallError> {
         let (account, grant, cancellation, handler_id, event_handler) = {
             let state = self.lock();
@@ -43,12 +45,23 @@ impl Shared {
                 .map_err(|_| {
                     crate::HostcallError::ExecutionFailed("invalid callback handler".into())
                 })?;
+            let valid_ctx = match (&handler_id.schema().context[..], completion_ctx.as_deref()) {
+                ([], None) => true,
+                (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload(
+                    ctx_types,
+                    ctx.arguments.as_slice(),
+                    &ctx.bytes,
+                )
+                .is_ok(),
+                _ => false,
+            };
             if !handler_id.fast_meta().is_completion()
                 || handler_id.schema().completion_reply() != Some(wings_abi::ValueType::BytesRef)
-                || !handler_id.schema().context.is_empty()
+                || !valid_ctx
             {
                 return Err(crate::HostcallError::ExecutionFailed(
-                    "async I/O callback must be a completion handler accepting (req, int, bytes) without context".into(),
+                    "async I/O callback must be a bytes completion handler with matching context"
+                        .into(),
                 ));
             }
             let event_handler = if capability == crate::TCP_LISTEN_CAPABILITY
@@ -195,7 +208,7 @@ impl Shared {
                 handler: handler_id.clone(),
                 max_steps,
                 charge: completion_charge,
-                context: None,
+                context: completion_ctx,
             }),
             _charge: request_charge,
         };
@@ -312,6 +325,7 @@ impl Shared {
             payload,
             timeout,
             max_steps,
+            effect.context,
         ) {
             Ok(req_id) => (wings_abi::STATUS_OK, req_id),
             Err(crate::HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, 0),

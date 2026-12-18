@@ -110,10 +110,31 @@ fn hostcall_async_validates_arguments_and_completion_handler() {
         "T005",
         "expected Reply<bytes>",
     );
+    checked(
+        r#"
+        actor P {
+          state pending: req? = null
+          on fire(conn: int, label: str) {
+            pending = hostcall_async("io.echo", b"data", 1000, then: io_done(conn, label))
+          }
+          on reply io_done(id: req, conn: int, label: str, res: Reply<bytes>) {}
+        }
+        "#,
+    );
     assert_error(
         r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done) } on reply io_done(id: req, tag: int, res: Reply<bytes>) {} }"#,
-        "T018",
-        "no context arguments",
+        "T013",
+        "expects 1 context argument",
+    );
+    assert_error(
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done("wrong")) } on reply io_done(id: req, tag: int, res: Reply<bytes>) {} }"#,
+        "T005",
+        "expected int",
+    );
+    assert_error(
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done(1)) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
+        "T013",
+        "expects 0 context argument",
     );
     assert_error(
         r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done) } on reply io_done(id: int, res: Reply<bytes>) {} }"#,

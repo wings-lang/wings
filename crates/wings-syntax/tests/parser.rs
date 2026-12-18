@@ -566,6 +566,7 @@ fn hostcall_async_parses_positional_arguments_and_then_handler() {
         payload,
         timeout,
         then,
+        then_args,
     } = expression(r#"hostcall_async("io.echo", b"data", 500, then: io_done)"#).kind
     else {
         panic!("expected hostcall_async")
@@ -574,6 +575,16 @@ fn hostcall_async_parses_positional_arguments_and_then_handler() {
     assert!(matches!(payload.kind, ExprKind::Bytes(_)));
     assert!(matches!(timeout.kind, ExprKind::Integer(500)));
     assert_eq!(then.text, "io_done");
+    assert!(then_args.is_empty());
+
+    let ExprKind::HostcallAsync {
+        then, then_args, ..
+    } = expression(r#"hostcall_async("io.echo", b"data", 500, then: io_done(conn, "tag"))"#).kind
+    else {
+        panic!("expected hostcall_async with context args")
+    };
+    assert_eq!(then.text, "io_done");
+    assert_eq!(then_args.len(), 2);
 }
 
 #[test]

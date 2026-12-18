@@ -54,9 +54,9 @@ pub(super) fn emit_effect_op(
             Operation::Hostcall { arguments, .. } => {
                 (wings_abi::EFFECT_HOSTCALL, 0, arguments, &[])
             }
-            Operation::AsyncHostcall { arguments, .. } => {
-                (wings_abi::EFFECT_ASYNC_HOSTCALL, 0, arguments, &[])
-            }
+            Operation::AsyncHostcall {
+                arguments, context, ..
+            } => (wings_abi::EFFECT_ASYNC_HOSTCALL, 0, arguments, context),
             Operation::SelfPid => (wings_abi::EFFECT_SELF_PID, 0, &[], &[]),
             Operation::StopSelf => (wings_abi::EFFECT_STOP_SELF, 0, &[], &[]),
             Operation::SpawnSelf { arguments } => (wings_abi::EFFECT_SPAWN_SELF, 0, arguments, &[]),
