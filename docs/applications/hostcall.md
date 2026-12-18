@@ -102,8 +102,9 @@ Operations encoded in the first payload byte:
 - `4` (write): 8-byte connection handle + bytes; returns 1-byte status (`0` OK, `1` disconnected, `2` write queue full / backpressure) + 8-byte handle.
 - `5` (wait writable) / `6` (wait close): 8-byte connection handle; notifies when write pressure drops below the low watermark or when the peer disconnects.
 - `7` (close connection) / `8` (close listener): 8-byte handle; closes the resource and bumps its slot generation so stale handles cannot write into a reused slot.
+- `9` (subscribe): 8-byte connection handle + UTF-8 one-way handler name (`on handler(frame: bytes)`). Returns immediately (`[0, handle]`) and releases its request-table slot right away while a lightweight background reader pushes incoming chunks (`[0, handle, data...]`) and disconnect notices (`[1, handle]`) directly to the actor's mailbox, allowing subscribed connections to exceed the scheduler's 16,384-entry request table without pinning request slots.
 
-`examples/http-sse-server.wings` (`scripts/verify_http_sse.py`) and `examples/ws-echo-server.wings` (`scripts/verify_ws.py`) implement HTTP status/headers, SSE broadcast with disconnect cleanup, and bidirectional WebSocket frames purely in Wings over `io.tcp.listen`.
+`examples/http-sse-server.wings` (`scripts/verify_http_sse.py`) and `examples/ws-echo-server.wings` (`scripts/verify_ws.py`) implement HTTP status/headers, SSE broadcast with request-slot-free disconnect cleanup, and bidirectional WebSocket frames purely in Wings over `io.tcp.listen`.
 
 ## Local journal: `io.journal`
 
