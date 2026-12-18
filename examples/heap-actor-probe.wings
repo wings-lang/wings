@@ -1,0 +1,24 @@
+actor HeapRoom {
+  state title: str = ""
+  state recent: [int] = []
+  state members: map<int, str> = #{}
+
+  on burst(id: int, label: str) -> int {
+    title = label
+    recent = [id, ..recent]
+    members = members.set(id, label)
+    members.len()
+  }
+
+  on clear -> int {
+    title = ""
+    recent = []
+    members = #{}
+    gc()
+    0
+  }
+
+  on ping -> int {
+    members.len() + title.len()
+  }
+}
