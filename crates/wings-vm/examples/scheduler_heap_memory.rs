@@ -106,7 +106,10 @@ fn run(directory: &Path, count: usize, burst_items: usize) -> Result<(), String>
                     let req = handle.request_values(
                         pid,
                         &burst,
-                        &[MessageValue::Int(round as i64), MessageValue::String(label.as_str())],
+                        &[
+                            MessageValue::Int(round as i64),
+                            MessageValue::String(label.as_str()),
+                        ],
                         200_000,
                         Duration::from_secs(5),
                     )?;
@@ -135,7 +138,10 @@ fn run(directory: &Path, count: usize, burst_items: usize) -> Result<(), String>
             let mut pending = Vec::with_capacity(group.len());
             for &pid in group {
                 let t0 = Instant::now();
-                pending.push((handle.request(pid, &ping, &[], 50_000, Duration::from_secs(5))?, t0));
+                pending.push((
+                    handle.request(pid, &ping, &[], 50_000, Duration::from_secs(5))?,
+                    t0,
+                ));
             }
             for (req, t0) in pending {
                 let _ = wait_reply(req)?;
@@ -180,7 +186,10 @@ fn run(directory: &Path, count: usize, burst_items: usize) -> Result<(), String>
                 let mut pending = Vec::with_capacity(group.len());
                 for &pid in group {
                     let t0 = Instant::now();
-                    pending.push((handle.request(pid, &inc, &[1], 50_000, Duration::from_secs(5))?, t0));
+                    pending.push((
+                        handle.request(pid, &inc, &[1], 50_000, Duration::from_secs(5))?,
+                        t0,
+                    ));
                 }
                 for (req, t0) in pending {
                     let _ = wait_reply(req)?;
@@ -194,7 +203,10 @@ fn run(directory: &Path, count: usize, burst_items: usize) -> Result<(), String>
             let mut pending = Vec::with_capacity(group.len());
             for &pid in group {
                 let t0 = Instant::now();
-                pending.push((handle.request(pid, &get, &[], 50_000, Duration::from_secs(5))?, t0));
+                pending.push((
+                    handle.request(pid, &get, &[], 50_000, Duration::from_secs(5))?,
+                    t0,
+                ));
             }
             for (req, t0) in pending {
                 let _ = wait_reply(req)?;

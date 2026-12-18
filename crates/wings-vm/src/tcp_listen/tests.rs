@@ -48,9 +48,15 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
     let baseline = vm.used();
     let (sessions, sockets) = sessions();
 
-    let resp = execute_op(&sessions, &actor, &bind_payload("127.0.0.1:0"), 65536, sockets.clone())
-        .await
-        .unwrap();
+    let resp = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+    )
+    .await
+    .unwrap();
     let bytes = resp.as_slice();
     assert_eq!(bytes.len(), 10);
     let listener_handle = u64::from_be_bytes(bytes[0..8].try_into().unwrap());
@@ -61,7 +67,10 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
         let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
             .await
             .unwrap();
-        stream.write_all(b"GET /events HTTP/1.1\r\n\r\n").await.unwrap();
+        stream
+            .write_all(b"GET /events HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
         let mut reply = [0u8; 5];
         stream.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"hello");
@@ -134,7 +143,16 @@ async fn bind_accept_read_write_disconnect_and_stale_handle_rejection() {
     .unwrap();
     assert_eq!(close_l.as_slice()[0], STATUS_OK);
 
-    drop((resp, accept_resp, read_resp, write_resp, eof_resp, close_resp, stale_write, close_l));
+    drop((
+        resp,
+        accept_resp,
+        read_resp,
+        write_resp,
+        eof_resp,
+        close_resp,
+        stale_write,
+        close_l,
+    ));
     drop(sessions);
     assert_eq!(sockets.available_permits(), 16);
     assert_eq!(vm.used(), baseline);
@@ -146,9 +164,15 @@ async fn wait_close_notifies_on_peer_disconnect_and_drop_refunds_quota() {
     let baseline = vm.used();
     let (sessions, sockets) = sessions();
 
-    let resp = execute_op(&sessions, &actor, &bind_payload("127.0.0.1:0"), 65536, sockets.clone())
-        .await
-        .unwrap();
+    let resp = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+    )
+    .await
+    .unwrap();
     let listener_handle = u64::from_be_bytes(resp.as_slice()[0..8].try_into().unwrap());
     let port = u16::from_be_bytes(resp.as_slice()[8..10].try_into().unwrap());
 
@@ -200,9 +224,15 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
     let baseline = vm.used();
     let (sessions, sockets) = sessions();
 
-    let resp = execute_op(&sessions, &actor, &bind_payload("127.0.0.1:0"), 65536, sockets.clone())
-        .await
-        .unwrap();
+    let resp = execute_op(
+        &sessions,
+        &actor,
+        &bind_payload("127.0.0.1:0"),
+        65536,
+        sockets.clone(),
+    )
+    .await
+    .unwrap();
     let listener_handle = u64::from_be_bytes(resp.as_slice()[0..8].try_into().unwrap());
     let port = u16::from_be_bytes(resp.as_slice()[8..10].try_into().unwrap());
 
@@ -247,7 +277,10 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
         }
         assert_eq!(wr.as_slice()[0], STATUS_OK);
     }
-    assert!(saw_backpressure, "expected STATUS_WOULD_BLOCK on slow reader");
+    assert!(
+        saw_backpressure,
+        "expected STATUS_WOULD_BLOCK on slow reader"
+    );
 
     // Wake slow client so OP_WAIT_WRITABLE drains the queue and returns STATUS_OK.
     let wait_req = handle_payload(OP_WAIT_WRITABLE, conn_handle);
@@ -293,4 +326,3 @@ async fn write_queue_backpressure_and_wait_writable_recovery() {
     assert_eq!(sockets.available_permits(), 16);
     assert_eq!(vm.used(), baseline);
 }
-

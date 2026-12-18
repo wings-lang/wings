@@ -176,7 +176,10 @@ pub(super) fn failed(msg: impl ToString) -> HostcallError {
     HostcallError::ExecutionFailed(msg.to_string())
 }
 
-pub(super) fn reserve(account: &ResourceAccount, bytes: usize) -> Result<Reservation, HostcallError> {
+pub(super) fn reserve(
+    account: &ResourceAccount,
+    bytes: usize,
+) -> Result<Reservation, HostcallError> {
     account
         .reserve(Resources {
             bytes: bytes as u64,

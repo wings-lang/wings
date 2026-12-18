@@ -100,8 +100,8 @@ fn run(directory: &Path, payload_bytes: usize, rounds: usize) -> Result<(), Stri
     let json_t0 = Instant::now();
     let mut json_bytes_total = 0usize;
     for _ in 0..rounds {
-        let encoded = serde_json::to_vec(&json!({ "reply": payload.as_str() }))
-            .map_err(|e| e.to_string())?;
+        let encoded =
+            serde_json::to_vec(&json!({ "reply": payload.as_str() })).map_err(|e| e.to_string())?;
         json_bytes_total += encoded.len();
     }
     let json_encode_ns = json_t0.elapsed().as_nanos() as u64;
