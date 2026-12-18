@@ -1,6 +1,4 @@
-actor MixedHttp {
-  state count = 0
-
+pub actor CpuWorker {
   fn work_step(n: int) -> int {
     var acc = 0
     var i = 0
@@ -11,14 +9,30 @@ actor MixedHttp {
     acc
   }
 
+  on cpu(iters: int) -> int {
+    work_step(iters)
+  }
+}
+
+actor MixedHttp {
+  state count = 0
+  state worker: pid<CpuWorker>? = null
+
+  on init -> int {
+    if worker == null {
+      worker = spawn CpuWorker()
+    }
+    1
+  }
+
+  on workers(id: int) -> pid<CpuWorker>? {
+    worker
+  }
+
   on inc(by: int) -> int {
     let next = count + by
     count = next
     next
-  }
-
-  on cpu(iters: int) -> int {
-    work_step(iters)
   }
 
   on get -> int {
