@@ -44,6 +44,7 @@ use timing_wheel::{ScheduledTimer, TimerEntry};
 mod yields;
 
 pub use cpu::SchedulerWorkerCpu;
+pub(crate) use envelope::EnvelopePayload;
 use envelope::*;
 pub use handle::SchedulerHandle;
 pub use handler_latency::HandlerLatencySnapshot;
@@ -63,18 +64,14 @@ pub use yields::{SchedulerYieldSample, SchedulerYieldStatistics};
 #[cfg(test)]
 mod tests;
 
-/// Per-actor-type configuration applied by language-level `spawn`.
-///
-/// Any `None` field falls back to the scheduler's bounded child defaults.
+/// Per-actor-type configuration applied by language-level `spawn` (`None` uses bounded defaults).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ActorSpawnPolicy {
     pub heap_records: Option<usize>,
     pub limits: Option<Resources>,
 }
 
-/// Default child byte ceiling when no per-actor policy overrides `limits`.
 const CHILD_DEFAULT_BYTES: u64 = 4 << 20;
-/// Default child request ceiling when no per-actor policy overrides `limits`.
 const CHILD_DEFAULT_REQUESTS: u64 = 64;
 
 const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;

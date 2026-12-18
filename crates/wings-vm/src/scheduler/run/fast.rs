@@ -77,13 +77,14 @@ pub(super) fn run_fast_claim(
             }
         };
         let sampled = shared.latency.sample_slice(index).then(Instant::now);
-        let run_direct = if fibers.can_run_direct(
-            &process,
-            message.handler_index(),
-            message.max_steps,
-            shared.config.slice_steps,
-            yield_observed,
-        ) {
+        let run_direct = if message.payload.is_none()
+            && fibers.can_run_direct(
+                &process,
+                message.handler_index(),
+                message.max_steps,
+                shared.config.slice_steps,
+                yield_observed,
+            ) {
             if cached_direct.is_none() {
                 match fibers.prepare_direct(&process, &mailbox.inner.account) {
                     Ok(prepared) => cached_direct = Some(prepared),
@@ -221,11 +222,13 @@ pub(super) fn run_fast_claim(
                 0,
             );
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
+            let payload = message.payload.take();
             let outcome = prepared.run_first_slice(
                 fibers,
                 process,
                 handler,
                 message.arguments(),
+                payload,
                 max_steps,
                 shared.config.slice_steps,
                 &mailbox.inner.cancellation_token(),

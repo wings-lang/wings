@@ -14,11 +14,13 @@ pub(super) fn start(
         let prepared = match claim.image.attach_trusted_scheduled() {
             Ok(process) => match fibers.prepare(&process, &claim.mailbox.inner.account) {
                 Ok(prepared) => {
+                    let payload = claim.message.payload.take();
                     match prepared.into_ready_task(
                         fibers,
                         process,
                         claim.message.handler_index(),
                         claim.message.arguments(),
+                        payload,
                         claim.message.max_steps,
                         &claim.mailbox.inner.cancellation_token(),
                         Some(EffectSendTarget::new(
@@ -29,7 +31,8 @@ pub(super) fn start(
                         )),
                     ) {
                         Ok(task) => Ok(task),
-                        Err((process, _)) => {
+                        Err((process, payload, _)) => {
+                            claim.message.payload = payload;
                             claim.image = process.detach();
                             Err(())
                         }
@@ -77,10 +80,10 @@ pub(super) fn start(
         let mut empty_bytes = BytePayload::default();
         let (args_ref, payload_mut) = claim.message.arguments_and_payload_mut();
         let (lists_ref, bytes_mut) = match payload_mut {
-            Some(payload) => (
-                payload.lists.as_ref().unwrap_or(ListPayload::empty_ref()),
-                payload.bytes.as_mut().unwrap_or(&mut empty_bytes),
-            ),
+            Some(payload) => {
+                let (lists_ref, bytes_opt) = payload.parts_mut();
+                (lists_ref, bytes_opt.unwrap_or(&mut empty_bytes))
+            }
             None => (ListPayload::empty_ref(), &mut empty_bytes),
         };
         match task.start_scheduled(
@@ -240,11 +243,6 @@ pub(super) fn finish(
     )
 }
 
-/// Commits one completed message and releases ownership. On the healthy
-/// non-Language-reply path, ownership release and re-enqueue stay on the
-/// per-actor `exec_lock` and per-worker `RunQueues` without touching the
-/// global `Mutex<State>`.
-#[allow(clippy::too_many_arguments)]
 /// Idle-transition housekeeping: when a completed actor drains its mailbox
 /// and is not re-enqueued, release the retained execution snapshot (the
 /// `Box` would otherwise stay resident for the actor's entire lifetime).
