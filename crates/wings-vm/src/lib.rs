@@ -45,6 +45,7 @@ mod scheduler;
 mod stack_pool;
 mod supervision;
 mod tcp_io;
+mod tcp_listen;
 mod telemetry;
 mod timer;
 
@@ -109,6 +110,7 @@ pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
 pub use stack_pool::{StackPool, StackPoolStats};
 pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
+pub use tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use telemetry::{
     DrainReport, FaultReport, MAX_FAULT_REPORTS, SchedulerLatencies, SchedulerMetrics,
 };

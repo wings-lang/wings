@@ -1,0 +1,395 @@
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore};
+
+use crate::async_driver::{
+    AsyncCompletion, AsyncDriver, ConnectionSet, NetworkCompletion, NetworkDriver, NetworkRequest,
+};
+use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
+
+pub const TCP_LISTEN_CAPABILITY: &str = "io.tcp.listen";
+
+pub(super) const OP_BIND: u8 = 1;
+pub(super) const OP_ACCEPT: u8 = 2;
+pub(super) const OP_READ: u8 = 3;
+pub(super) const OP_WRITE: u8 = 4;
+pub(super) const OP_WAIT_WRITABLE: u8 = 5;
+pub(super) const OP_WAIT_CLOSE: u8 = 6;
+pub(super) const OP_CLOSE_CONN: u8 = 7;
+pub(super) const OP_CLOSE_LISTENER: u8 = 8;
+
+pub(super) const STATUS_OK: u8 = 0;
+pub(super) const STATUS_DISCONNECTED: u8 = 1;
+pub(super) const STATUS_WOULD_BLOCK: u8 = 2;
+
+const MAX_LISTENERS_PER_ACTOR: usize = 16;
+const MAX_CONNS_PER_ACTOR: usize = 1024;
+pub(super) const MAX_READ_CHUNK: usize = 16_384;
+pub(super) const WRITE_QUEUE_LIMIT: usize = 65_536;
+pub(super) const CONN_BASE_CHARGE: usize = 4096;
+pub(super) const LISTENER_BASE_CHARGE: usize = 2048;
+
+mod ops;
+#[cfg(test)]
+mod tests;
+
+use ops::execute_op;
+
+pub(super) struct InboundNetwork {
+    pub(super) runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    pub(super) sockets: Arc<Semaphore>,
+}
+
+pub(crate) fn inbound_network(limit: usize) -> Box<dyn NetworkDriver> {
+    Box::new(Arc::new(InboundNetwork {
+        runtime: Mutex::new(None),
+        sockets: Arc::new(Semaphore::new(limit)),
+    }))
+}
+
+impl NetworkDriver for Arc<InboundNetwork> {
+    fn bind(&self) -> Arc<dyn ConnectionSet> {
+        Arc::new(InboundSessions {
+            state: Mutex::new(SessionState::default()),
+            network: self.clone(),
+        })
+    }
+
+    fn shutdown(&self) {
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(runtime) = runtime {
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SessionState {
+    listeners: Vec<ListenerSlot>,
+    conns: Vec<ConnSlot>,
+}
+
+struct ListenerSlot {
+    generation: u32,
+    entry: Option<Arc<ListenerEntry>>,
+}
+
+pub(super) struct ListenerEntry {
+    pub(super) listener: TcpListener,
+    pub(super) closed: AtomicBool,
+    pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) _charge: Reservation,
+}
+
+struct ConnSlot {
+    generation: u32,
+    entry: Option<Arc<ConnEntry>>,
+}
+
+pub(super) struct WriteQueue {
+    pub(super) buf: Vec<u8>,
+    pub(super) offset: usize,
+    pub(super) _charge: Option<Reservation>,
+}
+
+impl WriteQueue {
+    pub(super) fn pending_len(&self) -> usize {
+        self.buf.len().saturating_sub(self.offset)
+    }
+}
+
+pub(super) struct ConnEntry {
+    pub(super) read_half: AsyncMutex<tokio::net::tcp::OwnedReadHalf>,
+    pub(super) write_half: AsyncMutex<tokio::net::tcp::OwnedWriteHalf>,
+    pub(super) write_queue: Mutex<WriteQueue>,
+    pub(super) writable_notify: Notify,
+    pub(super) closed: AtomicBool,
+    pub(super) closed_notify: Notify,
+    pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) _charge: Reservation,
+}
+
+impl ConnEntry {
+    pub(super) fn mark_closed(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            if let Ok(mut q) = self.write_queue.lock() {
+                q.buf.clear();
+                q.buf.shrink_to_fit();
+                q.offset = 0;
+                q._charge = None;
+            }
+            self.closed_notify.notify_waiters();
+            self.writable_notify.notify_waiters();
+        }
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+}
+
+pub(super) struct InboundSessions {
+    pub(super) state: Mutex<SessionState>,
+    pub(super) network: Arc<InboundNetwork>,
+}
+
+impl std::fmt::Debug for InboundSessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TcpListenSessions")
+    }
+}
+
+impl Drop for InboundSessions {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        for slot in &mut state.listeners {
+            if let Some(entry) = slot.entry.take() {
+                entry.closed.store(true, Ordering::Release);
+            }
+        }
+        for slot in &mut state.conns {
+            if let Some(entry) = slot.entry.take() {
+                entry.mark_closed();
+            }
+        }
+    }
+}
+
+fn encode_handle(slot: usize, generation: u32) -> u64 {
+    (u64::from(generation) << 32) | (slot as u64)
+}
+
+fn decode_handle(handle: u64) -> (usize, u32) {
+    ((handle & 0xFFFF_FFFF) as usize, (handle >> 32) as u32)
+}
+
+pub(super) fn failed(msg: impl ToString) -> HostcallError {
+    HostcallError::ExecutionFailed(msg.to_string())
+}
+
+pub(super) fn reserve(account: &ResourceAccount, bytes: usize) -> Result<Reservation, HostcallError> {
+    account
+        .reserve(Resources {
+            bytes: bytes as u64,
+            ..Resources::default()
+        })
+        .map_err(HostcallError::ResourceExhausted)
+}
+
+impl InboundSessions {
+    pub(super) fn alloc_listener(&self, entry: Arc<ListenerEntry>) -> Result<u64, HostcallError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in state.listeners.iter_mut().enumerate() {
+            if slot.entry.is_none() {
+                slot.generation = slot.generation.wrapping_add(1).max(1);
+                slot.entry = Some(entry);
+                return Ok(encode_handle(idx, slot.generation));
+            }
+        }
+        if state.listeners.len() >= MAX_LISTENERS_PER_ACTOR {
+            return Err(HostcallError::ResourceExhausted(
+                "per-actor TCP listener limit reached".into(),
+            ));
+        }
+        let idx = state.listeners.len();
+        state.listeners.push(ListenerSlot {
+            generation: 1,
+            entry: Some(entry),
+        });
+        Ok(encode_handle(idx, 1))
+    }
+
+    pub(super) fn get_listener(&self, handle: u64) -> Option<Arc<ListenerEntry>> {
+        let (idx, generation) = decode_handle(handle);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .listeners
+            .get(idx)
+            .filter(|slot| slot.generation == generation)
+            .and_then(|slot| slot.entry.clone())
+    }
+
+    pub(super) fn close_listener(&self, handle: u64) -> bool {
+        let (idx, generation) = decode_handle(handle);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = state.listeners.get_mut(idx)
+            && slot.generation == generation
+            && let Some(entry) = slot.entry.take()
+        {
+            entry.closed.store(true, Ordering::Release);
+            slot.generation = slot.generation.wrapping_add(1).max(1);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn alloc_conn(&self, entry: Arc<ConnEntry>) -> Result<u64, HostcallError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in state.conns.iter_mut().enumerate() {
+            if slot.entry.is_none() {
+                slot.generation = slot.generation.wrapping_add(1).max(1);
+                slot.entry = Some(entry);
+                return Ok(encode_handle(idx, slot.generation));
+            }
+        }
+        if state.conns.len() >= MAX_CONNS_PER_ACTOR {
+            return Err(HostcallError::ResourceExhausted(
+                "per-actor inbound TCP connection limit reached".into(),
+            ));
+        }
+        let idx = state.conns.len();
+        state.conns.push(ConnSlot {
+            generation: 1,
+            entry: Some(entry),
+        });
+        Ok(encode_handle(idx, 1))
+    }
+
+    pub(super) fn get_conn(&self, handle: u64) -> Option<Arc<ConnEntry>> {
+        let (idx, generation) = decode_handle(handle);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .conns
+            .get(idx)
+            .filter(|slot| slot.generation == generation)
+            .and_then(|slot| slot.entry.clone())
+    }
+
+    pub(super) fn close_conn(&self, handle: u64) -> bool {
+        let (idx, generation) = decode_handle(handle);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = state.conns.get_mut(idx)
+            && slot.generation == generation
+            && let Some(entry) = slot.entry.take()
+        {
+            entry.mark_closed();
+            slot.generation = slot.generation.wrapping_add(1).max(1);
+            return true;
+        }
+        false
+    }
+}
+
+struct InboundRequest {
+    sessions: Arc<InboundSessions>,
+    signal: Arc<Notify>,
+    _charge: Reservation,
+}
+
+impl ConnectionSet for InboundSessions {
+    fn prepare(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+    ) -> Result<Arc<dyn NetworkRequest>, HostcallError> {
+        let Some(&op) = payload.first() else {
+            return Err(failed("missing inbound TCP operation"));
+        };
+        if !matches!(
+            op,
+            OP_BIND
+                | OP_ACCEPT
+                | OP_READ
+                | OP_WRITE
+                | OP_WAIT_WRITABLE
+                | OP_WAIT_CLOSE
+                | OP_CLOSE_CONN
+                | OP_CLOSE_LISTENER
+        ) {
+            return Err(failed("invalid inbound TCP operation"));
+        }
+        let charge = reserve(account, 256)?;
+        Ok(Arc::new(InboundRequest {
+            sessions: self,
+            signal: Arc::new(Notify::new()),
+            _charge: charge,
+        }))
+    }
+}
+
+impl NetworkRequest for InboundRequest {
+    fn cancel(&self) {
+        self.signal.notify_one();
+    }
+
+    fn submit(
+        self: Arc<Self>,
+        driver: &AsyncDriver,
+        account: &ResourceAccount,
+        deadline: Instant,
+        limit: usize,
+        payload: &[u8],
+        callback: AsyncCompletion,
+    ) -> Result<u64, HostcallError> {
+        if limit == 0 {
+            return Err(HostcallError::PayloadTooLarge);
+        }
+        let network = self.sessions.network.clone();
+        let mut runtime = network
+            .runtime
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let (id, inflight) = driver.admit_network()?;
+        if runtime.is_none() {
+            *runtime = Some(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .max_blocking_threads(2)
+                    .thread_name("wings-inbound-net")
+                    .enable_io()
+                    .enable_time()
+                    .build()
+                    .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
+            );
+        }
+        let runtime = runtime.as_ref().ok_or(HostcallError::Cancelled)?;
+        let job_charge = reserve(account, payload.len() + 512)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(payload.len())
+            .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+        data.extend_from_slice(payload);
+
+        let account = account.clone();
+        let sockets = network.sockets.clone();
+        let mut completion = NetworkCompletion {
+            id,
+            callback: Some(callback),
+        };
+        runtime.spawn(async move {
+            let outcome = run_job(&self, &account, &data, deadline, limit, sockets).await;
+            drop(job_charge);
+            drop(inflight);
+            completion.finish(outcome);
+        });
+        Ok(id)
+    }
+}
+
+async fn run_job(
+    req: &InboundRequest,
+    account: &ResourceAccount,
+    payload: &[u8],
+    deadline: Instant,
+    limit: usize,
+    sockets: Arc<Semaphore>,
+) -> Result<HostcallResponse, HostcallError> {
+    if Instant::now() >= deadline {
+        return Err(HostcallError::Timeout);
+    }
+    let signal = req.signal.clone();
+    tokio::select! {
+        biased;
+        _ = signal.notified() => Err(HostcallError::Cancelled),
+        _ = tokio::time::sleep_until(deadline.into()) => Err(HostcallError::Timeout),
+        res = execute_op(&req.sessions, account, payload, limit, sockets) => res,
+    }
+}

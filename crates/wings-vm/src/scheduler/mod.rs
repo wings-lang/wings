@@ -509,6 +509,7 @@ impl Scheduler {
             async_driver: crate::async_driver::AsyncDriver::configured(
                 crate::AsyncDriverConfig::default(),
                 config.drivers.network,
+                config.drivers.inbound,
             ),
             default_capability_grant: std::sync::RwLock::new(crate::CapabilityGrant::default()),
             suspended_steal: crate::native_sync::mutex(std::collections::VecDeque::new()),

@@ -79,6 +79,14 @@ impl Shared {
             Some(envelope::IoCancel::Tcp(
                 sessions.clone().prepare(&account, payload)?,
             ))
+        } else if capability == crate::TCP_LISTEN_CAPABILITY {
+            let sessions = grant
+                .tcp_listen
+                .as_ref()
+                .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
+            Some(envelope::IoCancel::Tcp(
+                sessions.clone().prepare(&account, payload)?,
+            ))
         } else {
             grant
                 .ports
