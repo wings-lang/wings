@@ -58,9 +58,49 @@ def wait_http_ready(port, timeout=10.0):
     raise RuntimeError(f"server on port {port} did not become ready in {timeout}s")
 
 
-def start_wings(artifact_dir, port, workers, http_mode, cpu_actors):
+def parse_cpu_list(spec):
+    if not spec:
+        return None
+    cpus = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if lo < 0 or hi < lo:
+                raise ValueError(f"invalid CPU range: {part}")
+            cpus.update(range(lo, hi + 1))
+        else:
+            val = int(part)
+            if val < 0:
+                raise ValueError(f"invalid CPU id: {part}")
+            cpus.add(val)
+    return sorted(cpus) if cpus else None
+
+
+def apply_affinity(cpus):
+    if cpus and hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, set(cpus))
+
+
+def wrap_server_command(cmd, server_cpus=None, cpu_quota=None):
+    prefix = []
+    if cpu_quota:
+        prefix.extend([
+            "systemd-run", "--quiet", "--scope", "--user",
+            "-p", f"CPUQuota={cpu_quota}", "--",
+        ])
+    if server_cpus and hasattr(os, "sched_setaffinity"):
+        spec = ",".join(str(c) for c in server_cpus)
+        prefix.extend(["taskset", "-c", spec])
+    return prefix + cmd
+
+
+def start_wings(artifact_dir, port, workers, http_mode, cpu_actors, server_cpus=None, cpu_quota=None):
     vm_bin = ROOT / "target" / "release" / "wings-vm"
-    cmd = [
+    cmd = wrap_server_command([
         str(vm_bin),
         "serve",
         "--trusted", str(artifact_dir),
@@ -73,11 +113,11 @@ def start_wings(artifact_dir, port, workers, http_mode, cpu_actors):
         "--messages", "4096",
         "--requests", "4096",
         "--max-steps", "50000000",
-    ]
+    ], server_cpus=server_cpus, cpu_quota=cpu_quota)
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def start_node_like(runtime_bin, tmp_dir, port):
+def start_node_like(runtime_bin, tmp_dir, port, server_cpus=None, cpu_quota=None):
     script = tmp_dir / "server.mjs"
     script.write_text(
         "import http from 'node:http';\n"
@@ -103,10 +143,11 @@ def start_node_like(runtime_bin, tmp_dir, port):
         "});\n"
         f"srv.listen({port}, '127.0.0.1');\n"
     )
-    return subprocess.Popen([runtime_bin, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    cmd = wrap_server_command([runtime_bin, str(script)], server_cpus=server_cpus, cpu_quota=cpu_quota)
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def start_go(tmp_dir, port, gomaxprocs):
+def start_go(tmp_dir, port, gomaxprocs, server_cpus=None, cpu_quota=None):
     src = tmp_dir / "main.go"
     src.write_text(
         "package main\n"
@@ -139,10 +180,11 @@ def start_go(tmp_dir, port, gomaxprocs):
     subprocess.run(["go", "build", "-o", str(bin_path), str(src)], check=True)
     env = os.environ.copy()
     env["GOMAXPROCS"] = str(gomaxprocs)
-    return subprocess.Popen([str(bin_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    cmd = wrap_server_command([str(bin_path)], server_cpus=server_cpus, cpu_quota=cpu_quota)
+    return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def start_beam(tmp_dir, port, workers):
+def start_beam(tmp_dir, port, workers, server_cpus=None, cpu_quota=None):
     script = tmp_dir / "mixed_http.escript"
     script.write_text(
         "#!/usr/bin/env escript\n"
@@ -213,8 +255,13 @@ def start_beam(tmp_dir, port, workers):
     )
     env = os.environ.copy()
     env["ERL_FLAGS"] = f"+S {workers}:{workers}"
-    return subprocess.Popen(
+    cmd = wrap_server_command(
         ["escript", str(script), str(port)],
+        server_cpus=server_cpus,
+        cpu_quota=cpu_quota,
+    )
+    return subprocess.Popen(
+        cmd,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -282,23 +329,37 @@ def measure_runtime(
         alone = None
         mixed = None
         counts = Counter()
-        with ProcessPoolExecutor(1) as short, ThreadPoolExecutor(args.cpu_clients) as background:
+        warmup = args.warmup_seconds
+        init_client_pool = (apply_affinity, (args.client_cpus_parsed,)) if args.client_cpus_parsed else (None, ())
+        with ProcessPoolExecutor(
+            1,
+            initializer=init_client_pool[0],
+            initargs=init_client_pool[1],
+        ) as short, ThreadPoolExecutor(args.cpu_clients) as background:
             if not args.cpu_only:
                 short.submit(verify_counter_response, port).result()
                 initial = verify_counter_response(port)
-                start = time.monotonic() + 0.3
-                alone = short.submit(short_clients, port, args.rate, args.concurrency,
-                                     start, start + args.seconds, initial).result()
+                start = time.monotonic() + 0.3 + warmup
+                alone = short.submit(
+                    short_clients, port, args.rate, args.concurrency,
+                    start, start + args.seconds, initial, warmup,
+                ).result()
                 alone['counter_delta'] = verify_counter_response(port) - initial
             initial = verify_counter_response(port)
-            start = time.monotonic() + 0.3
+            start = time.monotonic() + 0.3 + warmup
             end = start + args.seconds
             if not args.cpu_only:
-                foreground = short.submit(short_clients, port, args.rate, args.concurrency,
-                                          start, end, initial)
-            clients = [background.submit(cpu_client, port, cpu_paths[idx % len(cpu_paths)],
-                                         args.cpu_iters, expected_reply, start, end)
-                       for idx in range(args.cpu_clients)]
+                foreground = short.submit(
+                    short_clients, port, args.rate, args.concurrency,
+                    start, end, initial, warmup,
+                )
+            clients = [
+                background.submit(
+                    cpu_client, port, cpu_paths[idx % len(cpu_paths)],
+                    args.cpu_iters, expected_reply, start, end, start,
+                )
+                for idx in range(args.cpu_clients)
+            ]
             time.sleep(max(0, start - time.monotonic()))
             before = thread_times(proc.pid)
             time.sleep(max(0, end - time.monotonic()))
@@ -309,14 +370,21 @@ def measure_runtime(
                 mixed = foreground.result()
                 mixed['counter_delta'] = verify_counter_response(port) - initial
         valid = counts['mismatches'] == 0 and all(
-            result['mismatches'] == 0 and result['counter_delta'] == result['ok'] + result['late']
+            result['mismatches'] == 0
+            and result['counter_delta'] == result['warmup_ok'] + result['ok'] + result['late']
             for result in (alone, mixed) if result is not None
         )
         return {
-            'runtime': name, 'runtime_key': runtime_key, 'workers': workers,
+            'runtime': name, 'runtime_key': runtime_key,
+            'execution_class': 'single-instance' if runtime_key in ('bun', 'node') else 'multi-worker',
+            'workers': workers,
             'cpu_actors': cpu_actors if init_wings else None, 'cpu_clients': args.cpu_clients,
-            'window_seconds': args.seconds, 'alone': alone, 'mixed': mixed,
-            'cpu_completed': counts['ok'], 'cpu_rate_per_s': round(counts['ok'] / args.seconds, 2),
+            'warmup_seconds': warmup, 'window_seconds': args.seconds,
+            'server_cpus': args.server_cpus, 'client_cpus': args.client_cpus,
+            'cpu_quota': args.cpu_quota,
+            'alone': alone, 'mixed': mixed,
+            'cpu_completed': counts['ok'], 'cpu_late': counts['late'],
+            'cpu_rate_per_s': round(counts['ok'] / args.seconds, 2),
             'cpu_rejected': counts['rejected'], 'cpu_errors': counts['errors'],
             'cpu_timeouts': counts['timeouts'], 'cpu_mismatches': counts['mismatches'],
             'thread_cpu_ms': cpu_delta_ms(before, after), 'verified': valid,
@@ -356,19 +424,36 @@ def main():
                         help="Independent CpuWorker actors to spawn in Wings (routed via /workers/<id>/cpu)")
     parser.add_argument("--cpu-only", action="store_true",
                         help="Skip /inc load and measure independent CPU scaling only")
+    parser.add_argument("--warmup-seconds", type=float, default=1.0,
+                        help="Independent warmup duration before sampling starts (default: 1.0s)")
     parser.add_argument("--seconds", type=int, default=3)
     parser.add_argument("--rate", type=int, default=5000)
     parser.add_argument("--concurrency", type=int, default=16)
     parser.add_argument("--cpu-clients", type=int, default=1)
     parser.add_argument("--cpu-iters", type=int, default=200000)
+    parser.add_argument("--server-cpus", type=str, default=None,
+                        help="Optional Linux CPU list for server affinity (e.g. 0-7)")
+    parser.add_argument("--client-cpus", type=str, default=None,
+                        help="Optional Linux CPU list for client affinity (e.g. 8-15)")
+    parser.add_argument("--cpu-quota", type=str, default=None,
+                        help="Optional Linux systemd-run CPUQuota (e.g. 200%) for hard cgroup quota")
     args = parser.parse_args()
 
     if not 1 <= args.cpu_actors <= 256 or not 1 <= args.cpu_clients <= 256:
         parser.error('cpu actors and clients must be in 1..256')
+    if args.warmup_seconds < 0:
+        parser.error('warmup-seconds must be non-negative')
     if min(args.seconds, args.rate, args.cpu_iters, args.concurrency) < 1 or args.concurrency > 256:
         parser.error('seconds, rate, cpu iterations and concurrency must be positive; concurrency <= 256')
     if any(not 1 <= workers <= 16 for workers in args.sweep_workers or [args.workers]):
         parser.error('worker counts must be in 1..16')
+    try:
+        args.server_cpus_parsed = parse_cpu_list(args.server_cpus)
+        args.client_cpus_parsed = parse_cpu_list(args.client_cpus)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.client_cpus_parsed:
+        apply_affinity(args.client_cpus_parsed)
 
     expected_reply = expected_work_result(args.cpu_iters)
     results = []
@@ -395,7 +480,8 @@ def main():
                 init_wings = False
                 if rt == "wings":
                     proc = start_wings(
-                        artifact, port, workers, args.http_mode, args.cpu_actors
+                        artifact, port, workers, args.http_mode, args.cpu_actors,
+                        server_cpus=args.server_cpus_parsed, cpu_quota=args.cpu_quota,
                     )
                     label = (
                         f"wings({args.http_mode},w={workers},"
@@ -403,19 +489,31 @@ def main():
                     )
                     init_wings = True
                 elif rt == "bun":
-                    proc = start_node_like("bun", tmp_dir, port)
+                    proc = start_node_like(
+                        "bun", tmp_dir, port,
+                        server_cpus=args.server_cpus_parsed, cpu_quota=args.cpu_quota,
+                    )
                     label = "bun(single-instance)"
                     cpu_paths = ["cpu"]
                 elif rt == "node":
-                    proc = start_node_like("node", tmp_dir, port)
+                    proc = start_node_like(
+                        "node", tmp_dir, port,
+                        server_cpus=args.server_cpus_parsed, cpu_quota=args.cpu_quota,
+                    )
                     label = "node(single-instance)"
                     cpu_paths = ["cpu"]
                 elif rt == "go":
-                    proc = start_go(tmp_dir, port, workers)
+                    proc = start_go(
+                        tmp_dir, port, workers,
+                        server_cpus=args.server_cpus_parsed, cpu_quota=args.cpu_quota,
+                    )
                     label = f"go(p={workers})"
                     cpu_paths = ["cpu"]
                 elif rt == "beam":
-                    proc = start_beam(tmp_dir, port, workers)
+                    proc = start_beam(
+                        tmp_dir, port, workers,
+                        server_cpus=args.server_cpus_parsed, cpu_quota=args.cpu_quota,
+                    )
                     label = f"beam(+S={workers})"
                     cpu_paths = ["cpu"]
                 results.append(
@@ -433,7 +531,17 @@ def main():
                     )
                 )
     attach_scaling_ratios(results)
-    print(json.dumps({"params": vars(args), "expected_cpu_reply": expected_reply, "results": results}, indent=2))
+    single_instance = [r for r in results if r["execution_class"] == "single-instance"]
+    multi_worker = [r for r in results if r["execution_class"] == "multi-worker"]
+    print(json.dumps({
+        "params": {k: v for k, v in vars(args).items() if not k.endswith("_parsed")},
+        "expected_cpu_reply": expected_reply,
+        "results": results,
+        "by_class": {
+            "single_instance": single_instance,
+            "multi_worker": multi_worker,
+        },
+    }, indent=2))
     if not all(item['verified'] for item in results):
         raise SystemExit('response verification failed')
 

@@ -1,6 +1,11 @@
 import unittest
 
-from measure_mixed_http import attach_scaling_ratios, expected_work_result
+from measure_mixed_http import (
+    attach_scaling_ratios,
+    expected_work_result,
+    parse_cpu_list,
+    wrap_server_command,
+)
 from measure_thread_cpu import cpu_delta_ms
 from mixed_clients import percentile
 from verify_http_sse import parse_sse_events
@@ -29,3 +34,12 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(percentile([.001] * 99 + [.009], .999), 9)
         self.assertEqual(cpu_delta_ms({'worker': 1, 'old': 2}, {'worker': 1.1, 'new': 3}),
                          {'worker': 100.0})
+
+    def test_cpu_list_and_command_wrapping(self):
+        self.assertEqual(parse_cpu_list('0-3,6,8-9'), [0, 1, 2, 3, 6, 8, 9])
+        self.assertIsNone(parse_cpu_list(None))
+        with self.assertRaises(ValueError):
+            parse_cpu_list('5-2')
+        cmd = wrap_server_command(['wings-vm', 'serve'], server_cpus=None, cpu_quota='200%')
+        self.assertEqual(cmd[:6], ['systemd-run', '--quiet', '--scope', '--user', '-p', 'CPUQuota=200%'])
+        self.assertEqual(cmd[-2:], ['wings-vm', 'serve'])
