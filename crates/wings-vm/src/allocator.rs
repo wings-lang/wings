@@ -246,12 +246,16 @@ fn active_add(req_delta: i64, usable_delta: i64) {
 
 /// Flush this thread's pending global deltas so the ledger below reports a
 /// value this thread's own allocations already reflect.
-fn active_sync() {
+pub(crate) fn flush_current_thread_stats() {
     let _ = ACTIVE_LEDGER.try_with(|ledger| {
         let pending = ledger.pending.get();
         flush_active(pending);
         ledger.pending.set(ActivePending::ZERO);
     });
+}
+
+fn active_sync() {
+    flush_current_thread_stats();
 }
 
 #[cold]

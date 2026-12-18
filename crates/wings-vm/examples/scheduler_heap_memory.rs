@@ -133,6 +133,17 @@ fn run(directory: &Path, count: usize, burst_items: usize) -> Result<(), String>
             }
         }
         let after_drain = sample_phase(heap_empty, &vm, count);
+        let created_delta = created["heap_delta_bytes"].as_u64().unwrap_or(0);
+        let burst_delta = after_burst["heap_delta_bytes"].as_u64().unwrap_or(0);
+        let drain_delta = after_drain["heap_delta_bytes"].as_u64().unwrap_or(0);
+        let burst_reclaim_ratio = if burst_delta > created_delta {
+            Some(
+                (burst_delta.saturating_sub(drain_delta)) as f64
+                    / (burst_delta - created_delta) as f64,
+            )
+        } else {
+            None
+        };
 
         for group in pids.chunks(32) {
             let mut pending = Vec::with_capacity(group.len());
@@ -166,6 +177,7 @@ fn run(directory: &Path, count: usize, burst_items: usize) -> Result<(), String>
                 "created": created,
                 "after_burst": after_burst,
                 "after_drain": after_drain,
+                "burst_reclaim_ratio": burst_reclaim_ratio,
                 "after_reactivate": after_reactivate,
                 "burst_latency_ns": {
                     "p50": percentile(&burst_latencies, 50),

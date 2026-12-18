@@ -427,7 +427,7 @@ fn idle_shrink_skips_intermediate_tables_and_preserves_promoted_slots() {
     roots.replace(&[Some(handles[0]), Some(handles[64])]);
     heap.collect_minor(&roots).unwrap();
     assert!(heap.shrink_idle().unwrap());
-    assert_eq!(heap.stats().capacity, 128);
+    assert_eq!(heap.stats().capacity, 65);
     assert_eq!(heap.young_count(), 0);
     assert_eq!(heap.get(handles[64], 0).unwrap(), RecordValue::Int(64));
     roots.replace(&[Some(handles[0])]);

@@ -533,7 +533,7 @@ impl RunQueues {
             }
             return None;
         }
-        if mailbox.owner_is_empty() && !mailbox.release_active_if_empty_owner() {
+        if mailbox.owner_is_empty() && !mailbox.release_active_if_empty_owner(false) {
             return None;
         }
         exec.set_owner(Some(worker));

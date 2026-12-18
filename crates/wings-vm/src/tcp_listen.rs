@@ -373,7 +373,11 @@ impl NetworkRequest for InboundRequest {
                     .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
             );
         }
-        let rt_handle = runtime.as_ref().ok_or(HostcallError::Cancelled)?.handle().clone();
+        let rt_handle = runtime
+            .as_ref()
+            .ok_or(HostcallError::Cancelled)?
+            .handle()
+            .clone();
         drop(runtime);
         let mut completion = NetworkCompletion {
             id,

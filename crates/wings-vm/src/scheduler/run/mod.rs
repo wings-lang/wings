@@ -151,6 +151,7 @@ pub(super) fn worker(
         };
         let bit = 1u32 << index;
         if !attempted && worker.hot && !spin_window.is_zero() {
+            crate::allocator::flush_current_thread_stats();
             let mut solo = shared.run_queues.is_solo_awake(index);
             let spin_start = Instant::now();
             let window = if solo {
@@ -234,6 +235,7 @@ pub(super) fn worker(
             break;
         }
         if let Some(mut duration) = sleep_duration.filter(|d| !d.is_zero()) {
+            crate::allocator::flush_current_thread_stats();
             let park_start = Instant::now();
             loop {
                 std::thread::park_timeout(duration);

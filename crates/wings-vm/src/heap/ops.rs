@@ -6,7 +6,13 @@ impl RecordHeap {
         if old_cap >= self.max_capacity {
             return Err(crate::VmError::HeapCapacityExhausted.into());
         }
-        let new_cap = (old_cap.saturating_mul(2)).min(self.max_capacity);
+        let next_pow2 = old_cap
+            .checked_next_power_of_two()
+            .filter(|&p| p > old_cap)
+            .unwrap_or_else(|| old_cap.saturating_mul(2));
+        let new_cap = next_pow2
+            .max(old_cap.saturating_add(1))
+            .min(self.max_capacity);
         let old_bytes = Self::table_bytes(old_cap, self.schemas.owned_len());
         let new_bytes = Self::table_bytes(new_cap, self.schemas.owned_len());
         let delta_bytes = new_bytes.saturating_sub(old_bytes) as u64;
@@ -63,7 +69,7 @@ impl RecordHeap {
         self.shrink_unused_tail(true)
     }
 
-    fn shrink_unused_tail(&mut self, idle: bool) -> Result<bool, String> {
+    pub(super) fn shrink_unused_tail(&mut self, idle: bool) -> Result<bool, String> {
         let old_cap = self.slots.len();
         let mut target_cap = old_cap;
         while target_cap > self.min_capacity {
@@ -77,6 +83,20 @@ impl RecordHeap {
             target_cap = next;
             if !idle {
                 break;
+            }
+        }
+        if idle {
+            let min_live_end = self
+                .slots
+                .iter()
+                .rposition(|slot| slot.occupied || slot.generation == 0 || !slot.extra.is_none())
+                .map_or(0, |idx| idx + 1);
+            let exact = min_live_end.max(self.min_capacity);
+            // Shrink below power-of-two halving only when it actually saves a
+            // significant fraction (e.g., after draining/clearing state), avoiding
+            // repeated shrink/grow thrash during steady accumulation.
+            if exact < target_cap && exact * 2 <= old_cap {
+                target_cap = exact;
             }
         }
         if target_cap == old_cap {

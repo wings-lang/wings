@@ -11,16 +11,11 @@ impl RecordHeap {
         if old_cap <= self.min_capacity || self.retired > 0 {
             return false;
         }
-        // Compute the smallest power-of-two halving >= min_capacity that fits all live slots.
-        let mut target_cap = old_cap;
-        while target_cap > self.min_capacity {
-            let next = (target_cap / 2).max(self.min_capacity);
-            if next < self.allocated {
-                break;
-            }
-            target_cap = next;
-        }
-        if target_cap >= old_cap {
+        // Compute the tightest capacity >= min_capacity that fits all live slots,
+        // but only compact below the current capacity when it cuts the table by
+        // at least half so steady-state growth does not thrash between handlers.
+        let target_cap = self.allocated.max(self.min_capacity);
+        if target_cap >= old_cap || target_cap * 2 > old_cap {
             return false;
         }
         // Fast exit if no live slot sits at or above `target_cap`.

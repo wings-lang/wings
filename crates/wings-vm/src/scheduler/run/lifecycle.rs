@@ -277,9 +277,10 @@ pub(super) fn finish_process(
     let committed_state =
         (!process.module().manifest().state.is_reference()).then_some(process.state);
     let mut image = Some(process.detach());
-    if result.is_ok() && mailbox.owner_is_empty() {
+    let mut hibernated = false;
+    if matches!(result, Ok(Some(_)) | Ok(None)) && mailbox.owner_is_empty() {
         if let Some(ref mut detached) = image {
-            detached.hibernate_if_expanded();
+            hibernated = detached.hibernate_if_expanded();
         }
     }
 
@@ -325,14 +326,15 @@ pub(super) fn finish_process(
             }
             exec.set_owner(None);
             exec.set_image(image.take());
-            let reenqueued_worker = if !exec.queued() && mailbox.release_active_if_empty_owner() {
-                exec.set_queued(true);
-                let last_worker = exec.last_worker();
-                let slot_index = pid.slot as usize;
-                Some(shared.run_queues.select_worker(slot_index, last_worker))
-            } else {
-                None
-            };
+            let reenqueued_worker =
+                if !exec.queued() && mailbox.release_active_if_empty_owner(hibernated) {
+                    exec.set_queued(true);
+                    let last_worker = exec.last_worker();
+                    let slot_index = pid.slot as usize;
+                    Some(shared.run_queues.select_worker(slot_index, last_worker))
+                } else {
+                    None
+                };
             let retained = if exec.queued() { snapshot } else { None };
             exec.set_execution(retained);
             drop(exec);
