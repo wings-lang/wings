@@ -21,7 +21,7 @@ order: 4
 
 ## 有堆 Actor 与大载荷传递
 
-- `scheduler_heap_memory`（`examples/heap-actor-probe.wings` 对照 `examples/counter.wings`）在创建、突发激活（含 `str`、`[int]`、`map<int, str>` 状态）、清空排空、再次激活与退出阶段分别记录 `WingsAllocator` 堆增量、OS RSS/footprint、VM 配额余额与唤醒延迟。在一次本机 Apple Silicon release 测量中（1,000 个 Actor、8 轮突发），堆用量从创建时的 `1,136 B/Actor` 增至突发后的 `4,359 B/Actor`。清空状态并触发空闲堆休眠收缩后，堆用量回落至 `1,514 B/Actor`，回收了约 88.3% 的突发增量，计算方式为 `(4,359 - 1,514) / (4,359 - 1,136)`。退出后 VM 字节用量归零。
+- `scheduler_heap_memory`（`examples/heap-actor-probe.wings` 对照 `examples/counter.wings`）在创建、突发激活（含 `str`、`[int]`、`map<int, str>` 状态）、清空排空、再次激活与退出阶段分别记录 `WingsAllocator` 堆增量、OS RSS/footprint、VM 配额余额与唤醒延迟。在本机 Apple Silicon release 下连续五次运行（1,000 个 Actor、8 轮突发），堆用量从创建时的 `1,136 B/Actor` 增至突发后的 `3,076 B/Actor`。清空状态、收紧空闲堆/邮箱收缩并在 worker 空闲时刷出分配器线程本地计数后，堆用量回落至 `1,204 B/Actor`，回收了 `96.5%` 的突发增量（`(3,076 - 1,204) / (3,076 - 1,136)`），首次唤醒 p50 `7.1–8.5 µs`、p99 `18.8–42.4 µs`。退出后 VM 字节用量归零。
 - `scheduler_payload_transfer`（`examples/string-values.wings`）分别测量 `>= 256 B` 大载荷重复投递/回显延迟、分配器增量与 JSON 编码开销，避免将内部引用共享等同于网络输出开销。
 
 ## 跨 Actor 传递
@@ -32,6 +32,6 @@ cargo run --release --locked -p wings-vm --features transfer-probe \
   --example scheduler_transfer -- --trusted target/transfer-probe 8
 ```
 
-预热一轮后，每轮等待 A → B → C 的 C 或扇出到的全部 100、1,000 个接收方回执。各轮复用输入：256 B、4 KiB、64 KiB 的 `bytes` 和 ASCII `str`，32 个元素的 `[int]`，以及 10 字节 `json` 文档。`map` 单独在 Actor 内测量，每轮对 128 个键执行 1,000 次更新。一次操作指载荷传递一跳或一次 map 更新，不含回执条数。
+预热一轮后，每轮等待 A → B → C 的 C 或扇出到的全部 100、1,000 个接收方回执。每种拓扑宽度都会先跑标量对照 `scalar_control`，用 `payload_cpu_ns_per_op`、`payload_allocations_per_op` 和 `payload_allocated_bytes_per_op` 将载荷转发成本与确认回执及宿主轮询（`host_polls`）分离。各轮复用输入：256 B、4 KiB、64 KiB 的 `bytes` 和 ASCII `str`，32 个元素的 `[int]`，以及 10 字节 `json` 文档。`map` 单独在 Actor 内测量，每轮对 128 个键执行 1,000 次更新。一次操作指载荷传递一跳或一次 map 更新，不含回执条数。
 
-可选计数器统计成功的 Rust 分配和重新分配。进程 CPU 与分配量包含回执和宿主轮询。复制字节只统计缓冲区转为共享存储、内联导出与导入（含标量列表元素），不含分配器搬移或协议编码。GC p99 是直方图桶上界，无有限样本时为 `null`。分别对比清空前后的分配器堆和 VM 配额；`wake_ns` 测暂停 20 ms 后首次查询入口 Actor 的耗时。探针检查退出时 VM 用量归零。不要用开启计数的构建做吞吐验收。
+可选计数器统计成功的 Rust 分配和重新分配。复制字节只统计缓冲区转为共享存储、内联导出与导入（含标量列表元素），不含分配器搬移或协议编码。GC p99 是直方图桶上界，无有限样本时为 `null`。`heap_drop_bytes`、`heap_drop_ratio` 与 `vm_drop_bytes` 分别对比清空前后的分配器堆和 VM 配额；`wake_ns` 测暂停 20 ms 后首次查询入口 Actor 的耗时。将带载荷消息接入可复用 worker 协程（配合紧凑 `EnvelopePayload` 枚举与标量列表单次预留导出）后，本机 Apple Silicon 下 1,000 目标扇出 `bytes`/`str` 耗时降至约 `2.7–2.9 µs/op`（扣除标量对照约 `0.8–1.0 µs/op`，复制字节 `0 B`，GC p99 `4,096 ns`），`[int]` 约 `4.4 µs/op`，`json` 约 `2.7 µs/op`。探针检查退出时 VM 用量归零。不要用开启计数的构建做吞吐验收。

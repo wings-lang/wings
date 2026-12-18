@@ -89,17 +89,19 @@ impl DetachedProcess {
     }
 
     #[inline]
-    pub(crate) fn hibernate_if_expanded(&mut self) {
+    pub(crate) fn hibernate_if_expanded(&mut self) -> bool {
         if let Some(image) = self.image.as_mut() {
             if let Some(heap) = image.heap.as_deref_mut() {
-                heap.hibernate_if_expanded();
+                let reclaimed = heap.hibernate_if_expanded();
                 if image.module.manifest().state.is_reference() {
                     if let Some(encoded) = heap.committed_encoded() {
                         image.state = encoded;
                     }
                 }
+                return reclaimed;
             }
         }
+        false
     }
 
     pub(crate) fn byte_state_snapshot(&self) -> Option<crate::ByteStateSnapshot> {

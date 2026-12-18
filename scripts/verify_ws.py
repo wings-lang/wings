@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end verification for examples/ws-echo-server.wings over io.tcp.listen.
+"""End-to-end verification and sharded scale benchmark for examples/ws-echo-server.wings.
 
 Covers:
 1. WebSocket upgrade followed by OP_SUBSCRIBE.
@@ -7,16 +7,23 @@ Covers:
 3. Fragmented TCP delivery (a single WS frame split across multiple TCP writes).
 4. Coalesced TCP delivery (multiple WS frames delivered in a single TCP read).
 5. Graceful close frame, abrupt disconnect, and reconnect cleanup.
+6. Optional sharded scale probe (`--shards` × `--conns-per-shard`, up to 50,000+ steady
+   connections) measuring echo throughput, p50/p99 echo latency, slow-reader recovery,
+   disconnect cleanup, reconnect success rate, RSS delta, and per-thread CPU.
 """
 
+import argparse
 import json
 import os
 from pathlib import Path
+import selectors
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+
+from measure_thread_cpu import cpu_delta_ms, thread_times
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -27,7 +34,10 @@ def rpc(proc, message, args):
     out = proc.stdout.readline()
     if not out:
         raise RuntimeError(f"wings-vm exited unexpectedly: {proc.stderr.read()}")
-    return json.loads(out)
+    parsed = json.loads(out)
+    if "error" in parsed:
+        raise RuntimeError(f"RPC {message}({args}) failed: {parsed['error']}")
+    return parsed
 
 
 def encode_client_text_frame(text: bytes, mask=b"\x12\x34\x56\x78") -> bytes:
@@ -43,6 +53,32 @@ def encode_client_text_frame(text: bytes, mask=b"\x12\x34\x56\x78") -> bytes:
 
 def encode_client_close_frame(mask=b"\xaa\xbb\xcc\xdd") -> bytes:
     return bytes([0x88, 0x80]) + mask
+
+
+def parse_server_text_frames(buf: bytes):
+    """Parse complete unmasked server text frames (0x81), returning (payloads, remainder)."""
+    frames = []
+    offset = 0
+    n = len(buf)
+    while offset + 2 <= n:
+        b0 = buf[offset]
+        b1 = buf[offset + 1]
+        if b0 != 0x81:
+            raise AssertionError(f"expected server text frame 0x81, got 0x{b0:02x}")
+        plen = b1 & 0x7F
+        hdr = 2
+        if plen == 126:
+            if offset + 4 > n:
+                break
+            plen = (buf[offset + 2] << 8) | buf[offset + 3]
+            hdr = 4
+        elif plen == 127:
+            raise AssertionError("unexpected 64-bit WS frame length in demo")
+        if offset + hdr + plen > n:
+            break
+        frames.append(buf[offset + hdr:offset + hdr + plen])
+        offset += hdr + plen
+    return frames, buf[offset:]
 
 
 def recv_exact(sock, n):
@@ -65,9 +101,31 @@ def recv_server_text_frame(sock):
     return recv_exact(sock, plen)
 
 
-def ws_connect(port):
-    s = socket.create_connection(("127.0.0.1", port), timeout=3.0)
-    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+def connect_shard(port, source_port=0, retries=8):
+    last_err = None
+    for attempt in range(retries):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.settimeout(5.0)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            bind_port = source_port if attempt == 0 else 0
+            s.bind(("127.0.0.1", bind_port))
+            s.connect(("127.0.0.1", port))
+            return s
+        except OSError as exc:
+            s.close()
+            last_err = exc
+            if exc.errno not in (48, 49, 98, 99, 54, 104):
+                raise
+            time.sleep(0.01 * (attempt + 1))
+    raise last_err
+
+
+def ws_connect(port, source_port=0):
+    s = connect_shard(port, source_port=source_port)
     s.sendall(
         b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
         b"Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
@@ -83,101 +141,377 @@ def ws_connect(port):
     return s
 
 
-def wait_open_sessions(proc, expected, timeout=3.0):
+def sample_rss_kib(pid):
+    try:
+        out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True).strip()
+        return int(out) if out else None
+    except Exception:
+        return None
+
+
+def percentile(values, pct):
+    if not values:
+        return None
+    s = sorted(values)
+    idx = (len(s) - 1) * pct // 100
+    return round(s[idx], 1)
+
+
+def start_shards(proc, shards):
+    created = rpc(proc, "start_shards", [shards, "127.0.0.1:0"])["reply"]
+    assert created == shards, f"expected {shards} shards, got {created}"
+    ports = []
+    for idx in range(shards):
+        p = 0
+        for _ in range(100):
+            p = rpc(proc, "shard_port", [idx])["reply"]
+            if p > 0:
+                break
+            time.sleep(0.02)
+        assert p > 0, f"shard {idx} did not bind a port"
+        ports.append(p)
+    return ports
+
+
+def wait_open_sessions(proc, shards, expected, timeout=10.0):
     deadline = time.monotonic() + timeout
     stats = None
     while time.monotonic() < deadline:
+        rpc(proc, "sync_shards", [])
+        time.sleep(0.01)
         stats = rpc(proc, "stats", [])["reply"]["int_list"]
-        if stats[1] == expected:
+        if stats[6] == shards and stats[1] == expected:
             return stats
+    raise AssertionError(f"expected {expected} open ws sessions across {shards} shards, got {stats}")
+
+
+def run_protocol_checks(proc, port, shards):
+    # 1. Normal frames + extended-length frame + fragmented frame + coalesced frames
+    with ws_connect(port) as s:
+        for msg in [b"hello-ws", b"bidirectional-frame-2", b"x" * 180]:
+            s.sendall(encode_client_text_frame(msg))
+            assert recv_server_text_frame(s) == msg
+
+        # Fragmented arrival: split a single WS frame into 3 separate TCP writes.
+        frag_msg = b"fragmented-across-three-tcp-segments"
+        frag_wire = encode_client_text_frame(frag_msg)
+        s.sendall(frag_wire[:3])
         time.sleep(0.02)
-    raise AssertionError(f"expected {expected} open ws sessions, got {stats}")
+        s.sendall(frag_wire[3:12])
+        time.sleep(0.02)
+        s.sendall(frag_wire[12:])
+        assert recv_server_text_frame(s) == frag_msg
+
+        # Coalesced arrival: pack 4 WS frames into one TCP sendall().
+        batch = [b"coalesced-1", b"coalesced-2", b"coalesced-3", b"coalesced-4"]
+        s.sendall(b"".join(encode_client_text_frame(m) for m in batch))
+        for expected in batch:
+            assert recv_server_text_frame(s) == expected
+
+        # Graceful close frame.
+        s.sendall(encode_client_close_frame())
+        close_hdr = recv_exact(s, 2)
+        assert close_hdr[0] == 0x88, close_hdr
+
+    stats = wait_open_sessions(proc, shards, 0)
+    assert stats[2] == 8, f"expected 8 echoed frames, got {stats}"
+    assert stats[3] >= 1, f"expected >=1 disconnects, got {stats}"
+
+    # 2. Abrupt disconnect without close frame + reconnect recovery.
+    s_abrupt = ws_connect(port)
+    s_abrupt.sendall(encode_client_text_frame(b"before-abrupt-drop"))
+    assert recv_server_text_frame(s_abrupt) == b"before-abrupt-drop"
+    s_abrupt.close()
+    stats = wait_open_sessions(proc, shards, 0)
+    assert stats[3] >= 2, f"expected >=2 disconnects after abrupt drop, got {stats}"
+
+    with ws_connect(port) as s_reconn:
+        s_reconn.sendall(encode_client_text_frame(b"after-reconnect"))
+        assert recv_server_text_frame(s_reconn) == b"after-reconnect"
+        s_reconn.sendall(encode_client_close_frame())
+        close_hdr = recv_exact(s_reconn, 2)
+        assert close_hdr[0] == 0x88, close_hdr
+
+    stats = wait_open_sessions(proc, shards, 0)
+    assert stats[2] == 10, f"expected 10 total echoed frames, got {stats}"
+    assert stats[3] >= 3, f"expected >=3 total disconnects, got {stats}"
+    return stats
+
+
+def measure_sharded_scale(
+    proc,
+    ports,
+    conns_per_shard,
+    active_conns,
+    frames_per_active,
+    slow_clients,
+    close_batch,
+    source_port_base,
+    reconnect_sample,
+):
+    shards = len(ports)
+    total_conns = shards * conns_per_shard
+    rss_before_kib = sample_rss_kib(proc.pid)
+    connect_start = time.monotonic()
+
+    socks = []
+    for idx in range(total_conns):
+        port = ports[idx % shards]
+        src_port = source_port_base + (idx // shards) if source_port_base > 0 else 0
+        s = ws_connect(port, source_port=src_port)
+        s.setblocking(False)
+        socks.append(s)
+
+    slow_socks = []
+    for idx in range(slow_clients):
+        port = ports[idx % shards]
+        s = ws_connect(port)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        slow_socks.append(s)
+
+    expected_open = total_conns + slow_clients
+    stats_before = wait_open_sessions(proc, shards, expected_open, timeout=20.0)
+    connect_seconds = time.monotonic() - connect_start
+    rss_steady_kib = sample_rss_kib(proc.pid)
+
+    # Pick active connections evenly spread across shards for bidirectional echo measurement.
+    active_count = min(active_conns, total_conns)
+    stride = max(1, total_conns // active_count)
+    active = [socks[(i * stride) % total_conns] for i in range(active_count)]
+
+    # Push slow clients' frames first without reading back yet.
+    slow_payload = b"s" * 256
+    slow_wire = encode_client_text_frame(slow_payload)
+    slow_frames = 32
+    for s in slow_socks:
+        s.setblocking(True)
+        for _ in range(slow_frames):
+            s.sendall(slow_wire)
+
+    sel = selectors.DefaultSelector()
+    buffers = {}
+    sent_ns = {}
+    expected_msgs = {}
+    received_counts = {}
+    for idx, s in enumerate(active):
+        sel.register(s, selectors.EVENT_READ)
+        buffers[s] = b""
+        received_counts[s] = 0
+
+    cpu_before = thread_times(proc.pid)
+    echo_start = time.monotonic()
+    latencies_us = []
+    mismatches = 0
+    timeouts = 0
+
+    for round_idx in range(frames_per_active):
+        remaining = set(active)
+        for idx, s in enumerate(active):
+            msg = f"ws-{round_idx}-{idx}".encode()
+            expected_msgs[s] = msg
+            sent_ns[s] = time.monotonic_ns()
+            s.sendall(encode_client_text_frame(msg))
+        deadline = time.monotonic() + 10.0
+        while remaining and time.monotonic() < deadline:
+            ready = sel.select(timeout=0.02)
+            candidates = (k.fileobj for k, _ in ready) if ready else list(remaining)
+            for s in candidates:
+                try:
+                    chunk = s.recv(65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    raise EOFError("active WS client disconnected during echo benchmark")
+                frames, buffers[s] = parse_server_text_frames(buffers[s] + chunk)
+                for payload in frames:
+                    latencies_us.append((time.monotonic_ns() - sent_ns[s]) / 1000.0)
+                    if payload != expected_msgs[s]:
+                        mismatches += 1
+                    received_counts[s] += 1
+                    remaining.discard(s)
+        if remaining:
+            timeouts += len(remaining)
+            break
+
+    echo_seconds = time.monotonic() - echo_start
+    cpu_ms = cpu_delta_ms(cpu_before, thread_times(proc.pid))
+    sel.close()
+
+    # Recover slow clients and measure backlog drain time.
+    slow_drain_start = time.monotonic()
+    slow_missing = 0
+    for s in slow_socks:
+        s.settimeout(2.0)
+        buf = b""
+        got = 0
+        while got < slow_frames:
+            try:
+                chunk = s.recv(65536)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            frames, buf = parse_server_text_frames(buf + chunk)
+            for payload in frames:
+                if payload != slow_payload:
+                    mismatches += 1
+                got += 1
+        slow_missing += max(0, slow_frames - got)
+        s.close()
+    slow_drain_ms = round((time.monotonic() - slow_drain_start) * 1000.0, 2) if slow_socks else 0.0
+
+    # Batch disconnect all normal connections.
+    close_start = time.monotonic()
+    for offset in range(0, total_conns, close_batch):
+        batch = socks[offset:offset + close_batch]
+        for s in batch:
+            try:
+                s.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        for s in batch:
+            s.close()
+
+    stats_after = wait_open_sessions(proc, shards, 0, timeout=20.0)
+    disconnect_seconds = time.monotonic() - close_start
+
+    # Reconnect sample across shards to verify full quota recovery & reconnect success rate.
+    reconn_ok = 0
+    reconn_target = min(reconnect_sample, shards * 4)
+    for idx in range(reconn_target):
+        try:
+            with ws_connect(ports[idx % shards]) as s:
+                s.sendall(encode_client_text_frame(b"reconn-ok"))
+                if recv_server_text_frame(s) == b"reconn-ok":
+                    reconn_ok += 1
+        except Exception:
+            pass
+    stats_final = wait_open_sessions(proc, shards, 0, timeout=10.0)
+    rss_after_kib = sample_rss_kib(proc.pid)
+
+    total_echoed = sum(received_counts.values())
+    missing = active_count * frames_per_active - total_echoed
+    rss_delta_per_conn = None
+    if rss_before_kib is not None and rss_steady_kib is not None and expected_open > 0:
+        rss_delta_per_conn = round(((rss_steady_kib - rss_before_kib) * 1024) / expected_open, 1)
+
+    return {
+        "shards": shards,
+        "steady_connections": total_conns,
+        "slow_connections": slow_clients,
+        "active_echo_connections": active_count,
+        "frames_per_active": frames_per_active,
+        "connect_seconds": round(connect_seconds, 3),
+        "disconnect_seconds": round(disconnect_seconds, 3),
+        "echo_frames": total_echoed,
+        "echo_throughput_fps": round(total_echoed / max(echo_seconds, 1e-6), 1),
+        "echo_p50_us": percentile(latencies_us, 50),
+        "echo_p99_us": percentile(latencies_us, 99),
+        "missing": missing,
+        "mismatches": mismatches,
+        "timeouts": timeouts,
+        "backpressure": stats_after[4] - stats_before[4],
+        "operation_errors": stats_final[5],
+        "slow_missing": slow_missing,
+        "slow_drain_ms": slow_drain_ms,
+        "reconnect_attempted": reconn_target,
+        "reconnect_ok": reconn_ok,
+        "reconnect_success_rate": round(reconn_ok / max(reconn_target, 1), 4),
+        "after_disconnect_open": stats_final[1],
+        "thread_cpu_ms": cpu_ms,
+        "rss_before_kib": rss_before_kib,
+        "rss_steady_kib": rss_steady_kib,
+        "rss_after_kib": rss_after_kib,
+        "rss_delta_bytes_per_conn": rss_delta_per_conn,
+    }
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shards", type=int, default=1)
+    parser.add_argument("--conns-per-shard", type=int, default=0,
+                        help="Steady connections per shard for scale mode (0 runs protocol checks only)")
+    parser.add_argument("--active-conns", type=int, default=256,
+                        help="Active connections exchanging bidirectional text frames during scale mode")
+    parser.add_argument("--frames", type=int, default=10,
+                        help="Echo rounds per active connection during scale mode")
+    parser.add_argument("--slow-clients", type=int, default=4)
+    parser.add_argument("--inbound-max-sockets", type=int, default=4096)
+    parser.add_argument("--close-batch", type=int, default=1024)
+    parser.add_argument("--source-port-base", type=int, default=25000)
+    parser.add_argument("--reconnect-sample", type=int, default=64)
+    args = parser.parse_args()
+
+    if not 1 <= args.shards <= 100:
+        parser.error("shards must be in 1..100")
+    if args.conns_per_shard < 0 or args.conns_per_shard > 1000:
+        parser.error("conns-per-shard must be in 0..1000")
+    needed = (args.conns_per_shard + 1) * args.shards + args.slow_clients + 8
+    inbound_limit = max(args.inbound_max_sockets, needed)
+    if inbound_limit > 65536:
+        parser.error("inbound socket budget cannot exceed 65,536")
+
     profile = os.environ.get("WINGS_PROFILE", "release")
     wings_bin = ROOT / "target" / profile / "wings"
     vm_bin = ROOT / "target" / profile / "wings-vm"
+    if not wings_bin.is_file() or not vm_bin.is_file():
+        print(f"missing {wings_bin} or {vm_bin}", file=sys.stderr)
+        sys.exit(2)
 
     with tempfile.TemporaryDirectory(prefix="wings-ws-verify-") as tmp:
         artifact = Path(tmp) / "ws-echo-server"
         subprocess.run(
-            [str(wings_bin), "build", str(ROOT / "examples" / "ws-echo-server.wings"), "-o", str(artifact)],
+            [str(wings_bin), "build-app", str(ROOT / "examples" / "ws-echo-server.wings"), "-o", str(artifact)],
             check=True,
             capture_output=True,
         )
         proc = subprocess.Popen(
-            [str(vm_bin), "serve", "--trusted", str(artifact), "--host-io", "io.tcp.listen"],
+            [
+                str(vm_bin),
+                "serve",
+                "--trusted", str(artifact),
+                "--actors", str(max(256, args.shards + 32)),
+                "--messages", "4096",
+                "--requests", "4096",
+                "--inbound-max-sockets", str(inbound_limit),
+                "--host-io", "io.tcp.listen",
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
         try:
-            rpc(proc, "start", ["127.0.0.1:0"])
-            port = 0
-            for _ in range(50):
-                stats = rpc(proc, "stats", [])["reply"]["int_list"]
-                if stats[0] > 0:
-                    port = stats[0]
-                    break
-                time.sleep(0.02)
-            assert port > 0, "ws server did not bind a port"
+            ports = start_shards(proc, args.shards)
+            port = ports[0]
+            stats = run_protocol_checks(proc, port, args.shards)
 
-            # 1. Normal frames + extended-length frame + fragmented frame + coalesced frames
-            with ws_connect(port) as s:
-                for msg in [b"hello-ws", b"bidirectional-frame-2", b"x" * 180]:
-                    s.sendall(encode_client_text_frame(msg))
-                    assert recv_server_text_frame(s) == msg
-
-                # Fragmented arrival: split a single WS frame into 3 separate TCP writes.
-                frag_msg = b"fragmented-across-three-tcp-segments"
-                frag_wire = encode_client_text_frame(frag_msg)
-                s.sendall(frag_wire[:3])
-                time.sleep(0.02)
-                s.sendall(frag_wire[3:12])
-                time.sleep(0.02)
-                s.sendall(frag_wire[12:])
-                assert recv_server_text_frame(s) == frag_msg
-
-                # Coalesced arrival: pack 4 WS frames into one TCP sendall().
-                batch = [b"coalesced-1", b"coalesced-2", b"coalesced-3", b"coalesced-4"]
-                s.sendall(b"".join(encode_client_text_frame(m) for m in batch))
-                for expected in batch:
-                    assert recv_server_text_frame(s) == expected
-
-                # Graceful close frame.
-                s.sendall(encode_client_close_frame())
-                close_hdr = recv_exact(s, 2)
-                assert close_hdr[0] == 0x88, close_hdr
-
-            stats = wait_open_sessions(proc, 0)
-            assert stats[2] == 8, f"expected 8 echoed frames, got {stats}"
-            assert stats[3] >= 1, f"expected >=1 disconnects, got {stats}"
-
-            # 2. Abrupt disconnect without close frame + reconnect recovery.
-            s_abrupt = ws_connect(port)
-            s_abrupt.sendall(encode_client_text_frame(b"before-abrupt-drop"))
-            assert recv_server_text_frame(s_abrupt) == b"before-abrupt-drop"
-            s_abrupt.close()
-            stats = wait_open_sessions(proc, 0)
-            assert stats[3] >= 2, f"expected >=2 disconnects after abrupt drop, got {stats}"
-
-            with ws_connect(port) as s_reconn:
-                s_reconn.sendall(encode_client_text_frame(b"after-reconnect"))
-                assert recv_server_text_frame(s_reconn) == b"after-reconnect"
-                s_reconn.sendall(encode_client_close_frame())
-                close_hdr = recv_exact(s_reconn, 2)
-                assert close_hdr[0] == 0x88, close_hdr
-
-            stats = wait_open_sessions(proc, 0)
-            assert stats[2] == 10, f"expected 10 total echoed frames, got {stats}"
-            assert stats[3] >= 3, f"expected >=3 total disconnects, got {stats}"
+            scale = None
+            if args.conns_per_shard > 0:
+                scale = measure_sharded_scale(
+                    proc,
+                    ports,
+                    args.conns_per_shard,
+                    args.active_conns,
+                    args.frames,
+                    args.slow_clients,
+                    args.close_batch,
+                    args.source_port_base,
+                    args.reconnect_sample,
+                )
+                assert scale["missing"] == 0, scale
+                assert scale["mismatches"] == 0, scale
+                assert scale["timeouts"] == 0, scale
+                assert scale["slow_missing"] == 0, scale
+                assert scale["operation_errors"] == 0, scale
+                assert scale["after_disconnect_open"] == 0, scale
+                assert scale["reconnect_ok"] == scale["reconnect_attempted"], scale
 
             rpc(proc, "stop_server", [])
             print(json.dumps({
                 "status": "ok",
                 "port": port,
+                "shards": args.shards,
                 "frames_echoed": stats[2],
                 "disconnects": stats[3],
                 "cases": [
@@ -188,7 +522,8 @@ def main():
                     "graceful_close",
                     "abrupt_disconnect_and_reconnect",
                 ],
-            }))
+                "scale": scale,
+            }, indent=2))
         finally:
             proc.terminate()
             try:

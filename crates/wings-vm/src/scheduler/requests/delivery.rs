@@ -365,7 +365,7 @@ pub(super) fn restore_completion_from_envelope(
         let ctx_args =
             MessageArguments::try_from_slice(&args[offset..]).expect("restored completion context");
         let ctx_bytes = payload
-            .and_then(|p| p.bytes.as_mut())
+            .and_then(EnvelopePayload::bytes_mut)
             .and_then(BytePayload::take_context)
             .map(|b| *b)
             .unwrap_or_default();

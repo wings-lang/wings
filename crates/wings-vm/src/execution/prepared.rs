@@ -211,10 +211,18 @@ impl PreparedFiber {
         mut process: ScalarProcess,
         handler: usize,
         arguments: &[i64],
+        payload: Option<Box<crate::scheduler::EnvelopePayload>>,
         max_steps: u64,
         cancellation: &CancellationToken,
         inline: Option<crate::scheduler::EffectSendTarget>,
-    ) -> Result<ScalarTask, (ScalarProcess, String)> {
+    ) -> Result<
+        ScalarTask,
+        (
+            ScalarProcess,
+            Option<Box<crate::scheduler::EnvelopePayload>>,
+            String,
+        ),
+    > {
         let snapshot = ExecutionSnapshot {
             phase: ExecutionPhase::Ready,
             fault: None,
@@ -223,6 +231,7 @@ impl PreparedFiber {
             heap: process.heap_stats(),
         };
         let entry = process.module.inner.entries[handler];
+        let module = payload.is_some().then(|| process.module.clone());
         let start = FiberStart {
             entry,
             state: process.state,
@@ -234,15 +243,22 @@ impl PreparedFiber {
             heap: process.heap.take(),
             effects_enabled: true,
             inline,
+            payload,
+            module,
+            handler_index: handler,
         };
         self.active._cancellation = Some(cancellation.clone());
         let Some(coroutine) = self.active.coroutine.as_mut() else {
             process.heap = start.heap;
-            return Err((process, "prepared reusable coroutine is missing".into()));
+            return Err((
+                process,
+                start.payload,
+                "prepared reusable coroutine is missing".into(),
+            ));
         };
         let primed = coroutine.resume(FiberCommand::Start(start));
         if !matches!(primed, CoroutineResult::Yield(FiberEvent::Primed)) {
-            return Err((process, "reusable fiber failed to prime".into()));
+            return Err((process, None, "reusable fiber failed to prime".into()));
         }
         let invocation = Invocation {
             handler,
@@ -268,6 +284,7 @@ impl PreparedFiber {
         mut process: ScalarProcess,
         handler: usize,
         arguments: &[i64],
+        payload: Option<Box<crate::scheduler::EnvelopePayload>>,
         max_steps: u64,
         slice_steps: u64,
         cancellation: &CancellationToken,
@@ -282,6 +299,7 @@ impl PreparedFiber {
     > {
         let initial_heap = process.heap_stats();
         let entry = process.module.inner.entries[handler];
+        let module = payload.is_some().then(|| process.module.clone());
         let start = FiberStart {
             entry,
             state: process.state,
@@ -293,6 +311,9 @@ impl PreparedFiber {
             heap: process.heap.take(),
             effects_enabled: true,
             inline,
+            payload,
+            module,
+            handler_index: handler,
         };
         let Some(coroutine) = self.active.coroutine.as_mut() else {
             process.heap = start.heap;
@@ -418,6 +439,8 @@ pub(super) fn new_reusable_coroutine(
                     FiberCommand::Run(steps) => steps,
                     _ => {
                         drop(start.inline.take());
+                        drop(start.payload.take());
+                        drop(start.module.take());
                         let checkpoint = Checkpoint {
                             remaining_steps: start.max_steps,
                             heap: start.heap.as_deref().map(AotHeap::stats),
@@ -475,17 +498,48 @@ pub(super) fn new_reusable_coroutine(
                     .then_some(send_self_reusable as wings_abi::EffectCall),
                 output: ScalarOutput::default(),
             };
-            unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-            let raw_status = unsafe {
-                wings_abi::call_scalar_entry(
-                    start.entry,
-                    start.state,
-                    &arguments[..start.argument_count],
-                    &mut context,
-                )
+            let imported = if let Some(payload) = start.payload.take() {
+                let param_types = start.module.as_ref().map(|m| {
+                    m.manifest().handlers[start.handler_index]
+                        .parameters
+                        .as_slice()
+                });
+                let empty_bytes = BytePayload::default();
+                let lists_ref = payload.lists();
+                let bytes_ref = payload.bytes_ref().unwrap_or(&empty_bytes);
+                let res = unsafe {
+                    crate::aot_heap::import_arguments_typed(
+                        &mut context,
+                        &mut arguments[..start.argument_count],
+                        lists_ref,
+                        bytes_ref,
+                        param_types,
+                    )
+                };
+                drop(payload);
+                drop(start.module.take());
+                res
+            } else {
+                drop(start.module.take());
+                Ok(())
+            };
+            let raw_status = match imported {
+                Ok(()) => {
+                    unsafe { AotHeap::sync_to_context_ptr(&mut context) };
+                    let s = unsafe {
+                        wings_abi::call_scalar_entry(
+                            start.entry,
+                            start.state,
+                            &arguments[..start.argument_count],
+                            &mut context,
+                        )
+                    };
+                    unsafe { AotHeap::sync_from_context_ptr(&mut context) };
+                    s
+                }
+                Err(status) => status,
             };
             output = context.output;
-            unsafe { AotHeap::sync_from_context_ptr(&mut context) };
             // The parked coroutine keeps this frame alive until its next
             // `Start`; release actor-specific effect routes before publishing
             // completion so a cached stack cannot retain a retired mailbox.

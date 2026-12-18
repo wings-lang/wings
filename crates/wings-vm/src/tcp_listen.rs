@@ -112,8 +112,8 @@ impl WriteQueue {
 }
 
 pub(super) struct ConnEntry {
-    pub(super) read_half: AsyncMutex<tokio::net::tcp::OwnedReadHalf>,
-    write_half: tokio::net::tcp::OwnedWriteHalf,
+    pub(super) stream: tokio::net::TcpStream,
+    pub(super) read_lock: AsyncMutex<()>,
     pub(super) write_queue: Mutex<WriteQueue>,
     writable_notify: Notify,
     pub(super) subscribed: AtomicBool,
@@ -373,7 +373,48 @@ impl NetworkRequest for InboundRequest {
                     .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
             );
         }
-        let runtime = runtime.as_ref().ok_or(HostcallError::Cancelled)?;
+        let rt_handle = runtime
+            .as_ref()
+            .ok_or(HostcallError::Cancelled)?
+            .handle()
+            .clone();
+        drop(runtime);
+        let mut completion = NetworkCompletion {
+            id,
+            callback: Some(callback),
+        };
+        if matches!(
+            payload[0],
+            OP_WRITE | OP_CLOSE_CONN | OP_CLOSE_LISTENER | OP_SUBSCRIBE
+        ) {
+            let outcome = if Instant::now() >= deadline {
+                Err(HostcallError::Timeout)
+            } else {
+                match payload[0] {
+                    OP_WRITE => {
+                        ops::try_sync_write(&self.sessions, &rt_handle, account, payload, limit)
+                    }
+                    OP_CLOSE_CONN => {
+                        ops::try_sync_close_conn(&self.sessions, account, payload, limit)
+                    }
+                    OP_CLOSE_LISTENER => {
+                        ops::try_sync_close_listener(&self.sessions, account, payload, limit)
+                    }
+                    OP_SUBSCRIBE => ops::try_sync_subscribe(
+                        &self.sessions,
+                        &rt_handle,
+                        account,
+                        payload,
+                        limit,
+                        self.event_sink.clone(),
+                    ),
+                    _ => unreachable!(),
+                }
+            };
+            drop(inflight);
+            completion.finish(outcome);
+            return Ok(id);
+        }
         let job_charge = reserve(account, payload.len() + 512)?;
         let mut data = Vec::new();
         data.try_reserve_exact(payload.len())
@@ -382,11 +423,7 @@ impl NetworkRequest for InboundRequest {
 
         let account = account.clone();
         let sockets = network.sockets.clone();
-        let mut completion = NetworkCompletion {
-            id,
-            callback: Some(callback),
-        };
-        runtime.spawn(async move {
+        rt_handle.spawn(async move {
             let outcome = run_job(&self, &account, &data, deadline, limit, sockets).await;
             drop(job_charge);
             drop(inflight);

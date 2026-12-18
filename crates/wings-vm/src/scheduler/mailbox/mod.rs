@@ -411,7 +411,7 @@ impl SharedMailbox {
     /// `try_push_fast` cannot observe `active_or_queued == true` while this
     /// worker observes an empty mailbox and strands the new message.
     #[inline]
-    pub(super) fn release_active_if_empty_owner(&self) -> bool {
+    pub(super) fn release_active_if_empty_owner(&self, hibernated: bool) -> bool {
         if self.inner.stopping.load(Ordering::Acquire) {
             self.inner.active_or_queued.store(false, Ordering::Release);
             return false;
@@ -429,7 +429,12 @@ impl SharedMailbox {
                 *stash = None;
             }
         }
-        self.release_idle_chunks();
+        if hibernated {
+            self.inner.release_spare_chunk();
+            self.trim_empty_tail();
+        } else {
+            self.release_idle_chunks();
+        }
         self.inner.active_or_queued.store(false, Ordering::SeqCst);
         if self.inner.tail_pos_seqcst() != self.inner.popped.load(Ordering::Relaxed) {
             self.inner.active_or_queued.store(true, Ordering::Release);

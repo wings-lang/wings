@@ -3638,7 +3638,7 @@ fn chunked_mailbox_reclaims_burst_chunks_during_drain_and_recovers_from_chunk_qu
             assert_eq!(actor.mailbox.pop().max_steps, seq as u64);
         }
         assert_eq!(actor.mailbox.queued(), 0);
-        assert!(!actor.mailbox.release_active_if_empty_owner());
+        assert!(!actor.mailbox.release_active_if_empty_owner(false));
         assert_eq!(actor.mailbox.allocated_chunks(), 1);
         assert_eq!(actor.mailbox.inner.growth_charged_bytes(), 0);
         assert_eq!(actor.account().used(), baseline);

@@ -19,13 +19,20 @@ fn cpu_ns() -> Result<u64, String> {
     Ok(clock.tv_sec as u64 * 1_000_000_000 + clock.tv_nsec as u64)
 }
 
+struct Measurement {
+    cpu_ns_per_op: f64,
+    allocations_per_op: Option<f64>,
+    allocated_bytes_per_op: Option<f64>,
+}
+
 fn measure(
     directory: &std::path::Path,
     width: i64,
     kind: i64,
     size: i64,
     rounds: i64,
-) -> Result<(), String> {
+    control: Option<&Measurement>,
+) -> Result<Measurement, String> {
     let limits = Resources {
         bytes: 512 << 20,
         processes: 1024,
@@ -70,13 +77,17 @@ fn measure(
         return Err("wrong target count".into());
     }
     let per_round = if width == 0 { 1000 } else { width };
-    let run_round = |round: i64| -> Result<(), String> {
+    let mut host_polls = 0u64;
+    let mut run_round = |round: i64, count_polls: bool| -> Result<(), String> {
         if request(&burst, &[kind])? != per_round {
             return Err("incomplete dispatch".into());
         }
         let expected = round * per_round * size;
         let deadline = Instant::now() + timeout;
         loop {
+            if count_polls {
+                host_polls += 1;
+            }
             let acknowledged = request(&total, &[])?;
             if acknowledged == expected {
                 return Ok(());
@@ -90,13 +101,13 @@ fn measure(
             std::thread::yield_now();
         }
     };
-    run_round(1)?;
+    run_round(1, false)?;
     let previous = handle.metrics().latencies.gc_pause;
     let before = global_allocator_stats();
     let cpu_start = cpu_ns()?;
     let start = Instant::now();
     for round in 2..=rounds + 1 {
-        run_round(round)?;
+        run_round(round, true)?;
     }
     let elapsed = start.elapsed();
     let cpu = cpu_ns()? - cpu_start;
@@ -122,6 +133,7 @@ fn measure(
     }
     let operations = rounds * if width == 1 { 2 } else { per_round };
     let average = |count: u64| count as f64 / operations as f64;
+    let cpu_ns_per_op = average(cpu);
     #[cfg(feature = "transfer-probe")]
     let counters = [
         Some(average(after.total_allocations - before.total_allocations)),
@@ -134,23 +146,46 @@ fn measure(
     ];
     #[cfg(not(feature = "transfer-probe"))]
     let counters = [None::<f64>; 3];
+    let payload_cpu_ns_per_op = control.map(|base| (cpu_ns_per_op - base.cpu_ns_per_op).max(0.0));
+    let payload_allocations_per_op =
+        control.and_then(|base| Some((counters[0]? - base.allocations_per_op?).max(0.0)));
+    let payload_allocated_bytes_per_op =
+        control.and_then(|base| Some((counters[1]? - base.allocated_bytes_per_op?).max(0.0)));
+    let heap_drop_bytes = after.usable_bytes.saturating_sub(idle.usable_bytes);
+    let heap_drop_ratio = if after.usable_bytes > 0 {
+        heap_drop_bytes as f64 / after.usable_bytes as f64
+    } else {
+        0.0
+    };
+    let vm_drop_bytes = used.saturating_sub(idle_used);
     println!(
         "{}",
         serde_json::json!({
             "topology": match width { 0 => "local", 1 => "chain", _ => "fanout" },
-            "targets": width, "kind": (["bytes", "str", "int_list", "json", "map"][kind as usize]),
+            "targets": width,
+            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control"][kind as usize]),
             "size": size, "rounds": rounds, "operations": operations,
-            "elapsed_ns": elapsed.as_nanos(), "cpu_ns_per_op": average(cpu),
+            "host_polls": host_polls,
+            "elapsed_ns": elapsed.as_nanos(), "cpu_ns_per_op": cpu_ns_per_op,
+            "payload_cpu_ns_per_op": payload_cpu_ns_per_op,
             "allocations_per_op": counters[0],
+            "payload_allocations_per_op": payload_allocations_per_op,
             "allocated_bytes_per_op": counters[1],
+            "payload_allocated_bytes_per_op": payload_allocated_bytes_per_op,
             "payload_copy_bytes_per_op": counters[2],
             "gc_count": pauses.count, "gc_p99_upper_ns": pauses.quantile_upper_ns(0.99),
             "heap_before_bytes": before.usable_bytes, "heap_after_bytes": after.usable_bytes,
-            "heap_idle_bytes": idle.usable_bytes, "vm_after_bytes": used, "vm_idle_bytes": idle_used,
+            "heap_idle_bytes": idle.usable_bytes, "heap_drop_bytes": heap_drop_bytes,
+            "heap_drop_ratio": heap_drop_ratio,
+            "vm_after_bytes": used, "vm_idle_bytes": idle_used, "vm_drop_bytes": vm_drop_bytes,
             "wake_ns": wake_ns, "vm_exit_bytes": vm.used().bytes,
         })
     );
-    Ok(())
+    Ok(Measurement {
+        cpu_ns_per_op,
+        allocations_per_op: counters[0],
+        allocated_bytes_per_op: counters[1],
+    })
 }
 
 fn main() -> Result<(), String> {
@@ -167,13 +202,15 @@ fn main() -> Result<(), String> {
         .ok_or("rounds must be 1..1000")?;
     let directory = std::path::Path::new(&args[1]);
     for width in [1, 100, 1000] {
+        let control = measure(directory, width, 5, 1, rounds, None)?;
         for kind in [0, 1] {
             for size in [256, 4096, 65536] {
-                measure(directory, width, kind, size, rounds)?;
+                measure(directory, width, kind, size, rounds, Some(&control))?;
             }
         }
-        measure(directory, width, 2, 32, rounds)?;
-        measure(directory, width, 3, 10, rounds)?;
+        measure(directory, width, 2, 32, rounds, Some(&control))?;
+        measure(directory, width, 3, 10, rounds, Some(&control))?;
     }
-    measure(directory, 0, 4, 1, rounds)
+    measure(directory, 0, 4, 1, rounds, None)?;
+    Ok(())
 }

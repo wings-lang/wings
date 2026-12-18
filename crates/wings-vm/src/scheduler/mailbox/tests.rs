@@ -250,7 +250,7 @@ fn idle_boundary_reuses_prepaid_chunk_and_still_trims() {
                 envelope_precopied(actor, &handler, &[1], sequence as u64, Reply::NONE).unwrap();
             actor.mailbox.push(message).unwrap();
             assert_eq!(actor.mailbox.pop().max_steps, sequence as u64);
-            assert!(!actor.mailbox.release_active_if_empty_owner());
+            assert!(!actor.mailbox.release_active_if_empty_owner(false));
             assert_eq!(actor.mailbox.inner.growth_charged_bytes(), 0);
         }
         drop(pin);

@@ -244,10 +244,13 @@ impl ListValues {
             Ok(())
         } else {
             let mut overflow = Vec::new();
+            let target = (self.len + additional)
+                .next_power_of_two()
+                .min(MAX_LIST_ELEMENTS);
             overflow
-                .try_reserve_exact(self.len + additional)
+                .try_reserve_exact(target)
                 .map_err(|_| "list element allocation failed")?;
-            if overflow.capacity() != self.len + additional {
+            if overflow.capacity() != target {
                 return Err("allocator changed list element capacity");
             }
             overflow.extend_from_slice(&self.inline[..self.len]);

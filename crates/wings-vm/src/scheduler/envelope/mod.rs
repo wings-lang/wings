@@ -1,10 +1,9 @@
+mod payload;
+pub(crate) use payload::EnvelopePayload;
+pub(super) use payload::box_envelope_payload;
+
 use super::*;
 use crate::RequestOutcome;
-
-pub(crate) struct EnvelopePayload {
-    pub(crate) lists: Option<ListPayload>,
-    pub(crate) bytes: Option<BytePayload>,
-}
 
 const FLAG_FAST_ELIGIBLE: u8 = 1 << 0;
 const FLAG_CHARGE_MSG: u8 = 1 << 1;
@@ -158,8 +157,7 @@ impl Envelope {
     pub(crate) fn lists(&self) -> &ListPayload {
         self.payload
             .as_deref()
-            .and_then(|p| p.lists.as_ref())
-            .unwrap_or(ListPayload::empty_ref())
+            .map_or(ListPayload::empty_ref(), EnvelopePayload::lists)
     }
 
     #[cfg(test)]
@@ -167,7 +165,7 @@ impl Envelope {
     pub(crate) fn bytes(&self) -> &BytePayload {
         self.payload
             .as_deref()
-            .and_then(|p| p.bytes.as_ref())
+            .and_then(EnvelopePayload::bytes_ref)
             .unwrap_or(BytePayload::empty_ref())
     }
 }
@@ -187,21 +185,6 @@ impl Drop for Envelope {
             "Envelope dropped without refunding resource charge"
         );
     }
-}
-
-pub(super) fn box_envelope_payload(
-    lists: ListPayload,
-    bytes: BytePayload,
-) -> Option<Box<EnvelopePayload>> {
-    let has_lists = lists.mask != 0 || !lists.is_empty();
-    let has_bytes = !bytes.is_trivially_empty();
-    if !has_lists && !has_bytes {
-        return None;
-    }
-    Some(Box::new(EnvelopePayload {
-        lists: has_lists.then_some(lists),
-        bytes: has_bytes.then_some(bytes),
-    }))
 }
 
 pub(super) fn envelope_fast_eligible(

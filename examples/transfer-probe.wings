@@ -55,11 +55,18 @@ actor TransferProbe {
         target.tell(take_text(self, text))
       } else if kind == 2 {
         target.tell(take_list(self, numbers))
-      } else {
+      } else if kind == 3 {
         target.tell(take_json(self, document))
+      } else {
+        target.tell(take_scalar(self, 1))
       }
     }
     targets.len()
+  }
+
+  on take_scalar(owner: pid<TransferProbe>, count: int) {
+    if let sink = forward { sink.tell(take_scalar(owner, count)) }
+    else { owner.tell(ack(count)) }
   }
 
   on take_bytes(owner: pid<TransferProbe>, data: bytes) {

@@ -12,6 +12,9 @@ pub(super) struct FiberStart {
     pub(super) heap: Option<Box<AotHeap>>,
     pub(super) effects_enabled: bool,
     pub(super) inline: Option<crate::scheduler::EffectSendTarget>,
+    pub(super) payload: Option<Box<crate::scheduler::EnvelopePayload>>,
+    pub(super) module: Option<ScalarModule>,
+    pub(super) handler_index: usize,
 }
 
 pub(super) enum FiberCommand {
@@ -184,13 +187,10 @@ impl WorkerFibers {
     #[inline]
     pub(crate) fn can_run_fast(
         handler: &HandlerId,
-        lists: &ListPayload,
-        bytes: &BytePayload,
+        _lists: &ListPayload,
+        _bytes: &BytePayload,
     ) -> bool {
-        lists.mask == 0
-            && lists.is_empty()
-            && bytes.is_trivially_empty()
-            && handler.fast_meta().fast_scalar()
+        handler.fast_meta().fast_scalar()
     }
 
     pub(crate) fn prepare(

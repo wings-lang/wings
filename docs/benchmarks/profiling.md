@@ -6,7 +6,7 @@ order: 5
 
 ## Throughput modes
 
-For the same counter artifact, run `scheduler_throughput --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`. Hold `PRODUCERS` fixed when comparing worker counts. Keep `ACTORS × PER_ACTOR` below `2^22`. The probe times one-way `set` traffic through the final `get` replies, checks the completion count and verifies that all charges are refunded.
+For the same counter artifact, run `scheduler_throughput [--observe-locks] --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`. Hold `PRODUCERS` fixed when comparing worker counts. Keep `ACTORS × PER_ACTOR` below `2^22`. Passing `--observe-locks` attaches per-worker mutex wait/hold phases, worker CPU time, and `FastSlot`/mailbox spin contention statistics. The probe times one-way `set` traffic through the final `get` replies, checks the completion count and verifies that all charges are refunded.
 
 - `burst` (default) fills one assigned actor at a time. `round-robin` rotates through the actors assigned to each producer.
 - `shared` splits each actor's messages across producers. Set `ACTORS=1` to isolate contention on one mailbox.
@@ -61,22 +61,27 @@ The paired workloads do not isolate the cost of many outstanding actor `.ask` re
 Build `wings` and `wings-vm` in release mode. Keep one `/inc` counter. Use one CPU client and actor for isolation, then keep a larger actor and client count fixed while varying workers. Each client targets `/workers/<id>/cpu` in `examples/mixed-http.wings`.
 
 ```bash
-python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000
+python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000 --warmup-seconds 2
 python3 scripts/measure_mixed_http.py --runtimes wings --sweep-workers 1 2 4 8 \
-  --cpu-actors 16 --cpu-clients 16 --cpu-iters 500000 --rate 5000
+  --cpu-actors 16 --cpu-clients 16 --cpu-iters 500000 --rate 5000 --warmup-seconds 2
+python3 scripts/measure_mixed_http.py --runtimes wings go beam bun node --workers 2 \
+  --cpu-iters 500000 --rate 5000 --warmup-seconds 2 --cpu-quota 200%
 ```
 
-The short-request process and CPU clients use one monotonic window. Check counter replies, CPU mismatches, errors, rejections, timeouts, missed sends, late completions and dispatch lag before interpreting p99/p99.9 or speedup. Latencies start at dispatch. `--cpu-only` omits `/inc`. The Go and BEAM settings control `GOMAXPROCS` and `+S`; Bun and Node.js run once per sweep as single instances. These settings do not enforce equal CPU quotas. `scripts/measure_thread_cpu.py` identifies Linux threads by TID; macOS `ps -M` row deltas are approximate and can be misattributed if thread order changes.
+The short-request process and CPU clients run an independent warmup (`--warmup-seconds`) before one aligned monotonic measurement window. Check counter replies, CPU mismatches, errors, rejections, timeouts, missed sends, late completions and dispatch lag before interpreting p99/p99.9 or speedup. Latencies start at dispatch. `--cpu-only` omits `/inc`. `--server-cpus` and `--client-cpus` pin server and client affinity on Linux, and `--cpu-quota` wraps every runtime under the same Linux `systemd-run` `CPUQuota=` cgroup limit. The report groups results in `by_class` into `single_instance` (Bun, Node.js) and `multi_worker` (Wings, Go, BEAM); without `--cpu-quota`, `GOMAXPROCS` and `+S` only control worker counts rather than hard CPU quotas. `scripts/measure_thread_cpu.py` identifies Linux threads by TID; macOS `ps -M` row deltas are approximate and can be misattributed if thread order changes.
 
-Historical `oha` sample only: on local Apple Silicon with 2 workers, one CPU actor, 500,000 iterations and 5,000 req/s, mixed `/inc` p99 was 0.273 ms and p99.9 was 0.728 ms with 703.4 CPU completions/s. The new client checks every reply; results are not directly comparable.
+In local Apple Silicon release probes (not hard-quota bare-metal acceptance): pure CPU scaling across 16 actors/clients (500,000 iters) reached `5.68×` at 4 workers and `7.06×` at 8 workers vs. 1 worker; mixed `/inc` isolation at 2 workers and 5,000 req/s measured p99 `0.285 ms` and p99.9 `0.363 ms` (`863.6` CPU completions/s, zero errors/rejections/mismatches), compared with Go (`p=2`: p99 `0.400 ms`, p99.9 `1.158 ms`), BEAM (`+S=2`: p99 `0.308 ms`, p99.9 `0.503 ms`), and single-instance Bun/Node.js (`2.574 ms` / `1.427 ms` p99).
 
 ## Streaming delivery
 
 ```bash
 python3 scripts/verify_ws.py
+python3 scripts/verify_ws.py --shards 20 --conns-per-shard 500 --inbound-max-sockets 10100
 python3 scripts/verify_http_sse.py
 python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
-  --slow-clients 0 --messages 3 --inbound-max-sockets 10020
+  --slow-clients 0 --messages 3 --inbound-max-sockets 10100 --reconnect-rounds 2
 ```
 
-Each shard owns one loopback listener. Budget one descriptor per client and enough [inbound sockets](../applications/limits.md) for all listeners and clients. SSE measures the initial comment separately from complete sequenced events, including client read time. It checks missing, duplicate, malformed and reordered messages, reports delayed readers separately and checks disconnects in batches (`--close-batch`). RSS includes the server's allocator and runtime; the 4 KiB connection reservation is not RSS. A delayed reader need not fill the kernel buffer. The VM slow-reader test separately forces write backpressure and checks autonomous drainage. WebSocket checks cover split and coalesced frames, close and reconnect, not a capacity run.
+Each shard owns one loopback listener. Budget one descriptor per client and enough [inbound sockets](../applications/limits.md) for all listeners and clients. SSE measures the initial comment separately from complete sequenced events and breaks out RPC dispatch (`rpc_dispatch_*`), first-byte (`first_byte_*`), client drain wall time (`drain_wall_*`), and client read CPU (`client_read_cpu_ms`). It checks missing, duplicate, malformed and reordered messages, reports delayed readers separately, checks disconnects in batches (`--close-batch`), supports multi-round reconnect verification (`--reconnect-rounds`), and can reuse bounded client source ports across shards (`--source-port-base`) to avoid ephemeral-port exhaustion at 50k connections. RSS includes the server's allocator and runtime; the 4 KiB connection reservation is not RSS. A delayed reader need not fill the kernel buffer; the VM slow-reader test separately forces write backpressure and checks autonomous drainage.
+
+`verify_ws.py` covers split/coalesced frames, close, and reconnect, and accepts `--shards` / `--conns-per-shard` to measure steady-state sharded echo capacity, echo p99, slow-client drain, and reconnect rate over `examples/ws-echo-server.wings` (fixed-handshake echo probe only, not a full RFC 6455 server). On local Apple Silicon, steady-state `io.tcp.listen` RSS deltas measured `~1.73–1.85 KiB/conn` across 1k, 10k, and 50k SSE/WS connections with zero errors and full disconnect cleanup (`after_disconnect_subs == 0` / `after_disconnect_open == 0`).

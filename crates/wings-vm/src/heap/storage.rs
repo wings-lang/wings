@@ -149,7 +149,7 @@ impl OverflowPool {
 
     #[inline]
     pub(super) fn has_spare(&self) -> bool {
-        self.entries.len() > self.live_count()
+        self.entries.len() > self.live_count() || self.free.capacity() > 0
     }
 
     #[inline]
@@ -224,6 +224,9 @@ impl OverflowPool {
             return true;
         }
         if target_cap >= self.entries.len() {
+            if self.free.is_empty() && self.free.capacity() > 0 {
+                self.free.shrink_to_fit();
+            }
             return false;
         }
         let Ok(mut new_entries) = allocate_array(target_cap, [0u64; OVERFLOW_FIELD_COUNT]) else {

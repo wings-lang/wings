@@ -47,6 +47,8 @@ pub(crate) unsafe fn export_lists(
         }
         let start = payload.len();
         let mut current = *argument;
+        let mut scratch = [0i64; crate::message_values::MAX_LIST_ELEMENTS];
+        let mut scratch_len = 0usize;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
             let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
@@ -54,15 +56,20 @@ pub(crate) unsafe fn export_lists(
             let Some((value, tail)) = heap.list_node(current)? else {
                 break;
             };
-            payload
-                .values
-                .try_push(value)
-                .map_err(|_| wings_abi::STATUS_SEND_REJECTED)?;
+            if start + scratch_len >= crate::message_values::MAX_LIST_ELEMENTS {
+                return Err(wings_abi::STATUS_SEND_REJECTED);
+            }
+            scratch[scratch_len] = value;
+            scratch_len += 1;
             current = tail;
         }
-        *argument = ListPayload::encode(start, payload.len() - start);
+        payload
+            .values
+            .try_extend(&scratch[..scratch_len])
+            .map_err(|_| wings_abi::STATUS_SEND_REJECTED)?;
+        *argument = ListPayload::encode(start, scratch_len);
         #[cfg(feature = "transfer-probe")]
-        crate::allocator::record_payload_copy((payload.len() - start) * size_of::<i64>());
+        crate::allocator::record_payload_copy(scratch_len * size_of::<i64>());
     }
     if !typed_entries.is_empty() {
         let account = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
