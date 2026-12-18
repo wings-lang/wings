@@ -670,3 +670,84 @@ async fn socket_quota_exhaustion_rejection_refund_and_reconnect() {
     assert_eq!(sockets.available_permits(), 4);
     assert_eq!(vm.used(), baseline);
 }
+
+#[test]
+fn sync_write_and_close_fast_path_completes_and_refunds_without_tokio_spawn() {
+    let (vm, actor) = accounts();
+    let baseline = vm.used();
+    let driver = AsyncDriver::configured(
+        crate::async_driver::AsyncDriverConfig::default(),
+        None,
+        Some(inbound_network),
+    );
+    let mut grant = crate::CapabilityGrant::new([TCP_LISTEN_CAPABILITY]);
+    assert!(driver.bind(TCP_LISTEN_CAPABILITY, &mut grant));
+    let sessions = grant.tcp_listen.clone().unwrap();
+
+    let run_req = |payload: &[u8], deadline: Instant| {
+        let req = sessions.clone().prepare(&actor, payload).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        req.submit(
+            &driver,
+            &actor,
+            deadline,
+            65536,
+            payload,
+            Box::new(move |_id, status, resp| {
+                let bytes = resp.map(|r| r.as_slice().to_vec()).unwrap_or_default();
+                let _ = tx.send((status, bytes));
+            }),
+        )
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap()
+    };
+
+    let (status, bound) = run_req(
+        &bind_payload("127.0.0.1:0"),
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert_eq!(status, wings_abi::STATUS_OK);
+    let listener = u64::from_be_bytes(bound[..8].try_into().unwrap());
+    let port = u16::from_be_bytes(bound[8..10].try_into().unwrap());
+
+    let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let (status, accepted) = run_req(
+        &handle_payload(OP_ACCEPT, listener),
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert_eq!(status, wings_abi::STATUS_OK);
+    let conn = u64::from_be_bytes(accepted.try_into().unwrap());
+
+    // Expired deadline on sync fast path must still return Timeout.
+    let mut write_req = handle_payload(OP_WRITE, conn);
+    write_req.extend_from_slice(b"sync-fast");
+    let (expired_status, _) = run_req(&write_req, Instant::now() - Duration::from_millis(1));
+    assert_eq!(expired_status, wings_abi::STATUS_TIMEOUT);
+
+    // Valid deadline writes directly via try_sync_write.
+    let (write_status, write_body) = run_req(&write_req, Instant::now() + Duration::from_secs(3));
+    assert_eq!(write_status, wings_abi::STATUS_OK);
+    assert_eq!(write_body[0], STATUS_OK);
+    let mut received = [0u8; 9];
+    std::io::Read::read_exact(&mut peer, &mut received).unwrap();
+    assert_eq!(&received, b"sync-fast");
+
+    // Sync close conn & listener.
+    let (close_status, close_body) = run_req(
+        &handle_payload(OP_CLOSE_CONN, conn),
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert_eq!(close_status, wings_abi::STATUS_OK);
+    assert_eq!(close_body[0], STATUS_OK);
+    let (close_l_status, close_l_body) = run_req(
+        &handle_payload(OP_CLOSE_LISTENER, listener),
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert_eq!(close_l_status, wings_abi::STATUS_OK);
+    assert_eq!(close_l_body[0], STATUS_OK);
+
+    drop((peer, sessions, grant));
+    driver.shutdown();
+    assert_eq!(vm.used(), baseline);
+}

@@ -8,7 +8,7 @@ from measure_mixed_http import (
 )
 from measure_thread_cpu import cpu_delta_ms
 from mixed_clients import percentile
-from verify_http_sse import parse_sse_events
+from verify_http_sse import parse_sse_events, planned_source_port
 
 
 class ProbeTests(unittest.TestCase):
@@ -43,3 +43,8 @@ class ProbeTests(unittest.TestCase):
         cmd = wrap_server_command(['wings-vm', 'serve'], server_cpus=None, cpu_quota='200%')
         self.assertEqual(cmd[:6], ['systemd-run', '--quiet', '--scope', '--user', '-p', 'CPUQuota=200%'])
         self.assertEqual(cmd[-2:], ['wings-vm', 'serve'])
+
+    def test_planned_source_port_reuses_across_shards(self):
+        # 4 shards, base 20000 -> shards 0..3 share 20000 on first slot, 20001 on second slot.
+        ports = [planned_source_port(idx, 4, 1, [], 20000) for idx in range(8)]
+        self.assertEqual(ports, [20000, 20000, 20000, 20000, 20001, 20001, 20001, 20001])

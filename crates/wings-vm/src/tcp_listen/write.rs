@@ -83,6 +83,15 @@ impl ConnEntry {
         account: &ResourceAccount,
         data: &[u8],
     ) -> Result<u8, HostcallError> {
+        self.submit_write_on(&tokio::runtime::Handle::current(), account, data)
+    }
+
+    pub(super) fn submit_write_on(
+        self: &Arc<Self>,
+        rt: &tokio::runtime::Handle,
+        account: &ResourceAccount,
+        data: &[u8],
+    ) -> Result<u8, HostcallError> {
         let mut queue = self
             .write_queue
             .lock()
@@ -116,7 +125,7 @@ impl ConnEntry {
                 }
                 return Err(err);
             }
-            tokio::spawn(self.clone().drain());
+            rt.spawn(self.clone().drain());
         }
         Ok(STATUS_OK)
     }

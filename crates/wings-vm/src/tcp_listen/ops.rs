@@ -19,6 +19,51 @@ fn status_with_handle(
     HostcallResponse::from_bytes(account, limit, &out)
 }
 
+pub(super) fn try_sync_write(
+    sessions: &Arc<InboundSessions>,
+    handle_rt: &tokio::runtime::Handle,
+    account: &ResourceAccount,
+    payload: &[u8],
+    limit: usize,
+) -> Result<HostcallResponse, HostcallError> {
+    let handle = parse_handle_arg(payload)?;
+    let status = match sessions.get_conn(handle) {
+        Some(conn) => conn.submit_write_on(handle_rt, account, &payload[9..])?,
+        None => STATUS_DISCONNECTED,
+    };
+    status_with_handle(account, limit, status, handle)
+}
+
+pub(super) fn try_sync_close_conn(
+    sessions: &Arc<InboundSessions>,
+    account: &ResourceAccount,
+    payload: &[u8],
+    limit: usize,
+) -> Result<HostcallResponse, HostcallError> {
+    let handle = parse_handle_arg(payload)?;
+    let status = if sessions.close_conn(handle) {
+        STATUS_OK
+    } else {
+        STATUS_DISCONNECTED
+    };
+    status_with_handle(account, limit, status, handle)
+}
+
+pub(super) fn try_sync_close_listener(
+    sessions: &Arc<InboundSessions>,
+    account: &ResourceAccount,
+    payload: &[u8],
+    limit: usize,
+) -> Result<HostcallResponse, HostcallError> {
+    let handle = parse_handle_arg(payload)?;
+    let status = if sessions.close_listener(handle) {
+        STATUS_OK
+    } else {
+        STATUS_DISCONNECTED
+    };
+    status_with_handle(account, limit, status, handle)
+}
+
 pub(super) async fn execute_op(
     sessions: &Arc<InboundSessions>,
     account: &ResourceAccount,

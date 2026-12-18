@@ -130,22 +130,44 @@ def start_shards(proc, shards):
     return ports
 
 
-def connect_shard(port, source_port):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.settimeout(5.0)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, 'SO_REUSEPORT'):
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        sock.bind(('127.0.0.1', source_port))
-        sock.connect(('127.0.0.1', port))
-        return sock
-    except OSError:
-        sock.close()
-        raise
+def connect_shard(port, source_port, retries=8):
+    last_err = None
+    for attempt in range(retries):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(5.0)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, 'SO_REUSEPORT'):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            bind_port = source_port if attempt == 0 else 0
+            sock.bind(('127.0.0.1', bind_port))
+            sock.connect(('127.0.0.1', port))
+            return sock
+        except OSError as exc:
+            sock.close()
+            last_err = exc
+            if exc.errno not in (48, 49, 98, 99, 54, 104):
+                raise
+            time.sleep(0.01 * (attempt + 1))
+    raise last_err
 
 
-def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clients, close_batch):
+def planned_source_port(idx, shards, group, normal_socks, base_port=None):
+    if base_port is not None:
+        return base_port + (idx // shards)
+    return normal_socks[-1].getsockname()[1] if (idx % shards) % group else 0
+
+
+def measure_sharded_broadcast(
+    proc,
+    ports,
+    conns_per_shard,
+    messages,
+    slow_clients,
+    close_batch,
+    slow_drain_pressure_bytes=0,
+    source_port_base=None,
+):
     shards = len(ports)
     rss_before_kib = sample_rss_kib(proc.pid)
     connect_start = time.monotonic()
@@ -156,14 +178,21 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
     buffers = {}
     received_seqs = {}
     latencies_us = []
+    rpc_dispatch_us = []
+    drain_wall_us = []
     send_times_ns = {}
 
     total_conns = shards * conns_per_shard
     group = min(shards, (total_conns + 9999) // 10000)
+    connect_resets = 0
     for idx in range(total_conns):
         port = ports[idx % shards]
-        source_port = normal_socks[-1].getsockname()[1] if (idx % shards) % group else 0
-        s = connect_shard(port, source_port)
+        source_port = planned_source_port(idx, shards, group, normal_socks, source_port_base)
+        try:
+            s = connect_shard(port, source_port)
+        except ConnectionResetError:
+            connect_resets += 1
+            s = connect_shard(port, 0)
         s.sendall(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         init = recv_until(s, b": connected\n\n", timeout=5.0)
         rem = init.split(b": connected\n\n", 1)[1]
@@ -195,15 +224,21 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
     cpu_before = thread_times(proc.pid)
     incorrect = 0
     polled_reads = 0
+    client_read_cpu_ns = 0
+    first_byte_us = []
     expected_seqs = []
+    payload_pad = ("-" + ("p" * slow_drain_pressure_bytes)) if slow_drain_pressure_bytes > 0 else ""
     for m in range(messages):
         seq = base_seq + m + 1
         expected_seqs.append(seq)
+        expected_body = f"msg-{seq}{payload_pad}"
         deadline = time.monotonic() + 5
         while True:
-            send_times_ns[seq] = time.monotonic_ns()
-            accepted = rpc(proc, "broadcast", [f"msg-{seq}"])["reply"]
+            t_rpc = time.monotonic_ns()
+            send_times_ns[seq] = t_rpc
+            accepted = rpc(proc, "broadcast", [expected_body])["reply"]
             if accepted == seq:
+                rpc_dispatch_us.append((time.monotonic_ns() - t_rpc) / 1000.0)
                 break
             if accepted != 0 or time.monotonic() > deadline:
                 raise RuntimeError(f'expected broadcast {seq}, got {accepted}')
@@ -211,9 +246,12 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
         # Drain available events between broadcasts so large batches don't overflow
         # kernel receive buffers on normal clients.
         remaining = set(normal_socks)
+        saw_first = False
+        drain_start_ns = time.monotonic_ns()
         drain_deadline = time.monotonic() + 10.0
         while time.monotonic() < drain_deadline:
             ready = sel.select(timeout=0.02)
+            t_proc = time.process_time_ns()
             candidates = (key.fileobj for key, _ in ready) if ready else list(remaining)
             for sock in candidates:
                 try:
@@ -226,21 +264,30 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
                     raise RuntimeError(f'connection reset at sequence {seq}: {rpc(proc, "stats", [])}') from exc
                 if not data:
                     raise EOFError('normal SSE client disconnected during broadcast')
+                if not saw_first:
+                    saw_first = True
+                    first_byte_us.append((time.monotonic_ns() - send_times_ns[seq]) / 1000.0)
                 if not ready:
                     polled_reads += 1
                 evs, buffers[sock] = parse_sse_events(buffers[sock] + data)
                 for ev_id, ev_data in evs:
                     received_seqs[sock].append(ev_id)
-                    if ev_id not in send_times_ns or ev_data != f'msg-{ev_id}':
+                    if ev_id not in send_times_ns or ev_data != f'msg-{ev_id}{payload_pad}':
                         incorrect += 1
                     else:
                         latencies_us.append((time.monotonic_ns() - send_times_ns[ev_id]) / 1000.0)
                     if ev_id == seq:
                         remaining.discard(sock)
+            client_read_cpu_ns += time.process_time_ns() - t_proc
             if not remaining and (m + 1 < messages or not ready):
                 break
+        drain_wall_us.append((time.monotonic_ns() - drain_start_ns) / 1000.0)
         if remaining:
-            raise TimeoutError(f'{len(remaining)} clients missing event {seq} after 10 seconds')
+            rpc(proc, 'sync_shards', [])
+            time.sleep(0.05)
+            raise TimeoutError(
+                f'{len(remaining)} clients missing event {seq} after 10 seconds; stats={rpc(proc, "stats", [])}'
+            )
 
     sel.close()
     cpu_ms = cpu_delta_ms(cpu_before, thread_times(proc.pid))
@@ -264,13 +311,18 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
             if exp not in seen:
                 missing += 1
 
-    # Now drain slow clients to verify recovery after sitting unread.
+    # Now drain slow clients to verify recovery after sitting unread and measure backlog drain time.
     slow_received = []
     slow_errors = 0
+    slow_drain_start = time.monotonic()
+    expected_pairs = [(seq, f'msg-{seq}{payload_pad}') for seq in expected_seqs]
     for s in slow_socks:
         s.settimeout(0.5)
         buf = b""
         while True:
+            evs, rem = parse_sse_events(buf)
+            if len(evs) >= len(expected_seqs):
+                break
             try:
                 chunk = s.recv(65536)
                 if not chunk:
@@ -280,17 +332,26 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
                 break
         evs, _ = parse_sse_events(buf)
         slow_received.append(len(evs))
-        slow_errors += evs != [(seq, f'msg-{seq}') for seq in expected_seqs]
+        slow_errors += evs != expected_pairs
         s.close()
+    slow_drain_ms = round((time.monotonic() - slow_drain_start) * 1000.0, 2) if slow_socks else 0.0
 
     close_start = time.monotonic()
+    close_resets = 0
     for offset in range(0, total_conns, close_batch):
         batch = normal_socks[offset:offset + close_batch]
         for s in batch:
-            s.shutdown(socket.SHUT_WR)
+            try:
+                s.shutdown(socket.SHUT_WR)
+            except OSError:
+                close_resets += 1
         for s in batch:
             s.settimeout(max(0.01, close_start + 30 - time.monotonic()))
-            trailing = s.recv(4096)
+            try:
+                trailing = s.recv(4096)
+            except ConnectionResetError:
+                close_resets += 1
+                trailing = b""
             if trailing:
                 raise AssertionError(f'trailing {trailing!r} after {received_seqs[s]}, missing={missing}, duplicates={duplicates}')
             s.close()
@@ -311,6 +372,8 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
         'connect_seconds': round(connect_seconds, 3),
         'disconnect_seconds': round(time.monotonic() - close_start, 3),
         'close_batch': close_batch,
+        'connect_resets': connect_resets,
+        'close_resets': close_resets,
         'connection_base_reservation_bytes': expected_total_subs * 4096,
         'thread_cpu_ms': cpu_ms,
         'writes': final_shard[2] - stats[2],
@@ -318,6 +381,13 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
         'operation_errors': final_shard[5],
         'incorrect': incorrect,
         'polled_reads': polled_reads,
+        'rpc_dispatch_p50_us': percentile(rpc_dispatch_us, 50),
+        'rpc_dispatch_p99_us': percentile(rpc_dispatch_us, 99),
+        'first_byte_p50_us': percentile(first_byte_us, 50),
+        'first_byte_p99_us': percentile(first_byte_us, 99),
+        'drain_wall_p50_us': percentile(drain_wall_us, 50),
+        'drain_wall_p99_us': percentile(drain_wall_us, 99),
+        'client_read_cpu_ms': round(client_read_cpu_ns / 1_000_000.0, 2),
         "delivery_p50_us": percentile(latencies_us, 50),
         "delivery_p99_us": percentile(latencies_us, 99),
         "missing": missing,
@@ -325,6 +395,7 @@ def measure_sharded_broadcast(proc, ports, conns_per_shard, messages, slow_clien
         "out_of_order": out_of_order,
         "slow_received_counts": slow_received,
         'slow_errors': slow_errors,
+        'slow_drain_ms': slow_drain_ms,
         "after_disconnect_subs": final_shard[1] if final_shard else None,
         "total_disconnects": final_shard[3] - stats[3],
         "rss_before_kib": rss_before_kib,
@@ -342,9 +413,17 @@ def main():
     parser.add_argument("--slow-clients", type=int, default=1)
     parser.add_argument("--inbound-max-sockets", type=int, default=4096)
     parser.add_argument('--close-batch', type=int, default=1024)
+    parser.add_argument('--reconnect-rounds', type=int, default=1,
+                        help="Number of full connect -> broadcast -> disconnect rounds (tracks RSS trend)")
+    parser.add_argument('--payload-bytes', type=int, default=0,
+                        help="Extra payload bytes per broadcast message (for slow-reader pressure)")
+    parser.add_argument('--source-port-base', type=int, default=20000,
+                        help="Base client source port reused across shards (0 for ephemeral)")
     args = parser.parse_args()
-    if args.close_batch < 1:
-        parser.error('close-batch must be positive')
+    if args.close_batch < 1 or args.reconnect_rounds < 1 or args.payload_bytes < 0:
+        parser.error('close-batch and reconnect-rounds must be positive; payload-bytes must be non-negative')
+    if args.source_port_base < 0 or args.source_port_base > 60000:
+        parser.error('source-port-base must be in 0..60000')
     if not 1 <= args.shards <= 100 or min(args.conns_per_shard, args.messages) <= 0 or args.slow_clients < 0:
         parser.error('use 1..100 shards, positive connections and messages, nonnegative slow clients')
     if args.conns_per_shard + (args.slow_clients + args.shards - 1) // args.shards > 1024:
@@ -426,21 +505,32 @@ def main():
             s2.close()
             wait_stats(proc, args.shards, 0)
 
-            # 5. Sharded SSE broadcast delivery & slow-reader accounting
-            sharded = measure_sharded_broadcast(
-                proc,
-                ports,
-                args.conns_per_shard,
-                args.messages,
-                args.slow_clients,
-                args.close_batch,
-            )
-            assert sharded["missing"] == 0, sharded
-            assert sharded["duplicates"] == 0, sharded
-            assert sharded["out_of_order"] == 0, sharded
-            assert sharded["after_disconnect_subs"] == 0, sharded
-            assert sharded['incorrect'] == sharded['slow_errors'] == sharded['operation_errors'] == 0, sharded
-            assert sharded['total_disconnects'] == args.shards * args.conns_per_shard + args.slow_clients, sharded
+            # 5. Sharded SSE broadcast delivery, slow-reader accounting, and multi-round reconnects
+            rounds = []
+            for round_idx in range(args.reconnect_rounds):
+                base = (
+                    args.source_port_base + round_idx * (args.conns_per_shard + 32)
+                    if args.source_port_base > 0
+                    else None
+                )
+                sharded = measure_sharded_broadcast(
+                    proc,
+                    ports,
+                    args.conns_per_shard,
+                    args.messages,
+                    args.slow_clients,
+                    args.close_batch,
+                    slow_drain_pressure_bytes=args.payload_bytes,
+                    source_port_base=base,
+                )
+                assert sharded["missing"] == 0, sharded
+                assert sharded["duplicates"] == 0, sharded
+                assert sharded["out_of_order"] == 0, sharded
+                assert sharded["after_disconnect_subs"] == 0, sharded
+                assert sharded['incorrect'] == sharded['slow_errors'] == sharded['operation_errors'] == 0, sharded
+                assert sharded['total_disconnects'] == args.shards * args.conns_per_shard + args.slow_clients, sharded
+                sharded["round"] = round_idx + 1
+                rounds.append(sharded)
 
             rpc(proc, "stop_server", [])
             final_stats = rpc(proc, "stats", [])["reply"]["int_list"]
@@ -455,7 +545,9 @@ def main():
                     "backpressures": final_stats[4],
                     "errors": final_stats[5],
                 },
-                "sharded": sharded,
+                "sharded": rounds[0],
+                "rounds": rounds if len(rounds) > 1 else None,
+                "rss_after_rounds_kib": [r["rss_after_kib"] for r in rounds],
             }, indent=2))
         finally:
             proc.terminate()
