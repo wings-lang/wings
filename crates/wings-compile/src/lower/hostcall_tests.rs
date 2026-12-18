@@ -121,10 +121,12 @@ fn hostcall_async_lowers_to_async_hostcall_operation_with_callback() {
         callback,
         timeout,
         arguments,
+        context,
     } = op_at(function, calls[0])
     else {
         unreachable!()
     };
+    assert!(context.is_empty());
     assert!(matches!(
         op_at(function, *timeout),
         Operation::Constant(500)

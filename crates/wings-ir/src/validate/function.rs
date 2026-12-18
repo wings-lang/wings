@@ -106,13 +106,20 @@ impl Function {
                     Operation::AsyncHostcall {
                         timeout,
                         ref arguments,
+                        ref context,
                         ..
                     } => {
                         instruction.ty == ValueType::RequestId
                             && types.get(timeout) == Some(&ValueType::Int)
                             && arguments.len() == 2
+                            && arguments.len() + context.len() <= MAX_PARAMETERS
                             && types.get(arguments[0]) == Some(&ValueType::StringRef)
                             && types.get(arguments[1]) == Some(&ValueType::BytesRef)
+                            && context.iter().all(|register| {
+                                types
+                                    .get(*register)
+                                    .is_some_and(|ty| wings_abi::is_supported_context_type(*ty))
+                            })
                     }
                     Operation::Request {
                         target,

@@ -114,7 +114,9 @@ pub(crate) unsafe fn copy_effect_payload(
         || (context_count != 0
             && !matches!(
                 request.operation,
-                wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR
+                wings_abi::EFFECT_REQUEST
+                    | wings_abi::EFFECT_REQUEST_ACTOR
+                    | wings_abi::EFFECT_ASYNC_HOSTCALL
             ))
         || (count != 0 && arguments.is_null())
         || ((request.list_mask | request.bytes_mask | request.string_mask) != 0

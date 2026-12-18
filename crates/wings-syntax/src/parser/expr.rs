@@ -97,7 +97,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             "expected ',' after payload in hostcall_async",
         );
         let timeout = self.expression(0, true, true);
-        let mut then: Option<Name> = None;
+        let mut then: Option<(Name, Vec<Expr>)> = None;
         while self.at(TokenKind::Comma) && !self.boundary() {
             self.bump();
             if self.at(TokenKind::RightParen) {
@@ -114,7 +114,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                                 label.span,
                             );
                         }
-                        then = Some(self.name());
+                        let cb = self.name();
+                        let cb_args = if self.at(TokenKind::LeftParen) && !self.line_break() {
+                            self.arguments().0
+                        } else {
+                            Vec::new()
+                        };
+                        then = Some((cb, cb_args));
                     }
                     _ => {
                         self.error_at("unknown hostcall_async option; expected 'then'", label.span);
@@ -131,12 +137,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             "expected ')' after hostcall_async arguments",
         );
         let span = Span::new(start, close.end);
-        let then = then.unwrap_or_else(|| {
+        let (then, then_args) = then.unwrap_or_else(|| {
             self.error_at("hostcall_async requires 'then: <reply_handler>'", span);
-            Name {
-                text: String::new(),
-                span,
-            }
+            (
+                Name {
+                    text: String::new(),
+                    span,
+                },
+                Vec::new(),
+            )
         });
         Expr {
             kind: ExprKind::HostcallAsync {
@@ -145,6 +154,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 payload: Box::new(payload),
                 timeout: Box::new(timeout),
                 then,
+                then_args,
             },
             span,
         }

@@ -114,8 +114,11 @@ def wait_stats(proc, shards, expected, timeout=10):
     raise TimeoutError(f'expected {expected} subscribers on {shards} idle shards, got {stats}')
 
 
-def start_shards(proc, shards):
-    created = rpc(proc, "start_shards", [shards, "127.0.0.1:0"])["reply"]
+def start_shards(proc, shards, first_read_timeout_ms=None):
+    if first_read_timeout_ms is None:
+        created = rpc(proc, "start_shards", [shards, "127.0.0.1:0"])["reply"]
+    else:
+        created = rpc(proc, "start_shards_with_timeout", [shards, "127.0.0.1:0", first_read_timeout_ms])["reply"]
     assert created == shards, f"expected {shards} shards, got {created}"
     ports = []
     for idx in range(shards):
@@ -128,6 +131,196 @@ def start_shards(proc, shards):
         assert p > 0, f"shard {idx} did not bind a port"
         ports.append(p)
     return ports
+
+
+def verify_first_read_timeout_recovery(vm_bin, artifact, rounds=3, read_timeout_ms=250):
+    """Acceptance test for item 1: 1 listener + 1 connection permit across 3 rounds
+    of first-read timeout -> reconnect -> normal SSE handshake without restarting."""
+    proc = subprocess.Popen(
+        [
+            str(vm_bin),
+            "serve",
+            "--trusted", str(artifact),
+            "--actors", "32",
+            "--messages", "512",
+            "--requests", "512",
+            "--inbound-max-sockets", "2",  # 1 listener + 1 connection
+            "--host-io", "io.tcp.listen",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        port = start_shards(proc, 1, first_read_timeout_ms=read_timeout_ms)[0]
+        for r in range(rounds):
+            # Connect and send nothing; wait for server-side first-read timeout & close.
+            silent = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+            try:
+                silent.settimeout(max(2.0, read_timeout_ms / 1000.0 + 2.0))
+                eof = silent.recv(16)
+                assert eof == b"", f"round {r}: expected EOF after first-read timeout, got {eof!r}"
+            finally:
+                silent.close()
+
+            # Wait briefly for error accounting, then reconnect with the sole connection permit.
+            stats = wait_stats(proc, 1, 0, timeout=5.0)
+            assert stats[5] >= r + 1, f"round {r}: expected timeout error recorded, got {stats}"
+            assert stats[6] == 0, f"round {r}: expected 0 pending bytes, got {stats}"
+
+            # Normal SSE handshake + one broadcast must succeed on the recycled permit & slot.
+            with socket.create_connection(("127.0.0.1", port), timeout=3.0) as client:
+                client.sendall(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                init = recv_until(client, b": connected\n\n", timeout=3.0)
+                assert b"Content-Type: text/event-stream" in init
+                wait_stats(proc, 1, 1, timeout=5.0)
+                seq = rpc(proc, "broadcast", [f"recovered-{r}"])["reply"]
+                assert seq == r + 1, f"round {r}: expected seq {r + 1}, got {seq}"
+                ev = recv_until(client, f"id: {seq}\ndata: recovered-{r}\n\n".encode(), timeout=3.0)
+                assert f"id: {seq}\ndata: recovered-{r}\n\n".encode() in ev
+            stats_after = wait_stats(proc, 1, 0, timeout=5.0)
+            assert stats_after[1] == 0 and stats_after[6] == 0, stats_after
+        rpc(proc, "stop_server", [])
+        return {"rounds": rounds, "inbound_max_sockets": 2, "read_timeout_ms": read_timeout_ms}
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def verify_slow_subscriber_isolation(vm_bin, artifact, same_shard: bool):
+    """Acceptance test for item 2: verify actual backpressure occurs on a paused slow
+    subscriber while a healthy subscriber (same-shard or cross-shard) continues receiving
+    consecutive, duplicate-free events without blocking, and pending bytes/subs return to baseline."""
+    shards = 1 if same_shard else 2
+    proc = subprocess.Popen(
+        [
+            str(vm_bin),
+            "serve",
+            "--trusted", str(artifact),
+            "--actors", "64",
+            "--messages", "4096",
+            "--requests", "4096",
+            "--inbound-max-sockets", "64",
+            "--host-io", "io.tcp.listen",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        ports = start_shards(proc, shards)
+        fast_port = ports[0]
+        slow_port = ports[0] if same_shard else ports[1]
+
+        fast = socket.create_connection(("127.0.0.1", fast_port), timeout=5.0)
+        fast.sendall(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        init_fast = recv_until(fast, b": connected\n\n", timeout=5.0)
+        fast_buf = init_fast.split(b": connected\n\n", 1)[1]
+        fast.setblocking(False)
+
+        slow = socket.create_connection(("127.0.0.1", slow_port), timeout=5.0)
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        slow.sendall(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        recv_until(slow, b": connected\n\n", timeout=5.0)
+
+        stats0 = wait_stats(proc, shards, 2, timeout=5.0)
+        bp0 = stats0[4]
+
+        # Broadcast 8 KiB events until backpressure is observed and slow subscriber is
+        # paused/evicted, plus 8 more events to prove healthy client continues uninterrupted.
+        payload = "p" * 8192
+        sent_seqs = []
+        fast_received = []
+        broadcast_rejections = 0
+        accept_wait_us = []
+        delivery_us = []
+        sel = selectors.DefaultSelector()
+        sel.register(fast, selectors.EVENT_READ)
+        saw_bp = False
+        extra_after_bp = 0
+
+        for step in range(400):
+            first_try_ns = time.monotonic_ns()
+            accepted = 0
+            while True:
+                accepted = rpc(proc, "broadcast", [f"iso-{step}-{payload}"])["reply"]
+                if accepted > 0:
+                    accept_wait_us.append((time.monotonic_ns() - first_try_ns) / 1000.0)
+                    break
+                broadcast_rejections += 1
+                if time.monotonic_ns() - first_try_ns > 5_000_000_000:
+                    raise TimeoutError(f"broadcast blocked at step {step}")
+                time.sleep(0.001)
+            sent_seqs.append(accepted)
+
+            # Drain healthy subscriber for this sequence.
+            deadline = time.monotonic() + 5.0
+            got_seq = False
+            while not got_seq and time.monotonic() < deadline:
+                ready = sel.select(timeout=0.05)
+                if not ready:
+                    continue
+                try:
+                    data = fast.recv(65536)
+                except BlockingIOError:
+                    continue
+                if not data:
+                    raise EOFError("healthy subscriber disconnected")
+                evs, fast_buf = parse_sse_events(fast_buf + data)
+                for ev_id, _ev_data in evs:
+                    fast_received.append(ev_id)
+                    if ev_id == accepted:
+                        delivery_us.append((time.monotonic_ns() - first_try_ns) / 1000.0)
+                        got_seq = True
+            assert got_seq, f"healthy subscriber missed event {accepted} (same_shard={same_shard})"
+
+            if step % 8 == 7 or saw_bp:
+                rpc(proc, "sync_shards", [])
+                time.sleep(0.005)
+                st = rpc(proc, "stats", [])["reply"]["int_list"]
+                if st[4] > bp0:
+                    saw_bp = True
+                if saw_bp:
+                    extra_after_bp += 1
+                    if extra_after_bp >= 8:
+                        break
+
+        sel.close()
+        assert saw_bp, f"expected actual backpressure (same_shard={same_shard})"
+        assert fast_received == sent_seqs, (
+            f"healthy subscriber sequence mismatch (same_shard={same_shard}): "
+            f"got {len(fast_received)} vs {len(sent_seqs)}"
+        )
+        assert broadcast_rejections == 0, f"broadcast rejected {broadcast_rejections} times"
+
+        slow.close()
+        fast.close()
+        final = wait_stats(proc, shards, 0, timeout=10.0)
+        assert final[1] == 0 and final[6] == 0, f"expected baseline subs=0 pending=0, got {final}"
+        rpc(proc, "stop_server", [])
+        return {
+            "mode": "same_shard" if same_shard else "cross_shard",
+            "events_delivered": len(fast_received),
+            "backpressure_events": final[4] - bp0,
+            "broadcast_rejections": broadcast_rejections,
+            "accept_wait_p99_us": percentile(accept_wait_us, 99),
+            "client_delivery_p99_us": percentile(delivery_us, 99),
+            "after_subs": final[1],
+            "after_pending_bytes": final[6],
+        }
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 def connect_shard(port, source_port, retries=8):
@@ -179,6 +372,8 @@ def measure_sharded_broadcast(
     received_seqs = {}
     latencies_us = []
     rpc_dispatch_us = []
+    broadcast_accept_wait_us = []
+    broadcast_rejections = 0
     drain_wall_us = []
     send_times_ns = {}
 
@@ -233,15 +428,19 @@ def measure_sharded_broadcast(
         expected_seqs.append(seq)
         expected_body = f"msg-{seq}{payload_pad}"
         deadline = time.monotonic() + 5
+        first_try_ns = time.monotonic_ns()
         while True:
             t_rpc = time.monotonic_ns()
-            send_times_ns[seq] = t_rpc
+            send_times_ns[seq] = first_try_ns
             accepted = rpc(proc, "broadcast", [expected_body])["reply"]
             if accepted == seq:
-                rpc_dispatch_us.append((time.monotonic_ns() - t_rpc) / 1000.0)
+                now_ns = time.monotonic_ns()
+                rpc_dispatch_us.append((now_ns - t_rpc) / 1000.0)
+                broadcast_accept_wait_us.append((now_ns - first_try_ns) / 1000.0)
                 break
             if accepted != 0 or time.monotonic() > deadline:
                 raise RuntimeError(f'expected broadcast {seq}, got {accepted}')
+            broadcast_rejections += 1
             time.sleep(0.001)
         # Drain available events between broadcasts so large batches don't overflow
         # kernel receive buffers on normal clients.
@@ -383,6 +582,9 @@ def measure_sharded_broadcast(
         'polled_reads': polled_reads,
         'rpc_dispatch_p50_us': percentile(rpc_dispatch_us, 50),
         'rpc_dispatch_p99_us': percentile(rpc_dispatch_us, 99),
+        'broadcast_rejections': broadcast_rejections,
+        'broadcast_accept_wait_p50_us': percentile(broadcast_accept_wait_us, 50),
+        'broadcast_accept_wait_p99_us': percentile(broadcast_accept_wait_us, 99),
         'first_byte_p50_us': percentile(first_byte_us, 50),
         'first_byte_p99_us': percentile(first_byte_us, 99),
         'drain_wall_p50_us': percentile(drain_wall_us, 50),
@@ -396,6 +598,7 @@ def measure_sharded_broadcast(
         "slow_received_counts": slow_received,
         'slow_errors': slow_errors,
         'slow_drain_ms': slow_drain_ms,
+        'pending_bytes_after': final_shard[6],
         "after_disconnect_subs": final_shard[1] if final_shard else None,
         "total_disconnects": final_shard[3] - stats[3],
         "rss_before_kib": rss_before_kib,
@@ -419,6 +622,8 @@ def main():
                         help="Extra payload bytes per broadcast message (for slow-reader pressure)")
     parser.add_argument('--source-port-base', type=int, default=20000,
                         help="Base client source port reused across shards (0 for ephemeral)")
+    parser.add_argument('--skip-isolation-checks', action='store_true',
+                        help="Skip standalone timeout-recovery and slow-subscriber isolation checks")
     args = parser.parse_args()
     if args.close_batch < 1 or args.reconnect_rounds < 1 or args.payload_bytes < 0:
         parser.error('close-batch and reconnect-rounds must be positive; payload-bytes must be non-negative')
@@ -534,6 +739,14 @@ def main():
 
             rpc(proc, "stop_server", [])
             final_stats = rpc(proc, "stats", [])["reply"]["int_list"]
+            timeout_recovery = None
+            isolation = None
+            if not args.skip_isolation_checks:
+                timeout_recovery = verify_first_read_timeout_recovery(vm_bin, artifact)
+                isolation = [
+                    verify_slow_subscriber_isolation(vm_bin, artifact, same_shard=True),
+                    verify_slow_subscriber_isolation(vm_bin, artifact, same_shard=False),
+                ]
             print(json.dumps({
                 "status": "ok",
                 "port": port,
@@ -544,10 +757,13 @@ def main():
                     "disconnects": final_stats[3],
                     "backpressures": final_stats[4],
                     "errors": final_stats[5],
+                    "pending_bytes": final_stats[6],
                 },
                 "sharded": rounds[0],
                 "rounds": rounds if len(rounds) > 1 else None,
                 "rss_after_rounds_kib": [r["rss_after_kib"] for r in rounds],
+                "first_read_timeout_recovery": timeout_recovery,
+                "slow_subscriber_isolation": isolation,
             }, indent=2))
         finally:
             proc.terminate()

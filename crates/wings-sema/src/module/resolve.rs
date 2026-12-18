@@ -365,6 +365,7 @@ impl Resolver<'_> {
                 capability,
                 payload,
                 timeout,
+                then_args,
                 ..
             } => {
                 self.expr(capability);
@@ -373,6 +374,7 @@ impl Resolver<'_> {
                     _ => self.expr(payload),
                 }
                 self.expr(timeout);
+                self.arguments(then_args);
             }
             ExprKind::If {
                 condition,

@@ -310,7 +310,7 @@ impl Server {
                             ("fail", "([str]) -> !"),
                             ("spawn", "Actor() -> pid<Actor>"),
                             ("hostcall", "(str, bytes, int) -> bytes"),
-                            ("hostcall_async", "(str, bytes, int, then:) -> req"),
+                            ("hostcall_async", "(str, bytes, int, then: handler(ctx...)) -> req"),
                             ("bytes::fill", "(int, int) -> bytes"),
                         ] {
                             labels.insert(

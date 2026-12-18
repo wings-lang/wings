@@ -246,6 +246,7 @@ impl Lowerer<'_> {
                 payload,
                 timeout,
                 then,
+                then_args,
             } => {
                 let cap_reg = self.expression(capability)?;
                 let payload_reg = if *native {
@@ -254,6 +255,10 @@ impl Lowerer<'_> {
                     self.expression(payload)?
                 };
                 let timeout_reg = self.expression(timeout)?;
+                let context: Vec<Register> = then_args
+                    .iter()
+                    .map(|a| self.expression(a))
+                    .collect::<Result<_, _>>()?;
                 let callback = *self
                     .handlers
                     .get(then.text.as_str())
@@ -264,6 +269,7 @@ impl Lowerer<'_> {
                         callback,
                         timeout: timeout_reg,
                         arguments: vec![cap_reg, payload_reg],
+                        context,
                     },
                 )
             }

@@ -213,6 +213,30 @@ impl Program {
         {
             return Err("self-send is not supported in initializers".into());
         }
+        let context_matches = |handler: &Handler, callback: &Handler, context: &[Register]| {
+            callback.context.len() == context.len()
+                && context
+                    .iter()
+                    .zip(&callback.context)
+                    .all(|(reg, ty)| handler.function.instructions[*reg].ty == *ty)
+        };
+        let args_match = |handler: &Handler,
+                          arguments: &[Register],
+                          params: &[(String, ValueType)],
+                          target_records: &[wings_abi::RecordSchema],
+                          target_lists: &[ValueType]| {
+            params.len() == arguments.len()
+                && arguments.iter().zip(params).all(|(register, (_, ty))| {
+                    wings_abi::equivalent_types_with_lists(
+                        &self.records,
+                        &self.list_schemas,
+                        handler.function.instructions[*register].ty,
+                        target_records,
+                        target_lists,
+                        *ty,
+                    )
+                })
+        };
         for handler in &self.handlers {
             if handler.parameters.len() > MAX_PARAMETERS {
                 return Err("too many parameters for the scalar prototype".into());
@@ -311,21 +335,13 @@ impl Program {
                     return Err("self.stop() requires a handler without a reply".into());
                 }
                 if let Operation::SpawnSelf { arguments } = &instruction.operation {
-                    if self.init_parameters.len() != arguments.len()
-                        || arguments
-                            .iter()
-                            .zip(&self.init_parameters)
-                            .any(|(register, (_, ty))| {
-                                !wings_abi::equivalent_types_with_lists(
-                                    &self.records,
-                                    &self.list_schemas,
-                                    handler.function.instructions[*register].ty,
-                                    &self.records,
-                                    &self.list_schemas,
-                                    *ty,
-                                )
-                            })
-                    {
+                    if !args_match(
+                        handler,
+                        arguments,
+                        &self.init_parameters,
+                        &self.records,
+                        &self.list_schemas,
+                    ) {
                         return Err("self-spawn requires matching initializer parameters".into());
                     }
                 }
@@ -340,21 +356,13 @@ impl Program {
                         .external_actors
                         .get(*actor)
                         .ok_or("invalid external actor spawn index")?;
-                    if ext.init_parameters.len() != arguments.len()
-                        || arguments
-                            .iter()
-                            .zip(&ext.init_parameters)
-                            .any(|(register, (_, ty))| {
-                                !wings_abi::equivalent_types_with_lists(
-                                    &self.records,
-                                    &self.list_schemas,
-                                    handler.function.instructions[*register].ty,
-                                    &ext.records,
-                                    &ext.list_schemas,
-                                    *ty,
-                                )
-                            })
-                    {
+                    if !args_match(
+                        handler,
+                        arguments,
+                        &ext.init_parameters,
+                        &ext.records,
+                        &ext.list_schemas,
+                    ) {
                         return Err(
                             "external spawn requires matching initializer parameters".into()
                         );
@@ -383,20 +391,13 @@ impl Program {
                         .ok_or("invalid external send handler")?;
                     if target.kind != HandlerKind::Message
                         || target.reply.is_some()
-                        || target.parameters.len() != arguments.len()
-                        || arguments
-                            .iter()
-                            .zip(&target.parameters)
-                            .any(|(register, (_, ty))| {
-                                !wings_abi::equivalent_types_with_lists(
-                                    &self.records,
-                                    &self.list_schemas,
-                                    handler.function.instructions[*register].ty,
-                                    &ext.records,
-                                    &ext.list_schemas,
-                                    *ty,
-                                )
-                            })
+                        || !args_match(
+                            handler,
+                            arguments,
+                            &target.parameters,
+                            &ext.records,
+                            &ext.list_schemas,
+                        )
                     {
                         return Err(
                             "external send requires matching one-way handler parameters".into()
@@ -458,27 +459,35 @@ impl Program {
                         || !compatible_reply
                         || matches!(target.reply, Some(ValueType::RecordRef(index))
                             if wings_abi::expand_record_schema(&ext.records, index).is_err())
-                        || target.parameters.len() != arguments.len()
-                        || arguments
-                            .iter()
-                            .zip(&target.parameters)
-                            .any(|(register, (_, ty))| {
-                                !wings_abi::equivalent_types_with_lists(
-                                    &self.records,
-                                    &self.list_schemas,
-                                    handler.function.instructions[*register].ty,
-                                    &self.records,
-                                    &self.list_schemas,
-                                    *ty,
-                                )
-                            })
-                        || callback.context.len() != context.len()
-                        || context.iter().zip(&callback.context).any(|(register, ty)| {
-                            handler.function.instructions[*register].ty != *ty
-                        })
+                        || !args_match(
+                            handler,
+                            arguments,
+                            &target.parameters,
+                            &self.records,
+                            &self.list_schemas,
+                        )
+                        || !context_matches(handler, callback, context)
                     {
                         return Err(
                             "external request requires a supported reply, matching completion event and matching parameters"
+                                .into(),
+                        );
+                    }
+                }
+                if let Operation::AsyncHostcall {
+                    callback, context, ..
+                } = &instruction.operation
+                {
+                    let callback = self
+                        .handlers
+                        .get(*callback)
+                        .ok_or("invalid async hostcall completion")?;
+                    if callback.kind != HandlerKind::Reply
+                        || callback.completion_reply() != Some(ValueType::BytesRef)
+                        || !context_matches(handler, callback, context)
+                    {
+                        return Err(
+                            "async hostcall requires a bytes completion handler with matching context"
                                 .into(),
                         );
                     }
@@ -505,24 +514,14 @@ impl Program {
                         || callback.completion_reply() != target.reply
                         || matches!(target.reply, Some(ValueType::RecordRef(index))
                             if wings_abi::expand_record_schema(&self.records, index).is_err())
-                        || target.parameters.len() != arguments.len()
-                        || arguments
-                            .iter()
-                            .zip(&target.parameters)
-                            .any(|(register, (_, ty))| {
-                                !wings_abi::equivalent_types_with_lists(
-                                    &self.records,
-                                    &self.list_schemas,
-                                    handler.function.instructions[*register].ty,
-                                    &self.records,
-                                    &self.list_schemas,
-                                    *ty,
-                                )
-                            })
-                        || callback.context.len() != context.len()
-                        || context.iter().zip(&callback.context).any(|(register, ty)| {
-                            handler.function.instructions[*register].ty != *ty
-                        })
+                        || !args_match(
+                            handler,
+                            arguments,
+                            &target.parameters,
+                            &self.records,
+                            &self.list_schemas,
+                        )
+                        || !context_matches(handler, callback, context)
                     {
                         return Err(
                             "request requires a supported reply, matching completion event and matching parameters"
@@ -556,20 +555,13 @@ impl Program {
                         .ok_or("invalid self-send handler")?;
                     if target.kind != HandlerKind::Message
                         || target.reply.is_some()
-                        || target.parameters.len() != arguments.len()
-                        || arguments
-                            .iter()
-                            .zip(&target.parameters)
-                            .any(|(register, (_, ty))| {
-                                !wings_abi::equivalent_types_with_lists(
-                                    &self.records,
-                                    &self.list_schemas,
-                                    handler.function.instructions[*register].ty,
-                                    &self.records,
-                                    &self.list_schemas,
-                                    *ty,
-                                )
-                            })
+                        || !args_match(
+                            handler,
+                            arguments,
+                            &target.parameters,
+                            &self.records,
+                            &self.list_schemas,
+                        )
                     {
                         return Err("self-send requires matching one-way handler parameters".into());
                     }

@@ -10,6 +10,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   state owner = parent
   state shard = index
   state listener: int = 0
+  state first_read_timeout_ms: int = 5000
   state handshaked: map<int, int> = #{}
   state recv_bufs: map<int, bytes> = #{}
   state totals = WsShardStats { open: 0, echoed: 0, disconnects: 0, backpressure: 0, errors: 0 }
@@ -82,6 +83,11 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5000, then: on_bound)
   }
 
+  on start_with_timeout(addr: str, read_timeout_ms: int) {
+    first_read_timeout_ms = read_timeout_ms
+    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5000, then: on_bound)
+  }
+
   on drop_conn(conn: int) {
     if handshaked.contains(conn) {
       handshaked = handshaked.remove(conn)
@@ -110,7 +116,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       Reply::Ok(body) => {
         if body.len() >= 8 {
           let conn = body.i64_at(0)
-          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), 5000, then: on_handshake_read)
+          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), first_read_timeout_ms, then: on_handshake_read(conn))
         }
       },
       Reply::Timeout => {},
@@ -121,29 +127,43 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     }
   }
 
-  on reply on_handshake_read(id: req, res: Reply<bytes>) {
+  on reply on_handshake_read(id: req, conn: int, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
-        if body.len() >= 9 {
-          let status = body.at(0)
-          let conn = body.i64_at(1)
-          if status != 0 {
-            self.tell(drop_conn(conn))
-            return
-          }
-          let raw = body.slice(9, body.len() - 9)
-          if bytes_starts_with(raw, b"GET /ws ") {
-            let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
-            handshaked = handshaked.set(conn, 1)
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_write)
-            let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_ws_data"), 5000, then: on_subscribed)
-          } else {
-            let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close)
-          }
+        if body.len() < 9 || body.at(0) != 0 {
+          self.tell(drop_conn(conn))
+          return
+        }
+        let raw = body.slice(9, body.len() - 9)
+        if bytes_starts_with(raw, b"GET /ws ") {
+          let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
+          let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_handshake_written(conn))
+        } else {
+          let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
+          let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close(conn))
         }
       },
-      _ => { totals = add(totals, 0, 0, 0, 1) }
+      _ => {
+        totals = add(totals, 0, 0, 0, 1)
+        self.tell(drop_conn(conn))
+      }
+    }
+  }
+
+  on reply on_handshake_written(id: req, conn: int, res: Reply<bytes>) {
+    match res {
+      Reply::Ok(body) => {
+        if body.len() >= 9 && body.at(0) == 0 {
+          handshaked = handshaked.set(conn, 1)
+          let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_ws_data"), 5000, then: on_subscribed(conn))
+        } else {
+          self.tell(drop_conn(conn))
+        }
+      },
+      _ => {
+        totals = add(totals, 0, 0, 0, 1)
+        self.tell(drop_conn(conn))
+      }
     }
   }
 
@@ -202,7 +222,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       }
       if opcode == 8 {
         let close_frame = bytes::fill(2, 0).set(0, 136).set(1, 0)
-        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies + close_frame), 5000, then: on_write_close)
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies + close_frame), 5000, then: on_write_close(conn))
         closed = true
         offset = offset + frame_len
         break
@@ -221,7 +241,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       totals = add(totals, echoed, 0, 0, 0)
     }
     if !closed && replies.len() != 0 {
-      let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write)
+      let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write(conn))
     }
     if closed || offset == buf.len() {
       recv_bufs = recv_bufs.remove(conn)
@@ -230,18 +250,21 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     }
   }
 
-  on reply on_subscribed(id: req, res: Reply<bytes>) {
+  on reply on_subscribed(id: req, conn: int, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
-        if body.len() >= 9 && body.at(0) != 0 {
-          self.tell(drop_conn(body.i64_at(1)))
+        if body.len() < 9 || body.at(0) != 0 {
+          self.tell(drop_conn(conn))
         }
       },
-      _ => { totals = add(totals, 0, 0, 0, 1) }
+      _ => {
+        totals = add(totals, 0, 0, 0, 1)
+        self.tell(drop_conn(conn))
+      }
     }
   }
 
-  on reply on_write(id: req, res: Reply<bytes>) {
+  on reply on_write(id: req, conn: int, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
         if body.len() >= 9 {
@@ -249,23 +272,19 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
           if st == 2 {
             totals = add(totals, 0, 0, 1, 0)
           } else if st != 0 {
-            self.tell(drop_conn(body.i64_at(1)))
+            self.tell(drop_conn(conn))
           }
         }
       },
-      _ => { totals = add(totals, 0, 0, 0, 1) }
+      _ => {
+        totals = add(totals, 0, 0, 0, 1)
+        self.tell(drop_conn(conn))
+      }
     }
   }
 
-  on reply on_write_close(id: req, res: Reply<bytes>) {
-    match res {
-      Reply::Ok(body) => {
-        if body.len() >= 9 {
-          self.tell(drop_conn(body.i64_at(1)))
-        }
-      },
-      _ => {}
-    }
+  on reply on_write_close(id: req, conn: int, res: Reply<bytes>) {
+    self.tell(drop_conn(conn))
   }
 
   on reply on_closed(id: req, res: Reply<bytes>) {}
@@ -294,6 +313,19 @@ actor WsEchoServer {
         let child = spawn WsShard(self, index)
         shards = shards.set(index, child)
         child.tell(start(addr))
+      }
+      index += 1
+    }
+    shards.len()
+  }
+
+  on start_shards_with_timeout(count: int, addr: str, read_timeout_ms: int) -> int {
+    var index = 0
+    while index < count {
+      if !shards.contains(index) {
+        let child = spawn WsShard(self, index)
+        shards = shards.set(index, child)
+        child.tell(start_with_timeout(addr, read_timeout_ms))
       }
       index += 1
     }

@@ -157,8 +157,11 @@ def percentile(values, pct):
     return round(s[idx], 1)
 
 
-def start_shards(proc, shards):
-    created = rpc(proc, "start_shards", [shards, "127.0.0.1:0"])["reply"]
+def start_shards(proc, shards, first_read_timeout_ms=None):
+    if first_read_timeout_ms is None:
+        created = rpc(proc, "start_shards", [shards, "127.0.0.1:0"])["reply"]
+    else:
+        created = rpc(proc, "start_shards_with_timeout", [shards, "127.0.0.1:0", first_read_timeout_ms])["reply"]
     assert created == shards, f"expected {shards} shards, got {created}"
     ports = []
     for idx in range(shards):
@@ -171,6 +174,58 @@ def start_shards(proc, shards):
         assert p > 0, f"shard {idx} did not bind a port"
         ports.append(p)
     return ports
+
+
+def verify_first_read_timeout_recovery(vm_bin, artifact, rounds=3, read_timeout_ms=250):
+    """Acceptance test for item 1: 1 listener + 1 connection permit across 3 rounds
+    of first-read timeout -> reconnect -> normal WS handshake + echo without restarting."""
+    proc = subprocess.Popen(
+        [
+            str(vm_bin),
+            "serve",
+            "--trusted", str(artifact),
+            "--actors", "32",
+            "--messages", "512",
+            "--requests", "512",
+            "--inbound-max-sockets", "2",  # 1 listener + 1 connection
+            "--host-io", "io.tcp.listen",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        port = start_shards(proc, 1, first_read_timeout_ms=read_timeout_ms)[0]
+        for r in range(rounds):
+            silent = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+            try:
+                silent.settimeout(max(2.0, read_timeout_ms / 1000.0 + 2.0))
+                eof = silent.recv(16)
+                assert eof == b"", f"round {r}: expected EOF after first-read timeout, got {eof!r}"
+            finally:
+                silent.close()
+
+            stats = wait_open_sessions(proc, 1, 0, timeout=5.0)
+            assert stats[5] >= r + 1, f"round {r}: expected timeout error recorded, got {stats}"
+
+            with ws_connect(port) as client:
+                msg = f"ws-recovered-{r}".encode()
+                client.sendall(encode_client_text_frame(msg))
+                assert recv_server_text_frame(client) == msg
+                client.sendall(encode_client_close_frame())
+                close_hdr = recv_exact(client, 2)
+                assert close_hdr[0] == 0x88, close_hdr
+            wait_open_sessions(proc, 1, 0, timeout=5.0)
+        rpc(proc, "stop_server", [])
+        return {"rounds": rounds, "inbound_max_sockets": 2, "read_timeout_ms": read_timeout_ms}
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 def wait_open_sessions(proc, shards, expected, timeout=10.0):
@@ -440,6 +495,8 @@ def main():
     parser.add_argument("--close-batch", type=int, default=1024)
     parser.add_argument("--source-port-base", type=int, default=25000)
     parser.add_argument("--reconnect-sample", type=int, default=64)
+    parser.add_argument("--skip-timeout-recovery", action="store_true",
+                        help="Skip standalone first-read timeout recovery check")
     args = parser.parse_args()
 
     if not 1 <= args.shards <= 100:
@@ -508,6 +565,9 @@ def main():
                 assert scale["reconnect_ok"] == scale["reconnect_attempted"], scale
 
             rpc(proc, "stop_server", [])
+            timeout_recovery = None
+            if not args.skip_timeout_recovery:
+                timeout_recovery = verify_first_read_timeout_recovery(vm_bin, artifact)
             print(json.dumps({
                 "status": "ok",
                 "port": port,
@@ -523,6 +583,7 @@ def main():
                     "abrupt_disconnect_and_reconnect",
                 ],
                 "scale": scale,
+                "first_read_timeout_recovery": timeout_recovery,
             }, indent=2))
         finally:
             proc.terminate()

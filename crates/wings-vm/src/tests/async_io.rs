@@ -406,3 +406,257 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
     drop((handle, scheduler, module, tenant));
     assert_eq!(vm.used(), baseline);
 }
+
+#[test]
+fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    static CALLBACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static LAST_STATUS: AtomicI64 = AtomicI64::new(-1);
+    static LAST_CONN_CTX: AtomicI64 = AtomicI64::new(-1);
+
+    struct ControllableAsyncCap {
+        gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl crate::AsyncHostCapability for ControllableAsyncCap {
+        fn name(&self) -> &str {
+            "io.gated"
+        }
+
+        fn execute(
+            &self,
+            context: &crate::HostcallContext<'_>,
+            payload: &[u8],
+        ) -> Result<crate::HostcallResponse, crate::HostcallError> {
+            if payload == b"wait" {
+                let (lock, cv) = &*self.gate;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    let (g, _) = cv.wait_timeout(open, Duration::from_millis(2)).unwrap();
+                    open = g;
+                    context.check_control()?;
+                }
+            } else if payload == b"sleep" {
+                for _ in 0..80 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    context.check_control()?;
+                }
+            }
+            context.respond(b"ok")
+        }
+    }
+
+    unsafe extern "C" fn submit_with_ctx(
+        state: i64,
+        a0: i64,
+        a1: i64,
+        a2: i64,
+        _arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        // a0 = mode (0=fast ok, 1=timeout, 2=wait+cancel), a1 = conn_ctx, a2 = timeout_ms
+        let Some(heap_call) = (unsafe { (*context).heap_call }) else {
+            return STATUS_INVALID_CONTROL;
+        };
+        let Some(effect_call) = (unsafe { (*context).effect_call }) else {
+            return STATUS_INVALID_CONTROL;
+        };
+        let cap_bytes = b"io.gated";
+        let cap_scratch = [
+            cap_bytes.as_ptr() as usize as i64,
+            cap_bytes.len() as i64,
+            0,
+        ];
+        let mut cap_ref = 0u64;
+        let status = unsafe {
+            heap_call(
+                context,
+                wings_abi::HEAP_STRING_LITERAL,
+                cap_scratch.as_ptr() as usize as u64,
+                &mut cap_ref,
+            )
+        };
+        if status != STATUS_OK {
+            return status;
+        }
+        let body: &[u8] = match a0 {
+            0 => b"fast",
+            1 => b"sleep",
+            _ => b"wait",
+        };
+        let body_scratch = [body.as_ptr() as usize as i64, body.len() as i64, 0];
+        let mut body_ref = 0u64;
+        let status = unsafe {
+            heap_call(
+                context,
+                wings_abi::HEAP_BYTES_LITERAL,
+                body_scratch.as_ptr() as usize as u64,
+                &mut body_ref,
+            )
+        };
+        if status != STATUS_OK {
+            return status;
+        }
+        let all_args = [cap_ref as i64, body_ref as i64, a1];
+        let req = wings_abi::EffectRequest {
+            operation: wings_abi::EFFECT_ASYNC_HOSTCALL,
+            handler: 0,
+            target: 0,
+            arguments: all_args.as_ptr(),
+            count: 3,
+            context_count: 1,
+            callback: 9, // IoDoneCtx (module() has 8 handlers: 0..=7, 8=SubmitCtx, 9=IoDoneCtx)
+            timeout_ms: a2,
+            list_mask: 0,
+            bytes_mask: 0b10,
+            string_mask: 0b01,
+        };
+        let mut req_id = 0i64;
+        let status = unsafe { effect_call(context, &req, &mut req_id) };
+        if status != STATUS_OK {
+            return status;
+        }
+        if a0 == 2 {
+            // Cancel immediately to race with normal completion.
+            let cancel_req = wings_abi::EffectRequest {
+                operation: wings_abi::EFFECT_CANCEL_REQUEST,
+                handler: 0,
+                target: req_id,
+                arguments: std::ptr::null(),
+                count: 0,
+                context_count: 0,
+                callback: 0,
+                timeout_ms: 0,
+                list_mask: 0,
+                bytes_mask: 0,
+                string_mask: 0,
+            };
+            let mut dummy = 0i64;
+            let cancel_status = unsafe { effect_call(context, &cancel_req, &mut dummy) };
+            if cancel_status != STATUS_OK {
+                return cancel_status;
+            }
+        }
+        unsafe {
+            (*context).output = ScalarOutput { state, reply: 0 };
+        }
+        STATUS_OK
+    }
+
+    unsafe extern "C" fn on_io_done_ctx(
+        state: i64,
+        _a0: i64,
+        a1: i64,
+        _a2: i64,
+        arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        let conn_ctx = unsafe { *arguments.add(3) };
+        LAST_STATUS.store(a1, Ordering::Release);
+        LAST_CONN_CTX.store(conn_ctx, Ordering::Release);
+        CALLBACK_COUNT.fetch_add(1, Ordering::AcqRel);
+        unsafe {
+            (*context).output = ScalarOutput { state, reply: 0 };
+        }
+        STATUS_OK
+    }
+
+    CALLBACK_COUNT.store(0, Ordering::Release);
+    LAST_STATUS.store(-1, Ordering::Release);
+    LAST_CONN_CTX.store(-1, Ordering::Release);
+
+    let vm = ResourceAccount::vm(io_quota());
+    let baseline = vm.used();
+    let tenant = vm.tenant_accounted(io_quota()).unwrap();
+    let scheduler = io_scheduler(&tenant);
+    let handle = scheduler.handle();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    handle.register_async_capability(Arc::new(ControllableAsyncCap { gate: gate.clone() }));
+    handle.grant_default_capability("io.gated");
+
+    let mut module = module();
+    {
+        let data = Arc::get_mut(&mut module.inner).unwrap();
+        data.manifest.uses_heap = true;
+        data.manifest.capabilities.push(("io.gated".into(), true));
+        // Existing handlers in `module()`: 0=Bump, 1=Get, 2=Ack.
+        // Add 3=SubmitCtx, 4=IoDoneCtx.
+        data.manifest.handlers.push(Handler {
+            name: "SubmitCtx".into(),
+            kind: wings_abi::HandlerKind::Message,
+            parameters: vec![
+                ("mode".into(), ValueType::Int),
+                ("conn".into(), ValueType::Int),
+                ("timeout".into(), ValueType::Int),
+            ],
+            reply: None,
+            source_parameters: None,
+            context: Vec::new(),
+            completion: None,
+        });
+        data.manifest.handlers.push(Handler {
+            name: "IoDoneCtx".into(),
+            kind: wings_abi::HandlerKind::Reply,
+            parameters: vec![
+                ("id".into(), ValueType::RequestId),
+                ("status".into(), ValueType::Int),
+                ("value".into(), ValueType::BytesRef),
+                ("conn".into(), ValueType::Int),
+            ],
+            reply: None,
+            source_parameters: None,
+            context: vec![ValueType::Int],
+            completion: None,
+        });
+        let mut entries = data.entries.to_vec();
+        entries.push(submit_with_ctx as ScalarEntry);
+        entries.push(on_io_done_ctx as ScalarEntry);
+        data.entries = entries.into_boxed_slice();
+    }
+    let actor = handle.spawn_with_heap(&module, io_quota(), 64).unwrap();
+    let submit = module.handler("SubmitCtx").unwrap();
+
+    let wait_callbacks = |expected: usize| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while CALLBACK_COUNT.load(Ordering::Acquire) < expected
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(CALLBACK_COUNT.load(Ordering::Acquire), expected);
+    };
+
+    // 1. Success path preserves context.
+    handle.send(actor, &submit, &[0, 101, 2000], 4096).unwrap();
+    wait_callbacks(1);
+    assert_eq!(LAST_STATUS.load(Ordering::Acquire), 0);
+    assert_eq!(LAST_CONN_CTX.load(Ordering::Acquire), 101);
+
+    // 2. Timeout path preserves context.
+    handle.send(actor, &submit, &[1, 202, 30], 4096).unwrap();
+    wait_callbacks(2);
+    assert_eq!(LAST_STATUS.load(Ordering::Acquire), 1);
+    assert_eq!(LAST_CONN_CTX.load(Ordering::Acquire), 202);
+
+    // 3. Cancel racing with normal completion delivers context exactly once.
+    handle.send(actor, &submit, &[2, 303, 2000], 4096).unwrap();
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    wait_callbacks(3);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        CALLBACK_COUNT.load(Ordering::Acquire),
+        3,
+        "cancel vs normal completion race must fire callback exactly once"
+    );
+    assert_eq!(LAST_CONN_CTX.load(Ordering::Acquire), 303);
+    assert!(matches!(LAST_STATUS.load(Ordering::Acquire), 0 | 2));
+
+    handle.stop(actor).unwrap();
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(vm.used(), baseline);
+}

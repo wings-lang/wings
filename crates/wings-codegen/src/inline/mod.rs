@@ -446,10 +446,12 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             callback,
             timeout,
             ref arguments,
+            ref context,
         } => Operation::AsyncHostcall {
             callback,
             timeout: map[timeout],
             arguments: remap_vec(arguments, map),
+            context: remap_vec(context, map),
         },
         Operation::SelfPid => Operation::SelfPid,
         Operation::StopSelf => Operation::StopSelf,

@@ -157,6 +157,23 @@ impl HostcallResponse {
         })
     }
 
+    /// Takes ownership of an already-built response buffer together with its
+    /// pre-admitted byte reservation, avoiding a second charge.
+    pub(crate) fn from_reserved_vec(
+        max_bytes: usize,
+        data: Vec<u8>,
+        charge: Reservation,
+    ) -> Result<Self, HostcallError> {
+        if data.len() > max_bytes || data.len() > MAX_HOSTCALL_PAYLOAD_BYTES {
+            return Err(HostcallError::PayloadTooLarge);
+        }
+        debug_assert!(charge.amount().bytes >= data.capacity() as u64);
+        Ok(Self {
+            data,
+            _charge: charge,
+        })
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         &self.data
     }

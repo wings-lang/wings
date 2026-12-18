@@ -62,8 +62,15 @@ impl SchedulerHandle {
         timeout: Duration,
         max_steps: u64,
     ) -> Result<i64, crate::HostcallError> {
-        self.shared
-            .submit_async_io(pid, callback.index, capability, payload, timeout, max_steps)
+        self.shared.submit_async_io(
+            pid,
+            callback.index,
+            capability,
+            payload,
+            timeout,
+            max_steps,
+            None,
+        )
     }
 
     pub fn worker_count(&self) -> usize {

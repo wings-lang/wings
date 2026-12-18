@@ -25,17 +25,17 @@ on now -> int => hostcall("clock.now_ms", b"", 1000).i64_at(0)
 
 ## 异步 I/O
 
-阻塞操作应放在异步驱动池执行，绝不在 Actor worker 内联阻塞。Actor 通过 `hostcall_async(capability, payload, timeout_ms, then: handler)`（`EFFECT_ASYNC_HOSTCALL`）提交任务，提交本身立即返回一个 `req` 能力值：
+阻塞操作应放在异步驱动池执行，绝不在 Actor worker 内联阻塞。Actor 通过 `hostcall_async(capability, payload, timeout_ms, then: handler)` 或 `hostcall_async(capability, payload, timeout_ms, then: handler(ctx1, ...))`（`EFFECT_ASYNC_HOSTCALL`）提交任务，提交本身立即返回一个 `req` 能力值：
 
 ```wings
 actor Agent {
   state pending: req? = null
 
-  on ask(text: str) {
-    pending = hostcall_async("port.echo", text.bytes(), 30_000, then: io_done)
+  on ask(conn: int, text: str) {
+    pending = hostcall_async("port.echo", text.bytes(), 30_000, then: io_done(conn))
   }
 
-  on reply io_done(id: req, res: Reply<bytes>) {
+  on reply io_done(id: req, conn: int, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => { /* response bytes */ },
       Reply::Timeout => { /* the request exceeded timeout_ms */ },
@@ -46,7 +46,7 @@ actor Agent {
 }
 ```
 
-`then:` 处理器必须是不带上下文参数的 `on reply` 完成处理器 `(id: req, res: Reply<bytes>)`；响应字节作为 `Ok` 载荷到达，关联使用 `id`，即提交时返回的同一个 `req` 值。超时与取消复用 `.ask` 的请求表机制：即使原生任务仍在执行，请求表也会在 `timeout_ms` 到期时按超时完成；`id.cancel()` 则立即以 `Reply::Cancelled` 完成。两种情况下驱动迟到的完成通知都会被丢弃，每个被接受的提交恰好投递一次完成消息。原生任务本身不可中断：协作式能力通过 `HostcallContext` 观察 Actor 的取消标记与截止时间；永不返回的能力会像永不回复的 `.ask` 目标一样泄漏其请求槽位。由于异步完成不携带上下文参数，带额外上下文参数的完成处理器会被拒绝。
+`then:` 处理器必须是 `on reply` 完成处理器 `(id: req, ctx..., res: Reply<bytes>)`，复用 `.ask` 的回调上下文机制：响应字节作为 `Ok` 载荷到达，捕获的上下文参数（`int`、`bool`、`pid`、`str`、`bytes`、`json`）在成功、超时、取消和失败路径上都会一并送达，便于在异常分支关联原句柄执行清理。超时与取消复用 `.ask` 的请求表机制：即使原生任务仍在执行，请求表也会在 `timeout_ms` 到期时按超时完成；`id.cancel()` 则立即以 `Reply::Cancelled` 完成。两种情况下驱动迟到的完成通知都会被丢弃，每个被接受的提交恰好投递一次完成消息。若提交本身在边界被拒绝（例如未授权能力或请求配额不足），则不会触发回调。原生任务本身不可中断：协作式能力通过 `HostcallContext` 观察 Actor 的取消标记与截止时间；永不返回的能力会像永不回复的 `.ask` 目标一样泄漏其请求槽位。
 
 Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可以直接调用 `handle.submit_async_io(pid, callback, capability, payload, timeout, max_steps)` 提交任务，返回编码后的请求能力值。注册不等于授权：Actor 调用未注册或未授权的能力会在提交边界以 `HostcallRejected` 失败，且不会投递完成消息。
 
@@ -98,15 +98,17 @@ actor Calculator {
 
 - `1`（绑定）：8 字节大端地址长度 + UTF-8 `ip:port`；返回 8 字节监听器句柄 + 2 字节大端实际端口。
 - `2`（接入）：8 字节监听器句柄；返回 8 字节连接句柄。
-- `3`（分段读）：8 字节连接句柄 + 可选 4 字节读取上限（最大 16 KiB）；返回 1 字节状态（`0` 正常、`1` 已断开）+ 8 字节句柄 + 读取字节。
+- `3`（分段读）：8 字节连接句柄 + 可选 4 字节读取上限（最大 16 KiB）；在分配缓冲区和消费套接字数据前先通过 `Process -> Tenant -> VM` 预留完整缓冲区（`read_cap + 9` 字节），读取成功时连同预留一并移交给回复且不重复记账，超时、取消、EOF 或 Actor 退出时完整退账。返回 1 字节状态（`0` 正常、`1` 已断开）+ 8 字节句柄 + 读取字节。
 - `4`（写）：8 字节连接句柄 + 待写字节；返回 1 字节状态（`0` 正常、`1` 已断开、`2` 写队列满/背压）+ 8 字节句柄。
 - `5`（等待可写）/ `6`（等待断开）：8 字节连接句柄；在写队列回落到低水位或对端断开时通知所属 Actor。
 - `7`（关闭连接）/ `8`（关闭监听器）：8 字节句柄；释放资源并递增槽位代次，防止旧句柄写入复用后的连接槽。
 - `9`（事件订阅）：8 字节连接句柄 + UTF-8 单向处理器名（`on handler(frame: bytes)`）。提交后立即返回 `[0, handle]` 并释放请求表槽位，由后台轻量读取任务持续将可读数据（`[0, handle, data...]`）与断开事件（`[1, handle]`）直接推入目标 Actor 邮箱，使长连接事件监听不再受调度器 16,384 请求槽上限约束。
 
+操作超时或取消只结束该次待决操作，不会隐式关闭连接。是否调用操作 `7` 关闭连接由上层协议逻辑决定（例如握手首读超时后，通过 `then: on_read(conn)` 回调上下文关闭对应句柄）。针对旧代次句柄的重复关闭和迟到回调不会影响复用同一槽位的新连接。
+
 写入成功时数据可能仍在队列中。驱动在可写时自动排空，无需再次写入；排空后释放缓冲区并退还预留。状态 `2` 表示本次写入的字节均未接纳，等待操作 `5` 后重试原数据。写成功不代表客户端已收到。
 
-`examples/http-sse-server.wings` 按监听器拆分订阅，至多 8 个分片同时广播，每个分片至多 8 个在途写。上一次广播尚未完成时，新广播返回 `0`。`examples/ws-echo-server.wings` 在握手后订阅，跨 TCP 读块重组不超过 4 KiB 的带掩码文本帧。固定的握手响应仅用于[本地探针](../benchmarks/profiling.md)，不是完整的 WebSocket 实现。
+`examples/http-sse-server.wings` 按监听器拆分订阅，按连接维护有界待写缓冲（单连接上限 `32 KiB`、单分片上限 `256 KiB`），每分片至多 8 个在途写；遇到状态 `2` 仅暂停该连接等待可写后按序重试，超限时主动断开慢端，避免单条慢连接阻塞其他正常订阅者。`examples/ws-echo-server.wings` 通过回调上下文在首读、握手写入或订阅失败时回收连接，握手成功后订阅事件并跨 TCP 读块重组不超过 4 KiB 的带掩码文本帧。固定的握手响应仅用于[本地探针](../benchmarks/profiling.md)，不是完整的 WebSocket 实现。
 
 ## 本地日志：`io.journal`
 
