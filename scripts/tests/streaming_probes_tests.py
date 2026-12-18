@@ -41,9 +41,19 @@ class ProbeTests(unittest.TestCase):
         self.assertIsNone(parse_cpu_list(None))
         with self.assertRaises(ValueError):
             parse_cpu_list('5-2')
-        cmd = wrap_server_command(['wings-vm', 'serve'], server_cpus=None, cpu_quota='200%')
-        self.assertEqual(cmd[:6], ['systemd-run', '--quiet', '--scope', '--user', '-p', 'CPUQuota=200%'])
-        self.assertEqual(cmd[-2:], ['wings-vm', 'serve'])
+        for base_cmd in (
+            ['wings-vm', 'serve'],
+            ['go-mixed'],
+            ['escript', 'mixed_http.escript', '8080'],
+            ['bun', 'server.mjs'],
+            ['node', 'server.mjs'],
+        ):
+            cmd = wrap_server_command(base_cmd, server_cpus=None, cpu_quota='200%')
+            self.assertEqual(
+                cmd[:7],
+                ['systemd-run', '--quiet', '--scope', '--user', '-p', 'CPUQuota=200%', '--'],
+            )
+            self.assertEqual(cmd[7:], base_cmd)
 
     def test_planned_source_port_reuses_across_shards(self):
         # 4 shards, base 20000 -> shards 0..3 share 20000 on first slot, 20001 on second slot.
