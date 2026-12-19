@@ -10,7 +10,9 @@ The mailbox has no capacity of its own. Every envelope reserves one unit of the 
 
 `SharedMailboxInner` occupies 176 B with 8 B alignment, including the 24 B `ActorExecState`. The producer tail, scheduling flag and consumer head start at offsets 0, 64 and 128 B. The mailbox holds one reference to scheduler-wide `MailboxShared` data. This layout size excludes the `Arc` header, queue chunks and other allocations; see [measured heap per actor](../benchmarks/memory.md).
 
-Each 536 B MPSC chunk holds eight 64 B envelopes, eight adjacent publication flags and a 16 B header. Each envelope includes an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. Producers back off on tail contention and can yield while another producer installs a chunk. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
+Each 536 B MPSC chunk holds eight 64 B envelopes, eight adjacent publication flags and a 16 B header. Each envelope includes an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
+
+Producers track tail retries separately from waits for chunk installation. Only the latter can yield the thread. On Apple Silicon, the spin count varies with the tail position and is capped at 2,048 hints. The producer reloads the tail after spinning before retrying.
 
 ## Idle memory release
 

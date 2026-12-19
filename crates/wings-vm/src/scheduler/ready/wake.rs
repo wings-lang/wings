@@ -3,7 +3,7 @@ use super::*;
 impl RunQueues {
     pub(in crate::scheduler) fn claim_local(&self, worker: usize) -> Option<run::AcquiredActor> {
         let bit = 1u32 << worker;
-        while let Some(mailbox) = self.queues[worker].pop(&self.ready_mask, bit) {
+        while let Some(mailbox) = self.queues[worker].pop(self, bit) {
             if let Some(acquired) = self.try_acquire_mailbox(worker, mailbox) {
                 return Some(acquired);
             }
@@ -39,13 +39,13 @@ impl RunQueues {
                 let mut best_len = self
                     .queues
                     .get(best)
-                    .map_or(0, |q| q.len(Ordering::Relaxed));
+                    .map_or(0, WorkerRunQueue::steal_priority);
                 scan &= scan - 1;
                 while scan != 0 {
                     let candidate = scan.trailing_zeros() as usize;
                     scan &= scan - 1;
                     if let Some(queue) = self.queues.get(candidate) {
-                        let len = queue.len(Ordering::Relaxed);
+                        let len = queue.steal_priority();
                         if len > best_len {
                             best = candidate;
                             best_len = len;
@@ -87,7 +87,7 @@ impl RunQueues {
     #[cfg(test)]
     pub(in crate::scheduler) fn pop_ready_slot(&self, worker: usize) -> Option<usize> {
         let bit = 1u32 << worker;
-        while let Some(mailbox) = self.queues[worker].pop(&self.ready_mask, bit) {
+        while let Some(mailbox) = self.queues[worker].pop(self, bit) {
             let mut exec = mailbox.exec_lock();
             exec.set_queued(false);
             if exec.retired() {
@@ -417,6 +417,71 @@ impl RunQueues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_workers_help_once_and_ignore_removed_requests() {
+        let limits = Resources {
+            bytes: 32 << 20,
+            processes: 4,
+            messages: 8,
+            requests: 4,
+        };
+        let vm = ResourceAccount::vm(limits);
+        let tenant = vm.tenant_accounted(limits).unwrap();
+        let scheduler = Scheduler::new(
+            &tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity: 4,
+                requests: 4,
+                ..SchedulerConfig::default()
+            },
+        )
+        .unwrap();
+        let handle = scheduler.handle();
+        let module = crate::tests::module();
+        let mailboxes = std::array::from_fn::<_, 4, _>(|_| {
+            let pid = handle.spawn(&module, limits).unwrap();
+            let state = handle.shared.lock();
+            (*state.actor(handle.shared.identity, pid).unwrap().mailbox).clone()
+        });
+        let queues = RunQueues::new(3).unwrap();
+        let slot = |index: usize| mailboxes[index].inner.slot as usize;
+        for (worker, mailbox) in mailboxes.iter().take(3).enumerate() {
+            queues.push_deferred(worker, mailbox.clone());
+        }
+        queues.push_request_and_wake(2, mailboxes[3].clone());
+        let gate = std::sync::Barrier::new(2);
+        let claims = std::thread::scope(|scope| {
+            [0, 1]
+                .map(|worker| {
+                    let queues = &queues;
+                    let gate = &gate;
+                    scope.spawn(move || {
+                        gate.wait();
+                        queues.pop_ready_slot(worker).unwrap()
+                    })
+                })
+                .map(|job| job.join().unwrap())
+        });
+        assert_eq!(
+            claims.iter().filter(|&&claimed| claimed == slot(3)).count(),
+            1
+        );
+        let helper = usize::from(claims[1] == slot(3));
+        assert_eq!(claims[1 - helper], slot(1 - helper));
+        queues.push_request_and_wake(2, mailboxes[3].clone());
+        assert_eq!(queues.pop_ready_slot(helper), Some(slot(helper)));
+        queues.remove_ready_slot(slot(3));
+        queues.push_deferred(helper, mailboxes[helper].clone());
+        assert_eq!(queues.pop_ready_slot(helper), Some(slot(helper)));
+        assert_eq!(queues.pop_ready_slot(2), Some(slot(2)));
+        for worker in 0..3 {
+            assert_eq!(queues.pop_ready_slot(worker), None);
+        }
+        drop((queues, mailboxes, handle, scheduler, module, tenant));
+        assert_eq!(vm.used(), Resources::default());
+    }
 
     #[test]
     fn ordinary_wakes_retain_stolen_affinity_but_requests_can_move() {

@@ -4,17 +4,17 @@ order: 4
 
 # Scheduling and preemption
 
-`WorkerRunQueue` uses intrusive ready lists, targeted wake bitmasks, sticky affinity and batch stealing (up to half a congested queue, capped at 16). Same-worker wakeups can use a LIFO slot. An external request waking an idle actor on a nonempty queue can claim the empty slot, falling back to FIFO on contention. With FIFO work waiting, at most three consecutive pops use the slot. This does not reorder messages within a mailbox. External replies are published before cleanup; waiters recheck readiness on registration and wakeup.
+`WorkerRunQueue` uses intrusive ready lists, targeted wake bitmasks, sticky affinity and batch stealing (up to half a congested queue, capped at 16). Same-worker wakeups use a LIFO slot. Requests waking an idle actor use a separate slot and fall back to FIFO if it is occupied. When FIFO work is waiting, a worker takes at most three consecutive priority items across both slots. Messages within a mailbox stay in order. External replies are published before cleanup; waiters recheck readiness on registration and wakeup.
 
 ## Worker selection
 
 Ordinary sends prefer the previous worker, including after a steal. If it is backlogged or this is the first placement, the scheduler tries a slot-based home among the first four workers (or all workers if fewer) before looking for spare capacity elsewhere. The threshold for spill and ordinary stealing is 2 ready actors per queue with up to two workers, 20 with three or four, and 64 with more. It counts runnable actors, not messages in one mailbox. A fast batch with more work stays on the executing worker until stolen.
 
-External requests without an origin worker prefer an awake idle worker and can mark work urgent for stealing below that threshold. Compare [throughput and heartbeat latency](../benchmarks/profiling.md) when choosing a worker count.
+External requests without an origin worker prefer an awake idle worker. A busy peer can check a request hint between batches and take just the waiting actor, even below the ordinary stealing threshold. The hint does not transfer ownership: only one worker can take the slot. Compare [throughput and heartbeat latency](../benchmarks/profiling.md) when choosing a worker count.
 
 ## Batch size
 
-With no sibling ready, a batch handles up to 64 messages. With siblings, ordinary fast batches normally handle up to five. After a one-way message, the batch can extend to eight if at least 64 messages remain and at least eight actors are ready locally. Short claims still alternate 1-for-1 with suspended tasks. The scheduler reserves storage for 32 queue gauge shards, aligned to 128 B on Apple Silicon and 64 B elsewhere.
+With no sibling ready, a batch handles up to 64 messages. With siblings, ordinary fast batches normally handle up to five. After a one-way message, the batch can extend to eight if at least 64 messages remain, at least eight actors are ready locally and the local request slot is empty. Short claims still alternate 1-for-1 with suspended tasks. The scheduler reserves storage for 32 queue gauge shards, aligned to 128 B on Apple Silicon and 64 B elsewhere.
 
 ## Safepoints and timers
 
