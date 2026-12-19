@@ -57,17 +57,36 @@ impl RecordHeap {
         reference: HeapRef,
         is_string: bool,
     ) -> Result<Option<Arc<[u8]>>, String> {
-        self.share_buffer(reference, is_string, false)
+        self.share_buffer(reference, is_string, None)
+    }
+
+    fn state_holds_buffer(&self, state: HeapRef, reference: HeapRef) -> bool {
+        if state == reference {
+            return true;
+        }
+        let Ok(slot) = self.validate(state) else {
+            return false;
+        };
+        if matches!(
+            slot.layout,
+            BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT | INT_SLICE_LAYOUT
+        ) {
+            return false;
+        }
+        let schema = &self.schemas[usize::from(slot.layout)];
+        (0..schema.count).any(|index| {
+            schema.fields[index] == FieldType::Ref
+                && self.slot_field(slot, index) == reference.encoded()
+        })
     }
 
     pub(crate) fn share_buffer(
         &mut self,
         reference: HeapRef,
         is_string: bool,
-        allow_pinned_text: bool,
+        committed: Option<HeapRef>,
     ) -> Result<Option<Arc<[u8]>>, String> {
         let slot = self.validate(reference)?;
-        let pinned_text = allow_pinned_text && is_string && slot.unique == 0;
         let expected = if is_string {
             STRING_LAYOUT
         } else {
@@ -84,14 +103,24 @@ impl RecordHeap {
             .extra
             .buffer_index()
             .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+        let buffer = self
+            .buffers
+            .get(buf_idx)
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+        if buffer.len() < SHARED_BYTES_THRESHOLD
+            && !(is_string
+                && committed.is_some_and(|state| {
+                    matches!(buffer.storage, ByteStorage::Shared(_))
+                        || self.state_holds_buffer(state, reference)
+                }))
+        {
+            return Ok(None);
+        }
         let (shared, excess) = {
             let buffer = self
                 .buffers
                 .get_mut(buf_idx)
                 .ok_or_else(|| "missing occupied byte buffer".to_string())?;
-            if buffer.len() < SHARED_BYTES_THRESHOLD && !pinned_text {
-                return Ok(None);
-            }
             let Some(shared) = buffer.promote_shared() else {
                 return Ok(None);
             };

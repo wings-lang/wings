@@ -16,7 +16,7 @@ impl AotHeap {
             return Ok(None);
         }
         self.heap
-            .share_buffer(reference, is_string, true)
+            .share_buffer(reference, is_string, self.committed_ref())
             .map_err(|_| STATUS_INVALID_ROOT)
     }
 }
