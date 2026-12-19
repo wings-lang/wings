@@ -23,11 +23,11 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 ## 有堆 Actor
 
-`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。表中为 5 组的中位数。堆增量含 PID 数组和延迟样本。
+`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。在共享 Apple M3 Pro 上运行 release 构建，预热 1 组后取 9 组中位数。堆增量含 PID 数组和延迟样本，每组退出时 VM 记账均归零。
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
-| 721 B/Actor | 2,673 B/Actor | 785 B/Actor | 96.7% | 15.3 µs |
+| 715 B/Actor | 2,667 B/Actor | 779 B/Actor | 96.7% | 43.0 µs |
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe

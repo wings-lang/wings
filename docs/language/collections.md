@@ -8,6 +8,8 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 
 ## Lists and maps
 
+`[for value in [1, 2, 3] if value > 1 => value * 2: int]` produces `[4, 6]`. The filter is optional. Specify the output element type after `:`. The input is evaluated once. Mapping runs in order and uses a temporary reversed list before restoring the output order.
+
 | Type | Description | Bounds & Semantics |
 |---|---|---|
 | `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |

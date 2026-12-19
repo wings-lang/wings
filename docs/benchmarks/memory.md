@@ -23,11 +23,11 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 ## Heap-bearing actors
 
-`scheduler_heap_memory` runs eight burst rounds on 4,096 actors with `str`, `[int]` and `map<int, str>` state. The table reports medians across five runs. Heap deltas include the PID array and latency samples.
+`scheduler_heap_memory` runs eight burst rounds on 4,096 actors with `str`, `[int]` and `map<int, str>` state. The table reports medians across nine release runs after one warmup on a shared Apple M3 Pro. Heap deltas include the PID array and latency samples. VM charges returned to zero after each run.
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
-| 721 B/actor | 2,673 B/actor | 785 B/actor | 96.7% | 15.3 µs |
+| 715 B/actor | 2,667 B/actor | 779 B/actor | 96.7% | 43.0 µs |
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe

@@ -33,6 +33,14 @@ on reply on_step_done(id: req, res: Reply<str>) {
 
 ## Pass context to the callback
 
+An inline `then:` block becomes a separate `on reply` handler. The first parameter is the request ID and the last is the reply. Parameters between them capture same-named values at submission. The caller keeps running; the callback reads actor state when its message runs. `hostcall_async` uses the same syntax with `Reply<bytes>`.
+
+```wings
+let pending = worker.ask(step(cmd), timeout: 500ms, then: |id: req, session: int, res: Reply<str>| {
+  if let Reply::Ok(text) = res { last_reply = text }
+})
+```
+
 Use `then: step_done(cmd.session_id)` to capture an ID at submission time. The callback receives `(id: req, session_id: int, res: Reply<str>)`. See the [full example](../examples/session-single-inflight.md).
 
 > A rejected submission, for example a full target mailbox, fails at the call site. No completion callback runs. A timeout does not retract a message.
