@@ -69,6 +69,28 @@ class IncrementalPlanning(unittest.TestCase):
         for forbidden in ("measure_open_loop", "measure_fairness", "+1.85.0", "verify_scalar_aot.py\""):
             self.assertNotIn(forbidden, commands)
 
+    def test_root_notes_do_not_expand_checks_or_hide_other_inputs(self):
+        notes = ["OPTIMIZATION-TODO.md", "notes.MD"]
+        self.assertEqual(self.tasks(notes), set())
+        for filename in ("README.md", "README.zh-CN.md"):
+            self.assertEqual(self.tasks([*notes, filename]), {"python", "site"})
+        self.assertEqual(self.tasks([*notes, "AGENTS.md"]), {"python"})
+        source = "crates/wings-lsp/src/lib.rs"
+        self.assertEqual(self.tasks([*notes, source]), self.tasks([source]))
+        self.assertTrue(self.plan(["unknown/notes.md"])["reasons"])
+
+    def test_root_notes_skip_cargo_and_execution_unless_all_requested(self):
+        with patch.object(incremental, "changed_files", return_value=["NOTES.md"]), \
+                patch.object(incremental, "package_graph", return_value=(GRAPH, DIRECTORIES, {})) as graph, \
+                patch.object(incremental, "run_plan", return_value=True) as run:
+            with patch.object(sys, "argv", ["verify_incremental.py"]):
+                self.assertEqual(incremental.main(), 0)
+            graph.assert_not_called()
+            run.assert_not_called()
+            with patch.object(sys, "argv", ["verify_incremental.py", "--all"]):
+                self.assertEqual(incremental.main(), 0)
+            self.assertEqual(set(run.call_args.args[1]["packages"]), set(GRAPH))
+
     def test_unknown_paths_expand_and_lockfile_selects_all_packages(self):
         self.assertEqual(set(self.plan(["Cargo.lock"])["packages"]), set(GRAPH))
         plan = self.plan(["new-runtime-metadata.json"])

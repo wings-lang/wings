@@ -99,6 +99,11 @@ def closure(seeds, graph, reverse=False):
         selected.update(added)
 
 
+def is_root_note(filename):
+    return ("/" not in filename and filename.lower().endswith(".md")
+            and filename not in DOC_INPUTS and filename != "AGENTS.md")
+
+
 def make_plan(changes, graph, directories, all_tasks=False, examples=None):
     seeds = set(graph) if all_tasks else set()
     python = site = all_tasks
@@ -127,7 +132,7 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             documentation = True
             if filename.startswith("site/src/"):
                 file_sizes = True
-        elif filename not in {"LICENSE", ".gitignore"}:
+        elif filename not in {"LICENSE", ".gitignore"} and not is_root_note(filename):
             seeds.update(graph)
             python = site = smoke = True
             reasons.append(f"unmapped path: {filename}; expanded to all incremental checks")
@@ -379,8 +384,15 @@ def main():
     try:
         if arguments.jobs is not None and arguments.jobs < 1:
             raise ValueError("--jobs must be at least 1")
+        changes = changed_files(ROOT, arguments.base)
+        if not arguments.all and changes and all(is_root_note(filename) for filename in changes):
+            if arguments.plan:
+                print(json.dumps(make_plan(changes, {}, {}), indent=2))
+            else:
+                print("No incremental checks needed for root Markdown notes.")
+            return 0
         graph, directories, examples = package_graph(ROOT)
-        plan = make_plan(changed_files(ROOT, arguments.base), graph, directories, arguments.all, examples)
+        plan = make_plan(changes, graph, directories, arguments.all, examples)
         if arguments.plan:
             print(json.dumps(plan, indent=2))
             return 0
