@@ -103,7 +103,11 @@ impl AotHeap {
     pub(super) fn refresh_cached_handles(&mut self) {
         let valid = self.valid_cached_empty_list();
         self.set_cached_empty_list_ref(valid);
-        self.clear_map_iter_cache();
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.lookup = None;
+            cold.map_iter = None;
+            cold.query = None;
+        }
         let len = self.byte_undo_len();
         if len == 0 {
             return;
@@ -160,9 +164,9 @@ impl AotHeap {
             if cold.byte_undo_len == 0 && cold.byte_undos.take().is_some() {
                 reclaimed = true;
             }
-            if cold.map_iter.take().is_some() {
-                reclaimed = true;
-            }
+            reclaimed |= cold.map_iter.take().is_some();
+            reclaimed |= cold.lookup.take().is_some();
+            reclaimed |= cold.query.take().is_some();
         }
         self.prune_cold_if_empty();
         if self.heap.has_spare_buffers() || self.heap.has_spare_overflow() {
@@ -247,6 +251,8 @@ impl AotHeap {
             c.incoming.is_some()
                 || (c.byte_undo_len == 0 && c.byte_undos.is_some())
                 || c.map_iter.is_some()
+                || c.lookup.is_some()
+                || c.query.is_some()
         }) || self.heap.has_spare_buffers()
             || self.heap.has_spare_overflow()
             || self.heap.has_worklist()

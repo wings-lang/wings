@@ -8,6 +8,44 @@ fn canonicalize(text: &[u8]) -> Result<Vec<u8>, ()> {
     json_codec::canonicalize(text, &mut JsonWork::default())
 }
 
+#[test]
+fn field_index_matches_scan_and_refunds_table() {
+    let text = br#"{"a":0,"b":1,"c":2,"d":3,"e":4,"f":5,"g":6,"q\"k":[7,8]}"#;
+    let account = crate::ResourceAccount::vm(crate::Resources {
+        bytes: 4096,
+        ..Default::default()
+    });
+    let mut work = JsonWork::default();
+    let index = json_query::FieldIndex::build(text, &account, &mut work).unwrap();
+    assert!(account.used().bytes > 0);
+    for key in ["a", "c", "q\"k", "absent"] {
+        assert_eq!(
+            index.get(text, key.as_bytes(), &mut work),
+            object_get(text, key.as_bytes())
+        );
+    }
+    drop(index);
+    assert_eq!(account.used().bytes, 0);
+    let tight = crate::ResourceAccount::vm(crate::Resources {
+        bytes: 1,
+        ..Default::default()
+    });
+    assert!(json_query::FieldIndex::build(text, &tight, &mut work).is_none());
+    assert_eq!(tight.used().bytes, 0);
+}
+
+#[test]
+fn array_cursor_handles_skips_rewinds_and_nested_values() {
+    let text = br#"[true,[1,2],"x,y",{},false]"#;
+    let mut cursor = (0, 1);
+    for index in [0, 1, 2, 4, 5, 0, 3, 1, 2] {
+        assert_eq!(
+            json_query::array_from(text, index, &mut cursor, &mut JsonWork::default()),
+            array_item(text, index)
+        );
+    }
+}
+
 fn object_get<'a>(text: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     json_query::object_get(text, key, &mut JsonWork::default())
 }

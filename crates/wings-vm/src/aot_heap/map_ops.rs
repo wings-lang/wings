@@ -16,6 +16,76 @@ use super::ops::{heap_mut, heap_ref};
 const MAP_FLAGS_MASK: u8 = MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF;
 const STR_CHUNK: usize = 256;
 
+pub(super) struct MapWindow {
+    map: u64,
+    start: usize,
+    count: usize,
+    pairs: [(u64, u64); 16],
+    _charge: crate::Reservation,
+}
+
+impl AotHeap {
+    fn map_pair(&mut self, encoded: u64, index: usize) -> Result<(u64, u64), u32> {
+        let reference = self
+            .heap
+            .import_reference(encoded)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let stored = self.heap.map(reference).map_err(|_| STATUS_INVALID_ROOT)?;
+        if index >= stored.len() {
+            return Err(STATUS_INVALID_ROOT);
+        }
+        let single = || {
+            stored
+                .entry_at(index)
+                .map(|entry| (entry.key, entry.value))
+                .ok_or(STATUS_INVALID_ROOT)
+        };
+        if stored.len() <= 8 {
+            return single();
+        }
+        let mut window = match self.cold.as_mut().and_then(|cold| cold.map_iter.take()) {
+            Some(window) => window,
+            None => {
+                let Ok(charge) = self.account().reserve_bytes(size_of::<MapWindow>() as u64) else {
+                    return single();
+                };
+                Box::new(MapWindow {
+                    map: 0,
+                    start: 0,
+                    count: 0,
+                    pairs: [(0, 0); 16],
+                    _charge: charge,
+                })
+            }
+        };
+        if window.map != encoded || index.wrapping_sub(window.start) >= window.count {
+            window.map = encoded;
+            window.start = index;
+            window.count = stored.read_window(index, &mut window.pairs);
+        }
+        let pair = window.pairs[index - window.start];
+        self.ensure_cold().map_iter = Some(window);
+        Ok(pair)
+    }
+
+    fn lookup_result(
+        &mut self,
+        operation: u32,
+        map: u64,
+        key: u64,
+        found: Option<u64>,
+    ) -> Result<u64, u32> {
+        if operation == HEAP_MAP_CONTAINS {
+            if let Some(value) = found {
+                self.ensure_cold().lookup = Some((map, key, value));
+            }
+            Ok(u64::from(found.is_some()))
+        } else {
+            found.ok_or(STATUS_INVALID_ROOT)
+        }
+    }
+}
+
 unsafe fn hash_key(
     context: &mut ScalarContext,
     pointer: *mut AotHeap,
@@ -146,14 +216,6 @@ pub(super) unsafe fn map_len(context: &mut ScalarContext, encoded: u64) -> Resul
     Ok(map.len() as u64)
 }
 
-fn lookup_result(operation: u32, found: Option<u64>) -> Result<u64, u32> {
-    if operation == HEAP_MAP_CONTAINS {
-        Ok(u64::from(found.is_some()))
-    } else {
-        found.ok_or(STATUS_INVALID_ROOT)
-    }
-}
-
 pub(super) unsafe fn map_call(
     context: &mut ScalarContext,
     operation: u32,
@@ -163,6 +225,13 @@ pub(super) unsafe fn map_call(
     let map_encoded = arguments[0] as u64;
     if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
         crate::execution::runtime_checkpoint(context, true)?;
+        let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;
+        let (key, value) = unsafe { heap_mut(pointer) }.map_pair(map_encoded, index)?;
+        return Ok(if operation == HEAP_MAP_KEY_AT {
+            key
+        } else {
+            value
+        });
     }
     let snapshot = {
         let heap = unsafe { heap_ref(pointer) };
@@ -171,27 +240,19 @@ pub(super) unsafe fn map_call(
             .import_reference(map_encoded)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let stored = heap.heap.map(reference).map_err(|_| STATUS_INVALID_ROOT)?;
-        if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
-            let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;
-            let entry = if let Some(cached) = heap.map_iter_cached(map_encoded, index) {
-                cached
-            } else {
-                let found = stored.entry_at(index).ok_or(STATUS_INVALID_ROOT)?;
-                unsafe { heap_mut(pointer) }.set_map_iter_cache(map_encoded, index, found);
-                found
-            };
-            return Ok(if operation == HEAP_MAP_KEY_AT {
-                entry.key
-            } else {
-                entry.value
-            });
+        if operation == HEAP_MAP_GET {
+            if let Some((map, key, value)) = heap.cold.as_ref().and_then(|cold| cold.lookup) {
+                if map == map_encoded && key == arguments[1] as u64 {
+                    return Ok(value);
+                }
+            }
         }
         if matches!(operation, HEAP_MAP_CONTAINS | HEAP_MAP_GET) && !stored.key_is_str() {
             let key = arguments[1] as u64;
             let found = stored.lookup(hash_scalar_key(key), key, &mut |left, right| {
                 Ok(left == right)
             })?;
-            return lookup_result(operation, found);
+            return unsafe { heap_mut(pointer) }.lookup_result(operation, map_encoded, key, found);
         }
         stored.snapshot()
     };
@@ -203,7 +264,16 @@ pub(super) unsafe fn map_call(
             let mut eq = |left: u64, right: u64| unsafe {
                 keys_equal(context, pointer, left, right, key_is_str)
             };
-            lookup_result(operation, snapshot.lookup(hash, key, &mut eq)?)
+            let found = snapshot.lookup(hash, key, &mut eq)?;
+            let heap = unsafe { heap_mut(pointer) };
+            if operation == HEAP_MAP_CONTAINS && found.is_some() {
+                let reference = heap
+                    .heap
+                    .import_reference(key)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                heap.heap.pin_shared(reference);
+            }
+            heap.lookup_result(operation, map_encoded, key, found)
         }
         HEAP_MAP_SET => {
             let key = arguments[1] as u64;

@@ -190,15 +190,123 @@ pub(super) fn array_item<'a>(
     index: usize,
     work: &mut JsonWork<'_>,
 ) -> Option<&'a [u8]> {
+    array_from(text, index, &mut (0, 1), work)
+}
+
+pub(super) fn array_from<'a>(
+    text: &'a [u8],
+    index: usize,
+    cursor: &mut (usize, usize),
+    work: &mut JsonWork<'_>,
+) -> Option<&'a [u8]> {
     if kind(text) != JsonKind::Arr {
         return None;
     }
     let mut entries = entries(text);
-    for _ in 0..index {
+    let start = if cursor.0 <= index {
+        entries.pos = cursor.1;
+        cursor.0
+    } else {
+        0
+    };
+    for _ in start..index {
         entries.next_entry(work)?;
     }
     let (_, value_span) = entries.next_entry(work)?;
+    *cursor = (index + 1, entries.pos);
     Some(slice(text, value_span))
+}
+
+#[derive(Default)]
+pub(super) struct QueryCache {
+    pub array: u64,
+    pub cursor: (usize, usize),
+    pub object: u64,
+    pub attempted: bool,
+    pub fields: Option<Box<FieldIndex>>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Field {
+    key: u16,
+    value: u16,
+    end: u16,
+}
+
+pub(super) struct FieldIndex {
+    fields: Vec<Field>,
+    hash: std::hash::RandomState,
+    _charge: crate::Reservation,
+}
+
+impl FieldIndex {
+    fn slot(&self, key: &[u8]) -> usize {
+        use std::hash::BuildHasher;
+        self.hash.hash_one(key) as usize & (self.fields.len() - 1)
+    }
+
+    pub fn build(
+        text: &[u8],
+        account: &crate::ResourceAccount,
+        work: &mut JsonWork<'_>,
+    ) -> Option<Box<Self>> {
+        let count = entry_count(text, work);
+        if count < 8 {
+            return None;
+        }
+        let capacity = (2 * count).next_power_of_two();
+        let charge = account
+            .reserve_bytes((size_of::<Self>() + capacity * size_of::<Field>()) as u64)
+            .ok()?;
+        let mut fields = Vec::new();
+        fields.try_reserve_exact(capacity).ok()?;
+        for _ in 0..capacity.div_ceil(64) {
+            work.checkpoint().ok()?;
+            fields.resize((fields.len() + 64).min(capacity), Field::default());
+        }
+        let mut table = Box::new(Self {
+            fields,
+            hash: std::hash::RandomState::new(),
+            _charge: charge,
+        });
+        let mut iter = entries(text);
+        for _ in 0..count {
+            work.checkpoint().ok()?;
+            let (key, value) = iter.next_entry(work)?;
+            let literal = slice(text, key);
+            let mut slot = if literal.contains(&b'\\') {
+                table.slot(&decode_string(literal, work)?)
+            } else {
+                table.slot(&literal[1..literal.len() - 1])
+            };
+            while table.fields[slot].key != 0 {
+                work.checkpoint().ok()?;
+                slot = (slot + 1) & (capacity - 1);
+            }
+            table.fields[slot] = Field {
+                key: key.0.try_into().ok()?,
+                value: value.0.try_into().ok()?,
+                end: value.1.try_into().ok()?,
+            };
+        }
+        Some(table)
+    }
+
+    pub fn get<'a>(&self, text: &'a [u8], key: &[u8], work: &mut JsonWork<'_>) -> Option<&'a [u8]> {
+        let mut slot = self.slot(key);
+        loop {
+            work.checkpoint().ok()?;
+            let field = self.fields[slot];
+            if field.key == 0 {
+                return None;
+            }
+            let start = field.value as usize;
+            if key_matches(&text[field.key as usize..start - 1], key, work) {
+                return Some(&text[start..field.end as usize]);
+            }
+            slot = (slot + 1) & (self.fields.len() - 1);
+        }
+    }
 }
 
 /// Decoded object keys in insertion order; empty for non-objects.

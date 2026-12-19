@@ -58,6 +58,17 @@ impl StoredMap {
     pub(crate) fn entry_at(&self, index: usize) -> Option<MapEntry> {
         self.root.as_ref()?.entry_at(index)
     }
+
+    pub(crate) fn read_window(&self, index: usize, output: &mut [(u64, u64)]) -> usize {
+        let mut count = 0;
+        if let Some(root) = &self.root {
+            root.visit_window(index, output.len(), &mut |entry| {
+                output[count] = (entry.key, entry.value);
+                count += 1;
+            });
+        }
+        count
+    }
 }
 
 pub(crate) struct PreparedMap {

@@ -121,16 +121,6 @@ impl ByteUndo {
     };
 }
 
-/// Cached single-entry lookup for sequential `for (k, v) in map` loops,
-/// avoiding a second HAMT descent when `HEAP_MAP_VAL_AT(map, i)` immediately
-/// follows `HEAP_MAP_KEY_AT(map, i)`.
-#[derive(Clone, Copy)]
-pub(super) struct MapIterCache {
-    pub(super) map_encoded: u64,
-    pub(super) index: usize,
-    pub(super) entry: crate::heap::map::MapEntry,
-}
-
 /// Cold side storage for `AotHeap` fields rarely used by idle actors:
 /// multi-parameter incoming roots, in-place byte undo journal, map iteration
 /// cache, and fault message.
@@ -139,7 +129,9 @@ struct AotHeapCold {
     byte_undos: Option<Box<[ByteUndo; MAX_BYTE_UNDOS]>>,
     byte_undo_len: u8,
     fault_message: Option<Box<str>>,
-    map_iter: Option<MapIterCache>,
+    map_iter: Option<Box<map_ops::MapWindow>>,
+    lookup: Option<(u64, u64, u64)>,
+    query: Option<json_query::QueryCache>,
 }
 
 pub(crate) struct AotHeap {
@@ -284,42 +276,10 @@ impl AotHeap {
                 byte_undo_len: 0,
                 fault_message: None,
                 map_iter: None,
+                lookup: None,
+                query: None,
             })
         })
-    }
-
-    #[inline]
-    pub(super) fn map_iter_cached(
-        &self,
-        map_encoded: u64,
-        index: usize,
-    ) -> Option<crate::heap::map::MapEntry> {
-        self.cold
-            .as_deref()
-            .and_then(|c| c.map_iter)
-            .filter(|c| c.map_encoded == map_encoded && c.index == index)
-            .map(|c| c.entry)
-    }
-
-    #[inline]
-    pub(super) fn set_map_iter_cache(
-        &mut self,
-        map_encoded: u64,
-        index: usize,
-        entry: crate::heap::map::MapEntry,
-    ) {
-        self.ensure_cold().map_iter = Some(MapIterCache {
-            map_encoded,
-            index,
-            entry,
-        });
-    }
-
-    #[inline]
-    pub(super) fn clear_map_iter_cache(&mut self) {
-        if let Some(cold) = self.cold.as_deref_mut() {
-            cold.map_iter = None;
-        }
     }
 
     #[inline]
@@ -330,6 +290,8 @@ impl AotHeap {
                 && c.byte_undo_len == 0
                 && c.fault_message.is_none()
                 && c.map_iter.is_none()
+                && c.lookup.is_none()
+                && c.query.is_none()
         }) {
             self.cold = None;
         }
