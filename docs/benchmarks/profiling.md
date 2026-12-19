@@ -16,22 +16,23 @@ For the same counter artifact, run `scheduler_throughput [--observe-locks] --tru
 
 ## Worker count under mixed traffic
 
-Apple M3 Pro, release, four producers in `mixed` mode. Each repetition sends 512,000 `set` messages. Values are medians of five runs of 15 repetitions. Throughput includes drain time; heartbeats are sampled only during production.
+Apple M3 Pro, release, four producers in `mixed` mode. Each repetition sends 512,000 `set` messages. Values are medians of nine runs of 15 repetitions. Throughput includes drain time; heartbeats are sampled only during production.
 
 | Actors | Workers | Million messages/s | Heartbeat p99 (µs) | Migrations |
 |---:|---:|---:|---:|---:|
-| 64 | 1 | 14.38 | 45.3 | 0 |
-| 64 | 2 | 23.20 | 49.3 | 30 |
-| 64 | 4 | 27.71 | 87.2 | 47 |
-| 64 | 8 | 27.48 | 160.5 | 47 |
-| 256 | 4 | 28.88 | 80.8 | 1,782 |
-| 256 | 8 | 25.75 | 442.3 | 248 |
+| 64 | 1 | 13.86 | 37.0 | 0 |
+| 64 | 2 | 22.07 | 19.8 | 57 |
+| 64 | 4 | 25.70 | 17.0 | 47 |
+| 64 | 8 | 25.87 | 20.4 | 47 |
+| 256 | 4 | 27.89 | 16.4 | 2,554 |
+| 256 | 8 | 24.12 | 25.3 | 269 |
 
-Use 8,000 messages per actor for 64 actors or 2,000 for 256. With one shared mailbox, four workers and four producers, `shared` reached 13.70 million messages/s. A separate single-round `--observe-locks` probe recorded a median of 3,119 contended reservations and 127.0 ms of cumulative producer wait over five runs.
+Use 8,000 messages per actor for 64 actors or 2,000 for 256. With one shared mailbox, four workers and four producers, `shared` reached 14.28 million messages/s. Across 101 separate single-round `--observe-locks` runs, the medians were 13,775 contended reservations, 116.7 ms of cumulative producer wait and 192.5 µs for the longest wait per run. Producer waits can overlap.
 
 ```bash
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
 ```
 
 ## HTTP keep-alive capacity

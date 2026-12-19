@@ -309,6 +309,7 @@ pub(super) fn run_fast_claim(
                             || batch_step < SIBLING_BATCH_THRESHOLD
                             || (batch_step + 1 < DEEP_QUEUE_BATCH
                                 && !reply.is_some()
+                                && !shared.run_queues.request_waiting(index)
                                 && mailbox.queued() >= DEEP_QUEUE_MIN_MESSAGES
                                 && shared.run_queues.local_len(index) >= DEEP_QUEUE_MIN_PEERS));
                     let fast_threshold = if sibling_ready && batch_step >= SIBLING_BATCH_THRESHOLD {

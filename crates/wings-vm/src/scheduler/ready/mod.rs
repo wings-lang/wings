@@ -13,7 +13,7 @@ use std::thread::Thread;
 
 pub(super) const WAKE_GLOBAL_BIT: u32 = 1 << 31;
 const MAX_STEAL_BATCH: usize = 16;
-const MAX_LIFO_STREAK: u8 = 3;
+const MAX_PRIORITY_STREAK: u8 = 3;
 const WAKE_PEER_THRESHOLD: usize = 20;
 
 /// Cache-line isolated per-worker run queue (BEAM `ErtsRunQueue` + lock-free
@@ -39,34 +39,29 @@ pub(super) struct WorkerRunQueue {
     // sharing with cross-worker `fast_slot` pushes and steal checks.
     lifo_slot: CachePadded<AtomicPtr<SharedMailboxInner>>,
     pub(super) active: AtomicU32,
-    urgent: AtomicBool,
-    lifo_streak: UnsafeCell<u8>,
+    request_slot: AtomicPtr<SharedMailboxInner>,
+    priority_streak: UnsafeCell<u8>,
     completed_messages: CachePadded<AtomicU64>,
     failed_messages: AtomicU64,
     pub(super) steal_threshold: usize,
     warm_mailboxes: [AtomicU64; 128],
 }
 
-// Safety: `lifo_slot` and `fast_slot` own `Arc::into_raw` pointers exchanged
-// atomically; `lifo_streak` is accessed solely by the owning worker in `pop`;
+// Safety: `request_slot`, `lifo_slot` and `fast_slot` own `Arc::into_raw` pointers exchanged
+// atomically; `priority_streak` is accessed solely by the owning worker in `pop`;
 // `queue` is only accessed while `lock` is held with Acquire/Release ordering.
 unsafe impl Send for WorkerRunQueue {}
 unsafe impl Sync for WorkerRunQueue {}
 
 impl Drop for WorkerRunQueue {
     fn drop(&mut self) {
-        let lifo_raw = *self.lifo_slot.get_mut();
-        if !lifo_raw.is_null() {
-            // Safety: `lifo_raw` was produced by `Arc::into_raw` in `push_lifo`.
-            unsafe {
-                drop(Arc::from_raw(lifo_raw));
-            }
-        }
-        let raw = *self.fast_slot.get_mut();
-        if !raw.is_null() {
-            // Safety: `raw` was produced by `Arc::into_raw` in `push`/`remove_slot`.
-            unsafe {
-                drop(Arc::from_raw(raw));
+        for raw in [
+            *self.request_slot.get_mut(),
+            *self.lifo_slot.get_mut(),
+            *self.fast_slot.get_mut(),
+        ] {
+            if !raw.is_null() {
+                unsafe { drop(Arc::from_raw(raw)) };
             }
         }
     }
@@ -81,8 +76,8 @@ impl WorkerRunQueue {
             queue: UnsafeCell::new(IntrusiveReadyQueue::new()),
             lifo_slot: CachePadded(AtomicPtr::new(std::ptr::null_mut())),
             active: AtomicU32::new(0),
-            urgent: AtomicBool::new(false),
-            lifo_streak: UnsafeCell::new(0),
+            request_slot: AtomicPtr::new(std::ptr::null_mut()),
+            priority_streak: UnsafeCell::new(0),
             completed_messages: CachePadded(AtomicU64::new(0)),
             failed_messages: AtomicU64::new(0),
             steal_threshold,
@@ -92,6 +87,11 @@ impl WorkerRunQueue {
 
     #[inline]
     fn len(&self, ordering: Ordering) -> usize {
+        self.ordinary_len(ordering) + usize::from(!self.request_slot.load(ordering).is_null())
+    }
+
+    #[inline]
+    fn ordinary_len(&self, ordering: Ordering) -> usize {
         usize::from(!self.lifo_slot.load(ordering).is_null())
             + usize::from(!self.fast_slot.load(ordering).is_null())
             + self.queue_len.load(ordering)
@@ -102,6 +102,7 @@ impl WorkerRunQueue {
         self.lifo_slot.load(Ordering::Acquire).is_null()
             && self.fast_slot.load(Ordering::Acquire).is_null()
             && self.queue_len.load(Ordering::Acquire) == 0
+            && !self.is_urgent()
     }
 
     #[inline]
@@ -109,6 +110,32 @@ impl WorkerRunQueue {
         self.lifo_slot.load(Ordering::SeqCst).is_null()
             && self.fast_slot.load(Ordering::SeqCst).is_null()
             && self.queue_len.load(Ordering::SeqCst) == 0
+            && self.request_slot.load(Ordering::SeqCst).is_null()
+    }
+
+    #[inline]
+    fn is_urgent(&self) -> bool {
+        !self.request_slot.load(Ordering::Acquire).is_null()
+    }
+
+    fn steal_priority(&self) -> usize {
+        if self.is_urgent() {
+            usize::MAX
+        } else {
+            self.ordinary_len(Ordering::Relaxed)
+        }
+    }
+
+    fn take_request(&self) -> Option<SharedMailbox> {
+        if !self.is_urgent() {
+            return None;
+        }
+        let raw = self
+            .request_slot
+            .swap(std::ptr::null_mut(), Ordering::Acquire);
+        (!raw.is_null()).then(|| SharedMailbox {
+            inner: unsafe { Arc::from_raw(raw) },
+        })
     }
 
     /// Dekker-safe bit clear: `fetch_and(SeqCst)` + `is_empty_seqcst()`
@@ -116,21 +143,7 @@ impl WorkerRunQueue {
     /// weakly ordered architectures (ARM64) cannot observe a stale `1` bit
     /// while this consumer observes an empty queue.
     #[inline]
-    fn mark_urgent_ready(&self, ready_mask: &AtomicU32, bit: u32) {
-        self.urgent.store(true, Ordering::Release);
-        Self::publish_ready(ready_mask, bit);
-    }
-
-    #[inline]
-    fn is_urgent(&self) -> bool {
-        self.urgent.load(Ordering::Acquire)
-    }
-
-    #[inline]
     fn clear_ready_if_empty(&self, ready_mask: &AtomicU32, bit: u32) -> bool {
-        if self.urgent.load(Ordering::Relaxed) {
-            self.urgent.store(false, Ordering::Relaxed);
-        }
         ready_mask.fetch_and(!bit, Ordering::SeqCst);
         if !self.is_empty_seqcst() {
             ready_mask.fetch_or(bit, Ordering::Release);
@@ -148,28 +161,24 @@ impl WorkerRunQueue {
         }
     }
 
-    fn push_lifo(
-        &self,
-        mailbox: SharedMailbox,
-        ready_mask: &AtomicU32,
-        bit: u32,
-        replace: bool,
-    ) -> (bool, bool) {
+    fn try_push_request(&self, mailbox: SharedMailbox) -> Result<(), SharedMailbox> {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
-        let prev = if replace {
-            self.lifo_slot.swap(raw, Ordering::SeqCst)
-        } else {
-            let empty = std::ptr::null_mut();
-            if self
-                .lifo_slot
-                .compare_exchange(empty, raw, Ordering::SeqCst, Ordering::Relaxed)
-                .is_err()
-            {
-                let inner = unsafe { Arc::from_raw(raw) };
-                return self.push(SharedMailbox { inner }, ready_mask, bit);
-            }
-            empty
-        };
+        self.request_slot
+            .compare_exchange(
+                std::ptr::null_mut(),
+                raw,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            )
+            .map(|_| ())
+            .map_err(|_| SharedMailbox {
+                inner: unsafe { Arc::from_raw(raw) },
+            })
+    }
+
+    fn push_lifo(&self, mailbox: SharedMailbox, ready_mask: &AtomicU32, bit: u32) -> (bool, bool) {
+        let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
+        let prev = self.lifo_slot.swap(raw, Ordering::SeqCst);
         if prev.is_null() {
             let qlen = self.queue_len.load(Ordering::Relaxed);
             let fast_empty = self.fast_slot.load(Ordering::Relaxed).is_null();
@@ -242,21 +251,34 @@ impl WorkerRunQueue {
         (total == 1, congested)
     }
 
-    fn pop(&self, ready_mask: &AtomicU32, bit: u32) -> Option<SharedMailbox> {
+    fn pop(&self, queues: &RunQueues, bit: u32) -> Option<SharedMailbox> {
+        let ready_mask = &queues.ready_mask;
         loop {
             let has_fifo = !self.fast_slot.load(Ordering::Relaxed).is_null()
                 || self.queue_len.load(Ordering::Relaxed) > 0;
-            let streak = unsafe { *self.lifo_streak.get() };
-            if (!has_fifo || streak < MAX_LIFO_STREAK)
-                && !self.lifo_slot.load(Ordering::Relaxed).is_null()
-            {
+            let has_lifo = !self.lifo_slot.load(Ordering::Relaxed).is_null();
+            let streak = unsafe { *self.priority_streak.get() };
+            let allow_priority = !has_fifo || streak < MAX_PRIORITY_STREAK;
+            if allow_priority && (streak == 0 || !has_lifo) {
+                if let Some(mailbox) = self.take_request() {
+                    unsafe {
+                        *self.priority_streak.get() =
+                            if has_fifo || has_lifo { streak + 1 } else { 0 }
+                    };
+                    return Some(mailbox);
+                }
+            }
+            if has_fifo && streak == 0 && !has_lifo {
+                if let Some(request) = queues.help_request(bit) {
+                    unsafe { *self.priority_streak.get() = 1 };
+                    return Some(request);
+                }
+            }
+            if allow_priority && has_lifo {
                 let raw = self.lifo_slot.swap(std::ptr::null_mut(), Ordering::Acquire);
                 if !raw.is_null() {
-                    if self.urgent.load(Ordering::Relaxed) {
-                        self.urgent.store(false, Ordering::Relaxed);
-                    }
                     unsafe {
-                        *self.lifo_streak.get() = if has_fifo { streak + 1 } else { 0 };
+                        *self.priority_streak.get() = if has_fifo { streak + 1 } else { 0 };
                     }
                     // Defer clearing `ready_mask` until `pop` actually observes
                     // an empty queue below, avoiding global `ready_mask` RMW
@@ -269,11 +291,8 @@ impl WorkerRunQueue {
             if !self.fast_slot.load(Ordering::Relaxed).is_null() {
                 let raw = self.fast_slot.swap(std::ptr::null_mut(), Ordering::Acquire);
                 if !raw.is_null() {
-                    if self.urgent.load(Ordering::Relaxed) {
-                        self.urgent.store(false, Ordering::Relaxed);
-                    }
                     unsafe {
-                        *self.lifo_streak.get() = 0;
+                        *self.priority_streak.get() = 0;
                     }
                     return Some(SharedMailbox {
                         inner: unsafe { Arc::from_raw(raw) },
@@ -289,7 +308,7 @@ impl WorkerRunQueue {
                 self.lock.store(false, Ordering::Release);
                 if item.is_some() {
                     unsafe {
-                        *self.lifo_streak.get() = 0;
+                        *self.priority_streak.get() = 0;
                     }
                     return item;
                 }
@@ -367,35 +386,22 @@ impl WorkerRunQueue {
         ready_mask: &AtomicU32,
         bit: u32,
     ) -> usize {
-        let total = self.len(Ordering::Acquire);
-        let active = self.active.load(Ordering::Acquire);
-        let urgent = self.urgent.load(Ordering::Acquire);
-        // Only steal when the victim has genuine queued backlog,
-        // unless an urgent request wakeup is waiting behind an active
-        // worker. Stealing at `total == 2` under multi-producer round-robin
-        // causes idle workers to continually poach sticky actors from busy
-        // peers, thrashing `exec_lock`/mailbox cache lines.
-        if total < self.steal_threshold && !(urgent && active > 0 && total > 0) {
+        if let Some(request) = self.take_request() {
+            out[0] = Some(request);
+            if self.is_empty() {
+                self.clear_ready_if_empty(ready_mask, bit);
+            }
+            return 1;
+        }
+        if self.ordinary_len(Ordering::Acquire) < self.steal_threshold {
             return 0;
         }
+        let active = self.active.load(Ordering::Acquire);
         let mut stolen = 0;
         // Always steal `fast_slot` first (lock-free, oldest waiting actor).
         if !self.fast_slot.load(Ordering::Acquire).is_null() {
             let raw = self.fast_slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !raw.is_null() {
-                out[0] = Some(SharedMailbox {
-                    inner: unsafe { Arc::from_raw(raw) },
-                });
-                stolen = 1;
-            }
-        }
-        // If an urgent request was placed in `lifo_slot` while the victim is
-        // busy, steal it so latency-sensitive requests don't wait behind a
-        // long burst.
-        if stolen == 0 && urgent && !self.lifo_slot.load(Ordering::Acquire).is_null() {
-            let raw = self.lifo_slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
-            if !raw.is_null() {
-                self.urgent.store(false, Ordering::Relaxed);
                 out[0] = Some(SharedMailbox {
                     inner: unsafe { Arc::from_raw(raw) },
                 });
@@ -479,8 +485,11 @@ impl WorkerRunQueue {
         bit: u32,
     ) -> (Option<SharedMailbox>, bool) {
         let mut requeued = false;
-        if !self.lifo_slot.load(Ordering::Acquire).is_null() {
-            let raw = self.lifo_slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        for priority in [&self.request_slot, &*self.lifo_slot] {
+            if priority.load(Ordering::Acquire).is_null() {
+                continue;
+            }
+            let raw = priority.swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !raw.is_null() {
                 let mailbox = SharedMailbox {
                     inner: unsafe { Arc::from_raw(raw) },
@@ -489,11 +498,10 @@ impl WorkerRunQueue {
                     if self.is_empty() {
                         self.clear_ready_if_empty(ready_mask, bit);
                     }
-                    return (Some(mailbox), false);
+                    return (Some(mailbox), requeued);
                 }
                 let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
-                if self
-                    .lifo_slot
+                if priority
                     .compare_exchange(
                         std::ptr::null_mut(),
                         raw,

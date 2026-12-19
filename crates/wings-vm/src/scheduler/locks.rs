@@ -169,17 +169,19 @@ impl Backoff {
     }
 
     #[inline]
-    pub(super) fn spin_requires_refresh(&mut self) -> bool {
+    pub(super) fn spin_for_tail(&mut self, tail: usize) -> bool {
         if !cfg!(all(target_arch = "aarch64", target_vendor = "apple")) {
             self.spin();
             return false;
         }
-        const RETRY_LIMIT: u32 = 12;
-        self.step = (self.step + 5).min(RETRY_LIMIT);
-        for _ in 0..(1u32 << self.step) {
+        const MAX_SHIFT: u32 = 11;
+        self.step = (self.step + 9).min(MAX_SHIFT);
+        let spins = 1u32 << self.step;
+        let jitter = (tail as u32).wrapping_mul(0x9e37_79b9) >> (u32::BITS + 2 - self.step);
+        for _ in 0..(spins - jitter) {
             std::hint::spin_loop();
         }
-        self.step == RETRY_LIMIT
+        true
     }
 
     /// Spins exponentially (`1, 2, 4, 8, 16, 32` hints) before yielding the OS thread.

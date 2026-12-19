@@ -2076,22 +2076,26 @@ fn work_stealing_claims_congested_peer_without_stealing_uncontested_single_actor
     }
     queues.dec_active(1);
 
-    // One remaining non-urgent actor stays on worker 0; urgent wakeups steal immediately.
     queues.set_active(0, 1);
     assert!(!queues.has_stealable(1));
-    queues.mark_urgent(0);
+    let mb1 = (*state.actor(handle.shared.identity, pid1).unwrap().mailbox).clone();
+    assert!(mb1.mark_enqueued_if_nonempty());
+    mb1.exec_lock().set_queued(true);
+    queues.push_request_and_wake(0, mb1);
     assert!(queues.has_stealable(1));
     {
         let stolen = queues
             .claim_or_steal(1)
             .expect("worker 1 should steal urgent actor while worker 0 is active");
-        assert_eq!(stolen.mailbox.inner.pid(), pid2);
+        assert_eq!(stolen.mailbox.inner.pid(), pid1);
         let mut exec = stolen.mailbox.exec_lock();
         exec.set_owner(None);
         exec.put_claimed_image(stolen.image);
         stolen.mailbox.set_active_or_queued(false);
     }
     queues.dec_active(1);
+    assert!(!queues.has_stealable(1));
+    assert_eq!(queues.pop_ready_slot(0), Some(pid2.slot as usize));
     queues.set_active(0, 0);
     drop(queues);
     drop(state);
@@ -2343,7 +2347,7 @@ fn elastic_mailbox_stash_allocates_lazily_and_reclaims_on_idle() {
 }
 
 #[test]
-fn lifo_slot_prioritizes_woken_peer_and_bounds_fifo_starvation() {
+fn request_and_lifo_slots_share_a_bound_on_fifo_starvation() {
     let limits = Resources {
         bytes: 32 << 20,
         processes: 8,
@@ -2375,10 +2379,6 @@ fn lifo_slot_prioritizes_woken_peer_and_bounds_fifo_starvation() {
     };
     let queues = ready::RunQueues::new(1).unwrap();
 
-    // Put pids[0] in FIFO; push pids[1..=4] via LIFO and verify:
-    // - first 3 pops serve LIFO (pids[1], pids[2], pids[3]),
-    // - 4th pop is forced to FIFO (pids[0]) by MAX_LIFO_STREAK = 3,
-    // - 5th pop resumes LIFO (pids[4]).
     queues.push_deferred(0, mailboxes[0].clone());
     queues.enqueue_request_pushed(mailboxes[1].clone(), None);
     assert_eq!(queues.pop_ready_slot(0), Some(pids[1].slot as usize));
@@ -2401,7 +2401,8 @@ fn lifo_slot_prioritizes_woken_peer_and_bounds_fifo_starvation() {
     queues.push_deferred(0, mailboxes[0].clone());
     queues.enqueue_lifo_pushed(0, mailboxes[1].clone());
     queues.enqueue_request_pushed(mailboxes[2].clone(), None);
-    for index in [1, 0, 2] {
+    queues.enqueue_request_pushed(mailboxes[3].clone(), None);
+    for index in [2, 1, 0, 3] {
         assert_eq!(queues.pop_ready_slot(0), Some(pids[index].slot as usize));
     }
     assert_eq!(queues.pop_ready_slot(0), None);

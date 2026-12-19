@@ -15,7 +15,8 @@ impl SharedMailbox {
         let mut raw_tail = self.inner.tail.load(Ordering::Acquire);
         let mut failures = 0u64;
         let mut yields = 0u64;
-        let mut backoff = locks::Backoff::new();
+        let mut install = locks::Backoff::new();
+        let mut retry = locks::Backoff::new();
         let mut contended_at = None;
         let result = loop {
             if (raw_tail & TAIL_LOCK_BIT) != 0 {
@@ -23,7 +24,7 @@ impl SharedMailbox {
                 if observation.is_some() {
                     contended_at.get_or_insert_with(Instant::now);
                 }
-                if backoff.snooze() {
+                if install.snooze() {
                     yields = yields.saturating_add(1);
                 }
                 raw_tail = self.inner.tail.load(Ordering::Acquire);
@@ -84,7 +85,7 @@ impl SharedMailbox {
                 contended_at.get_or_insert_with(Instant::now);
             }
             // A long backoff can outlast several reservations. Retry from a fresh tail.
-            raw_tail = if backoff.spin_requires_refresh() {
+            raw_tail = if retry.spin_for_tail(actual) {
                 self.inner.tail.load(Ordering::Acquire)
             } else {
                 actual

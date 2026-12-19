@@ -9,6 +9,7 @@ enum WakeSource {
 pub(in crate::scheduler) struct RunQueues {
     pub(super) queues: Box<[WorkerRunQueue]>,
     pub(in crate::scheduler) ready_mask: CachePadded<AtomicU32>,
+    request_hints: AtomicU32,
     epoch: Instant,
     pub(in crate::scheduler) next_timer_ns: AtomicU64,
     timer_epoch: AtomicU64,
@@ -36,6 +37,7 @@ impl RunQueues {
         Ok(Arc::new(Self {
             queues: queues.into_boxed_slice(),
             ready_mask: CachePadded(AtomicU32::new(0)),
+            request_hints: AtomicU32::new(0),
             epoch: Instant::now(),
             next_timer_ns: AtomicU64::new(u64::MAX),
             timer_epoch: AtomicU64::new(0),
@@ -230,6 +232,11 @@ impl RunQueues {
     }
 
     #[inline]
+    pub(in crate::scheduler) fn request_waiting(&self, worker: usize) -> bool {
+        self.queues[worker].is_urgent()
+    }
+
+    #[inline]
     pub(in crate::scheduler) fn inc_active(&self, worker: usize) {
         let atomic = &self.queues[worker].active;
         atomic.store(atomic.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -268,11 +275,6 @@ impl RunQueues {
         self.queues[worker].active.store(value, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
-    pub(in crate::scheduler) fn mark_urgent(&self, worker: usize) {
-        self.queues[worker].mark_urgent_ready(&self.ready_mask, 1u32 << worker);
-    }
-
     #[inline]
     pub(in crate::scheduler) fn is_solo_awake(&self, worker: usize) -> bool {
         let workers = self.queues.len();
@@ -299,16 +301,49 @@ impl RunQueues {
         }
     }
 
-    fn push_lifo_and_wake(&self, worker: usize, mailbox: SharedMailbox, replace: bool) {
+    fn push_lifo_and_wake(&self, worker: usize, mailbox: SharedMailbox) {
         let bit = 1u32 << worker;
-        let (was_empty, congested) =
-            self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit, replace);
+        let (was_empty, congested) = self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit);
         if was_empty {
             self.changed.wake_bits_seqcst(bit);
         }
         if congested {
             self.changed.wake_one_other_seqcst(bit);
         }
+    }
+
+    pub(in crate::scheduler) fn push_request_and_wake(
+        &self,
+        worker: usize,
+        mailbox: SharedMailbox,
+    ) {
+        let queue = &self.queues[worker];
+        if let Err(mailbox) = queue.try_push_request(mailbox) {
+            return self.push_and_wake(worker, mailbox);
+        }
+        let bit = 1u32 << worker;
+        WorkerRunQueue::publish_ready(&self.ready_mask, bit);
+        if self.queues.len() > 1 {
+            self.request_hints.fetch_or(bit, Ordering::Release);
+        }
+        self.changed.wake_bits_seqcst(bit);
+        if queue.active.load(Ordering::Relaxed) > 0 {
+            self.changed.wake_one_other_seqcst(bit);
+        }
+    }
+
+    #[inline]
+    pub(super) fn help_request(&self, own_bit: u32) -> Option<SharedMailbox> {
+        let peers = self.request_hints.load(Ordering::Relaxed) & !own_bit;
+        if peers == 0 {
+            return None;
+        }
+        let peer = peers.trailing_zeros() as usize;
+        let bit = 1 << peer;
+        if self.request_hints.fetch_and(!bit, Ordering::Acquire) & bit == 0 {
+            return None;
+        }
+        self.queues[peer].take_request()
     }
 
     pub(in crate::scheduler) fn push_deferred(
@@ -333,9 +368,8 @@ impl RunQueues {
             let other = mask.trailing_zeros() as usize;
             mask &= mask - 1;
             if let Some(queue) = self.queues.get(other) {
-                let len = queue.len(Ordering::Relaxed);
-                if len >= queue.steal_threshold
-                    || (len > 0 && queue.is_urgent() && queue.active.load(Ordering::Relaxed) > 0)
+                if queue.is_urgent()
+                    || queue.ordinary_len(Ordering::Relaxed) >= queue.steal_threshold
                 {
                     return true;
                 }
@@ -415,19 +449,10 @@ impl RunQueues {
         };
         match source {
             WakeSource::Worker(origin) if origin == worker => {
-                self.push_lifo_and_wake(worker, mailbox, true);
+                self.push_lifo_and_wake(worker, mailbox);
             }
             WakeSource::Request(_) => {
-                let bit = 1u32 << worker;
-                if !self.queues[worker].is_empty() {
-                    self.push_lifo_and_wake(worker, mailbox, false);
-                } else {
-                    self.push_and_wake(worker, mailbox);
-                }
-                self.queues[worker].mark_urgent_ready(&self.ready_mask, bit);
-                if self.queues[worker].active.load(Ordering::Relaxed) > 0 {
-                    self.changed.wake_one_other_fenced(bit);
-                }
+                self.push_request_and_wake(worker, mailbox);
             }
             _ => self.push_and_wake(worker, mailbox),
         }
