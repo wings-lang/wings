@@ -1,0 +1,37 @@
+import "./standard/admission" { AskWindow, ask_window, try_admit, finish_ask }
+
+actor Worker {
+  on run(value: int) -> int => value
+}
+
+pub actor Dispatcher {
+  state left: pid<Worker>? = null
+  state right: pid<Worker>? = null
+  state first: AskWindow = ask_window(4, 16)
+  state second: AskWindow = ask_window(4, 16)
+
+  on dispatch(to_left: bool, value: int, remaining: int, service: int) -> bool {
+    let window = if to_left { first } else { second }
+    let next = try_admit(window, remaining, service) else { return false }
+    let destination = if to_left { left } else { right }
+    let target = destination ?? spawn Worker()
+    target.ask(run(value), timeout: remaining, then: completed(to_left))
+    if to_left {
+      left = target
+      first = next
+    } else {
+      right = target
+      second = next
+    }
+    true
+  }
+
+  on reply completed(id: req, to_left: bool, response: Reply<int>) {
+    let success = match response { Reply::Ok(_) => true, _ => false }
+    if to_left { first = finish_ask(first, success) }
+    else { second = finish_ask(second, success) }
+  }
+
+  on pending -> int => first.pending + second.pending
+  on limit(to_left: bool) -> int => if to_left { first.limit } else { second.limit }
+}

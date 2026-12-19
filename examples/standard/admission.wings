@@ -1,0 +1,40 @@
+pub struct AskWindow {
+  limit: int,
+  ceiling: int,
+  pending: int,
+  successes: int,
+}
+
+pub fn ask_window(initial: int, ceiling: int) -> AskWindow {
+  if initial < 1 || initial > ceiling { fail("invalid ask window") }
+  AskWindow { limit: initial, ceiling: ceiling, pending: 0, successes: 0 }
+}
+
+pub fn try_admit(window: AskWindow, remaining: int, service: int) -> AskWindow? {
+  if window.pending >= window.limit || service <= 0 || remaining / service <= window.pending {
+    return null
+  }
+  AskWindow {
+    limit: window.limit, ceiling: window.ceiling,
+    pending: window.pending + 1, successes: window.successes,
+  }
+}
+
+pub fn finish_ask(window: AskWindow, success: bool) -> AskWindow {
+  if window.pending <= 0 { fail("no pending ask") }
+  var limit = window.limit
+  var successes = 0
+  if !success {
+    limit = if limit > 1 { limit / 2 } else { 1 }
+  } else if limit < window.ceiling {
+    successes = window.successes + 1
+    if successes >= limit {
+      limit += 1
+      successes = 0
+    }
+  }
+  AskWindow {
+    limit: limit, ceiling: window.ceiling,
+    pending: window.pending - 1, successes: successes,
+  }
+}

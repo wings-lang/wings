@@ -67,25 +67,7 @@ pub(super) fn try_compile_inline_body(
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
     frame::configure_body_signature(&mut context.func.signature, kind, pointer_type);
-    let identifier = match kind {
-        BodyKind::InlineLeafHandler {
-            declared_id: Some(id),
-            ..
-        } => id,
-        BodyKind::InlineLeafHandler {
-            linkage,
-            declared_id: None,
-        } => module
-            .declare_function(name, linkage, &context.func.signature)
-            .map_err(|error| error.to_string())?,
-        _ => module
-            .declare_function(
-                &format!("{name}_body"),
-                Linkage::Local,
-                &context.func.signature,
-            )
-            .map_err(|error| error.to_string())?,
-    };
+    let identifier = frame::declare_body(module, name, kind, &context.func.signature)?;
     let callees: Vec<_> = procedures
         .iter()
         .map(|identifier| module.declare_func_in_func(*identifier, &mut context.func))
@@ -129,6 +111,7 @@ pub(super) fn try_compile_inline_body(
     let register_types: Vec<wings_abi::ValueType> =
         function.instructions.iter().map(|i| i.ty).collect();
     let mut registers = Vec::new();
+    let mut payloads = std::collections::BTreeMap::new();
     let mut branches: Vec<(Block, Block, bool, bool)> = Vec::new();
     let mut loops: Vec<control::LoopState> = Vec::new();
     let mut prepaid_until = 0;
@@ -317,6 +300,18 @@ pub(super) fn try_compile_inline_body(
             continue;
         }
         let value = match instruction.operation {
+            _ if prepared.json.contains(index) => prepared.json.emit(
+                &mut builder,
+                &mut payloads,
+                index,
+                &registers,
+                pointer_type,
+                context_ptr,
+                budget,
+                heap_signature,
+                heap_output.ok_or("missing JSON scratch")?,
+                exit,
+            ),
             Operation::Call {
                 function: callee_idx,
                 ref arguments,

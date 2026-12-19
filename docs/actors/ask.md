@@ -45,4 +45,10 @@ Use `then: step_done(cmd.session_id)` to capture an ID at submission time. The c
 
 > A rejected submission, for example a full target mailbox, fails at the call site. No completion callback runs. A timeout does not retract a message.
 
+## Limit outstanding requests per target
+
+`examples/ask-window.wings` keeps one `ask_window(initial, ceiling)` per worker. Before sending, call `try_admit(window, remaining, service)` with the remaining deadline and estimated service time in milliseconds. It returns `null` when the window is full or the budget cannot cover the pending requests plus this one. Only commit the returned window after submitting the request.
+
+Call `finish_ask(window, success)` once per completion. A full window of successful replies increases the limit by one up to the ceiling. A timeout or other unsuccessful reply halves it, with a floor of one. This is an optional Wings policy, not a scheduler limit. Timed-out work can still run at the target.
+
 [Timeouts and cancellation](cancellation.md)

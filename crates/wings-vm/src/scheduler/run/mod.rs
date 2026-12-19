@@ -13,6 +13,7 @@ use super::locks::LockPhase;
 use super::ready::{WAKE_GLOBAL_BIT, WakeSignal};
 use super::*;
 use crate::execution::{PreparedDirect, WorkerFibers};
+use crate::latency::SliceSampler;
 use crate::timer::SharedTimerHandle;
 use crate::{ExecutionStatus, PreemptionToken, RequestOutcome, ScalarProcess, ScalarTask};
 use std::collections::VecDeque;
@@ -291,17 +292,19 @@ fn run_active_slice(
     timer: &SharedTimerHandle,
     fibers: &mut WorkerFibers,
     local: &mut VecDeque<Running>,
+    sampler: &mut SliceSampler,
     allow_continue: bool,
 ) -> Option<Claim> {
     match timer.arm_after(shared.config.quantum) {
         Ok(()) => {
-            let sampled = shared.latency.sample_slice(index).then(Instant::now);
+            let sampled = sampler.sample().then(Instant::now);
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
             let result = active
                 .task
                 .resume_with_fibers(shared.config.slice_steps, fibers);
             if let Some(sampled) = sampled {
                 let elapsed = sampled.elapsed();
+                shared.run_queues.observe_slice(index, elapsed);
                 shared.latency.execution_slice.record(elapsed);
                 shared.handler_latency.record(
                     index,

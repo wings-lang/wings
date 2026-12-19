@@ -26,6 +26,68 @@ impl SchedulerHandle {
         self.admit_ingress(|| self.send_scalar(pid, handler, arguments, max_steps))
     }
 
+    pub fn send_batch<const ARITY: usize>(
+        &self,
+        pid: SchedulerPid,
+        handler: &HandlerId,
+        rows: &[[i64; ARITY]],
+        max_steps: u64,
+    ) -> Result<usize, String> {
+        self.admit_ingress(|| {
+            if rows.is_empty()
+                || rows.len() > MAILBOX_CHUNK_SIZE
+                || ARITY > crate::message_values::INLINE_MESSAGE_ARGUMENTS
+            {
+                return Err(crate::VmError::InvalidArguments(
+                    "expected 1..=8 rows of up to four scalars",
+                )
+                .into());
+            }
+            if self.shared.identity != pid.scheduler {
+                return Err(crate::VmError::ForeignPid.into());
+            }
+            if self.shared.run_queues.closed.load(Ordering::Acquire) {
+                return Err(crate::VmError::SchedulerClosed.into());
+            }
+            let slot = self
+                .shared
+                .fast_slots
+                .get(pid.slot as usize)
+                .ok_or(crate::VmError::StalePid)?;
+            let submit = |mailbox: &SharedMailbox| -> Result<_, String> {
+                if mailbox.is_stopping() || mailbox.is_retired() {
+                    return Err(crate::VmError::StalePid.into());
+                }
+                if handler.fast_meta().reply.is_some() {
+                    return Err(crate::VmError::OneWayHandlerRequired.into());
+                }
+                for row in rows {
+                    validate_scalar_module(&mailbox.inner.module, false, handler, row)?;
+                    if handler.fast_meta().all_plain_int() {
+                        break;
+                    }
+                }
+                if self.shared.run_queues.closed.load(Ordering::Acquire) {
+                    return Err(crate::VmError::SchedulerClosed.into());
+                }
+                let (count, active) = mailbox.push_batch(handler, rows, max_steps)?;
+                Ok((count, (!active).then(|| mailbox.clone())))
+            };
+            let (count, wake) = slot
+                .with_mailbox(pid.generation, self.shared.fast_slot_contention(), submit)
+                .unwrap_or_else(|| {
+                    let state = self.shared.lock();
+                    state.open()?;
+                    let actor = state.actor(self.shared.identity, pid)?;
+                    submit(&actor.mailbox)
+                })?;
+            if let Some(mailbox) = wake {
+                self.shared.run_queues.enqueue_fast_pushed(mailbox);
+            }
+            Ok(count)
+        })
+    }
+
     pub fn request(
         &self,
         pid: SchedulerPid,

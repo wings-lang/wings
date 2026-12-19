@@ -25,6 +25,8 @@ The built-in clock returns eight big-endian bytes. Register custom capabilities 
 
 ## Asynchronous I/O
 
+`serve --io-workers N` (`SchedulerConfig::io_workers`, default 1, range 1–8) sets worker threads per TCP driver pool. Outbound and inbound pools start independently on demand. Each additional worker reserves 2 MiB of stack quota per linked pool at scheduler startup. This does not grant capabilities, change socket or in-flight limits, or tune the JSON-RPC listener's `--reactors`.
+
 Blocking operations belong on the asynchronous driver pool, never inline on an actor worker. Actors submit jobs with `hostcall_async(capability, payload, timeout_ms, then: handler)` or `hostcall_async(capability, payload, timeout_ms, then: handler(ctx1, ...))` (`EFFECT_ASYNC_HOSTCALL`), which returns a `req` capability immediately and never suspends the caller longer than the submission itself:
 
 ```wings

@@ -11,6 +11,10 @@ fn dormant_heap_keeps_state_generation_and_prepaid_quota_until_exit() {
     heap.set_committed_ref(Some(state));
     let used = vm.used();
     let stats = heap.stats();
+    let held = vm.reserve_bytes(vm.limit().bytes - used.bytes).unwrap();
+    assert!(heap.park().is_none());
+    assert_eq!(heap.heap.get(state, 0).unwrap(), RecordValue::Int(42));
+    drop(held);
     for _ in 0..4 {
         let mut dormant = heap.park().unwrap();
         drop(heap);

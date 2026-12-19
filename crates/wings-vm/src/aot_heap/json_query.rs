@@ -169,13 +169,17 @@ pub(super) fn object_get<'a>(
     key: &[u8],
     work: &mut JsonWork<'_>,
 ) -> Option<&'a [u8]> {
+    object_span(text, key, work).map(|span| slice(text, span))
+}
+
+fn object_span(text: &[u8], key: &[u8], work: &mut JsonWork<'_>) -> Option<Span> {
     if kind(text) != JsonKind::Obj {
         return None;
     }
     let mut entries = entries(text);
     while let Some((key_span, value_span)) = entries.next_entry(work) {
         if key_matches(slice(text, key_span), key, work) {
-            return Some(slice(text, value_span));
+            return Some(value_span);
         }
     }
     None
@@ -226,9 +230,49 @@ pub(super) fn array_from<'a>(
 pub(super) struct QueryCache {
     pub array: u64,
     pub cursor: (usize, usize),
-    pub object: u64,
-    pub attempted: bool,
-    pub fields: Option<Box<FieldIndex>>,
+    objects: [ObjectQuery; 2],
+}
+
+#[derive(Default)]
+struct ObjectQuery {
+    object: u64,
+    scanned: u32,
+    attempted: bool,
+    fields: Option<Box<FieldIndex>>,
+}
+
+impl QueryCache {
+    pub(super) fn lookup<'a>(
+        &mut self,
+        id: u64,
+        text: &'a [u8],
+        key: &[u8],
+        account: &crate::ResourceAccount,
+        work: &mut JsonWork<'_>,
+    ) -> Option<&'a [u8]> {
+        if self.objects[0].object != id {
+            self.objects.swap(0, 1);
+            if self.objects[0].object != id {
+                self.objects[0] = ObjectQuery {
+                    object: id,
+                    ..Default::default()
+                };
+            }
+        }
+        let entry = &mut self.objects[0];
+        if !entry.attempted && entry.scanned as usize >= text.len().div_ceil(2) {
+            entry.attempted = true;
+            entry.fields = FieldIndex::build(text, account, work);
+        }
+        if let Some(index) = &entry.fields {
+            return index.get(text, key, work);
+        }
+        let span = object_span(text, key, work);
+        entry.scanned = entry
+            .scanned
+            .saturating_add(span.map_or(text.len(), |range| range.1) as u32);
+        span.map(|range| slice(text, range))
+    }
 }
 
 #[derive(Default, Clone, Copy)]

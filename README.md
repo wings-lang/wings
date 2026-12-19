@@ -77,6 +77,8 @@ HTTP and TCP listeners default to `--max-connections 65536 --idle-timeout-secs 3
 
 For Wings applications that own TCP listeners, grant `--host-io io.tcp.listen`. Set `--inbound-max-sockets` separately to bound listeners and accepted connections together (default 1,024). See [network limits](docs/applications/limits.md) and [streaming probes](docs/benchmarks/profiling.md).
 
+Tune [TCP I/O workers](docs/applications/hostcall.md) separately from actor workers. Use [per-target ask windows](docs/actors/ask.md) to limit outstanding work or [batch one-way sends](docs/applications/rust.md) from a Rust host.
+
 ### 3. Build a Standalone Executable
 
 Build the compiler and matching runtime archive once from the source tree. Choose a new output filename for each build.

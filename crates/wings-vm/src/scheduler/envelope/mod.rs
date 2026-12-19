@@ -34,6 +34,33 @@ unsafe impl Sync for Envelope {}
 const _: () = assert!(std::mem::size_of::<Envelope>() == 64);
 
 impl Envelope {
+    #[inline]
+    pub(super) fn inline_send(handler: &HandlerId, row: &[i64], max_steps: u64) -> Self {
+        let args = match row {
+            [] => [0; INLINE_ENVELOPE_ARGS],
+            [first] => [*first, 0, 0, 0],
+            [first, second] => [*first, *second, 0, 0],
+            [first, second, third] => [*first, *second, *third, 0],
+            [first, second, third, fourth] => [*first, *second, *third, *fourth],
+            _ => unreachable!("inline argument count checked before reservation"),
+        };
+        Self {
+            args,
+            max_steps,
+            payload: None,
+            reply: Reply::NONE,
+            charge_bytes: size_of::<Self>() as u32,
+            handler: handler.index as u16,
+            arg_len: row.len() as u8,
+            flags: FLAG_CHARGE_MSG
+                | if handler.fast_meta().fast_scalar() {
+                    FLAG_FAST_ELIGIBLE
+                } else {
+                    0
+                },
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn from_parts(
         handler: u16,
@@ -411,6 +438,7 @@ pub(super) struct Completion {
     pub(super) context: Option<Box<crate::message_values::CompletionContext>>,
 }
 
+#[inline]
 pub(super) fn validate_scalar_module(
     module: &ScalarModule,
     stopping: bool,
@@ -489,13 +517,13 @@ pub(super) fn validate_checked(
 }
 
 pub(super) fn envelope_precopied(
-    actor: &Actor,
+    account: &ResourceAccount,
     handler: &HandlerId,
     arguments: &[i64],
     max_steps: u64,
     reply: Reply,
 ) -> Result<Envelope, String> {
-    let charge_bytes = actor.account().reserve_envelope_raw(
+    let charge_bytes = account.reserve_envelope_raw(
         std::mem::size_of::<Envelope>() as u64 + MessageArguments::overflow_bytes(arguments.len()),
     )?;
     let fast_eligible = handler.fast_meta().fast_scalar();
@@ -512,9 +540,7 @@ pub(super) fn envelope_precopied(
     ) {
         Ok(env) => Ok(env),
         Err(err) => {
-            actor
-                .account()
-                .release_envelope_raw(u64::from(charge_bytes), 1, false);
+            account.release_envelope_raw(u64::from(charge_bytes), 1, false);
             Err(err.into())
         }
     }

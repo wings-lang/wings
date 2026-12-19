@@ -175,7 +175,7 @@ impl Backoff {
             return false;
         }
         const MAX_SHIFT: u32 = 11;
-        self.step = (self.step + 9).min(MAX_SHIFT);
+        self.step = (self.step + 10).min(MAX_SHIFT);
         let spins = 1u32 << self.step;
         let jitter = (tail as u32).wrapping_mul(0x9e37_79b9) >> (u32::BITS + 2 - self.step);
         for _ in 0..(spins - jitter) {

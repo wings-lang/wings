@@ -296,7 +296,7 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 44);
+    assert_eq!(SCALAR_ABI_VERSION, 45);
     assert_eq!(wings_abi::HEAP_INT_SLICE_AT, 63);
     assert_eq!(wings_abi::HEAP_SLOT_UNIQUE_OFFSET, 31);
     assert_eq!(wings_abi::HEAP_SLOT_BYTES, 32);
@@ -370,6 +370,7 @@ fn scalar_status_codes_and_version_remain_wire_compatible() {
             43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62
         ]
     );
+    assert_eq!(wings_abi::HEAP_JSON_SCALAR, 68);
     assert!(ValueType::JsonRef.is_reference());
     for value in [0, 1, -1, i64::MIN, i64::MAX] {
         assert!(!ValueType::JsonRef.accepts(value));

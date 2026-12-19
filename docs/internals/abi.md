@@ -9,7 +9,9 @@ order: 8
 
 ## Artifact compatibility
 
-Managed ABI `44` uses a fixed scratch area for `PackBytes` and `PackObject`: one count followed by up to 16 pairs of 64-bit words. The pairs carry a segment tag and value, or a key and JSON value. `JsonExtend` uses a count followed by up to 16 references including the original array. The compiler keeps reference operands live across the call. Rebuild applications and their runtime together.
+Managed ABI `45` adds `HEAP_JSON_SCALAR` (68). Argument and output point to the same three 64-bit words: conversion opcode (`as_int`, `as_float` or `as_bool`), document reference and key reference (zero for a direct conversion). On success the first two words hold flags and scalar bits. Flags distinguish a missing key (0), a present value of the wrong type (1) and a converted value (3). Rebuild applications and their runtime together.
+
+`PackBytes` and `PackObject` use a fixed scratch area: one count followed by up to 16 pairs of 64-bit words. The pairs carry a segment tag and value, or a key and JSON value. `JsonExtend` uses a count followed by up to 16 references including the original array. The compiler keeps reference operands live across the call.
 
 > **Early Evolution Policy**: During `0.0.x`, the managed ABI, IR instruction set, artifact schemas, and crate interfaces carry no legacy compatibility shims; protocol changes update the implementation directly and require recompiling artifacts. `SCALAR_ABI_VERSION` currently serves only as an internal binary-layout mismatch guard between compiled artifacts and `wings-vm`—formal ABI stabilization and resetting the ABI version to `v1` will be handled in `0.1.0`.
 

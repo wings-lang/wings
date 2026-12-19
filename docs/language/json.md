@@ -33,6 +33,8 @@ On an Apple M3 Pro, a local release microbenchmark read an integer and a string 
 
 ## Access and update
 
+For objects of at least 256 bytes the actor tracks the two most recently queried large objects. Once scans have covered half a document in total, the next lookup tries to build a quota-backed index; if unavailable it keeps scanning. When only the presence and payload of a nullable `int`, `float` or `bool` are read locally, the compiler can keep them in registers and fuse a single-use `get` with the conversion. Escaping results retain their normal representation.
+
 `doc.get(key)` and `doc.at(index)` return `json?` — `null` when the key or index is absent or the document is the wrong container shape. `doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` return nullable primitives (`as_int` rejects float-lexeme numbers, `as_float` widens integers). `.len()` counts object or array entries (0 otherwise), `.kind()` reports a small integer tag (0 null, 1 bool, 2 int, 3 float, 4 string, 5 array, 6 object), and `.keys()` lists object keys in insertion order as `[str]` (empty for non-objects). `doc.set(key, value)` and `doc.push(item)` return new documents — either faults when applied to the wrong container shape. `.render()` yields the canonical text as `str`.
 
 `json` values cross actor message, reply, and `spawn` boundaries like `str`. The CLI JSON-RPC boundary does not accept `json` arguments directly: pass `str` and parse inside the actor.

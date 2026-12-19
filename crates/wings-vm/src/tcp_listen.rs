@@ -362,7 +362,8 @@ impl NetworkRequest for InboundRequest {
         if runtime.is_none() {
             *runtime = Some(
                 tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
+                    .worker_threads(driver.io_workers())
+                    .thread_stack_size(2 << 20)
                     .max_blocking_threads(2)
                     .thread_name("wings-inbound-net")
                     .enable_io()

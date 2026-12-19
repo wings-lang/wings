@@ -39,6 +39,8 @@ let vm = ResourceAccount::vm_accounted(limits).unwrap();
 
 ## 投递与退出
 
+向同一 PID 的同一个单向处理器发送消息时，`handle.send_batch(pid, &handler, &rows, max_steps)` 接收 1 至 8 行、每行最多 4 个标量参数（`&[[i64; N]]`）。`max_steps` 逐条生效。调用先校验整批并预留全部行的配额。`Ok(n)` 表示已按 FIFO 投递当前块能容纳的非空前缀，只需重试 `&rows[n..]`。返回错误表示本次未投递任何行。配额紧张时可减小批次。
+
 单向调用用 `send_values`，需要回复时用 `request_values`，通过 `stop(pid)` 结束实例。宿主可用 `SchedulerSupervisor` 监督子节点。
 
 [宿主能力](hostcall.md)

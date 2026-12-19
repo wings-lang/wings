@@ -52,7 +52,14 @@ mod asymmetric_barrier {
     pub(super) fn synchronize() {}
 }
 
-#[repr(align(64))]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    repr(align(128))
+)]
+#[cfg_attr(
+    not(all(target_arch = "aarch64", target_vendor = "apple")),
+    repr(align(64))
+)]
 struct ReaderSlot {
     /// `0` when the thread is not inside a `FastSlot::with_mailbox` critical
     /// section; otherwise the global epoch snapshot observed on entry.

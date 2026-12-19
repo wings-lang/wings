@@ -25,6 +25,8 @@ on now -> int => hostcall("clock.now_ms", b"", 1000).i64_at(0)
 
 ## 异步 I/O
 
+`serve --io-workers N`（`SchedulerConfig::io_workers`，默认 1，范围 1 至 8）设置每个 TCP 驱动池的线程数。出站和入站池分别按需启动。调度器启动时，每个已链接的池为每个额外线程预留 2 MiB 栈配额。该选项不授予能力，不改变套接字或在途数量上限，也不调整 JSON-RPC 监听器的 `--reactors`。
+
 阻塞操作应放在异步驱动池执行，绝不在 Actor worker 内联阻塞。Actor 通过 `hostcall_async(capability, payload, timeout_ms, then: handler)` 或 `hostcall_async(capability, payload, timeout_ms, then: handler(ctx1, ...))`（`EFFECT_ASYNC_HOSTCALL`）提交任务，提交本身立即返回一个 `req` 能力值：
 
 ```wings

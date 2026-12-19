@@ -324,9 +324,9 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     library.write_text("pub " + library.read_text())
     aot.command([compiler, "check", private])
 
-    def check(name, cases):
+    def check(name, cases, source=None):
         artifact = parent / name
-        aot.command([compiler, "build", examples / f"{name}.wings", "-o", artifact])
+        aot.command([compiler, "build", source or examples / f"{name}.wings", "-o", artifact])
         requests = "".join(json.dumps({"message": msg, "args": args}) + "\n" for msg, args, _ in cases)
         result = aot.command([vm, "serve", "--trusted", artifact, "--heap-records", "1024",
                               "--max-steps", "50000000"], requests)
@@ -347,8 +347,38 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
         ('{"profile":{"id":1,"label":1}}', '$.profile.label: expected str'),
         ('[' * 33 + ']' * 33, 'invalid JSON')]
     check("typed-codec", [("roundtrip", [doc], {"string": result}) for doc, result in checks])
-    bundle = parent / "request-scope"
-    aot.command([compiler, "build-app", examples / "request-scope.wings", "-o", bundle])
+    document = '{"min":-9223372036854775808,"max":9223372036854775807,"none":null,"flag":false,"real":1.5}'
+    check("json", [("store", [document], {"string": document}), ("number", ["missing"], -2),
+                   ("number", ["none"], -1), ("number", ["real"], -1), ("number", ["min"], -(1 << 63)),
+                   ("number", ["max"], (1 << 63) - 1), ("flag", ["flag"], False), ("flag", ["none"], True),
+                   ("real", ["real"], 1.5), ("real", ["missing"], -2.0)])
+    policy = parent / "window-policy.wings"
+    (parent / "admission.wings").write_bytes((examples / "standard/admission.wings").read_bytes())
+    policy.write_text('''import "./admission" { AskWindow, ask_window, try_admit, finish_ask }
+actor WindowPolicy {
+  state window: AskWindow = ask_window(2, 2)
+  on issue(remaining: int, service: int) -> bool {
+    let next = try_admit(window, remaining, service) else { return false }
+    window = next
+    true
+  }
+  on complete(success: bool) -> int {
+    window = finish_ask(window, success)
+    window.limit
+  }
+}
+''')
+    check("window-policy", [("issue", [10, 0], False), ("issue", [2, 2], True),
+                            ("issue", [3, 2], False), ("issue", [4, 2], True), ("issue", [100, 1], False),
+                            ("complete", [False], 1), ("issue", [100, 1], False), ("complete", [True], 2),
+                            ("issue", [100, 1], True), ("complete", [True], 2)], policy)
+    for name in ("request-scope", "ask-window"):
+        bundle = parent / name
+        aot.command([compiler, "build-app", examples / f"{name}.wings", "-o", bundle])
+        verify_callbacks(vm, bundle)
+
+
+def verify_callbacks(vm, bundle):
     with subprocess.Popen([vm, "serve", "--trusted", bundle], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, start_new_session=True, preexec_fn=aot.limit_child) as child:
         try:
@@ -358,19 +388,30 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                 print(json.dumps({"message": name, "args": args}), file=child.stdin, flush=True)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
-                    raise TimeoutError("request scope did not drain")
+                    raise TimeoutError(f"{bundle.name} did not drain")
                 return json.loads(child.stdout.readline())["reply"]
 
-            for reject, cancel, expected in [(False, False, 30), (False, True, -1), (True, False, -2), (False, False, 30)]:
-                if not request("begin", 5000, reject, cancel):
-                    raise ValueError("previous scope still active")
-                while (result := request("read")) == -3:
+            if bundle.name == "ask-window":
+                if request("dispatch", False, 0, 1, 2):
+                    raise ValueError("insufficient deadline admitted")
+                for value in range(4):
+                    if not request("dispatch", True, value, 5000, 1):
+                        raise ValueError("in-window ask rejected")
+                while request("pending"):
                     time.sleep(0.005)
-                if result != expected or request("cancel"):
-                    raise ValueError(f"request scope result: {result}")
+                if request("limit", True) != 5 or request("limit", False) != 4:
+                    raise ValueError("per-target ask windows not isolated")
+            else:
+                for reject, cancel, expected in [(False, False, 30), (False, True, -1), (True, False, -2), (False, False, 30)]:
+                    if not request("begin", 5000, reject, cancel):
+                        raise ValueError("previous scope still active")
+                    while (result := request("read")) == -3:
+                        time.sleep(0.005)
+                    if result != expected or request("cancel"):
+                        raise ValueError(f"request scope result: {result}")
             child.stdin.close()
             if child.wait(timeout=5):
-                raise ValueError("request scope failed to stop")
+                raise ValueError(f"{bundle.name} failed to stop")
         finally:
             if child.returncode is None:
                 aot.kill_group(child)

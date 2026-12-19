@@ -101,6 +101,7 @@ static NEXT_SCHEDULER: AtomicU64 = AtomicU64::new(1);
 pub struct SchedulerConfig {
     pub drivers: crate::Drivers,
     pub workers: usize,
+    pub io_workers: usize,
     pub max_spin: Duration,
     pub capacity: usize,
     pub requests: usize,
@@ -133,6 +134,7 @@ impl SchedulerConfig {
         Self {
             drivers,
             workers: 2,
+            io_workers: 1,
             max_spin: Duration::from_micros(1500),
             capacity: 64,
             requests: 64,
@@ -267,6 +269,7 @@ impl Scheduler {
     fn prepare(tenant: &ResourceAccount, config: SchedulerConfig) -> Result<Self, String> {
         if tenant.level() != ResourceLevel::Tenant
             || !(1..=16).contains(&config.workers)
+            || !(1..=8).contains(&config.io_workers)
             || !(1..=MAX_ACTORS).contains(&config.capacity)
             || !(1..=MAX_REQUESTS).contains(&config.requests)
             || config.slice_steps == 0
@@ -278,7 +281,7 @@ impl Scheduler {
             || config.max_monitors == 0
         {
             return Err(format!(
-                "scheduler requires a tenant, 1..=16 workers, 1..={MAX_ACTORS} actor slots, 1..={MAX_REQUESTS} request slots, nonzero bounded slices, 0..=65536 yield/slice samples per worker and nonzero timer/monitor ceilings"
+                "scheduler requires a tenant, 1..=16 workers, 1..=8 I/O workers, 1..={MAX_ACTORS} actor slots, 1..={MAX_REQUESTS} request slots, nonzero bounded slices, 0..=65536 yield/slice samples per worker and nonzero timer/monitor ceilings"
             ));
         }
         let bytes = std::mem::size_of::<Shared>()
@@ -317,6 +320,9 @@ impl Scheduler {
                 + 65536
                 + config.capacity.min(MAX_SUSPENDED_PER_WORKER)
                     * std::mem::size_of::<Option<run::Running>>());
+        let network_pools = usize::from(config.drivers.network.is_some())
+            + usize::from(config.drivers.inbound.is_some());
+        let thread_bytes = thread_bytes + network_pools * (config.io_workers - 1) * THREAD_STACK;
         let threads_charge = tenant.reserve(Resources {
             bytes: thread_bytes as u64,
             ..Resources::default()
@@ -416,7 +422,7 @@ impl Scheduler {
             fault_log: crate::telemetry::FaultLog::default(),
             queue_gauge,
             mailbox_shared,
-            latency: crate::latency::SchedulerLatency::new(config.workers),
+            latency: crate::latency::SchedulerLatency::default(),
             handler_latency: handler_latency::HandlerLatency::new(config.workers),
             host_capabilities: config
                 .drivers
@@ -424,6 +430,7 @@ impl Scheduler {
                 .map_or_else(crate::HostCapabilityRegistry::new, |create| create()),
             async_driver: crate::async_driver::AsyncDriver::configured(
                 crate::AsyncDriverConfig {
+                    io_workers: config.io_workers,
                     inbound_max_sockets: config.inbound_max_sockets,
                     ..crate::AsyncDriverConfig::default()
                 },
