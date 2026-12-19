@@ -1,6 +1,8 @@
 use crate::sra_alias::{compute_alias_classes, resolve};
 use wings_ir::{Function, Operation, RootPlan, operands};
 
+mod bytes;
+
 /// Intraprocedural record forwarding and non-escaping record scalar replacement.
 ///
 /// Because all business values in Wings are immutable and IR registers are in
@@ -171,11 +173,21 @@ impl RecordAnalysis {
                         }
                         Operation::StringLen(value) => HeapReadKey::StringLen(register(value)),
                         Operation::IsEmptyInts(value) => HeapReadKey::IsEmptyInts(register(value)),
-                        Operation::ByteAt(value, offset) => {
-                            HeapReadKey::ByteAt(register(value), register(offset))
-                        }
-                        Operation::ReadI64Be(value, offset) => {
-                            HeapReadKey::ReadI64Be(register(value), register(offset))
+                        Operation::ByteAt(value, offset) | Operation::ReadI64Be(value, offset) => {
+                            let source = register(value);
+                            let offset = register(offset);
+                            let word = matches!(instruction.operation, Operation::ReadI64Be(..));
+                            if let Some(data) =
+                                bytes::read_back(function, &forwarded, source, offset, word)
+                            {
+                                forwarded[index] = Some(data);
+                                continue;
+                            }
+                            if word {
+                                HeapReadKey::ReadI64Be(source, offset)
+                            } else {
+                                HeapReadKey::ByteAt(source, offset)
+                            }
                         }
                         Operation::MapLen(map) => HeapReadKey::MapLen(register(map)),
                         Operation::MapContains(map, key) => {

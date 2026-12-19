@@ -1,7 +1,5 @@
 use super::*;
-use crate::emit::{
-    BudgetVars, ScalarParams, ShadowRoots, emit_pure_scalar, is_pure_scalar, poll_control,
-};
+use crate::emit::{BudgetVars, ShadowRoots, emit_pure_scalar, is_pure_scalar, poll_control};
 use crate::sra::RecordAnalysis;
 
 pub(super) struct SuperblockResult {
@@ -74,6 +72,7 @@ pub(super) fn try_emit_superblock(
         exit,
         roots,
         &plan.at[index],
+        *published_roots,
         registers,
         total_steps as i64,
     );
@@ -91,16 +90,7 @@ pub(super) fn try_emit_superblock(
             emit_pure_scalar(
                 builder,
                 &function.instructions[current].operation,
-                match kind {
-                    BodyKind::Handler
-                    | BodyKind::LeafHandler
-                    | BodyKind::InlineLeafHandler { .. } => ScalarParams::Handler {
-                        state: parameters[0],
-                        inline_args: [parameters[1], parameters[2], parameters[3]],
-                        args_ptr: parameters[4],
-                    },
-                    BodyKind::Procedure { .. } => ScalarParams::Procedure(parameters),
-                },
+                frame::scalar_params(kind, parameters),
                 registers,
                 register_types,
                 exit,

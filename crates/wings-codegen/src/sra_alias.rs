@@ -26,7 +26,12 @@ fn union_slice(
     let len = parent.len();
     for (slot, &input) in values.iter().enumerate().take(limit) {
         if base + slot < len && input < len {
-            uf_union(parent, base + slot, resolve(forwarded, input));
+            let source = if forwarded.is_empty() {
+                input
+            } else {
+                resolve(forwarded, input)
+            };
+            uf_union(parent, base + slot, source);
         }
     }
 }

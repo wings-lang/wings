@@ -30,6 +30,80 @@ def verify_scalar_gc(compiler, vm, parent):
             raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
 
 
+def verify_value_flow(compiler, vm, parent):
+    source = parent / "value-flow.wings"
+    source.write_text('''
+actor Flow {
+    struct Pair { value: int, extra: int }
+    state count = 0
+    fn read(pair: Pair, width: int) -> int {
+        var cursor = 0
+        while cursor < width { cursor += 1 }
+        if width == 1 { pair.value + cursor } else { pair.value + 9 }
+    }
+    fn first(data: bytes, offset: int) -> int {
+        var cursor = 0
+        while cursor < offset { cursor += 1 }
+        data.at(offset) + cursor
+    }
+    on check(flag: bool, divisor: int) -> int {
+        let pair = if flag { Pair(10, 1 / divisor) } else { Pair(20, 0) }
+        let value = read(Pair(pair.value, 42), 1)
+        let data = bytes::fill(16, 7)
+        let original = first(data, 0)
+        let next = data.set_i64(0, value)
+        gc()
+        data.at(0) + original + next.i64_at(0)
+    }
+    on frame(size: int) -> int {
+        let data = bytes::fill(size, 1)
+        if data.len() >= 9 { data.at(0) + data.i64_at(1) } else { -1 }
+    }
+    on wrong_buffer(size: int) -> int {
+        let checked = bytes::fill(size, 1)
+        let other = bytes::fill(8, 1)
+        if checked.len() >= 9 { other.i64_at(1) } else { 0 }
+    }
+}
+''')
+    artifact = parent / "value-flow"
+    aot.command([compiler, "build", source, "-o", artifact])
+    messages = '{"message":"check","args":[true,1]}\n{"message":"check","args":[false,0]}\n'
+    messages += '{"message":"frame","args":[8]}\n{"message":"frame","args":[9]}\n'
+    for mode in ("run", "serve"):
+        result = aot.command([vm, mode, "--trusted", artifact], messages)
+        expected = [25, 35, -1, 1 + int.from_bytes(b'\x01' * 8, 'big')]
+        if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for value in expected]:
+            raise ValueError(f"value flow replies differ in {mode}: {result.stdout}")
+    failure = aot.command([vm, "run", "--trusted", artifact], '{"message":"check","args":[true,0]}\n', 1)
+    if failure.stdout or "division by zero" not in failure.stderr:
+        raise ValueError(f"unused field evaluation changed: {failure}")
+    failure = aot.command([vm, "run", "--trusted", artifact], '{"message":"wrong_buffer","args":[9]}\n', 1)
+    if failure.stdout or "invalid byte buffer" not in failure.stderr:
+        raise ValueError(f"unrelated guard suppressed a bounds error: {failure}")
+    source.write_text('''
+actor Owned {
+    state data = bytes::fill(4096, 0)
+    fn read(input: bytes, offset: int) -> int {
+        var cursor = 0
+        while cursor < offset { cursor += 1 }
+        input.at(offset) + cursor
+    }
+    on update -> int {
+        let value = read(data, 0)
+        data = data.set(0, value + 1)
+        data.at(0)
+    }
+}
+''')
+    owned = parent / "owned"
+    aot.command([compiler, "build", source, "-o", owned])
+    result = aot.command([vm, "run", "--trusted", owned, "--heap-records", "1"],
+                         '{"message":"update","args":[]}\n' * 2)
+    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 1}, {"reply": 2}]:
+        raise ValueError(f"read-only call prevented state reuse: {result.stdout}")
+
+
 def verify_list_cursor(compiler, vm, parent):
     source = parent / "list-cursor.wings"
     source.write_text('''
@@ -364,6 +438,7 @@ def main():
         if [json.loads(line) for line in result.stdout.splitlines()] != expected:
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, vm, parent)
+        verify_value_flow(compiler, vm, parent)
         verify_list_cursor(compiler, vm, parent)
         verify_packed_values(compiler, vm, parent)
         verify_native(compiler, vm, parent)

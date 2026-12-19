@@ -14,6 +14,18 @@ The compiler prepares each actor once, including bounded leaf inlining, constant
 
 Conditional branches with exactly one cold successor carry LLVM branch weights. In bodies without shadow roots, a loop header with 1–15 pure scalar condition instructions can charge its steps on entry and at each backedge, including `continue`. This removes a redundant poll while preserving the backedge check, the total step charge and the order of arithmetic faults.
 
+## Value flow across calls and branches
+
+After inlining, the compiler checks all remaining calls to each private procedure, including calls from the initializer. If every caller supplies the same scalar constant, the compiler folds it into the procedure. If every caller constructs a record and the procedure reads only one scalar field, the call can pass that field directly. The same projection applies when both arms of a conditional construct records and only one scalar field is read after the merge. Other uses keep the original record alive. Evaluating a discarded field can still fail.
+
+The compiler visits callees before callers to summarize possible allocation, collection, suspension, failure and external effects. It reuses this order to compute direct-call costs on each stack-frame pass. Recursive components and unknown calls retain conservative defaults. These summaries describe the body; every managed call still checks its execution budget, cancellation, preemption and stack bounds.
+
+Non-tail calls can borrow `bytes` and `str` for length or byte reads, including through proven helpers. Branch and loop aliases must all be read-only. Record and list reads also require proof that the callee cannot reuse the slot. Returning or storing the input prevents borrowing. The VM still checks ownership before an in-place update.
+
+A non-tail call and its preceding poll share one publication of the same live roots. Slow safepoints reuse the unchanged prefix of already published GC roots; control-flow joins invalidate this information.
+
+Constant reads of byte literals fold only within bounds. In the true arm of a length check such as `if data.len() >= 9`, `data.i64_at(1)` needs no second range check. This requires the same buffer, a constant nonnegative offset and a proof covering the entire read. A read following a checked write can reuse its input when the buffer version, offset and width match. The write still validates its arguments.
+
 ## Artifact Verification & Loader Boundaries
 - `build` emits `manifest.json` plus a host-native relocatable object (`program.o`); `build-app` emits `bundle.json` and one `program.o` with actor-specific symbols. Neither directory build needs a linker or `dlopen`. Codegen uses the LLVM `generic` CPU without host-specific feature flags; CPU feature portability therefore follows the recorded OS/architecture triple, subject separately to ABI and manifest compatibility checks.
 - [Standalone builds](../applications/build.md) link the VM runtime archive with a read-only copy of the bundle manifest and object. At startup the runtime reads these bytes directly and uses the same resource reservations, ABI checks and managed object loader as directory builds.

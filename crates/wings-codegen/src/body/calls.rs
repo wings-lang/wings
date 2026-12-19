@@ -209,6 +209,7 @@ pub(super) fn emit_call_op(
     function: &Function,
     callees: &[FuncRef],
     callee_idx: usize,
+    borrowed: u64,
     arguments: &[usize],
     registers: &[Value],
     exit: Block,
@@ -253,8 +254,8 @@ pub(super) fn emit_call_op(
         *block_terminated = true;
         context_ptr
     } else {
-        for &arg_reg in arguments {
-            if function.instructions[arg_reg].ty.is_reference() {
+        for (position, &arg_reg) in arguments.iter().enumerate() {
+            if function.instructions[arg_reg].ty.is_reference() && borrowed & (1 << position) == 0 {
                 crate::emit_heap_reuse::emit_pin_shared_ref(
                     builder,
                     pointer_type,

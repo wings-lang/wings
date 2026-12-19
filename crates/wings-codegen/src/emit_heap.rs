@@ -203,6 +203,7 @@ pub(super) fn emit_heap_op(
                 registers[value],
                 index_val,
                 width,
+                crate::value_flow::guarded_read(function, index),
                 |builder| {
                     let zero = builder.ins().iconst(types::I64, 0);
                     builder

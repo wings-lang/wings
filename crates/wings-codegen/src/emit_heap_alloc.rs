@@ -336,6 +336,7 @@ pub(super) fn emit_inline_bytes_read(
     reference: Value,
     index: Option<Value>,
     width: usize,
+    guarded: bool,
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
     let slow_block = builder.create_block();
@@ -371,27 +372,29 @@ pub(super) fn emit_inline_bytes_read(
         builder.switch_to_block(done_block);
         return builder.block_params(done_block)[0];
     };
-    let bounds_ok = if width == 1 {
-        builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, index_val, data_len)
-    } else {
-        let min_len =
+    if !guarded {
+        let bounds_ok = if width == 1 {
             builder
                 .ins()
-                .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, data_len, width as i64);
-        let max_idx = builder.ins().iadd_imm(data_len, -(width as i64));
-        let in_range = builder
+                .icmp(IntCC::UnsignedLessThan, index_val, data_len)
+        } else {
+            let min_len =
+                builder
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, data_len, width as i64);
+            let max_idx = builder.ins().iadd_imm(data_len, -(width as i64));
+            let in_range = builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, index_val, max_idx);
+            builder.ins().band(min_len, in_range)
+        };
+        let fast_load = builder.create_block();
+        builder
             .ins()
-            .icmp(IntCC::UnsignedLessThanOrEqual, index_val, max_idx);
-        builder.ins().band(min_len, in_range)
-    };
-    let fast_load = builder.create_block();
-    builder
-        .ins()
-        .brif(bounds_ok, fast_load, &[], slow_block, &[]);
+            .brif(bounds_ok, fast_load, &[], slow_block, &[]);
 
-    builder.switch_to_block(fast_load);
+        builder.switch_to_block(fast_load);
+    }
     let data_ptr = builder.ins().load(
         pointer_type,
         MemFlags::new(),
