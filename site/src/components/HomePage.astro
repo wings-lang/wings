@@ -5,6 +5,7 @@ import ArrowRight from '@lucide/astro/icons/arrow-right';
 import Terminal from '@lucide/astro/icons/terminal';
 import CodeXml from '@lucide/astro/icons/code-xml';
 import BaseLayout from '../layouts/BaseLayout.astro';
+import BenchmarkResults from './BenchmarkResults.astro';
 import MessagePaths from './MessagePaths.astro';
 import { type Locale, localePath } from '../lib/docs';
 import { version } from '../../package.json';
@@ -85,58 +86,7 @@ const guides = zh ? [
       <a href={doc('examples/rooms')}>Wings Rooms</a> · <a href={doc('examples/agent')}>AI Agent</a>
     </p>
   </section>
-  <section class="container home-section results">
-    <div class="results-head">
-      <h2>{zh ? '性能与内存评测' : 'Benchmarks & runtime comparison'}</h2>
-      <div class="results-tabs" role="tablist" aria-label={zh ? '评测视图' : 'Benchmark views'}>
-        <button role="tab" aria-selected="true" id="bench-tab-beam" aria-controls="bench-panel-beam" tabindex="0">{zh ? 'BEAM 配对 CI' : 'Paired vs BEAM'}</button>
-        <button role="tab" aria-selected="false" id="bench-tab-runtimes" aria-controls="bench-panel-runtimes" tabindex="-1">{zh ? '多运行时对比' : 'vs Bun · Go · Node'}</button>
-      </div>
-    </div>
-    <div role="tabpanel" id="bench-panel-beam" aria-labelledby="bench-tab-beam">
-      <p>Linux x86-64 · 2 vCPU · {zh ? '5 对有界 CI 测量' : '5 bounded CI pairs'} · <a href={doc('benchmarks/linux')}>#48770397166</a></p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>{zh ? '微基准' : 'Micro-workload'}</th><th>Wings</th><th>BEAM</th></tr></thead>
-          <tbody>
-            <tr><th>hot-queue · {zh ? '服务 p99' : 'Service p99'}</th><td>4.39 µs</td><td>9.73 µs</td></tr>
-            <tr><th>sparse-256 · {zh ? '万级 Actor 进程树峰值 PSS' : 'Peak tree PSS, 10k actors'}</th><td>41.11 MiB</td><td>96.68 MiB</td></tr>
-            <tr><th>fairness · {zh ? 'CPU 饱和吞吐 / 心跳 p99' : 'CPU rate / heartbeat p99'}</th><td>2,206.6/s · 250 µs</td><td>61.2/s · 640 µs</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>{zh ? '短窗口结果不能替代裸机长稳验证。共享 macOS 环境有尾延迟抖动，记录的 hot-queue 未通过门禁。' : 'Short runs do not replace bare-metal soaks. On the shared macOS runner, tail latency varied and hot-queue missed the gate.'}</p>
-    </div>
-    <div role="tabpanel" id="bench-panel-runtimes" aria-labelledby="bench-tab-runtimes" hidden>
-      <p>{zh ? 'Apple Silicon 本地回环探测 · 16 并发 HTTP/1.1 计数器（oha 3s）与 10 万实体 RSS' : 'Local Apple Silicon loopback probe · 16-conn HTTP/1.1 counter (oha 3s) & 100k-entity RSS'}</p>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>{zh ? '指标' : 'Metric'}</th>
-              <th>Wings</th>
-              <th>Bun</th>
-              <th>Go</th>
-              <th>Node.js</th>
-              <th>BEAM</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><th>{zh ? 'HTTP /inc 吞吐' : 'HTTP /inc throughput'}</th><td>155.9k/s</td><td>136.4k/s</td><td>112.0k/s</td><td>88.3k/s</td><td>69.7k/s</td></tr>
-            <tr><th>{zh ? 'HTTP p99 延迟' : 'HTTP p99 latency'}</th><td>0.239 ms</td><td>0.264 ms</td><td>0.701 ms</td><td>0.381 ms</td><td>0.459 ms</td></tr>
-            <tr><th>{zh ? 'HTTP 压测峰值 RSS' : 'HTTP peak RSS'}</th><td>3.38 MiB</td><td>43.25 MiB</td><td>23.17 MiB</td><td>96.58 MiB</td><td>163.59 MiB</td></tr>
-            <tr><th>{zh ? '10 万独立并发实体 RSS' : '100k isolated units RSS'}</th><td>55.5 MiB</td><td>—*</td><td>279.0 MiB</td><td>—*</td><td>310.8 MiB</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>{zh ? '* 单机探测非 CI 门禁。Node.js 与 Bun 无轻量级隔离执行单元，共享堆内 10 万普通 JS 对象 RSS 分别约 56.3 MiB / 23.6 MiB。' : '* Local probe, not a CI gate. Node.js and Bun lack lightweight isolated execution units; 100k plain JS objects in a shared heap take ~56.3 MiB / ~23.6 MiB RSS.'}</p>
-    </div>
-    <div class="references">
-      <a href={doc('benchmarks/comparison')}>{zh ? '多运行时对比' : 'Runtime comparison'} <ArrowRight size={15}/></a>
-      <a href={doc('benchmarks/method')}>{zh ? '评测方法' : 'Methodology'} <ArrowRight size={15}/></a>
-      <a href={doc('benchmarks/macos')}>{zh ? 'macOS 结果' : 'macOS results'} <ArrowRight size={15}/></a>
-    </div>
-  </section>
+  <BenchmarkResults locale={locale} />
 </BaseLayout>
 
 <script>

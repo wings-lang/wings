@@ -292,6 +292,15 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::ConcatStrings(left, right) => Operation::ConcatStrings(map[left], map[right]),
         Operation::EqualStrings(left, right) => Operation::EqualStrings(map[left], map[right]),
         Operation::StringLiteral(ref text) => Operation::StringLiteral(text.clone()),
+        Operation::PackBytes {
+            ref widths,
+            ref arguments,
+        } => Operation::PackBytes {
+            widths: widths.clone(),
+            arguments: remap_vec(arguments, map),
+        },
+        Operation::PackObject(ref arguments) => Operation::PackObject(remap_vec(arguments, map)),
+        Operation::JsonExtend(ref arguments) => Operation::JsonExtend(remap_vec(arguments, map)),
         Operation::FormatString {
             ref blob,
             ref pieces,
@@ -366,6 +375,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::JsonKind(v) => Operation::JsonKind(map[v]),
         Operation::JsonSet([v, k, item]) => Operation::JsonSet([map[v], map[k], map[item]]),
         Operation::JsonPush(v, item) => Operation::JsonPush(map[v], map[item]),
+        Operation::JsonItem(value, index) => Operation::JsonItem(map[value], map[index]),
         Operation::JsonKeys(v) => Operation::JsonKeys(map[v]),
         Operation::Call {
             function,

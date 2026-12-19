@@ -140,6 +140,7 @@ impl Resolver<'_> {
     fn ty(&self, ty: &mut TypeExpr) {
         match &mut ty.kind {
             TypeKind::Named(name) | TypeKind::ActorPid(name) => self.name(name),
+            TypeKind::Tuple(items) => items.iter_mut().for_each(|item| self.ty(item)),
             TypeKind::List(inner) | TypeKind::Reply(inner) | TypeKind::Optional(inner) => {
                 self.ty(inner)
             }
@@ -154,6 +155,11 @@ impl Resolver<'_> {
     fn pattern(&mut self, pattern: &mut MatchPattern) {
         match pattern {
             MatchPattern::Binding(name) => self.locals.push(name.text.clone()),
+            MatchPattern::Bytes(parts, _) => self.locals.extend(
+                parts
+                    .iter()
+                    .filter_map(|part| part.binding.as_ref().map(|name| name.text.clone())),
+            ),
             MatchPattern::ConsList { head, tail, .. } => {
                 self.pattern(head);
                 self.pattern(tail);

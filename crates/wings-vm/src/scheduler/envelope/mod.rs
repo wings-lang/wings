@@ -436,7 +436,12 @@ pub(super) fn validate_scalar(
     handler: &HandlerId,
     arguments: &[i64],
 ) -> Result<(), String> {
-    validate_scalar_module(actor.module(), actor.stopping, handler, arguments)
+    validate_scalar_module(
+        actor.module(),
+        actor.mailbox.is_stopping(),
+        handler,
+        arguments,
+    )
 }
 
 pub(super) fn validate(
@@ -462,7 +467,7 @@ pub(super) fn validate_checked(
     bytes: &BytePayload,
 ) -> Result<(), crate::VmError> {
     let schema = handler.schema();
-    if actor.stopping {
+    if actor.mailbox.is_stopping() {
         return Err(crate::VmError::StalePid);
     }
     if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner) || schema.is_system() != system {

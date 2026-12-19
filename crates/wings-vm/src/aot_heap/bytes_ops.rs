@@ -9,6 +9,40 @@ use super::AotHeap;
 use super::collect::collect_managed;
 use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
 
+pub(super) unsafe fn pack_call(
+    context: &mut ScalarContext,
+    operation: u32,
+    argument: u64,
+    output: *mut u64,
+) -> u32 {
+    if argument == 0 {
+        return STATUS_INVALID_CONTROL;
+    }
+    let scratch = argument as usize as *const u64;
+    let count = unsafe { *scratch } as usize;
+    if count > wings_abi::MAX_FORMAT_PIECES {
+        return STATUS_INVALID_CONTROL;
+    }
+    let result = if operation == wings_abi::HEAP_JSON_EXTEND {
+        let values = unsafe { std::slice::from_raw_parts(scratch.add(1), count) };
+        unsafe { super::json_ops::extend_array(context, values) }
+    } else {
+        let parts = unsafe { std::slice::from_raw_parts(scratch.add(1).cast::<[u64; 2]>(), count) };
+        if operation == wings_abi::HEAP_PACK_BYTES {
+            unsafe { pack_bytes(context, parts) }
+        } else {
+            unsafe { super::json_ops::pack_object(context, parts) }
+        }
+    };
+    match result {
+        Ok(value) => {
+            unsafe { *output = value };
+            wings_abi::STATUS_OK
+        }
+        Err(status) => status,
+    }
+}
+
 unsafe fn copy_bytes_range(
     context: &mut ScalarContext,
     pointer: *mut AotHeap,
@@ -56,6 +90,58 @@ unsafe fn commit_buffer(
         }
     }
     Err(STATUS_HEAP_EXHAUSTED)
+}
+
+pub(super) unsafe fn pack_bytes(
+    context: &mut ScalarContext,
+    parts: &[[u64; 2]],
+) -> Result<u64, u32> {
+    use wings_abi::{PACK_BYTES, PACK_I64_BE, PACK_U8};
+    let pointer = context.heap_data.cast::<AotHeap>();
+    let mut total = 0usize;
+    let heap = unsafe { heap_ref(pointer) };
+    for &[tag, value] in parts {
+        total += match tag {
+            PACK_U8 if value <= 255 => 1,
+            PACK_I64_BE => 8,
+            PACK_BYTES => {
+                let reference = heap
+                    .heap
+                    .import_reference(value)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                heap.heap
+                    .bytes(reference)
+                    .map_err(|_| STATUS_INVALID_ROOT)?
+                    .len()
+            }
+            _ => return Err(STATUS_INVALID_BYTES),
+        };
+        if total > crate::heap::MAX_BYTES {
+            return Err(STATUS_INVALID_BYTES);
+        }
+    }
+    let mut buffer = unsafe { acquire_managed_buffer(context, total) }?;
+    for &[tag, value] in parts {
+        match tag {
+            PACK_U8 => buffer.as_mut_vec().push(value as u8),
+            PACK_I64_BE => buffer.as_mut_vec().extend_from_slice(&value.to_be_bytes()),
+            PACK_BYTES => {
+                let heap = unsafe { heap_ref(pointer) };
+                let reference = heap
+                    .heap
+                    .import_reference(value)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                let length = heap
+                    .heap
+                    .bytes(reference)
+                    .map_err(|_| STATUS_INVALID_ROOT)?
+                    .len();
+                unsafe { copy_bytes_range(context, pointer, reference, 0, length, &mut buffer) }?;
+            }
+            _ => return Err(STATUS_INVALID_CONTROL),
+        }
+    }
+    unsafe { commit_buffer(context, pointer, buffer) }
 }
 
 pub(super) unsafe fn bytes_slice_or_concat(

@@ -47,6 +47,8 @@ order: 6
 
 ## 其他工程里程碑
 
-- **M1–M2**：语言与运行时重构已完成：跨文件 `pub`/`import` 模块、顶层 `const`/`type` 别名与 `fn`/`pub fn`、代数枚举 `enum`、统一模式树（`match` / `if let` / `let ... else`、递归列表/或模式/守卫）、`return`/`break`/`continue`、`on down` 与 `req?` 回调上下文、参数化 `spawn Actor(args...)`、跨 Actor 泛型列表 `[T]`、声明式 `supervisor` 监督树、Actor 内持久化 `map<K, V>`、`bytes` 切片拼接与位运算均已落地；后续继续推进独占裸金属主机 30s/60s 长稳基准回归及暂缓语法糖（元组、`protocol`、原始字符串）。
+- **M1–M2**：已支持模块、函数、枚举、模式匹配、循环、监督树和持久化集合。语言还支持[元组与记录解构](language/records.md)、[字节帧](language/collections.md)、原始字符串、JSON 字面量和可空访问。
+- 文件内泛型函数和枚举支持显式类型参数与 `protocol` 字段约束，见[函数](language/functions.md)。
+- **TODO**：独占裸金属主机 30s/60s 长稳基准。
 - **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-vm serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 176 B、`ActorExecState` owner 改 `u8`、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与[空闲分块回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开 VM 级互斥锁。后续：`AotHeap` / `RecordHeap` / `ShadowRoots` 面向 `288 B` 有堆 Actor 目标的结构性压缩，以及与 BEAM 配对的 `million-idle` 基准。
 - **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新、Linux AArch64 支持与外部插件子进程池。

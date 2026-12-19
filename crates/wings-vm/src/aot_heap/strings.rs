@@ -333,7 +333,6 @@ pub(super) unsafe fn string_literal(
     if arguments[0] == 0 {
         return Err(wings_abi::STATUS_INVALID_STRING);
     }
-    let pointer = context.heap_data.cast::<AotHeap>();
     let mut buffer = unsafe { acquire_managed_buffer(context, length) }?;
     let mut offset = 0;
     let mut char_len = 0usize;
@@ -350,6 +349,15 @@ pub(super) unsafe fn string_literal(
         char_len += chars;
         offset += valid.len();
     }
+    unsafe { commit_string(context, buffer, char_len) }
+}
+
+pub(super) unsafe fn commit_string(
+    context: &mut ScalarContext,
+    buffer: crate::heap::ByteBuffer,
+    char_len: usize,
+) -> Result<u64, u32> {
+    let pointer = context.heap_data.cast::<AotHeap>();
     let mut buffer = Some(buffer);
     for attempt in 0..2 {
         let mut cursor = 0;

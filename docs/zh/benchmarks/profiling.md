@@ -4,6 +4,21 @@ order: 5
 
 # 性能分析工具
 
+## Wings 读写微基准
+
+共享 Apple M3 Pro，两个常驻的 release VM 通过标准输入输出接收相同请求。基线为未启用这组优化的 Wings，优化版使用 Map 读取与遍历优化、JSON 访问索引和连续拼接或追加融合。耗时包含标准输入输出和消息调度，单位为每请求微秒。
+
+| 操作 | 基线 (µs) | 优化版 (µs) | 加速比 |
+|---|---:|---:|---:|
+| Map 整数键命中（带默认值） | 15.782 | 10.216 | 1.54× |
+| Map 全量遍历 | 10.028 | 9.406 | 1.07× |
+| JSON 重复读取末字段 | 362.449 | 79.275 | 4.45× |
+| JSON 数组顺序读取 | 78.461 | 29.615 | 2.65× |
+| 拼接 8 段 256 B 字节串 | 48.167 | 19.661 | 2.48× |
+| JSON 数组追加 8 个整数 | 110.850 | 40.371 | 2.56× |
+
+前四项使用 128 个元素，每次请求读取 128 次或完整遍历一次。后两项每次请求重复 32 组。每项每台 VM 预热 24 次，再交替先后顺序测 11 对，每轮 128 个请求，逐条校验回复。各列分别取中位数，加速比按每对的基线耗时除以优化版耗时计算。
+
 ## 吞吐测试模式
 
 用同一计数器产物运行 `scheduler_throughput [--observe-locks] --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`。比较不同 worker 数量时固定生产线程数 `PRODUCERS`，并保持 `ACTORS × PER_ACTOR` 小于 `2^22`。传入 `--observe-locks` 会附加各 worker 的互斥锁各阶段等待/持有统计、worker 线程 CPU 以及 `FastSlot`/邮箱自旋竞争统计。单向 `set` 的吞吐计时持续到最后一批 `get` 回复到达，探针还会核对消息完成数与资源退账。
@@ -16,21 +31,22 @@ order: 5
 
 ## 混合负载下的 worker 数量
 
-Apple M3 Pro，release，4 个生产线程，`mixed` 模式。每轮发送 512,000 条 `set`，每组 15 轮，表中为 9 组的中位数。吞吐含排空时间，心跳只在发送期间采样。
+Apple M3 Pro，共享桌面环境，release，4 个生产线程，`mixed` 模式。每轮发送 512,000 条 `set`，每组 15 轮，表中为 9 组的中位数。吞吐含排空时间，心跳只在发送期间采样。
 
 | Actor 数 | worker 数 | 吞吐（百万条/秒） | 心跳 p99（µs） | 迁移次数 |
 |---:|---:|---:|---:|---:|
-| 64 | 1 | 13.86 | 37.0 | 0 |
-| 64 | 2 | 22.07 | 19.8 | 57 |
-| 64 | 4 | 25.70 | 17.0 | 47 |
-| 64 | 8 | 25.87 | 20.4 | 47 |
-| 256 | 4 | 27.89 | 16.4 | 2,554 |
-| 256 | 8 | 24.12 | 25.3 | 269 |
+| 64 | 1 | 13.62 | 42.7 | 0 |
+| 64 | 2 | 20.60 | 20.9 | 53 |
+| 64 | 4 | 23.84 | 19.1 | 47 |
+| 64 | 8 | 24.30 | 22.5 | 47 |
+| 256 | 4 | 28.70 | 16.9 | 2,372 |
+| 256 | 8 | 25.00 | 25.5 | 267 |
 
 64 个 Actor 时每个发送 8,000 条，256 个时改为 2,000 条。4 个 worker、4 个生产线程共用一个邮箱时，`shared` 吞吐为 1,428 万条/秒。另开 `--observe-locks` 单轮测量 101 次，队尾预留发生争用的次数、生产线程累计等待和每轮最长等待的中位数分别为 13,775 次、116.7 ms 和 192.5 µs。各线程的等待时间可以重叠。
 
 ```bash
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
 ```

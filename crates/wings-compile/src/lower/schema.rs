@@ -458,6 +458,32 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
     Ok(out)
 }
 
+pub(super) fn tuple_schema(
+    types: &[ValueType],
+    records: &mut Vec<wings_abi::RecordSchema>,
+) -> Result<u16, String> {
+    let name = format!(
+        "$Tuple${}",
+        types
+            .iter()
+            .copied()
+            .map(value_type_key)
+            .collect::<Vec<_>>()
+            .join("$")
+    );
+    if let Some(index) = records.iter().position(|record| record.name == name) {
+        return Ok(index as u16);
+    }
+    let schema = u16::try_from(records.len()).map_err(|_| "too many tuple schemas")?;
+    let fields = types
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| (format!("${}_{index}", types.len()), *ty))
+        .collect();
+    records.push(wings_abi::RecordSchema { name, fields });
+    Ok(schema)
+}
+
 pub(super) fn sema_type_to_value_type_mut(
     ty: &Type,
     records: &mut Vec<wings_abi::RecordSchema>,
@@ -469,6 +495,13 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::Float => Ok(ValueType::Float),
         Type::Bool => Ok(ValueType::Bool),
         Type::Unit => Ok(ValueType::Unit),
+        Type::Tuple(items) => {
+            let types = items
+                .iter()
+                .map(|item| sema_type_to_value_type_mut(item, records, list_schemas, opt_schemas))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ValueType::RecordRef(tuple_schema(&types, records)?))
+        }
         Type::EmptyList => Ok(ValueType::ListRef),
         Type::EmptyMap | Type::Map(_, _) => Ok(ValueType::MapRef),
         Type::List(inner) => {

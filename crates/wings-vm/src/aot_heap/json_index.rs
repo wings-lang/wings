@@ -21,7 +21,7 @@ impl<'a> JsonWork<'a> {
 
     #[inline]
     pub(super) fn scan(&mut self, offset: usize) -> Option<()> {
-        if offset >= self.next_poll {
+        if offset >= self.next_poll || offset.saturating_add(256) < self.next_poll {
             self.checkpoint().ok()?;
             self.next_poll = offset + 256;
         }

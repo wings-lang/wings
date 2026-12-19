@@ -82,6 +82,7 @@ impl Checker {
                             matches!(
                                 ty,
                                 Type::Struct(_)
+                                    | Type::Tuple(_)
                                     | Type::Enum(_)
                                     | Type::ExitReason
                                     | Type::Reply(_)

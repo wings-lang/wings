@@ -62,6 +62,12 @@ pub enum Operation {
         arguments: Vec<Register>,
     },
     BytesLiteral(Vec<u8>),
+    PackBytes {
+        widths: Vec<u64>,
+        arguments: Vec<Register>,
+    },
+    PackObject(Vec<Register>),
+    JsonExtend(Vec<Register>),
     IntToString(Register),
     FloatToString(Register),
     BoolToString(Register),
@@ -160,6 +166,7 @@ pub enum Operation {
     JsonKind(Register),
     JsonSet([Register; 3]),
     JsonPush(Register, Register),
+    JsonItem(Register, Register),
     JsonKeys(Register),
     SendSelf {
         handler: usize,

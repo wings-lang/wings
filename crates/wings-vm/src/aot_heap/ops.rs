@@ -244,6 +244,12 @@ unsafe fn heap_call_inner(
     output: *mut u64,
 ) -> u32 {
     let pointer = context.heap_data.cast::<AotHeap>();
+    if matches!(
+        operation,
+        wings_abi::HEAP_PACK_BYTES | wings_abi::HEAP_PACK_OBJECT | wings_abi::HEAP_JSON_EXTEND
+    ) {
+        return unsafe { super::bytes_ops::pack_call(context, operation, argument, output) };
+    }
     if operation == wings_abi::HEAP_EQUAL_STRINGS {
         if argument == 0 {
             return STATUS_INVALID_ROOT;
@@ -465,7 +471,9 @@ unsafe fn heap_call_inner(
             Err(status) => status,
         };
     }
-    if (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation) {
+    if operation == wings_abi::HEAP_JSON_ITEM
+        || (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation)
+    {
         let arguments = if argument == 0 {
             [0, 0, 0]
         } else {

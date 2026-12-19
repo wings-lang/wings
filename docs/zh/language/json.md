@@ -18,10 +18,12 @@ if let config = json::parse(text) {
     let number = port.as_int() ?? 8080
   }
 }
-let payload = json::object().set("name", json::str("wings")).set("tags", json::array([json::str("vm")]))
+let payload = json { name: "wings", tags: ["vm"], extra: null }
 ```
 
 构造函数：`json::parse(text) -> json?`（非法输入返回 `null`）、`json::null()`、`json::bool(b)`、`json::int(i)`、`json::float(f)`（NaN 或无穷会触发故障）、`json::str(s)`、由 `[json]` 列表构造的 `json::array(items)`，以及 `json::object()`。
+
+对象字面量最多支持 16 个互不重复的标识符键。值可以是 `json`、`str`、`bool`、`int`、`float`、`null` 或由这些值组成的数组字面量。动态键使用 `.set()`。`for item in doc` 按顺序遍历数组中的 `json` 元素，其他类型不执行循环体。遍历对象时使用 `doc.keys()`。
 
 ## 读取与更新
 

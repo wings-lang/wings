@@ -6,6 +6,7 @@ pub use wings_syntax::ast::HandlerKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Tuple(Vec<Type>),
     Int,
     Float,
     Bool,
@@ -43,6 +44,7 @@ impl Type {
     pub fn contains_request_id(&self) -> bool {
         match self {
             Self::RequestId => true,
+            Self::Tuple(items) => items.iter().any(Self::contains_request_id),
             Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
                 inner.contains_request_id()
             }
@@ -59,6 +61,15 @@ impl std::fmt::Display for Type {
             Self::Float => formatter.write_str("float"),
             Self::Bool => formatter.write_str("bool"),
             Self::Unit => formatter.write_str("()"),
+            Self::Tuple(items) => write!(
+                formatter,
+                "({})",
+                items
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Self::List(inner) => write!(formatter, "[{inner}]"),
             Self::EmptyList => formatter.write_str("[]"),
             Self::Map(key, value) => write!(formatter, "map<{key}, {value}>"),
@@ -274,8 +285,18 @@ pub struct SupervisorSchema {
     pub children: Vec<SupervisorChildSchema>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct InstanceTypes {
+    pub optional_expr_types: HashMap<(SourceId, Span), Type>,
+    pub list_elem_types: HashMap<(SourceId, Span), Type>,
+    pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
+    pub reply_inner_types: HashMap<(SourceId, Span), Type>,
+    pub reply_expr_types: HashMap<(SourceId, Span), Type>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub instance_types: HashMap<String, InstanceTypes>,
     pub http_route: Option<String>,
     pub sources: crate::ProgramSources,
     pub actor_exports: Vec<(String, String)>,

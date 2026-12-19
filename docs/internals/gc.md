@@ -18,6 +18,8 @@ Managed heaps start at `min(capacity, 2)` slots and double up to their ceiling u
 
 ## Shared storage and reads
 
+Each actor can reuse one successful Map lookup for the same map and key. HAMT iteration reads up to 16 pairs per window. JSON arrays keep a forward cursor. A repeated lookup on a JSON object of at least 256 bytes and 8 fields can build a field-offset index. Windows and indexes reserve quota first; if denied, reads use individual lookups or a linear scan. GC and idle cleanup discard these caches. They are not GC roots.
+
 Messages and replies can share immutable `bytes` and `str` buffers of at least 256 B via `Arc<[u8]>`, including those nested in typed lists and records. Initial promotion can copy the buffer. Subsequent transfers reuse the backing and preserve validated UTF-8 `char_len`. Views and buffers with pending undo entries use the copy path. Sharing does not discount logical payload bytes.
 
 When a message has one list argument, exporting a linked `[int]` with at least four elements can promote it to a shared immutable slice. Repeated sends reuse the backing bytes. A `for` loop keeps the slice rooted and advances an integer index without allocating a tail per item. Explicitly taking a nonempty tail still allocates a managed slot referencing the owner. See [transfer benchmarks](../benchmarks/memory.md).

@@ -8,7 +8,7 @@ order: 5
 
 ## Application boundaries
 
-- Maps stay within one actor. Tuples, `protocol` and raw string literals are deferred.
+- Maps stay within one actor, including maps nested inside tuples. Tuple arity is 2–8. Generic templates are file-local. `protocol` checks record fields, not methods. Local closures cannot escape or cross actor boundaries.
 - A supervisor restarts an instance, not its data. The default HTTP health endpoint is not a readiness check.
 - `hostcall` runs on a worker. Keep blocking I/O outside it.
 

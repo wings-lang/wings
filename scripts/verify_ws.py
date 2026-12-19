@@ -259,12 +259,11 @@ def run_protocol_checks(proc, port, shards):
 
         # Coalesced arrival: pack 4 WS frames into one TCP sendall().
         batch = [b"coalesced-1", b"coalesced-2", b"coalesced-3", b"coalesced-4"]
-        s.sendall(b"".join(encode_client_text_frame(m) for m in batch))
+        s.sendall(b"".join(encode_client_text_frame(m) for m in batch) + encode_client_close_frame())
         for expected in batch:
             assert recv_server_text_frame(s) == expected
 
         # Graceful close frame.
-        s.sendall(encode_client_close_frame())
         close_hdr = recv_exact(s, 2)
         assert close_hdr[0] == 0x88, close_hdr
 

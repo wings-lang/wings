@@ -43,14 +43,14 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let end = self
             .expect(TokenKind::RightBrace, "expected '}' after struct literal")
             .end;
-        Expr {
-            kind: ExprKind::StructInit { name, base, fields },
-            span: Span::new(start, end),
-        }
+        self.finish_object(name, base, fields, Span::new(start, end))
     }
 
     fn list_literal(&mut self, start: usize) -> Expr {
         self.bump();
+        if self.at(TokenKind::For) {
+            return self.comprehension(start);
+        }
         let mut elements = Vec::new();
         let mut tail = None;
         while !self.at(TokenKind::RightBracket) && !self.boundary() {
@@ -165,9 +165,14 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         bracket_depth: 0,
                         pending_gt: None,
                         type_angle_depth: 0,
+                        generic: std::mem::take(&mut self.generic),
+                        lifted: std::mem::take(&mut self.lifted),
+                        result: self.result.clone(),
                         diagnostics: Vec::new(),
                     };
                     let expr = sub.expression(0, true, true);
+                    self.generic = std::mem::take(&mut sub.generic);
+                    self.lifted = std::mem::take(&mut sub.lifted);
                     if !sub.at(TokenKind::Eof) {
                         sub.error_at("unexpected tokens after interpolated expression", hole_span);
                     }
@@ -287,6 +292,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             TokenKind::Match => return self.match_expr(start),
             TokenKind::LeftBracket => return self.list_literal(start),
             TokenKind::HashLeftBrace => return self.map_literal(start),
+            TokenKind::LessLess => return self.binary_literal(),
             TokenKind::SelfKw => {
                 self.bump();
                 ExprKind::SelfPid
@@ -414,7 +420,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 }
             }
             TokenKind::Identifier => {
-                let callee = self.name();
+                let callee = self.applied_name();
                 if self.at(TokenKind::ColonColon) && !self.line_break() {
                     self.bump();
                     // `null` is a hard keyword everywhere else but names the
@@ -495,37 +501,23 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     }
                     let (arguments, close) = self.arguments();
                     span = Span::new(start, close.end);
-                    ExprKind::Call { callee, arguments }
+                    self.local_call(callee, arguments)
                 } else if allow_struct_init
                     && self.at(TokenKind::LeftBrace)
                     && !self.line_break()
-                    && callee
-                        .text
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_uppercase)
+                    && (callee.text == "json"
+                        || callee
+                            .text
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_uppercase))
                 {
                     return self.struct_init(start, callee);
                 } else {
                     ExprKind::Name(callee)
                 }
             }
-            TokenKind::LeftParen => {
-                self.bump();
-                if self.at(TokenKind::RightParen) {
-                    span = Span::new(start, self.bump().end);
-                    ExprKind::Unit
-                } else {
-                    let value = self.expression(0, true, true);
-                    let end = self
-                        .expect(TokenKind::RightParen, "expected ')' after expression")
-                        .end;
-                    return Expr {
-                        span: Span::new(start, end),
-                        ..value
-                    };
-                }
-            }
+            TokenKind::LeftParen => return self.parenthesized(),
             _ => {
                 self.error("expected an expression");
                 if !self.boundary()

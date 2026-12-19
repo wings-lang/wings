@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::json;
 use wings_vm::{
     IngressRequest, RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler,
-    SchedulerConfig, WingsAllocator, global_allocator_stats,
+    SchedulerConfig, WingsAllocator, global_allocator_stats, sample_process_memory,
 };
 
 #[global_allocator]
@@ -65,6 +65,7 @@ fn run(directory: &Path, count: usize, rounds: usize) -> Result<(), String> {
     let heap_actor_bytes = global_allocator_stats()
         .usable_bytes
         .saturating_sub(heap_empty);
+    let created_rss = sample_process_memory().map(|memory| memory.resident_bytes);
     let baseline = vm.used();
     if handle.spawn(&module, limits()).is_ok() || vm.used() != baseline {
         return Err("sparse scheduler full table admission mismatch".into());
@@ -168,6 +169,7 @@ fn run(directory: &Path, count: usize, rounds: usize) -> Result<(), String> {
         "empty_bytes": empty_bytes, "populated_bytes": populated_bytes,
         "metric": "logical_reservation_not_rss", "resources_released": true,
         "heap_bytes_per_actor": heap_actor_bytes / count as u64,
+        "created_rss_bytes": created_rss,
         "activation_rounds": rounds, "activated_heap_bytes_per_actor": activated_heap,
         "spawn_ns_per_actor": spawn_ns / count as u64,
         "peak_heap_bytes": global_allocator_stats().peak_usable_bytes})

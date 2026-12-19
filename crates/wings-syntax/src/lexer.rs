@@ -216,6 +216,26 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 offset += next.len_utf8();
             }
             TokenKind::Whitespace
+        } else if character == 'r' && text[offset..].trim_start_matches('#').starts_with('"') {
+            let hashes = bytes[offset..]
+                .iter()
+                .take_while(|&&byte| byte == b'#')
+                .count();
+            offset += hashes + 1;
+            let end = text[offset..].match_indices('"').find_map(|(index, _)| {
+                let end = offset + index + 1;
+                (bytes.get(end..end + hashes) == Some(&bytes[start + 1..start + 1 + hashes]))
+                    .then_some(end + hashes)
+            });
+            offset = end.unwrap_or(text.len());
+            if end.is_none() && diagnostics.len() < MAX_DIAGNOSTICS {
+                diagnostics.push(Diagnostic::error(
+                    "S005",
+                    "unterminated raw string literal",
+                    Span::new(start, offset),
+                ));
+            }
+            TokenKind::String
         } else if character == '"' {
             let (end, closed) = scan_string_body(text, offset, false);
             offset = end;

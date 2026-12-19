@@ -82,11 +82,10 @@ impl std::ops::Deref for ActorMailbox {
 
 pub(super) struct Actor {
     pub(super) mailbox: ActorMailbox,
-    pub(super) stopping: bool,
 }
 
-const _: () = assert!(std::mem::size_of::<Actor>() <= 16);
-const _: () = assert!(std::mem::size_of::<Slot>() <= 24);
+const _: () = assert!(std::mem::size_of::<Actor>() <= 8);
+const _: () = assert!(std::mem::size_of::<Slot>() <= 16);
 
 impl Actor {
     #[inline]

@@ -43,6 +43,18 @@ pub(crate) struct SourceContext {
 }
 
 impl Checker {
+    pub(super) fn swap_types(&mut self, types: &mut super::model::InstanceTypes) {
+        use std::mem::swap;
+        swap(
+            &mut self.optional_expr_types,
+            &mut types.optional_expr_types,
+        );
+        swap(&mut self.list_elem_types, &mut types.list_elem_types);
+        swap(&mut self.map_types, &mut types.map_types);
+        swap(&mut self.reply_inner_types, &mut types.reply_inner_types);
+        swap(&mut self.reply_expr_types, &mut types.reply_expr_types);
+    }
+
     pub(super) fn source_id(&self) -> SourceId {
         self.current_source.unwrap_or(SourceId(0))
     }

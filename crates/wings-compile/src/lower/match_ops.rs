@@ -251,6 +251,7 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         match pattern {
             MatchPattern::Wildcard(_) => self.push(ValueType::Bool, Operation::Constant(1)),
+            MatchPattern::Bytes(parts, _) => self.test_bytes(scrutinee, parts),
             MatchPattern::Binding(_) => {
                 // A top-level binding pattern is a non-null presence test for
                 // nullable scrutinees (T?); for every other type it is
@@ -508,6 +509,7 @@ impl Lowerer<'_> {
             | MatchPattern::Boolean(_, _)
             | MatchPattern::String(_, _)
             | MatchPattern::EmptyList(_) => Ok(()),
+            MatchPattern::Bytes(parts, _) => self.bind_bytes(scrutinee, parts, saved),
             MatchPattern::Binding(name) => {
                 if name.text != "_" && !name.text.is_empty() {
                     let bound = if is_top_level {

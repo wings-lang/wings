@@ -1,3 +1,9 @@
+struct PendingWrite {
+  head: bytes,
+  tail: bytes,
+  closing: bool
+}
+
 struct WsShardStats {
   open: int,
   echoed: int,
@@ -13,23 +19,24 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   state first_read_timeout_ms: int = 5000
   state handshaked: map<int, int> = #{}
   state recv_bufs: map<int, bytes> = #{}
+  state writes: map<int, PendingWrite> = #{}
   state totals = WsShardStats { open: 0, echoed: 0, disconnects: 0, backpressure: 0, errors: 0 }
 
   fn bind_payload(addr: str) -> bytes {
     let raw = addr.bytes()
-    bytes::fill(9, 0).set(0, 1).set_i64(1, raw.len()) + raw
+    <<1, raw.len():i64be, raw:bytes>>
   }
 
   fn handle_payload(op: int, h: int) -> bytes {
-    bytes::fill(9, 0).set(0, op).set_i64(1, h)
+    <<op, h:i64be>>
   }
 
   fn write_payload(h: int, data: bytes) -> bytes {
-    bytes::fill(9, 0).set(0, 4).set_i64(1, h) + data
+    <<4, h:i64be, data:bytes>>
   }
 
   fn subscribe_payload(h: int, handler: str) -> bytes {
-    bytes::fill(9, 0).set(0, 9).set_i64(1, h) + handler.bytes()
+    <<9, h:i64be, handler.bytes():bytes>>
   }
 
   fn add(prev: WsShardStats, echoed: int, closed: int, bp: int, errors: int) -> WsShardStats {
@@ -82,11 +89,9 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   fn encode_text_frame(payload: bytes) -> bytes {
     let n = payload.len()
     if n < 126 {
-      let hdr = bytes::fill(2, 0).set(0, 129).set(1, n)
-      hdr + payload
+      <<129, n, payload:bytes>>
     } else {
-      let hdr = bytes::fill(4, 0).set(0, 129).set(1, 126).set(2, (n >> 8) & 255).set(3, n & 255)
-      hdr + payload
+      <<129, 126, ((n >> 8) & 255), (n & 255), payload:bytes>>
     }
   }
 
@@ -105,6 +110,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       totals = add(totals, 0, 1, 0, 0)
     }
     recv_bufs = recv_bufs.remove(conn)
+    writes = writes.remove(conn)
     let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
   }
 
@@ -179,23 +185,25 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   }
 
   on on_ws_data(frame: bytes) {
-    if frame.len() < 9 {
-      return
-    }
-    let status = frame.at(0)
-    let conn = frame.i64_at(1)
+    let <<status, conn:i64be, chunk:bytes>> = frame else { return }
     if status != 0 {
       if handshaked.contains(conn) {
         handshaked = handshaked.remove(conn)
         totals = add(totals, 0, 1, 0, 0)
       }
       recv_bufs = recv_bufs.remove(conn)
+      writes = writes.remove(conn)
       return
     }
     if !handshaked.contains(conn) {
       return
     }
-    let chunk = frame.slice(9, frame.len() - 9)
+    let queued = writes.get(conn)
+    var queued_bytes = 0
+    if let pending = queued {
+      if pending.closing { return }
+      queued_bytes = pending.head.len() + pending.tail.len()
+    }
     var buf = chunk
     if let prev = recv_bufs.get(conn) {
       buf = prev + chunk
@@ -232,8 +240,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         break
       }
       if opcode == 8 {
-        let close_frame = bytes::fill(2, 0).set(0, 136).set(1, 0)
-        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies + close_frame), 5000, then: on_write_close(conn))
+        replies = replies + <<136, 0>>
         closed = true
         offset = offset + frame_len
         break
@@ -248,11 +255,21 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         break
       }
     }
+    if queued_bytes + replies.len() > 32768 {
+      totals = add(totals, 0, 0, 1, 0)
+      self.tell(drop_conn(conn))
+      return
+    }
     if echoed > 0 {
       totals = add(totals, echoed, 0, 0, 0)
     }
-    if !closed && replies.len() != 0 {
-      let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write(conn))
+    if replies.len() != 0 {
+      if let pending = queued {
+        writes = writes.set(conn, PendingWrite { tail: pending.tail + replies, closing: closed, ..pending })
+      } else {
+        writes = writes.set(conn, PendingWrite { head: replies, tail: b"", closing: closed })
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write(conn))
+      }
     }
     if closed || offset == buf.len() {
       recv_bufs = recv_bufs.remove(conn)
@@ -276,22 +293,45 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   }
 
   on reply on_write(id: req, conn: int, res: Reply<bytes>) {
+    let pending = writes.get(conn) else { return }
     match res {
       Reply::Ok(body) => {
         if body.len() >= 9 {
           let st = body.at(0)
           if st == 2 {
             totals = add(totals, 0, 0, 1, 0)
-          } else if st != 0 {
-            self.tell(drop_conn(conn))
+            let _ = hostcall_async("io.tcp.listen", handle_payload(5, conn), 5000, then: on_writable(conn))
+            return
+          }
+          if st == 0 {
+            if pending.tail.len() == 0 {
+              writes = writes.remove(conn)
+              if pending.closing { self.tell(drop_conn(conn)) }
+            } else {
+              writes = writes.set(conn, PendingWrite { head: pending.tail, tail: b"", ..pending })
+              let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.tail), 5000, then: on_write(conn))
+            }
+            return
           }
         }
+        self.tell(drop_conn(conn))
       },
       _ => {
         totals = add(totals, 0, 0, 0, 1)
         self.tell(drop_conn(conn))
       }
     }
+  }
+
+  on reply on_writable(id: req, conn: int, res: Reply<bytes>) {
+    let pending = writes.get(conn) else { return }
+    if let Reply::Ok(body) = res {
+      if body.len() >= 9 && body.at(0) == 0 {
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.head), 5000, then: on_write(conn))
+        return
+      }
+    }
+    self.tell(drop_conn(conn))
   }
 
   on reply on_write_close(id: req, conn: int, res: Reply<bytes>) {

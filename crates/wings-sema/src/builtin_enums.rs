@@ -36,6 +36,9 @@ pub(super) fn pattern_case<'pattern>(
 ) -> Option<PatternCase<'pattern>> {
     match pattern {
         MatchPattern::Wildcard(_) => Some(PatternCase::Fallback),
+        MatchPattern::Bytes(parts, _) => {
+            (parts.len() == 1 && parts[0].width == 0).then_some(PatternCase::Fallback)
+        }
         MatchPattern::Binding(_) => {
             if matches!(scrutinee_ty, Type::Optional(_)) {
                 Some(PatternCase::NonNull)
@@ -70,6 +73,7 @@ pub(super) fn pattern_case<'pattern>(
 /// nested arms that do not have a shallow `PatternCase`.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum PatternKey<'pattern> {
+    Bytes(Vec<(usize, Option<u8>)>),
     Wildcard,
     Null,
     Integer(i64),
@@ -91,6 +95,12 @@ pub(super) enum EnumArgsKey<'pattern> {
 pub(super) fn pattern_key(pattern: &MatchPattern) -> PatternKey<'_> {
     match pattern {
         MatchPattern::Wildcard(_) | MatchPattern::Binding(_) => PatternKey::Wildcard,
+        MatchPattern::Bytes(parts, _) => PatternKey::Bytes(
+            parts
+                .iter()
+                .map(|part| (part.width, part.literal))
+                .collect(),
+        ),
         MatchPattern::Null(_) => PatternKey::Null,
         MatchPattern::Integer(value, _) => PatternKey::Integer(*value),
         MatchPattern::Boolean(value, _) => PatternKey::Boolean(*value),

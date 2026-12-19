@@ -29,7 +29,7 @@ impl Shared {
             let Ok(actor) = state.actor(self.identity, pid) else {
                 return Err(wings_abi::STATUS_HOSTCALL_REJECTED);
             };
-            if actor.stopping {
+            if actor.mailbox.is_stopping() {
                 return Err(wings_abi::STATUS_CANCELLED);
             }
             let grant = state

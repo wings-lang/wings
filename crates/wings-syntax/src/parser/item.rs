@@ -101,6 +101,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     }
 
     pub(super) fn actor(&mut self) -> Actor {
+        let outer = std::mem::take(&mut self.lifted);
+        self.lifted.actor = true;
         let start = self.bump().start;
         let name = self.name();
         let parameters = self.parameter_list();
@@ -144,6 +146,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let end = self
             .expect(TokenKind::RightBrace, "expected '}' after actor")
             .end;
+        handlers.append(&mut self.lifted.handlers);
+        functions.append(&mut self.lifted.functions);
+        self.lifted = outer;
+        if functions.len() > 64 {
+            self.error_at("actor function count exceeds 64", name.span);
+        }
         Actor {
             is_pub: false,
             name,
@@ -166,7 +174,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     /// the matching `Box<TypeExpr>` drop depth — is capped at 16. Beyond the
     /// cap the remaining balanced brackets are consumed in one scan so the
     /// cascade does not re-report every unclosed level as a new statement.
-    fn parse_type_at(&mut self, depth: usize) -> TypeExpr {
+    pub(super) fn parse_type_at(&mut self, depth: usize) -> TypeExpr {
         let start = self.current().span.start;
         if depth >= MAX_TYPE_DEPTH {
             self.error("type nesting exceeds the 64-level frontend limit");
@@ -223,16 +231,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     span: Span::new(start, end),
                 }
             }
-            TokenKind::LeftParen => {
-                self.bump();
-                let end = self
-                    .expect(TokenKind::RightParen, "expected ')' for unit type '()'")
-                    .end;
-                TypeExpr {
-                    kind: TypeKind::Unit,
-                    span: Span::new(start, end),
-                }
-            }
+            TokenKind::LeftParen => self.tuple_type(depth),
             TokenKind::Identifier => {
                 let ident = self.name();
                 if ident.text == "pid" && self.at(TokenKind::Less) {
@@ -274,11 +273,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         span: Span::new(start, end),
                     }
                 } else {
-                    let span = ident.span;
-                    TypeExpr {
-                        kind: TypeKind::Named(ident),
-                        span,
-                    }
+                    self.applied_type(ident, depth)
                 }
             }
             _ => {
@@ -330,6 +325,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     pub(super) fn enum_decl(&mut self) -> EnumDecl {
         let start = self.bump().start;
         let name = self.name();
+        self.template_parameters();
         self.expect(TokenKind::LeftBrace, "expected '{' after enum name");
         let mut variants = Vec::new();
         while !self.at(TokenKind::RightBrace) && !self.boundary() {
@@ -493,7 +489,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         parameters
     }
 
-    fn callable_body(&mut self) -> Block {
+    pub(super) fn callable_body(&mut self) -> Block {
         if self.at(TokenKind::FatArrow) {
             let arrow = self.bump();
             self.expression_nodes = 0;
@@ -561,7 +557,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         } else {
             HandlerKind::Message
         });
-        let body = self.callable_body();
+        let body = self.typed_body(reply_type.as_ref());
         let span = Span::new(start, body.span.end);
         Handler {
             kind,
@@ -576,6 +572,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     pub(super) fn function(&mut self) -> Function {
         let start = self.bump().start;
         let name = self.name();
+        self.template_parameters();
         let parameters = self.parameter_list();
         if parameters.len() > 64 {
             self.error_at("function parameter count exceeds 64", name.span);
@@ -586,7 +583,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         } else {
             None
         };
-        let body = self.callable_body();
+        let body = self.typed_body(result.as_ref());
         let span = Span::new(start, body.span.end);
         Function {
             is_pub: false,

@@ -14,6 +14,7 @@ pub struct TypeExpr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeKind {
+    Tuple(Vec<TypeExpr>),
     Named(Name),
     Unit,
     List(Box<TypeExpr>),
@@ -289,7 +290,15 @@ pub enum EnumPatternArgs {
 }
 
 #[derive(Clone, Debug)]
+pub struct BytePattern {
+    pub width: usize,
+    pub binding: Option<Name>,
+    pub literal: Option<u8>,
+}
+
+#[derive(Clone, Debug)]
 pub enum MatchPattern {
+    Bytes(Vec<BytePattern>, Span),
     Wildcard(Span),
     Binding(Name),
     Null(Span),
@@ -318,6 +327,7 @@ impl MatchPattern {
     pub fn span(&self) -> Span {
         match self {
             Self::Wildcard(s)
+            | Self::Bytes(_, s)
             | Self::Null(s)
             | Self::Integer(_, s)
             | Self::Boolean(_, s)

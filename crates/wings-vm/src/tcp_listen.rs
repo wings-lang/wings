@@ -99,15 +99,15 @@ struct ConnSlot {
     entry: Option<Arc<ConnEntry>>,
 }
 
+#[derive(Default)]
 pub(super) struct WriteQueue {
-    pub(super) buf: Vec<u8>,
-    pub(super) offset: usize,
+    pub(super) buf: std::collections::VecDeque<u8>,
     pub(super) _charge: Option<Reservation>,
 }
 
 impl WriteQueue {
     pub(super) fn pending_len(&self) -> usize {
-        self.buf.len().saturating_sub(self.offset)
+        self.buf.len()
     }
 }
 
@@ -127,9 +127,7 @@ impl ConnEntry {
     pub(super) fn mark_closed(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             if let Ok(mut q) = self.write_queue.lock() {
-                q.buf = Vec::new();
-                q.offset = 0;
-                q._charge = None;
+                *q = WriteQueue::default();
             }
             self.closed_notify.notify_waiters();
             self.writable_notify.notify_waiters();

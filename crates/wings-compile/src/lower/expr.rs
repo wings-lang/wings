@@ -215,6 +215,7 @@ impl Lowerer<'_> {
                     return self.lower_enum_variant(&namespace.text, &method.text, slot_values);
                 }
                 match (namespace.text.as_str(), method.text.as_str()) {
+                    ("$tuple", _) => self.lower_tuple(arguments),
                     ("bytes", "fill") => {
                         let len = self.expression(&arguments[0])?;
                         let byte = self.expression(&arguments[1])?;
@@ -229,6 +230,9 @@ impl Lowerer<'_> {
                 method,
                 fields,
             } => {
+                if matches!(method.text.as_str(), "$object" | "$pack") {
+                    return self.lower_packet(&method.text, fields);
+                }
                 let variant_fields = {
                     let layout = self.enum_layout(&namespace.text)?;
                     let variant = layout
@@ -258,6 +262,11 @@ impl Lowerer<'_> {
             } => {
                 if matches!(receiver.kind, ExprKind::SelfPid) && method.text == "stop" {
                     return self.push(ValueType::Unit, Operation::StopSelf);
+                }
+                if method.text == "push" {
+                    if let Some(reg) = self.fuse_push(expression)? {
+                        return Ok(reg);
+                    }
                 }
                 let recv = self.expression(receiver)?;
                 let recv_ty = self.instructions[recv].ty;
@@ -582,12 +591,7 @@ impl Lowerer<'_> {
                     chain.push((*operator, right));
                     current = left;
                 }
-                let mut acc = self.expression(current)?;
-                for (op, rhs) in chain.into_iter().rev() {
-                    let right_reg = self.expression(rhs)?;
-                    acc = self.apply_binary_op(op, acc, right_reg)?;
-                }
-                Ok(acc)
+                self.lower_chain(current, chain)
             }
             ExprKind::Error => Err("cannot lower an invalid expression".into()),
         }

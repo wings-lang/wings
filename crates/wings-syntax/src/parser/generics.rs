@@ -1,0 +1,292 @@
+use super::*;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(super) struct Generics {
+    templates: HashMap<String, Template>,
+    protocols: HashMap<String, StructDecl>,
+    parameters: Vec<(Name, Option<Name>)>,
+    substitutions: HashMap<String, TypeExpr>,
+    collecting: bool,
+    instances: Vec<(Name, Vec<TypeExpr>, String)>,
+    names: HashMap<(String, Vec<String>), String>,
+}
+
+#[derive(Clone)]
+struct Template {
+    cursor: usize,
+    tokens: usize,
+    parameters: Vec<(Name, Option<Name>)>,
+}
+
+fn within_depth(ty: &TypeExpr, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    }
+    match &ty.kind {
+        TypeKind::List(inner) => depth < 16 && within_depth(inner, depth + 1),
+        TypeKind::Optional(inner) | TypeKind::Reply(inner) => within_depth(inner, depth + 1),
+        TypeKind::Map(key, value) => within_depth(key, depth + 1) && within_depth(value, depth + 1),
+        TypeKind::Tuple(items) => items.iter().all(|item| within_depth(item, depth + 1)),
+        _ => true,
+    }
+}
+
+fn type_key(ty: &TypeExpr) -> String {
+    match &ty.kind {
+        TypeKind::Named(name) => name.text.clone(),
+        TypeKind::ActorPid(name) => format!("pid<{}>", name.text),
+        TypeKind::List(inner) => format!("[{}]", type_key(inner)),
+        TypeKind::Optional(inner) => format!("{}?", type_key(inner)),
+        TypeKind::Reply(inner) => format!("Reply<{}>", type_key(inner)),
+        TypeKind::Map(key, value) => format!("map<{},{}>", type_key(key), type_key(value)),
+        TypeKind::Tuple(items) => format!(
+            "({})",
+            items.iter().map(type_key).collect::<Vec<_>>().join(",")
+        ),
+        TypeKind::Unit => "()".into(),
+        TypeKind::Error => "!".into(),
+    }
+}
+
+impl Parser<'_, '_> {
+    pub(super) fn in_template(&self) -> bool {
+        self.generic.collecting || !self.generic.substitutions.is_empty()
+    }
+
+    pub(super) fn is_template(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Fn | TokenKind::Enum)
+            && self.next_is(TokenKind::Identifier)
+            && self
+                .tokens
+                .get(self.cursor + 2)
+                .is_some_and(|token| token.kind == TokenKind::Less)
+    }
+
+    pub(super) fn protocol(&mut self) {
+        let decl = self.struct_decl();
+        let mut seen = HashSet::new();
+        if decl.fields.is_empty()
+            || decl
+                .fields
+                .iter()
+                .any(|field| !seen.insert(&field.name.text))
+        {
+            self.error_at("protocol requires distinct fields", decl.span);
+        }
+        let span = decl.name.span;
+        if self
+            .generic
+            .protocols
+            .insert(decl.name.text.clone(), decl)
+            .is_some()
+        {
+            self.error_at("duplicate protocol", span);
+        }
+    }
+
+    pub(super) fn template(&mut self) {
+        let cursor = self.cursor;
+        self.generic.collecting = true;
+        let name = if self.at(TokenKind::Fn) {
+            self.function().name
+        } else {
+            self.enum_decl().name
+        };
+        self.generic.collecting = false;
+        let template = Template {
+            cursor,
+            tokens: self.cursor - cursor,
+            parameters: std::mem::take(&mut self.generic.parameters),
+        };
+        if name.text == "Result" || self.generic.templates.insert(name.text, template).is_some() {
+            self.error_at("duplicate generic declaration", name.span);
+        }
+    }
+
+    pub(super) fn template_parameters(&mut self) {
+        if !self.at(TokenKind::Less) {
+            return;
+        }
+        if !self.generic.collecting && self.generic.substitutions.is_empty() {
+            self.error("generic declarations must be at file scope");
+        }
+        self.bump();
+        let mut seen = HashSet::new();
+        loop {
+            let name = self.name();
+            if !seen.insert(name.text.clone()) || seen.len() > 8 {
+                self.error_at("expected at most eight distinct type parameters", name.span);
+            }
+            let bound = if self.at(TokenKind::Colon) {
+                self.bump();
+                Some(self.name())
+            } else {
+                None
+            };
+            if self.generic.collecting {
+                self.generic.parameters.push((name, bound));
+            }
+            if !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect_type_close("expected '>' after type parameters");
+    }
+
+    pub(super) fn applied_name(&mut self) -> Name {
+        let mut name = self.name();
+        if self.at(TokenKind::ColonColon) && self.next_is(TokenKind::Less) {
+            self.bump();
+            self.apply(&mut name, 0);
+        } else if name.text == "Result" && self.at(TokenKind::ColonColon) {
+            if let Some(result) = &self.result {
+                name.text.clone_from(&result.text);
+            }
+        }
+        name
+    }
+
+    pub(super) fn applied_type(&mut self, mut name: Name, depth: usize) -> TypeExpr {
+        if self.at(TokenKind::Less) {
+            self.apply(&mut name, depth);
+        } else if let Some(ty) = self.generic.substitutions.get(&name.text) {
+            if !within_depth(ty, depth) {
+                self.error_at("generic type nesting limit exceeded", name.span);
+                return TypeExpr {
+                    kind: TypeKind::Error,
+                    span: name.span,
+                };
+            }
+            return TypeExpr {
+                kind: ty.kind.clone(),
+                span: name.span,
+            };
+        }
+        TypeExpr {
+            span: name.span,
+            kind: TypeKind::Named(name),
+        }
+    }
+
+    fn apply(&mut self, name: &mut Name, depth: usize) {
+        self.bump();
+        self.type_angle_depth += 1;
+        let mut args = Vec::new();
+        loop {
+            args.push(self.parse_type_at(depth + 1));
+            if self.pending_gt.is_some() || !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        name.span.end = self
+            .expect_type_close("expected '>' after type arguments")
+            .end;
+        self.type_angle_depth -= 1;
+        if self.generic.collecting || !self.diagnostics.is_empty() {
+            return;
+        }
+        let key = (
+            name.text.clone(),
+            args.iter().map(type_key).collect::<Vec<_>>(),
+        );
+        if let Some(instance) = self.generic.names.get(&key) {
+            name.text.clone_from(instance);
+            return;
+        }
+        let index = self.generic.instances.len();
+        if index >= 96 || key.1.iter().map(String::len).sum::<usize>() > 512 {
+            self.error_at("generic specialization limit exceeded", name.span);
+            return;
+        }
+        let instance = format!("{}$g{index}", name.text);
+        self.generic.names.insert(key, instance.clone());
+        self.generic
+            .instances
+            .push((name.clone(), args, instance.clone()));
+        name.text = instance;
+    }
+
+    fn satisfies(&self, program: &Program, arg: &TypeExpr, bound: &Name) -> bool {
+        let TypeKind::Named(name) = &arg.kind else {
+            return false;
+        };
+        let Some(record) = program
+            .structs
+            .iter()
+            .find(|decl| decl.name.text == name.text)
+        else {
+            return false;
+        };
+        self.generic
+            .protocols
+            .get(&bound.text)
+            .is_some_and(|protocol| {
+                protocol.fields.iter().all(|required| {
+                    record.fields.iter().any(|field| {
+                        field.name.text == required.name.text
+                            && type_key(&field.ty) == type_key(&required.ty)
+                    })
+                })
+            })
+    }
+
+    pub(super) fn specialize(&mut self, program: &mut Program) {
+        let mut index = 0;
+        let mut budget = 65536usize;
+        while let Some((name, args, instance)) = self.generic.instances.get(index).cloned() {
+            if !self.diagnostics.is_empty() {
+                break;
+            }
+            index += 1;
+            if name.text == "Result" {
+                if args.len() == 2 {
+                    program
+                        .enums
+                        .push(super::result::declaration(instance, name.span, args));
+                } else {
+                    self.error_at("Result requires two type arguments", name.span);
+                }
+                continue;
+            }
+            let Some(template) = self.generic.templates.get(&name.text).cloned() else {
+                self.error_at("unknown file-local generic declaration", name.span);
+                continue;
+            };
+            if template.parameters.len() != args.len() {
+                self.error_at("wrong number of generic arguments", name.span);
+                continue;
+            }
+            let Some(remaining) = budget.checked_sub(template.tokens) else {
+                self.error_at("generic expansion budget exceeded", name.span);
+                break;
+            };
+            budget = remaining;
+            for ((param, bound), arg) in template.parameters.into_iter().zip(args) {
+                if let Some(bound) = bound {
+                    if !self.satisfies(program, &arg, &bound) {
+                        self.error_at(
+                            &format!("type does not satisfy protocol '{}'", bound.text),
+                            arg.span,
+                        );
+                    }
+                }
+                self.generic.substitutions.insert(param.text, arg);
+            }
+            self.cursor = template.cursor;
+            if self.at(TokenKind::Fn) {
+                let mut function = self.function();
+                function.name.text = instance;
+                program.functions.push(function);
+            } else {
+                let mut decl = self.enum_decl();
+                decl.name.text = instance;
+                decl.span = name.span;
+                program.enums.push(decl);
+            }
+            self.generic.substitutions.clear();
+        }
+    }
+}

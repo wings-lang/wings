@@ -40,14 +40,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     fn match_pattern_atom(&mut self) -> MatchPattern {
         let start = self.current().span.start;
         match self.current().kind {
+            TokenKind::LessLess => self.byte_pattern(),
             TokenKind::Identifier
                 if &self.text[self.current().span.start..self.current().span.end] == "_" =>
             {
                 MatchPattern::Wildcard(self.bump())
             }
             TokenKind::Identifier if self.next_is(TokenKind::ColonColon) => {
-                let enum_name = self.name();
-                self.bump(); // ::
+                let enum_name = self.applied_name();
+                self.expect(TokenKind::ColonColon, "expected '::' before variant");
                 let variant = self.name();
                 let (args, end) = if self.at(TokenKind::LeftParen) && !self.line_break() {
                     self.bump();

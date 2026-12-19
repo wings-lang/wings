@@ -121,6 +121,7 @@ impl<'source> Dependencies<'source> {
     fn ty(&mut self, ty: &'source TypeExpr) {
         match &ty.kind {
             TypeKind::Named(name) | TypeKind::ActorPid(name) => self.names.push(name),
+            TypeKind::Tuple(items) => items.iter().for_each(|item| self.ty(item)),
             TypeKind::List(inner) | TypeKind::Optional(inner) | TypeKind::Reply(inner) => {
                 self.ty(inner)
             }

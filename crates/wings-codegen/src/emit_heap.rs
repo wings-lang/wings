@@ -296,6 +296,7 @@ pub(super) fn emit_heap_op(
         | Operation::JsonKind(_)
         | Operation::JsonKeys(_)
         | Operation::JsonSet(_)
+        | Operation::JsonItem(_, _)
         | Operation::JsonPush(_, _) => {
             let (operation, arguments) =
                 triple_heap_call_args(operation, index, function, analysis, live_after);
@@ -319,6 +320,29 @@ pub(super) fn emit_heap_op(
                 budget,
                 heap_signature,
                 operation,
+                argument,
+                output,
+                exit,
+            )
+        }
+        Operation::PackBytes { ref arguments, .. }
+        | Operation::PackObject(ref arguments)
+        | Operation::JsonExtend(ref arguments) => {
+            let opcode = super::emit_heap_reuse::pack_arguments(
+                builder, operation, arguments, registers, output,
+            );
+            let argument = if pointer_type == types::I64 {
+                output
+            } else {
+                builder.ins().uextend(types::I64, output)
+            };
+            call_heap(
+                builder,
+                pointer_type,
+                context,
+                budget,
+                heap_signature,
+                opcode,
                 argument,
                 output,
                 exit,

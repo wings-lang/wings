@@ -18,10 +18,12 @@ if let config = json::parse(text) {
     let number = port.as_int() ?? 8080
   }
 }
-let payload = json::object().set("name", json::str("wings")).set("tags", json::array([json::str("vm")]))
+let payload = json { name: "wings", tags: ["vm"], extra: null }
 ```
 
 Constructors: `json::parse(text) -> json?` (returns `null` for invalid input), `json::null()`, `json::bool(b)`, `json::int(i)`, `json::float(f)` (faults for NaN or infinities), `json::str(s)`, `json::array(items)` from a `[json]` list, and `json::object()`.
+
+An object literal accepts up to 16 distinct identifier keys. Values may be `json`, `str`, `bool`, `int`, `float`, `null` or array literals of these values. Use `.set()` for dynamic keys. `for item in doc` yields each `json` element of an array in order and makes zero iterations for other shapes. Iterate `doc.keys()` for objects.
 
 ## Access and update
 

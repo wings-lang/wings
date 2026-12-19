@@ -18,6 +18,19 @@ fn move_x(point: Point, x: int) -> Point => Point { x, ..point }
 
 `Point { x, y, ..base }` reads the in-scope `x` and `y` bindings and takes other fields from `base`.
 
+## Unpack tuples and records
+
+```wings
+fn locate(point: Point) -> (Point, str) => (point, "home")
+fn coordinate(point: Point) -> int {
+  let (position, label) = locate(point)
+  let Point { x, y: offset } = position
+  x + offset + label.len()
+}
+```
+
+Tuples have 2 to 8 elements. Their types and order determine the tuple type. A tuple binding must match the full arity. A record binding can select fields by name and rename them with `:`. Each binding evaluates its right-hand side once.
+
 ## Model alternatives
 
 ```wings

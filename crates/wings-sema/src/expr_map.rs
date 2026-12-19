@@ -16,6 +16,9 @@ impl Checker {
         }
         match ty {
             Type::Map(_, _) | Type::EmptyMap => true,
+            Type::Tuple(items) => items
+                .iter()
+                .any(|item| self.type_contains_map_depth(item, depth + 1)),
             Type::List(inner) | Type::Optional(inner) | Type::Reply(inner) => {
                 self.type_contains_map_depth(inner, depth + 1)
             }

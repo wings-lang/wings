@@ -294,14 +294,13 @@ impl Server {
                                 json!({ "label": keyword, "kind": 14 }),
                             );
                         }
-                        labels.insert(
-                            wings_syntax::SUPERVISOR_MODIFIER.to_owned(),
-                            json!({ "label": wings_syntax::SUPERVISOR_MODIFIER, "kind": 14 }),
-                        );
+                        for keyword in [wings_syntax::SUPERVISOR_MODIFIER, "protocol", "capture"] {
+                            labels.insert(keyword.to_owned(), json!({ "label": keyword, "kind": 14 }));
+                        }
                         for ty in wings_sema::BUILTIN_TYPES
                             .iter()
                             .map(|(name, _)| *name)
-                            .chain(["[int]", "map<int, int>"])
+                            .chain(["[int]", "map<int, int>", "Result<int, str>"])
                         {
                             labels.insert(ty.to_owned(), json!({ "label": ty, "kind": 7 }));
                         }
@@ -319,6 +318,7 @@ impl Server {
                             );
                         }
                         for symbol in document.analysis.visible_symbols(offset) {
+                            if symbol.name.starts_with('$') || symbol.name.contains("$g") { continue; }
                             let kind = match symbol.kind {
                                 SymbolKind::Actor
                                 | SymbolKind::Struct

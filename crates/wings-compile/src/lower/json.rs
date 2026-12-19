@@ -17,6 +17,18 @@ impl Lowerer<'_> {
         arguments: &[Expr],
     ) -> Result<Register, String> {
         match method {
+            "$value" => {
+                let value = self.expression(&arguments[0])?;
+                let operation = match self.instructions[value].ty {
+                    ValueType::Int => Operation::JsonInt(value),
+                    ValueType::Bool => Operation::JsonBool(value),
+                    ValueType::Float => Operation::JsonFloat(value),
+                    ValueType::StringRef => Operation::JsonStr(value),
+                    ValueType::JsonRef => return Ok(value),
+                    _ => return Err("invalid JSON literal value".into()),
+                };
+                self.push(ValueType::JsonRef, operation)
+            }
             "parse" => {
                 let text = self.expression(&arguments[0])?;
                 let schema = self.opt_schema(ValueType::JsonRef)?;

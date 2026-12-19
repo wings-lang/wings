@@ -18,6 +18,7 @@ mod expr_enum;
 mod expr_list;
 mod expr_map;
 mod init;
+mod message_nodes;
 mod model;
 pub mod module;
 mod module_support;
@@ -44,13 +45,7 @@ pub use model::{
 };
 type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 
-pub(crate) struct ModuleVisibility {
-    local_struct_count: usize,
-    local_enum_count: usize,
-    local_const_count: usize,
-    local_type_alias_count: usize,
-    layout_only_names: HashSet<String>,
-}
+use module_support::ModuleVisibility;
 
 pub fn analyze(text: &str) -> Analysis {
     let parsed = parse(text);
@@ -135,6 +130,7 @@ fn analyze_parsed_with_context(
     let source_map = source_context.map(|context| context.program);
     let mut checker = Checker {
         diagnostics: parsed.diagnostics.clone(),
+        instance_types: HashMap::new(),
         symbols: Vec::new(),
         references: Vec::new(),
         actor_symbols: HashMap::new(),
@@ -508,6 +504,7 @@ fn analyze_parsed_with_context(
         .sort_by_key(|reference| (reference.span.start, reference.span.end));
 
     Analysis {
+        instance_types: checker.instance_types,
         actor_exports: parsed
             .program
             .actors
@@ -553,6 +550,7 @@ type EnumMap = HashMap<String, EnumEntry>;
 const MAX_EXPR_DEPTH: usize = 64;
 
 struct Checker {
+    instance_types: HashMap<String, model::InstanceTypes>,
     diagnostics: Vec<Diagnostic>,
     symbols: Vec<Symbol>,
     references: Vec<Reference>,

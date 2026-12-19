@@ -366,7 +366,7 @@ impl State {
             };
             let owner = self.monitors.node(idx).entry.owner;
             let can_deliver = match self.actor(identity, owner) {
-                Ok(actor) => !actor.stopping,
+                Ok(actor) => !actor.mailbox.is_stopping(),
                 Err(_) => {
                     self.monitors.unlink_pending(idx);
                     if (owner.slot as usize) < self.slots.len() {

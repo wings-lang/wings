@@ -38,6 +38,7 @@ impl Checker {
                 | Type::Float
                 | Type::Bool
                 | Type::String
+                | Type::Bytes
                 | Type::List(_)
                 | Type::EmptyList
                 | Type::Enum(_)
@@ -52,7 +53,7 @@ impl Checker {
             self.error(
                 "T005",
                 format!(
-                    "match supports int, float, bool, str, [T], enum, optional and pid, found {scrutinee_ty}"
+                    "match supports int, float, bool, str, bytes, [T], enum, optional and pid, found {scrutinee_ty}"
                 ),
                 scrutinee.span,
             );
@@ -162,6 +163,19 @@ impl Checker {
     ) {
         match pattern {
             MatchPattern::Wildcard(_) => {}
+            MatchPattern::Bytes(parts, span) => {
+                self.require(&Type::Bytes, scrutinee_ty, *span);
+                for part in parts {
+                    if let Some(name) = &part.binding {
+                        let ty = if part.width == 0 {
+                            Type::Bytes
+                        } else {
+                            Type::Int
+                        };
+                        self.bind_pattern_name(name, ty, body_span, seen_bindings, arm_scope);
+                    }
+                }
+            }
             MatchPattern::Binding(name) => {
                 let bound_ty = if is_top_level {
                     match scrutinee_ty {
