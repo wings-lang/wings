@@ -10,8 +10,8 @@ order: 4
 
 | 标量 Actor 数 | 刚创建，B/Actor | 激活 10 轮再空闲，B/Actor | 创建耗时，ns/Actor |
 |---|---:|---:|---:|
-| 100,000 | 315 | 317 | 206 |
-| 1,000,000 | 316 | 未测 | 210 |
+| 100,000 | 243 | 325 | 199 |
+| 1,000,000 | 244 | 未测 | 202 |
 
 `scheduler_sparse` 在分配 PID 数组后记录基线。全量激活每轮向所有 Actor 分批发送 `get`，每批 32 个，排空后采样。百万空闲 Actor 不等于百万在线连接，该规模未与 BEAM 配对。
 
@@ -21,13 +21,30 @@ target/release/examples/scheduler_sparse --trusted target/counter 1000000
 target/release/examples/scheduler_sparse --trusted target/counter 100000 --activate-all 10
 ```
 
+## 固定额度下的容量
+
+VM 和租户各限 64 MiB，每个进程上限 4 MiB，调度器最多 10 万个槽位。先预留 1 MiB，再创建到首次配额拒绝，释放预留后分批唤醒。首投延迟从提交到宿主读到回复，每批 32 个，只统计该阶段首次唤醒的 Actor。RSS 是整进程驻留量，堆增量不含 PID 数组。
+
+| 已唤醒比例 | Actor 总数 | 堆 B/Actor | RSS (MiB) | 首投 p99 (µs) | 首投 p99.9 (µs) |
+|---:|---:|---:|---:|---:|---:|
+| 0% | 47,094 | 243 | 14.64 | N/A | N/A |
+| 1% | 47,094 | 244 | 14.91 | 33.4 | 35.9 |
+| 10% | 47,094 | 251 | 15.27 | 21.1 | 27.3 |
+| 100% | 47,094 | 323 | 18.84 | 20.9 | 44.1 |
+
+相同预算下，创建时预扣预取缓冲的对照组可唤醒 29,952 个 Actor。按需预取和延迟创建队列后，容量增加 57.2%。代价是队列控制结构首次投递后常驻：10 万个 Actor 全量激活 10 轮后，每个占 325 B，对照组为 309 B。
+
+```bash
+target/release/examples/scheduler_sparse --trusted target/counter --capacity
+```
+
 ## 有堆 Actor
 
-`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。在共享 Apple M3 Pro 上运行 release 构建，预热 1 组后取 9 组中位数。堆增量含 PID 数组和延迟样本，每组退出时 VM 记账均归零。
+`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。在共享 Apple M3 Pro 上运行 release 构建，预热 1 组后取 5 组中位数。堆增量含 PID 数组和延迟样本，每组退出时 VM 记账均归零。
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
-| 715 B/Actor | 2,667 B/Actor | 779 B/Actor | 96.7% | 43.0 µs |
+| 491 B/Actor | 2,683 B/Actor | 779 B/Actor | 86.8% | 15.8 µs |
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
@@ -40,12 +57,16 @@ target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 
 
 | 负载 | 墙钟 µs/次 | 分配次数/次 | 分配 B/次 | 复制 B/次 |
 |---|---:|---:|---:|---:|
-| 标量对照 | 0.802 | 1.12 | 674 | 0 |
-| `bytes`，64 KiB | 1.224 | 2.28 | 781 | 0 |
-| `str`，64 KiB | 1.216 | 2.28 | 780 | 0 |
-| `json`，10 B | 1.317 | 5.30 | 1,208 | 20 |
-| `[int]`，遍历 32 项 | 1.384 | 2.09 | 681 | 0 |
-| 本地 `map` 更新 | 0.361 | 2.25 | 906 | 0 |
+| 标量对照 | 0.822 | 1.12 | 672 | 0 |
+| `bytes`，64 KiB | 1.262 | 2.28 | 779 | 0 |
+| `str`，64 KiB | 1.268 | 2.28 | 780 | 0 |
+| `json`，10 B | 1.240 | 2.13 | 758 | 0 |
+| `json`，32,770 B | 1.256 | 2.21 | 770 | 0 |
+| `[int]`，遍历 32 项 | 1.429 | 2.09 | 681 | 0 |
+| 本地 `map` 更新 | 0.342 | 2.12 | 851 | 0 |
+| `map` 更新并读取旧快照 | 0.429 | 2.25 | 906 | 0 |
+
+JSON 组重复发送同一份规范化文档，首次转为不可变共享存储发生在预热阶段。快照组在每次更新前后都读取旧值，核对其不变，耗时包含两次读取。
 
 墙钟耗时为 `elapsed_ns / operations`，含回执和宿主轮询。另用 `transfer-probe` 统计 Rust 分配和载荷复制，不含预热和网络编码。
 
@@ -60,5 +81,22 @@ cargo run --release --locked -p wings-vm --features transfer-probe \
 
 - **抓取开销与在途 `.ask` 探针（本机 Apple M3 Pro，release，单次有界运行）**：
   - `scheduler_metrics`（1,000 至 1,000,000 个空闲 Actor，外加一条闭环请求流，各 3 s 有/无 1 kHz `metrics()` 抓取）：抓取 p50 约 `1.5 µs`，两个窗口的请求服务 p99 均约 `23 µs`。每秒一次的精确邮箱扫描在 1,000,000 个 Actor 时最长约 `94 ms`，只占用抓取线程。
-  - `scheduler_asks`（`examples/ask-load.wings`，10 个 owner 及其子 Actor 共发起 2,000 次 ask）：立即回复约 `606k asks/s`，延迟回复采样峰值达到 `1,819` 个在途 ask，`5 ms` 超时全部返回 `Timeout`（排空约 `8.7 s`，因为子 Actor 仍要执行已入队的工作）。这组测量没有记录单个 ask 的延迟或超时滞后。
   - 另一次 `scheduler_asks` 测量使用 `16,384` 槽请求表，每个场景均完成 16,000 次 ask。延迟回复场景同时在途的采样峰值为 `5,809` 个。此前单账户 `2,047` 的上限已取消（见[配置与限制](../applications/limits.md)）。
+
+## 过载时的请求准入
+
+10 个调用方各收到 200 项工作，向各自的子 Actor 发起 `ask`，每项循环 40,000 次，超时 5 ms。窗口限制每个调用方同时发出的请求数，超过窗口的工作在发送前直接拒绝。子队列末尾的确认消息证明已投递工作全部执行完毕。排空从所有调用方返回发出数量开始计时，不是超时响应延迟。另一租户使用独立的单 worker 调度器发起短请求。各列为 5 轮中位数。
+
+| 窗口 | 按时完成 | 拒绝 | 超时 | 排空 (ms) | 另一租户 p99 (µs) |
+|---:|---:|---:|---:|---:|---:|
+| 200 | 134 | 0 | 1,866 | 74.23 | 30.2 |
+| 24 | 150 | 1,760 | 90 | 8.22 | 20.3 |
+| 16 | 148 | 1,840 | 12 | 6.13 | 21.8 |
+| 12 | 120 | 1,880 | 0 | 5.08 | 17.0 |
+
+窗口 12 虽然没有超时，按时完成数也更少。窗口属于调用方策略，不是 VM 默认值。已投递的工作不会因超时而撤回。各组采样窗口较短，不能据此推断硬 CPU 隔离。
+
+```bash
+target/release/wings build examples/ask-load.wings -o target/ask-load
+target/release/examples/scheduler_asks --trusted target/ask-load 2000 24
+```

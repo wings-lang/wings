@@ -12,7 +12,8 @@ impl SharedMailbox {
             .contention_observation
             .as_deref()
             .map(|observation| &observation.mailbox);
-        let mut raw_tail = self.inner.tail.load(Ordering::Acquire);
+        let queue = self.inner.activate()?;
+        let mut raw_tail = queue.tail.load(Ordering::Acquire);
         let mut failures = 0u64;
         let mut yields = 0u64;
         let mut install = locks::Backoff::new();
@@ -27,12 +28,12 @@ impl SharedMailbox {
                 if install.snooze() {
                     yields = yields.saturating_add(1);
                 }
-                raw_tail = self.inner.tail.load(Ordering::Acquire);
+                raw_tail = queue.tail.load(Ordering::Acquire);
                 continue;
             }
             let pos = raw_tail & TAIL_POSITION;
             let actual = if (pos & MAILBOX_CHUNK_MASK) == 0 || raw_tail & TAIL_COLD_BIT != 0 {
-                match self.inner.tail.compare_exchange_weak(
+                match queue.tail.compare_exchange_weak(
                     raw_tail,
                     pos | TAIL_LOCK_BIT,
                     Ordering::AcqRel,
@@ -41,13 +42,13 @@ impl SharedMailbox {
                     Ok(_) => {
                         let new_chunk = self.inner.acquire_chunk(pos & !MAILBOX_CHUNK_MASK);
                         if new_chunk.is_null() {
-                            self.inner.tail.store(raw_tail, Ordering::Release);
+                            queue.tail.store(raw_tail, Ordering::Release);
                             break None;
                         }
-                        let prev = self.inner.tail_chunk.load(Ordering::Acquire);
-                        self.inner.tail_chunk.store(new_chunk, Ordering::Release);
+                        let prev = queue.tail_chunk.load(Ordering::Acquire);
+                        queue.tail_chunk.store(new_chunk, Ordering::Release);
                         if prev.is_null() {
-                            self.inner.first_chunk.store(new_chunk, Ordering::Release);
+                            queue.first_chunk.store(new_chunk, Ordering::Release);
                         } else {
                             // Safety: `prev.next` is still null, so the
                             // consumer cannot advance past or free `prev` until
@@ -56,7 +57,7 @@ impl SharedMailbox {
                                 (*prev).next.store(new_chunk, Ordering::Release);
                             }
                         }
-                        self.inner.tail.store(pos + 1, Ordering::SeqCst);
+                        queue.tail.store(pos + 1, Ordering::SeqCst);
                         break Some((new_chunk, pos));
                     }
                     Err(actual) => actual,
@@ -65,8 +66,8 @@ impl SharedMailbox {
                 // Non-boundary fast path: load `tail_chunk` after `tail` so if a
                 // concurrent boundary install advanced `tail_chunk`, the CAS on
                 // `tail` below is guaranteed to fail and we never dereference it.
-                let chunk = self.inner.tail_chunk.load(Ordering::Acquire);
-                match self.inner.tail.compare_exchange_weak(
+                let chunk = queue.tail_chunk.load(Ordering::Acquire);
+                match queue.tail.compare_exchange_weak(
                     pos,
                     pos + 1,
                     Ordering::SeqCst,
@@ -86,7 +87,7 @@ impl SharedMailbox {
             }
             // A long backoff can outlast several reservations. Retry from a fresh tail.
             raw_tail = if retry.spin_for_tail(actual) {
-                self.inner.tail.load(Ordering::Acquire)
+                queue.tail.load(Ordering::Acquire)
             } else {
                 actual
             };
@@ -194,56 +195,34 @@ impl SharedMailbox {
         None
     }
 
-    /// Owner-only: resolves the chunk containing `pos`, advancing `head_chunk`
+    /// Owner-only: resolves the chunk containing `pos`, advancing `first_chunk`
     /// and recycling/freeing every fully-consumed chunk crossed along the way.
     ///
     /// # Safety
     /// Caller must have exclusive consumer ownership and know `pos < tail`.
     pub(super) unsafe fn ensure_head_chunk(&self, pos: usize) -> *mut Chunk {
-        let mut chunk = unsafe { *self.inner.head_chunk.get() };
-        if chunk.is_null() {
-            let mut backoff = locks::Backoff::new();
-            loop {
-                chunk = self.inner.first_chunk.load(Ordering::Acquire);
-                if !chunk.is_null() {
-                    break;
-                }
-                backoff.snooze();
+        let mut backoff = locks::Backoff::new();
+        loop {
+            if let Some(chunk) = unsafe { self.try_head_chunk(pos) } {
+                return chunk;
             }
-            unsafe { *self.inner.head_chunk.get() = chunk };
+            backoff.snooze();
         }
-        while pos >= unsafe { (*chunk).base } + MAILBOX_CHUNK_SIZE {
-            let mut backoff = locks::Backoff::new();
-            let next = loop {
-                let ptr = unsafe { (*chunk).next.load(Ordering::Acquire) };
-                if !ptr.is_null() {
-                    break ptr;
-                }
-                backoff.snooze();
-            };
-            unsafe { *self.inner.head_chunk.get() = next };
-            self.inner.recycle_or_free_chunk(chunk);
-            chunk = next;
-        }
-        chunk
     }
 
     /// Owner-only non-blocking variant of `ensure_head_chunk`.
     unsafe fn try_head_chunk(&self, pos: usize) -> Option<*mut Chunk> {
-        let mut chunk = unsafe { *self.inner.head_chunk.get() };
+        let first = &self.inner.queue().first_chunk;
+        let mut chunk = first.load(Ordering::Acquire);
         if chunk.is_null() {
-            chunk = self.inner.first_chunk.load(Ordering::Acquire);
-            if chunk.is_null() {
-                return None;
-            }
-            unsafe { *self.inner.head_chunk.get() = chunk };
+            return None;
         }
         while pos >= unsafe { (*chunk).base } + MAILBOX_CHUNK_SIZE {
             let next = unsafe { (*chunk).next.load(Ordering::Acquire) };
             if next.is_null() {
                 return None;
             }
-            unsafe { *self.inner.head_chunk.get() = next };
+            first.store(next, Ordering::Release);
             self.inner.recycle_or_free_chunk(chunk);
             chunk = next;
         }
@@ -258,15 +237,19 @@ impl SharedMailbox {
     /// opportunistically move a short run into the private stash so the next
     /// claims touch no shared line at all.
     pub(in crate::scheduler) fn pop_for_claim(&self) -> Envelope {
+        self.pop_with_budget(CLAIM_PREFETCH)
+    }
+
+    fn pop_with_budget(&self, remaining: usize) -> Envelope {
         let stashed = unsafe {
-            (*self.inner.stash.get())
+            (*self.inner.queue().stash.get())
                 .as_deref_mut()
-                .and_then(VecDeque::pop_front)
+                .and_then(|buf| buf.messages.pop_front())
         };
         let message = match stashed {
             Some(message) => message,
             None => {
-                let pos = unsafe { *self.inner.head.get() };
+                let pos = unsafe { *self.inner.queue().head.get() };
                 let chunk = unsafe { self.ensure_head_chunk(pos) };
                 let off = pos & MAILBOX_CHUNK_MASK;
                 let ready = unsafe { &(*chunk).ready[off] };
@@ -275,7 +258,7 @@ impl SharedMailbox {
                     backoff.snooze();
                 }
                 let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
-                self.prefetch(pos + 1);
+                self.prefetch(pos + 1, remaining);
                 message
             }
         };
@@ -292,8 +275,9 @@ impl SharedMailbox {
     /// Owner-only: the single writer of `popped`.
     #[inline]
     fn bump_popped(&self, by: usize) {
-        let popped = self.inner.popped.load(Ordering::Relaxed);
-        self.inner.popped.store(popped + by, Ordering::Release);
+        let counter = &self.inner.queue().popped;
+        let popped = counter.load(Ordering::Relaxed);
+        counter.store(popped + by, Ordering::Release);
         self.inner.shared.gauge.add(-(by as i64));
     }
 
@@ -301,29 +285,22 @@ impl SharedMailbox {
     /// logical position `head` from the ring into the private stash. This is
     /// owner-private bookkeeping: observers see only `tail` and `popped`, and
     /// the moved messages are still unpopped, so nothing is published here.
-    fn prefetch(&self, head: usize) {
+    fn prefetch(&self, head: usize, remaining: usize) {
         let limit = usize::from(self.inner.prefetch_limit);
-        unsafe { *self.inner.head.get() = head };
+        unsafe { *self.inner.queue().head.get() = head };
         let tail = self.inner.tail_pos();
-        if limit <= 1 || head >= tail {
+        if limit <= 1 || remaining <= 1 || head >= tail {
             return;
         }
         let mut moved = 0usize;
-        let stash_slot = unsafe { &mut *self.inner.stash.get() };
-        let stash = match stash_slot.as_deref_mut() {
-            Some(stash) => stash,
-            None => {
-                if tail - head < 4 {
-                    return;
-                }
-                let mut fresh = VecDeque::new();
-                if fresh.try_reserve_exact(limit).is_err() {
-                    return;
-                }
-                stash_slot.insert(Box::new(fresh))
-            }
+        let stash_slot = unsafe { &mut *self.inner.queue().stash.get() };
+        if stash_slot.is_none() && tail - head >= 4 && remaining >= 4 {
+            *stash_slot = Prefetch::try_new(&self.inner.account, limit);
+        }
+        let Some(stash) = stash_slot.as_deref_mut() else {
+            return;
         };
-        for pos in head..head.saturating_add(limit - 1).min(tail) {
+        for pos in head..head.saturating_add(limit.min(remaining) - 1).min(tail) {
             let Some(chunk) = (unsafe { self.try_head_chunk(pos) }) else {
                 break;
             };
@@ -332,7 +309,7 @@ impl SharedMailbox {
                 break;
             }
             let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
-            stash.push_back(message);
+            stash.messages.push_back(message);
             moved += 1;
         }
         let new_head = head + moved;
@@ -341,7 +318,7 @@ impl SharedMailbox {
         // drops as soon as the consumer drains each chunk.
         let _ = unsafe { self.try_head_chunk(new_head) };
         unsafe {
-            *self.inner.head.get() = new_head;
+            *self.inner.queue().head.get() = new_head;
         }
     }
 
@@ -359,13 +336,13 @@ impl SharedMailbox {
     /// when nothing is published at the head.
     fn front_message(&self) -> Option<&Envelope> {
         if let Some(stashed) = unsafe {
-            (*self.inner.stash.get())
+            (*self.inner.queue().stash.get())
                 .as_deref()
-                .and_then(VecDeque::front)
+                .and_then(|buf| buf.messages.front())
         } {
             return Some(stashed);
         }
-        let pos = unsafe { *self.inner.head.get() };
+        let pos = unsafe { *self.inner.queue().head.get() };
         let chunk = unsafe { self.try_head_chunk(pos) }?;
         let off = pos & MAILBOX_CHUNK_MASK;
         if unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
@@ -380,51 +357,61 @@ impl SharedMailbox {
 
     /// Owner-only batch pop: pops the next fast-eligible envelope when at least
     /// `threshold` messages are queued and the actor is not stopping.
-    pub(in crate::scheduler) fn try_pop_batch_fast(&self, threshold: usize) -> Option<Envelope> {
+    pub(in crate::scheduler) fn try_pop_batch_fast(
+        &self,
+        threshold: usize,
+        remaining: usize,
+    ) -> Option<Envelope> {
         if self.inner.stopping.load(Ordering::Relaxed) || self.queued() < threshold {
             return None;
         }
         if !self.front_message()?.fast_eligible() {
             return None;
         }
-        Some(self.pop_for_claim())
+        Some(self.pop_with_budget(remaining))
     }
 
     #[cfg(test)]
     pub(crate) fn stash_capacity(&self) -> usize {
+        let Some(queue) = self.inner.active.get() else {
+            return 0;
+        };
         unsafe {
-            (*self.inner.stash.get())
+            (*queue.stash.get())
                 .as_deref()
-                .map_or(0, VecDeque::capacity)
+                .map_or(0, |buf| buf.messages.capacity())
         }
     }
 
     /// Owner-only: return the last claim before releasing the consumer.
     pub(in crate::scheduler) fn restore(&self, message: Envelope) {
-        let stash_slot = unsafe { &mut *self.inner.stash.get() };
+        let stash_slot = unsafe { &mut *self.inner.queue().stash.get() };
         if let Some(stash) = stash_slot.as_deref_mut() {
-            debug_assert!(stash.len() < stash.capacity());
-            stash.push_front(message);
+            debug_assert!(stash.messages.len() < stash.messages.capacity());
+            stash.messages.push_front(message);
         } else {
             // Without a stash prefetch never crosses the claimed slot. Only
             // the consumer touches its data after the producer marked it ready.
             unsafe {
-                let head = &mut *self.inner.head.get();
+                let head = &mut *self.inner.queue().head.get();
                 *head -= 1;
-                let chunk = *self.inner.head_chunk.get();
+                let chunk = self.inner.queue().first_chunk.load(Ordering::Acquire);
                 debug_assert_eq!((*chunk).base, *head & !MAILBOX_CHUNK_MASK);
                 (*(*chunk).slots[*head & MAILBOX_CHUNK_MASK].get()).write(message);
             }
         }
-        let popped = self.inner.popped.load(Ordering::Relaxed);
+        let popped = self.inner.queue().popped.load(Ordering::Relaxed);
         debug_assert!(popped > 0);
-        self.inner.popped.store(popped - 1, Ordering::Release);
+        self.inner
+            .queue()
+            .popped
+            .store(popped - 1, Ordering::Release);
         self.inner.shared.gauge.add(1);
     }
 
     #[cfg(test)]
     pub(in crate::scheduler) fn with_slot0_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-        let chunk = self.inner.first_chunk.load(Ordering::Acquire);
+        let chunk = self.inner.queue().first_chunk.load(Ordering::Acquire);
         assert!(!chunk.is_null(), "first mailbox chunk allocated");
         f(&unsafe { (*(*chunk).slots[0].get()).assume_init_ref() }
             .bytes()
@@ -433,6 +420,8 @@ impl SharedMailbox {
 
     #[cfg(test)]
     pub(in crate::scheduler) fn allocated_chunks(&self) -> usize {
-        self.inner.chunk_tokens.load(Ordering::Acquire) as usize
+        self.inner.active.get().map_or(0, |queue| {
+            queue.chunk_tokens.load(Ordering::Acquire) as usize
+        })
     }
 }

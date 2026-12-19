@@ -163,7 +163,7 @@ fn measure(
         serde_json::json!({
             "topology": match width { 0 => "local", 1 => "chain", _ => "fanout" },
             "targets": width,
-            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control"][kind as usize]),
+            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot"][kind as usize]),
             "size": size, "rounds": rounds, "operations": operations,
             "host_polls": host_polls,
             "elapsed_ns": elapsed.as_nanos(), "cpu_ns_per_op": cpu_ns_per_op,
@@ -210,7 +210,9 @@ fn main() -> Result<(), String> {
         }
         measure(directory, width, 2, 32, rounds, Some(&control))?;
         measure(directory, width, 3, 10, rounds, Some(&control))?;
+        measure(directory, width, 3, 32770, rounds, Some(&control))?;
     }
     measure(directory, 0, 4, 1, rounds, None)?;
+    measure(directory, 0, 6, 1, rounds, None)?;
     Ok(())
 }

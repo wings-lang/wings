@@ -30,6 +30,10 @@ actor TransferProbe {
         numbers = [item, ..numbers]
         item += 1
       }
+    } else if kind == 3 && size > 10 {
+      text = "x"
+      while text.len() < size - 2 { text = text + text }
+      document = json::str(text)
     } else if kind == 3 {
       document = json::object().set("key", json::int(42))
     }
@@ -39,6 +43,19 @@ actor TransferProbe {
   on link(sink: pid<TransferProbe>) { forward = sink }
 
   on burst(kind: int) -> int {
+    if kind == 6 {
+      var index = 0
+      while index < 1000 {
+        let key = index % 128
+        let snapshot = local
+        let before = snapshot.get(key) ?? -1
+        local = local.set(key, received + index)
+        if (snapshot.get(key) ?? -1) != before { fail("snapshot mutated") }
+        index += 1
+      }
+      received += index
+      return index
+    }
     if kind == 4 {
       var index = 0
       while index < 1000 {

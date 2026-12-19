@@ -57,7 +57,17 @@ impl RecordHeap {
         reference: HeapRef,
         is_string: bool,
     ) -> Result<Option<Arc<[u8]>>, String> {
+        self.share_buffer(reference, is_string, false)
+    }
+
+    pub(crate) fn share_buffer(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+        allow_pinned_text: bool,
+    ) -> Result<Option<Arc<[u8]>>, String> {
         let slot = self.validate(reference)?;
+        let pinned_text = allow_pinned_text && is_string && slot.unique == 0;
         let expected = if is_string {
             STRING_LAYOUT
         } else {
@@ -79,7 +89,7 @@ impl RecordHeap {
                 .buffers
                 .get_mut(buf_idx)
                 .ok_or_else(|| "missing occupied byte buffer".to_string())?;
-            if buffer.len() < SHARED_BYTES_THRESHOLD {
+            if buffer.len() < SHARED_BYTES_THRESHOLD && !pinned_text {
                 return Ok(None);
             }
             let Some(shared) = buffer.promote_shared() else {

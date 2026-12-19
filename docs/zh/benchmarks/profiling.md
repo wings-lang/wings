@@ -31,21 +31,19 @@ order: 5
 
 ## 混合负载下的 worker 数量
 
-Apple M3 Pro，共享桌面环境，release，4 个生产线程，`mixed` 模式。每轮发送 512,000 条 `set`，每组 15 轮，表中为 9 组的中位数。吞吐含排空时间，心跳只在发送期间采样。
+共享 Apple M3 Pro，release，4 个生产线程，256 个 Actor，每个接收 2,000 条 `set`。每组 15 轮，取 5 组中位数，关闭锁观测。完成吞吐包含排空，心跳只在发送期间采样。
 
-| Actor 数 | worker 数 | 吞吐（百万条/秒） | 心跳 p99（µs） | 迁移次数 |
+| worker 数 | 发送（百万条/秒） | 完成（百万条/秒） | 心跳 p99 (µs) | 迁移次数 |
 |---:|---:|---:|---:|---:|
-| 64 | 1 | 13.62 | 42.7 | 0 |
-| 64 | 2 | 20.60 | 20.9 | 53 |
-| 64 | 4 | 23.84 | 19.1 | 47 |
-| 64 | 8 | 24.30 | 22.5 | 47 |
-| 256 | 4 | 28.70 | 16.9 | 2,372 |
-| 256 | 8 | 25.00 | 25.5 | 267 |
+| 1 | 56.04 | 13.35 | 41.1 | 0 |
+| 2 | 42.67 | 21.30 | 20.7 | 281 |
+| 4 | 28.11 | 25.69 | 19.5 | 2,014 |
+| 8 | 23.74 | 23.16 | 58.3 | 262 |
 
-64 个 Actor 时每个发送 8,000 条，256 个时改为 2,000 条。4 个 worker、4 个生产线程共用一个邮箱时，`shared` 吞吐为 1,428 万条/秒。另开 `--observe-locks` 单轮测量 101 次，队尾预留发生争用的次数、生产线程累计等待和每轮最长等待的中位数分别为 13,775 次、116.7 ms 和 192.5 µs。各线程的等待时间可以重叠。
+8 个 worker 时发送速率也下降，不能将完成吞吐下降单独归因于调度锁。另开 `--observe-locks` 测 5 组单轮，4 和 8 个 worker 的队尾争用中位数分别为 3 和 49 次，累计等待 0.004 和 0.177 ms，worker CPU 合计 66.9 和 104.9 ms。4 个生产线程共用一个邮箱、4 个 worker 时，争用达 9,204 次，累计等待 101.7 ms，关闭观测时完成吞吐 1,538 万条/秒。各线程等待可重叠。
 
 ```bash
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
@@ -110,6 +108,8 @@ python3 scripts/measure_mixed_http.py --runtimes wings go beam bun node --worker
 本机 Apple Silicon release 探针样本（非硬配额裸金属正式验收）：16 个计算 Actor/客户端（500,000 轮）纯计算扩展比相对 1 worker 在 4 workers 达 `5.68×`、8 workers 达 `7.06×`；2 workers、5,000 req/s 混跑短请求隔离测得 `/inc` p99 `0.285 ms`、p99.9 `0.363 ms`（后台计算完成率 `863.6/s`，零错误/拒绝/不符），同条件 Go（`p=2`）p99 `0.400 ms` / p99.9 `1.158 ms`，BEAM（`+S=2`）p99 `0.308 ms` / p99.9 `0.503 ms`，单实例 Bun / Node.js p99 分别为 `2.574 ms` / `1.427 ms`。
 
 ## 流式消息送达
+
+`cargo test -p wings-vm --lib slow_readers_isolate -- --nocapture` 逐条写到慢端返回背压，再检查正常连接的 128 次收发。一次本机调试构建中，0、1、4、8 个慢端下正常连接 p99 分别为 55.6、55.4、82.7、75.7 µs。单连接观测积压最大 57,864 B，上限 65,536 B。8 个慢端依次恢复读取共耗时 13.8 ms，9 次重连全部成功，关闭后套接字许可和资源额度恢复。该测试只覆盖回环 TCP，不代表 SSE 或 WebSocket 端到端延迟。
 
 ```bash
 python3 scripts/verify_ws.py

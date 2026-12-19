@@ -7,9 +7,10 @@ interface Props { locale: Locale }
 const { locale } = Astro.props;
 const zh = locale === 'zh';
 const collection = zh ? 'docsZh' : 'docsEn';
-const [comparison, profiling] = await Promise.all([
+const [comparison, profiling, memory] = await Promise.all([
   getEntry(collection, 'benchmarks/comparison'),
   getEntry(collection, 'benchmarks/profiling'),
+  getEntry(collection, 'benchmarks/memory'),
 ]);
 
 function table(entry: typeof comparison, column: string): string[][] {
@@ -37,6 +38,15 @@ const views = [
     note: zh ? 'Bun 和 Node.js 使用共享堆上的普通对象，不具备独立调度和故障隔离。'
       : 'Bun and Node.js use plain objects on a shared heap, without independent scheduling or failure isolation.',
     links: [['comparison', zh ? '多运行时对比' : 'Runtime comparison'], ['memory', zh ? 'Actor 内存与唤醒' : 'Actor memory and wakeups']],
+  },
+  {
+    id: 'capacity', label: zh ? 'Actor 容量' : 'Actor capacity',
+    setup: zh ? 'Apple M3 Pro · VM 和租户各限 64 MiB · 2 个 worker · 5 轮中位数'
+      : 'Apple M3 Pro · 64 MiB VM and tenant limits · 2 workers · Median of five runs',
+    table: table(memory, zh ? '已唤醒比例' : 'Woken'),
+    note: zh ? '预留 1 MiB 用于唤醒。每批向 32 个新 Actor 发送首次请求，逐一核对回复。RSS 含整个进程。'
+      : '1 MiB reserved for wakeups. First requests go to 32 new actors per batch, with every reply checked. RSS covers the whole process.',
+    links: [['memory', zh ? '配额、内存与首次唤醒' : 'Quotas, memory and first wakeups']],
   },
   {
     id: 'beam', label: zh ? 'BEAM 配对' : 'vs BEAM',

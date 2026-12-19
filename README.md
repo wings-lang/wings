@@ -7,7 +7,7 @@ A managed AOT microprocess virtual machine for high-concurrency stateful applica
 Wings implements its runtime in Rust and compiles `wings-lang` business logic ahead-of-time (AOT) into managed native machine code via LLVM. Its goal is to **deliver higher sustained throughput and lower memory footprint than BEAM under identical stateful workloads**, while preserving message isolation, preemptive fairness, hierarchical resource quotas, and fault recovery.
 
 - **Throughput Goal**: Achieve higher sustained throughput under identical CPU quotas and tail-latency (p99 / p999) constraints.
-- **Memory Goal**: Lower total machine memory footprint and raise single-node process density under identical session state, mailbox depth, and active ratios.
+- **Memory Goal**: Lower total machine memory footprint and raise single-node process density under identical session state, mailbox depth, and active ratios. See [fixed-quota capacity and wakeup latency](docs/benchmarks/memory.md).
 - **Primary Platforms**: **macOS AArch64 (Apple Silicon)** and **Linux x86-64**.
 
 > [!IMPORTANT]

@@ -43,6 +43,19 @@ impl Drop for ShadowRoots {
 }
 
 impl ShadowRoots {
+    pub(super) fn prepaid_state_root(heap: &RecordHeap) -> Self {
+        Self {
+            heap: heap.identity,
+            slots: RootSlots { inline: 0 },
+            account: heap.account.clone(),
+            charged_bytes: size_of::<Self>() as u32,
+            count: 0,
+            capacity: 1,
+            min_capacity: 1,
+            max_capacity: (MAX_ROOTS + 65) as u8,
+        }
+    }
+
     fn release_slots(&mut self) {
         if self.capacity > 1 {
             let capacity = usize::from(self.capacity);
@@ -175,7 +188,10 @@ impl ShadowRoots {
     }
 
     pub(crate) fn with_state_root(heap: &RecordHeap) -> Result<Self, String> {
-        Self::allocate(heap, 1, MAX_ROOTS + 65)
+        heap.account
+            .reserve_bytes(size_of::<Self>() as u64)?
+            .into_raw_bytes();
+        Ok(Self::prepaid_state_root(heap))
     }
 
     fn allocate(

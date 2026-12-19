@@ -103,7 +103,7 @@ impl SlotExtraHandle {
     }
 }
 
-pub(super) fn try_box<T>(value: T) -> Result<Box<T>, &'static str> {
+pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, &'static str> {
     const {
         assert!(std::mem::size_of::<T>() > 0);
     }

@@ -31,21 +31,19 @@ For the same counter artifact, run `scheduler_throughput [--observe-locks] --tru
 
 ## Worker count under mixed traffic
 
-Apple M3 Pro, shared desktop, release, four producers in `mixed` mode. Each repetition sends 512,000 `set` messages. Values are medians of nine runs of 15 repetitions. Throughput includes drain time; heartbeats are sampled only during production.
+Shared Apple M3 Pro, release, four producers, 256 actors, 2,000 `set` messages per actor. Medians of five runs of 15 repetitions without lock observation. Completion throughput includes drain; heartbeats are sampled only during production.
 
-| Actors | Workers | Million messages/s | Heartbeat p99 (µs) | Migrations |
+| Workers | Sent (M/s) | Completed (M/s) | Heartbeat p99 (µs) | Migrations |
 |---:|---:|---:|---:|---:|
-| 64 | 1 | 13.62 | 42.7 | 0 |
-| 64 | 2 | 20.60 | 20.9 | 53 |
-| 64 | 4 | 23.84 | 19.1 | 47 |
-| 64 | 8 | 24.30 | 22.5 | 47 |
-| 256 | 4 | 28.70 | 16.9 | 2,372 |
-| 256 | 8 | 25.00 | 25.5 | 267 |
+| 1 | 56.04 | 13.35 | 41.1 | 0 |
+| 2 | 42.67 | 21.30 | 20.7 | 281 |
+| 4 | 28.11 | 25.69 | 19.5 | 2,014 |
+| 8 | 23.74 | 23.16 | 58.3 | 262 |
 
-Use 8,000 messages per actor for 64 actors or 2,000 for 256. With one shared mailbox, four workers and four producers, `shared` reached 14.28 million messages/s. Across 101 separate single-round `--observe-locks` runs, the medians were 13,775 contended reservations, 116.7 ms of cumulative producer wait and 192.5 µs for the longest wait per run. Producer waits can overlap.
+Send throughput also falls at eight workers. The completion decline cannot be attributed to scheduler locks alone. Five separate single-repetition `--observe-locks` runs gave medians of 3 and 49 contended tail reservations, 0.004 and 0.177 ms of cumulative wait, and 66.9 and 104.9 ms total worker CPU for four and eight workers respectively. With four producers sharing one mailbox and four workers, contention rose to 9,204 reservations and 101.7 ms of wait. Uninstrumented throughput was 15.38 million messages/s. Thread waits can overlap.
 
 ```bash
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
@@ -110,6 +108,8 @@ The short-request process and CPU clients run an independent warmup (`--warmup-s
 In local Apple Silicon release probes (not hard-quota bare-metal acceptance): pure CPU scaling across 16 actors/clients (500,000 iters) reached `5.68×` at 4 workers and `7.06×` at 8 workers vs. 1 worker; mixed `/inc` isolation at 2 workers and 5,000 req/s measured p99 `0.285 ms` and p99.9 `0.363 ms` (`863.6` CPU completions/s, zero errors/rejections/mismatches), compared with Go (`p=2`: p99 `0.400 ms`, p99.9 `1.158 ms`), BEAM (`+S=2`: p99 `0.308 ms`, p99.9 `0.503 ms`), and single-instance Bun/Node.js (`2.574 ms` / `1.427 ms` p99).
 
 ## Streaming delivery
+
+`cargo test -p wings-vm --lib slow_readers_isolate -- --nocapture` writes until each slow reader causes backpressure, then checks 128 transfers on a healthy connection. In one local debug run, healthy p99 was 55.6, 55.4, 82.7 and 75.7 µs with 0, 1, 4 and 8 slow readers. Observed backlog peaked at 57,864 B per socket against a 65,536 B limit. Draining eight readers sequentially took 13.8 ms. All nine reconnects succeeded and closing restored socket permits and resource balances. This measures loopback TCP, not end-to-end SSE or WebSocket latency.
 
 ```bash
 python3 scripts/verify_ws.py

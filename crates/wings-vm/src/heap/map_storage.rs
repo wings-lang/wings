@@ -400,6 +400,29 @@ impl RecordHeap {
             .ok_or_else(|| "missing occupied map".to_string())
     }
 
+    pub(crate) fn replace_unique_scalar(&mut self, reference: HeapRef, entry: MapEntry) -> bool {
+        let Ok(slot) = self.validate(reference) else {
+            return false;
+        };
+        if slot.layout != MAP_LAYOUT || slot.unique == 0 {
+            return false;
+        }
+        let Some(index) = slot.extra.map_index() else {
+            return false;
+        };
+        let map = match &mut self.maps {
+            MapStorage::One(map) if index == 0 => Some(map),
+            MapStorage::Pool(pool) => pool
+                .entries
+                .get_mut(index as usize)
+                .and_then(Option::as_mut),
+            _ => None,
+        };
+        map.filter(|map| map.flags == 0)
+            .and_then(|map| map.root.as_mut())
+            .is_some_and(|root| root.replace_unique(entry, 0))
+    }
+
     pub(crate) fn allocate_map_chunk(
         &mut self,
         prepared: &mut Option<PreparedMap>,
@@ -443,7 +466,7 @@ impl RecordHeap {
             slot.extra = SlotExtraHandle::map(map_index);
             slot.layout = MAP_LAYOUT;
             slot.occupied = true;
-            slot.unique = 0;
+            slot.unique = u8::from(map_flags == 0);
             slot.generation
         };
         self.mark_slot_occupied(index);

@@ -230,16 +230,15 @@ impl Shared {
             let prefetch_limit = usize::try_from(limits.messages)
                 .unwrap_or(usize::MAX)
                 .clamp(1, CLAIM_PREFETCH);
-            let stash_cap = prefetch_limit;
             let charge = account
                 .reserve_actor(
                     (std::mem::size_of::<Actor>()
                         + std::mem::size_of::<SharedMailboxInner>()
+                        + SharedMailboxInner::ACTIVE_BYTES
                         + 2 * std::mem::size_of::<usize>()
                         // One chunk is pre-charged up front; additional chunks
                         // are charged on demand and refunded when consumed.
-                        + std::mem::size_of::<mailbox::Chunk>()
-                        + stash_cap * std::mem::size_of::<Envelope>()) as u64,
+                        + std::mem::size_of::<mailbox::Chunk>()) as u64,
                 )
                 .map_err(String::from)?;
             let (image, committed_state) = if let Some(pool) = pool {

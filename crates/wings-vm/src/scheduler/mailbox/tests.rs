@@ -216,6 +216,62 @@ fn cold_mailboxes_release_repeated_activation_storage_and_resume() {
 }
 
 #[test]
+fn optional_prefetch_reserves_only_while_active_and_falls_back_at_quota() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 32,
+        requests: 16,
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(&tenant, SchedulerConfig::default()).unwrap();
+    let handle = scheduler.handle();
+    let module = crate::tests::module();
+    let handler = module.handler("Bump").unwrap();
+    let process = Resources {
+        bytes: 1 << 20,
+        ..limits
+    };
+    let pid = handle.spawn(&module, process).unwrap();
+    {
+        let mut state = handle.shared.lock();
+        let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
+        let baseline = actor.account().used();
+        for sequence in 1..=CLAIM_PREFETCH {
+            let message =
+                envelope_precopied(actor, &handler, &[1], sequence as u64, Reply::NONE).unwrap();
+            actor.mailbox.push(message).unwrap();
+        }
+        let queued = actor.account().used();
+        let pin = actor
+            .account()
+            .reserve_bytes(process.bytes - queued.bytes)
+            .unwrap();
+        let claimed = actor.mailbox.pop_for_claim();
+        assert_eq!(actor.mailbox.stash_capacity(), 0);
+        actor.mailbox.restore(claimed);
+        assert_eq!(actor.mailbox.pop().max_steps, 1);
+        drop(pin);
+        let before = actor.account().used().bytes;
+        let claimed = actor.mailbox.pop_for_claim();
+        assert_eq!(actor.mailbox.stash_capacity(), CLAIM_PREFETCH);
+        assert_eq!(
+            actor.account().used().bytes - before,
+            (size_of::<Prefetch>() + CLAIM_PREFETCH * size_of::<Envelope>()) as u64
+        );
+        actor.mailbox.restore(claimed);
+        for sequence in 2..=CLAIM_PREFETCH {
+            assert_eq!(actor.mailbox.pop().max_steps, sequence as u64);
+        }
+        assert!(!actor.mailbox.release_active_if_empty_owner(false));
+        assert_eq!(actor.account().used(), baseline);
+    }
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn idle_boundary_reuses_prepaid_chunk_and_still_trims() {
     let limits = Resources {
         bytes: 32 << 20,
@@ -315,18 +371,22 @@ fn fast_slot_epoch_reclamation_synchronizes_readers_and_writers() {
 }
 
 #[test]
-fn shared_mailbox_inner_isolates_hot_and_cold_cache_lines() {
-    assert_eq!(std::mem::align_of::<SharedMailboxInner>(), 8);
-    let slots_off = std::mem::offset_of!(SharedMailboxInner, first_chunk);
-    let tail_off = std::mem::offset_of!(SharedMailboxInner, tail);
-    let head_off = std::mem::offset_of!(SharedMailboxInner, head);
-    let active_off = std::mem::offset_of!(SharedMailboxInner, active_or_queued);
-    let live_exec_off = std::mem::offset_of!(SharedMailboxInner, live_execution_locked);
-    assert!(slots_off.abs_diff(tail_off) >= 64);
-    assert!(head_off.abs_diff(tail_off) >= 128);
-    assert!(active_off.abs_diff(tail_off) >= 64);
-    assert!(head_off.abs_diff(active_off) >= 64);
-    assert!(live_exec_off > active_off);
+fn cold_mailbox_does_not_activate_on_inspection() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 32,
+        requests: 16,
+    };
+    let vm = ResourceAccount::vm(limits);
+    let tenant = vm.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(&tenant, SchedulerConfig::default()).unwrap();
+    let handle = scheduler.handle();
+    let pid = handle.spawn(&crate::tests::module(), limits).unwrap();
+    assert_eq!(handle.snapshot(pid).unwrap().queued, 0);
+    let state = handle.shared.lock();
+    let actor = state.actor(handle.shared.identity, pid).unwrap();
+    assert!(actor.mailbox.inner.active.get().is_none());
 }
 
 #[test]

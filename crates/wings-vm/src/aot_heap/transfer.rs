@@ -202,7 +202,6 @@ pub(super) unsafe fn export_heap_buffers(
         char_lens[index] = chars;
     }
 
-    // Attempt zero-copy `Arc<[u8]>` promotion for every field `>= SHARED_BYTES_THRESHOLD`.
     let mut shared_mask = 0u64;
     let mut single = None;
     let mut shared_segs: Vec<SharedSegment> = Vec::new();
@@ -215,7 +214,7 @@ pub(super) unsafe fn export_heap_buffers(
         }
         let len = lengths[index];
         let is_string = (string_mask & bit) != 0;
-        if len >= crate::heap::SHARED_BYTES_THRESHOLD {
+        if len >= crate::heap::SHARED_BYTES_THRESHOLD || (is_string && len > 0 && mask == bit) {
             let reference = slot_ref.expect("validated buffer ref");
             let promoted = unsafe { pointer.as_mut() }
                 .ok_or(STATUS_INVALID_ROOT)?

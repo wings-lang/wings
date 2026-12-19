@@ -6,6 +6,21 @@ use wings_abi::{
     STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT, ScalarContext,
 };
 
+impl AotHeap {
+    pub(super) fn share_bytes_for_transfer(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+    ) -> Result<Option<Arc<[u8]>>, u32> {
+        if self.has_byte_undos_for(reference) {
+            return Ok(None);
+        }
+        self.heap
+            .share_buffer(reference, is_string, true)
+            .map_err(|_| STATUS_INVALID_ROOT)
+    }
+}
+
 pub(super) unsafe fn allocate_int_slice_tail(
     context: &mut ScalarContext,
     source: HeapRef,
