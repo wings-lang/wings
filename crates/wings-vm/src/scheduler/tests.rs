@@ -1090,8 +1090,9 @@ fn large_mailboxes_preserve_fifo_wraparound_and_reserved_starting_position() {
             assert_eq!(actor.mailbox.pop().max_steps, sequence as u64);
         }
         assert_eq!(actor.mailbox.queued(), 0);
-        // Any remaining dynamic chunk beyond the pre-paid first chunk (at most
-        // one cached spare chunk while active) matches `growth_charged_bytes`.
+        assert!(actor.mailbox.stash_capacity() > 0);
+        assert!(!actor.mailbox.release_active_if_empty_owner(false));
+        assert_eq!(actor.mailbox.stash_capacity(), 0);
         let mut expected = baseline;
         expected.bytes += actor.mailbox.inner.growth_charged_bytes();
         assert_eq!(actor.account().used(), expected);

@@ -3,22 +3,31 @@ actor AskLoad {
   state timed_out = 0
   state other = 0
   state spun = 0
+  state finished = 0
+  state outstanding = 0
 
-  on fire(count: int, timeout: int, work: int) -> int {
+  on fire(count: int, timeout: int, work: int, window: int, minimum: int) -> int {
+    if timeout < minimum || outstanding >= window { return 0 }
     let child = spawn AskLoad();
     var sent = 0;
-    while sent < count {
+    while sent < count && outstanding < window {
       child.ask(slow(work), timeout: timeout, then: completed);
+      outstanding += 1
       sent = sent + 1
     };
+    child.tell(fence(self))
     sent
   }
+  on fence(owner: pid<AskLoad>) { owner.tell(drained) }
+  on drained { finished += 1 }
+  on fences -> int { finished }
   on slow(work: int) -> int {
     spun = 0;
     while spun < work { spun = spun + 1 };
     spun
   }
   on reply completed(id: req, res: Reply<int>) {
+    outstanding -= 1
     match res {
       Reply::Ok(value) => { replied = replied + 1 },
       Reply::Timeout => { timed_out = timed_out + 1 },

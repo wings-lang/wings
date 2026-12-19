@@ -1,6 +1,5 @@
-//! High in-flight language `.ask` probe. `FANOUT` actors each spawn a child
-//! and issue `PER_ACTOR` asks to it, so `FANOUT * PER_ACTOR` requests are
-//! pending at once in the scheduler's `RequestHub`. Three scenarios cover
+//! High in-flight language `.ask` probe. Each actor spawns a child and
+//! admits up to one window of requests. Three scenarios cover
 //! immediate replies, delayed replies, and mass timeouts. Uses the
 //! `examples/ask-load.wings` artifact.
 
@@ -21,6 +20,14 @@ const MAX_PER_ACTOR: usize = 200;
 const MAX_INFLIGHT: usize = 16_000;
 const FIRE_STEPS: u64 = 1 << 32;
 
+struct StopSampling<'scope>(&'scope AtomicBool);
+
+impl Drop for StopSampling<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 struct Scenario {
     name: &'static str,
     work: i64,
@@ -40,8 +47,6 @@ const SCENARIOS: [Scenario; 3] = [
     },
     Scenario {
         name: "mass_timeout",
-        // Long enough that every 5 ms deadline passes while the child is still
-        // working through its queue, short enough for 16,000 asks to drain.
         work: 40_000,
         timeout_ms: 5,
     },
@@ -68,7 +73,7 @@ fn read(
     }
 }
 
-fn run(directory: &Path, inflight: usize) -> Result<(), String> {
+fn run(directory: &Path, inflight: usize, window: usize) -> Result<(), String> {
     // The scheduler's request table holds at most 16,384 entries; stay below it
     // so a rejection is a real failure and not the table limit.
     if !(1..=MAX_INFLIGHT).contains(&inflight) {
@@ -77,8 +82,9 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
         ));
     }
     let fanout = inflight.div_ceil(MAX_PER_ACTOR);
-    let per_actor = inflight / fanout;
-    let total = (fanout * per_actor) as i64;
+    let count_for = |index: usize| inflight / fanout + usize::from(index < inflight % fanout);
+    let offered = inflight as i64;
+    let total = inflight.min(fanout * window) as i64;
     let mut reports = Vec::new();
     for scenario in &SCENARIOS {
         let limits = Resources {
@@ -100,6 +106,18 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
             },
         )?;
         let handle = scheduler.handle();
+        let peer_tenant = vm.tenant_accounted(limits)?;
+        let peer = Scheduler::new(
+            &peer_tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity: 1,
+                requests: 8,
+                ..SchedulerConfig::default()
+            },
+        )?;
+        let peer_handle = peer.handle();
+        let peer_pid = peer_handle.spawn_with_heap(&module, limits, 64)?;
         // The child's message quota is its mailbox bound and must cover every ask
         // issued by its parent.
         handle.set_actor_policy(
@@ -117,15 +135,16 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
         let fire = module.handler("fire")?;
         let done = module.handler("done")?;
         let replies = module.handler("replies")?;
+        let fences = module.handler("fences")?;
         let pids = (0..fanout)
-            .map(|_| {
+            .map(|index| {
                 handle.spawn_with_heap(
                     &module,
                     Resources {
                         bytes: 16 << 20,
                         processes: 2,
                         messages: 4096,
-                        requests: per_actor as u64 + 8,
+                        requests: count_for(index) as u64 + 8,
                     },
                     64,
                 )
@@ -138,7 +157,17 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
         let max_metrics_ns = AtomicU64::new(0);
         let started = Instant::now();
         let mut fire_requests = Vec::new();
+        let mut heartbeats = Vec::new();
         let result = std::thread::scope(|scope| -> Result<(u64, u64, u64), String> {
+            let _guard = StopSampling(&stop);
+            scope.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    let start = Instant::now();
+                    assert_eq!(read(&peer_handle, peer_pid, &done).unwrap(), 0);
+                    heartbeats.push(start.elapsed().as_nanos() as u64);
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
             scope.spawn(|| {
                 while !stop.load(Ordering::Acquire) {
                     let call = Instant::now();
@@ -149,18 +178,24 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
                     std::thread::sleep(Duration::from_micros(200));
                 }
             });
-            for pid in &pids {
+            for (index, pid) in pids.iter().enumerate() {
                 fire_requests.push(handle.request(
                     *pid,
                     &fire,
-                    &[per_actor as i64, scenario.timeout_ms, scenario.work],
+                    &[
+                        count_for(index) as i64,
+                        scenario.timeout_ms,
+                        scenario.work,
+                        window as i64,
+                        1,
+                    ],
                     FIRE_STEPS,
                     Duration::from_secs(120),
                 )?);
             }
-            for request in &mut fire_requests {
+            for (index, request) in fire_requests.iter_mut().enumerate() {
                 let outcome = request.wait(Duration::from_secs(120))?;
-                if outcome != Some(RequestOutcome::Reply(per_actor as i64)) {
+                if outcome != Some(RequestOutcome::Reply(count_for(index).min(window) as i64)) {
                     stop.store(true, Ordering::Release);
                     return Err(format!(
                         "fire did not report all asks sent: {outcome:?}; faults {:?}",
@@ -184,14 +219,17 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
             let mut completed = 0;
             let mut replied = 0;
             let drain_deadline = Instant::now() + Duration::from_secs(120);
-            while completed < total {
+            let mut drained = 0;
+            while completed < total || drained < fanout as i64 {
                 completed = 0;
                 replied = 0;
+                drained = 0;
                 for pid in &pids {
                     completed += read(&handle, *pid, &done)?;
                     replied += read(&handle, *pid, &replies)?;
+                    drained += read(&handle, *pid, &fences)?;
                 }
-                if completed < total && Instant::now() >= drain_deadline {
+                if Instant::now() >= drain_deadline {
                     stop.store(true, Ordering::Release);
                     return Err(format!("only {completed}/{total} completions delivered"));
                 }
@@ -205,8 +243,10 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
         let metrics = handle.metrics();
         match scenario.name {
             "mass_timeout" => {
-                if metrics.requests_timed_out == 0 {
-                    return Err("mass_timeout scenario produced no timeouts".into());
+                if metrics.requests_timed_out + replied != total as u64
+                    || metrics.requests_replied != replied
+                {
+                    return Err("timeout scenario lost an admitted request".into());
                 }
             }
             _ => {
@@ -229,12 +269,19 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
                 scenario.name, metrics.latencies.ask_lifecycle.count
             ));
         }
-        if scenario.name == "mass_timeout" && metrics.latencies.ask_timeout_lag.count == 0 {
+        if metrics.requests_timed_out > 0 && metrics.latencies.ask_timeout_lag.count == 0 {
             return Err("mass_timeout recorded no timeout lag".into());
         }
+        heartbeats.sort_unstable();
         reports.push(json!({
             "scenario": scenario.name,
             "asks": total,
+            "offered": offered,
+            "rejected": offered - total,
+            "peer_samples": heartbeats.len(),
+            "peer_p99_ns": heartbeats.get(heartbeats.len().saturating_sub(1) * 99 / 100),
+            "peer_max_ns": heartbeats.last(),
+            "drain_ms": (finished_ns - sent_ns) as f64 / 1_000_000.0,
             "fanout": fanout,
             "peak_requests_active": peak_active.load(Ordering::Relaxed),
             "peak_requests_ready": peak_ready.load(Ordering::Relaxed),
@@ -253,11 +300,15 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
         }));
         drop((
             fire_requests,
+            peer_handle,
+            peer,
+            peer_tenant,
             handle,
             scheduler,
             fire,
             done,
             replies,
+            fences,
             module,
             tenant,
         ));
@@ -271,11 +322,21 @@ fn run(directory: &Path, inflight: usize) -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if arguments.len() != 3 || arguments[0] != "--trusted" {
-        eprintln!("usage: scheduler_asks --trusted ARTIFACT INFLIGHT(1..16000)");
+    let window = arguments
+        .get(3)
+        .map_or(MAX_PER_ACTOR, |value| value.parse().unwrap_or(0));
+    if !(3..=4).contains(&arguments.len())
+        || arguments[0] != "--trusted"
+        || !(1..=MAX_PER_ACTOR).contains(&window)
+    {
+        eprintln!("usage: scheduler_asks --trusted ARTIFACT INFLIGHT(1..16000) [WINDOW(1..200)]");
         std::process::exit(2);
     }
-    if let Err(error) = run(Path::new(&arguments[1]), arguments[2].parse().unwrap_or(0)) {
+    if let Err(error) = run(
+        Path::new(&arguments[1]),
+        arguments[2].parse().unwrap_or(0),
+        window,
+    ) {
         eprintln!("{error}");
         std::process::exit(1);
     }

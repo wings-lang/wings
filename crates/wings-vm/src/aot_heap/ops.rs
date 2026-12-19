@@ -1,20 +1,5 @@
 use super::*;
 
-impl AotHeap {
-    pub(super) fn share_bytes_for_transfer(
-        &mut self,
-        reference: HeapRef,
-        is_string: bool,
-    ) -> Result<Option<Arc<[u8]>>, u32> {
-        if self.has_byte_undos_for(reference) {
-            return Ok(None);
-        }
-        self.heap
-            .share_bytes(reference, is_string)
-            .map_err(|_| STATUS_INVALID_ROOT)
-    }
-}
-
 #[inline(always)]
 pub(super) unsafe fn heap_ref<'a>(pointer: *mut AotHeap) -> &'a AotHeap {
     unsafe { &*pointer }
@@ -458,12 +443,14 @@ unsafe fn heap_call_inner(
             Err(status) => status,
         };
     }
-    if (wings_abi::HEAP_MAP_CONTAINS..=wings_abi::HEAP_MAP_VAL_AT).contains(&operation) {
+    if (wings_abi::HEAP_MAP_CONTAINS..=wings_abi::HEAP_MAP_VAL_AT).contains(&operation)
+        || base_op == wings_abi::HEAP_MAP_SET
+    {
         if argument == 0 {
             return STATUS_INVALID_ROOT;
         }
         let arguments = unsafe { *(argument as usize as *const [i64; 3]) };
-        return match unsafe { super::map_ops::map_call(context, operation, arguments) } {
+        return match unsafe { super::map_ops::map_call(context, base_op, arguments, inplace) } {
             Ok(value) => {
                 unsafe { *output = value };
                 STATUS_OK

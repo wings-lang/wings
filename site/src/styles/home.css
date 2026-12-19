@@ -35,7 +35,7 @@
 .preview a:nth-child(2) { margin-left: 8px; }
 .results-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
 .results-head h2 { margin-bottom: 0; }
-.results-tabs { display: inline-flex; gap: 4px; padding: 3px; background: var(--soft); border: 1px solid var(--border); border-radius: 7px; }
+.results-tabs { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; background: var(--soft); border: 1px solid var(--border); border-radius: 7px; }
 .results-tabs button { font-size: .84rem; font-weight: 500; color: var(--text-muted); padding: 6px 12px; border-radius: 5px; transition: background .15s, color .15s; }
 .results-tabs button[aria-selected='true'] { background: var(--tint); color: var(--accent); font-weight: 600; }
 .results-tabs button:hover:not([aria-selected='true']) { color: var(--text); }
@@ -60,7 +60,7 @@
   .home-section h2 { font-size: 1.44rem; }
   .guides { grid-template-columns: 1fr; gap: 20px; }
   .results-tabs { width: 100%; gap: 2px; }
-  .results-tabs button { flex: auto; font-size: .78rem; padding: 7px 3px; }
+  .results-tabs button { flex: 1 0 auto; font-size: .78rem; padding: 7px 6px; }
   .results :is(td,th) { font-size: .8rem; padding-inline: 5px; }
   .results p, .references { font-size: .9rem; }
   .references { gap: 10px 18px; }

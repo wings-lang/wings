@@ -422,6 +422,44 @@ impl HamtNodeRef {
         Ok(Self { ptr })
     }
 
+    pub(super) fn replace_unique(&mut self, replacement: MapEntry, shift: u32) -> bool {
+        let header = self.header();
+        if header.refs.load(Ordering::Acquire) != 1 {
+            return false;
+        }
+        let len = usize::from(header.payload_len);
+        let base = self.ptr.as_ptr().cast::<u8>();
+        let matches_key =
+            |entry: &MapEntry| entry.hash == replacement.hash && entry.key == replacement.key;
+        let entry = match header.kind {
+            NodeKind::Branch => {
+                let bit = 1u32 << bucket(replacement.hash, shift);
+                if header.bitmap & bit == 0 {
+                    return false;
+                }
+                let index = (header.bitmap & (bit - 1)).count_ones() as usize;
+                let (_, offset) = node_layout_slots(len);
+                let child = unsafe { &mut *base.add(offset).cast::<HamtSlot>().add(index) };
+                match child {
+                    HamtSlot::Sub(sub) => {
+                        return sub.replace_unique(replacement, next_shift(shift));
+                    }
+                    HamtSlot::Entry(entry) if matches_key(entry) => entry,
+                    _ => return false,
+                }
+            }
+            NodeKind::Flat | NodeKind::Collision => {
+                let Some(index) = self.entries().iter().position(matches_key) else {
+                    return false;
+                };
+                let (_, offset) = node_layout_entries(len);
+                unsafe { &mut *base.add(offset).cast::<MapEntry>().add(index) }
+            }
+        };
+        entry.value = replacement.value;
+        true
+    }
+
     pub(crate) fn lookup(
         &self,
         hash: u64,

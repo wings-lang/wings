@@ -7,12 +7,23 @@ pub(super) const MAILBOX_CHUNK_MASK: usize = MAILBOX_CHUNK_SIZE - 1;
 
 impl SharedMailbox {
     pub(in crate::scheduler) fn trim_if_idle(&self) -> bool {
-        let exec = self.exec_lock();
-        self.trim_unowned(&exec)
+        self.trim_unowned(&mut self.exec_lock(), true)
     }
 
-    fn trim_unowned(&self, exec: &ActorExecState) -> bool {
-        exec.owner().is_none() && !exec.queued() && !exec.retired() && self.trim_empty_tail()
+    fn trim_unowned(&self, exec: &mut ActorExecState, explicit: bool) -> bool {
+        if exec.owner().is_some() || exec.queued() || exec.retired() || !self.owner_is_empty() {
+            return false;
+        }
+        if exec.heap.is_some()
+            && (explicit
+                || self.inner.active.get().is_some_and(|queue| {
+                    let since = queue.idle_since_us.load(Ordering::Relaxed);
+                    since != 0 && crate::latency::monotonic_us32().wrapping_sub(since) >= 1000
+                }))
+        {
+            exec.park_heap();
+        }
+        self.trim_empty_tail()
     }
 
     pub(in crate::scheduler) fn trim_empty_tail(&self) -> bool {
@@ -21,7 +32,7 @@ impl SharedMailbox {
 
     pub(super) fn release_idle_chunks(&self) {
         self.inner.release_spare_chunk();
-        let pos = self.inner.popped.load(Ordering::Relaxed);
+        let pos = self.inner.queue().popped.load(Ordering::Relaxed);
         if pos == 1 {
             self.trim_empty_tail();
         } else if pos != 0 && pos & MAILBOX_CHUNK_MASK == 0 {
@@ -31,9 +42,13 @@ impl SharedMailbox {
 
     fn detach_empty_tail(&self, recycle: bool) -> bool {
         let inner = &self.inner;
-        let pos = inner.popped.load(Ordering::Relaxed);
+        let Some(queue) = inner.active.get() else {
+            return false;
+        };
+        let pos = queue.popped.load(Ordering::Relaxed);
         if pos == 0
             || inner
+                .queue()
                 .tail
                 .compare_exchange(
                     pos,
@@ -48,19 +63,21 @@ impl SharedMailbox {
         // Exclusive consumer ownership and an unchanged empty tail exclude reserved slots.
         // The cold tag invalidates a delayed producer's CAS even at the same position.
         let chunk = inner
+            .queue()
             .tail_chunk
             .swap(std::ptr::null_mut(), Ordering::Relaxed);
         inner
+            .queue()
             .first_chunk
             .store(std::ptr::null_mut(), Ordering::Relaxed);
-        unsafe { *inner.head_chunk.get() = std::ptr::null_mut() };
         let released = if recycle {
             debug_assert_eq!(pos & MAILBOX_CHUNK_MASK, 0);
-            inner.spare_chunk.store(chunk, Ordering::Release);
+            inner.queue().spare_chunk.store(chunk, Ordering::Release);
             !chunk.is_null()
         } else {
             let detached = if chunk.is_null() {
                 inner
+                    .queue()
                     .spare_chunk
                     .swap(std::ptr::null_mut(), Ordering::AcqRel)
             } else {
@@ -73,14 +90,14 @@ impl SharedMailbox {
         };
         // At a boundary producers acquire the tail lock before reading any chunk pointer.
         let tag = if recycle { 0 } else { TAIL_COLD_BIT };
-        inner.tail.store(pos | tag, Ordering::Release);
+        inner.queue().tail.store(pos | tag, Ordering::Release);
         released
     }
 }
 
 impl Shared {
     pub(in crate::scheduler) fn cool_mailbox(&self, worker: usize, mailbox: &SharedMailbox) {
-        if mailbox.inner.popped.load(Ordering::Relaxed) <= 1 {
+        if mailbox.inner.queue().popped.load(Ordering::Relaxed) <= 1 {
             return;
         }
         let Some(old) = self.run_queues.remember_idle(worker, mailbox.inner.pid()) else {
@@ -94,7 +111,7 @@ impl Shared {
                     .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
                 {
-                    previous.trim_unowned(&ActorExecGuard { inner });
+                    previous.trim_unowned(&mut ActorExecGuard { inner }, false);
                 }
             });
         }
@@ -125,14 +142,17 @@ impl SharedMailboxInner {
     /// single chunk pre-paid at spawn time.
     #[cfg(test)]
     pub(in crate::scheduler) fn growth_charged_bytes(&self) -> u64 {
-        self.chunk_tokens.load(Ordering::Acquire).saturating_sub(1) as u64 * Self::CHUNK_BYTES
+        self.active.get().map_or(0, |queue| {
+            queue.chunk_tokens.load(Ordering::Acquire).saturating_sub(1) as u64 * Self::CHUNK_BYTES
+        })
     }
 
     /// Acquires a chunk initialized for `base`, reusing `spare_chunk` first and
     /// otherwise allocating and charging a fresh chunk.
     pub(super) fn acquire_chunk(&self, base: usize) -> *mut Chunk {
-        if !self.spare_chunk.load(Ordering::Relaxed).is_null() {
+        if !self.queue().spare_chunk.load(Ordering::Relaxed).is_null() {
             let spare = self
+                .queue()
                 .spare_chunk
                 .swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !spare.is_null() {
@@ -160,15 +180,16 @@ impl SharedMailboxInner {
         let layout = std::alloc::Layout::new::<Chunk>();
         // Fast path: claim the single chunk pre-paid by `reserve_actor` when no
         // chunk is currently live.
-        if self.chunk_tokens.load(Ordering::Relaxed) == 0
+        if self.queue().chunk_tokens.load(Ordering::Relaxed) == 0
             && self
+                .queue()
                 .chunk_tokens
                 .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
             let raw = unsafe { std::alloc::alloc(layout) }.cast::<Chunk>();
             if raw.is_null() {
-                let prev = self.chunk_tokens.fetch_sub(1, Ordering::AcqRel);
+                let prev = self.queue().chunk_tokens.fetch_sub(1, Ordering::AcqRel);
                 if prev >= 2 {
                     self.account.refund_bytes(Self::CHUNK_BYTES);
                 }
@@ -192,7 +213,7 @@ impl SharedMailboxInner {
         unsafe {
             Self::init_chunk(raw, base);
         }
-        let prev = self.chunk_tokens.fetch_add(1, Ordering::AcqRel);
+        let prev = self.queue().chunk_tokens.fetch_add(1, Ordering::AcqRel);
         if prev >= 1 {
             // Released by `free_chunk` when `chunk_tokens` drops.
             charge.into_raw_bytes();
@@ -221,6 +242,7 @@ impl SharedMailboxInner {
     #[inline]
     pub(super) fn recycle_or_free_chunk(&self, chunk: *mut Chunk) {
         if self
+            .queue()
             .spare_chunk
             .compare_exchange(
                 std::ptr::null_mut(),
@@ -237,10 +259,11 @@ impl SharedMailboxInner {
     /// Releases the cached spare chunk (if any) and refunds its bytes.
     #[inline]
     pub(super) fn release_spare_chunk(&self) {
-        if self.spare_chunk.load(Ordering::Relaxed).is_null() {
+        if self.queue().spare_chunk.load(Ordering::Relaxed).is_null() {
             return;
         }
         let spare = self
+            .queue()
             .spare_chunk
             .swap(std::ptr::null_mut(), Ordering::AcqRel);
         if !spare.is_null() {
@@ -255,7 +278,7 @@ impl SharedMailboxInner {
         unsafe {
             std::alloc::dealloc(chunk.cast::<u8>(), layout);
         }
-        let prev = self.chunk_tokens.fetch_sub(1, Ordering::AcqRel);
+        let prev = self.queue().chunk_tokens.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(prev >= 1);
         if prev >= 2 {
             self.account.refund_bytes(Self::CHUNK_BYTES);

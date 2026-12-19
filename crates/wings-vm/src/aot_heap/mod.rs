@@ -163,7 +163,9 @@ impl Drop for AotHeap {
                     .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
             }
         }
-        self.heap.account.refund_bytes(Self::METADATA_BYTES);
+        if !self.heap.is_parked() {
+            self.heap.account.refund_bytes(Self::METADATA_BYTES);
+        }
     }
 }
 
@@ -218,6 +220,27 @@ pub(super) enum ShadowRootError {
 }
 
 impl AotHeap {
+    pub(crate) fn park(&mut self) -> Option<Box<crate::heap::DormantHeap>> {
+        if self.incoming_mask != 0 || self.cold.is_some() || self.committed == 0 {
+            return None;
+        }
+        self.heap
+            .park(&mut self.roots, self.committed, self.cached_empty_list)
+    }
+
+    pub(crate) fn resume(parked: &mut crate::heap::DormantHeap) -> Result<Box<Self>, &'static str> {
+        let (heap, roots, committed, cached_empty_list) = parked.restore();
+        crate::heap::try_box(Self {
+            heap,
+            roots,
+            committed,
+            cached_empty_list,
+            incoming_mask: 0,
+            single_incoming: 0,
+            cold: None,
+        })
+    }
+
     #[inline]
     pub(crate) fn account(&self) -> &ResourceAccount {
         &self.heap.account

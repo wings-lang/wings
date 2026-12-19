@@ -9,7 +9,7 @@ const EXEC_FLAG_HAS_COMMITTED_STATE: u8 = 1 << 2;
 const EXEC_FLAG_QUEUED: u8 = 1 << 3;
 const EXEC_FLAG_RETIRED: u8 = 1 << 4;
 
-/// Compact per-actor execution state (24 B).
+/// Compact per-actor execution state.
 ///
 /// `module`, `account`, and the cold `execution` snapshot live on
 /// `SharedMailboxInner`, so this struct only stores the per-actor dynamic state
@@ -17,6 +17,7 @@ const EXEC_FLAG_RETIRED: u8 = 1 << 4;
 /// duplicating `Arc` clones while idle.
 pub(in crate::scheduler) struct ActorExecState {
     pub(in crate::scheduler) heap: Option<Box<AotHeap>>,
+    dormant: Option<Box<crate::heap::DormantHeap>>,
     pub(in crate::scheduler) state: i64,
     pub(in crate::scheduler) migrations: u32,
     // `u8` with `NO_WORKER` for `None`: a scheduler runs at most 16 workers.
@@ -25,7 +26,7 @@ pub(in crate::scheduler) struct ActorExecState {
     flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<ActorExecState>() == 24);
+const _: () = assert!(std::mem::size_of::<ActorExecState>() == 32);
 
 impl ActorExecState {
     pub(in crate::scheduler) fn new(image: DetachedProcess, committed_state: Option<i64>) -> Self {
@@ -46,13 +47,23 @@ impl ActorExecState {
         } else {
             state
         };
-        Self {
+        let mut result = Self {
+            dormant: None,
             heap,
             state: stored_state,
             migrations: 0,
             owner: NO_WORKER,
             last_worker: NO_WORKER,
             flags,
+        };
+        result.park_heap();
+        result
+    }
+
+    pub(super) fn park_heap(&mut self) {
+        if let Some(parked) = self.heap.as_deref_mut().and_then(AotHeap::park) {
+            self.dormant = Some(parked);
+            self.heap = None;
         }
     }
 
@@ -208,8 +219,14 @@ impl ActorExecState {
             return None;
         }
         self.flags &= !EXEC_FLAG_HAS_IMAGE;
-        let failed = (self.flags & EXEC_FLAG_IMAGE_FAILED) != 0;
-        let heap = self.heap.take();
+        let mut failed = (self.flags & EXEC_FLAG_IMAGE_FAILED) != 0;
+        let heap = if let Some(mut parked) = self.dormant.take() {
+            let restored = AotHeap::resume(&mut parked);
+            failed |= restored.is_err();
+            restored.ok()
+        } else {
+            self.heap.take()
+        };
         Some(ClaimedImage {
             state: self.state,
             failed,
@@ -243,6 +260,7 @@ impl ActorExecState {
     #[inline]
     pub(in crate::scheduler) fn drop_image_heap(&mut self) -> Option<Box<AotHeap>> {
         self.flags &= !(EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED);
+        self.dormant = None;
         self.heap.take()
     }
 }
@@ -252,10 +270,19 @@ pub(in crate::scheduler) struct ActorExecGuard<'mailbox> {
 }
 
 impl ActorExecGuard<'_> {
+    pub(in crate::scheduler) fn record_heap_idle(&self) {
+        if self.heap.is_some() {
+            self.inner
+                .queue()
+                .idle_since_us
+                .store(crate::latency::monotonic_us32(), Ordering::Relaxed);
+        }
+    }
+
     #[inline]
     pub(in crate::scheduler) fn set_execution(&mut self, snapshot: Option<ExecutionSnapshot>) {
         // Safety: guarded by `exec_locked`.
-        let slot = unsafe { &mut *self.inner.execution.get() };
+        let slot = unsafe { &mut *self.inner.queue().execution.get() };
         match (slot, snapshot) {
             (Some(boxed), Some(snap)) => **boxed = snap,
             (slot, Some(snap)) => *slot = Some(Box::new(snap)),
@@ -266,7 +293,11 @@ impl ActorExecGuard<'_> {
     #[inline]
     pub(in crate::scheduler) fn execution_snapshot(&self) -> Option<ExecutionSnapshot> {
         // Safety: guarded by `exec_locked`.
-        unsafe { (*self.inner.execution.get()).as_deref().copied() }
+        unsafe {
+            (*self.inner.active.get()?.execution.get())
+                .as_deref()
+                .copied()
+        }
     }
 }
 

@@ -177,8 +177,109 @@ fn run(directory: &Path, count: usize, rounds: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn capacity_probe(directory: &Path) -> Result<(), String> {
+    let limit = Resources {
+        bytes: 64 << 20,
+        ..limits(100_000)
+    };
+    let vm = ResourceAccount::vm(limit);
+    let module = unsafe { ScalarModule::load_accounted(directory, &vm) }?;
+    let tenant = vm.tenant_accounted(limit)?;
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 2,
+            capacity: 100_000,
+            requests: 64,
+            ..SchedulerConfig::default()
+        },
+    )?;
+    let handle = scheduler.handle();
+    let get = module.handler("get")?;
+    let wake = tenant.reserve(Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    })?;
+    let mut pids = Vec::with_capacity(100_000);
+    let baseline = global_allocator_stats().usable_bytes;
+    loop {
+        let before = vm.used();
+        match handle.spawn(
+            &module,
+            Resources {
+                bytes: 4 << 20,
+                ..limit
+            },
+        ) {
+            Ok(pid) => pids.push(pid),
+            Err(error) if wings_vm::VmError::is_backpressure(&error) => {
+                if before != vm.used() {
+                    return Err("failed spawn leaked quota".into());
+                }
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    drop(wake);
+    if pids.is_empty() {
+        return Err("no actors admitted".into());
+    }
+    let mut previous = 0;
+    for percent in [0, 1, 10, 100] {
+        let active = pids.len() * percent / 100;
+        let mut samples = Vec::with_capacity(active - previous);
+        for group in pids[previous..active].chunks(32) {
+            let mut pending = Vec::with_capacity(group.len());
+            for &pid in group {
+                let start = std::time::Instant::now();
+                pending.push((
+                    start,
+                    handle.request(pid, &get, &[], 32, Duration::from_secs(3))?,
+                ));
+            }
+            for (start, request) in pending {
+                reply(request, 0)?;
+                samples.push(start.elapsed().as_nanos() as u64);
+            }
+        }
+        samples.sort_unstable();
+        let quantile = |permille: usize| {
+            samples
+                .get(samples.len().saturating_sub(1) * permille / 1000)
+                .copied()
+        };
+        let first_p99 = quantile(990);
+        let first_p999 = quantile(999);
+        drop(samples);
+        let stats = global_allocator_stats();
+        println!(
+            "{}",
+            json!({"actors": pids.len(), "percent": percent, "active": active,
+            "heap_per_actor": stats.usable_bytes.saturating_sub(baseline) / pids.len() as u64,
+            "fragmentation_bytes": stats.fragmentation_bytes, "vm_bytes": vm.used().bytes,
+            "rss": sample_process_memory().map(|memory| memory.resident_bytes),
+            "first_p99_ns": first_p99, "first_p999_ns": first_p999})
+        );
+        previous = active;
+    }
+    drop((handle, scheduler, get, module, tenant));
+    if vm.used() != Resources::default() {
+        return Err("capacity probe leaked resources".into());
+    }
+    Ok(())
+}
+
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(arguments.as_slice(), [flag, _, mode] if flag == "--trusted" && mode == "--capacity")
+    {
+        if let Err(error) = capacity_probe(Path::new(&arguments[1])) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let rounds = match arguments.get(3..) {
         Some([]) => Some(0),
         Some([flag]) if flag == "--activate-all" => Some(1),
@@ -189,7 +290,7 @@ fn main() {
     };
     let Some(rounds) = rounds.filter(|_| arguments[0] == "--trusted") else {
         eprintln!(
-            "usage: scheduler_sparse --trusted ARTIFACT 1000|10000|100000|1000000 [--activate-all [ROUNDS:1..100]]"
+            "usage: scheduler_sparse --trusted ARTIFACT --capacity | COUNT [--activate-all [ROUNDS:1..100]]"
         );
         std::process::exit(2);
     };

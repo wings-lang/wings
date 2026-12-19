@@ -8,13 +8,17 @@ The mailbox has no capacity of its own. Every envelope reserves one unit of the 
 
 ## Chunk layout
 
-`SharedMailboxInner` occupies 176 B with 8 B alignment, including the 24 B `ActorExecState`. The producer tail, scheduling flag and consumer head start at offsets 0, 64 and 128 B. The mailbox holds one reference to scheduler-wide `MailboxShared` data. This layout size excludes the `Arc` header, queue chunks and other allocations; see [measured heap per actor](../benchmarks/memory.md).
+`SharedMailboxInner` fits in 112 B including the 32 B `ActorExecState`. Spawn reserves quota for the queue controls and first chunk, but only the first producer initializes `ActiveMailbox`. Concurrent producers use the same queue. Its head and tail are at least 64 B apart. The controls stay allocated after the first delivery. See [heap use before and after activation](../benchmarks/memory.md).
 
 Each 536 B MPSC chunk holds eight 64 B envelopes, eight adjacent publication flags and a 16 B header. Each envelope includes an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
+
+Prefetch reserves storage only when there is a backlog. If any account rejects the reservation, the owner consumes one envelope at a time. Restoring a claim preserves FIFO order in both paths. Returning to idle releases the buffer and its charge.
 
 Producers track tail retries separately from waits for chunk installation. Only the latter can yield the thread. On Apple Silicon, the spin count varies with the tail position and is capped at 2,048 hints. The producer reloads the tail after spinning before retrying.
 
 ## Idle memory release
+
+Small managed heaps with no live shadow roots, nonempty buffers or populated maps can keep their slot table, generations and committed state in a compact representation. On wakeup, the VM rebuilds metadata using prepaid quota without rerunning the initializer. Automatic compaction on eviction from the warm set requires at least 1 ms of inactivity. Explicit `trim_idle` can compact immediately.
 
 When a successful handler leaves its actor idle, the scheduler skips storing an execution snapshot. The mailbox frees prefetch storage and excess chunks. After just one message it also releases the tail. Later it can keep one chunk for reuse.
 

@@ -220,9 +220,30 @@ pub(super) unsafe fn map_call(
     context: &mut ScalarContext,
     operation: u32,
     arguments: [i64; 3],
+    inplace: bool,
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let map_encoded = arguments[0] as u64;
+    if inplace && operation == HEAP_MAP_SET {
+        let heap = unsafe { heap_mut(pointer) };
+        let reference = heap
+            .heap
+            .import_reference(map_encoded)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let key = arguments[1] as u64;
+        let entry = MapEntry {
+            hash: hash_scalar_key(key),
+            key,
+            value: arguments[2] as u64,
+        };
+        if heap.committed != map_encoded && heap.heap.replace_unique_scalar(reference, entry) {
+            if let Some(cold) = &mut heap.cold {
+                cold.lookup = None;
+                cold.map_iter = None;
+            }
+            return Ok(map_encoded);
+        }
+    }
     if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
         crate::execution::runtime_checkpoint(context, true)?;
         let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;

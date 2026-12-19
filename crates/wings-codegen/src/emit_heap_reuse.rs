@@ -442,7 +442,11 @@ pub(super) fn triple_heap_call_args(
         }
         Operation::MapGet(map, key) => (wings_abi::HEAP_MAP_GET, [Some(map), Some(key), None]),
         Operation::MapSet([map, key, val]) => {
-            (wings_abi::HEAP_MAP_SET, [Some(map), Some(key), Some(val)])
+            let mut opcode = wings_abi::HEAP_MAP_SET;
+            if analysis.inplace_safe(map, index, live_after, function.state, function.reply) {
+                opcode |= wings_abi::HEAP_OP_INPLACE_FLAG;
+            }
+            (opcode, [Some(map), Some(key), Some(val)])
         }
         Operation::MapRemove(map, key) => {
             (wings_abi::HEAP_MAP_REMOVE, [Some(map), Some(key), None])

@@ -318,7 +318,9 @@ pub(super) fn run_fast_claim(
                         1
                     };
                     if let Some(next_msg) = can_batch_fast
-                        .then(|| mailbox.try_pop_batch_fast(fast_threshold))
+                        .then(|| {
+                            mailbox.try_pop_batch_fast(fast_threshold, max_batch - batch_step - 1)
+                        })
                         .flatten()
                     {
                         if reply.is_some() {

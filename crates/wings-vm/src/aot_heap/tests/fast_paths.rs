@@ -4,6 +4,29 @@ use std::sync::atomic::AtomicU32;
 use wings_abi::{HEAP_CONCAT_BYTES, HEAP_MAP_CONTAINS, HEAP_MAP_EMPTY, HEAP_MAP_GET, HEAP_MAP_SET};
 
 #[test]
+fn dormant_heap_keeps_state_generation_and_prepaid_quota_until_exit() {
+    let (vm, mut heap) = fixture(32);
+    let layout = heap.named_layout(0).unwrap();
+    let state = heap.heap.allocate(layout, &[RecordValue::Int(42)]).unwrap();
+    heap.set_committed_ref(Some(state));
+    let used = vm.used();
+    let stats = heap.stats();
+    for _ in 0..4 {
+        let mut dormant = heap.park().unwrap();
+        drop(heap);
+        assert_eq!(vm.used(), used);
+        heap = AotHeap::resume(&mut dormant).unwrap();
+        assert_eq!(heap.committed_ref(), Some(state));
+        assert_eq!(heap.heap.get(state, 0).unwrap(), RecordValue::Int(42));
+        assert_eq!(heap.stats(), stats);
+        assert_eq!(vm.used(), used);
+    }
+    let dormant = heap.park().unwrap();
+    drop((heap, dormant));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn slice_reads_preserve_offsets_without_allocating_or_polling() {
     let (vm, mut heap) = fixture(8);
     let flag = AtomicU32::new(0);
@@ -303,6 +326,20 @@ fn scalar_map_reads_respect_versions_and_distinguish_missing_from_zero() {
     assert_eq!(call(HEAP_MAP_CONTAINS, first, 0), (STATUS_OK, 1));
     assert_eq!(call(HEAP_MAP_GET, first, 0), (STATUS_OK, 0));
     assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 42));
+    let replace = HEAP_MAP_SET | wings_abi::HEAP_OP_INPLACE_FLAG;
+    assert_eq!(call(replace, second, 77), (STATUS_OK, second));
+    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
+    assert_eq!(call(HEAP_MAP_GET, first, 0), (STATUS_OK, 0));
+    let reference = heap.heap.import_reference(second).unwrap();
+    let snapshot = heap.heap.map(reference).unwrap().snapshot();
+    let (status, third) = call(replace, second, 88);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(third, second);
+    assert_eq!(snapshot.entry_at(0).unwrap().value, 77);
+    heap.heap.pin_shared(reference);
+    drop(snapshot);
+    assert_ne!(call(replace, second, 99).1, second);
+    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
     drop(heap);
     assert_eq!(vm.used(), Resources::default());
 }

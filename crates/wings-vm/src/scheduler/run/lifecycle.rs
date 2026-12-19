@@ -280,6 +280,8 @@ pub(super) fn finish_claimed_process(
             let requeue = !exec.queued() && mailbox.release_active_if_empty_owner(hibernated);
             if requeue {
                 exec.set_queued(true);
+            } else {
+                exec.record_heap_idle();
             }
             let retained = if exec.queued() { snapshot } else { None };
             exec.set_execution(retained);

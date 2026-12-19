@@ -12,11 +12,11 @@ Two separate probes measure an HTTP counter and 100,000 idle counters on one sha
 
 | Runtime | RPS | p50 (ms) | p99 (ms) | Idle RSS (MiB) | Peak RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
-| Wings | 183,545 | 0.080 | 0.180 | 3.06 | 3.38 |
-| Bun | 152,760 | 0.096 | 0.217 | 16.25 | 44.22 |
-| Go | 116,579 | 0.104 | 0.621 | 10.42 | 23.17 |
-| BEAM | 106,214 | 0.142 | 0.286 | 60.38 | 67.09 |
-| Node.js | 81,578 | 0.172 | 0.387 | 54.73 | 82.70 |
+| Wings | 182,832 | 0.080 | 0.181 | 3.13 | 3.38 |
+| Bun | 153,619 | 0.096 | 0.217 | 16.20 | 45.17 |
+| Go | 115,661 | 0.108 | 0.590 | 10.44 | 22.50 |
+| BEAM | 105,705 | 0.142 | 0.287 | 59.92 | 67.06 |
+| Node.js | 81,508 | 0.171 | 0.392 | 54.78 | 82.80 |
 
 Latency includes the HTTP round trip as measured by the client. Idle RSS is read when the server starts listening. Peak RSS is the largest server process sample taken roughly every 10 ms during measurement. Both exclude the load generator.
 
@@ -32,10 +32,10 @@ The probe reads whole-process RSS after creating 100,000 counters, before proces
 
 | Runtime | Counter model | Memory isolation | RSS |
 |---|---|---|---:|
-| Wings | Actor | Private heap | 34.03 MiB |
-| Bun | JS object | Shared heap | 26.30 MiB |
-| Go | Goroutine + channel | Shared heap | 286.50 MiB |
-| BEAM | Erlang process | Private heap | 344.59 MiB |
+| Wings | Actor | Private heap | 27.84 MiB |
+| Bun | JS object | Shared heap | 25.58 MiB |
+| Go | Goroutine + channel | Shared heap | 286.41 MiB |
+| BEAM | Erlang process | Private heap | 344.45 MiB |
 | Node.js | JS object | Shared heap | 56.48 MiB |
 
 Wings actors and BEAM processes each have a mailbox, independent scheduling and per-entity GC. Idle scalar actors in Wings borrow a stack only when running. Go goroutines have their own stacks, receive requests over channels and share a garbage-collected heap. Bun and Node.js retain plain objects without creating a worker for each one. These objects are not independently scheduled or isolated.

@@ -2,6 +2,8 @@ mod buffer_storage;
 mod byte_view;
 mod bytes_ops;
 mod compact;
+mod dormant;
+pub(crate) use dormant::DormantHeap;
 mod free_bits;
 mod gc;
 #[cfg(test)]
@@ -14,6 +16,7 @@ mod nursery;
 mod ops;
 mod roots;
 mod storage;
+pub(crate) use storage::try_box;
 mod string_in_place;
 #[cfg(test)]
 mod tests;
