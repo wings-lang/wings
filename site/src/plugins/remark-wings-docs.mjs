@@ -23,6 +23,10 @@ export function remarkWingsDocs({ base = '/' } = {}) {
     file.data.astro.frontmatter.sections = sections.map(section => section.replace(/\s+/g, ' ').trim());
     const example = tree.children.find(node => node.type === 'code' && node.lang === 'wings');
     if (example) file.data.astro.frontmatter.example = example.value;
+    if (path.basename(path.dirname(file.path)) === 'benchmarks') {
+      file.data.astro.frontmatter.tables = tree.children.filter(node => node.type === 'table')
+        .map(table => table.children.map(row => row.children.map(text)));
+    }
 
     visit(tree, 'link', node => {
       if (/^(?:[\w+.-]+:|#|\/)/.test(node.url)) return;

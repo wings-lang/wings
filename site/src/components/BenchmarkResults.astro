@@ -1,0 +1,102 @@
+---
+import { getEntry } from 'astro:content';
+import ArrowRight from '@lucide/astro/icons/arrow-right';
+import { type Locale, localePath } from '../lib/docs';
+
+interface Props { locale: Locale }
+const { locale } = Astro.props;
+const zh = locale === 'zh';
+const collection = zh ? 'docsZh' : 'docsEn';
+const [comparison, profiling] = await Promise.all([
+  getEntry(collection, 'benchmarks/comparison'),
+  getEntry(collection, 'benchmarks/profiling'),
+]);
+
+function table(entry: typeof comparison, column: string): string[][] {
+  const tables: string[][][] = entry?.rendered?.metadata?.frontmatter?.tables ?? [];
+  const result = tables.find(([header]) => header.includes(column));
+  if (!result || result.length < 2) throw new Error(`Missing benchmark table: ${column}`);
+  return result;
+}
+
+const views = [
+  {
+    id: 'runtimes', label: zh ? 'HTTP 对比' : 'HTTP',
+    setup: zh ? 'Apple M3 Pro · HTTP/1.1 计数器 · 16 条长连接 · 每轮 3 秒，取 5 轮中位数'
+      : 'Apple M3 Pro · HTTP/1.1 counter · 16 keep-alive connections · Median of five 3-second runs',
+    table: table(comparison, 'RPS'),
+    note: zh ? '本机回环请求 POST /inc，延迟包含网络往返。RSS 只统计服务进程。'
+      : 'Loopback POST /inc requests. Latency includes the round trip. RSS covers the server process only.',
+    links: [['comparison', zh ? '多运行时对比与复现' : 'Runtime comparison and reproduction']],
+  },
+  {
+    id: 'memory', label: zh ? '内存对比' : 'Memory',
+    setup: zh ? 'Apple M3 Pro · 10 万个空闲计数器 · 创建后整进程 RSS · 5 轮中位数'
+      : 'Apple M3 Pro · 100,000 idle counters · Whole-process RSS after creation · Median of five runs',
+    table: table(comparison, 'RSS'),
+    note: zh ? 'Bun 和 Node.js 使用共享堆上的普通对象，不具备独立调度和故障隔离。'
+      : 'Bun and Node.js use plain objects on a shared heap, without independent scheduling or failure isolation.',
+    links: [['comparison', zh ? '多运行时对比' : 'Runtime comparison'], ['memory', zh ? 'Actor 内存与唤醒' : 'Actor memory and wakeups']],
+  },
+  {
+    id: 'beam', label: zh ? 'BEAM 配对' : 'vs BEAM',
+    setup: zh ? 'Linux x86-64 · 2 vCPU 硬配额 · Erlang/OTP 28 · 5 对短窗口测量'
+      : 'Linux x86-64 · Hard 2 vCPU quota · Erlang/OTP 28 · Five short paired runs',
+    table: [
+      [zh ? '场景与指标' : 'Workload and metric', 'Wings', 'BEAM'],
+      [zh ? 'hot-queue · 服务 p99' : 'hot-queue · Service p99', '4.39 µs', '9.73 µs'],
+      [zh ? 'sparse-256 · 1 万 Actor 进程树峰值 PSS' : 'sparse-256 · Peak tree PSS, 10k actors', '41.11 MiB', '96.68 MiB'],
+      [zh ? 'mixed-4k · 服务 p99' : 'mixed-4k · Service p99', '6.40 µs', '10.27 µs'],
+      [zh ? 'fairness · 计算完成率' : 'fairness · CPU completions', '2,206.6/s', '61.2/s'],
+      [zh ? 'fairness · 心跳 p99' : 'fairness · Heartbeat p99', '250.16 µs', '640.38 µs'],
+    ],
+    note: zh ? 'Linux 四项均通过。共享 macOS 环境下 hot-queue 未通过。短窗口不能替代裸机长稳测试。'
+      : 'All four passed on Linux. On shared macOS, hot-queue missed the gate. Short runs do not replace bare-metal soaks.',
+    links: [['linux', zh ? 'Linux 结果' : 'Linux results'], ['macos', zh ? 'macOS 结果' : 'macOS results'], ['method', zh ? '评测方法' : 'Methodology']],
+  },
+  {
+    id: 'micro', label: zh ? '微基准' : 'Microbenchmarks',
+    setup: zh ? 'Apple M3 Pro · Wings 优化前后 · 每请求耗时 · 11 对交替测量'
+      : 'Apple M3 Pro · Wings before and after optimization · Time per request · 11 alternating pairs',
+    table: table(profiling, zh ? '加速比' : 'Speedup'),
+    note: zh ? '耗时包含标准输入输出和消息调度。加速比取每对耗时之比的中位数。'
+      : 'Times include stdio and dispatch. Speedups are medians of the individual paired ratios.',
+    links: [['profiling', zh ? '负载与测量方法' : 'Workloads and methodology']],
+  },
+];
+---
+<section class="container home-section results" id="benchmarks">
+  <div class="results-head">
+    <h2>{zh ? '多运行时性能与内存评测' : 'Benchmarks & runtime comparison'}</h2>
+    <div class="results-tabs" role="tablist" aria-label={zh ? '评测视图' : 'Benchmark views'}>
+      {views.map(({ id, label }, index) => (
+        <button role="tab" id={`bench-tab-${id}`} aria-controls={`bench-panel-${id}`}
+          aria-selected={index === 0 ? 'true' : 'false'} tabindex={index === 0 ? 0 : -1}>{label}</button>
+      ))}
+    </div>
+  </div>
+  {views.map(({ id, setup, table: [headers, ...rows], note, links }, index) => (
+    <div role="tabpanel" id={`bench-panel-${id}`} aria-labelledby={`bench-tab-${id}`} hidden={index !== 0}>
+      <p id={`bench-setup-${id}`}>{setup}</p>
+      <div class="table-wrap">
+        <table aria-labelledby={`bench-setup-${id}`}>
+          <thead><tr>{headers.map(header => <th scope="col">{header}</th>)}</tr></thead>
+          <tbody>
+            {rows.map(([name, ...values]) => (
+              <tr class:list={{ wings: name === 'Wings' }}>
+                <th scope="row">{name}</th>
+                {values.map(value => <td>{value}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p>{note}</p>
+      <div class="references">
+        {links.map(([slug, label]) => (
+          <a href={localePath(locale, `/docs/benchmarks/${slug}/`)}>{label} <ArrowRight size={15} /></a>
+        ))}
+      </div>
+    </div>
+  ))}
+</section>

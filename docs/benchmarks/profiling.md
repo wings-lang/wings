@@ -4,6 +4,21 @@ order: 5
 
 # Performance analysis
 
+## Wings read and write microbenchmarks
+
+Two persistent release VMs on a shared Apple M3 Pro received identical requests over stdio. The baseline is Wings without the Map lookup and traversal changes, JSON access optimizations, or fusion of consecutive joins and appends. Times include stdio and dispatch, in microseconds per request.
+
+| Operation | Baseline (µs) | Optimized (µs) | Speedup |
+|---|---:|---:|---:|
+| Integer Map hit with fallback | 15.782 | 10.216 | 1.54× |
+| Full Map traversal | 10.028 | 9.406 | 1.07× |
+| Repeated read of last JSON field | 362.449 | 79.275 | 4.45× |
+| Sequential JSON array reads | 78.461 | 29.615 | 2.65× |
+| Join eight 256 B buffers | 48.167 | 19.661 | 2.48× |
+| Append eight integers to a JSON array | 110.850 | 40.371 | 2.56× |
+
+The first four cases use 128 entries and perform 128 reads or one full traversal per request. The last two repeat each group 32 times per request. Each VM warmed up for 24 requests per case, followed by 11 pairs of 128 requests in alternating order. Every reply was checked. Each column reports its own median, with speedup computed as baseline time divided by optimized time within each pair.
+
 ## Throughput modes
 
 For the same counter artifact, run `scheduler_throughput [--observe-locks] --trusted ARTIFACT WORKERS ACTORS PER_ACTOR REPS PRODUCERS [MODE]`. Hold `PRODUCERS` fixed when comparing worker counts. Keep `ACTORS × PER_ACTOR` below `2^22`. Passing `--observe-locks` attaches per-worker mutex wait/hold phases, worker CPU time, and `FastSlot`/mailbox spin contention statistics. The probe times one-way `set` traffic through the final `get` replies, checks the completion count and verifies that all charges are refunded.

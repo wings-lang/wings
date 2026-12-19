@@ -4,58 +4,47 @@ order: 6
 
 # Runtime comparison
 
-This page compares **Wings VM**, **BEAM (Erlang/OTP)**, **Go**, **Node.js**, and **Bun** across execution models, garbage collection, throughput, latency, and stateful entity density, and records a local single-machine probe across all five runtimes.
+Two separate probes measure an HTTP counter and 100,000 idle counters on one shared Apple M3 Pro running macOS. Each test starts a fresh process. The runtime order rotates across five rounds, and each column reports its own median. There is no common CPU quota. These results describe the implementations below. For paired Wings and BEAM gates, see the [methodology](method.md), [Linux results](linux.md) and [macOS results](macos.md).
 
-> [!NOTE]
-> Only the four Wings vs. BEAM workloads are gated in dual-platform CI (see [Benchmark methodology](method.md), [Linux results](linux.md), and [macOS results](macos.md)). The Go, Node.js, and Bun numbers below come from a local loopback probe for architectural analysis and are not release gates.
+## HTTP/1.1 stateful counter
 
-## Runtime architecture and memory model
+`oha 1.6.0` sends `POST /inc` with body `[1]` over 16 loopback keep-alive connections. Each server increments one counter and returns `{"reply":N}`. Each round warms up for 1 second, measures for 3 seconds and waits for outstanding requests. Every request returned HTTP 200. Final counts matched the combined warmup and measurement request totals.
 
-| Dimension | Wings VM | BEAM (Erlang/OTP) | Go | Node.js (V8) | Bun (JavaScriptCore) |
-|---|---|---|---|---|---|
-| **Execution** | LLVM AOT native code + Rust runtime | Bytecode + BeamAsm JIT | AOT native code | V8 tiered JIT | JSC tiered JIT + Zig native modules |
-| **Concurrency & isolation** | M:N preemptive actors (safepoints + atomic budget), pooled stacks, no shared mutable state | M:N preemptive processes (reduction counting), strict isolation, no shared mutable state | M:N preemptive goroutines, shared heap + channels/locks | Single-threaded event loop (libuv); multi-core via workers/processes | Single-threaded event loop (Zig); multi-core via workers/processes |
-| **GC scope** | Per-actor precise non-moving GC; no global pauses | Per-process generational copying GC; no global pauses | Global concurrent tri-color GC; scanning & barriers share CPU on large heaps | Per-isolate global generational GC; full-GC tail spikes on large heaps | Per-VM global concurrent GC; typically tighter than V8, still whole-process heap |
-| **Idle baseline RSS** | Very low (`~3 MiB`) | Moderate-high (`~60–70 MiB`) | Low (`~10–15 MiB`) | High (`~45–55 MiB`) | Moderate-low (`~15–25 MiB`) |
-| **100k stateful entities** | [315 B heap delta per idle scalar actor](memory.md), no resident stack | Low (`~2.5–3.1 KiB` per process) | Moderate (`2 KiB` resident initial stack, `~2.8 KiB` total per goroutine) | Plain JS objects `~575 B` (no isolation); workers cost tens of MiB each | Plain JS objects `~240 B` (no isolation); workers cost tens of MiB each |
-| **Memory quotas** | `VM -> Tenant -> Process` 3-level upfront admission & full refund on exit | Per-process `max_heap_size`; no native 3-level ledger | Process-wide `GOMEMLIMIT`; no per-tenant/entity hard admission | Isolate-wide `--max-old-space-size` | Process-wide cap; no per-tenant quotas |
-
-## Local HTTP/1.1 stateful counter probe
-
-**Setup**: Local macOS Apple Silicon loopback (`127.0.0.1`), `oha 1.6.0`. 16 concurrent HTTP/1.1 keep-alive connections send `POST /inc` with body `[1]`; each server serially increments its counter and replies `{"reply":N}`. Each runtime gets 1s warmup and 3s measurement with 100% HTTP 200 responses.
-
-- **Wings**: `wings-vm serve --http-mode local --workers 1` (release build, `examples/counter.wings`).
-- **Bun**: `1.4.5`, `Bun.serve` with `req.json()`.
-- **Go**: `1.27.2`, standard `net/http`, `encoding/json`, and `sync.Mutex`.
-- **Node.js**: `v24.5.0`, `node:http` with `JSON.parse`.
-- **BEAM**: `Erlang/OTP 29`, one stateful process + minimal `gen_tcp` HTTP/1.1 parser (no Cowboy overhead).
-
-| Runtime | Throughput (RPS) | Latency p50 | Latency p99 | Idle RSS | Peak RSS |
+| Runtime | RPS | p50 (ms) | p99 (ms) | Idle RSS (MiB) | Peak RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
-| **Wings** (`local`, 1 worker) | **155,858/s** | **0.092 ms** | **0.239 ms** | **3.23 MiB** | **3.38 MiB** |
-| **Bun** (`1.4.5`) | 136,409/s | 0.106 ms | 0.264 ms | 17.39 MiB | 43.25 MiB |
-| **Go** (`1.27.2`) | 111,993/s | 0.107 ms | 0.701 ms | 10.88 MiB | 23.17 MiB |
-| **Node.js** (`v24.5.0`) | 88,272/s | 0.155 ms | 0.381 ms | 48.20 MiB | 96.58 MiB |
-| **BEAM** (`OTP 29`) | 69,651/s | 0.221 ms | 0.459 ms | 67.28 MiB | 163.59 MiB |
+| Wings | 183,545 | 0.080 | 0.180 | 3.06 | 3.38 |
+| Bun | 152,760 | 0.096 | 0.217 | 16.25 | 44.22 |
+| Go | 116,579 | 0.104 | 0.621 | 10.42 | 23.17 |
+| BEAM | 106,214 | 0.142 | 0.286 | 60.38 | 67.09 |
+| Node.js | 81,578 | 0.172 | 0.387 | 54.73 | 82.70 |
 
-Under sustained `155k RPS`, Wings' RSS grew by only `0.15 MiB` over idle (`3.23 -> 3.38 MiB`), reflecting fixed-slot connection indexing, borrowed-slice JSON decoding, and bounded per-actor heaps. All four comparison runtimes expanded their heaps and per-request buffers significantly under load.
+Latency includes the HTTP round trip as measured by the client. Idle RSS is read when the server starts listening. Peak RSS is the largest server process sample taken roughly every 10 ms during measurement. Both exclude the load generator.
 
-## Local 100k stateful entities memory probe
+- **Wings**: release build, `examples/counter.wings`, `wings-vm serve --http-mode local --workers 1`.
+- **Bun 1.4.5**: `Bun.serve`, `request.json()` and `Response.json()`.
+- **Go 1.27.2**: `net/http`, `encoding/json` and `sync.Mutex`.
+- **BEAM (Erlang/OTP 29)**: `gen_tcp`, `http_bin` and `json`, one process per connection and one counter process.
+- **Node.js 24.5.0**: `node:http`, `JSON.parse` and `JSON.stringify`.
 
-On the same Apple Silicon machine, each runtime held 100,000 counters. The table reports whole-process RSS after stabilization, separate from the [per-actor heap benchmark](memory.md).
+## 100,000 idle counters
 
-| Runtime & model | Isolation & scheduling | Whole-process RSS | Per-entity overhead |
-|---|---|---:|---:|
-| **Wings** (`scheduler_sparse`, 100k actors) | Yes (mailbox, per-actor GC, preemption) | **55.47 MiB** | ~582 B (RSS/actor) |
-| **Go** (100k goroutines + channels) | Partial (own stack, shared heap) | 279.00 MiB | ~2.8 KiB (resident initial stack) |
-| **BEAM** (100k Erlang processes) | Yes (mailbox, per-process GC, preemption) | 310.75 MiB | ~3.1 KiB |
-| *Bun* (100k plain JS objects, baseline) | *No (shared single-threaded heap)* | *23.64 MiB* | *~240 B* |
-| *Node.js* (100k plain JS objects, baseline) | *No (shared single-threaded heap)* | *56.25 MiB* | *~575 B* |
+The probe reads whole-process RSS after creating 100,000 counters, before processing messages. This includes the runtime, indexes and state. It does not measure marginal cost per counter. See the separate Wings [heap delta and wakeup latency measurements](memory.md).
 
-In this sample, Wings used roughly `1/5` the RSS of Go goroutines and `1/5.6` that of BEAM processes. Idle actors borrow stacks only while running. The JavaScript baselines store plain objects in a shared heap without failure isolation, preemption or per-entity GC.
+| Runtime | Counter model | Memory isolation | RSS |
+|---|---|---|---:|
+| Wings | Actor | Private heap | 34.03 MiB |
+| Bun | JS object | Shared heap | 26.30 MiB |
+| Go | Goroutine + channel | Shared heap | 286.50 MiB |
+| BEAM | Erlang process | Private heap | 344.59 MiB |
+| Node.js | JS object | Shared heap | 56.48 MiB |
 
-## Tradeoffs and boundaries
+Wings actors and BEAM processes each have a mailbox, independent scheduling and per-entity GC. Idle scalar actors in Wings borrow a stack only when running. Go goroutines have their own stacks, receive requests over channels and share a garbage-collected heap. Bun and Node.js retain plain objects without creating a worker for each one. These objects are not independently scheduled or isolated.
 
-- **vs. BEAM**: Wings shares the isolated-actor, per-entity GC, preemptive scheduling, and supervision model, while delivering lower tail latency (`hot-queue` p99 `4.39 µs` vs. `9.73 µs`), `0.28–0.43×` process-tree PSS, and `~36×` CPU-bound completion rate in Linux hard-quota CI (see [Linux results](linux.md)). BEAM remains far more mature in distributed clustering, hot code upgrades, and library ecosystem.
-- **vs. Go**: Go excels at stateless APIs, rich third-party I/O ecosystems, and workloads that benefit from zero-copy shared mutable memory. Wings trades shared memory for failure isolation, absence of global GC pauses, high isolated-actor density, and 3-level upfront memory admission.
-- **vs. Node.js / Bun**: Node.js and Bun excel at I/O orchestration, JSON/web ecosystems, and rapid iteration, with Bun offering faster startup and native HTTP throughput than Node.js. Under mixed CPU-bound and latency-sensitive traffic, multi-core high-density stateful workloads, or strict per-tenant memory caps, a single-threaded event loop risks head-of-line blocking and multi-process scaling multiplies baseline RSS.
+## Reproduction
+
+Install the runtimes and `oha` listed above, plus Python `psutil`. Run from the repository root. The script binds only to ephemeral ports on `127.0.0.1` and prints each round followed by the medians.
+
+```sh
+cargo build --release --locked -p wings-compile -p wings-vm --bins --example scheduler_sparse
+python3 scripts/measure_runtimes.py
+```

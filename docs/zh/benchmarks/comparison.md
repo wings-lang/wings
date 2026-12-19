@@ -4,58 +4,47 @@ order: 6
 
 # 多运行时对比
 
-本页对比 **Wings VM**、**BEAM（Erlang/OTP）**、**Go**、**Node.js** 与 **Bun** 在并发模型、垃圾回收、吞吐延迟与内存密度上的差异，并记录一组本机同口径探测数据。
+在同一台共享 Apple M3 Pro（macOS）上分别测量 HTTP 计数器和 10 万个空闲计数器。每轮轮换运行顺序，每项启动独立进程，各列取 5 轮中位数。没有统一 CPU 配额，结果只代表这些本机实现。Wings 与 BEAM 的配对门禁另见[评测方法](method.md)、[Linux 结果](linux.md)和 [macOS 结果](macos.md)。
 
-> [!NOTE]
-> 仓库内只有 Wings 与 BEAM 的四组场景纳入了双平台 CI 配对门禁（见[评测方法](method.md)、[Linux 结果](linux.md)与[macOS 结果](macos.md)）。下文包含 Go、Node.js 与 Bun 的数据为单机回环探测，用于直观分析运行时特性，不作为跨平台发布门禁。
+## HTTP/1.1 有状态计数器
 
-## 运行时机制与内存模型
+`oha 1.6.0` 通过 16 条回环长连接发送 `POST /inc`，请求体为 `[1]`。各服务累加同一个计数器，返回 `{"reply":N}`。每轮预热 1 秒、采样 3 秒，等待在途请求完成。全部请求返回 HTTP 200，最终计数与预热及采样的请求总数一致。
 
-| 维度 | Wings VM | BEAM（Erlang/OTP） | Go | Node.js（V8） | Bun（JavaScriptCore） |
-|---|---|---|---|---|---|
-| **执行方式** | LLVM AOT 原生机器码 + Rust 运行时 | 字节码 + BeamAsm JIT | AOT 原生机器码 | V8 多层 JIT | JSC 多层 JIT + Zig 原生模块 |
-| **并发与隔离** | M:N 抢占式 Actor（safepoint + 原子预算），复用栈池，无共享可变状态 | M:N 抢占式进程（reduction 计数），严格隔离，无共享可变状态 | M:N 抢占式 Goroutine，共享堆内存 + channel/锁 | 单线程事件循环（libuv）；多核需 Worker/多进程 | 单线程事件循环（Zig）；多核需 Worker/多进程 |
-| **GC 影响范围** | 单 Actor 精确非移动 GC，无全局停顿 | 单进程分代复制 GC，无全局停顿 | 全局并发三色标记 GC，大堆时扫描与写屏障占用 CPU | 单 Isolate 全局分代 GC，大堆 Full GC 抖动明显 | 单 VM 全局并发 GC，停顿通常短于 V8，仍共享整进程堆 |
-| **空载基线 RSS** | 极低（约 `3 MiB`） | 中高（约 `60–70 MiB`） | 低（约 `10–15 MiB`） | 较高（约 `45–55 MiB`） | 较低（约 `15–25 MiB`） |
-| **十万级实体内存** | [每个空闲标量 Actor 堆增量 315 B](memory.md)，无常驻栈 | 低（每进程约 `2.5–3.1 KiB`） | 中（每 Goroutine 常驻 `2 KiB` 初始栈，合计约 `2.8 KiB`） | 普通 JS 对象约 `575 B`（无隔离）；Worker 隔离为几十 MiB/个 | 普通 JS 对象约 `240 B`（无隔离）；Worker 隔离为几十 MiB/个 |
-| **资源配额与隔离** | `VM -> Tenant -> Process` 三级分配前准入与退出全额退账 | 支持单进程 `max_heap_size`，无原生三级账本 | 进程级 `GOMEMLIMIT`，无租户/实体硬准入 | Isolate 级 `--max-old-space-size` | 进程级内存限制，无细粒度租户配额 |
-
-## 本机 HTTP/1.1 有状态计数器探测
-
-**环境与口径**：macOS Apple Silicon，回环地址 `127.0.0.1`，压测工具 `oha 1.6.0`。16 条 HTTP/1.1 Keep-Alive 并发连接向 `POST /inc` 发送 `[1]`，各服务串行累加计数器并返回 `{"reply":N}`。每项先 1 秒预热，再采样 3 秒，全部 100% HTTP 200。
-
-- **Wings**：`wings-vm serve --http-mode local --workers 1`（release 构建，`examples/counter.wings`）。
-- **Bun**：`1.4.5`，`Bun.serve` + `req.json()`。
-- **Go**：`1.27.2`，标准库 `net/http` + `encoding/json` + `sync.Mutex`。
-- **Node.js**：`v24.5.0`，`node:http` + `JSON.parse`。
-- **BEAM**：`Erlang/OTP 29`，单个状态进程 + 极简 `gen_tcp` HTTP/1.1 解析（未引入 Cowboy）。
-
-| 运行时 | 吞吐（RPS） | 延迟 p50 | 延迟 p99 | 空载 RSS | 压测峰值 RSS |
+| 运行时 | RPS | p50 (ms) | p99 (ms) | 空载 RSS (MiB) | 峰值 RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
-| **Wings**（`local`, 1 worker） | **155,858/s** | **0.092 ms** | **0.239 ms** | **3.23 MiB** | **3.38 MiB** |
-| **Bun**（`1.4.5`） | 136,409/s | 0.106 ms | 0.264 ms | 17.39 MiB | 43.25 MiB |
-| **Go**（`1.27.2`） | 111,993/s | 0.107 ms | 0.701 ms | 10.88 MiB | 23.17 MiB |
-| **Node.js**（`v24.5.0`） | 88,272/s | 0.155 ms | 0.381 ms | 48.20 MiB | 96.58 MiB |
-| **BEAM**（`OTP 29`） | 69,651/s | 0.221 ms | 0.459 ms | 67.28 MiB | 163.59 MiB |
+| Wings | 183,545 | 0.080 | 0.180 | 3.06 | 3.38 |
+| Bun | 152,760 | 0.096 | 0.217 | 16.25 | 44.22 |
+| Go | 116,579 | 0.104 | 0.621 | 10.42 | 23.17 |
+| BEAM | 106,214 | 0.142 | 0.286 | 60.38 | 67.09 |
+| Node.js | 81,578 | 0.172 | 0.387 | 54.73 | 82.70 |
 
-在持续 15.5 万 RPS 压测下，Wings 峰值 RSS 仅比空载增长 `0.15 MiB`（`3.23 -> 3.38 MiB`），得益于固定槽位连接索引、借用切片 JSON 解码与单 Actor 小堆。其余四个运行时在高频短请求下均出现明显的堆与缓冲区扩张。
+延迟由客户端测量，包含 HTTP 往返。空载 RSS 在服务开始监听后读取，峰值为采样期间每约 10 ms 读取一次的服务进程 RSS 最大值，不含压测客户端。
 
-## 本机 10 万有状态实体内存探测
+- **Wings**：release 构建，`examples/counter.wings`，`wings-vm serve --http-mode local --workers 1`。
+- **Bun 1.4.5**：`Bun.serve`、`request.json()` 和 `Response.json()`。
+- **Go 1.27.2**：`net/http`、`encoding/json` 和 `sync.Mutex`。
+- **BEAM（Erlang/OTP 29）**：`gen_tcp`、`http_bin` 和 `json`，每条连接一个进程，另一个进程维护计数。
+- **Node.js 24.5.0**：`node:http`、`JSON.parse` 和 `JSON.stringify`。
 
-在同一台 Apple Silicon 机器上，各运行时常驻 100,000 个计数器，稳定后采集整进程 RSS。[单个 Actor 的堆增量](memory.md)另测。
+## 10 万个空闲计数器
 
-| 运行时与模型 | 独立调度与隔离 | 整进程 RSS | 折合单实体开销 |
-|---|---|---:|---:|
-| **Wings**（`scheduler_sparse`，100k Actor） | 有（独立邮箱、独立 GC、可抢占） | **55.47 MiB** | 约 582 B（RSS/Actor） |
-| **Go**（100k Goroutine + channel） | 半隔离（独立栈，共享堆内存） | 279.00 MiB | 约 2.8 KiB（常驻初始栈） |
-| **BEAM**（100k Erlang 进程） | 有（独立邮箱、独立 GC、可抢占） | 310.75 MiB | 约 3.1 KiB |
-| *Bun*（100k 普通 JS 对象，无隔离对照） | *无（共享单线程堆）* | *23.64 MiB* | *约 240 B* |
-| *Node.js*（100k 普通 JS 对象，无隔离对照） | *无（共享单线程堆）* | *56.25 MiB* | *约 575 B* |
+各进程创建 100,000 个计数器后、处理消息前读取整进程 RSS。数值包含运行时、索引和状态，不是每个计数器的边际成本。Wings 的[堆增量和唤醒延迟](memory.md)单独测量。
 
-在这组样本中，Wings 的 RSS 约为 Go Goroutine 的 `1/5`、BEAM 进程的 `1/5.6`。空闲 Actor 不持有常驻调用栈，执行时按需借用。JavaScript 对照组在共享堆中存放普通对象，不具备独立故障域、抢占调度或单实体 GC 隔离。
+| 运行时 | 计数器模型 | 内存隔离 | RSS |
+|---|---|---|---:|
+| Wings | Actor | 独立堆 | 34.03 MiB |
+| Bun | JS 对象 | 共享堆 | 26.30 MiB |
+| Go | goroutine + channel | 共享堆 | 286.50 MiB |
+| BEAM | Erlang 进程 | 独立堆 | 344.59 MiB |
+| Node.js | JS 对象 | 共享堆 | 56.48 MiB |
 
-## 适用边界与选型参考
+Wings 的 Actor 和 BEAM 的进程各自有邮箱，能独立调度和回收内存。Wings 的空闲标量 Actor 不常驻调用栈，按需借用栈池。Go 的 goroutine 各有栈，通过 channel 接收请求，共享垃圾回收堆。Bun 和 Node.js 仅保留普通对象，没有为每个对象创建 Worker，不能按隔离执行单元比较。
 
-- **对比 BEAM**：Wings 保留了隔离 Actor、独立 GC、抢占调度与监督树模型，在 Linux 硬配额 CI 配对测试中取得了更低的尾延迟（`hot-queue` p99 `4.39 µs` vs `9.73 µs`）、约 `0.28–0.43×` 的进程树内存，以及约 `36×` 的 CPU 密集型计算吞吐（见 [Linux 结果](linux.md)）。但 BEAM 拥有成熟的分布式集群、热代码升级与庞大生态。
-- **对比 Go**：对于无状态 API、重度第三方生态集成或需要共享可变大内存结构的计算服务，Go 的原生吞吐与工程生态更具优势；当系统需要十万级以上隔离有状态实体、无全局 GC 停顿以及租户级硬内存准入时，Wings 的隔离模型与单实体密度更占优势。
-- **对比 Node.js / Bun**：Node.js 与 Bun 适合 I/O 编排、快速 Web 开发与前端同构生态，Bun 在启动速度和内置 HTTP 吞吐上明显快于 Node.js；但在 CPU 计算与低延迟请求混跑、多核高密度有状态服务以及严格内存上限场景下，单线程事件循环容易互相阻塞，而多进程扩核会让基线内存线性放大。
+## 复现
+
+安装上述运行时和 `oha`、Python `psutil`，在仓库根目录运行。脚本仅监听 `127.0.0.1` 的临时端口，依次输出各轮数据和中位数。
+
+```sh
+cargo build --release --locked -p wings-compile -p wings-vm --bins --example scheduler_sparse
+python3 scripts/measure_runtimes.py
+```
