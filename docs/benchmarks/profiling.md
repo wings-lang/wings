@@ -20,14 +20,14 @@ Apple M3 Pro, release, four producers in `mixed` mode. Each repetition sends 512
 
 | Actors | Workers | Million messages/s | Heartbeat p99 (µs) | Migrations |
 |---:|---:|---:|---:|---:|
-| 64 | 1 | 13.48 | 49.3 | 0 |
-| 64 | 2 | 21.92 | 51.1 | 28 |
-| 64 | 4 | 27.22 | 71.7 | 46 |
-| 64 | 8 | 27.53 | 146.7 | 46 |
-| 256 | 4 | 30.58 | 69.1 | 322 |
-| 256 | 8 | 24.60 | 454.4 | 249 |
+| 64 | 1 | 14.38 | 45.3 | 0 |
+| 64 | 2 | 23.20 | 49.3 | 30 |
+| 64 | 4 | 27.71 | 87.2 | 47 |
+| 64 | 8 | 27.48 | 160.5 | 47 |
+| 256 | 4 | 28.88 | 80.8 | 1,782 |
+| 256 | 8 | 25.75 | 442.3 | 248 |
 
-Use 8,000 messages per actor for 64 actors or 2,000 for 256. With one shared mailbox, four workers and four producers, `shared` reached 13.80 million messages/s. A separate single-round `--observe-locks` probe recorded a median of 3,037 contended reservations and 126.1 ms of cumulative producer wait over five runs.
+Use 8,000 messages per actor for 64 actors or 2,000 for 256. With one shared mailbox, four workers and four producers, `shared` reached 13.70 million messages/s. A separate single-round `--observe-locks` probe recorded a median of 3,119 contended reservations and 127.0 ms of cumulative producer wait over five runs.
 
 ```bash
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed

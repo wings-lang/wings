@@ -335,7 +335,10 @@ impl RunQueues {
         }
         let affinity = last_worker.filter(|&index| index < workers);
         if let Some(previous) = affinity.filter(|_| hysteresis) {
-            return previous;
+            let queue = &self.queues[previous];
+            if queue.len(Ordering::Relaxed) < queue.steal_threshold {
+                return previous;
+            }
         }
         let parked = self.changed.parked_mask();
         let mask = (1u32 << workers) - 1;

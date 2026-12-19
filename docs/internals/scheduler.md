@@ -8,7 +8,7 @@ order: 4
 
 ## Worker selection
 
-Ordinary sends return an actor to its previous worker, including after a steal. The first placement uses a slot-based home among the first four workers (or all workers if fewer) and can spill to another worker on backlog. The threshold for spill and ordinary stealing is 2 ready actors per queue with up to two workers, 20 with three or four, and 64 with more. It counts runnable actors, not messages in one mailbox.
+Ordinary sends prefer the previous worker, including after a steal. If it is backlogged or this is the first placement, the scheduler tries a slot-based home among the first four workers (or all workers if fewer) before looking for spare capacity elsewhere. The threshold for spill and ordinary stealing is 2 ready actors per queue with up to two workers, 20 with three or four, and 64 with more. It counts runnable actors, not messages in one mailbox. A fast batch with more work stays on the executing worker until stolen.
 
 External requests without an origin worker prefer an awake idle worker and can mark work urgent for stealing below that threshold. Compare [throughput and heartbeat latency](../benchmarks/profiling.md) when choosing a worker count.
 
