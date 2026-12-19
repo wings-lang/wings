@@ -60,8 +60,69 @@ def verify_packed_values(compiler, vm, parent):
     source = parent / "packed.wings"
     source.write_text(r'''
 struct Point { x: int, y: int }
+protocol HasX { x: int }
+enum Boxed<T> { Value(T), Empty }
+fn get_x<T: HasX>(p: T) -> int => p.x
+fn single<T>(item: T) -> [T] => [item]
+fn checked(value: int) -> Result<int, str> {
+    if value < 0 { Result::Err("bad") } else { Result::Ok(value) }
+}
+fn plus_one(value: int) -> Result<int, str> => Result::Ok(checked(value)? + 1)
 fn pair(value: int) -> (Point, str) => (Point { x: value, y: 1 }, "ok")
 actor Packed {
+    state completed = 0
+    on compute(value: int) -> int => value * 2
+    on submit(delta: int) -> int {
+        let pending = self.ask(compute(20), timeout: 5s, then: |id: req, delta: int, res: Reply<int>| {
+            match res {
+                Reply::Ok(value) => { completed = value + delta },
+                _ => { completed = -1 }
+            }
+        })
+        completed
+    }
+    on status -> int => completed
+    on extend -> str {
+        let item = json::str("城市")
+        let nested = json { id: 1 }
+        let base = json::array([json::int(7)])
+        let extended = base.push(item).push(nested).push(item)
+        gc()
+        extended.render()
+    }
+    on join -> int {
+        let part = b"ab"
+        let data = part + part + b"cd" + part
+        gc()
+        data.len() + data.at(4)
+    }
+    on propagate(value: int) -> int => match plus_one(value) {
+        Result::<int, str>::Ok(number) => number,
+        Result::<int, str>::Err(error) => error.len()
+    }
+    on generic -> int {
+        let point = Point { x: 40, y: 1 }
+        let item: Boxed<int> = Boxed::<int>::Value(get_x::<Point>(point))
+        let nums = single::<int>(1)
+        let names = single::<str>("a")
+        gc()
+        let [number, .._] = nums else { return 0 }
+        let [name, .._] = names else { return 0 }
+        match item {
+            Boxed::<int>::Value(value) => value + number + name.len(),
+            Boxed::<int>::Empty => 0
+        }
+    }
+    on closure -> int {
+        var delta = 1
+        let plus = |value: int| capture(delta: int) -> int { value + delta }
+        delta = 50
+        let values = [for value in [1, 2, 3] if value > 1 => plus(value): int]
+        gc()
+        var total = 0
+        for value in values { total = total * 10 + value }
+        total
+    }
     on lookup(key: int) -> int {
         let data = #{ 1: 42 }
         data.get(key) ?? (84 / (key - 1))
@@ -99,6 +160,8 @@ actor Packed {
     artifact = parent / "packed"
     aot.command([compiler, "build", source, "-o", artifact])
     cases = [("lookup", [1], 42), ("lookup", [3], 42),
+             ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
+             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 34),
              ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)

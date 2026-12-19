@@ -47,8 +47,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 MatchPattern::Wildcard(self.bump())
             }
             TokenKind::Identifier if self.next_is(TokenKind::ColonColon) => {
-                let enum_name = self.name();
-                self.bump(); // ::
+                let enum_name = self.applied_name();
+                self.expect(TokenKind::ColonColon, "expected '::' before variant");
                 let variant = self.name();
                 let (args, end) = if self.at(TokenKind::LeftParen) && !self.line_break() {
                     self.bump();

@@ -1,8 +1,12 @@
+mod closures;
+mod comprehension;
 mod expr;
+mod generics;
 mod item;
 mod native;
 mod pattern;
 mod primary;
+mod result;
 mod stmt;
 mod sugar;
 mod supervisor;
@@ -38,15 +42,25 @@ pub fn parse(
         block_depth: 0,
         pending_gt: None,
         type_angle_depth: 0,
+        generic: Default::default(),
+        lifted: Default::default(),
+        result: None,
         diagnostics,
     };
     let mut program = Program::default();
     while !parser.at(TokenKind::Eof) {
-        if parser.at(TokenKind::Import) {
+        if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
+            parser.protocol();
+        } else if parser.is_template() {
+            parser.template();
+        } else if parser.at(TokenKind::Import) {
             program.imports.push(parser.import_decl(None));
         } else if parser.at(TokenKind::Pub) {
             let pub_start = parser.bump().start;
-            if parser.at(TokenKind::Import) {
+            if parser.is_template() {
+                parser.error("generic declarations are file-local; export a concrete wrapper");
+                parser.template();
+            } else if parser.at(TokenKind::Import) {
                 program.imports.push(parser.import_decl(Some(pub_start)));
             } else if parser.at(TokenKind::Actor) {
                 let mut actor = parser.actor();
@@ -110,6 +124,10 @@ pub fn parse(
             parser.bump();
         }
     }
+    if parser.diagnostics.is_empty() {
+        parser.specialize(&mut program);
+    }
+    program.functions.append(&mut parser.lifted.functions);
     parser.diagnostics.truncate(MAX_DIAGNOSTICS);
     (program, parser.diagnostics)
 }
@@ -125,6 +143,9 @@ struct Parser<'source, 'tokens> {
     bracket_depth: usize,
     pending_gt: Option<Span>,
     type_angle_depth: usize,
+    generic: generics::Generics,
+    lifted: closures::Lifted,
+    result: Option<Name>,
     diagnostics: Vec<Diagnostic>,
 }
 

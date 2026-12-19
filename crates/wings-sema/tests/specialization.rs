@@ -1,0 +1,106 @@
+use wings_sema::analyze;
+
+#[test]
+fn nested_instances_are_registered_before_their_containers() {
+    let result = analyze(
+        r#"
+enum Item<T> { Value(T) }
+struct Delivery { status: Result<Item<int>, str> }
+fn identity<T>(value: T) -> T => value
+actor P {
+    on get -> int => identity::<int>(42)
+}
+"#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn inline_context_is_explicit_and_type_checked() {
+    let source = r#"actor Echo {
+        state count = 0
+        on double(value: int) -> int => value * 2
+        on run(delta: int) {
+            let plus = |value: int| capture(delta: int) -> int { value + delta }
+            let values = [for value in [1, 2, 3] if value > 1 => plus(value): int]
+            for value in values { count += value }
+            let request = self.ask(double(count), timeout: 1s, then: |id: req, delta: int, res: Reply<int>| {
+                count += delta
+            })
+        }
+    }"#;
+    let result = analyze(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert_eq!(result.parsed.program.actors[0].handlers.len(), 3);
+    for invalid in [
+        source.replace("capture(delta: int)", ""),
+        source.replace("delta: int, res", "delta: str, res"),
+        source.replace("value + delta", "delta = value; delta"),
+    ] {
+        assert!(!analyze(&invalid).diagnostics.is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn concrete_instances_and_propagation() {
+    let analysis = analyze(
+        r#"
+protocol Named { label: str }
+struct Job { label: str, count: int }
+enum Boxed<T> { Value(T), Empty }
+fn label<T: Named>(item: T) -> str => item.label
+fn single<T>(item: T) -> [T] => [item]
+fn checked(value: int) -> Result<int, str> {
+    if value < 0 { Result::Err("negative") } else { Result::Ok(value) }
+}
+fn add(value: int) -> Result<int, str> => Result::Ok(checked(value)? + 1)
+actor Check {
+    on run -> int {
+        let job = Job { label: "demo", count: 1 }
+        let names = single::<str>(label::<Job>(job))
+        let nums = single::<int>(job.count)
+        let item: Boxed<int> = Boxed::<int>::Value(40)
+        match item {
+            Boxed::<int>::Value(value) => value,
+            Boxed::<int>::Empty => 0
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
+
+#[test]
+fn invalid_specializations_are_rejected() {
+    for (source, message) in [
+        ("fn bad(x: int) -> int => x?", "requires a Result"),
+        ("fn bad(x: Result<int>) -> int => 0", "two type arguments"),
+        (
+            "fn id<T>(x: T) -> T => x\nfn bad() -> int => id::<int, str>(1)",
+            "number of generic",
+        ),
+        (
+            "protocol HasId { id: int }\nstruct User { id: str }\nfn size<T: HasId>(x: T) -> int => 1\nfn bad(x: User) -> int => size::<User>(x)",
+            "does not satisfy",
+        ),
+        (
+            "fn grow<T>(x: T) -> int => grow::<[T]>([x])\nfn bad() -> int => grow::<int>(1)",
+            "limit exceeded",
+        ),
+    ] {
+        let analysis = analyze(source);
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|diag| diag.message.contains(message)),
+            "{:?}",
+            analysis.diagnostics
+        );
+    }
+}

@@ -48,6 +48,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
 
     fn list_literal(&mut self, start: usize) -> Expr {
         self.bump();
+        if self.at(TokenKind::For) {
+            return self.comprehension(start);
+        }
         let mut elements = Vec::new();
         let mut tail = None;
         while !self.at(TokenKind::RightBracket) && !self.boundary() {
@@ -162,9 +165,14 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         bracket_depth: 0,
                         pending_gt: None,
                         type_angle_depth: 0,
+                        generic: std::mem::take(&mut self.generic),
+                        lifted: std::mem::take(&mut self.lifted),
+                        result: self.result.clone(),
                         diagnostics: Vec::new(),
                     };
                     let expr = sub.expression(0, true, true);
+                    self.generic = std::mem::take(&mut sub.generic);
+                    self.lifted = std::mem::take(&mut sub.lifted);
                     if !sub.at(TokenKind::Eof) {
                         sub.error_at("unexpected tokens after interpolated expression", hole_span);
                     }
@@ -412,7 +420,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 }
             }
             TokenKind::Identifier => {
-                let callee = self.name();
+                let callee = self.applied_name();
                 if self.at(TokenKind::ColonColon) && !self.line_break() {
                     self.bump();
                     // `null` is a hard keyword everywhere else but names the
@@ -493,7 +501,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     }
                     let (arguments, close) = self.arguments();
                     span = Span::new(start, close.end);
-                    ExprKind::Call { callee, arguments }
+                    self.local_call(callee, arguments)
                 } else if allow_struct_init
                     && self.at(TokenKind::LeftBrace)
                     && !self.line_break()

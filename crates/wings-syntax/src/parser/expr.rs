@@ -114,13 +114,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                                 label.span,
                             );
                         }
-                        let cb = self.name();
-                        let cb_args = if self.at(TokenKind::LeftParen) && !self.line_break() {
-                            self.arguments().0
-                        } else {
-                            Vec::new()
-                        };
-                        then = Some((cb, cb_args));
+                        then = Some(self.callback());
                     }
                     _ => {
                         self.error_at("unknown hostcall_async option; expected 'then'", label.span);
@@ -206,13 +200,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         if then.is_some() {
                             self.error_at("duplicate 'then' argument in ask", label.span);
                         }
-                        let cb = self.name();
-                        let cb_args = if self.at(TokenKind::LeftParen) && !self.line_break() {
-                            self.arguments().0
-                        } else {
-                            Vec::new()
-                        };
-                        then = Some((cb, cb_args));
+                        then = Some(self.callback());
                     }
                     _ => {
                         self.error_at(
@@ -305,6 +293,11 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             if self.at(TokenKind::Question) && self.next_is(TokenKind::Dot) {
                 left = self.optional_access(left);
                 self.expression_nodes += 1;
+                continue;
+            }
+            if self.at(TokenKind::Question) {
+                left = self.propagate(left);
+                self.expression_nodes += 4;
                 continue;
             }
             if self.at(TokenKind::Dot) {

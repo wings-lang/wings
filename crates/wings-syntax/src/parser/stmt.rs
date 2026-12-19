@@ -72,6 +72,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             };
         }
         self.block_depth += 1;
+        let outer_closures = self.lifted.locals.len();
         // Statements budget their own expression nodes from zero, but the
         // enclosing expression's budget must survive the block: without a
         // restore, each nested block silently refunded the outer counter and
@@ -204,6 +205,11 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         "expected '=' in let binding"
                     },
                 );
+                if !mutable && ty.is_none() && self.at(TokenKind::Pipe) {
+                    self.closure(name, &mut statements, outer_closures);
+                    self.separator();
+                    continue;
+                }
                 let value = self.expression(0, false, true);
                 if !mutable && ty.is_none() && !self.line_break() && self.at(TokenKind::Else) {
                     self.bump();
@@ -258,6 +264,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             .expect(TokenKind::RightBrace, "expected '}' after block")
             .end;
         self.block_depth -= 1;
+        self.lifted.locals.truncate(outer_closures);
         self.expression_nodes = outer_expression_nodes;
         self.expression_limit_reported = outer_limit_reported;
         Block {
