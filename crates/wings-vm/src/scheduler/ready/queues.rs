@@ -25,7 +25,11 @@ impl RunQueues {
         queues
             .try_reserve_exact(workers)
             .map_err(|_| "scheduler run queue vector allocation failed")?;
-        let steal_threshold = if workers <= 2 { 2 } else { 20 };
+        let steal_threshold = match workers {
+            0..=2 => 2,
+            3..=4 => WAKE_PEER_THRESHOLD,
+            _ => 4 * MAX_STEAL_BATCH,
+        };
         for _ in 0..workers {
             queues.push(WorkerRunQueue::new(steal_threshold));
         }

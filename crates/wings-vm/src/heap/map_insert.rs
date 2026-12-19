@@ -1,6 +1,5 @@
 use super::map::{
-    FLAT_MAP_MAX_ENTRIES, HAMT_BITS, HAMT_MASK, HAMT_WIDTH, HamtNodeRef, HamtSlot, MapEntry,
-    NodeKind,
+    FLAT_MAP_MAX_ENTRIES, HAMT_WIDTH, HamtNodeRef, HamtSlot, MapEntry, NodeKind, bucket, next_shift,
 };
 use crate::{Reservation, ResourceAccount, Resources};
 
@@ -32,10 +31,10 @@ fn merge_two_entries(
     if shift >= 64 {
         return HamtNodeRef::new_collision(first.hash, &[first, second], account, charge);
     }
-    let b1 = ((first.hash >> shift) & HAMT_MASK) as u32;
-    let b2 = ((second.hash >> shift) & HAMT_MASK) as u32;
+    let b1 = bucket(first.hash, shift);
+    let b2 = bucket(second.hash, shift);
     if b1 == b2 {
-        let sub = merge_two_entries(first, second, shift + HAMT_BITS, account, charge)?;
+        let sub = merge_two_entries(first, second, next_shift(shift), account, charge)?;
         HamtNodeRef::new_branch_from_init(1u32 << b1, 1, account, charge, |dst| {
             dst[0].write(HamtSlot::Sub(sub));
         })
@@ -63,7 +62,7 @@ fn build_branch_from_entries(
     }
     let mut bucket_counts = [0u8; HAMT_WIDTH];
     for &entry in entries {
-        bucket_counts[((entry.hash >> shift) & HAMT_MASK) as usize] += 1;
+        bucket_counts[bucket(entry.hash, shift) as usize] += 1;
     }
     let mut bitmap = 0u32;
     let mut child_count = 0usize;
@@ -87,7 +86,7 @@ fn build_branch_from_entries(
         }
         let mut len = 0usize;
         for &entry in entries {
-            if ((entry.hash >> shift) & HAMT_MASK) as usize == nibble {
+            if bucket(entry.hash, shift) as usize == nibble {
                 tmp[len] = entry;
                 len += 1;
             }
@@ -95,7 +94,7 @@ fn build_branch_from_entries(
         if len == 1 {
             staged[out_idx] = Some(HamtSlot::Entry(tmp[0]));
         } else {
-            let sub = build_branch_from_entries(&tmp[..len], shift + HAMT_BITS, account, charge)?;
+            let sub = build_branch_from_entries(&tmp[..len], next_shift(shift), account, charge)?;
             staged[out_idx] = Some(HamtSlot::Sub(sub));
         }
         out_idx += 1;
@@ -144,7 +143,7 @@ pub(super) fn insert_into_node(
         NodeKind::Branch => {
             let bitmap = node.bitmap();
             let children = node.children();
-            let bit = 1u32 << ((entry.hash >> shift) & HAMT_MASK);
+            let bit = 1u32 << bucket(entry.hash, shift);
             let idx = (bitmap & (bit - 1)).count_ones() as usize;
             if (bitmap & bit) == 0 {
                 let new_len = children.len() + 1;
@@ -173,7 +172,7 @@ pub(super) fn insert_into_node(
                         let sub = merge_two_entries(
                             *existing,
                             entry,
-                            shift + HAMT_BITS,
+                            next_shift(shift),
                             account,
                             charge,
                         )?;
@@ -182,7 +181,7 @@ pub(super) fn insert_into_node(
                 }
                 HamtSlot::Sub(sub) => {
                     let (new_sub, added) =
-                        insert_into_node(sub, entry, shift + HAMT_BITS, account, charge, eq)?;
+                        insert_into_node(sub, entry, next_shift(shift), account, charge, eq)?;
                     (HamtSlot::Sub(new_sub), added)
                 }
             };
@@ -192,12 +191,12 @@ pub(super) fn insert_into_node(
                 account,
                 charge,
                 |dst| {
-                    for (i, child) in children.iter().enumerate() {
-                        if i == idx {
-                            dst[i].write(replacement.clone());
-                        } else {
-                            dst[i].write(child.clone());
-                        }
+                    for (target, child) in dst[..idx].iter_mut().zip(&children[..idx]) {
+                        target.write(child.clone());
+                    }
+                    dst[idx].write(replacement);
+                    for (target, child) in dst[idx + 1..].iter_mut().zip(&children[idx + 1..]) {
+                        target.write(child.clone());
                     }
                 },
             )?;

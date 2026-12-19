@@ -333,30 +333,19 @@ impl RunQueues {
         if workers <= 1 {
             return 0;
         }
+        let affinity = last_worker.filter(|&index| index < workers);
+        if let Some(previous) = affinity.filter(|_| hysteresis) {
+            return previous;
+        }
         let parked = self.changed.parked_mask();
         let mask = (1u32 << workers) - 1;
         let awake = mask & !parked;
-        let affinity = last_worker.filter(|&index| index < workers);
         let preferred = affinity.unwrap_or_else(|| slot_index % workers);
         let preferred_bit = 1u32 << preferred;
         if hysteresis {
-            // Adaptive active concurrency with deterministic actor affinity:
-            // keep active actors pinned to a compact low-index worker prefix
-            // (`0..compact_cap`, up to 4 workers) so excess workers stay parked
-            // when fewer cores already saturate producer throughput, while each
-            // actor hashes stably to `slot_index % compact_cap` (eliminating
-            // cross-core migration storms). Overflow into higher-index parked
-            // workers only when every worker in the active prefix has genuine
-            // backlog (`len >= 20`).
             let compact_cap = 4.min(workers);
-            let spill_threshold = if workers <= 2 { 2 } else { 20 };
             let home = slot_index % compact_cap;
-            if affinity.is_some()
-                && preferred < compact_cap
-                && self.queues[preferred].len(Ordering::Relaxed) < spill_threshold
-            {
-                return preferred;
-            }
+            let spill_threshold = self.queues[home].steal_threshold;
             if self.queues[home].len(Ordering::Relaxed) < spill_threshold {
                 return home;
             }
@@ -425,6 +414,16 @@ impl RunQueues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_wakes_retain_stolen_affinity_but_requests_can_move() {
+        let queues = RunQueues::new(8).unwrap();
+        queues.set_active(7, 1);
+        assert_eq!(queues.select_worker(9, None, true), 1);
+        assert_eq!(queues.select_worker(9, Some(7), true), 7);
+        assert_ne!(queues.select_worker(9, Some(7), false), 7);
+        assert_eq!(queues.select_worker(9, Some(8), true), 1);
+    }
 
     #[test]
     fn worker_run_queue_isolates_telemetry_cache_line_and_aggregates_counters() {

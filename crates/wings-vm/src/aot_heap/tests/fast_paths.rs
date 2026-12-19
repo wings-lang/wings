@@ -4,6 +4,58 @@ use std::sync::atomic::AtomicU32;
 use wings_abi::{HEAP_CONCAT_BYTES, HEAP_MAP_CONTAINS, HEAP_MAP_EMPTY, HEAP_MAP_GET, HEAP_MAP_SET};
 
 #[test]
+fn slice_reads_preserve_offsets_without_allocating_or_polling() {
+    let (vm, mut heap) = fixture(8);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    let bytes = crate::heap::encode_int_slice(&[99, -2, 3, i64::MIN, 5]);
+    let list =
+        unsafe { shared_transfer::import_shared_int_slice(&mut context, bytes, 1, 3) }.unwrap();
+    let mut tail = 0;
+    assert_eq!(
+        unsafe { heap_call(&mut context, HEAP_TAIL_INTS, list, &mut tail) },
+        STATUS_OK
+    );
+    let initial = heap.stats().allocated;
+    let steps = context.remaining_steps;
+    for (reference, offset, value) in [(list, 0, -2), (tail, 0, 3), (tail, 1, i64::MIN)] {
+        let mut output = offset;
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut context,
+                    wings_abi::HEAP_INT_SLICE_AT,
+                    reference,
+                    &mut output,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!(output as i64, value);
+    }
+    for (reference, offset) in [(list, 3), (tail, 2), (tail, u64::MAX), (0, 0)] {
+        let mut output = offset;
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut context,
+                    wings_abi::HEAP_INT_SLICE_AT,
+                    reference,
+                    &mut output,
+                )
+            },
+            STATUS_INVALID_ROOT
+        );
+        assert_eq!(output, offset);
+    }
+    assert_eq!(heap.stats().allocated, initial);
+    assert_eq!(context.remaining_steps, steps);
+    drop(heap);
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
     let limits = Resources {
         bytes: 1 << 20,

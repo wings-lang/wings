@@ -299,27 +299,17 @@ pub(super) unsafe fn handle_list_query(
     if empty {
         return Err(STATUS_EMPTY_LIST);
     }
-    if matches!(operation, HEAP_HEAD_INT | HEAP_TAIL_INTS)
-        && unsafe { &*pointer }
-            .heap
-            .int_slice_view(reference)
-            .ok()
-            .flatten()
-            .is_some()
-    {
+    let slice = unsafe { &*pointer }
+        .heap
+        .int_slice_view(reference)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    if let Some((bytes, start, len)) = slice {
         if operation == HEAP_HEAD_INT {
-            let (bytes, start, _len) = unsafe { &*pointer }
-                .heap
-                .int_slice_view(reference)
-                .unwrap()
-                .unwrap();
             return Ok(crate::heap::decode_int_slice_at(bytes, start) as u64);
         }
-        let (_, start, len) = unsafe { &*pointer }
-            .heap
-            .int_slice_view(reference)
-            .unwrap()
-            .unwrap();
+        if operation != HEAP_TAIL_INTS {
+            return Err(STATUS_INVALID_ROOT);
+        }
         if len <= 1 {
             if let Some(cached) = unsafe { &*pointer }.valid_cached_empty_list() {
                 return Ok(cached.encoded());

@@ -101,16 +101,6 @@ impl Shared {
     }
 }
 
-/// Single slot inside a mailbox `Chunk`. Placing `ready` next to `data` keeps
-/// adjacent slots' flags 72 bytes apart (preventing false sharing between a
-/// producer publishing slot `k` and the consumer reading slot `j`) while
-/// co-locating the flag with the envelope payload on the consumer side.
-#[repr(C)]
-pub(super) struct ChunkSlot {
-    pub(super) ready: AtomicU8,
-    pub(super) data: UnsafeCell<std::mem::MaybeUninit<Envelope>>,
-}
-
 /// Fixed-size FIFO chunk for the bounded chunked-list MPSC mailbox.
 ///
 /// Slots are written once per chunk lifetime (monotonic positions `base..base+8`)
@@ -121,7 +111,8 @@ pub(super) struct ChunkSlot {
 pub(in crate::scheduler) struct Chunk {
     pub(super) base: usize,
     pub(super) next: AtomicPtr<Chunk>,
-    pub(super) slots: [ChunkSlot; MAILBOX_CHUNK_SIZE],
+    pub(super) ready: [AtomicU8; MAILBOX_CHUNK_SIZE],
+    pub(super) slots: [UnsafeCell<std::mem::MaybeUninit<Envelope>>; MAILBOX_CHUNK_SIZE],
 }
 
 unsafe impl Send for Chunk {}
@@ -140,14 +131,16 @@ impl SharedMailboxInner {
     /// Acquires a chunk initialized for `base`, reusing `spare_chunk` first and
     /// otherwise allocating and charging a fresh chunk.
     pub(super) fn acquire_chunk(&self, base: usize) -> *mut Chunk {
-        let spare = self
-            .spare_chunk
-            .swap(std::ptr::null_mut(), Ordering::AcqRel);
-        if !spare.is_null() {
-            unsafe {
-                Self::reset_chunk(spare, base);
+        if !self.spare_chunk.load(Ordering::Relaxed).is_null() {
+            let spare = self
+                .spare_chunk
+                .swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !spare.is_null() {
+                unsafe {
+                    Self::reset_chunk(spare, base);
+                }
+                return spare;
             }
-            return spare;
         }
         self.alloc_chunk(base)
     }
@@ -157,9 +150,7 @@ impl SharedMailboxInner {
         unsafe {
             (*chunk).base = base;
             (*chunk).next.store(std::ptr::null_mut(), Ordering::Relaxed);
-            for slot in &(*chunk).slots {
-                slot.ready.store(0, Ordering::Relaxed);
-            }
+            (*chunk).ready = [const { AtomicU8::new(0) }; MAILBOX_CHUNK_SIZE];
         }
     }
 
@@ -169,10 +160,11 @@ impl SharedMailboxInner {
         let layout = std::alloc::Layout::new::<Chunk>();
         // Fast path: claim the single chunk pre-paid by `reserve_actor` when no
         // chunk is currently live.
-        if self
-            .chunk_tokens
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        if self.chunk_tokens.load(Ordering::Relaxed) == 0
+            && self
+                .chunk_tokens
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
         {
             let raw = unsafe { std::alloc::alloc(layout) }.cast::<Chunk>();
             if raw.is_null() {
@@ -216,12 +208,9 @@ impl SharedMailboxInner {
             raw.write(Chunk {
                 base,
                 next: AtomicPtr::new(std::ptr::null_mut()),
-                slots: [const {
-                    ChunkSlot {
-                        ready: AtomicU8::new(0),
-                        data: UnsafeCell::new(std::mem::MaybeUninit::uninit()),
-                    }
-                }; MAILBOX_CHUNK_SIZE],
+                ready: [const { AtomicU8::new(0) }; MAILBOX_CHUNK_SIZE],
+                slots: [const { UnsafeCell::new(std::mem::MaybeUninit::uninit()) };
+                    MAILBOX_CHUNK_SIZE],
             });
         }
     }

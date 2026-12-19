@@ -109,29 +109,12 @@ pub(crate) struct Schema {
     pub(crate) count: usize,
 }
 
-pub(crate) struct SharedSchemaTable {
-    schemas: Box<[Schema]>,
-}
-
-impl SharedSchemaTable {
-    pub(crate) fn new(schemas: Vec<Schema>) -> Arc<Self> {
-        Arc::new(Self {
-            schemas: schemas.into_boxed_slice(),
-        })
-    }
-
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.schemas.len()
-    }
-}
-
 /// Compact schema table (16 B instead of 24 B): either a shared thin `Arc`
 /// across all actors of a module or an owned `Box<[Schema]>` for standalone
 /// `RecordHeap::new` tests.
 enum SchemaTable {
     Owned(Box<[Schema]>),
-    Shared(Arc<SharedSchemaTable>),
+    Shared(Arc<crate::aot_heap::SharedAotLayouts>),
 }
 
 const _: () = assert!(std::mem::size_of::<SchemaTable>() <= 16);
@@ -336,7 +319,7 @@ pub struct ShadowRoots {
     max_capacity: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<ShadowRoots>() == 40);
+const _: () = assert!(std::mem::size_of::<ShadowRoots>() == 32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootReplaceError {
@@ -482,18 +465,25 @@ impl RecordHeap {
         })
     }
 
+    pub(crate) fn shared_layouts(&self) -> &crate::aot_heap::SharedAotLayouts {
+        match &self.schemas {
+            SchemaTable::Shared(layouts) => layouts,
+            SchemaTable::Owned(_) => unreachable!("AOT heaps use shared layouts"),
+        }
+    }
+
     pub(crate) fn new_elastic_shared(
         account: &ResourceAccount,
         initial_capacity: usize,
         max_capacity: usize,
-        schemas: Arc<SharedSchemaTable>,
+        layouts: Arc<crate::aot_heap::SharedAotLayouts>,
     ) -> Result<Self, String> {
         if account.level() != ResourceLevel::Process {
             return Err("record heap requires a process resource account".into());
         }
         if !(1..=MAX_RECORDS).contains(&initial_capacity)
             || !(initial_capacity..=MAX_RECORDS).contains(&max_capacity)
-            || !(1..=MAX_LAYOUTS).contains(&schemas.len())
+            || !(1..=MAX_LAYOUTS).contains(&layouts.schemas.len())
         {
             return Err("record heap requires 1..=1024 records and 1..=128 layouts".into());
         }
@@ -520,13 +510,13 @@ impl RecordHeap {
                 return Err(err);
             }
         };
-        let layout_count = schemas.len() as u16;
+        let layout_count = layouts.schemas.len() as u16;
         Ok(Self {
             identity,
             slots: slots.into_boxed_slice(),
             free_bits,
             nursery,
-            schemas: SchemaTable::Shared(schemas),
+            schemas: SchemaTable::Shared(layouts),
             worklist: None,
             overflow: OverflowStorage::EMPTY,
             buffers: BufferStorage::Empty,

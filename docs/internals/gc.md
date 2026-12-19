@@ -10,13 +10,17 @@ order: 6
 
 ## RecordHeap
 
-`RecordHeap` uses 32-byte slots for records, lists, byte metadata and persistent 16-way HAMT `map<K, V>` handles. Maps are bounded to 1,024 entries / 64 KiB, with chunked tracing and refunds on the last `Arc` drop. `FreeBits` can fit in one `u64`. `OverflowPool` and `BufferStorage` hold extra fields and buffers. `BufferStorage::One` stores one buffer inline, and a four-slot pool reuses spare buffers. GC worklists and `ByteUndo` logs are lazy. Unique ownership permits in-place `Bytes` updates and `FormatString` appends.
+`RecordHeap` uses 32-byte slots for records, lists, byte metadata and persistent `map<K, V>` handles. A flat map holds up to eight entries. Larger maps use a HAMT with a 16-way root and 32-way branches below it. Updates copy the affected path, with one allocation per node for its reference count, header and entries or children. The last reference releases the node's charge. Maps are bounded to 1,024 entries / 64 KiB.
+
+`FreeBits` stores up to 64 bits inline. `OverflowPool` and `BufferStorage` hold extra fields and buffers. `BufferStorage::One` stores one buffer inline, and a four-slot pool reuses spare buffers. GC worklists and `ByteUndo` logs are lazy. Unique ownership permits in-place `Bytes` updates and `FormatString` appends.
 
 Managed heaps start at `min(capacity, 2)` slots and double up to their ceiling under three-level admission. The first incoming reference fits inline at any argument position. A second distinct position triggers a charged 64-slot table allocation. Idle detach releases unused caches and sweeps dead leaf temporaries. During hibernation, the heap checks successive halves of the unused tail before rebuilding the slot table at most once. Live and retired slots prevent further shrinking. Active GC still shrinks one step at a time.
 
 ## Shared storage and reads
 
 Messages and replies can share immutable `bytes` and `str` buffers of at least 256 B via `Arc<[u8]>`, including those nested in typed lists and records. Initial promotion can copy the buffer. Subsequent transfers reuse the backing and preserve validated UTF-8 `char_len`. Views and buffers with pending undo entries use the copy path. Sharing does not discount logical payload bytes.
+
+When a message has one list argument, exporting a linked `[int]` with at least four elements can promote it to a shared immutable slice. Repeated sends reuse the backing bytes. A `for` loop keeps the slice rooted and advances an integer index without allocating a tail per item. Explicitly taking a nonempty tail still allocates a managed slot referencing the owner. See [transfer benchmarks](../benchmarks/memory.md).
 
 A single state root is inline; shrinking back to it on hibernation needs no allocation. Minor and full GC read only reference fields when tracing records. GC skips visited map prefixes by subtree size and traces at most 16 entries per batch. Scalar-key lookups borrow the map directly; string comparisons keep a snapshot across checkpoints.
 

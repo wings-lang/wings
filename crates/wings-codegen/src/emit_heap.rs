@@ -130,48 +130,6 @@ fn emit_inline_slot_read(
     builder.block_params(done_block)[0]
 }
 
-fn emit_inline_is_empty_ints(
-    builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    reference: Value,
-    slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
-) -> Value {
-    let slow_block = builder.create_block();
-    builder.set_cold_block(slow_block);
-    let done_block = builder.create_block();
-    builder.append_block_param(done_block, types::I64);
-
-    let (_, slot_layout) = emit_inline_slot_checked(
-        builder,
-        pointer_type,
-        context,
-        reference,
-        slow_block,
-        |builder, slot_layout| {
-            builder.ins().icmp_imm(
-                IntCC::UnsignedLessThanOrEqual,
-                slot_layout,
-                i64::from(wings_abi::HEAP_LAYOUT_CONS_REF_LIST),
-            )
-        },
-    );
-    let is_empty = builder.ins().icmp_imm(
-        IntCC::Equal,
-        slot_layout,
-        i64::from(wings_abi::HEAP_LAYOUT_EMPTY_LIST),
-    );
-    let val = builder.ins().uextend(types::I64, is_empty);
-    builder.ins().jump(done_block, &[val]);
-
-    builder.switch_to_block(slow_block);
-    let slow_val = slow_fallback(builder);
-    builder.ins().jump(done_block, &[slow_val]);
-
-    builder.switch_to_block(done_block);
-    builder.block_params(done_block)[0]
-}
-
 pub(super) fn emit_fail_none(builder: &mut FunctionBuilder<'_>, exit: Block) -> Value {
     let status = builder
         .ins()
@@ -203,6 +161,31 @@ pub(super) fn emit_heap_op(
     exit: Block,
 ) -> Value {
     match *operation {
+        Operation::ListCursor(part, list, offset) => super::emit_list::emit_cursor(
+            builder,
+            pointer_type,
+            context,
+            part,
+            registers[list],
+            registers[offset],
+            exit,
+            |builder| {
+                builder
+                    .ins()
+                    .store(MemFlags::new(), registers[offset], output, 0);
+                call_heap(
+                    builder,
+                    pointer_type,
+                    context,
+                    budget,
+                    heap_signature,
+                    wings_abi::HEAP_INT_SLICE_AT,
+                    registers[list],
+                    output,
+                    exit,
+                )
+            },
+        ),
         Operation::BytesLen(value)
         | Operation::ByteAt(value, _)
         | Operation::ReadI64Be(value, _) => {
@@ -504,7 +487,7 @@ pub(super) fn emit_heap_op(
                 },
             )
         }
-        Operation::IsEmptyInts(value) => emit_inline_is_empty_ints(
+        Operation::IsEmptyInts(value) => super::emit_list::emit_inline_is_empty_ints(
             builder,
             pointer_type,
             context,

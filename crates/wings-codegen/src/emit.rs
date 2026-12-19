@@ -140,6 +140,7 @@ pub(super) fn needs_inline_roots(operation: &Operation) -> bool {
                 | Operation::While(_, _)
                 | Operation::RecordField { .. }
                 | Operation::HeadInt(_)
+                | Operation::ListCursor(..)
                 | Operation::TailInts(_)
                 | Operation::HeadRef(_)
                 | Operation::TailRefs(_)

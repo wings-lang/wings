@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub(crate) struct SharedAotLayouts {
-    schemas: Arc<crate::heap::SharedSchemaTable>,
+    pub(crate) schemas: Box<[crate::heap::Schema]>,
     named: Arc<[NamedLayout]>,
     list_schemas: Arc<[wings_abi::ValueType]>,
 }
@@ -95,7 +95,7 @@ impl SharedAotLayouts {
             });
         }
         Ok(Arc::new(Self {
-            schemas: crate::heap::SharedSchemaTable::new(schemas),
+            schemas: schemas.into_boxed_slice(),
             named: Arc::from(named),
             list_schemas: Arc::from(list_schemas),
         }))
@@ -145,9 +145,6 @@ struct AotHeapCold {
 pub(crate) struct AotHeap {
     heap: RecordHeap,
     roots: ShadowRoots,
-    /// Single thin `Arc` to module-level shared record/list schemas (8 B),
-    /// replacing two fat `Arc<[_]>` slices (32 B).
-    layouts: Arc<SharedAotLayouts>,
     /// Encoded `HeapRef` (`0` = none), 8 B instead of `Option<HeapRef>` (24 B).
     cached_empty_list: u64,
     /// Encoded `HeapRef` (`0` = none), 8 B instead of `Option<HeapRef>` (24 B).
@@ -157,7 +154,7 @@ pub(crate) struct AotHeap {
     cold: Option<Box<AotHeapCold>>,
 }
 
-const _: () = assert!(std::mem::size_of::<AotHeap>() <= 272);
+const _: () = assert!(std::mem::size_of::<AotHeap>() <= 256);
 
 impl AotHeap {
     const METADATA_BYTES: u64 = (std::mem::size_of::<Self>()
@@ -236,12 +233,12 @@ impl AotHeap {
 
     #[inline]
     fn named_layouts(&self) -> &[NamedLayout] {
-        &self.layouts.named
+        &self.heap.shared_layouts().named
     }
 
     #[inline]
     fn list_schemas(&self) -> &[wings_abi::ValueType] {
-        &self.layouts.list_schemas
+        &self.heap.shared_layouts().list_schemas
     }
 
     #[inline]
@@ -370,12 +367,8 @@ impl AotHeap {
         shared: &Arc<SharedAotLayouts>,
     ) -> Result<Box<Self>, String> {
         let initial_cap = capacity.min(2);
-        let heap = RecordHeap::new_elastic_shared(
-            account,
-            initial_cap,
-            capacity,
-            Arc::clone(&shared.schemas),
-        )?;
+        let heap =
+            RecordHeap::new_elastic_shared(account, initial_cap, capacity, Arc::clone(shared))?;
         let metadata = account.reserve(Resources {
             bytes: Self::METADATA_BYTES,
             ..Resources::default()
@@ -390,7 +383,6 @@ impl AotHeap {
             pointer.write(Self {
                 heap,
                 roots,
-                layouts: Arc::clone(shared),
                 cached_empty_list: 0,
                 committed: 0,
                 incoming_mask: 0,
@@ -446,7 +438,8 @@ impl AotHeap {
 
     #[inline]
     pub(crate) fn named_layout(&self, index: usize) -> Option<RecordLayout> {
-        self.layouts
+        self.heap
+            .shared_layouts()
             .named
             .get(index)
             .map(|named| self.heap.layout_for_index(named.layout_index))

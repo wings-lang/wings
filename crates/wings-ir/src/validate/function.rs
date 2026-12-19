@@ -334,6 +334,7 @@ impl Function {
                         | Operation::PhiValue(_)
                         | Operation::RecordField { .. }
                         | Operation::HeadInt(_)
+                        | Operation::ListCursor(..)
                         | Operation::TailInts(_)
                         | Operation::HeadRef(_)
                         | Operation::TailRefs(_)

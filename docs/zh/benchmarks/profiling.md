@@ -14,6 +14,26 @@ order: 5
 
 `send_per_second_median` 计时到生产线程结束，`messages_per_second_median` 则包含排空队列和等待最后一批回复的时间。两者的差距反映发送结束后剩余的工作量。`migrations_median` 统计所有计数器 Actor 更换 worker 的总次数，包含最后一批读取，不包含心跳 Actor。各字段分别取多次运行的中位数。
 
+## 混合负载下的 worker 数量
+
+Apple M3 Pro，release，4 个生产线程，`mixed` 模式。每轮发送 512,000 条 `set`，每组 15 轮，表中为 5 组的中位数。吞吐含排空时间，心跳只在发送期间采样。
+
+| Actor 数 | worker 数 | 吞吐（百万条/秒） | 心跳 p99（µs） | 迁移次数 |
+|---:|---:|---:|---:|---:|
+| 64 | 1 | 13.48 | 49.3 | 0 |
+| 64 | 2 | 21.92 | 51.1 | 28 |
+| 64 | 4 | 27.22 | 71.7 | 46 |
+| 64 | 8 | 27.53 | 146.7 | 46 |
+| 256 | 4 | 30.58 | 69.1 | 322 |
+| 256 | 8 | 24.60 | 454.4 | 249 |
+
+64 个 Actor 时每个发送 8,000 条，256 个时改为 2,000 条。4 个 worker、4 个生产线程共用一个邮箱时，`shared` 吞吐为 1,380 万条/秒。另开 `--observe-locks` 单轮测量 5 次，争用的队尾预留次数中位数为 3,037，生产线程累计等待时间中位数为 126.1 ms。
+
+```bash
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
+```
+
 ## HTTP 长连接容量
 
 先运行 `wings build-exe examples/counter.wings --listen http -o target/counter-http` 构建独立 Counter。在启用 cgroup v2 的专用 Linux 环境中从少量连接开始，确认内存和描述符余量后再增加 `--connections`。例如：

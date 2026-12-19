@@ -114,6 +114,19 @@ pub(super) fn pure_operation_valid(
             message.is_none_or(|reg| types.get(reg) == Some(&ValueType::StringRef))
         }
         Operation::EmptyInts => result_ty.is_list(),
+        Operation::ListCursor(part, list, index) => {
+            use crate::ScalarListCursor;
+            types.get(list).is_some_and(|ty| ty.is_list())
+                && types.get(index) == Some(&ValueType::Int)
+                && match part {
+                    ScalarListCursor::HasNext => result_ty == ValueType::Bool,
+                    ScalarListCursor::Item => {
+                        !result_ty.is_reference() && result_ty != ValueType::RequestId
+                    }
+                    ScalarListCursor::NextList => types.get(list) == Some(&result_ty),
+                    ScalarListCursor::NextIndex => result_ty == ValueType::Int,
+                }
+        }
         Operation::PrependInt(value, tail) => {
             result_ty.is_list()
                 && types

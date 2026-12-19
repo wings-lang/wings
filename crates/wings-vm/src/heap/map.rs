@@ -7,9 +7,18 @@ use crate::{Reservation, ResourceAccount};
 pub(crate) const MAX_MAP_ENTRIES: usize = 1024;
 pub(crate) const MAX_MAP_BYTES: u64 = 65536;
 pub(super) const FLAT_MAP_MAX_ENTRIES: usize = 8;
-pub(super) const HAMT_BITS: u32 = 5;
-pub(super) const HAMT_MASK: u64 = (1 << HAMT_BITS) - 1;
-pub(super) const HAMT_WIDTH: usize = 1 << HAMT_BITS;
+pub(super) const HAMT_WIDTH: usize = 32;
+
+#[inline]
+pub(super) fn next_shift(shift: u32) -> u32 {
+    if shift == 0 { 4 } else { shift + 5 }
+}
+
+#[inline]
+pub(super) fn bucket(hash: u64, shift: u32) -> u32 {
+    let mask = if shift == 0 { 15 } else { 31 };
+    ((hash >> shift) as u32) & mask
+}
 pub(crate) const MAP_FLAG_KEY_STR: u8 = 1;
 pub(crate) const MAP_FLAG_VAL_REF: u8 = 2;
 
@@ -81,10 +90,8 @@ pub(super) enum NodeKind {
 /// by either `payload_len` `MapEntry` items (Flat/Collision) or `payload_len`
 /// `HamtSlot` items (Branch).
 ///
-/// Combining the refcount, node metadata, and variable-length child/entry array
-/// into one heap allocation cuts persistent map update allocations in half
-/// (1 alloc per tree level instead of `Vec` + `Arc`), while 32-way branching
-/// (`HAMT_BITS = 5`) keeps 128-entry maps at depth 2.
+/// The root is copied on every update. Use four bits there, then five bits
+/// per level for the remaining 60 bits of the hash.
 #[repr(C)]
 pub(super) struct HamtNodeHeader {
     refs: AtomicUsize,
@@ -432,7 +439,7 @@ impl HamtNodeRef {
                 Ok(None)
             }
             NodeKind::Branch => {
-                let bit = 1u32 << ((hash >> shift) & HAMT_MASK);
+                let bit = 1u32 << bucket(hash, shift);
                 let bitmap = self.bitmap();
                 if (bitmap & bit) == 0 {
                     return Ok(None);
@@ -446,7 +453,7 @@ impl HamtNodeRef {
                             Ok(None)
                         }
                     }
-                    HamtSlot::Sub(sub) => sub.lookup(hash, key, shift + HAMT_BITS, eq),
+                    HamtSlot::Sub(sub) => sub.lookup(hash, key, next_shift(shift), eq),
                 }
             }
             NodeKind::Collision => {

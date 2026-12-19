@@ -14,6 +14,26 @@ For the same counter artifact, run `scheduler_throughput [--observe-locks] --tru
 
 `send_per_second_median` stops timing when the producers finish, while `messages_per_second_median` includes draining and the final replies. A gap indicates work left after production. `migrations_median` counts worker changes across the counter actors, including the final reads but excluding the heartbeat actor. Each field takes its own median across repetitions.
 
+## Worker count under mixed traffic
+
+Apple M3 Pro, release, four producers in `mixed` mode. Each repetition sends 512,000 `set` messages. Values are medians of five runs of 15 repetitions. Throughput includes drain time; heartbeats are sampled only during production.
+
+| Actors | Workers | Million messages/s | Heartbeat p99 (µs) | Migrations |
+|---:|---:|---:|---:|---:|
+| 64 | 1 | 13.48 | 49.3 | 0 |
+| 64 | 2 | 21.92 | 51.1 | 28 |
+| 64 | 4 | 27.22 | 71.7 | 46 |
+| 64 | 8 | 27.53 | 146.7 | 46 |
+| 256 | 4 | 30.58 | 69.1 | 322 |
+| 256 | 8 | 24.60 | 454.4 | 249 |
+
+Use 8,000 messages per actor for 64 actors or 2,000 for 256. With one shared mailbox, four workers and four producers, `shared` reached 13.80 million messages/s. A separate single-round `--observe-locks` probe recorded a median of 3,037 contended reservations and 126.1 ms of cumulative producer wait over five runs.
+
+```bash
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
+```
+
 ## HTTP keep-alive capacity
 
 Build a standalone Counter with `wings build-exe examples/counter.wings --listen http -o target/counter-http`. On a dedicated Linux machine with cgroup v2, start small and increase `--connections` only after checking memory and descriptor headroom. For example:

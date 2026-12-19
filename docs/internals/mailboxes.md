@@ -8,7 +8,9 @@ The mailbox has no capacity of its own. Every envelope reserves one unit of the 
 
 ## Chunk layout
 
-`SharedMailboxInner` occupies 304 B with 8 B alignment. The producer tail, scheduling flag and consumer head start at offsets 32, 96 and 160 B, keeping the two cursors 128 B apart without over-aligning the allocation. The MPSC queue uses chunks of eight 64 B envelopes, each with an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. Producers back off on tail contention and can yield while another producer installs a chunk. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
+`SharedMailboxInner` occupies 176 B with 8 B alignment, including the 24 B `ActorExecState`. The producer tail, scheduling flag and consumer head start at offsets 0, 64 and 128 B. The mailbox holds one reference to scheduler-wide `MailboxShared` data. This layout size excludes the `Arc` header, queue chunks and other allocations; see [measured heap per actor](../benchmarks/memory.md).
+
+Each 536 B MPSC chunk holds eight 64 B envelopes, eight adjacent publication flags and a 16 B header. Each envelope includes an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. Producers back off on tail contention and can yield while another producer installs a chunk. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
 
 ## Idle memory release
 

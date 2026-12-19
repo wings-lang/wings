@@ -174,8 +174,8 @@ impl Backoff {
             self.spin();
             return false;
         }
-        const RETRY_LIMIT: u32 = 11;
-        self.step = (self.step + 2).min(RETRY_LIMIT);
+        const RETRY_LIMIT: u32 = 12;
+        self.step = (self.step + 5).min(RETRY_LIMIT);
         for _ in 0..(1u32 << self.step) {
             std::hint::spin_loop();
         }

@@ -20,6 +20,7 @@ class IncrementalSmoke(unittest.TestCase):
                          {"accepted": True}, {"reply": 12}, {"reply": None}]
             counter_output = "\n".join(json.dumps(value) for value in responses)
             gc_output = '{"reply":1}\n{"reply":2}\n'
+            cursor_output = "\n".join(json.dumps({"reply": value}) for value in (7, 10, 12, 503))
             shrink_responses = [
                 {"reply": {"head": {"string": "seed"}, "count": 1}},
                 {"reply": {"head": {"string": "seed.6.5.4.3.2.1!0!1!2!3!4!5"}, "count": 7}},
@@ -27,7 +28,7 @@ class IncrementalSmoke(unittest.TestCase):
             shrink_output = "\n".join(json.dumps(value) for value in shrink_responses)
             results = [
                 SimpleNamespace(stdout=value)
-                for value in ("", counter_output, "", gc_output, gc_output, "", '{"reply":27}',
+                for value in ("", counter_output, "", gc_output, gc_output, "", cursor_output, "", '{"reply":27}',
                               "", shrink_output, "", "session passed")
             ]
             with patch("sys.argv", ["verify_smoke.py", "--target-dir", str(target)]), patch.object(
@@ -47,7 +48,8 @@ class IncrementalSmoke(unittest.TestCase):
                 check.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", parent)
             for check in (packages, standalone):
                 check.assert_called_once_with(target / "debug/wings", parent)
-            self.assertEqual(command.call_count, 11)
+            self.assertEqual(command.call_count, 13)
+            self.assertEqual(command.call_args_list[6].args[0][1:3], ["serve", "--trusted"])
             for call, mode in zip(command.call_args_list[3:5], ("run", "serve")):
                 self.assertEqual(call.args[0][1], mode)
                 self.assertNotIn("--heap-records", call.args[0])

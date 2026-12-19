@@ -178,7 +178,7 @@ impl WorkerRunQueue {
             if total >= self.steal_threshold {
                 Self::publish_ready(ready_mask, bit);
             }
-            let congested = total >= WAKE_PEER_THRESHOLD;
+            let congested = total >= self.steal_threshold.max(WAKE_PEER_THRESHOLD);
             return (fifo_empty, congested);
         }
         // Demote the displaced local wakeup to FIFO where peers can steal it.
@@ -208,7 +208,7 @@ impl WorkerRunQueue {
                 if total >= self.steal_threshold {
                     Self::publish_ready(ready_mask, bit);
                 }
-                let congested = total >= WAKE_PEER_THRESHOLD;
+                let congested = total >= self.steal_threshold.max(WAKE_PEER_THRESHOLD);
                 return (true, congested);
             }
             let mailbox = SharedMailbox {
@@ -237,7 +237,7 @@ impl WorkerRunQueue {
         if total >= self.steal_threshold {
             Self::publish_ready(ready_mask, bit);
         }
-        let congested = total >= WAKE_PEER_THRESHOLD;
+        let congested = total >= self.steal_threshold.max(WAKE_PEER_THRESHOLD);
         self.lock.store(false, Ordering::Release);
         (total == 1, congested)
     }
@@ -370,8 +370,8 @@ impl WorkerRunQueue {
         let total = self.len(Ordering::Acquire);
         let active = self.active.load(Ordering::Acquire);
         let urgent = self.urgent.load(Ordering::Acquire);
-        // Only steal when the victim has genuine queued backlog (>= 4 waiting
-        // actors), unless an urgent request wakeup is waiting behind an active
+        // Only steal when the victim has genuine queued backlog,
+        // unless an urgent request wakeup is waiting behind an active
         // worker. Stealing at `total == 2` under multi-producer round-robin
         // causes idle workers to continually poach sticky actors from busy
         // peers, thrashing `exec_lock`/mailbox cache lines.

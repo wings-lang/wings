@@ -8,7 +8,9 @@ order: 3
 
 ## Idle actors
 
-An actor borrows a native coroutine stack only while actively executing a handler or suspended across a managed checkpoint; once a handler returns, its stack returns to the worker pool immediately so idle sessions hold zero native stack memory. Actor spawn claims slots through a sharded lock-free `SlotPool` and initializes state directly without temporary `StackPool` `mmap` or coroutine setup. `FastSlot` segment allocation also runs outside the global scheduler lock. The close check, actor installation and generation publication remain under that lock. Each scheduler table `Slot` fits within a single 64-byte cache line (`<= 64 B`) by deduplicating `module`/`account`/`capability` through `SharedMailboxInner` and storing compact `u32` actor byte charges.
+An actor borrows a native coroutine stack only while actively executing a handler or suspended across a managed checkpoint; once a handler returns, its stack returns to the worker pool immediately so idle sessions hold zero native stack memory. Actor spawn claims slots through a sharded lock-free `SlotPool` and initializes state directly without temporary `StackPool` `mmap` or coroutine setup. `FastSlot` segment allocation also runs outside the global scheduler lock. The close check, actor installation and generation publication remain under that lock.
+
+Each scheduler table `Slot` occupies at most 24 B. The [mailbox](mailboxes.md) holds the module, account and byte charge and derives the capability from the PID. Only actors with a capability grant or supervision exit publisher need a separate `ActorMeta` entry.
 
 ## Slots and generations
 

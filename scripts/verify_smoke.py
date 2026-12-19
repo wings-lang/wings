@@ -30,6 +30,32 @@ def verify_scalar_gc(compiler, vm, parent):
             raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
 
 
+def verify_list_cursor(compiler, vm, parent):
+    source = parent / "list-cursor.wings"
+    source.write_text('''
+actor ListCursor {
+    on sum(items: [int]) -> int {
+        let rest = match items { [] => items, [_, ..tail] => tail }
+        var total = 0
+        for value in [7, ..rest] {
+            gc()
+            if value == 0 { continue }
+            if value < 0 { break }
+            total += value
+        }
+        total
+    }
+}
+''')
+    artifact = parent / "list-cursor"
+    aot.command([compiler, "build", source, "-o", artifact])
+    cases = [([], 7), ([9, 2, 1], 10), ([9, 2, 0, 3, -1, 8], 12), (list(range(32)), 503)]
+    requests = ''.join(json.dumps({"message": "sum", "args": [items]}) + '\n' for items, _ in cases)
+    result = aot.command([vm, "serve", "--trusted", artifact], requests)
+    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": total} for _, total in cases]:
+        raise ValueError(f"list iteration replies differ: {result.stdout}")
+
+
 def verify_module_identities(compiler, vm, parent):
     project = parent / "clients"
     aot.command([compiler, "init", project])
@@ -224,6 +250,7 @@ def main():
         if [json.loads(line) for line in result.stdout.splitlines()] != expected:
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, vm, parent)
+        verify_list_cursor(compiler, vm, parent)
         verify_native(compiler, vm, parent)
         verify_module_identities(compiler, vm, parent)
         verify_packages(compiler, parent)
