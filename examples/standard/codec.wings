@@ -1,0 +1,42 @@
+pub enum Decoded<T> { Value(T), Error(str) }
+
+fn problem(parent: json, path: str, key: str, expected: str) -> str {
+  if parent.kind() != 6 { return f"{path}: expected object" }
+  let value = parent.get(key) else { return f"{path}.{key}: missing" }
+  if value.kind() == 0 { return f"{path}.{key}: null" }
+  f"{path}.{key}: expected {expected}"
+}
+
+pub fn object_field(parent: json, path: str, key: str) -> Decoded<json> {
+  if let value = parent.get(key) {
+    if value.kind() == 6 { return Decoded::<json>::Value(value) }
+  }
+  Decoded::<json>::Error(problem(parent, path, key, "object"))
+}
+
+pub fn int_field(parent: json, path: str, key: str) -> Decoded<int> {
+  if let value = parent.get(key) {
+    if let number = value.as_int() { return Decoded::<int>::Value(number) }
+  }
+  Decoded::<int>::Error(problem(parent, path, key, "int"))
+}
+
+pub fn string_field(parent: json, path: str, key: str) -> Decoded<str> {
+  if let value = parent.get(key) {
+    if let text = value.as_str() { return Decoded::<str>::Value(text) }
+  }
+  Decoded::<str>::Error(problem(parent, path, key, "str"))
+}
+
+pub fn nullable_string(parent: json, path: str, key: str) -> Decoded<str?> {
+  if let value = parent.get(key) {
+    if value.kind() == 0 { return Decoded::<str?>::Value(null) }
+    if let text = value.as_str() { return Decoded::<str?>::Value(text) }
+  }
+  Decoded::<str?>::Error(problem(parent, path, key, "str"))
+}
+
+pub fn encode_string(value: str?) -> json {
+  if let text = value { return json::str(text) }
+  json::null()
+}

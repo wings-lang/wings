@@ -58,6 +58,55 @@ fn rename(server: &mut Server, uri: &str, text: &str, name: &str, new_name: &str
 }
 
 #[test]
+fn generic_workspace_edits_keep_type_arguments_and_recheck_dependents() {
+    let mut server = server();
+    let lib = "pub fn identity<T>(value: T) -> T => value";
+    let main = "import \"./math\" { identity }\nactor Main { on run -> int => identity::<int>(3) }";
+    open(&mut server, MATH, 1, lib);
+    assert_eq!(
+        diagnostics(&open(&mut server, MAIN, 1, main), MAIN),
+        &json!([])
+    );
+    let target = query(&mut server, "textDocument/definition", MAIN, 1, 31);
+    assert_eq!(target["result"]["uri"], MATH, "{target}");
+    let edits = rename(&mut server, MAIN, main, "identity", "same");
+    assert_eq!(
+        edits["result"]["changes"][MAIN].as_array().map(Vec::len),
+        Some(2),
+        "{edits}"
+    );
+    assert_eq!(
+        edits["result"]["changes"][MATH].as_array().map(Vec::len),
+        Some(1)
+    );
+    let mut samples = vec![];
+    for version in 2..=51 {
+        let text = if version % 2 == 0 {
+            "pub fn identity<T>(value: T) -> bool => true"
+        } else {
+            lib
+        };
+        let change = notification(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":MATH,"version":version},"contentChanges":[{"text":text}]}),
+        );
+        let start = std::time::Instant::now();
+        let messages = server.handle(&change);
+        samples.push(start.elapsed());
+        assert_eq!(
+            has_code(diagnostics(&messages, MAIN), "T005"),
+            version % 2 == 0,
+            "{messages:?}"
+        );
+    }
+    samples.sort();
+    eprintln!(
+        "two-file workspace refresh: median {:?}, p95 {:?}",
+        samples[25], samples[47]
+    );
+}
+
+#[test]
 fn overlays_update_importers_and_closing_restores_missing_imports() {
     let mut server = server();
     let missing = open(&mut server, MAIN, 1, PROGRAM);

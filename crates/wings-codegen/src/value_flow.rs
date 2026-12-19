@@ -3,6 +3,7 @@ use wings_ir::{Function, Instruction, Operation, Procedure, operands};
 
 mod bounds;
 mod effects;
+mod evaluate;
 #[cfg(test)]
 mod tests;
 pub(crate) use bounds::guarded_read;
@@ -114,6 +115,7 @@ pub(crate) fn optimize(
     }
     for body in std::iter::once(initializer).chain(handlers) {
         rewrite(body, &[], &inputs);
+        evaluate::fold_calls(procedures, body);
     }
 }
 

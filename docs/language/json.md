@@ -25,6 +25,12 @@ Constructors: `json::parse(text) -> json?` (returns `null` for invalid input), `
 
 An object literal accepts up to 16 distinct identifier keys. Values may be `json`, `str`, `bool`, `int`, `float`, `null` or array literals of these values. Use `.set()` for dynamic keys. `for item in doc` yields each `json` element of an array in order and makes zero iterations for other shapes. Iterate `doc.keys()` for objects.
 
+## Typed fields
+
+`examples/standard/codec.wings` provides `object_field`, `int_field`, `string_field`, `nullable_string` and `encode_string`. Readers take the parent document, parent path and key, returning `Decoded<T>`. For example, `int_field(profile, "$.profile", "id")` distinguishes `$.profile.id: missing`, `$.profile.id: null` and `$.profile.id: expected int`. `nullable_string` accepts explicit `null`, not a missing field. `examples/typed-codec.wings` round-trips a nested record under the same size and depth limits.
+
+On an Apple M3 Pro, a local release microbenchmark read an integer and a string and rebuilt the object. Across five alternating pairs of 2,000 calls, median time was 12.92 ms with validation versus 11.54 ms for a hand-written success path. With `transfer-probe`, native allocations averaged about 27.1 and 25.0 per call, including invocation overhead. These are not GC object counts.
+
 ## Access and update
 
 `doc.get(key)` and `doc.at(index)` return `json?` — `null` when the key or index is absent or the document is the wrong container shape. `doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` return nullable primitives (`as_int` rejects float-lexeme numbers, `as_float` widens integers). `.len()` counts object or array entries (0 otherwise), `.kind()` reports a small integer tag (0 null, 1 bool, 2 int, 3 float, 4 string, 5 array, 6 object), and `.keys()` lists object keys in insertion order as `[str]` (empty for non-objects). `doc.set(key, value)` and `doc.push(item)` return new documents — either faults when applied to the wrong container shape. `.render()` yields the canonical text as `str`.

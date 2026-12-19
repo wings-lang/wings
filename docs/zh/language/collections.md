@@ -28,6 +28,26 @@ actor Visits {
 }
 ```
 
+## 同步回调
+
+```wings
+fn sum_positive(items: [int]) -> int {
+  let positive = |item: int| -> bool { item > 0 }
+  let sum = |acc: int, item: int| -> int { acc + item }
+  items.filter(positive).fold(0, sum)
+}
+```
+
+`items.map(transform)` 和 `items.filter(predicate)` 接受一个参数的局部闭包，按输入顺序生成列表。`fold(initial, step)` 依次传入累加值和元素，映射快照则传入累加值、键和值。空集合返回初值。输入只求值一次，保留循环抢占点。各阶段独立执行，不跨阶段重排失败和副作用。
+
+`examples/collection-callbacks.wings` 同时给出手写循环。Apple M3 Pro 本机 release 微基准中，16 个正整数过滤、加一、求和，交替测 5 对，每批 2,000 次，中位数为 12.11 ms，手写单循环为 6.70 ms。前者构造中间列表；热路径只需要最终结果时优先写单循环。
+
+## 分页整数
+
+`examples/standard` 是可导入的 Wings 库。`packed(length)` 创建逻辑上全零的 `PackedArray`，`read_int(array, index)` 读取，`write_int(array, index, value)` 返回新值。索引从零开始，越界失败。每页 512 个大端 `int`，首次写入申请 4 KiB。映射和旧版本受堆槽、配额和 GC 限制，只在 Actor 内使用。
+
+`examples/packed-array.wings` 在一个 Actor 内维护 10 万个整数，不提供逐项隔离。相同机器上按步长 7,919 循环更新全部元素，预热后 5 批中位数为 94.37 ms，顺序求和 0.56 ms。独立进程单批峰值 RSS 约 5.28 MiB。每次更新一个共享页，按页长估算每批写出 390.6 MiB 的页数据，不等于驻留内存。批量运行需提高步数和堆槽上限，例如 `--max-steps 50000000 --heap-records 1024`。
+
 ## 字节缓冲区
 
 | 类型 | 说明 | 边界约束 |

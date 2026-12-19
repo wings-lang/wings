@@ -37,7 +37,7 @@ class IncrementalSmoke(unittest.TestCase):
                 smoke, "verify_packed_values"
             ) as packed, patch.object(smoke.verify_http, "check_reliability") as http, patch.object(
                 smoke, "verify_module_identities"
-            ) as identities, patch.object(
+            ) as identities, patch.object(smoke, "verify_standard") as standard, patch.object(
                 smoke, "verify_native"
             ) as native, patch.object(
                 smoke, "verify_packages"
@@ -46,7 +46,7 @@ class IncrementalSmoke(unittest.TestCase):
             ) as standalone:
                 smoke.main()
             parent = standalone.call_args.args[1]
-            for check in (native, identities, http, packed, flow):
+            for check in (native, identities, http, packed, flow, standard):
                 check.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", parent)
             for check in (packages, standalone):
                 check.assert_called_once_with(target / "debug/wings", parent)

@@ -1,0 +1,31 @@
+import "./standard/packed" { PackedArray, packed, read_int, write_int, sum_ints }
+
+actor Counters {
+  state counters: PackedArray = packed(100000)
+
+  on add(index: int, delta: int) -> int {
+    let next = read_int(counters, index) + delta
+    counters = write_int(counters, index, next)
+    next
+  }
+
+  on get(index: int) -> int => read_int(counters, index)
+  on total -> int => sum_ints(counters)
+
+  on random_updates(count: int) -> int {
+    var index = 0
+    var current = counters
+    for step in 0..count {
+      index = (index + 7919) % 100000
+      current = write_int(current, index, read_int(current, index) + 1)
+    }
+    counters = current
+    read_int(current, index)
+  }
+
+  on snapshot(index: int, value: int) -> int {
+    let old = counters
+    counters = write_int(counters, index, value)
+    read_int(old, index)
+  }
+}

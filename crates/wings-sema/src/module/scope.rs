@@ -31,7 +31,26 @@ impl LoaderState<'_> {
         for path in &self.order {
             let mut module = self.modules.remove(path).unwrap();
             let program = &module.parsed.program;
-            for (name, (kind, public, span)) in collect_exports(program) {
+            let mut exports = collect_exports(program);
+            for (index, (name, public, _)) in module.generics.declarations.iter().enumerate() {
+                if exports
+                    .insert(
+                        name.text.clone(),
+                        (ExportKind::Template(index), *public, name.span),
+                    )
+                    .is_some()
+                {
+                    self.diagnostics.push(ModuleDiagnostic {
+                        path: path.clone(),
+                        diagnostic: Diagnostic::error(
+                            "M007",
+                            "duplicate template or protocol name",
+                            name.span,
+                        ),
+                    });
+                }
+            }
+            for (name, (kind, public, span)) in exports {
                 if !names.insert(name.clone()) {
                     qualify.insert(name.clone());
                 }
@@ -126,6 +145,9 @@ impl LoaderState<'_> {
             for binding in module.bindings.values_mut() {
                 binding.internal.clone_from(&identities[&binding.id]);
             }
+        }
+        self.expand_templates(&mut definitions);
+        for module in self.modules.values_mut() {
             resolve::resolve_program(&mut module.parsed.program, &module.bindings);
         }
         definitions
@@ -202,7 +224,7 @@ impl LoadedModule {
                     );
                     continue;
                 }
-                if item.alias.is_some() && !valid_alias(binding.id.kind, name) {
+                if item.alias.is_some() && !valid_alias(binding.id.kind, name, original) {
                     error(
                         "M007",
                         format!("invalid or reserved import alias '{name}'"),
@@ -227,11 +249,12 @@ impl LoadedModule {
     }
 }
 
-fn valid_alias(kind: ExportKind, name: &str) -> bool {
+fn valid_alias(kind: ExportKind, name: &str, original: &str) -> bool {
     if builtin_type(name).is_some() || is_builtin_callable(name) || name == "_" {
         return false;
     }
     match kind {
+        ExportKind::Template(_) if crate::is_snake_case(original) => crate::is_snake_case(name),
         ExportKind::Function(_) => crate::is_snake_case(name),
         ExportKind::Const(_) => true,
         _ => crate::is_pascal_case(name),

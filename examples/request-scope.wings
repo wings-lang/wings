@@ -1,0 +1,67 @@
+actor Part {
+  on compute(value: int, reject: bool) -> int {
+    if reject { fail("part failed") }
+    value
+  }
+}
+
+pub actor RequestScope {
+  state worker: pid<Part>? = null
+  state left: req? = null
+  state right: req? = null
+  state result = 0
+
+  on begin(timeout: int, reject: bool, stop: bool) -> bool {
+    if left != null || right != null || timeout <= 0 { return false }
+    result = 0
+    let target = worker ?? spawn Part()
+    worker = target
+    let first = target.ask(compute(10, reject), timeout: timeout, then: completed)
+    let second = target.ask(compute(20, false), timeout: timeout, then: completed)
+    if reject { worker = null }
+    if stop {
+      first.cancel()
+      second.cancel()
+      result = -1
+    } else {
+      left = first
+      right = second
+    }
+    true
+  }
+
+  on reply completed(id: req, response: Reply<int>) {
+    var current = false
+    if let first = left {
+      if first == id { left = null; current = true }
+    }
+    if let second = right {
+      if second == id { right = null; current = true }
+    }
+    if !current { return }
+    if let Reply::Ok(value) = response {
+      result += value
+    } else {
+      if let first = left { first.cancel() }
+      if let second = right { second.cancel() }
+      left = null
+      right = null
+      result = -2
+    }
+  }
+
+  on cancel -> bool {
+    if left == null && right == null { return false }
+    if let first = left { first.cancel() }
+    if let second = right { second.cancel() }
+    left = null
+    right = null
+    result = -1
+    true
+  }
+
+  on read -> int {
+    if left != null || right != null { return -3 }
+    result
+  }
+}

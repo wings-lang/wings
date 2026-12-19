@@ -309,6 +309,73 @@ actor Main {
         raise ValueError(denied.stderr)
 
 
+def verify_standard(compiler, vm, parent):
+    examples = aot.ROOT / "examples"
+    aot.command([compiler, "check", examples / "standard"])
+    private = parent / "private-template"
+    aot.command([compiler, "init", private, "--lib"])
+    library = private / "src/lib.wings"
+    library.write_text('''struct Secret { id: int }
+pub enum Boxed<T> { Item(T) }
+pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
+''')
+    if "M012" not in aot.command([compiler, "check", private], expected=1).stderr:
+        raise ValueError("private payload escaped through an exported template")
+    library.write_text("pub " + library.read_text())
+    aot.command([compiler, "check", private])
+
+    def check(name, cases):
+        artifact = parent / name
+        aot.command([compiler, "build", examples / f"{name}.wings", "-o", artifact])
+        requests = "".join(json.dumps({"message": msg, "args": args}) + "\n" for msg, args, _ in cases)
+        result = aot.command([vm, "serve", "--trusted", artifact, "--heap-records", "1024",
+                              "--max-steps", "50000000"], requests)
+        if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
+            raise ValueError(f"{name}: {result.stdout}")
+
+    check("collection-callbacks", [("pipeline", [[], 3], 0), ("pipeline", [[2, 3, -4], 5], 15),
+                                   ("direct", [[2, 3, -4], 5], 15), ("digits", [[1, 2, 3]], 123),
+                                   ("entries", [], 50)])
+    check("packed-array", [("get", [99999], 0), ("add", [511, 2], 2), ("snapshot", [511, 3], 2),
+                            ("add", [512, 4], 4), ("total", [], 7)])
+    documents = ['{"profile":{"id":9223372036854775807,"label":null}}',
+                 '{"profile":{"id":-9223372036854775808,"label":"ok"}}']
+    checks = [(doc, doc) for doc in documents] + [
+        ('{"profile":{}}', '$.profile.id: missing'),
+        ('{"profile":{"id":null}}', '$.profile.id: null'),
+        ('{"profile":{"id":9223372036854775808}}', '$.profile.id: expected int'),
+        ('{"profile":{"id":1,"label":1}}', '$.profile.label: expected str'),
+        ('[' * 33 + ']' * 33, 'invalid JSON')]
+    check("typed-codec", [("roundtrip", [doc], {"string": result}) for doc, result in checks])
+    bundle = parent / "request-scope"
+    aot.command([compiler, "build-app", examples / "request-scope.wings", "-o", bundle])
+    with subprocess.Popen([vm, "serve", "--trusted", bundle], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, start_new_session=True, preexec_fn=aot.limit_child) as child:
+        try:
+            deadline = time.monotonic() + 15
+
+            def request(name, *args):
+                print(json.dumps({"message": name, "args": args}), file=child.stdin, flush=True)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                    raise TimeoutError("request scope did not drain")
+                return json.loads(child.stdout.readline())["reply"]
+
+            for reject, cancel, expected in [(False, False, 30), (False, True, -1), (True, False, -2), (False, False, 30)]:
+                if not request("begin", 5000, reject, cancel):
+                    raise ValueError("previous scope still active")
+                while (result := request("read")) == -3:
+                    time.sleep(0.005)
+                if result != expected or request("cancel"):
+                    raise ValueError(f"request scope result: {result}")
+            child.stdin.close()
+            if child.wait(timeout=5):
+                raise ValueError("request scope failed to stop")
+        finally:
+            if child.returncode is None:
+                aot.kill_group(child)
+
+
 def verify_native(compiler, vm, parent):
     source = aot.ROOT / "examples/native.wings"
     for action in ("build", "build-app", "build-exe"):
@@ -439,6 +506,7 @@ def main():
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, vm, parent)
         verify_value_flow(compiler, vm, parent)
+        verify_standard(compiler, vm, parent)
         verify_list_cursor(compiler, vm, parent)
         verify_packed_values(compiler, vm, parent)
         verify_native(compiler, vm, parent)

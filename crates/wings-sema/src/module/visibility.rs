@@ -15,6 +15,7 @@ pub(super) fn build_visible_program(
             queue.push(binding.internal.as_str());
         }
     }
+    queue.extend(module.implicit.iter().map(String::as_str));
     let direct = queue.len();
     let mut cursor = 0;
     while cursor < queue.len() {
@@ -45,6 +46,7 @@ pub(super) fn build_visible_program(
             }};
         }
         match id.kind {
+            ExportKind::Template(_) => {}
             ExportKind::Const(index) => include_decl!(consts, index),
             ExportKind::TypeAlias(index) => include_decl!(type_aliases, index),
             ExportKind::Struct(index) => include_decl!(structs, index),

@@ -16,6 +16,145 @@ fn analyze_virtual(entry: &str, files: &[(&str, &str)]) -> ModuleAnalysis {
 }
 
 #[test]
+fn even_unused_generic_arguments_must_be_visible() {
+    let result = analyze_virtual(
+        "main.wings",
+        &[
+            (
+                "lib.wings",
+                "struct Secret { id: int }\npub fn phantom<T>() -> int => 1",
+            ),
+            (
+                "main.wings",
+                r#"import "./lib" { phantom }
+        actor Test { on run -> int => phantom::<[Secret]>() }"#,
+            ),
+        ],
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|error| error.path == Path::new("main.wings")
+                && error.diagnostic.message.contains("Secret"))
+    );
+}
+
+#[test]
+fn template_budget_is_shared_across_the_import_graph() {
+    let mut main = String::new();
+    let mut modules = HashMap::new();
+    for index in 0..5 {
+        main.push_str(&format!("import \"./unit{index}\" {{ run{index} }}\n"));
+        let mut unit = format!("fn item{index}<T>() -> int => 1\npub fn run{index}() -> int {{\n");
+        for first in ["int", "bool", "str"] {
+            for second in ["int", "bool", "str"] {
+                for third in ["int", "bool", "str"] {
+                    for fourth in ["int", "bool", "str"] {
+                        unit.push_str(&format!(
+                            "let _ = item{index}::<({first},{second},{third},{fourth})>()\n"
+                        ));
+                    }
+                }
+            }
+        }
+        unit.push_str("0 }");
+        modules.insert(PathBuf::from(format!("unit{index}.wings")), unit);
+    }
+    modules.insert(PathBuf::from("main.wings"), main);
+    let result = analyze_file_with(Path::new("main.wings"), |path| Ok(modules[path].clone()));
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|problem| problem.diagnostic.message.contains("expansion budget")),
+        "{:?}",
+        result.diagnostics.first()
+    );
+}
+
+#[test]
+fn shared_templates_keep_definition_scope_and_validate_at_call_site() {
+    let library = r#"pub protocol HasId { id: int }
+        fn offset(value: int) -> int => value + 1
+        pub fn get_id<T: HasId>(value: T) -> int => offset(value.id)
+        pub enum Boxed<T> { Some(T), Empty }
+        pub struct Job { id: int }"#;
+    let main = r#"import "./lib" { Job, get_id as read, Boxed }
+        import "./second" { other }
+        actor Main { on run -> int {
+            let boxed: Boxed<int> = Boxed::<int>::Some(read::<Job>(Job { id: 2 }))
+            match boxed { Boxed::<int>::Some(value) => value + other(), Boxed::<int>::Empty => 0 }
+        }}"#;
+    let check = |lib: &str| {
+        analyze_virtual(
+            "main.wings",
+            &[
+                ("main.wings", main),
+                ("lib.wings", lib),
+                (
+                    "second.wings",
+                    r#"import "./lib" { Job, get_id }
+        pub fn other() -> int => get_id::<Job>(Job { id: 1 })"#,
+                ),
+            ],
+        )
+    };
+    let result = check(library);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    assert_eq!(
+        result
+            .analysis
+            .unwrap()
+            .parsed
+            .program
+            .functions
+            .iter()
+            .filter(|item| item.name.text.starts_with("get_id$g"))
+            .count(),
+        1
+    );
+    let invalid = check(&library.replace("HasId { id: int", "HasId { id: str"));
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|problem| problem.path == Path::new("main.wings")
+                && problem.diagnostic.message.contains("HasId")
+                && problem.diagnostic.span.start == main.find("<Job>").unwrap() + 1)
+    );
+    assert!(
+        check(&library.replace("pub fn get_id", "fn get_id"))
+            .diagnostics
+            .iter()
+            .any(|problem| problem.diagnostic.code == "M005")
+    );
+}
+
+#[test]
+fn reexported_templates_accept_caller_types_and_imported_bounds() {
+    let result = analyze_virtual(
+        "main.wings",
+        &[
+            ("bounds.wings", "pub protocol Named { label: str }"),
+            (
+                "lib.wings",
+                r#"import "./bounds" { Named }
+        pub fn label<T: Named>(item: T) -> str => item.label"#,
+            ),
+            ("export.wings", r#"pub import "./lib" { label as read }"#),
+            (
+                "main.wings",
+                r#"import "./export" { read }
+        struct Job { label: str }
+        actor Main { on run -> str => read::<Job>(Job {label: "ok"}) }"#,
+            ),
+        ],
+    );
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+}
+
+#[test]
 fn multi_file_import_of_pub_struct_enum_and_actor_succeeds() {
     let result = analyze_virtual(
         "app/main.wings",

@@ -1,7 +1,9 @@
 mod editor;
+mod generics;
 mod resolve;
 mod scope;
 mod signature;
+pub(crate) use signature::order_specializations;
 mod target;
 mod visibility;
 
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::ast::Program;
-use wings_syntax::{Parse, parse};
+use wings_syntax::{Generics, Parse, parse_module};
 
 use crate::project::{Project, normalize_path, read_source_bounded};
 use crate::source_map::ProgramSources;
@@ -46,6 +48,7 @@ impl ModuleAnalysis {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ExportKind {
+    Template(usize),
     Const(usize),
     TypeAlias(usize),
     Struct(usize),
@@ -60,6 +63,8 @@ struct LoadedModule {
     source: SourceId,
     text: String,
     parsed: Parse,
+    generics: Generics,
+    implicit: Vec<String>,
     bindings: HashMap<String, Binding>,
     import_error: bool,
     rank: usize,
@@ -110,6 +115,7 @@ where
         visited: HashSet::new(),
         source_paths: Vec::new(),
         total_source_bytes: 0,
+        template_origins: HashMap::new(),
         diagnostics: Vec::new(),
     };
 
@@ -214,6 +220,7 @@ struct LoaderState<'project> {
     visited: HashSet<PathBuf>,
     source_paths: Vec<PathBuf>,
     total_source_bytes: usize,
+    template_origins: HashMap<DefId, Option<DefId>>,
     diagnostics: Vec<ModuleDiagnostic>,
 }
 
@@ -316,7 +323,7 @@ impl LoaderState<'_> {
         let source = SourceId(self.source_paths.len() as u32);
         self.source_paths.push(normalized.clone());
         self.visiting.insert(normalized.clone());
-        let parsed = parse(&text);
+        let (parsed, generics) = parse_module(&text);
         for diagnostic in &parsed.diagnostics {
             self.diagnostics.push(ModuleDiagnostic {
                 path: normalized.clone(),
@@ -372,6 +379,8 @@ impl LoaderState<'_> {
                 source,
                 text,
                 parsed,
+                generics,
+                implicit: Vec::new(),
                 bindings: HashMap::new(),
                 import_error: false,
                 rank: self.order.len(),

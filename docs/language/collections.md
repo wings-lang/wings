@@ -28,6 +28,26 @@ actor Visits {
 }
 ```
 
+## Synchronous callbacks
+
+```wings
+fn sum_positive(items: [int]) -> int {
+  let positive = |item: int| -> bool { item > 0 }
+  let sum = |acc: int, item: int| -> int { acc + item }
+  items.filter(positive).fold(0, sum)
+}
+```
+
+`items.map(transform)` and `items.filter(predicate)` take unary local closures and produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver is evaluated once. Loops retain preemption checks and stages run separately to preserve failure and effect order.
+
+`examples/collection-callbacks.wings` includes the equivalent hand-written loop. In a local Apple M3 Pro release microbenchmark, filtering 16 positive integers, adding one and summing took a median 12.11 ms per 2,000 calls across five alternating pairs, versus 6.70 ms for one loop. The pipeline builds intermediate lists. Prefer one loop when only the final result matters on a hot path.
+
+## Paged integers
+
+`examples/standard` is an importable Wings library. `packed(length)` creates a logically zeroed `PackedArray`, `read_int(array, index)` reads it and `write_int(array, index, value)` returns a new value. Indices start at zero. Out-of-bounds access fails. A page holds 512 big-endian integers and takes 4 KiB on first write. The map and its snapshots are actor-local and subject to heap slots, quotas and GC.
+
+`examples/packed-array.wings` keeps 100,000 integers in one actor without per-item isolation. On the same machine a full pass of updates with stride 7,919 modulo 100,000 took a median 94.37 ms across five warmed batches. A sequential sum took 0.56 ms. A separate single-batch process peaked at about 5.28 MiB RSS. Replacing a shared page per update produces an estimated 390.6 MiB of page data per batch, not resident memory. Raise the step and heap limits for this batch, e.g. `--max-steps 50000000 --heap-records 1024`.
+
 ## Byte buffers
 
 | Type | Description | Bounds & Semantics |

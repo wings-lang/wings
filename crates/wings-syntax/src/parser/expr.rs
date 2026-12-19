@@ -315,6 +315,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     } else if name.text == "monitor" {
                         let start = left.span.start;
                         left = self.monitor_call(left, start);
+                    } else if matches!(name.text.as_str(), "map" | "filter" | "fold") {
+                        left = self.collection_call(left, name);
                     } else {
                         let (arguments, close) = self.arguments();
                         let span = Span::new(left.span.start, close.end);
