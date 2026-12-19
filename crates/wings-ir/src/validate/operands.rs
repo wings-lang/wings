@@ -78,7 +78,9 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             ..
         } => ([Some(delay), None], arguments, &[]),
         Operation::Call { ref arguments, .. } => ([None, None], arguments, &[]),
-        Operation::FormatString { ref arguments, .. } => ([None, None], arguments, &[]),
+        Operation::PackBytes { ref arguments, .. }
+        | Operation::PackObject(ref arguments)
+        | Operation::FormatString { ref arguments, .. } => ([None, None], arguments, &[]),
         Operation::RecordNew { ref arguments, .. } => ([None, None], arguments, &[]),
         Operation::RecordField { value, .. } => ([Some(value), None], &[], &[]),
         Operation::Send {

@@ -191,6 +191,20 @@ impl Checker {
                 Type::Bytes
             }
             ("json", method_name) => {
+                if method_name == "$value" {
+                    if !matches!(
+                        arg_types.as_slice(),
+                        [Type::Json
+                            | Type::Bool
+                            | Type::Int
+                            | Type::Float
+                            | Type::String
+                            | Type::Unknown]
+                    ) {
+                        self.error("T005", "expected a JSON value or scalar", span);
+                    }
+                    return Type::Json;
+                }
                 let signature: Option<(&[Type], Type, &str)> = match method_name {
                     "parse" => Some((
                         &[Type::String],
@@ -275,6 +289,32 @@ impl Checker {
                     .insert((field_name.span.start, field_name.span.end));
             }
             evaluated.push((field_name, value.span, self.expression(value, scope)));
+        }
+        if matches!(method.text.as_str(), "$object" | "$pack") {
+            if fields.len() > 16 {
+                self.error("T013", "at most 16 fields or byte segments", span);
+            }
+            let object = method.text == "$object";
+            let mut seen = HashSet::new();
+            for (name, location, ty) in evaluated {
+                let expected = if object {
+                    if !seen.insert(&name.text) {
+                        self.error("T004", "duplicate JSON field", name.span);
+                    }
+                    Type::Json
+                } else {
+                    match name.text.as_str() {
+                        "u8" | "i64be" => Type::Int,
+                        "bytes" => Type::Bytes,
+                        _ => {
+                            self.error("T005", "expected u8, i64be or bytes", name.span);
+                            Type::Unknown
+                        }
+                    }
+                };
+                self.require(&ty, &expected, location);
+            }
+            return if object { Type::Json } else { Type::Bytes };
         }
         if let Some(entry) = self
             .enums

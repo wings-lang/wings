@@ -302,6 +302,11 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             if self.expression_nodes > 256 || (!multiline && self.line_break()) {
                 break;
             }
+            if self.at(TokenKind::Question) && self.next_is(TokenKind::Dot) {
+                left = self.optional_access(left);
+                self.expression_nodes += 1;
+                continue;
+            }
             if self.at(TokenKind::Dot) {
                 self.bump();
                 let name = self.name();

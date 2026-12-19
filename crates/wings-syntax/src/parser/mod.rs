@@ -4,6 +4,7 @@ mod native;
 mod pattern;
 mod primary;
 mod stmt;
+mod sugar;
 mod supervisor;
 
 use crate::ast::{

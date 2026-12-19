@@ -169,6 +169,58 @@ fn scalar_record_value(ty: wings_abi::ValueType, bits: i64) -> Result<RecordValu
     }
 }
 
+pub(super) unsafe fn pack_object(
+    context: &mut ScalarContext,
+    parts: &[[u64; 2]],
+) -> Result<u64, u32> {
+    let mut length = 2;
+    for &[key, value] in parts {
+        let (_, raw) = unsafe { json_document(context, key as i64) }?;
+        let (_, item) = unsafe { json_document(context, value as i64) }?;
+        length += raw.len() + item.len() + 4;
+    }
+    let capacity = length.min(super::json_codec::MAX_JSON_BYTES);
+    let account = unsafe { heap_ref(context.heap_data.cast::<AotHeap>()) }
+        .account()
+        .clone();
+    let _charge = account
+        .reserve_bytes(capacity as u64)
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    let mut document = Vec::new();
+    document
+        .try_reserve_exact(capacity)
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    document.push(b'{');
+    for &[key, value] in parts {
+        let raw = unsafe { snapshot(context, key as i64) }?;
+        let item = unsafe { snapshot(context, value as i64) }?;
+        if !raw
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return Err(STATUS_INVALID_ROOT);
+        }
+        unsafe {
+            with_work(context, |work| {
+                use super::json_query::append;
+                if document.len() > 1 {
+                    append(&mut document, b",", work)?;
+                }
+                append(&mut document, b"\"", work)?;
+                append(&mut document, &raw, work)?;
+                append(&mut document, b"\":", work)?;
+                append(&mut document, &item, work)
+            })
+        }?
+        .map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
+    }
+    if document.len() >= super::json_codec::MAX_JSON_BYTES {
+        return Err(wings_abi::STATUS_INVALID_STRING);
+    }
+    document.push(b'}');
+    unsafe { write_json(context, &document) }
+}
+
 pub(super) unsafe fn json_call(
     context: &mut ScalarContext,
     operation: u32,

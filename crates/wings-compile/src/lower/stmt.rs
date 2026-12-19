@@ -411,8 +411,15 @@ impl Lowerer<'_> {
                     ..
                 } => {
                     use wings_ir::ScalarListCursor;
-                    let elem_vty = self.resolve_list_elem_span(list.span)?;
                     let list_reg = self.expression(list)?;
+                    if matches!(
+                        self.instructions[list_reg].ty,
+                        ValueType::BytesRef | ValueType::JsonRef
+                    ) {
+                        self.lower_indexed_loop(list_reg, binding, body)?;
+                        continue;
+                    }
+                    let elem_vty = self.resolve_list_elem_span(list.span)?;
                     let cursor_key = self.fresh_temp("for_list");
                     self.bindings.insert(cursor_key.clone(), list_reg);
 

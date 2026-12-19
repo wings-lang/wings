@@ -40,6 +40,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     fn match_pattern_atom(&mut self) -> MatchPattern {
         let start = self.current().span.start;
         match self.current().kind {
+            TokenKind::LessLess => self.byte_pattern(),
             TokenKind::Identifier
                 if &self.text[self.current().span.start..self.current().span.end] == "_" =>
             {

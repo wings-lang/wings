@@ -292,6 +292,14 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::ConcatStrings(left, right) => Operation::ConcatStrings(map[left], map[right]),
         Operation::EqualStrings(left, right) => Operation::EqualStrings(map[left], map[right]),
         Operation::StringLiteral(ref text) => Operation::StringLiteral(text.clone()),
+        Operation::PackBytes {
+            ref widths,
+            ref arguments,
+        } => Operation::PackBytes {
+            widths: widths.clone(),
+            arguments: remap_vec(arguments, map),
+        },
+        Operation::PackObject(ref arguments) => Operation::PackObject(remap_vec(arguments, map)),
         Operation::FormatString {
             ref blob,
             ref pieces,

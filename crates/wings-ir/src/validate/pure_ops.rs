@@ -51,6 +51,31 @@ pub(super) fn pure_operation_valid(
                     }
                 })
         }
+        Operation::PackBytes { widths, arguments } => {
+            result_ty == ValueType::BytesRef
+                && widths.len() == arguments.len()
+                && !widths.is_empty()
+                && widths.len() <= wings_abi::MAX_FORMAT_PIECES
+                && widths
+                    .iter()
+                    .zip(arguments)
+                    .all(|(&width, reg)| match width {
+                        wings_abi::PACK_U8 | wings_abi::PACK_I64_BE => {
+                            types.get(reg) == Some(&ValueType::Int)
+                        }
+                        wings_abi::PACK_BYTES => types.get(reg) == Some(&ValueType::BytesRef),
+                        _ => false,
+                    })
+        }
+        Operation::PackObject(arguments) => {
+            result_ty == ValueType::JsonRef
+                && arguments.len() % 2 == 0
+                && arguments.len() <= 2 * wings_abi::MAX_FORMAT_PIECES
+                && arguments.chunks_exact(2).all(|pair| {
+                    types.get(pair[0]) == Some(&ValueType::StringRef)
+                        && types.get(pair[1]) == Some(&ValueType::JsonRef)
+                })
+        }
         Operation::BytesLiteral(ref value) => {
             result_ty == ValueType::BytesRef && value.len() <= 65536
         }

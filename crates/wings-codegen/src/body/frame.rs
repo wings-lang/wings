@@ -102,6 +102,8 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::EqualStrings(_, _)
             | Operation::StringLiteral(_)
             | Operation::FormatString { .. }
+            | Operation::PackBytes { .. }
+            | Operation::PackObject(_)
             | Operation::BytesLiteral(_)
             | Operation::IntToString(_)
             | Operation::FloatToString(_)
@@ -195,11 +197,14 @@ pub(super) fn setup_call_scratches(
     uses_heap: bool,
 ) -> (Option<Value>, Option<Value>) {
     let heap_output = uses_heap.then(|| {
-        let scratch_bytes = if function
-            .instructions
-            .iter()
-            .any(|instruction| matches!(instruction.operation, Operation::FormatString { .. }))
-        {
+        let scratch_bytes = if function.instructions.iter().any(|instruction| {
+            matches!(
+                instruction.operation,
+                Operation::FormatString { .. }
+                    | Operation::PackBytes { .. }
+                    | Operation::PackObject(_)
+            )
+        }) {
             272
         } else if function
             .instructions

@@ -244,6 +244,12 @@ unsafe fn heap_call_inner(
     output: *mut u64,
 ) -> u32 {
     let pointer = context.heap_data.cast::<AotHeap>();
+    if matches!(
+        operation,
+        wings_abi::HEAP_PACK_BYTES | wings_abi::HEAP_PACK_OBJECT
+    ) {
+        return unsafe { super::bytes_ops::pack_call(context, operation, argument, output) };
+    }
     if operation == wings_abi::HEAP_EQUAL_STRINGS {
         if argument == 0 {
             return STATUS_INVALID_ROOT;

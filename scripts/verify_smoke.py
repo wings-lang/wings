@@ -56,6 +56,40 @@ actor ListCursor {
         raise ValueError(f"list iteration replies differ: {result.stdout}")
 
 
+def verify_packed_values(compiler, vm, parent):
+    source = parent / "packed.wings"
+    source.write_text(r'''
+actor Packed {
+    on read(code: int) -> int {
+        let packet = <<4, code:i64be, b"abc":bytes>>
+        let <<4, id:i64be, data:bytes>> = packet else { return -1 }
+        var total = id
+        for byte in data {
+            if byte == 98 { continue }
+            total += byte
+        }
+        let doc = json { values: [1, 2, 3], key: total, empty: null }
+        let values = doc.get("values") else { return -2 }
+        for value in values { total += value.as_int() ?? 0 }
+        gc()
+        total + (doc.get("key")?.as_int() ?? -3)
+    }
+    on short -> int => match <<1>> { <<1, id:i64be>> => id, _ => 7 }
+    on empty -> int => match <<1>> { <<1, tail:bytes>> => tail.len(), _ => 7 }
+    on raw -> str => r#"{"hello":"world"}"#
+    on absent -> int => json::parse("bad")?.get("key")?.as_int() ?? 42
+}
+''')
+    artifact = parent / "packed"
+    aot.command([compiler, "build", source, "-o", artifact])
+    cases = [("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
+             ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42)]
+    requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
+    result = aot.command([vm, "serve", "--trusted", artifact], requests)
+    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
+        raise ValueError(f"packed values differ: {result.stdout}")
+
+
 def verify_module_identities(compiler, vm, parent):
     project = parent / "clients"
     aot.command([compiler, "init", project])
@@ -251,6 +285,7 @@ def main():
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, vm, parent)
         verify_list_cursor(compiler, vm, parent)
+        verify_packed_values(compiler, vm, parent)
         verify_native(compiler, vm, parent)
         verify_module_identities(compiler, vm, parent)
         verify_packages(compiler, parent)

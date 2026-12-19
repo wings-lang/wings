@@ -190,6 +190,8 @@ impl Checker {
                     }
                     let list_ty = self.expression(list, scope);
                     let elem_ty = match &list_ty {
+                        Type::Bytes => Type::Int,
+                        Type::Json => Type::Json,
                         Type::List(elem) => {
                             self.list_elem_types
                                 .insert((self.source_id(), list.span), elem.as_ref().clone());
@@ -199,7 +201,7 @@ impl Checker {
                         _ => {
                             self.error(
                                 "T005",
-                                format!("for-in loop expects a list '[T]', found {list_ty}"),
+                                format!("for-in loop expects a list '[T]', bytes or json, found {list_ty}"),
                                 list.span,
                             );
                             Type::Unknown

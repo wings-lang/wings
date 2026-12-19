@@ -12,6 +12,17 @@ pub(crate) enum RawSegment<'a> {
 }
 
 pub(crate) fn decode(text: &str) -> Result<String, &'static str> {
+    if let Some(rest) = text.strip_prefix('r') {
+        let (hashes, rest) = rest.split_once('"').ok_or("invalid raw string literal")?;
+        let body = rest
+            .strip_suffix(hashes)
+            .and_then(|rest| rest.strip_suffix('"'))
+            .ok_or("unterminated raw string literal")?;
+        if body.len() > MAX_STRING_BYTES {
+            return Err("string literal exceeds 65536 bytes");
+        }
+        return Ok(body.to_owned());
+    }
     let body = text
         .strip_prefix('"')
         .and_then(|text| text.strip_suffix('"'))

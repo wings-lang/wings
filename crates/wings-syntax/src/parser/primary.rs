@@ -43,10 +43,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let end = self
             .expect(TokenKind::RightBrace, "expected '}' after struct literal")
             .end;
-        Expr {
-            kind: ExprKind::StructInit { name, base, fields },
-            span: Span::new(start, end),
-        }
+        self.finish_object(name, base, fields, Span::new(start, end))
     }
 
     fn list_literal(&mut self, start: usize) -> Expr {
@@ -287,6 +284,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             TokenKind::Match => return self.match_expr(start),
             TokenKind::LeftBracket => return self.list_literal(start),
             TokenKind::HashLeftBrace => return self.map_literal(start),
+            TokenKind::LessLess => return self.binary_literal(),
             TokenKind::SelfKw => {
                 self.bump();
                 ExprKind::SelfPid
@@ -499,11 +497,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 } else if allow_struct_init
                     && self.at(TokenKind::LeftBrace)
                     && !self.line_break()
-                    && callee
-                        .text
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_uppercase)
+                    && (callee.text == "json"
+                        || callee
+                            .text
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_uppercase))
                 {
                     return self.struct_init(start, callee);
                 } else {

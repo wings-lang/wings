@@ -62,6 +62,11 @@ pub enum Operation {
         arguments: Vec<Register>,
     },
     BytesLiteral(Vec<u8>),
+    PackBytes {
+        widths: Vec<u64>,
+        arguments: Vec<Register>,
+    },
+    PackObject(Vec<Register>),
     IntToString(Register),
     FloatToString(Register),
     BoolToString(Register),

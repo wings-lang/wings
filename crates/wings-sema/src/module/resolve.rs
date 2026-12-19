@@ -154,6 +154,11 @@ impl Resolver<'_> {
     fn pattern(&mut self, pattern: &mut MatchPattern) {
         match pattern {
             MatchPattern::Binding(name) => self.locals.push(name.text.clone()),
+            MatchPattern::Bytes(parts, _) => self.locals.extend(
+                parts
+                    .iter()
+                    .filter_map(|part| part.binding.as_ref().map(|name| name.text.clone())),
+            ),
             MatchPattern::ConsList { head, tail, .. } => {
                 self.pattern(head);
                 self.pattern(tail);

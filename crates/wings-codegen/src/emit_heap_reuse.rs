@@ -3,6 +3,43 @@ use super::emit_heap::emit_inline_slot_checked;
 use super::emit_heap_alloc::emit_inline_slot_alloc;
 use super::*;
 
+pub(super) fn pack_arguments(
+    builder: &mut FunctionBuilder<'_>,
+    operation: &Operation,
+    arguments: &[usize],
+    registers: &[Value],
+    output: Value,
+) -> u32 {
+    let (opcode, count) = if let Operation::PackBytes { widths, .. } = operation {
+        for (index, (&width, &reg)) in widths.iter().zip(arguments).enumerate() {
+            let tag = builder.ins().iconst(types::I64, width as i64);
+            builder
+                .ins()
+                .store(MemFlags::new(), tag, output, (8 + 16 * index) as i32);
+            builder.ins().store(
+                MemFlags::new(),
+                registers[reg],
+                output,
+                (16 + 16 * index) as i32,
+            );
+        }
+        (wings_abi::HEAP_PACK_BYTES, arguments.len())
+    } else {
+        for (index, &reg) in arguments.iter().enumerate() {
+            builder.ins().store(
+                MemFlags::new(),
+                registers[reg],
+                output,
+                (8 + 8 * index) as i32,
+            );
+        }
+        (wings_abi::HEAP_PACK_OBJECT, arguments.len() / 2)
+    };
+    let count = builder.ins().iconst(types::I64, count as i64);
+    builder.ins().store(MemFlags::new(), count, output, 0);
+    opcode
+}
+
 /// Clears `Slot::unique` (`HEAP_SLOT_UNIQUE_OFFSET = 31`) on a validated live
 /// reference before passing it across a non-tail managed call boundary so the
 /// callee cannot reuse a slot that remains live in the caller's frame or

@@ -229,6 +229,9 @@ impl Lowerer<'_> {
                 method,
                 fields,
             } => {
+                if matches!(method.text.as_str(), "$object" | "$pack") {
+                    return self.lower_packet(&method.text, fields);
+                }
                 let variant_fields = {
                     let layout = self.enum_layout(&namespace.text)?;
                     let variant = layout

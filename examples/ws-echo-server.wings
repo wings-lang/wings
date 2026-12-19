@@ -24,19 +24,19 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
 
   fn bind_payload(addr: str) -> bytes {
     let raw = addr.bytes()
-    bytes::fill(9, 0).set(0, 1).set_i64(1, raw.len()) + raw
+    <<1, raw.len():i64be, raw:bytes>>
   }
 
   fn handle_payload(op: int, h: int) -> bytes {
-    bytes::fill(9, 0).set(0, op).set_i64(1, h)
+    <<op, h:i64be>>
   }
 
   fn write_payload(h: int, data: bytes) -> bytes {
-    bytes::fill(9, 0).set(0, 4).set_i64(1, h) + data
+    <<4, h:i64be, data:bytes>>
   }
 
   fn subscribe_payload(h: int, handler: str) -> bytes {
-    bytes::fill(9, 0).set(0, 9).set_i64(1, h) + handler.bytes()
+    <<9, h:i64be, handler.bytes():bytes>>
   }
 
   fn add(prev: WsShardStats, echoed: int, closed: int, bp: int, errors: int) -> WsShardStats {
@@ -187,11 +187,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   }
 
   on on_ws_data(frame: bytes) {
-    if frame.len() < 9 {
-      return
-    }
-    let status = frame.at(0)
-    let conn = frame.i64_at(1)
+    let <<status, conn:i64be, chunk:bytes>> = frame else { return }
     if status != 0 {
       if handshaked.contains(conn) {
         handshaked = handshaked.remove(conn)
@@ -207,7 +203,6 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     if let pending = writes.get(conn) {
       if pending.closing { return }
     }
-    let chunk = frame.slice(9, frame.len() - 9)
     var buf = chunk
     if let prev = recv_bufs.get(conn) {
       buf = prev + chunk

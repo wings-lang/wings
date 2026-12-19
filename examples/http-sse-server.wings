@@ -48,7 +48,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   fn command(op: int, handle: int) -> bytes {
-    bytes::fill(9, 0).set(0, op).set_i64(1, handle)
+    <<op, handle:i64be>>
   }
 
   fn starts_with(buf: bytes, prefix: bytes) -> bool {
@@ -284,7 +284,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
             let take = frame.len()
             sending = sending.set(conn, take)
             next_inflight += 1
-            let _ = hostcall_async("io.tcp.listen", command(4, conn) + frame, 5s, then: written(conn, take))
+            let _ = hostcall_async("io.tcp.listen", <<4, conn:i64be, frame:bytes>>, 5s, then: written(conn, take))
           }
         }
       }

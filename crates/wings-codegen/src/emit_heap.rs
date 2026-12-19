@@ -324,6 +324,27 @@ pub(super) fn emit_heap_op(
                 exit,
             )
         }
+        Operation::PackBytes { ref arguments, .. } | Operation::PackObject(ref arguments) => {
+            let opcode = super::emit_heap_reuse::pack_arguments(
+                builder, operation, arguments, registers, output,
+            );
+            let argument = if pointer_type == types::I64 {
+                output
+            } else {
+                builder.ins().uextend(types::I64, output)
+            };
+            call_heap(
+                builder,
+                pointer_type,
+                context,
+                budget,
+                heap_signature,
+                opcode,
+                argument,
+                output,
+                exit,
+            )
+        }
         Operation::JsonNull
         | Operation::JsonObject
         | Operation::JsonParse { .. }
