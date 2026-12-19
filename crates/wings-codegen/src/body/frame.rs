@@ -2,6 +2,19 @@ use super::*;
 use crate::emit::{BudgetVars, ShadowRoots, flush_budget};
 use crate::llvm::{Context, FramePolicy};
 
+pub(super) fn scalar_params(kind: BodyKind, parameters: &[Value]) -> ScalarParams<'_> {
+    match kind {
+        BodyKind::Procedure { .. } => ScalarParams::Procedure(parameters),
+        BodyKind::Handler | BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => {
+            ScalarParams::Handler {
+                state: parameters[0],
+                inline_args: [parameters[1], parameters[2], parameters[3]],
+                args_ptr: parameters[4],
+            }
+        }
+    }
+}
+
 pub(super) fn emit_inline_stack_probe(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,

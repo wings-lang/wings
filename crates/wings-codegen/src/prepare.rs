@@ -6,6 +6,7 @@ pub(super) struct PreparedActor {
     pub index: Option<usize>,
     pub manifest: Manifest,
     pub procedures: Vec<(usize, PreparedBody)>,
+    pub callee_order: Vec<usize>,
     pub initializer: PreparedBody,
     pub handlers: Vec<PreparedBody>,
 }
@@ -94,7 +95,10 @@ impl PreparedActor {
         retain_called(&mut procedures, &mut initializer, &mut handlers);
         value_flow::optimize(&mut procedures, &mut initializer, &mut handlers);
         retain_called(&mut procedures, &mut initializer, &mut handlers);
-        let borrowed = value_flow::borrow_summary(&procedures);
+        let value_flow::CallPlan {
+            callee_order,
+            borrowed,
+        } = value_flow::CallPlan::new(&procedures);
         let initializer = PreparedBody::new(initializer, false, &borrowed);
         let handlers = handlers
             .into_iter()
@@ -113,6 +117,7 @@ impl PreparedActor {
             index,
             manifest,
             procedures,
+            callee_order,
             initializer,
             handlers,
         })

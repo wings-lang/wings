@@ -250,25 +250,14 @@ fn compile_actor_into_module(
         procedure_frames.push(entry_frame);
     }
     let mut procedure_summaries = vec![DirectSummary::default(); procedures.len()];
-    for _ in 0..procedures.len() {
-        let mut next = Vec::with_capacity(procedures.len());
-        let mut changed = false;
-        for (index, (_, procedure)) in actor.procedures.iter().enumerate() {
-            let summary = summarize_direct_function(
-                &procedure.function,
-                procedure_frames[index],
-                &procedure_summaries,
-                &procedure.analysis,
-            );
-            if summary != procedure_summaries[index] {
-                changed = true;
-            }
-            next.push(summary);
-        }
-        procedure_summaries = next;
-        if !changed {
-            break;
-        }
+    for &index in &actor.callee_order {
+        let procedure = &actor.procedures[index].1;
+        procedure_summaries[index] = summarize_direct_function(
+            &procedure.function,
+            procedure_frames[index],
+            &procedure_summaries,
+            &procedure.analysis,
+        );
     }
     compile_function(
         module,

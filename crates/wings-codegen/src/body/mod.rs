@@ -267,6 +267,24 @@ pub(super) fn try_compile_inline_body(
         let no_op_heap = analysis.is_no_op_heap(index);
         let tail_call = matches!(instruction.operation, Operation::Call { .. })
             && calls::is_tail_call(function, kind, index);
+        if !(block_terminated || no_op_heap || tail_call)
+            && needs_inline_roots(&instruction.operation)
+        {
+            let live = plan.at[index].as_slice();
+            if !is_inline_alloc_op(function, &instruction.operation) {
+                publish_roots_incremental(
+                    &mut builder,
+                    pointer_type,
+                    roots,
+                    live,
+                    published_roots,
+                    &registers,
+                );
+                published_roots = Some(live);
+            } else if published_roots != Some(live) {
+                published_roots = None;
+            }
+        }
         if block_terminated || index < prepaid_until {
             deferred_steps = 0;
         } else if !tail_call
@@ -297,21 +315,6 @@ pub(super) fn try_compile_inline_body(
             registers.push(value);
             index += 1;
             continue;
-        }
-        let inline_alloc = is_inline_alloc_op(function, &instruction.operation);
-        if needs_inline_roots(&instruction.operation) && !inline_alloc && !tail_call {
-            let live = plan.at[index].as_slice();
-            publish_roots_incremental(
-                &mut builder,
-                pointer_type,
-                roots,
-                live,
-                published_roots,
-                &registers,
-            );
-            published_roots = Some(live);
-        } else if inline_alloc && published_roots != Some(plan.at[index].as_slice()) {
-            published_roots = None;
         }
         let value = match instruction.operation {
             Operation::Call {
@@ -457,16 +460,7 @@ pub(super) fn try_compile_inline_body(
             | Operation::FloatToInt(_) => emit_pure_scalar(
                 &mut builder,
                 &instruction.operation,
-                match kind {
-                    BodyKind::Handler
-                    | BodyKind::LeafHandler
-                    | BodyKind::InlineLeafHandler { .. } => ScalarParams::Handler {
-                        state: parameters[0],
-                        inline_args: [parameters[1], parameters[2], parameters[3]],
-                        args_ptr: parameters[4],
-                    },
-                    BodyKind::Procedure { .. } => ScalarParams::Procedure(&parameters),
-                },
+                frame::scalar_params(kind, &parameters),
                 &registers,
                 &register_types,
                 exit,

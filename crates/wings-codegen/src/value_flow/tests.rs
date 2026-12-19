@@ -145,10 +145,11 @@ fn borrow_summary_rejects_returns_writes_and_forwarded_arguments() {
     proc.parameters[0].1 = BytesRef;
     proc.function.instructions[0].ty = BytesRef;
     proc.function.instructions[2] = int(Operation::ByteAt(0, 1));
-    assert_eq!(borrowed_parameters(&proc, &[]), 1);
+    let mask = |procedure: &Procedure| CallPlan::new(std::slice::from_ref(procedure)).borrowed[0];
+    assert_eq!(mask(&proc), 1);
     let leaf = proc.clone();
     proc.function.reply = 0;
-    assert_eq!(borrowed_parameters(&proc, &[]), 0);
+    assert_eq!(mask(&proc), 0);
     proc.function.reply = 3;
     for operation in [
         Operation::ReplaceByte([0, 1, 1]),
@@ -158,14 +159,121 @@ fn borrow_summary_rejects_returns_writes_and_forwarded_arguments() {
         },
     ] {
         proc.function.instructions[2].operation = operation;
-        assert_eq!(borrowed_parameters(&proc, &[]), 0);
+        assert_eq!(mask(&proc), 0);
     }
-    assert_eq!(&*borrow_summary(std::slice::from_ref(&proc)), &[0]);
+    assert!(
+        CallPlan::new(std::slice::from_ref(&proc))
+            .callee_order
+            .is_empty()
+    );
     proc.function.instructions[2].operation = Operation::Call {
         function: 1,
         arguments: vec![0, 1],
     };
-    assert_eq!(&*borrow_summary(&[proc, leaf]), &[1, 1]);
+    assert_eq!(&*CallPlan::new(&[proc, leaf]).borrowed, &[1, 1]);
+}
+
+#[test]
+fn slot_borrows_follow_long_chains_but_not_allocation_or_recursion() {
+    let mut chain = vec![helper(); 12];
+    for (index, procedure) in chain.iter_mut().take(11).enumerate() {
+        procedure.function.instructions[2].operation = Operation::Call {
+            function: index + 1,
+            arguments: vec![0, 1],
+        };
+    }
+    let plan = CallPlan::new(&chain);
+    assert_eq!(plan.callee_order, (0..12).rev().collect::<Vec<_>>());
+    assert_eq!(&*plan.borrowed, &[1; 12]);
+    chain[11].function.instructions.push(pair(1, 2));
+    assert_eq!(&*CallPlan::new(&chain).borrowed, &[0; 12]);
+    chain[11].function.instructions.pop();
+    chain[11].function.instructions[2].operation = Operation::Call {
+        function: 10,
+        arguments: vec![0, 1],
+    };
+    let plan = CallPlan::new(&chain);
+    assert_eq!(&*plan.borrowed, &[0; 12]);
+    assert_eq!(plan.callee_order, (0..10).rev().collect::<Vec<_>>());
+}
+
+#[test]
+fn bytes_borrow_requires_all_merged_aliases_to_be_read_only() {
+    let mut procedure = helper();
+    procedure.parameters = vec![
+        ("left".into(), BytesRef),
+        ("right".into(), BytesRef),
+        ("flag".into(), Bool),
+    ];
+    procedure.function = Function {
+        instructions: vec![
+            inst(BytesRef, Operation::Argument(0)),
+            inst(BytesRef, Operation::Argument(1)),
+            inst(Bool, Operation::Argument(2)),
+            inst(Unit, Operation::If(2)),
+            inst(Unit, Operation::Else(vec![0])),
+            inst(BytesRef, Operation::EndIf(vec![1])),
+            int(Operation::BytesLen(5)),
+        ],
+        state: 6,
+        reply: 6,
+    };
+    let mask = |proc: &Procedure| CallPlan::new(std::slice::from_ref(proc)).borrowed[0];
+    assert_eq!(mask(&procedure), 3);
+    procedure.function.reply = 5;
+    assert_eq!(mask(&procedure), 0);
+    procedure.function.reply = 6;
+    procedure
+        .function
+        .instructions
+        .push(inst(BytesRef, Operation::ReplaceByte([5, 6, 6])));
+    assert_eq!(mask(&procedure), 0);
+}
+
+#[test]
+fn loop_exit_and_backedge_aliases_obey_borrow_boundaries() {
+    let mut procedure = helper();
+    procedure.parameters = vec![("input".into(), BytesRef), ("flag".into(), Bool)];
+    procedure.function = Function {
+        instructions: vec![
+            inst(BytesRef, Operation::Argument(0)),
+            inst(Bool, Operation::Argument(1)),
+            inst(BytesRef, Operation::Loop(vec![0])),
+            inst(Unit, Operation::While(1, vec![2])),
+            inst(BytesRef, Operation::EndLoop(vec![2])),
+            int(Operation::BytesLen(4)),
+        ],
+        state: 5,
+        reply: 5,
+    };
+    let mask = |proc: &Procedure| CallPlan::new(std::slice::from_ref(proc)).borrowed[0];
+    assert_eq!(mask(&procedure), 1);
+    procedure.function.reply = 4;
+    assert_eq!(mask(&procedure), 0);
+}
+
+#[test]
+fn escaping_records_survive_reply_and_delivery() {
+    for delivery in [false, true] {
+        let mut body = caller(7);
+        if delivery {
+            body.instructions.push(inst(
+                Unit,
+                Operation::SendSelf {
+                    handler: 0,
+                    arguments: vec![2],
+                },
+            ));
+        } else {
+            body.reply = 2;
+        }
+        optimize(&mut [helper()], &mut body, &mut []);
+        assert!(matches!(
+            body.instructions[2].operation,
+            Operation::RecordNew { .. }
+        ));
+        assert!(body.root_plan().at[3].contains(&2));
+    }
 }
 
 #[test]

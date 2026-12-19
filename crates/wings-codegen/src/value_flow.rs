@@ -2,67 +2,11 @@ use wings_abi::ValueType;
 use wings_ir::{Function, Instruction, Operation, Procedure, operands};
 
 mod bounds;
+mod effects;
 #[cfg(test)]
 mod tests;
 pub(crate) use bounds::guarded_read;
-
-pub(crate) fn borrow_summary(procedures: &[Procedure]) -> std::sync::Arc<[u64]> {
-    let mut masks = vec![0; procedures.len()];
-    for _ in 0..procedures.len().min(8) {
-        let mut changed = false;
-        for (index, proc) in procedures.iter().enumerate() {
-            let mask = borrowed_parameters(proc, &masks);
-            changed |= mask != masks[index];
-            masks[index] = mask;
-        }
-        if !changed {
-            break;
-        }
-    }
-    masks.into()
-}
-
-fn borrowed_parameters(procedure: &Procedure, callees: &[u64]) -> u64 {
-    const _: () = assert!(wings_ir::MAX_PARAMETERS <= u64::BITS as usize);
-    let body = &procedure.function;
-    let mut borrowed = 0;
-    for (index, &(_, ty)) in procedure.parameters.iter().enumerate() {
-        if matches!(ty, ValueType::BytesRef | ValueType::StringRef) {
-            borrowed |= 1u64 << index;
-        }
-    }
-    if borrowed == 0 {
-        return 0;
-    }
-    let mut exclude = |source: usize| {
-        if let Operation::Argument(index) = body.instructions[source].operation {
-            borrowed &= !(1u64 << index);
-        }
-    };
-    exclude(body.state);
-    exclude(body.reply);
-    for inst in &body.instructions {
-        match &inst.operation {
-            Operation::BytesLen(_)
-            | Operation::StringLen(_)
-            | Operation::ByteAt(..)
-            | Operation::ReadI64Be(..) => {}
-            Operation::Call {
-                function,
-                arguments,
-            } => {
-                let safe = callees.get(*function).copied().unwrap_or(0);
-                for (position, &source) in arguments.iter().enumerate() {
-                    if safe & (1 << position) == 0 {
-                        exclude(source);
-                    }
-                }
-            }
-            _ => operands(&inst.operation).for_each(&mut exclude),
-        }
-    }
-    borrowed
-}
+pub(crate) use effects::CallPlan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Input {
