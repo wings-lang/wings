@@ -23,11 +23,11 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 ## Heap-bearing actors
 
-`scheduler_heap_memory` runs eight burst rounds on 4,096 actors with `str`, `[int]` and `map<int, str>` state. Heap deltas include the PID array and latency samples.
+`scheduler_heap_memory` runs eight burst rounds on 4,096 actors with `str`, `[int]` and `map<int, str>` state. The table reports medians across five runs. Heap deltas include the PID array and latency samples.
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
-| 721 B/actor | 2,673 B/actor | 785 B/actor | 96.7% | 25.2 µs |
+| 721 B/actor | 2,673 B/actor | 785 B/actor | 96.7% | 15.3 µs |
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
@@ -40,12 +40,12 @@ target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 
 
 | Workload | Wall µs/op | Allocations/op | Allocated B/op | Copied B/op |
 |---|---:|---:|---:|---:|
-| Scalar control | 0.784 | 1.12 | 672 | 0 |
-| `bytes`, 64 KiB | 1.219 | 2.27 | 777 | 0 |
-| `str`, 64 KiB | 1.206 | 2.27 | 775 | 0 |
-| `json`, 10 B | 1.336 | 5.30 | 1,208 | 20 |
-| `[int]`, iterate 32 elements | 1.387 | 2.09 | 681 | 0 |
-| Local `map` update | 0.362 | 2.25 | 906 | 0 |
+| Scalar control | 0.802 | 1.12 | 674 | 0 |
+| `bytes`, 64 KiB | 1.224 | 2.28 | 781 | 0 |
+| `str`, 64 KiB | 1.216 | 2.28 | 780 | 0 |
+| `json`, 10 B | 1.317 | 5.30 | 1,208 | 20 |
+| `[int]`, iterate 32 elements | 1.384 | 2.09 | 681 | 0 |
+| Local `map` update | 0.361 | 2.25 | 906 | 0 |
 
 Wall time is `elapsed_ns / operations`, including acknowledgements and host polling. A separate `transfer-probe` run counts Rust allocations and payload copies, excluding warm-up and network encoding.
 

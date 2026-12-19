@@ -23,11 +23,11 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 ## 有堆 Actor
 
-`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，连续执行 8 轮突发。堆增量含 PID 数组和延迟样本。
+`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。表中为 5 组的中位数。堆增量含 PID 数组和延迟样本。
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
-| 721 B/Actor | 2,673 B/Actor | 785 B/Actor | 96.7% | 25.2 µs |
+| 721 B/Actor | 2,673 B/Actor | 785 B/Actor | 96.7% | 15.3 µs |
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
@@ -40,12 +40,12 @@ target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 
 
 | 负载 | 墙钟 µs/次 | 分配次数/次 | 分配 B/次 | 复制 B/次 |
 |---|---:|---:|---:|---:|
-| 标量对照 | 0.784 | 1.12 | 672 | 0 |
-| `bytes`，64 KiB | 1.219 | 2.27 | 777 | 0 |
-| `str`，64 KiB | 1.206 | 2.27 | 775 | 0 |
-| `json`，10 B | 1.336 | 5.30 | 1,208 | 20 |
-| `[int]`，遍历 32 项 | 1.387 | 2.09 | 681 | 0 |
-| 本地 `map` 更新 | 0.362 | 2.25 | 906 | 0 |
+| 标量对照 | 0.802 | 1.12 | 674 | 0 |
+| `bytes`，64 KiB | 1.224 | 2.28 | 781 | 0 |
+| `str`，64 KiB | 1.216 | 2.28 | 780 | 0 |
+| `json`，10 B | 1.317 | 5.30 | 1,208 | 20 |
+| `[int]`，遍历 32 项 | 1.384 | 2.09 | 681 | 0 |
+| 本地 `map` 更新 | 0.361 | 2.25 | 906 | 0 |
 
 墙钟耗时为 `elapsed_ns / operations`，含回执和宿主轮询。另用 `transfer-probe` 统计 Rust 分配和载荷复制，不含预热和网络编码。
 

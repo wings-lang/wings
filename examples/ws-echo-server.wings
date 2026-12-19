@@ -89,11 +89,9 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   fn encode_text_frame(payload: bytes) -> bytes {
     let n = payload.len()
     if n < 126 {
-      let hdr = bytes::fill(2, 0).set(0, 129).set(1, n)
-      hdr + payload
+      <<129, n, payload:bytes>>
     } else {
-      let hdr = bytes::fill(4, 0).set(0, 129).set(1, 126).set(2, (n >> 8) & 255).set(3, n & 255)
-      hdr + payload
+      <<129, 126, ((n >> 8) & 255), (n & 255), payload:bytes>>
     }
   }
 
@@ -200,8 +198,11 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     if !handshaked.contains(conn) {
       return
     }
-    if let pending = writes.get(conn) {
+    let queued = writes.get(conn)
+    var queued_bytes = 0
+    if let pending = queued {
       if pending.closing { return }
+      queued_bytes = pending.head.len() + pending.tail.len()
     }
     var buf = chunk
     if let prev = recv_bufs.get(conn) {
@@ -239,8 +240,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         break
       }
       if opcode == 8 {
-        let close_frame = bytes::fill(2, 0).set(0, 136).set(1, 0)
-        replies = replies + close_frame
+        replies = replies + <<136, 0>>
         closed = true
         offset = offset + frame_len
         break
@@ -255,16 +255,16 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         break
       }
     }
+    if queued_bytes + replies.len() > 32768 {
+      totals = add(totals, 0, 0, 1, 0)
+      self.tell(drop_conn(conn))
+      return
+    }
     if echoed > 0 {
       totals = add(totals, echoed, 0, 0, 0)
     }
     if replies.len() != 0 {
-      if let pending = writes.get(conn) {
-        if pending.head.len() + pending.tail.len() + replies.len() > 32768 {
-          totals = add(totals, 0, 0, 1, 0)
-          self.tell(drop_conn(conn))
-          return
-        }
+      if let pending = queued {
         writes = writes.set(conn, PendingWrite { tail: pending.tail + replies, closing: closed, ..pending })
       } else {
         writes = writes.set(conn, PendingWrite { head: replies, tail: b"", closing: closed })

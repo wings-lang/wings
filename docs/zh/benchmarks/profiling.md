@@ -16,21 +16,22 @@ order: 5
 
 ## 混合负载下的 worker 数量
 
-Apple M3 Pro，release，4 个生产线程，`mixed` 模式。每轮发送 512,000 条 `set`，每组 15 轮，表中为 9 组的中位数。吞吐含排空时间，心跳只在发送期间采样。
+Apple M3 Pro，共享桌面环境，release，4 个生产线程，`mixed` 模式。每轮发送 512,000 条 `set`，每组 15 轮，表中为 9 组的中位数。吞吐含排空时间，心跳只在发送期间采样。
 
 | Actor 数 | worker 数 | 吞吐（百万条/秒） | 心跳 p99（µs） | 迁移次数 |
 |---:|---:|---:|---:|---:|
-| 64 | 1 | 13.86 | 37.0 | 0 |
-| 64 | 2 | 22.07 | 19.8 | 57 |
-| 64 | 4 | 25.70 | 17.0 | 47 |
-| 64 | 8 | 25.87 | 20.4 | 47 |
-| 256 | 4 | 27.89 | 16.4 | 2,554 |
-| 256 | 8 | 24.12 | 25.3 | 269 |
+| 64 | 1 | 13.62 | 42.7 | 0 |
+| 64 | 2 | 20.60 | 20.9 | 53 |
+| 64 | 4 | 23.84 | 19.1 | 47 |
+| 64 | 8 | 24.30 | 22.5 | 47 |
+| 256 | 4 | 28.70 | 16.9 | 2,372 |
+| 256 | 8 | 25.00 | 25.5 | 267 |
 
 64 个 Actor 时每个发送 8,000 条，256 个时改为 2,000 条。4 个 worker、4 个生产线程共用一个邮箱时，`shared` 吞吐为 1,428 万条/秒。另开 `--observe-locks` 单轮测量 101 次，队尾预留发生争用的次数、生产线程累计等待和每轮最长等待的中位数分别为 13,775 次、116.7 ms 和 192.5 µs。各线程的等待时间可以重叠。
 
 ```bash
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 64 8000 15 4 mixed
+cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
 cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
 ```
