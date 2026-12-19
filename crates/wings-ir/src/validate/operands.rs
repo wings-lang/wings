@@ -23,6 +23,7 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::FloatToInt(value) => ([Some(value), None], &[], &[]),
         Operation::StringAt(value, index)
         | Operation::JsonAt { value, index, .. }
+        | Operation::JsonItem(value, index)
         | Operation::JsonPush(value, index) => ([Some(value), Some(index)], &[], &[]),
         Operation::JsonParse { text, .. }
         | Operation::JsonBool(text)

@@ -62,6 +62,10 @@ def verify_packed_values(compiler, vm, parent):
 struct Point { x: int, y: int }
 fn pair(value: int) -> (Point, str) => (Point { x: value, y: 1 }, "ok")
 actor Packed {
+    on lookup(key: int) -> int {
+        let data = #{ 1: 42 }
+        data.get(key) ?? (84 / (key - 1))
+    }
     on tuple -> int {
         let (point, label) = pair(39)
         gc()
@@ -86,12 +90,17 @@ actor Packed {
     on empty -> int => match <<1>> { <<1, tail:bytes>> => tail.len(), _ => 7 }
     on raw -> str => r#"{"hello":"world"}"#
     on absent -> int => json::parse("bad")?.get("key")?.as_int() ?? 42
+    on unicode -> int {
+        let doc = json { 城市: "杭州" }
+        doc.render().len() + (doc.get("城市")?.as_str()?.len() ?? 0)
+    }
 }
 ''')
     artifact = parent / "packed"
     aot.command([compiler, "build", source, "-o", artifact])
-    cases = [("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
-             ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42)]
+    cases = [("lookup", [1], 42), ("lookup", [3], 42),
+             ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
+             ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
     result = aot.command([vm, "serve", "--trusted", artifact], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:

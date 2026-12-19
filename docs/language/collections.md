@@ -33,3 +33,5 @@ actor Visits {
 | `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, `.slice(start, len)`, `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` yields `42`.
+
+`let frame = <<4, id:i64be, payload:bytes>>` builds one buffer from at most 16 segments. Each segment defaults to `u8` (an `int` in `0..=255`); `i64be` writes a signed integer in eight bytes and `bytes` copies a buffer. The 64 KiB limit applies to the entire frame. Use `for byte in frame` to read integers in order, or [match a frame](patterns.md) to decode fields.

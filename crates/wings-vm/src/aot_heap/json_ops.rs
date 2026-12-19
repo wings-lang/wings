@@ -173,52 +173,58 @@ pub(super) unsafe fn pack_object(
     context: &mut ScalarContext,
     parts: &[[u64; 2]],
 ) -> Result<u64, u32> {
-    let mut length = 2;
+    let mut length = 2 + parts.len().saturating_sub(1) + 3 * parts.len();
+    let mut chars = length;
+    let heap = unsafe { heap_ref(context.heap_data.cast::<AotHeap>()) };
     for &[key, value] in parts {
-        let (_, raw) = unsafe { json_document(context, key as i64) }?;
-        let (_, item) = unsafe { json_document(context, value as i64) }?;
-        length += raw.len() + item.len() + 4;
+        for encoded in [key, value] {
+            let reference = heap
+                .heap
+                .import_reference(encoded)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let (bytes, count) = heap
+                .heap
+                .string_view(reference)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            length += bytes.len();
+            chars += count;
+        }
     }
-    let capacity = length.min(super::json_codec::MAX_JSON_BYTES);
-    let account = unsafe { heap_ref(context.heap_data.cast::<AotHeap>()) }
-        .account()
-        .clone();
-    let _charge = account
-        .reserve_bytes(capacity as u64)
-        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-    let mut document = Vec::new();
-    document
-        .try_reserve_exact(capacity)
-        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    if length > super::json_codec::MAX_JSON_BYTES {
+        return Err(wings_abi::STATUS_INVALID_STRING);
+    }
+    let mut buffer = unsafe { super::ops::acquire_managed_buffer(context, length) }?;
+    let document = buffer.as_mut_vec();
     document.push(b'{');
     for &[key, value] in parts {
         let raw = unsafe { snapshot(context, key as i64) }?;
         let item = unsafe { snapshot(context, value as i64) }?;
-        if !raw
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-        {
-            return Err(STATUS_INVALID_ROOT);
-        }
         unsafe {
             with_work(context, |work| {
-                use super::json_query::append;
+                use super::json_query::{append, check_child};
+                check_child(&item, work)?;
                 if document.len() > 1 {
-                    append(&mut document, b",", work)?;
+                    document.push(b',');
                 }
-                append(&mut document, b"\"", work)?;
-                append(&mut document, &raw, work)?;
-                append(&mut document, b"\":", work)?;
-                append(&mut document, &item, work)
+                document.push(b'"');
+                for chunk in raw.chunks(256) {
+                    work.checkpoint()?;
+                    if chunk
+                        .iter()
+                        .any(|byte| matches!(byte, 0..=31 | b'"' | b'\\'))
+                    {
+                        return Err(());
+                    }
+                    document.extend_from_slice(chunk);
+                }
+                document.extend_from_slice(b"\":");
+                append(document, &item, work)
             })
         }?
         .map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
     }
-    if document.len() >= super::json_codec::MAX_JSON_BYTES {
-        return Err(wings_abi::STATUS_INVALID_STRING);
-    }
     document.push(b'}');
-    unsafe { write_json(context, &document) }
+    unsafe { super::strings::commit_string(context, buffer, chars) }
 }
 
 pub(super) unsafe fn json_call(
@@ -313,7 +319,7 @@ pub(super) unsafe fn json_call(
             let payload = found.map(OptPayload::Text);
             unsafe { write_opt(context, arguments[0], payload) }
         }
-        HEAP_JSON_AT => {
+        HEAP_JSON_AT | HEAP_JSON_ITEM => {
             let index = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_ROOT)?;
             let document = unsafe { snapshot(context, arguments[1]) }?;
             let found = if document.first() == Some(&b'[') && document.len() > 16 {
@@ -341,6 +347,9 @@ pub(super) unsafe fn json_call(
             } else {
                 unsafe { with_work(context, |work| array_item(&document, index, work)) }?
             };
+            if operation == HEAP_JSON_ITEM {
+                return unsafe { write_json(context, found.ok_or(STATUS_INVALID_ROOT)?) };
+            }
             let payload = found.map(OptPayload::Text);
             unsafe { write_opt(context, arguments[0], payload) }
         }
@@ -434,21 +443,18 @@ unsafe fn collect_json_elements(
         if document.len() + bytes.len() + 1 > super::json_codec::MAX_JSON_BYTES {
             return Err(wings_abi::STATUS_INVALID_STRING);
         }
-        let length = bytes.len();
         current = match heap.heap.get(current, 1) {
             Ok(RecordValue::Ref(tail)) => tail,
             _ => return Err(STATUS_INVALID_ROOT),
         };
-        for offset in (0..length).step_by(256) {
-            if offset > 0 {
-                crate::execution::runtime_checkpoint(context, true)?;
-            }
-            let (bytes, _) = unsafe { heap_ref(pointer) }
-                .heap
-                .string_view(head)
-                .map_err(|_| STATUS_INVALID_ROOT)?;
-            document.extend_from_slice(&bytes[offset..length.min(offset + 256)]);
-        }
+        let item = unsafe { snapshot(context, head.encoded() as i64) }?;
+        unsafe {
+            with_work(context, |work| {
+                super::json_query::check_child(&item, work)?;
+                super::json_query::append(&mut document, &item, work)
+            })
+        }?
+        .map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
     }
     Err(STATUS_INVALID_ROOT)
 }

@@ -33,3 +33,5 @@ actor Visits {
 | `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、`.slice(start, len)`、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
+
+`let frame = <<4, id:i64be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。默认段类型 `u8` 接受 `0..=255` 的 `int`；`i64be` 用 8 字节大端序写入有符号整数，`bytes` 复制字节序列。整帧不能超过 64 KiB。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。

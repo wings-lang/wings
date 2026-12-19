@@ -282,9 +282,8 @@ fn loop_variable_names_must_be_snake_case() {
 
 #[test]
 fn match_scrutinee_types_are_restricted() {
-    // bytes is not a supported scrutinee
     assert_error(
-        "actor P { state data = b\"a\"; on f -> int => match data { _ => 0 } }",
+        "actor P { on f -> int => match json::null() { _ => 0 } }",
         "T005",
         "match supports",
     );

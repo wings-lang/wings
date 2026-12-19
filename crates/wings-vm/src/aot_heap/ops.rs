@@ -471,7 +471,9 @@ unsafe fn heap_call_inner(
             Err(status) => status,
         };
     }
-    if (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation) {
+    if operation == wings_abi::HEAP_JSON_ITEM
+        || (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation)
+    {
         let arguments = if argument == 0 {
             [0, 0, 0]
         } else {

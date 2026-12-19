@@ -296,6 +296,7 @@ pub(super) fn emit_heap_op(
         | Operation::JsonKind(_)
         | Operation::JsonKeys(_)
         | Operation::JsonSet(_)
+        | Operation::JsonItem(_, _)
         | Operation::JsonPush(_, _) => {
             let (operation, arguments) =
                 triple_heap_call_args(operation, index, function, analysis, live_after);

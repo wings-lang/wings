@@ -18,6 +18,8 @@ actor Greeter {
 }
 ```
 
+Raw strings keep backslashes and quotes literally. For example, `r#"{"line":"a\nb"}"#` contains a backslash followed by `n`. Add matching `#` characters on both sides if the text contains the closing delimiter.
+
 ## Operator precedence
 
 From tightest to loosest: unary `!` / `-` > `* / %` > `+ -` > `<< >>` > `&` > `^` > `|` > non-chaining comparisons (`== != < <= > >=`) > `&&` > `||` > `??` > `|>`. Nested generic angle brackets such as `map<int, pid<Worker>>` and `Reply<pid<Worker>>` split `>>` automatically.

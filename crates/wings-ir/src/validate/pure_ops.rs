@@ -347,6 +347,11 @@ pub(super) fn pure_operation_valid(
                 && types.get(key) == Some(&ValueType::StringRef)
                 && types.get(item) == Some(&ValueType::JsonRef)
         }
+        Operation::JsonItem(value, index) => {
+            result_ty == ValueType::JsonRef
+                && types.get(value) == Some(&ValueType::JsonRef)
+                && types.get(index) == Some(&ValueType::Int)
+        }
         Operation::JsonPush(value, item) => {
             result_ty == ValueType::JsonRef
                 && types.get(value) == Some(&ValueType::JsonRef)

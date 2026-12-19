@@ -35,6 +35,20 @@ fn field_index_matches_scan_and_refunds_table() {
 }
 
 #[test]
+fn json_builders_bound_child_depth_without_counting_strings() {
+    let nested = format!(
+        "{}\"[{{\\\"\"{}",
+        "[".repeat(MAX_JSON_DEPTH - 1),
+        "]".repeat(MAX_JSON_DEPTH - 1)
+    );
+    let limit = array_push(b"[]", nested.as_bytes()).unwrap();
+    assert_eq!(canonicalize(&limit).unwrap(), limit);
+    assert!(array_push(b"[]", &limit).is_err());
+    assert!(object_set(b"{}", b"key", &limit).is_err());
+    assert!(object_set(b"{\"key\":1}", b"key", &limit).is_err());
+}
+
+#[test]
 fn array_cursor_handles_skips_rewinds_and_nested_values() {
     let text = br#"[true,[1,2],"x,y",{},false]"#;
     let mut cursor = (0, 1);

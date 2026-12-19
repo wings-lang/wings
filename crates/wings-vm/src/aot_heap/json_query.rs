@@ -5,7 +5,7 @@
 //! and bracket nesting without full validation.
 
 use super::format::format_f64;
-use super::json_codec::{JsonKind, MAX_JSON_BYTES, Parser, escape_into, kind};
+use super::json_codec::{JsonKind, MAX_JSON_BYTES, MAX_JSON_DEPTH, Parser, escape_into, kind};
 use super::json_index::JsonWork;
 use super::strings::format_i64_decimal;
 
@@ -47,7 +47,12 @@ fn value_end(text: &[u8], mut pos: usize, work: &mut JsonWork<'_>) -> Option<usi
                         pos = value_end(text, pos, work)?;
                         continue;
                     }
-                    b'[' | b'{' => depth += 1,
+                    b'[' | b'{' => {
+                        depth += 1;
+                        if depth >= MAX_JSON_DEPTH {
+                            return None;
+                        }
+                    }
                     b']' | b'}' => {
                         depth = depth.checked_sub(1)?;
                         if depth == 0 {
@@ -335,6 +340,7 @@ pub(super) fn object_set(
     if kind(text) != JsonKind::Obj {
         return Err(());
     }
+    check_child(value, work)?;
     let mut entries = entries(text);
     let mut out =
         Vec::with_capacity((text.len() + key.len() + value.len() + 8).min(MAX_JSON_BYTES));
@@ -357,6 +363,16 @@ pub(super) fn object_set(
     Ok(out)
 }
 
+pub(super) fn check_child(bytes: &[u8], work: &mut JsonWork<'_>) -> Result<(), ()> {
+    if bytes.len() >= 2 * MAX_JSON_DEPTH
+        && matches!(bytes.first(), Some(b'[' | b'{'))
+        && value_end(bytes, 0, work) != Some(bytes.len())
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
 pub(super) fn append(out: &mut Vec<u8>, bytes: &[u8], work: &mut JsonWork<'_>) -> Result<(), ()> {
     if out.len() + bytes.len() > MAX_JSON_BYTES {
         return Err(());
@@ -377,6 +393,7 @@ pub(super) fn array_push(
     if kind(text) != JsonKind::Arr {
         return Err(());
     }
+    check_child(value, work)?;
     let mut out = Vec::with_capacity((text.len() + value.len() + 2).min(MAX_JSON_BYTES));
     append(&mut out, &text[..text.len() - 1], work)?;
     if text.len() > 2 {

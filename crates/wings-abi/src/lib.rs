@@ -143,6 +143,7 @@ pub const HEAP_JSON_KEYS: u32 = 62;
 pub const HEAP_INT_SLICE_AT: u32 = 63;
 pub const HEAP_PACK_BYTES: u32 = 64;
 pub const HEAP_PACK_OBJECT: u32 = 65;
+pub const HEAP_JSON_ITEM: u32 = 66;
 pub const PACK_U8: u64 = 1;
 pub const PACK_I64_BE: u64 = 2;
 pub const PACK_BYTES: u64 = 3;

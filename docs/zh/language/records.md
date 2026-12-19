@@ -18,6 +18,19 @@ fn move_x(point: Point, x: int) -> Point => Point { x, ..point }
 
 `Point { x, y, ..base }` 读取当前作用域的 `x`、`y` 绑定，其余字段沿用 `base`。
 
+## 解构元组与记录
+
+```wings
+fn locate(point: Point) -> (Point, str) => (point, "home")
+fn coordinate(point: Point) -> int {
+  let (position, label) = locate(point)
+  let Point { x, y: offset } = position
+  x + offset + label.len()
+}
+```
+
+元组包含 2 到 8 个元素，元素类型与顺序共同决定元组类型。解构元组时绑定数必须与元素数一致。解构记录时可按名称选取部分字段，冒号后是新的绑定名。每条解构语句只求值一次右侧表达式。
+
 ## 表示多种状态
 
 ```wings

@@ -165,6 +165,7 @@ pub enum Operation {
     JsonKind(Register),
     JsonSet([Register; 3]),
     JsonPush(Register, Register),
+    JsonItem(Register, Register),
     JsonKeys(Register),
     SendSelf {
         handler: usize,

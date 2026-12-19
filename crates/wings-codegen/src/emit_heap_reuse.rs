@@ -458,6 +458,9 @@ pub(super) fn triple_heap_call_args(
             wings_abi::HEAP_JSON_SET,
             [Some(value), Some(key), Some(item)],
         ),
+        Operation::JsonItem(value, index) => {
+            (wings_abi::HEAP_JSON_ITEM, [None, Some(value), Some(index)])
+        }
         Operation::JsonPush(value, item) => {
             (wings_abi::HEAP_JSON_PUSH, [Some(value), Some(item), None])
         }

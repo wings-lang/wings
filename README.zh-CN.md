@@ -20,7 +20,8 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 - **编译与运行时**：支持精确 CFG GC 根计算、进程内分块位图非移动 mark-sweep GC 与单缓冲内联（`BufferStorage::One`）、基于分段进程表与 `SlotPool` 的 O(1) `slot + generation` 能力寻址（`Slot <= 24 B`）、按 64 槽分段增长的请求表、可复用协程栈池与零栈直建、可回收空闲分块的无锁快速邮箱（176 B `SharedMailboxInner`、64 B `Envelope`）、带零分配侵入式就绪链表的抢占式 `Scheduler`、`VM -> Tenant -> Process`（64 B `AccountNode`）三级资源准入，以及热路径无全局 RMW 分配器与 OS 物理内存对账（`WingsAllocator` / `native_memory_ledger`）。
 - **应用打包与网络接入**：支持 `wings build-app` 打包多 Actor 应用，并通过 `wings-vm serve` 提供事件驱动非阻塞 `Reactor`（原生 `kqueue`/`epoll` + 固定槽位 Slab 连接索引 + 回复唤醒管道 + `Condvar` 优雅排水）的 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `/healthz`、`/metrics`、`/faults`）服务入口。出站 HTTP 由 Wings 包 `wings-http` 处理，VM 通过 `--host-io io.tcp` 提供异步 TCP 连接（见 [AI agent 会话](docs/zh/examples/agent.md)）。
 - **源码包**：编译器与 `wings-lsp` 共用[离线包解析与模块作用域](docs/zh/language/modules.md)。用 `as` 区分同名声明，用 `pub import` 转导出。`wings fetch` 用 SHA-256 固定 GitHub 源码归档，`--vendor` 为 `--frozen` 构建准备项目镜像。
-- **配对基准与当前边界**：手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。最新 CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/benchmarks/method.md)。Rust 分配器之外的系统装载器元数据按进程计量；`map<K, V>` 当前仅限 Actor 内部使用，元组 / `protocol` / 原始字符串等能力保留在后续[路线图](docs/zh/roadmap.md)中。
+- **数据处理**：可[解构元组与记录](docs/zh/language/records.md)、[构造和匹配字节帧](docs/zh/language/collections.md)，也可用 [JSON 字面量](docs/zh/language/json.md)、原始字符串和 `?.` 读取可空字段。
+- **配对基准与当前边界**：手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/benchmarks/method.md)。Rust 分配器之外的系统装载器元数据按进程计量。Map 仅限 Actor 内部使用，详见[已知限制](docs/zh/contributing/limitations.md)。
 
 可信包可用 Wings 声明[原生函数与外部进程端口](docs/zh/applications/hostcall.md)。每个 Actor 的每个别名独占一个子进程，部署时通过 `--native` 或 `--port` 显式授权。
 

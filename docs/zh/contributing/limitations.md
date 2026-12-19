@@ -8,7 +8,7 @@ order: 5
 
 ## 应用边界
 
-- Map 仅限 Actor 内部使用。元组、`protocol` 和原始字符串尚未实现。
+- Map 仅限 Actor 内部使用，嵌在元组中也不能跨 Actor 传递。元组包含 2 到 8 个元素。尚不支持 `protocol` 约束。
 - 监督器重启实例，不恢复业务数据。默认 HTTP 健康检查不反映业务就绪状态。
 - `hostcall` 在 worker 上执行，不可直接运行阻塞 I/O。
 

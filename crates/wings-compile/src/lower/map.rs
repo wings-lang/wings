@@ -112,6 +112,33 @@ impl Lowerer<'_> {
         Ok(acc)
     }
 
+    pub(super) fn direct_map_lookup(
+        &mut self,
+        left: &Expr,
+        expected_opt: Option<ValueType>,
+    ) -> Result<Option<(Register, Register, ValueType)>, String> {
+        let ExprKind::MethodCall {
+            receiver,
+            method,
+            arguments,
+        } = &left.kind
+        else {
+            return Ok(None);
+        };
+        if expected_opt.is_some()
+            || method.text != "get"
+            || !self
+                .map_types
+                .is_some_and(|types| types.contains_key(&(self.source, left.span)))
+        {
+            return Ok(None);
+        }
+        let (_, value_ty) = self.resolve_map_span(left.span)?;
+        let map = self.expression(receiver)?;
+        let key = self.expression(&arguments[0])?;
+        Ok(Some((map, key, value_ty)))
+    }
+
     pub(super) fn lower_map_method(
         &mut self,
         recv: Register,

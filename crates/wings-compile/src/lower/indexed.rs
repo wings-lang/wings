@@ -184,8 +184,7 @@ impl Lowerer<'_> {
                     return this.unit_block(body);
                 }
                 let item = if json {
-                    let item = this.lower_json_method(source, "at", &[offset])?;
-                    this.lower_opt_unwrap(item)?
+                    this.push(ValueType::JsonRef, Operation::JsonItem(source, offset))?
                 } else {
                     this.push(ValueType::Int, Operation::ByteAt(source, offset))?
                 };

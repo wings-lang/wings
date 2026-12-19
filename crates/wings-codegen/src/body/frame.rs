@@ -127,6 +127,7 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::JsonKind(_)
             | Operation::JsonSet(_)
             | Operation::JsonPush(_, _)
+            | Operation::JsonItem(_, _)
             | Operation::JsonKeys(_)
     )
 }

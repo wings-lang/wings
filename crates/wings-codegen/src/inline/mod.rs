@@ -374,6 +374,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::JsonKind(v) => Operation::JsonKind(map[v]),
         Operation::JsonSet([v, k, item]) => Operation::JsonSet([map[v], map[k], map[item]]),
         Operation::JsonPush(v, item) => Operation::JsonPush(map[v], map[item]),
+        Operation::JsonItem(value, index) => Operation::JsonItem(map[value], map[index]),
         Operation::JsonKeys(v) => Operation::JsonKeys(map[v]),
         Operation::Call {
             function,

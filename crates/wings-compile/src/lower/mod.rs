@@ -14,6 +14,7 @@ use wings_syntax::ast::{
 
 mod assigned;
 mod builtin_enums;
+mod coalesce;
 mod control;
 mod effects;
 mod enum_ops;
