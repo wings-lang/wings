@@ -315,6 +315,20 @@ impl StackPool {
         }
     }
 
+    pub(crate) fn release_direct_active_only(&self) {
+        if let Some(demand) = self.inner.demand.as_ref() {
+            let mut state = lock_unpoisoned(demand);
+            state.active = state.active.saturating_sub(1);
+        }
+    }
+
+    pub(crate) fn try_transfer_to_tenant(&self, charge: &mut Reservation) -> bool {
+        self.inner
+            .accounting
+            .as_ref()
+            .is_some_and(|accounting| charge.transfer(&accounting.tenant).is_ok())
+    }
+
     pub(crate) fn release_direct_stack_charge(&self, lease: DirectStackLease) {
         let Some(demand) = self.inner.demand.as_ref() else {
             return;

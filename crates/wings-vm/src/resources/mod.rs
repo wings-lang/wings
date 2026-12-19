@@ -122,9 +122,9 @@ struct CreditShard(AtomicU64, AtomicU64);
 
 const CREDIT_SHARDS: usize = 16;
 const _: () = assert!(CREDIT_SHARDS.is_power_of_two());
-const SHARD_TABLE_BYTES: usize = std::mem::size_of::<[CreditShard; CREDIT_SHARDS]>();
-const CREDIT_BATCH_BYTES: u64 = 16 * 1024;
-const CREDIT_BATCH_MESSAGES: u64 = 32;
+const SHARD_TABLE_BYTES: usize = std::mem::size_of::<SharedAccountExtra>();
+const CREDIT_BATCH_BYTES: u64 = 64 * 1024;
+const CREDIT_BATCH_MESSAGES: u64 = 256;
 const CREDIT_BATCH_REQUESTS: u64 = 32;
 const CREDIT_MAX_BYTES: u64 = CREDIT_BATCH_BYTES * 2;
 const CREDIT_MAX_MESSAGES: u64 = CREDIT_BATCH_MESSAGES * 2;
@@ -164,32 +164,86 @@ impl std::ops::Deref for PaddedCounters {
     }
 }
 
+/// Extra state needed only by shared `Vm` / `Tenant` accounts (`credits` +
+/// optional VM-wide `gate`), kept behind a single optional `Box` so `Process`
+/// accounts pay one pointer (8 B) instead of two (16 B).
+struct SharedAccountExtra {
+    credits: [CreditShard; CREDIT_SHARDS],
+    gate: Option<Arc<Mutex<()>>>,
+}
+
+const META_BYTES_MASK: u32 = 0x00FF_FFFF;
+const META_LEVEL_SHIFT: u32 = 24;
+const META_LEVEL_MASK: u32 = 0x3;
+const META_ACCOUNTED_ROOT_BIT: u32 = 1 << 26;
+
+#[inline]
+fn pack_node_meta(level: ResourceLevel, accounted_root: bool, parent_charged_bytes: u32) -> u32 {
+    debug_assert!(parent_charged_bytes <= META_BYTES_MASK);
+    let level_bits = match level {
+        ResourceLevel::Vm => 0u32,
+        ResourceLevel::Tenant => 1u32,
+        ResourceLevel::Process => 2u32,
+    };
+    (parent_charged_bytes & META_BYTES_MASK)
+        | (level_bits << META_LEVEL_SHIFT)
+        | if accounted_root {
+            META_ACCOUNTED_ROOT_BIT
+        } else {
+            0
+        }
+}
+
+/// Inline cancellation flag + mirror pointer fields, stored directly inside
+/// `AccountNode` (not as a separate 16-byte struct) so `AccountNode::meta`
+/// packs alongside `value: AtomicU32` into the same 8-byte word and keeps
+/// `AccountNode` at exactly 64 bytes (`ArcInner` = 80 bytes).
 struct AccountNode {
-    limit: Resources,
+    /// Packed `bytes` (low 38 bits) + `messages` (high 26 bits) ceilings.
+    limit_packed: u64,
+    /// Packed `processes` (low 32 bits) + `requests` (high 32 bits) ceilings.
+    limit_counts: u64,
     parent: Option<ResourceAccount>,
-    gate: Arc<Mutex<()>>,
+    /// Shared `Vm`/`Tenant` credit shards and root gate mutex; `None` for
+    /// `Process` accounts.
+    shared: Option<Box<SharedAccountExtra>>,
     /// The scheduler's per-actor cancellation word lives here instead of in
     /// a second Arc allocation. Independently created tokens still use their
     /// own `AccountedFlag` so cancelling one cannot cancel unrelated tokens.
     cancellation: crate::control_flag::FlagWord,
-    // Per-shard local credit cache for shared `Vm` and `Tenant` accounts so
-    // hot message/request reservations avoid cross-core contention on `used[0]`.
-    // `Process` accounts keep this `None` (0 extra bytes per actor).
-    credits: Option<Box<[CreditShard; CREDIT_SHARDS]>>,
-    parent_charged_bytes: u32,
-    level: ResourceLevel,
-    accounted_root: bool,
     used: PaddedCounters,
 }
 
-const _: () = assert!(std::mem::size_of::<AccountNode>() <= 96);
-const _: () = assert!(arc_inner_bytes::<AccountNode>() <= 112);
+impl AccountNode {
+    #[inline]
+    fn parent_charged_bytes(&self) -> u32 {
+        self.cancellation.aux() & META_BYTES_MASK
+    }
+
+    #[inline]
+    fn level(&self) -> ResourceLevel {
+        match (self.cancellation.aux() >> META_LEVEL_SHIFT) & META_LEVEL_MASK {
+            0 => ResourceLevel::Vm,
+            1 => ResourceLevel::Tenant,
+            _ => ResourceLevel::Process,
+        }
+    }
+
+    #[inline]
+    fn accounted_root(&self) -> bool {
+        (self.cancellation.aux() & META_ACCOUNTED_ROOT_BIT) != 0
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<AccountNode>() == 64);
+const _: () = assert!(arc_inner_bytes::<AccountNode>() == 80);
 
 impl Drop for AccountNode {
     fn drop(&mut self) {
-        if self.parent_charged_bytes != 0 {
+        let charged = self.parent_charged_bytes();
+        if charged != 0 {
             if let Some(parent) = &self.parent {
-                parent.refund_bytes(u64::from(self.parent_charged_bytes));
+                parent.refund_bytes(u64::from(charged));
             }
         }
     }
@@ -289,21 +343,40 @@ impl ResourceAccount {
     }
 
     pub fn level(&self) -> ResourceLevel {
-        self.node.level
+        self.node.level()
     }
 
     pub(crate) fn cancellation_word(&self) -> &crate::control_flag::FlagWord {
         &self.node.cancellation
     }
 
+    #[inline]
+    fn gate(&self) -> &Arc<Mutex<()>> {
+        self.root()
+            .node
+            .shared
+            .as_deref()
+            .and_then(|extra| extra.gate.as_ref())
+            .expect("VM root account owns the gate mutex")
+    }
+
+    #[inline]
+    fn credits(&self) -> Option<&[CreditShard; CREDIT_SHARDS]> {
+        self.node.shared.as_deref().map(|extra| &extra.credits)
+    }
+
     pub fn limit(&self) -> Resources {
-        self.node.limit
+        Resources {
+            bytes: packed_bytes(self.node.limit_packed),
+            processes: counted_processes(self.node.limit_counts),
+            messages: packed_messages(self.node.limit_packed),
+            requests: counted_requests(self.node.limit_counts),
+        }
     }
 
     pub fn used(&self) -> Resources {
         let _guard = self
-            .node
-            .gate
+            .gate()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.drain_credits();

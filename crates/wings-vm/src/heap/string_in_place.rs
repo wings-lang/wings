@@ -2,7 +2,8 @@
 //! `STRING_LAYOUT` slots.
 
 use super::{
-    ByteBuffer, ByteStorage, HeapRef, MAX_BYTES, RecordHeap, STRING_LAYOUT, advance_generation,
+    ByteBuffer, ByteStorage, HeapRef, MAX_BYTES, RecordHeap, STRING_LAYOUT, SlotAlloc,
+    advance_generation,
 };
 use crate::Resources;
 
@@ -54,14 +55,28 @@ impl RecordHeap {
         char_len: usize,
         cursor: &mut usize,
     ) -> Result<Option<HeapRef>, String> {
-        let reference = self.allocate_bytes_chunk(buffer, cursor)?;
-        if let Some(reference) = reference {
+        match self.allocate_string_chunk_opt(buffer, char_len, cursor, true)? {
+            SlotAlloc::Done(reference) => Ok(Some(reference)),
+            SlotAlloc::Yield => Ok(None),
+            SlotAlloc::NeedGc => Err(crate::VmError::HeapCapacityExhausted.into()),
+        }
+    }
+
+    pub(crate) fn allocate_string_chunk_opt(
+        &mut self,
+        buffer: &mut Option<ByteBuffer>,
+        char_len: usize,
+        cursor: &mut usize,
+        allow_grow: bool,
+    ) -> Result<SlotAlloc<HeapRef>, String> {
+        let outcome = self.allocate_bytes_chunk_opt(buffer, cursor, allow_grow)?;
+        if let SlotAlloc::Done(reference) = outcome {
             let slot = &mut self.slots[reference.slot as usize];
             let byte_len = slot.inline_fields[1] as usize;
             slot.inline_fields[1] = Self::pack_string_meta(byte_len, char_len);
             slot.layout = STRING_LAYOUT;
         }
-        Ok(reference)
+        Ok(outcome)
     }
 
     /// Perceus in-place amortized append on a uniquely-owned `STRING_LAYOUT` slot.
@@ -166,7 +181,7 @@ impl RecordHeap {
             }
             let delta = charge.into_raw_bytes();
             stored.charged_bytes = target_cap as u32;
-            self.buffer_bytes += delta;
+            self.buffer_bytes += delta as u32;
         }
         vec.extend_from_slice(append_bytes);
         let new_ptr = vec.as_ptr() as usize as u64;
@@ -220,7 +235,7 @@ impl RecordHeap {
             (vec.as_ptr() as usize as u64, excess)
         };
         self.slots[reference.slot as usize].inline_fields[0] = new_ptr;
-        self.buffer_bytes -= excess;
+        self.buffer_bytes -= excess as u32;
         self.account.refund_bytes(excess);
         true
     }

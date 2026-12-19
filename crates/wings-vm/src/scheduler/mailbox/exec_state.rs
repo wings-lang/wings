@@ -9,15 +9,15 @@ const EXEC_FLAG_HAS_COMMITTED_STATE: u8 = 1 << 2;
 const EXEC_FLAG_QUEUED: u8 = 1 << 3;
 const EXEC_FLAG_RETIRED: u8 = 1 << 4;
 
-/// Compact per-actor execution state (32 B).
+/// Compact per-actor execution state (24 B).
 ///
-/// `module` and `account` live on `SharedMailboxInner`, so this struct only
-/// stores the per-actor dynamic state (`state`, optional `heap`) and rebuilds
-/// `DetachedProcess` on claim without duplicating `Arc` clones while idle.
+/// `module`, `account`, and the cold `execution` snapshot live on
+/// `SharedMailboxInner`, so this struct only stores the per-actor dynamic state
+/// (`state`, optional `heap`) and rebuilds `DetachedProcess` on claim without
+/// duplicating `Arc` clones while idle.
 pub(in crate::scheduler) struct ActorExecState {
     pub(in crate::scheduler) heap: Option<Box<AotHeap>>,
     pub(in crate::scheduler) state: i64,
-    pub(in crate::scheduler) execution: Option<Box<ExecutionSnapshot>>,
     pub(in crate::scheduler) migrations: u32,
     // `u8` with `NO_WORKER` for `None`: a scheduler runs at most 16 workers.
     pub(in crate::scheduler) owner: u8,
@@ -25,7 +25,7 @@ pub(in crate::scheduler) struct ActorExecState {
     flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<ActorExecState>() == 32);
+const _: () = assert!(std::mem::size_of::<ActorExecState>() == 24);
 
 impl ActorExecState {
     pub(in crate::scheduler) fn new(image: DetachedProcess, committed_state: Option<i64>) -> Self {
@@ -49,7 +49,6 @@ impl ActorExecState {
         Self {
             heap,
             state: stored_state,
-            execution: None,
             migrations: 0,
             owner: NO_WORKER,
             last_worker: NO_WORKER,
@@ -126,49 +125,114 @@ impl ActorExecState {
     pub(in crate::scheduler) fn record_migration(&mut self) {
         self.migrations = self.migrations.saturating_add(1);
     }
+}
+
+/// Owned per-actor dynamic state moved out of `ActorExecState` on claim
+/// without cloning `ScalarModule` or `ResourceAccount` `Arc`s (which remain
+/// pinned on `SharedMailboxInner` for the entire lifetime of the claim).
+pub(in crate::scheduler) struct ClaimedImage {
+    pub(in crate::scheduler) state: i64,
+    pub(in crate::scheduler) failed: bool,
+    pub(in crate::scheduler) heap: Option<Box<AotHeap>>,
+}
+
+impl ClaimedImage {
+    #[inline]
+    pub(in crate::scheduler) fn is_failed(&self) -> bool {
+        self.failed
+    }
 
     #[inline]
-    pub(in crate::scheduler) fn take_image(
-        &mut self,
+    pub(in crate::scheduler) fn into_detached(
+        self,
         module: &ScalarModule,
         account: &ResourceAccount,
-    ) -> Option<DetachedProcess> {
+    ) -> DetachedProcess {
+        DetachedProcess::from_parts(
+            module.clone(),
+            account.clone(),
+            self.state,
+            self.failed,
+            self.heap,
+        )
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn from_detached(detached: DetachedProcess) -> Self {
+        let (state, failed, heap) = detached.into_parts().expect("detached process parts");
+        Self {
+            state,
+            failed,
+            heap,
+        }
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn attach_trusted_scheduled(
+        self,
+        module: &ScalarModule,
+        account: &ResourceAccount,
+    ) -> Result<crate::ScalarProcess, String> {
+        self.into_detached(module, account)
+            .attach_trusted_scheduled()
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn hibernate_if_expanded(&mut self, is_reference_state: bool) -> bool {
+        if let Some(heap) = self.heap.as_deref_mut() {
+            let reclaimed = heap.hibernate_if_expanded();
+            if is_reference_state {
+                if let Some(encoded) = heap.committed_encoded() {
+                    self.state = encoded;
+                }
+            }
+            return reclaimed;
+        }
+        false
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn heap_stats(&self) -> Option<crate::HeapStats> {
+        self.heap.as_deref().map(AotHeap::stats)
+    }
+
+    pub(in crate::scheduler) fn byte_state_snapshot(&self) -> Option<crate::ByteStateSnapshot> {
+        self.heap.as_deref().and_then(AotHeap::byte_state_snapshot)
+    }
+}
+
+impl ActorExecState {
+    #[inline]
+    pub(in crate::scheduler) fn take_claimed_image(&mut self) -> Option<ClaimedImage> {
         if (self.flags & EXEC_FLAG_HAS_IMAGE) == 0 {
             return None;
         }
         self.flags &= !EXEC_FLAG_HAS_IMAGE;
         let failed = (self.flags & EXEC_FLAG_IMAGE_FAILED) != 0;
         let heap = self.heap.take();
-        Some(DetachedProcess::from_parts(
-            module.clone(),
-            account.clone(),
-            self.state,
+        Some(ClaimedImage {
+            state: self.state,
             failed,
             heap,
-        ))
+        })
     }
 
     #[inline]
-    pub(in crate::scheduler) fn put_image(&mut self, image: DetachedProcess) {
-        if let Some((state, failed, heap)) = image.into_parts() {
-            self.state = state;
-            self.heap = heap;
-            self.flags |= EXEC_FLAG_HAS_IMAGE;
-            if failed {
-                self.flags |= EXEC_FLAG_IMAGE_FAILED;
-            } else {
-                self.flags &= !EXEC_FLAG_IMAGE_FAILED;
-            }
+    pub(in crate::scheduler) fn put_claimed_image(&mut self, image: ClaimedImage) {
+        self.state = image.state;
+        self.heap = image.heap;
+        self.flags |= EXEC_FLAG_HAS_IMAGE;
+        if image.failed {
+            self.flags |= EXEC_FLAG_IMAGE_FAILED;
         } else {
-            self.heap = None;
-            self.flags &= !(EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED);
+            self.flags &= !EXEC_FLAG_IMAGE_FAILED;
         }
     }
 
     #[inline]
-    pub(in crate::scheduler) fn set_image(&mut self, image: Option<DetachedProcess>) {
+    pub(in crate::scheduler) fn set_claimed_image(&mut self, image: Option<ClaimedImage>) {
         match image {
-            Some(image) => self.put_image(image),
+            Some(image) => self.put_claimed_image(image),
             None => {
                 self.heap = None;
                 self.flags &= !(EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED);
@@ -181,10 +245,18 @@ impl ActorExecState {
         self.flags &= !(EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED);
         self.heap.take()
     }
+}
 
+pub(in crate::scheduler) struct ActorExecGuard<'mailbox> {
+    pub(in crate::scheduler) inner: &'mailbox SharedMailboxInner,
+}
+
+impl ActorExecGuard<'_> {
     #[inline]
     pub(in crate::scheduler) fn set_execution(&mut self, snapshot: Option<ExecutionSnapshot>) {
-        match (&mut self.execution, snapshot) {
+        // Safety: guarded by `exec_locked`.
+        let slot = unsafe { &mut *self.inner.execution.get() };
+        match (slot, snapshot) {
             (Some(boxed), Some(snap)) => **boxed = snap,
             (slot, Some(snap)) => *slot = Some(Box::new(snap)),
             (slot, None) => *slot = None,
@@ -193,12 +265,9 @@ impl ActorExecState {
 
     #[inline]
     pub(in crate::scheduler) fn execution_snapshot(&self) -> Option<ExecutionSnapshot> {
-        self.execution.as_deref().copied()
+        // Safety: guarded by `exec_locked`.
+        unsafe { (*self.inner.execution.get()).as_deref().copied() }
     }
-}
-
-pub(in crate::scheduler) struct ActorExecGuard<'mailbox> {
-    pub(in crate::scheduler) inner: &'mailbox SharedMailboxInner,
 }
 
 impl std::ops::Deref for ActorExecGuard<'_> {

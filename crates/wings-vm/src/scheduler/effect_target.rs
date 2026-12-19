@@ -32,12 +32,13 @@ impl Shared {
             if actor.stopping {
                 return Err(wings_abi::STATUS_CANCELLED);
             }
+            let grant = state
+                .capability_grant(pid.slot)
+                .cloned()
+                .ok_or(wings_abi::STATUS_HOSTCALL_REJECTED)?;
             (
                 actor.account().clone(),
-                actor
-                    .capability_grant
-                    .clone()
-                    .ok_or(wings_abi::STATUS_HOSTCALL_REJECTED)?,
+                grant,
                 actor.mailbox.inner.cancellation_token(),
             )
         };

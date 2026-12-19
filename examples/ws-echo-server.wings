@@ -57,10 +57,21 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   }
 
   fn unmask_payload(frame: bytes, mask_off: int, plen: int) -> bytes {
+    let m0 = frame.at(mask_off)
+    let m1 = frame.at(mask_off + 1)
+    let m2 = frame.at(mask_off + 2)
+    let m3 = frame.at(mask_off + 3)
+    let mask32 = (m0 << 24) | (m1 << 16) | (m2 << 8) | m3
+    let mask64 = (mask32 << 32) | mask32
     var out = bytes::fill(plen, 0)
     var i = 0
+    while i + 8 <= plen {
+      let word = frame.i64_at(mask_off + 4 + i) ^ mask64
+      out = out.set_i64(i, word)
+      i = i + 8
+    }
     while i < plen {
-      let m = frame.at(mask_off + (i % 4))
+      let m = frame.at(mask_off + (i & 3))
       let b = frame.at(mask_off + 4 + i) ^ m
       out = out.set(i, b)
       i = i + 1

@@ -1,31 +1,36 @@
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use wings_abi::CONTROL_YIELD_REQUESTED;
 
 use crate::{Reservation, ResourceAccount, Resources};
 
 const MULTI_MIRROR_TAG: usize = 1;
+const LOCK_BIT: usize = 1usize << (usize::BITS - 1);
 const TAG_MASK: usize = 3;
+const PTR_MASK: usize = !(TAG_MASK | LOCK_BIT);
 
 #[derive(Default)]
 pub(crate) struct FlagWord {
-    value: AtomicU32,
-    lock: AtomicBool,
-    /// Tagged pointer:
-    /// - `0`: no attached mirror.
+    /// Tagged pointer + MSB spin-lock bit:
+    /// - MSB (`LOCK_BIT`): short spin-lock guarding mirror mutations/reads.
+    /// - low bits `0`: no attached mirror (when `PTR_MASK == 0`).
     /// - `(addr | bit_tag)` with low bit `0`: single `&AtomicU32` mirror.
     /// - `(box_ptr | MULTI_MIRROR_TAG)`: owned `Box<Vec<(usize, u32)>>` of
     ///   attached mirrors for this `FlagWord`, avoiding any global mutex.
     mirror_ptr: AtomicUsize,
+    value: AtomicU32,
+    /// Immutable auxiliary 32-bit payload carried in the 4-byte tail padding of
+    /// `FlagWord` (used by `AccountNode` for packed level/charge metadata).
+    aux: u32,
 }
 
 impl Drop for FlagWord {
     fn drop(&mut self) {
-        let packed = *self.mirror_ptr.get_mut();
+        let packed = *self.mirror_ptr.get_mut() & !LOCK_BIT;
         if (packed & MULTI_MIRROR_TAG) != 0 {
-            let ptr = (packed & !TAG_MASK) as *mut Vec<(usize, u32)>;
+            let ptr = (packed & PTR_MASK) as *mut Vec<(usize, u32)>;
             // Safety: `ptr` was created via `Box::into_raw` when transitioning
             // this `FlagWord` into multi-mirror mode.
             unsafe {
@@ -37,6 +42,20 @@ impl Drop for FlagWord {
 
 impl FlagWord {
     #[inline]
+    pub(crate) fn with_aux(aux: u32) -> Self {
+        Self {
+            mirror_ptr: AtomicUsize::new(0),
+            value: AtomicU32::new(0),
+            aux,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn aux(&self) -> u32 {
+        self.aux
+    }
+
+    #[inline]
     pub(crate) fn as_atomic(&self) -> &AtomicU32 {
         &self.value
     }
@@ -44,36 +63,55 @@ impl FlagWord {
     #[inline]
     fn lock_guard(&self) -> FlagLockGuard<'_> {
         let mut spins = 0u32;
-        while self.lock.load(Ordering::Relaxed)
-            || self
-                .lock
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
-        {
-            if spins < 32 {
-                spins += 1;
-                std::hint::spin_loop();
+        let mut cur = self.mirror_ptr.load(Ordering::Relaxed);
+        loop {
+            if (cur & LOCK_BIT) == 0 {
+                match self.mirror_ptr.compare_exchange_weak(
+                    cur,
+                    cur | LOCK_BIT,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return FlagLockGuard(&self.mirror_ptr),
+                    Err(actual) => cur = actual,
+                }
             } else {
-                std::thread::yield_now();
+                if spins < 32 {
+                    spins += 1;
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
+                cur = self.mirror_ptr.load(Ordering::Relaxed);
             }
         }
-        FlagLockGuard(&self.lock)
+    }
+
+    #[inline]
+    fn load_locked(&self) -> usize {
+        self.mirror_ptr.load(Ordering::Relaxed) & !LOCK_BIT
+    }
+
+    #[inline]
+    fn store_locked(&self, packed: usize) {
+        debug_assert_eq!(packed & LOCK_BIT, 0);
+        self.mirror_ptr.store(packed | LOCK_BIT, Ordering::Relaxed);
     }
 
     pub(crate) fn signal(&self, bit: u32) {
         let _guard = self.lock_guard();
         self.value.store(1, Ordering::Release);
-        let packed = self.mirror_ptr.load(Ordering::Relaxed);
+        let packed = self.load_locked();
         if packed == 0 {
             return;
         }
         if (packed & MULTI_MIRROR_TAG) != 0 {
-            let list = unsafe { &*((packed & !TAG_MASK) as *const Vec<(usize, u32)>) };
+            let list = unsafe { &*((packed & PTR_MASK) as *const Vec<(usize, u32)>) };
             for &(target, mask) in list.iter() {
                 unsafe { &*(target as *const AtomicU32) }.fetch_or(mask, Ordering::Release);
             }
         } else {
-            let ptr = (packed & !TAG_MASK) as *const AtomicU32;
+            let ptr = (packed & PTR_MASK) as *const AtomicU32;
             unsafe { &*ptr }.fetch_or(bit, Ordering::Release);
         }
     }
@@ -81,14 +119,14 @@ impl FlagWord {
     pub(crate) fn swap_clear(&self, bit: u32) -> u32 {
         let _guard = self.lock_guard();
         let prev = self.value.swap(0, Ordering::AcqRel);
-        let packed = self.mirror_ptr.load(Ordering::Relaxed);
+        let packed = self.load_locked();
         if (packed & MULTI_MIRROR_TAG) != 0 {
-            let list = unsafe { &*((packed & !TAG_MASK) as *const Vec<(usize, u32)>) };
+            let list = unsafe { &*((packed & PTR_MASK) as *const Vec<(usize, u32)>) };
             for &(target, mask) in list.iter() {
                 unsafe { &*(target as *const AtomicU32) }.fetch_and(!mask, Ordering::Release);
             }
         } else if packed != 0 {
-            let ptr = (packed & !TAG_MASK) as *const AtomicU32;
+            let ptr = (packed & PTR_MASK) as *const AtomicU32;
             unsafe { &*ptr }.fetch_and(!bit, Ordering::Release);
         }
         prev
@@ -96,17 +134,17 @@ impl FlagWord {
 
     fn attach(&self, target: &AtomicU32, bit: u32) {
         let target_addr = std::ptr::from_ref(target) as usize;
-        debug_assert_eq!(target_addr & TAG_MASK, 0);
+        debug_assert_eq!(target_addr & (TAG_MASK | LOCK_BIT), 0);
         let tag = if bit == CONTROL_YIELD_REQUESTED { 2 } else { 0 };
         let _guard = self.lock_guard();
-        let cur = self.mirror_ptr.load(Ordering::Relaxed);
+        let cur = self.load_locked();
         if cur == 0 {
-            self.mirror_ptr.store(target_addr | tag, Ordering::Relaxed);
+            self.store_locked(target_addr | tag);
         } else if (cur & MULTI_MIRROR_TAG) != 0 {
-            let list = unsafe { &mut *((cur & !TAG_MASK) as *mut Vec<(usize, u32)>) };
+            let list = unsafe { &mut *((cur & PTR_MASK) as *mut Vec<(usize, u32)>) };
             list.push((target_addr, bit));
         } else {
-            let prev_addr = cur & !TAG_MASK;
+            let prev_addr = cur & PTR_MASK;
             let prev_bit = if (cur & 2) != 0 {
                 CONTROL_YIELD_REQUESTED
             } else {
@@ -114,9 +152,8 @@ impl FlagWord {
             };
             let boxed = Box::new(vec![(prev_addr, prev_bit), (target_addr, bit)]);
             let raw = Box::into_raw(boxed) as usize;
-            debug_assert_eq!(raw & TAG_MASK, 0);
-            self.mirror_ptr
-                .store(raw | MULTI_MIRROR_TAG, Ordering::Relaxed);
+            debug_assert_eq!(raw & (TAG_MASK | LOCK_BIT), 0);
+            self.store_locked(raw | MULTI_MIRROR_TAG);
         }
         if self.value.load(Ordering::Acquire) != 0 {
             target.fetch_or(bit, Ordering::Release);
@@ -126,22 +163,22 @@ impl FlagWord {
     fn detach(&self, target: *const AtomicU32) {
         let target_addr = target as usize;
         let _guard = self.lock_guard();
-        let cur = self.mirror_ptr.load(Ordering::Relaxed);
+        let cur = self.load_locked();
         if cur == 0 {
             return;
         }
         if (cur & MULTI_MIRROR_TAG) == 0 {
-            if (cur & !TAG_MASK) == target_addr {
-                self.mirror_ptr.store(0, Ordering::Relaxed);
+            if (cur & PTR_MASK) == target_addr {
+                self.store_locked(0);
             }
         } else {
-            let list_ptr = (cur & !TAG_MASK) as *mut Vec<(usize, u32)>;
+            let list_ptr = (cur & PTR_MASK) as *mut Vec<(usize, u32)>;
             let list = unsafe { &mut *list_ptr };
             if let Some(pos) = list.iter().position(|&(t, _)| t == target_addr) {
                 list.swap_remove(pos);
             }
             if list.is_empty() {
-                self.mirror_ptr.store(0, Ordering::Relaxed);
+                self.store_locked(0);
                 unsafe {
                     drop(Box::from_raw(list_ptr));
                 }
@@ -152,7 +189,7 @@ impl FlagWord {
                 } else {
                     0
                 };
-                self.mirror_ptr.store(only_addr | tag, Ordering::Relaxed);
+                self.store_locked(only_addr | tag);
                 unsafe {
                     drop(Box::from_raw(list_ptr));
                 }
@@ -161,12 +198,12 @@ impl FlagWord {
     }
 }
 
-struct FlagLockGuard<'a>(&'a AtomicBool);
+struct FlagLockGuard<'a>(&'a AtomicUsize);
 
 impl Drop for FlagLockGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.fetch_and(!LOCK_BIT, Ordering::Release);
     }
 }
 

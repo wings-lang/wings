@@ -96,7 +96,7 @@ impl RunQueues {
             if exec.owner().is_none() {
                 mailbox.set_active_or_queued(false);
             }
-            let slot = mailbox.inner.pid.slot as usize;
+            let slot = mailbox.inner.slot as usize;
             drop(exec);
             return Some(slot);
         }
@@ -178,9 +178,40 @@ impl WorkerWakeHub {
         }
     }
 
+    /// Variant of `wake_bits` for callers that already issued a `SeqCst`
+    /// atomic publish (e.g. `fast_slot`/`lifo_slot`/`queue_len`): pairs a
+    /// `SeqCst` load of `parked_mask` with `mark_parked`'s `SeqCst` RMW
+    /// without a separate `fence(SeqCst)`.
+    #[inline]
+    pub(in crate::scheduler) fn wake_bits_seqcst(&self, bits: u32) {
+        let mut mask = bits & self.parked_mask.load(Ordering::SeqCst);
+        while mask != 0 {
+            let worker = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            self.wake(worker);
+        }
+    }
+
     pub(in crate::scheduler) fn wake_one_other(&self, exclude_bit: u32) {
         std::sync::atomic::fence(Ordering::SeqCst);
+        self.wake_one_other_fenced(exclude_bit);
+    }
+
+    /// Variant of `wake_one_other` for callers that already issued `fence(SeqCst)`.
+    #[inline]
+    pub(in crate::scheduler) fn wake_one_other_fenced(&self, exclude_bit: u32) {
         let mask = self.parked_mask.load(Ordering::Relaxed) & !exclude_bit;
+        if mask != 0 {
+            let worker = mask.trailing_zeros() as usize;
+            self.wake(worker);
+        }
+    }
+
+    /// Variant of `wake_one_other` for callers that already issued a `SeqCst`
+    /// atomic publish.
+    #[inline]
+    pub(in crate::scheduler) fn wake_one_other_seqcst(&self, exclude_bit: u32) {
+        let mask = self.parked_mask.load(Ordering::SeqCst) & !exclude_bit;
         if mask != 0 {
             let worker = mask.trailing_zeros() as usize;
             self.wake(worker);
@@ -288,6 +319,106 @@ impl State {
     #[cfg(test)]
     pub(in crate::scheduler) fn pop_ready(&mut self, worker: usize) -> Option<usize> {
         self.run_queues.pop_ready_slot(worker)
+    }
+}
+
+impl RunQueues {
+    pub(in crate::scheduler) fn select_worker(
+        &self,
+        slot_index: usize,
+        last_worker: Option<usize>,
+        hysteresis: bool,
+    ) -> usize {
+        let workers = self.queues.len();
+        if workers <= 1 {
+            return 0;
+        }
+        let parked = self.changed.parked_mask();
+        let mask = (1u32 << workers) - 1;
+        let awake = mask & !parked;
+        let affinity = last_worker.filter(|&index| index < workers);
+        let preferred = affinity.unwrap_or_else(|| slot_index % workers);
+        let preferred_bit = 1u32 << preferred;
+        if hysteresis {
+            // Adaptive active concurrency with deterministic actor affinity:
+            // keep active actors pinned to a compact low-index worker prefix
+            // (`0..compact_cap`, up to 4 workers) so excess workers stay parked
+            // when fewer cores already saturate producer throughput, while each
+            // actor hashes stably to `slot_index % compact_cap` (eliminating
+            // cross-core migration storms). Overflow into higher-index parked
+            // workers only when every worker in the active prefix has genuine
+            // backlog (`len >= 20`).
+            let compact_cap = 4.min(workers);
+            let spill_threshold = if workers <= 2 { 2 } else { 20 };
+            let home = slot_index % compact_cap;
+            if affinity.is_some()
+                && preferred < compact_cap
+                && self.queues[preferred].len(Ordering::Relaxed) < spill_threshold
+            {
+                return preferred;
+            }
+            if self.queues[home].len(Ordering::Relaxed) < spill_threshold {
+                return home;
+            }
+            if awake != 0 {
+                let mut best_awake = awake.trailing_zeros() as usize;
+                let mut best_qlen = usize::MAX;
+                for offset in 0..workers {
+                    let candidate = (home + offset) % workers;
+                    if (awake & (1u32 << candidate)) == 0 {
+                        continue;
+                    }
+                    let qlen = self.queues[candidate].len(Ordering::Relaxed);
+                    if qlen < spill_threshold {
+                        return candidate;
+                    }
+                    if qlen < best_qlen {
+                        best_awake = candidate;
+                        best_qlen = qlen;
+                    }
+                }
+                if parked == 0 {
+                    return best_awake;
+                }
+            }
+            if parked != 0 {
+                return parked.trailing_zeros() as usize;
+            }
+            return home;
+        }
+        // Latency-sensitive request path (`hysteresis == false`): immediately
+        // prefer an awake idle worker (starting with `preferred`).
+        if affinity.is_some() && (awake & preferred_bit) != 0 && self.queues[preferred].load() == 0
+        {
+            return preferred;
+        }
+        if awake != 0 {
+            let mut candidates = awake;
+            while candidates != 0 {
+                let candidate = candidates.trailing_zeros() as usize;
+                if self.queues[candidate].load() == 0 {
+                    return candidate;
+                }
+                candidates &= candidates - 1;
+            }
+        }
+        if self.queues[preferred].load() == 0 {
+            return preferred;
+        }
+        let mut best = preferred;
+        let mut best_load = self.queues[preferred].load();
+        for offset in 1..workers {
+            let candidate = (preferred + offset) % workers;
+            let load = self.queues[candidate].load();
+            if load == 0 {
+                return candidate;
+            }
+            if load < best_load {
+                best = candidate;
+                best_load = load;
+            }
+        }
+        best
     }
 }
 

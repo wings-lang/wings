@@ -8,13 +8,14 @@ impl RecordHeap {
     /// slot was relocated.
     pub(crate) fn compact_for_shrink(&mut self, root: &mut Option<HeapRef>) -> bool {
         let old_cap = self.slots.len();
-        if old_cap <= self.min_capacity || self.retired > 0 {
+        let min_cap = usize::from(self.min_capacity);
+        if old_cap <= min_cap || self.retired > 0 {
             return false;
         }
         // Compute the tightest capacity >= min_capacity that fits all live slots,
         // but only compact below the current capacity when it cuts the table by
         // at least half so steady-state growth does not thrash between handlers.
-        let target_cap = self.allocated.max(self.min_capacity);
+        let target_cap = usize::from(self.allocated).max(min_cap);
         if target_cap >= old_cap || target_cap * 2 > old_cap {
             return false;
         }
@@ -72,9 +73,9 @@ impl RecordHeap {
                 unique: 0,
             };
             self.mark_slot_occupied(dst_idx);
-            if self.nursery.is_old(src_idx) {
+            if self.nursery.is_old(old_cap, src_idx) {
                 self.nursery
-                    .promote_word(dst_idx >> 6, 1u64 << (dst_idx & 63));
+                    .promote_word(old_cap, dst_idx >> 6, 1u64 << (dst_idx & 63));
             }
 
             let src_mut = &mut self.slots[src_idx];
@@ -83,7 +84,7 @@ impl RecordHeap {
             src_mut.layout = 0;
             src_mut.occupied = false;
             src_mut.unique = 0;
-            self.nursery.clear_old(src_idx >> 6, src_idx & 63);
+            self.nursery.clear_old(old_cap, src_idx >> 6, src_idx & 63);
             self.mark_slot_free(src_idx);
 
             *remap_slot = (u64::from(dst_gen) << 32) | (dst_idx as u64);
@@ -98,6 +99,16 @@ impl RecordHeap {
         for idx in 0..target_cap {
             let slot = self.slots[idx];
             if !slot.occupied || matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT) {
+                continue;
+            }
+            if slot.layout == INT_SLICE_LAYOUT {
+                if slot.extra.is_none() {
+                    let target_slot = slot.inline_fields[0] as u32 as usize;
+                    let new_encoded = remap[target_slot];
+                    if new_encoded != 0 {
+                        self.slots[idx].inline_fields[0] = new_encoded;
+                    }
+                }
                 continue;
             }
             let schema = self.schemas[usize::from(slot.layout)];
@@ -116,10 +127,7 @@ impl RecordHeap {
                             .extra
                             .overflow_index()
                             .expect("wide record overflow handle");
-                        self.overflow
-                            .as_mut()
-                            .expect("overflow pool initialized")
-                            .get_mut(ov_idx)[field - INLINE_RECORD_FIELDS] = new_encoded;
+                        self.overflow.get_mut(ov_idx)[field - INLINE_RECORD_FIELDS] = new_encoded;
                     }
                 }
             }

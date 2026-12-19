@@ -115,7 +115,7 @@ pub(super) unsafe fn try_concat_in_place(
             return Err(wings_abi::STATUS_INVALID_STRING);
         }
         if left == right
-            || heap.committed == Some(left)
+            || heap.committed_ref() == Some(left)
             || !heap.heap.can_append_string_in_place(left)
         {
             return Ok(None);
@@ -303,7 +303,7 @@ pub(super) unsafe fn format_string(
             let aliased = resolved[1..piece_count].iter().any(
                 |p| matches!(p, ResolvedPiece::String { reference, .. } if *reference == lhs_ref),
             );
-            let is_committed = unsafe { heap_ref(pointer) }.committed == Some(lhs_ref);
+            let is_committed = unsafe { heap_ref(pointer) }.committed_ref() == Some(lhs_ref);
             if !aliased && !is_committed {
                 let append_len = total_bytes - lhs_bytes;
                 let append_chars = total_chars - lhs_chars;

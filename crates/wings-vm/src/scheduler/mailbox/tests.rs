@@ -117,7 +117,7 @@ fn segmented_mailbox_allocates_segments_lazily() {
     {
         let state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();
-        assert!(actor.capability_grant.is_none());
+        assert!(state.capability_grant(pid.slot).is_none());
         assert_eq!(actor.mailbox.allocated_chunks(), 0);
     }
     let mut req = handle

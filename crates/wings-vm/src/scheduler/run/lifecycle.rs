@@ -8,44 +8,42 @@ pub(super) fn start(
     preemption: &PreemptionToken,
     fibers: &mut WorkerFibers,
 ) -> Option<Running> {
-    let pid = claim.mailbox.inner.pid;
+    let pid = claim.mailbox.inner.pid();
     let capability = claim.mailbox.inner.capability();
     if claim.message.fast_eligible() {
-        let prepared = match claim.image.attach_trusted_scheduled() {
-            Ok(process) => match fibers.prepare(&process, &claim.mailbox.inner.account) {
-                Ok(prepared) => {
-                    let payload = claim.message.payload.take();
-                    match prepared.into_ready_task(
-                        fibers,
-                        process,
-                        claim.message.handler_index(),
-                        claim.message.arguments(),
-                        payload,
-                        claim.message.max_steps,
-                        &claim.mailbox.inner.cancellation_token(),
-                        Some(EffectSendTarget::new(
-                            shared,
-                            &claim.mailbox,
-                            capability,
-                            index,
-                        )),
-                    ) {
-                        Ok(task) => Ok(task),
-                        Err((process, payload, _)) => {
-                            claim.message.payload = payload;
-                            claim.image = process.detach();
-                            Err(())
-                        }
-                    }
-                }
-                Err(_) => {
-                    claim.image = process.detach();
-                    Err(())
-                }
-            },
-            Err(_) => Err(()),
+        if claim.image.is_failed() {
+            rollback_failed_start(shared, index, claim);
+            return None;
+        }
+        let process = claim
+            .image
+            .into_detached(&claim.mailbox.inner.module, &claim.mailbox.inner.account)
+            .attach_trusted_scheduled()
+            .expect("checked !claim.image.is_failed()");
+        let prepared = match fibers.prepare(&process, &claim.mailbox.inner.account) {
+            Ok(prepared) => prepared,
+            Err(_) => {
+                claim.image = super::mailbox::ClaimedImage::from_detached(process.detach());
+                rollback_failed_start(shared, index, claim);
+                return None;
+            }
         };
-        return match prepared {
+        let payload = claim.message.payload.take();
+        return match prepared.into_ready_task(
+            fibers,
+            process,
+            claim.message.handler_index(),
+            claim.message.arguments(),
+            payload,
+            claim.message.max_steps,
+            &claim.mailbox.inner.cancellation_token(),
+            Some(EffectSendTarget::new(
+                shared,
+                &claim.mailbox,
+                capability,
+                index,
+            )),
+        ) {
             Ok(task) => {
                 let handler = claim.message.handler_index();
                 let max_steps = claim.message.max_steps;
@@ -64,46 +62,57 @@ pub(super) fn start(
                     _charge,
                 })
             }
-            Err(()) => {
+            Err((process, payload, _)) => {
+                claim.message.payload = payload;
+                claim.image = super::mailbox::ClaimedImage::from_detached(process.detach());
                 rollback_failed_start(shared, index, claim);
                 None
             }
         };
     }
-    let result = (|| {
-        let bound = pool.for_process(&claim.mailbox.inner.account)?;
-        let process = claim.image.attach(&bound)?;
-        let mut task = ScalarTask::new(process);
-        task.enable_effects();
-        let handler_index = claim.message.handler_index();
-        let max_steps = claim.message.max_steps;
-        let mut empty_bytes = BytePayload::default();
-        let (args_ref, payload_mut) = claim.message.arguments_and_payload_mut();
-        let (lists_ref, bytes_mut) = match payload_mut {
-            Some(payload) => {
-                let (lists_ref, bytes_opt) = payload.parts_mut();
-                (lists_ref, bytes_opt.unwrap_or(&mut empty_bytes))
-            }
-            None => (ListPayload::empty_ref(), &mut empty_bytes),
-        };
-        match task.start_scheduled(
-            handler_index,
-            args_ref,
-            max_steps,
-            || (claim.mailbox.inner.cancellation_token(), preemption.clone()),
-            &bound,
-            lists_ref,
-            bytes_mut,
-        ) {
-            Ok(()) => Ok(task),
-            Err(error) => {
-                claim.image = task.into_process().detach();
-                Err(error)
-            }
+    if claim.image.is_failed()
+        || claim
+            .mailbox
+            .inner
+            .module
+            .validate_vm(&claim.mailbox.inner.account)
+            .is_err()
+    {
+        rollback_failed_start(shared, index, claim);
+        return None;
+    }
+    let Ok(bound) = pool.for_process(&claim.mailbox.inner.account) else {
+        rollback_failed_start(shared, index, claim);
+        return None;
+    };
+    let process = claim
+        .image
+        .into_detached(&claim.mailbox.inner.module, &claim.mailbox.inner.account)
+        .attach_trusted_scheduled()
+        .expect("checked !claim.image.is_failed()");
+    let mut task = ScalarTask::new(process);
+    task.enable_effects();
+    let handler_index = claim.message.handler_index();
+    let max_steps = claim.message.max_steps;
+    let mut empty_bytes = BytePayload::default();
+    let (args_ref, payload_mut) = claim.message.arguments_and_payload_mut();
+    let (lists_ref, bytes_mut) = match payload_mut {
+        Some(payload) => {
+            let (lists_ref, bytes_opt) = payload.parts_mut();
+            (lists_ref, bytes_opt.unwrap_or(&mut empty_bytes))
         }
-    })();
-    match result {
-        Ok(task) => {
+        None => (ListPayload::empty_ref(), &mut empty_bytes),
+    };
+    match task.start_scheduled(
+        handler_index,
+        args_ref,
+        max_steps,
+        || (claim.mailbox.inner.cancellation_token(), preemption.clone()),
+        &bound,
+        lists_ref,
+        bytes_mut,
+    ) {
+        Ok(()) => {
             let handler = claim.message.handler_index();
             let max_steps = claim.message.max_steps;
             let reply = claim.message.reply;
@@ -122,90 +131,11 @@ pub(super) fn start(
             })
         }
         Err(_) => {
+            claim.image = super::mailbox::ClaimedImage::from_detached(task.into_process().detach());
             rollback_failed_start(shared, index, claim);
             None
         }
     }
-}
-
-pub(super) fn rollback_failed_start(shared: &Shared, index: usize, claim: Claim) {
-    let pid = claim.mailbox.inner.pid;
-    let mut state = shared.worker_lock(index, LockPhase::Start);
-    shared.run_queues.dec_active(index);
-    let closed = state.closed;
-    let Ok(actor) = state.actor_mut(shared.identity, pid) else {
-        claim
-            .message
-            .discard(&claim.mailbox.inner.account, &shared.replies);
-        drop(claim.mailbox);
-        let wake = state.maintain(shared.identity);
-        drop(state);
-        wake.fire(&shared.run_queues.changed);
-        return;
-    };
-    // A permanently failed process image can never start again — every fiber
-    // preparation path rejects it — so retrying the claim would loop forever.
-    // Retire the actor like any other failed execution instead of re-enqueue.
-    let image_failed = claim.image.is_failed();
-    actor.mailbox.restore(claim.message);
-    {
-        let mut exec = actor.mailbox.exec_lock();
-        exec.set_owner(None);
-        exec.put_image(claim.image);
-    }
-    let mut closed_termination = if closed {
-        actor.termination.take()
-    } else {
-        None
-    };
-    let failed = actor.stopping || closed || image_failed;
-    let detached = failed
-        .then(|| shared.fast_slots[pid.slot as usize].detach())
-        .flatten();
-    let exit_reason = if closed {
-        i64::from(wings_abi::STATUS_CANCELLED)
-    } else if state.sup_tree.take_escalating(pid) {
-        i64::from(wings_abi::STATUS_FAILED)
-    } else {
-        0
-    };
-    let retired = if failed {
-        state.retire_with_reason(shared.identity, pid, exit_reason)
-    } else {
-        None
-    };
-    let wake = state
-        .finish_enqueue(pid, failed)
-        .combine(state.maintain(shared.identity));
-    drop(state);
-    if let Some(detached) = detached {
-        detached.reclaim(shared.fast_slot_contention());
-    }
-    if let Some(mut retired) = retired {
-        let had_timers = retired
-            .actor
-            .mailbox
-            .inner
-            .has_scheduled_timer
-            .load(Ordering::Acquire);
-        retired.actor.mailbox.retire_clear();
-        if had_timers {
-            shared.timers.drain_for_target(pid, &mut retired.timers);
-            if !retired.timers.is_empty() {
-                shared.publish_next_deadline();
-            }
-        }
-        clear_timers(&mut retired.timers);
-        clear_monitors(&mut retired.monitors);
-        let sup_cleanup = retired.sup_cleanup;
-        drop(retired.actor);
-        shared.process_supervisor_cleanup(sup_cleanup);
-    }
-    drop(claim.mailbox);
-    if let Some(mut publisher) = closed_termination.take() {
-        publisher.set(SchedulerTermination::Closed);
-    }
-    wake.fire(&shared.run_queues.changed);
 }
 
 pub(super) fn finish(
@@ -247,7 +177,7 @@ pub(super) fn finish(
 pub(super) fn hibernate_idle_actor(mailbox: &SharedMailbox) {
     let mut exec = mailbox.exec_lock();
     if exec.owner().is_none() && !exec.retired() && mailbox.owner_is_empty() {
-        exec.execution = None;
+        exec.set_execution(None);
     }
 }
 
@@ -260,19 +190,48 @@ pub(super) fn finish_process(
     process: ScalarProcess,
     snapshot: Option<ExecutionSnapshot>,
     handler: usize,
+    reply: Reply,
+    raw_charge: (u32, u64, bool),
+    result: Result<Option<RequestOutcome>, String>,
+    allow_continue: bool,
+) -> Option<Claim> {
+    finish_claimed_process(
+        shared,
+        index,
+        mailbox,
+        super::mailbox::ClaimedImage::from_detached(process.detach()),
+        snapshot,
+        handler,
+        reply,
+        raw_charge,
+        result,
+        allow_continue,
+    )
+}
+
+/// Commits one completed message from a `ClaimedImage` without cloning/dropping
+/// `ScalarModule` or `ResourceAccount` `Arc`s on the healthy fast path.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_claimed_process(
+    shared: &Arc<Shared>,
+    index: usize,
+    mailbox: SharedMailbox,
+    image: super::mailbox::ClaimedImage,
+    snapshot: Option<ExecutionSnapshot>,
+    handler: usize,
     mut reply: Reply,
     raw_charge: (u32, u64, bool),
     result: Result<Option<RequestOutcome>, String>,
     allow_continue: bool,
 ) -> Option<Claim> {
-    let pid = mailbox.inner.pid;
-    let committed_state =
-        (!process.module().manifest().state.is_reference()).then_some(process.state);
-    let mut image = Some(process.detach());
+    let pid = mailbox.inner.pid();
+    let is_ref_state = mailbox.inner.module.manifest().state.is_reference();
+    let committed_state = (!is_ref_state).then_some(image.state);
+    let mut image = Some(image);
     let mut hibernated = false;
     if matches!(result, Ok(Some(_)) | Ok(None)) && mailbox.owner_is_empty() {
         if let Some(ref mut detached) = image {
-            hibernated = detached.hibernate_if_expanded();
+            hibernated = detached.hibernate_if_expanded(is_ref_state);
         }
     }
 
@@ -317,7 +276,7 @@ pub(super) fn finish_process(
                 }
             }
             exec.set_owner(None);
-            exec.set_image(image.take());
+            exec.set_claimed_image(image.take());
             let reenqueued_worker =
                 if !exec.queued() && mailbox.release_active_if_empty_owner(hibernated) {
                     exec.set_queued(true);
@@ -361,8 +320,8 @@ pub(super) fn finish_process(
         }
     }
 
-    let byte_state = result
-        .is_err()
+    let byte_state = (result.is_err()
+        && mailbox.inner.module.manifest().state == wings_abi::ValueType::BytesRef)
         .then(|| image.as_ref().and_then(|image| image.byte_state_snapshot()))
         .flatten();
     let mut state = shared.worker_lock(index, LockPhase::Finish);
@@ -476,12 +435,12 @@ pub(super) fn finish_process(
         exec.set_committed_state(committed_state);
         if release {
             exec.set_owner(None);
-            exec.set_image(image.take());
+            exec.set_claimed_image(image.take());
         }
         drop(exec);
         if failed {
             detached = shared.fast_slots[pid.slot as usize].detach();
-            termination = actor.termination.take().map(|publisher| {
+            termination = state.take_termination(pid.slot).map(|publisher| {
                 (
                     publisher,
                     if closed {

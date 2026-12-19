@@ -1,25 +1,19 @@
-use std::sync::Arc;
-
-use super::map::{HamtNode, HamtSlot, MapEntry};
+use super::map::{HamtNodeRef, HamtSlot, MapEntry, NodeKind};
 use crate::{Reservation, ResourceAccount};
+
+const HAMT_BITS: u32 = 5;
+const HAMT_MASK: u64 = (1 << HAMT_BITS) - 1;
 
 pub(super) enum RemoveOutcome {
     Unchanged,
     RemovedEmpty,
     SingleEntry(MapEntry),
-    Updated(Arc<HamtNode>),
-}
-
-fn without_index<T: Copy>(items: &[T], pos: usize) -> Vec<T> {
-    let mut next = Vec::with_capacity(items.len() - 1);
-    next.extend_from_slice(&items[..pos]);
-    next.extend_from_slice(&items[pos + 1..]);
-    next
+    Updated(HamtNodeRef),
 }
 
 fn drop_branch_slot(
-    bitmap: u16,
-    bit: u16,
+    bitmap: u32,
+    bit: u32,
     children: &[HamtSlot],
     idx: usize,
     account: &ResourceAccount,
@@ -28,37 +22,49 @@ fn drop_branch_slot(
     if children.len() == 1 {
         return Ok(RemoveOutcome::RemovedEmpty);
     }
-    let mut next = Vec::with_capacity(children.len() - 1);
-    next.extend_from_slice(&children[..idx]);
-    next.extend_from_slice(&children[idx + 1..]);
-    if let [HamtSlot::Entry(sole)] = next.as_slice() {
-        return Ok(RemoveOutcome::SingleEntry(*sole));
+    if children.len() == 2 {
+        let other = &children[1 - idx];
+        if let HamtSlot::Entry(sole) = other {
+            return Ok(RemoveOutcome::SingleEntry(*sole));
+        }
     }
-    Ok(RemoveOutcome::Updated(HamtNode::new_branch(
-        bitmap & !bit,
-        next,
-        account,
-        charge,
-    )?))
+    let new_len = children.len() - 1;
+    let built =
+        HamtNodeRef::new_branch_from_init(bitmap & !bit, new_len, account, charge, |dst| {
+            for i in 0..idx {
+                dst[i].write(children[i].clone());
+            }
+            for i in idx + 1..children.len() {
+                dst[i - 1].write(children[i].clone());
+            }
+        })?;
+    Ok(RemoveOutcome::Updated(built))
 }
 
 fn replace_branch_slot(
-    bitmap: u16,
+    bitmap: u32,
     children: &[HamtSlot],
     idx: usize,
     slot: HamtSlot,
     account: &ResourceAccount,
     charge: &mut Option<Reservation>,
 ) -> Result<RemoveOutcome, u32> {
-    let mut next = children.to_vec();
-    next[idx] = slot;
-    Ok(RemoveOutcome::Updated(HamtNode::new_branch(
-        bitmap, next, account, charge,
-    )?))
+    let mut slot = Some(slot);
+    let built =
+        HamtNodeRef::new_branch_from_init(bitmap, children.len(), account, charge, |dst| {
+            for (i, child) in children.iter().enumerate() {
+                if i == idx {
+                    dst[i].write(slot.take().unwrap());
+                } else {
+                    dst[i].write(child.clone());
+                }
+            }
+        })?;
+    Ok(RemoveOutcome::Updated(built))
 }
 
 pub(super) fn remove_from_node(
-    node: &Arc<HamtNode>,
+    node: &HamtNodeRef,
     hash: u64,
     key: u64,
     shift: u32,
@@ -66,8 +72,9 @@ pub(super) fn remove_from_node(
     charge: &mut Option<Reservation>,
     eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
 ) -> Result<RemoveOutcome, u32> {
-    match node.as_ref() {
-        HamtNode::Flat { entries, .. } => {
+    match node.kind() {
+        NodeKind::Flat => {
+            let entries = node.entries();
             let mut found = None;
             for (i, entry) in entries.iter().enumerate() {
                 if entry.hash == hash && eq(entry.key, key)? {
@@ -81,13 +88,21 @@ pub(super) fn remove_from_node(
             if entries.len() == 1 {
                 return Ok(RemoveOutcome::RemovedEmpty);
             }
-            let built = HamtNode::new_flat(without_index(entries, pos), account, charge)?;
+            let mut buf = [MapEntry {
+                hash: 0,
+                key: 0,
+                value: 0,
+            }; 8];
+            let new_len = entries.len() - 1;
+            buf[..pos].copy_from_slice(&entries[..pos]);
+            buf[pos..new_len].copy_from_slice(&entries[pos + 1..]);
+            let built = HamtNodeRef::new_flat(&buf[..new_len], account, charge)?;
             Ok(RemoveOutcome::Updated(built))
         }
-        HamtNode::Branch {
-            bitmap, children, ..
-        } => {
-            let bit = 1u16 << ((hash >> shift) & 0xF);
+        NodeKind::Branch => {
+            let bitmap = node.bitmap();
+            let children = node.children();
+            let bit = 1u32 << ((hash >> shift) & HAMT_MASK);
             if (bitmap & bit) == 0 {
                 return Ok(RemoveOutcome::Unchanged);
             }
@@ -97,19 +112,20 @@ pub(super) fn remove_from_node(
                     if existing.hash != hash || !eq(existing.key, key)? {
                         return Ok(RemoveOutcome::Unchanged);
                     }
-                    drop_branch_slot(*bitmap, bit, children, idx, account, charge)
+                    drop_branch_slot(bitmap, bit, children, idx, account, charge)
                 }
                 HamtSlot::Sub(sub) => {
-                    match remove_from_node(sub, hash, key, shift + 4, account, charge, eq)? {
+                    match remove_from_node(sub, hash, key, shift + HAMT_BITS, account, charge, eq)?
+                    {
                         RemoveOutcome::Unchanged => Ok(RemoveOutcome::Unchanged),
                         RemoveOutcome::RemovedEmpty => {
-                            drop_branch_slot(*bitmap, bit, children, idx, account, charge)
+                            drop_branch_slot(bitmap, bit, children, idx, account, charge)
                         }
                         RemoveOutcome::SingleEntry(sole) if children.len() == 1 => {
                             Ok(RemoveOutcome::SingleEntry(sole))
                         }
                         RemoveOutcome::SingleEntry(sole) => replace_branch_slot(
-                            *bitmap,
+                            bitmap,
                             children,
                             idx,
                             HamtSlot::Entry(sole),
@@ -117,7 +133,7 @@ pub(super) fn remove_from_node(
                             charge,
                         ),
                         RemoveOutcome::Updated(new_sub) => replace_branch_slot(
-                            *bitmap,
+                            bitmap,
                             children,
                             idx,
                             HamtSlot::Sub(new_sub),
@@ -128,14 +144,12 @@ pub(super) fn remove_from_node(
                 }
             }
         }
-        HamtNode::Collision {
-            hash: node_hash,
-            entries,
-            ..
-        } => {
-            if *node_hash != hash {
+        NodeKind::Collision => {
+            let node_hash = node.collision_hash();
+            if node_hash != hash {
                 return Ok(RemoveOutcome::Unchanged);
             }
+            let entries = node.entries();
             let mut found = None;
             for (i, entry) in entries.iter().enumerate() {
                 if eq(entry.key, key)? {
@@ -152,40 +166,44 @@ pub(super) fn remove_from_node(
             if entries.len() == 2 {
                 return Ok(RemoveOutcome::SingleEntry(entries[1 - pos]));
             }
-            let built =
-                HamtNode::new_collision(*node_hash, without_index(entries, pos), account, charge)?;
+            let mut next = Vec::with_capacity(entries.len() - 1);
+            next.extend_from_slice(&entries[..pos]);
+            next.extend_from_slice(&entries[pos + 1..]);
+            let built = HamtNodeRef::new_collision(node_hash, &next, account, charge)?;
             Ok(RemoveOutcome::Updated(built))
         }
     }
 }
 
-pub(super) fn release_map_nodes(root: Option<Arc<HamtNode>>) -> u64 {
+/// Releases unreachable map nodes using a fixed inline stack buffer so dropping
+/// a map during GC sweep performs zero heap allocations in the common case.
+pub(super) fn release_map_nodes(root: Option<HamtNodeRef>) -> u64 {
     let Some(root) = root else {
         return 0;
     };
     let mut refunded = 0u64;
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if let Ok(owned) = Arc::try_unwrap(node) {
-            match owned {
-                HamtNode::Branch {
-                    children,
-                    charged_bytes,
-                    ..
-                } => {
-                    refunded += u64::from(charged_bytes);
-                    for slot in children.into_vec() {
-                        if let HamtSlot::Sub(child) = slot {
-                            stack.push(child);
-                        }
-                    }
-                }
-                HamtNode::Flat { charged_bytes, .. }
-                | HamtNode::Collision { charged_bytes, .. } => {
-                    refunded += u64::from(charged_bytes);
-                }
+    let mut inline_stack: [Option<HamtNodeRef>; 64] = [const { None }; 64];
+    inline_stack[0] = Some(root);
+    let mut inline_len = 1usize;
+    let mut overflow: Vec<HamtNodeRef> = Vec::new();
+    loop {
+        let next = if let Some(node) = overflow.pop() {
+            Some(node)
+        } else if inline_len > 0 {
+            inline_len -= 1;
+            inline_stack[inline_len].take()
+        } else {
+            None
+        };
+        let Some(node) = next else { break };
+        refunded += node.try_release_one(&mut |child| {
+            if inline_len < inline_stack.len() {
+                inline_stack[inline_len] = Some(child);
+                inline_len += 1;
+            } else {
+                overflow.push(child);
             }
-        }
+        });
     }
     refunded
 }

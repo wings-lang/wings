@@ -173,7 +173,13 @@ pub(super) unsafe fn map_call(
         let stored = heap.heap.map(reference).map_err(|_| STATUS_INVALID_ROOT)?;
         if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
             let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;
-            let entry = stored.entry_at(index).ok_or(STATUS_INVALID_ROOT)?;
+            let entry = if let Some(cached) = heap.map_iter_cached(map_encoded, index) {
+                cached
+            } else {
+                let found = stored.entry_at(index).ok_or(STATUS_INVALID_ROOT)?;
+                unsafe { heap_mut(pointer) }.set_map_iter_cache(map_encoded, index, found);
+                found
+            };
             return Ok(if operation == HEAP_MAP_KEY_AT {
                 entry.key
             } else {

@@ -55,7 +55,7 @@ impl SharedMailbox {
                                 (*prev).next.store(new_chunk, Ordering::Release);
                             }
                         }
-                        self.inner.tail.store(pos + 1, Ordering::Release);
+                        self.inner.tail.store(pos + 1, Ordering::SeqCst);
                         break Some((new_chunk, pos));
                     }
                     Err(actual) => actual,
@@ -68,7 +68,7 @@ impl SharedMailbox {
                 match self.inner.tail.compare_exchange_weak(
                     pos,
                     pos + 1,
-                    Ordering::AcqRel,
+                    Ordering::SeqCst,
                     Ordering::Acquire,
                 ) {
                     Ok(_) => {
@@ -140,14 +140,12 @@ impl SharedMailbox {
         unsafe {
             self.publish_position(chunk, pos, message);
         }
-        // Pair with `release_active_if_empty_owner`'s `SeqCst` store/load so a
-        // push cannot observe `active_or_queued == true` while the finishing
-        // owner observes the old `tail` and strands this envelope.
-        std::sync::atomic::fence(Ordering::SeqCst);
-        // Under sustained load the flag stays set; a plain load avoids an
-        // RMW on this contended line for every hot push. The swap below still
-        // publishes for the (rare) clear-and-set transition.
-        if self.inner.active_or_queued.load(Ordering::Relaxed) {
+        // Pair with `release_active_if_empty_owner`'s `SeqCst` store/load:
+        // `reserve_position` already published `tail` with `SeqCst`, so a
+        // `SeqCst` load of `active_or_queued` forms a complete Dekker pair
+        // without an extra full `fence(SeqCst)`. Under sustained load the flag
+        // stays set, avoiding an RMW on this contended line for every hot push.
+        if self.inner.active_or_queued.load(Ordering::SeqCst) {
             return Ok(true);
         }
         let was_active = self.inner.active_or_queued.swap(true, Ordering::AcqRel);
@@ -315,6 +313,9 @@ impl SharedMailbox {
         let stash = match stash_slot.as_deref_mut() {
             Some(stash) => stash,
             None => {
+                if tail - head < 4 {
+                    return;
+                }
                 let mut fresh = VecDeque::new();
                 if fresh.try_reserve_exact(limit).is_err() {
                     return;
@@ -436,6 +437,6 @@ impl SharedMailbox {
 
     #[cfg(test)]
     pub(in crate::scheduler) fn allocated_chunks(&self) -> usize {
-        self.inner.chunk_tokens.load(Ordering::Acquire)
+        self.inner.chunk_tokens.load(Ordering::Acquire) as usize
     }
 }

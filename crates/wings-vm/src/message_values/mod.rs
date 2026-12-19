@@ -203,16 +203,28 @@ pub(crate) fn validate_message_payload_with_schemas(
                     if elem_ty.is_reference() {
                         return Err("reference payload mismatch");
                     }
-                    for &v in &lists.values[start..start + length] {
-                        let ok = match elem_ty {
-                            ValueType::Int | ValueType::Float => true,
-                            ValueType::Bool => matches!(v, 0 | 1),
-                            ValueType::Unit => v == 0,
-                            ValueType::Pid => v >= 0,
-                            _ => false,
-                        };
-                        if !ok {
-                            return Err("scalar argument mismatch");
+                    let check_scalar = |v: i64| match elem_ty {
+                        ValueType::Int | ValueType::Float => true,
+                        ValueType::Bool => matches!(v, 0 | 1),
+                        ValueType::Unit => v == 0,
+                        ValueType::Pid => v >= 0,
+                        _ => false,
+                    };
+                    if let Some(shared) = lists
+                        .shared_ints
+                        .as_ref()
+                        .filter(|s| usize::from(s.arg_index) == index)
+                    {
+                        for off in 0..shared.len as usize {
+                            if !check_scalar(shared.value_at(off)) {
+                                return Err("scalar argument mismatch");
+                            }
+                        }
+                    } else {
+                        for &v in &lists.values[start..start + length] {
+                            if !check_scalar(v) {
+                                return Err("scalar argument mismatch");
+                            }
                         }
                     }
                 }
@@ -257,17 +269,6 @@ impl ListValues {
             self.overflow = Some(overflow);
             Ok(())
         }
-    }
-
-    pub(crate) fn try_push(&mut self, value: i64) -> Result<(), &'static str> {
-        self.try_reserve(1)?;
-        if let Some(overflow) = self.overflow.as_mut() {
-            overflow.push(value);
-        } else {
-            self.inline[self.len] = value;
-        }
-        self.len += 1;
-        Ok(())
     }
 
     pub(crate) fn try_extend(&mut self, values: &[i64]) -> Result<(), &'static str> {
@@ -315,10 +316,35 @@ impl std::ops::Deref for ListValues {
     }
 }
 
+/// Zero-copy shared backing for a single contiguous scalar list (`[int]` /
+/// `[float]` / `[bool]` / `[pid]`), stored as `Arc<[u8]>` (native-endian `i64`
+/// lanes) so repeated fanout sends share the exact same `Arc` and receivers
+/// import it in O(1) as a single `INT_SLICE_LAYOUT` slot.
+#[derive(Clone)]
+pub(crate) struct SharedIntList {
+    pub(crate) data: std::sync::Arc<[u8]>,
+    pub(crate) start: u32,
+    pub(crate) len: u32,
+    pub(crate) arg_index: u8,
+}
+
+impl SharedIntList {
+    #[inline]
+    pub(crate) fn value_at(&self, offset: usize) -> i64 {
+        crate::heap::decode_int_slice_at(&self.data, self.start as usize + offset)
+    }
+
+    #[inline]
+    pub(crate) fn bit(&self) -> u64 {
+        1u64 << self.arg_index
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ListPayload {
     pub mask: u64,
     pub values: ListValues,
+    pub shared_ints: Option<SharedIntList>,
     pub typed: Option<Box<TypedListPayload>>,
 }
 
@@ -331,21 +357,49 @@ impl ListPayload {
                 overflow: None,
                 len: 0,
             },
+            shared_ints: None,
             typed: None,
         };
         &EMPTY
     }
 
+    #[inline]
     pub(crate) fn len(&self) -> usize {
-        self.values.len
+        self.values.len + self.shared_ints.as_ref().map_or(0, |s| s.len as usize)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_vec(&self) -> Vec<i64> {
+        if let Some(shared) = &self.shared_ints {
+            let mut out = Vec::with_capacity(self.len());
+            out.extend_from_slice(self.values.as_slice());
+            for i in 0..shared.len as usize {
+                out.push(shared.value_at(i));
+            }
+            out
+        } else {
+            self.values.as_slice().to_vec()
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.values.len == 0 && self.typed.as_ref().is_none_or(|t| t.is_empty())
+        self.values.len == 0
+            && self.shared_ints.is_none()
+            && self.typed.as_ref().is_none_or(|t| t.is_empty())
+    }
+
+    pub(crate) fn is_single_shared_int_only(&self) -> bool {
+        self.values.len == 0
+            && self.typed.is_none()
+            && self
+                .shared_ints
+                .as_ref()
+                .is_some_and(|s| self.mask == s.bit())
     }
 
     pub(crate) fn overflow_bytes(&self) -> u64 {
-        self.values.overflow_bytes()
+        let shared = self.shared_ints.as_ref().map_or(0, |s| s.data.len() as u64);
+        self.values.overflow_bytes().saturating_add(shared)
     }
 
     pub(crate) fn max_overflow_bytes() -> u64 {
@@ -360,8 +414,25 @@ impl ListPayload {
         {
             return false;
         }
+        let shared_bit = self.shared_ints.as_ref().map_or(0, SharedIntList::bit);
+        if (shared_bit & !self.mask) != 0 {
+            return false;
+        }
+        if let Some(shared) = &self.shared_ints {
+            let total_elems = shared.data.len() / 8;
+            let start = shared.start as usize;
+            let len = shared.len as usize;
+            if shared.data.len() % 8 != 0
+                || len == 0
+                || len > MAX_LIST_ELEMENTS
+                || start.checked_add(len).is_none_or(|end| end > total_elems)
+                || self.values.len.saturating_add(len) > MAX_LIST_ELEMENTS
+            {
+                return false;
+            }
+        }
         let typed_mask = self.typed.as_ref().map_or(0, |t| t.mask());
-        if (typed_mask & !self.mask) != 0 {
+        if (typed_mask & !self.mask) != 0 || (typed_mask & shared_bit) != 0 {
             return false;
         }
         let mut cursor = 0;
@@ -371,14 +442,21 @@ impl ListPayload {
                 if typed_mask & bit != 0 {
                     continue;
                 }
+                if shared_bit & bit != 0 {
+                    let shared = self.shared_ints.as_ref().unwrap();
+                    if Self::segment(*argument) != (0, shared.len as usize) {
+                        return false;
+                    }
+                    continue;
+                }
                 let (start, length) = Self::segment(*argument);
-                if start != cursor || length > self.len() - cursor {
+                if start != cursor || length > self.values.len - cursor {
                     return false;
                 }
                 cursor += length;
             }
         }
-        cursor == self.len()
+        cursor == self.values.len
     }
 
     pub(crate) fn segment(encoded: i64) -> (usize, usize) {

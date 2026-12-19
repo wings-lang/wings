@@ -17,7 +17,7 @@ pub(super) unsafe fn root_incoming(
 impl AotHeap {
     pub(super) fn set_incoming(&mut self, index: usize, encoded: u64) -> Result<(), u32> {
         let bit = 1u64 << index;
-        if let Some(slots) = self.incoming.as_mut() {
+        if let Some(slots) = self.cold.as_deref_mut().and_then(|c| c.incoming.as_mut()) {
             slots[index] = encoded;
         } else if self.incoming_mask & !bit == 0 {
             self.single_incoming = encoded;
@@ -40,34 +40,42 @@ impl AotHeap {
         width: u8,
         saved: [u8; 8],
     ) {
-        let undos = self
+        let cold = self.ensure_cold();
+        let undos = cold
             .byte_undos
             .get_or_insert_with(|| Box::new([ByteUndo::EMPTY; MAX_BYTE_UNDOS]));
-        undos[self.byte_undo_len] = ByteUndo {
+        let idx = usize::from(cold.byte_undo_len);
+        undos[idx] = ByteUndo {
             encoded: reference.encoded(),
             offset: offset as u32,
             width,
             saved,
         };
-        self.byte_undo_len += 1;
+        cold.byte_undo_len += 1;
     }
 
     #[inline]
     pub(crate) fn commit_byte_undos(&mut self) {
-        self.byte_undo_len = 0;
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.byte_undo_len = 0;
+        }
     }
 
     pub(crate) fn rollback_byte_undos(&mut self) {
-        if self.byte_undo_len == 0 {
+        let len = self.byte_undo_len();
+        if len == 0 {
             return;
         }
-        let Some(undos) = self.byte_undos.take() else {
-            self.byte_undo_len = 0;
+        let Some(undos) = self.cold.as_deref_mut().and_then(|c| c.byte_undos.take()) else {
+            if let Some(cold) = self.cold.as_deref_mut() {
+                cold.byte_undo_len = 0;
+            }
             return;
         };
-        while self.byte_undo_len > 0 {
-            self.byte_undo_len -= 1;
-            let undo = undos[self.byte_undo_len];
+        let mut remaining = len;
+        while remaining > 0 {
+            remaining -= 1;
+            let undo = undos[remaining];
             if let Ok(reference) = self.heap.import_reference(undo.encoded) {
                 self.heap.restore_bytes_in_place(
                     reference,
@@ -77,12 +85,15 @@ impl AotHeap {
                 );
             }
         }
-        self.byte_undos = Some(undos);
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.byte_undo_len = 0;
+            cold.byte_undos = Some(undos);
+        }
     }
 
     #[inline]
     pub(super) fn valid_cached_empty_list(&self) -> Option<HeapRef> {
-        self.cached_empty_list.filter(|&reference| {
+        self.cached_empty_list_ref().filter(|&reference| {
             self.heap
                 .has_layout(reference, self.heap.layout_for_index(0))
                 .unwrap_or(false)
@@ -90,38 +101,48 @@ impl AotHeap {
     }
 
     pub(super) fn refresh_cached_handles(&mut self) {
-        self.cached_empty_list = self.valid_cached_empty_list();
-        if self.byte_undo_len == 0 {
+        let valid = self.valid_cached_empty_list();
+        self.set_cached_empty_list_ref(valid);
+        self.clear_map_iter_cache();
+        let len = self.byte_undo_len();
+        if len == 0 {
             return;
         }
-        let Some(mut undos) = self.byte_undos.take() else {
-            self.byte_undo_len = 0;
+        let Some(mut undos) = self.cold.as_deref_mut().and_then(|c| c.byte_undos.take()) else {
+            if let Some(cold) = self.cold.as_deref_mut() {
+                cold.byte_undo_len = 0;
+            }
             return;
         };
-        let mut kept = 0;
-        for idx in 0..self.byte_undo_len {
+        let mut kept = 0u8;
+        for idx in 0..len {
             let undo = undos[idx];
             let live = self
                 .heap
                 .import_reference(undo.encoded)
                 .is_ok_and(|reference| self.heap.bytes(reference).is_ok());
             if live {
-                undos[kept] = undo;
+                undos[usize::from(kept)] = undo;
                 kept += 1;
             }
         }
-        self.byte_undo_len = kept;
-        self.byte_undos = Some(undos);
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.byte_undo_len = kept;
+            cold.byte_undos = Some(undos);
+        }
     }
 
     #[inline]
     pub(crate) fn has_byte_undos_for(&self, reference: HeapRef) -> bool {
-        if self.byte_undo_len == 0 {
+        let Some(cold) = self.cold.as_deref() else {
+            return false;
+        };
+        if cold.byte_undo_len == 0 {
             return false;
         }
         let target = reference.encoded();
-        self.byte_undos.as_deref().is_some_and(|undos| {
-            undos[..self.byte_undo_len]
+        cold.byte_undos.as_deref().is_some_and(|undos| {
+            undos[..usize::from(cold.byte_undo_len)]
                 .iter()
                 .any(|undo| undo.encoded == target)
         })
@@ -129,15 +150,21 @@ impl AotHeap {
 
     pub(crate) fn release_idle_caches(&mut self) -> bool {
         let mut reclaimed = false;
-        if self.incoming_mask == 0 && self.incoming.take().is_some() {
-            self.heap
-                .account
-                .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
-            reclaimed = true;
+        if let Some(cold) = self.cold.as_deref_mut() {
+            if self.incoming_mask == 0 && cold.incoming.take().is_some() {
+                self.heap
+                    .account
+                    .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
+                reclaimed = true;
+            }
+            if cold.byte_undo_len == 0 && cold.byte_undos.take().is_some() {
+                reclaimed = true;
+            }
+            if cold.map_iter.take().is_some() {
+                reclaimed = true;
+            }
         }
-        if self.byte_undo_len == 0 && self.byte_undos.take().is_some() {
-            reclaimed = true;
-        }
+        self.prune_cold_if_empty();
         if self.heap.has_spare_buffers() || self.heap.has_spare_overflow() {
             self.heap.drop_spare_buffer();
             reclaimed = true;
@@ -158,14 +185,16 @@ impl AotHeap {
         }
         self.heap.clear_hibernate_needed();
         let mut reclaimed = false;
-        let live_floor = usize::from(self.committed.is_some());
+        let mut committed = self.committed_ref();
+        let live_floor = usize::from(committed.is_some());
         if self.heap.stats().allocated > live_floor || self.heap.is_expanded() {
-            self.roots.try_replace(&[self.committed])?;
+            self.roots.try_replace(&[committed])?;
             let collect_result = self.heap.collect(&self.roots);
             self.roots.replace(&[]);
             let stats = collect_result?;
-            if self.heap.compact_for_shrink(&mut self.committed) {
-                self.cached_empty_list = None;
+            if self.heap.compact_for_shrink(&mut committed) {
+                self.set_committed_ref(committed);
+                self.cached_empty_list = 0;
                 reclaimed = true;
             }
             self.refresh_cached_handles();
@@ -175,15 +204,23 @@ impl AotHeap {
             reclaimed |= self.heap.shrink_idle()?;
             self.heap.drop_worklist();
         }
-        if self.release_idle_caches() {
+        if self.release_idle_caches_full() {
             reclaimed = true;
         }
         Ok(reclaimed)
     }
 
+    fn release_idle_caches_full(&mut self) -> bool {
+        let mut reclaimed = self.release_idle_caches();
+        if self.heap.drop_spare_buffer_full() {
+            reclaimed = true;
+        }
+        reclaimed
+    }
+
     #[inline]
     pub(crate) fn committed_encoded(&self) -> Option<i64> {
-        self.committed.map(|r| r.encoded() as i64)
+        (self.committed != 0).then_some(self.committed as i64)
     }
 
     #[inline]
@@ -191,15 +228,26 @@ impl AotHeap {
         if self.incoming_mask != 0 || !self.roots.is_empty() {
             return false;
         }
-        if let Some(committed) = self.committed {
+        if let Some(committed) = self.committed_ref() {
             self.heap.sweep_except_sole_leaf(committed);
             self.refresh_cached_handles();
         }
         if self.heap.needs_hibernation() {
-            self.hibernate().unwrap_or(false)
-        } else if self.incoming.is_some()
-            || (self.byte_undo_len == 0 && self.byte_undos.is_some())
-            || self.heap.has_spare_buffers()
+            // Avoid grow(8->16) / hibernate(16->8) thrashing on active actors
+            // whose live state already fills >= 75% of the minimum slot floor
+            // (e.g. a 7-field `$State` in an 8-slot floor): growing by 1 step
+            // to 16 is the steady working size, not a transient burst.
+            if self.heap.should_defer_small_hibernation() {
+                self.heap.clear_hibernate_needed();
+                self.release_idle_caches()
+            } else {
+                self.hibernate().unwrap_or(false)
+            }
+        } else if self.cold.as_deref().is_some_and(|c| {
+            c.incoming.is_some()
+                || (c.byte_undo_len == 0 && c.byte_undos.is_some())
+                || c.map_iter.is_some()
+        }) || self.heap.has_spare_buffers()
             || self.heap.has_spare_overflow()
             || self.heap.has_worklist()
             || self.roots.is_expanded()
@@ -234,7 +282,7 @@ mod tests {
             .unwrap();
         heap.set_incoming(63, second.encoded()).unwrap();
         heap.set_incoming(63, first.encoded()).unwrap();
-        assert!(heap.incoming.is_none());
+        assert!(heap.cold.is_none());
         assert_eq!(
             heap.set_incoming(1, second.encoded()),
             Err(STATUS_HEAP_EXHAUSTED)

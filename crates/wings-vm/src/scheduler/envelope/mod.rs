@@ -1,6 +1,6 @@
 mod payload;
-pub(crate) use payload::EnvelopePayload;
 pub(super) use payload::box_envelope_payload;
+pub(crate) use payload::{BoxedEnvelopePayload, SingleSharedBytes};
 
 use super::*;
 use crate::RequestOutcome;
@@ -17,9 +17,9 @@ pub(crate) struct Envelope {
     // raw pointer of a heap-allocated `Box<[i64]>` of length `arg_len`.
     args: [i64; INLINE_ENVELOPE_ARGS],
     pub(super) max_steps: u64,
-    // List/byte payloads stay boxed behind `None` for scalar messages so the
-    // envelope copies at claim, restore, and batch-pop time stay small.
-    pub(super) payload: Option<Box<EnvelopePayload>>,
+    // List/byte payloads stay behind an 8-byte tagged pointer (`None` for scalar
+    // messages) so envelope copies at claim, restore, and batch-pop stay small.
+    pub(super) payload: Option<BoxedEnvelopePayload>,
     pub(super) reply: Reply,
     charge_bytes: u32,
     pub(super) handler: u16,
@@ -40,7 +40,7 @@ impl Envelope {
         fast_eligible: bool,
         arguments: &[i64],
         max_steps: u64,
-        payload: Option<Box<EnvelopePayload>>,
+        payload: Option<BoxedEnvelopePayload>,
         reply: Reply,
         charge_bytes: u32,
         charge_msg: bool,
@@ -97,7 +97,9 @@ impl Envelope {
     }
 
     #[inline]
-    pub(crate) fn arguments_and_payload_mut(&mut self) -> (&[i64], Option<&mut EnvelopePayload>) {
+    pub(crate) fn arguments_and_payload_mut(
+        &mut self,
+    ) -> (&[i64], Option<&mut BoxedEnvelopePayload>) {
         let len = usize::from(self.arg_len);
         let args = if len <= INLINE_ENVELOPE_ARGS {
             &self.args[..len]
@@ -105,7 +107,7 @@ impl Envelope {
             let ptr = self.args[0] as usize as *const i64;
             unsafe { std::slice::from_raw_parts(ptr, len) }
         };
-        (args, self.payload.as_deref_mut())
+        (args, self.payload.as_mut())
     }
 
     #[inline]
@@ -156,16 +158,16 @@ impl Envelope {
     #[inline]
     pub(crate) fn lists(&self) -> &ListPayload {
         self.payload
-            .as_deref()
-            .map_or(ListPayload::empty_ref(), EnvelopePayload::lists)
+            .as_ref()
+            .map_or(ListPayload::empty_ref(), BoxedEnvelopePayload::lists)
     }
 
     #[cfg(test)]
     #[inline]
     pub(crate) fn bytes(&self) -> &BytePayload {
         self.payload
-            .as_deref()
-            .and_then(EnvelopePayload::bytes_ref)
+            .as_ref()
+            .and_then(BoxedEnvelopePayload::bytes_ref)
             .unwrap_or(BytePayload::empty_ref())
     }
 }

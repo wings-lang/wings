@@ -125,7 +125,7 @@ impl Worker {
             if !had_local
                 && self.hot
                 && shared.run_queues.is_empty(index)
-                && (mask & watch) == 0
+                && (mask & WAKE_GLOBAL_BIT) == 0
                 && ((mask & !watch) == 0 || !shared.run_queues.has_stealable(index))
                 && !shared.has_stealable_suspended()
                 && !timer_due

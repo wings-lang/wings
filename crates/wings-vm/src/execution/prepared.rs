@@ -1,88 +1,52 @@
+use super::direct::{direct_inline_effect, direct_unexpected_slow};
 use super::fibers::{
     FiberCommand, FiberEvent, FiberStart, PreparedDirect, PreparedFiber, ReusableControl,
 };
 use super::*;
 
-pub(super) static DIRECT_NEVER_YIELD: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-
-pub(super) unsafe extern "C" fn direct_unexpected_slow(context: *mut ScalarContext) -> u32 {
-    let context = unsafe { &mut *context };
-    if (unsafe { &*context.control }.load(Ordering::Acquire) & wings_abi::CONTROL_CANCELLED) != 0 {
-        return STATUS_CANCELLED;
-    }
-    if context.remaining_steps == 0 {
-        return wings_abi::STATUS_BUDGET_EXHAUSTED;
-    }
-    wings_abi::STATUS_INVALID_CONTROL
-}
-
-unsafe extern "C" fn direct_inline_effect(
-    context: *mut ScalarContext,
-    request: *const wings_abi::EffectRequest,
-    output: *mut i64,
-) -> u32 {
-    let context = unsafe { &mut *context };
-    let target_ptr = context.data.cast::<crate::scheduler::EffectSendTarget>();
-    if target_ptr.is_null() || request.is_null() || output.is_null() {
-        return wings_abi::STATUS_INVALID_CONTROL;
-    }
-    let target = unsafe { &*target_ptr };
-    let request = unsafe { &*request };
-    unsafe { target.try_effect(context, request, output, context.remaining_steps, true) }
-        .unwrap_or(wings_abi::STATUS_INVALID_CONTROL)
-}
-
-pub(crate) struct DirectBatchContext {
-    context: ScalarContext,
-    initialized: bool,
-}
-
-impl DirectBatchContext {
-    #[inline]
-    pub(crate) fn new() -> Self {
-        Self {
-            context: ScalarContext {
-                control: &DIRECT_NEVER_YIELD,
-                remaining_steps: 0,
-                slice_remaining: 0,
-                slow_path: Some(direct_unexpected_slow),
-                data: std::ptr::null_mut(),
-                stack_limit: 0,
-                roots: std::ptr::null(),
-                heap_call: None,
-                heap_data: std::ptr::null_mut(),
-                heap_slots: std::ptr::null_mut(),
-                heap_free_bits: std::ptr::null_mut(),
-                heap_capacity: 0,
-                heap_free_hint: 0,
-                heap_inline_allocs: 0,
-                _heap_pad: 0,
-                heap_empty_list: 0,
-                effect_call: None,
-                output: ScalarOutput::default(),
-            },
-            initialized: false,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn invalidate(&mut self) {
-        self.initialized = false;
-    }
-}
-
 impl PreparedDirect {
-    pub(crate) fn release(mut self, _fibers: &mut WorkerFibers) {
+    #[inline]
+    pub(crate) fn release(mut self, fibers: &mut WorkerFibers, process_account: &ResourceAccount) {
+        if let Some((tenant_charge, bytes)) = self.fast_borrowed.take() {
+            process_account.sub_bytes_local(bytes);
+            if fibers.direct_parked.is_none() {
+                fibers.direct_parked = Some(tenant_charge);
+            }
+            return;
+        }
         if let Some((pool, lease)) = self.stack_lease.take() {
-            pool.release_direct_stack_charge(lease);
+            match lease {
+                crate::stack_pool::DirectStackLease::Borrowed {
+                    tenant_charge,
+                    process,
+                    bytes,
+                } if fibers.direct_parked.is_none() => {
+                    process.sub_bytes_local(bytes);
+                    pool.release_direct_active_only();
+                    fibers.direct_parked = Some(tenant_charge);
+                }
+                crate::stack_pool::DirectStackLease::Cold(mut charge) => {
+                    if fibers.direct_parked.is_none() && pool.try_transfer_to_tenant(&mut charge) {
+                        pool.release_direct_active_only();
+                        fibers.direct_parked = Some(charge);
+                    } else {
+                        pool.release_direct_stack_charge(
+                            crate::stack_pool::DirectStackLease::Cold(charge),
+                        );
+                    }
+                }
+                other => pool.release_direct_stack_charge(other),
+            }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run(
+    pub(crate) fn run_parts(
         &self,
-        mut process: ScalarProcess,
+        module: &ScalarModule,
+        state: &mut i64,
+        failed: &mut bool,
+        heap: &mut Option<Box<AotHeap>>,
         handler: usize,
         arguments: &[i64],
         max_steps: u64,
@@ -90,19 +54,8 @@ impl PreparedDirect {
         cancellation: &crate::control_flag::FlagWord,
         inline: Option<&crate::scheduler::EffectSendTarget>,
         batch_ctx: &mut DirectBatchContext,
-    ) -> (
-        ScalarProcess,
-        ExecutionSnapshot,
-        Result<ExecutionStatus, String>,
-    ) {
-        if let Some(direct_entry) = process
-            .module
-            .inner
-            .direct_entries
-            .get(handler)
-            .copied()
-            .flatten()
-        {
+    ) -> (ExecutionSnapshot, Result<ExecutionStatus, String>) {
+        if let Some(direct_entry) = module.inner.direct_entries.get(handler).copied().flatten() {
             let initial_budget = max_steps.min(slice_steps);
             let mut io = wings_abi::DirectScalarIo {
                 output: ScalarOutput::default(),
@@ -112,7 +65,7 @@ impl PreparedDirect {
             let status = unsafe {
                 wings_abi::call_direct_scalar_entry(
                     direct_entry,
-                    process.state,
+                    *state,
                     arguments,
                     cancellation.as_atomic(),
                     &mut io,
@@ -120,7 +73,9 @@ impl PreparedDirect {
             };
             let remaining_steps =
                 max_steps.saturating_sub(initial_budget.saturating_sub(io.budget));
-            let result = process.finish_invocation(handler, status, io.output, None, None, None);
+            let result = crate::finish_invocation_parts(
+                module, state, failed, heap, handler, status, io.output, None, None, None,
+            );
             let snapshot = ExecutionSnapshot {
                 phase: if result.is_ok() {
                     ExecutionPhase::Complete
@@ -139,22 +94,20 @@ impl PreparedDirect {
                 remaining_steps,
                 heap: None,
             };
-            return (process, snapshot, result);
+            return (snapshot, result);
         }
-        let old_state = process.state;
+        let old_state = *state;
         let ctx = &mut batch_ctx.context;
         if !batch_ctx.initialized {
             ctx.control = cancellation.as_atomic();
             ctx.slow_path = Some(direct_unexpected_slow);
             ctx.stack_limit = self.native_stack_limit;
-            ctx.heap_call = process
-                .heap
+            ctx.heap_call = heap
                 .as_ref()
                 .map(|_| crate::aot_heap::heap_call as wings_abi::HeapCall);
-            ctx.heap_data = process
-                .heap
+            ctx.heap_data = heap
                 .as_deref_mut()
-                .map_or(std::ptr::null_mut(), |heap| std::ptr::from_mut(heap).cast());
+                .map_or(std::ptr::null_mut(), |h| std::ptr::from_mut(h).cast());
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
             batch_ctx.initialized = true;
         }
@@ -166,7 +119,7 @@ impl PreparedDirect {
         });
         ctx.effect_call = inline.map(|_| direct_inline_effect as wings_abi::EffectCall);
         ctx.output = ScalarOutput::default();
-        let entry = process.module.inner.entries[handler];
+        let entry = module.inner.entries[handler];
         let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, arguments, ctx) };
         let output = ctx.output;
         if ctx.heap_inline_allocs != 0 {
@@ -178,8 +131,10 @@ impl PreparedDirect {
             wings_abi::STATUS_INVALID_ROOT
         };
         let remaining_steps = ctx.remaining_steps;
-        let result = process.finish_invocation(handler, status, output, None, None, None);
-        if output.state != old_state && process.heap.is_some() {
+        let result = crate::finish_invocation_parts(
+            module, state, failed, heap, handler, status, output, None, None, None,
+        );
+        if output.state != old_state && heap.is_some() {
             // Non-FBIP state replacement may have recycled a sole leaf slot;
             // re-sync `heap_free_hint` / table pointers for the next batch step.
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
@@ -199,7 +154,7 @@ impl PreparedDirect {
             remaining_steps,
             heap: None,
         };
-        (process, snapshot, result)
+        (snapshot, result)
     }
 }
 
@@ -211,7 +166,7 @@ impl PreparedFiber {
         mut process: ScalarProcess,
         handler: usize,
         arguments: &[i64],
-        payload: Option<Box<crate::scheduler::EnvelopePayload>>,
+        payload: Option<crate::scheduler::BoxedEnvelopePayload>,
         max_steps: u64,
         cancellation: &CancellationToken,
         inline: Option<crate::scheduler::EffectSendTarget>,
@@ -219,7 +174,7 @@ impl PreparedFiber {
         ScalarTask,
         (
             ScalarProcess,
-            Option<Box<crate::scheduler::EnvelopePayload>>,
+            Option<crate::scheduler::BoxedEnvelopePayload>,
             String,
         ),
     > {
@@ -284,7 +239,7 @@ impl PreparedFiber {
         mut process: ScalarProcess,
         handler: usize,
         arguments: &[i64],
-        payload: Option<Box<crate::scheduler::EnvelopePayload>>,
+        payload: Option<crate::scheduler::BoxedEnvelopePayload>,
         max_steps: u64,
         slice_steps: u64,
         cancellation: &CancellationToken,
@@ -499,22 +454,40 @@ pub(super) fn new_reusable_coroutine(
                 output: ScalarOutput::default(),
             };
             let imported = if let Some(payload) = start.payload.take() {
-                let param_types = start.module.as_ref().map(|m| {
-                    m.manifest().handlers[start.handler_index]
-                        .parameters
-                        .as_slice()
-                });
-                let empty_bytes = BytePayload::default();
-                let lists_ref = payload.lists();
-                let bytes_ref = payload.bytes_ref().unwrap_or(&empty_bytes);
-                let res = unsafe {
-                    crate::aot_heap::import_arguments_typed(
-                        &mut context,
-                        &mut arguments[..start.argument_count],
-                        lists_ref,
-                        bytes_ref,
-                        param_types,
-                    )
+                let res = if let Some(single) = payload.single_shared() {
+                    unsafe {
+                        crate::aot_heap::import_single_shared_bytes(
+                            &mut context,
+                            &mut arguments[..start.argument_count],
+                            single,
+                        )
+                    }
+                } else if let Some(shared_ints) = payload.single_shared_ints() {
+                    unsafe {
+                        crate::aot_heap::import_single_shared_int_list(
+                            &mut context,
+                            &mut arguments[..start.argument_count],
+                            shared_ints,
+                        )
+                    }
+                } else {
+                    let param_types = start.module.as_ref().map(|m| {
+                        m.manifest().handlers[start.handler_index]
+                            .parameters
+                            .as_slice()
+                    });
+                    let empty_bytes = BytePayload::default();
+                    let lists_ref = payload.lists();
+                    let bytes_ref = payload.bytes_ref().unwrap_or(&empty_bytes);
+                    unsafe {
+                        crate::aot_heap::import_arguments_typed(
+                            &mut context,
+                            &mut arguments[..start.argument_count],
+                            lists_ref,
+                            bytes_ref,
+                            param_types,
+                        )
+                    }
                 };
                 drop(payload);
                 drop(start.module.take());

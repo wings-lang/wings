@@ -175,7 +175,7 @@ impl EffectSendTarget {
         let is_cross = request.operation == wings_abi::EFFECT_REQUEST_ACTOR;
         let (status, cap) = self.shared.execute_request_fast(
             Some(self.worker_index),
-            self.mailbox.inner.pid,
+            self.mailbox.inner.pid(),
             &self.mailbox,
             is_cross,
             request.target,
@@ -211,7 +211,7 @@ impl EffectSendTarget {
         match self
             .shared
             .requests
-            .cancel_for_fast_delivery(self.mailbox.inner.pid, request.target)
+            .cancel_for_fast_delivery(self.mailbox.inner.pid(), request.target)
         {
             Ok(maybe_item) => {
                 if let Some(item) = maybe_item {

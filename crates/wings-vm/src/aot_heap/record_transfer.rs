@@ -66,19 +66,36 @@ pub(crate) unsafe fn export_record_reply(
         }
         let start = lists.len();
         let mut current = references[index] as i64;
+        let mut scratch = [0i64; crate::message_values::MAX_LIST_ELEMENTS];
+        let mut scratch_len = 0usize;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
             let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            if let Some(copied) = heap
+                .list_int_slice_copy(current, &mut scratch[scratch_len..])
+                .map_err(|_| STATUS_REPLY_REJECTED)?
+            {
+                if start + scratch_len + copied > crate::message_values::MAX_LIST_ELEMENTS {
+                    return Err(STATUS_REPLY_REJECTED);
+                }
+                scratch_len += copied;
+                break;
+            }
             let Some((value, tail)) = heap.list_node(current)? else {
                 break;
             };
-            lists
-                .values
-                .try_push(value)
-                .map_err(|_| STATUS_REPLY_REJECTED)?;
+            if start + scratch_len >= crate::message_values::MAX_LIST_ELEMENTS {
+                return Err(STATUS_REPLY_REJECTED);
+            }
+            scratch[scratch_len] = value;
+            scratch_len += 1;
             current = tail;
         }
-        arguments[index] = ListPayload::encode(start, lists.len() - start);
+        lists
+            .values
+            .try_extend(&scratch[..scratch_len])
+            .map_err(|_| STATUS_REPLY_REJECTED)?;
+        arguments[index] = ListPayload::encode(start, scratch_len);
     }
     if !typed_entries.is_empty() {
         let typed = crate::message_values::TypedListPayload::from_entries(&account, typed_entries)
@@ -146,7 +163,7 @@ fn collect_record_fields(
     let record = records
         .get(usize::from(schema))
         .ok_or(STATUS_INVALID_ROOT)?;
-    heap.named
+    heap.named_layouts()
         .get(usize::from(schema))
         .filter(|layout| layout.count == record.fields.len())
         .ok_or(STATUS_INVALID_ROOT)?;

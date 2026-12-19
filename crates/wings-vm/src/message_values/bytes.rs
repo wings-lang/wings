@@ -370,6 +370,61 @@ impl BytePayload {
         self.charge.take()
     }
 
+    pub(crate) fn from_single_shared_raw(
+        mask: u64,
+        string_mask: u64,
+        shared_mask: u64,
+        shared: Arc<[u8]>,
+        char_len: Option<u32>,
+        charge: Option<Reservation>,
+    ) -> Self {
+        Self {
+            mask,
+            string_mask,
+            shared_mask,
+            validated_utf8_mask: string_mask,
+            data: Vec::new(),
+            shared: Some(shared),
+            char_len,
+            shared_segments: None,
+            charge,
+            reply: None,
+            record_reply: None,
+            completion: false,
+            context_offset: 0,
+            context: None,
+        }
+    }
+
+    pub(crate) fn is_single_shared_only(&self) -> bool {
+        !self.completion
+            && self.data.is_empty()
+            && self.shared.is_some()
+            && self.shared_segments.is_none()
+            && self.reply.is_none()
+            && self.record_reply.is_none()
+            && self.context.is_none()
+    }
+
+    #[allow(clippy::result_large_err, clippy::type_complexity)]
+    pub(crate) fn into_single_shared(
+        mut self,
+    ) -> Result<(u64, u64, u64, Arc<[u8]>, Option<u32>, Option<Reservation>), Self> {
+        if !self.is_single_shared_only() {
+            return Err(self);
+        }
+        let shared = self.shared.take().expect("single shared checked");
+        let charge = self.charge.take();
+        Ok((
+            self.mask,
+            self.string_mask,
+            self.shared_mask,
+            shared,
+            self.char_len,
+            charge,
+        ))
+    }
+
     pub(crate) fn is_trivially_empty(&self) -> bool {
         self.mask == 0
             && self.string_mask == 0

@@ -95,7 +95,7 @@ fn poisoned_gate_recovers_without_losing_admission_or_ticket_cleanup() {
     let tenant = vm.tenant(limit).unwrap();
     let process = tenant.process(limit).unwrap();
     let mut ticket = process.reserve(limit).unwrap();
-    let gate = vm.node.gate.clone();
+    let gate = vm.gate().clone();
     assert!(
         std::thread::spawn(move || {
             let _guard = gate.lock().unwrap();
@@ -121,7 +121,7 @@ fn independent_vm_admission_does_not_share_a_gate() {
     };
     let first = ResourceAccount::vm(limit);
     let second = ResourceAccount::vm(limit);
-    let _guard = first.node.gate.lock().unwrap();
+    let _guard = first.gate().lock().unwrap();
     let ticket = std::thread::spawn(move || second.reserve(limit).unwrap())
         .join()
         .unwrap();
@@ -163,7 +163,7 @@ fn accounted_root_requires_its_bootstrap_budget_and_keeps_it_without_self_reserv
     }
     let vm = ResourceAccount::vm_accounted(bootstrap).unwrap();
     let root = Arc::downgrade(&vm.node);
-    let gate = Arc::downgrade(&vm.node.gate);
+    let gate = Arc::downgrade(vm.gate());
     let clone = vm.clone();
     assert_eq!(clone.used(), bootstrap);
     assert!(vm.reserve(bytes(1)).is_err());
@@ -236,7 +236,7 @@ fn accounted_root_and_gate_survive_only_until_the_last_cross_thread_child_ticket
     let before = bytes(bootstrap + tenant_node_bytes() + node_bytes() + 7);
     let vm = ResourceAccount::vm_accounted(before).unwrap();
     let root = Arc::downgrade(&vm.node);
-    let gate = Arc::downgrade(&vm.node.gate);
+    let gate = Arc::downgrade(vm.gate());
     let tenant = vm.tenant(bytes(1024)).unwrap();
     let process = tenant.process(bytes(7)).unwrap();
     let ticket = process.reserve(bytes(7)).unwrap();
@@ -433,7 +433,7 @@ fn refund_only_shards_return_full_batches_without_mixing_dimensions() {
         .unwrap();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let shard = &tenant.node.credits.as_ref().unwrap()[thread_credit_shard()];
+            let shard = &tenant.credits().unwrap()[thread_credit_shard()];
             process.refund_packed_all(CREDIT_MAX_BYTES, CREDIT_MAX_MESSAGES, CREDIT_MAX_REQUESTS);
             assert_eq!(
                 shard.0.load(Ordering::Relaxed),

@@ -10,86 +10,96 @@ use super::*;
 /// encountering an old-generation slot.
 pub(super) struct Nursery {
     old_bits: FreeBits,
-    minor_collections: u64,
 }
+
+const _: () = assert!(std::mem::size_of::<Nursery>() == 8);
 
 impl Nursery {
     pub(super) fn new(capacity: usize) -> Result<Self, String> {
         Ok(Self {
             old_bits: FreeBits::new_zeroed(capacity)?,
-            minor_collections: 0,
         })
     }
 
-    pub(super) fn prepare_grow(&self, new_cap: usize) -> Result<FreeBits, String> {
-        let mut next = FreeBits::new_zeroed(new_cap)?;
-        let src = self.old_bits.as_slice();
-        next.as_mut_slice()[..src.len()].copy_from_slice(src);
-        Ok(next)
+    #[inline]
+    pub(super) fn release(&mut self, capacity: usize) {
+        self.old_bits.release(capacity);
     }
 
-    pub(super) fn prepare_shrink(&self, target_cap: usize) -> Result<FreeBits, String> {
-        let mut next = FreeBits::new_zeroed(target_cap)?;
-        let words = target_cap.div_ceil(64);
-        let dst = next.as_mut_slice();
-        dst.copy_from_slice(&self.old_bits.as_slice()[..words]);
-        let tail_bits = target_cap & 63;
-        if tail_bits != 0 {
-            dst[words - 1] &= (1u64 << tail_bits) - 1;
+    pub(super) fn prepare_grow(&self, old_cap: usize, new_cap: usize) -> Result<FreeBits, String> {
+        let mut next = FreeBits::new_zeroed(new_cap)?;
+        {
+            let src = self.old_bits.as_slice(old_cap);
+            next.as_mut_slice(new_cap)[..src.len()].copy_from_slice(src);
         }
         Ok(next)
     }
 
-    pub(super) fn replace_bits(&mut self, bits: FreeBits) {
+    pub(super) fn prepare_shrink(
+        &self,
+        old_cap: usize,
+        target_cap: usize,
+    ) -> Result<FreeBits, String> {
+        let mut next = FreeBits::new_zeroed(target_cap)?;
+        {
+            let words = target_cap.div_ceil(64);
+            let dst = next.as_mut_slice(target_cap);
+            dst.copy_from_slice(&self.old_bits.as_slice(old_cap)[..words]);
+            let tail_bits = target_cap & 63;
+            if tail_bits != 0 {
+                dst[words - 1] &= (1u64 << tail_bits) - 1;
+            }
+        }
+        Ok(next)
+    }
+
+    pub(super) fn replace_bits(&mut self, old_cap: usize, bits: FreeBits) {
+        self.old_bits.release(old_cap);
         self.old_bits = bits;
     }
 
     #[inline]
-    pub(super) fn is_old(&self, slot: usize) -> bool {
+    pub(super) fn is_old(&self, cap: usize, slot: usize) -> bool {
         let word = slot >> 6;
         let bit = 1u64 << (slot & 63);
-        (self.old_bits.as_slice()[word] & bit) != 0
+        (self.old_bits.as_slice(cap)[word] & bit) != 0
     }
 
     #[inline]
-    pub(super) fn word(&self, word_index: usize) -> u64 {
-        self.old_bits.as_slice()[word_index]
+    pub(super) fn word(&self, cap: usize, word_index: usize) -> u64 {
+        self.old_bits.as_slice(cap)[word_index]
     }
 
     #[inline]
-    pub(super) fn promote_word(&mut self, word_index: usize, mask: u64) {
-        self.old_bits.as_mut_slice()[word_index] |= mask;
+    pub(super) fn promote_word(&mut self, cap: usize, word_index: usize, mask: u64) {
+        self.old_bits.as_mut_slice(cap)[word_index] |= mask;
     }
 
     #[inline]
-    pub(super) fn clear_old(&mut self, word_index: usize, bit: usize) {
-        self.old_bits.as_mut_slice()[word_index] &= !(1u64 << bit);
-    }
-
-    #[inline]
-    pub(super) fn record_minor(&mut self) {
-        self.minor_collections = self.minor_collections.saturating_add(1);
+    pub(super) fn clear_old(&mut self, cap: usize, word_index: usize, bit: usize) {
+        self.old_bits.as_mut_slice(cap)[word_index] &= !(1u64 << bit);
     }
 }
 
 impl RecordHeap {
     #[inline]
     pub fn minor_collections(&self) -> u64 {
-        self.nursery.minor_collections
+        u64::from(self.minor_collections)
     }
 
     pub fn young_count(&self) -> usize {
+        let cap = self.slots.len();
         let mut count = 0usize;
-        for (word_index, &free_word) in self.free_bits.as_slice().iter().enumerate() {
+        for (word_index, &free_word) in self.free_bits.as_slice(cap).iter().enumerate() {
             let base = word_index * 64;
-            let len = self.slots.len().saturating_sub(base).min(64);
+            let len = cap.saturating_sub(base).min(64);
             let valid_mask = if len == 64 {
                 u64::MAX
             } else {
                 (1u64 << len) - 1
             };
             let occupied = (!free_word) & valid_mask;
-            let young = occupied & !self.nursery.word(word_index);
+            let young = occupied & !self.nursery.word(cap, word_index);
             count += young.count_ones() as usize;
         }
         count
@@ -97,15 +107,16 @@ impl RecordHeap {
 
     #[inline]
     pub fn has_young(&self) -> bool {
-        for (word_index, &free_word) in self.free_bits.as_slice().iter().enumerate() {
+        let cap = self.slots.len();
+        for (word_index, &free_word) in self.free_bits.as_slice(cap).iter().enumerate() {
             let base = word_index * 64;
-            let len = self.slots.len().saturating_sub(base).min(64);
+            let len = cap.saturating_sub(base).min(64);
             let valid_mask = if len == 64 {
                 u64::MAX
             } else {
                 (1u64 << len) - 1
             };
-            if ((!free_word) & valid_mask & !self.nursery.word(word_index)) != 0 {
+            if ((!free_word) & valid_mask & !self.nursery.word(cap, word_index)) != 0 {
                 return true;
             }
         }
@@ -130,20 +141,32 @@ impl RecordHeap {
         if roots.heap != self.identity {
             return Err("shadow roots belong to a different heap".into());
         }
-        for &encoded in &roots.slots[..roots.count] {
+        self.collect_minor_slice(roots.active_slice(), recycle_len, recycled)
+    }
+
+    pub(crate) fn collect_minor_slice(
+        &mut self,
+        active_roots: &[u64],
+        recycle_len: usize,
+        recycled: &mut Option<ByteBuffer>,
+    ) -> Result<CollectionStats, String> {
+        let root_count = active_roots.len();
+        for &encoded in active_roots {
             if encoded != 0 {
                 self.import_reference(encoded)?;
             }
         }
-        let before = self.allocated;
+        let before = usize::from(self.allocated);
         if recycled.is_none() && recycle_len != 0 {
-            if let Some(pos) = self.spare_buffers.iter().position(|spare| {
-                spare.is_owned_with_capacity(recycle_len)
-                    && u64::from(spare.charged_bytes) == recycle_len as u64
-            }) {
-                let mut spare = self.spare_buffers.swap_remove(pos);
-                spare.clear_if_owned();
-                *recycled = Some(spare.into_byte_buffer(self.identity, &self.account));
+            if let Some(spares) = self.spare_buffers.as_deref_mut() {
+                if let Some(pos) = spares.iter().position(|spare| {
+                    spare.is_owned_with_capacity(recycle_len)
+                        && u64::from(spare.charged_bytes) == recycle_len as u64
+                }) {
+                    let mut spare = spares.swap_remove(pos);
+                    spare.clear_if_owned();
+                    *recycled = Some(spare.into_byte_buffer(self.identity, &self.account));
+                }
             }
         }
         // Secure the worklist before draining spare buffers, for the same
@@ -152,7 +175,7 @@ impl RecordHeap {
         // allocation failure) must not throw away recycled spare buffers for
         // a collection that never ran.
         if !self.has_young() {
-            self.nursery.record_minor();
+            self.minor_collections = self.minor_collections.saturating_add(1);
             return Ok(CollectionStats {
                 before,
                 retained: before,
@@ -161,41 +184,60 @@ impl RecordHeap {
         }
 
         let cap = self.slots.len();
-        if roots.count > 0 && self.worklist.as_ref().is_none_or(|w| w.len() < cap) {
-            if let Ok(worklist) = allocate_array(cap, 0u16) {
-                self.worklist = Some(worklist);
-            } else {
-                return Ok(CollectionStats {
-                    before,
-                    retained: before,
-                    reclaimed: 0,
-                });
+        let mut inline_worklist = [0u16; INLINE_WORKLIST_CAP];
+        let wl_ptr = if cap <= INLINE_WORKLIST_CAP {
+            inline_worklist.as_mut_ptr()
+        } else {
+            if root_count > 0 && self.worklist.is_none() {
+                if let Ok(worklist) = allocate_array(cap, 0u16) {
+                    let ptr = Box::into_raw(worklist) as *mut u16;
+                    self.worklist = std::ptr::NonNull::new(ptr);
+                } else {
+                    return Ok(CollectionStats {
+                        before,
+                        retained: before,
+                        reclaimed: 0,
+                    });
+                }
             }
-        }
+            self.worklist
+                .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
+        };
 
-        let mut spare_bytes = 0u64;
-        for spare in self.spare_buffers.drain(..) {
-            spare_bytes += u64::from(spare.charged_bytes);
+        if let Some(spares) = self.spare_buffers.as_deref_mut() {
+            let mut spare_bytes = 0u64;
+            for spare in spares.drain(..) {
+                spare_bytes += u64::from(spare.charged_bytes);
+            }
+            self.account.refund_bytes(spare_bytes);
         }
-        self.account.refund_bytes(spare_bytes);
 
         let mut mark_bits = [0u64; MARK_BITMAP_WORDS];
         let mut pending = 0usize;
 
-        for &encoded in &roots.slots[..roots.count] {
+        for &encoded in active_roots {
             if encoded != 0 {
                 let index = encoded as u32 as usize;
-                if !self.nursery.is_old(index) {
-                    self.mark(index, &mut mark_bits, &mut pending);
+                if !self.nursery.is_old(cap, index) {
+                    self.mark(index, &mut mark_bits, &mut pending, wl_ptr);
                 }
             }
         }
 
         while pending > 0 {
             pending -= 1;
-            let slot_index = usize::from(self.worklist.as_deref().expect("gc worklist")[pending]);
+            let slot_index = usize::from(unsafe { *wl_ptr.add(pending) });
             let slot = &self.slots[slot_index];
             if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
+                continue;
+            }
+            if slot.layout == INT_SLICE_LAYOUT {
+                if slot.extra.is_none() {
+                    let target = self.decode_reference(slot.inline_fields[0]).slot as usize;
+                    if !self.nursery.is_old(cap, target) {
+                        self.mark(target, &mut mark_bits, &mut pending, wl_ptr);
+                    }
+                }
                 continue;
             }
             if slot.layout == MAP_LAYOUT {
@@ -209,6 +251,7 @@ impl RecordHeap {
                             true,
                             &mut mark_bits,
                             &mut pending,
+                            wl_ptr,
                         );
                         if !more {
                             break;
@@ -218,28 +261,28 @@ impl RecordHeap {
                 }
                 continue;
             }
-            self.trace_record_refs(slot_index, true, &mut mark_bits, &mut pending);
+            self.trace_record_refs(slot_index, true, &mut mark_bits, &mut pending, wl_ptr);
         }
 
         let mut reclaimed = 0usize;
         let mut reclaimed_bytes = 0u64;
-        let total_words = self.free_bits.len();
+        let total_words = FreeBits::len(cap);
 
         for (word_index, &marked) in mark_bits.iter().enumerate().take(total_words) {
             let base = word_index * 64;
-            let count = self.slots.len().saturating_sub(base).min(64);
+            let count = cap.saturating_sub(base).min(64);
             let valid_mask = if count == 64 {
                 u64::MAX
             } else {
                 (1u64 << count) - 1
             };
-            let occupied = (!self.free_bits.as_slice()[word_index]) & valid_mask;
-            let young = occupied & !self.nursery.word(word_index);
+            let occupied = (!self.free_bits.as_slice(cap)[word_index]) & valid_mask;
+            let young = occupied & !self.nursery.word(cap, word_index);
             if young == 0 {
                 continue;
             }
             let survived = young & marked;
-            self.nursery.promote_word(word_index, survived);
+            self.nursery.promote_word(cap, word_index, survived);
 
             let mut dead = young & !marked;
             while dead != 0 {
@@ -252,13 +295,11 @@ impl RecordHeap {
                 }
                 let extra = std::mem::replace(&mut slot.extra, SlotExtraHandle::NONE);
                 if let Some(overflow_idx) = extra.overflow_index() {
-                    if let Some(pool) = self.overflow.as_mut() {
-                        pool.free_entry(overflow_idx);
-                    }
+                    self.overflow.free_entry(&self.account, overflow_idx);
                 } else if let Some(buf_idx) = extra.buffer_index() {
                     if let Some(mut buffer) = self.buffers.remove(buf_idx) {
                         let buf_bytes = u64::from(buffer.charged_bytes);
-                        self.buffer_bytes -= buf_bytes;
+                        self.buffer_bytes -= buffer.charged_bytes;
                         if recycled.is_none()
                             && recycle_len != 0
                             && buffer.is_owned_with_capacity(recycle_len)
@@ -274,7 +315,7 @@ impl RecordHeap {
                 } else if let Some(map_idx) = extra.map_index() {
                     if let Some(stored) = self.maps.remove(map_idx) {
                         let freed = release_map_nodes(stored.root);
-                        self.map_bytes -= freed;
+                        self.map_bytes -= freed as u32;
                         reclaimed_bytes += freed;
                     }
                 }
@@ -286,20 +327,20 @@ impl RecordHeap {
                 if slot.generation == 0 {
                     self.retired += 1;
                 } else {
-                    self.free_bits.as_mut_slice()[word_index] |= 1u64 << bit;
-                    self.free_hint = self.free_hint.min(slot_index);
+                    self.free_bits.as_mut_slice(cap)[word_index] |= 1u64 << bit;
+                    self.free_hint = self.free_hint.min(slot_index as u16);
                 }
             }
         }
 
         self.account.refund_bytes(reclaimed_bytes);
-        if self.buffers.is_empty() {
+        if self.buffers.is_empty() && self.buffers.has_spare() {
             self.buffers = BufferStorage::Empty;
         }
-        if self.maps.is_empty() {
+        if self.maps.is_empty() && self.maps.has_spare() {
             self.maps = MapStorage::Empty;
         }
-        self.nursery.record_minor();
+        self.minor_collections = self.minor_collections.saturating_add(1);
         if reclaimed > 0 {
             self.collections = self.collections.saturating_add(1);
         }

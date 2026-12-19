@@ -80,9 +80,44 @@ impl State {
     }
 
     #[cfg(test)]
-    pub(super) fn retire(&mut self, identity: u64, pid: SchedulerPid) -> Option<Actor> {
+    pub(super) fn retire(
+        &mut self,
+        identity: u64,
+        pid: SchedulerPid,
+    ) -> Option<RetiredActorHandle> {
         self.retire_with_reason(identity, pid, 0)
-            .map(RetiredActor::into_actor)
+            .map(RetiredActor::into_handle)
+    }
+
+    #[inline]
+    pub(super) fn capability_grant(&self, slot: u32) -> Option<&Arc<crate::CapabilityGrant>> {
+        self.actor_meta
+            .get(&slot)
+            .and_then(|meta| meta.capability_grant.as_ref())
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn termination_mut(&mut self, slot: u32) -> Option<&mut supervisor::ExitPublisher> {
+        self.actor_meta
+            .get_mut(&slot)
+            .and_then(|meta| meta.termination.as_mut())
+    }
+
+    #[inline]
+    pub(super) fn take_termination(&mut self, slot: u32) -> Option<supervisor::ExitPublisher> {
+        let publisher = self
+            .actor_meta
+            .get_mut(&slot)
+            .and_then(|meta| meta.termination.take());
+        if self
+            .actor_meta
+            .get(&slot)
+            .is_some_and(|meta| meta.capability_grant.is_none() && meta.termination.is_none())
+        {
+            self.actor_meta.remove(&slot);
+        }
+        publisher
     }
 
     pub(super) fn retire_with_reason(
@@ -95,6 +130,7 @@ impl State {
         self.record_exit(dead_capability, exit_reason);
         let slot = &mut self.slots[pid.slot as usize];
         let actor = slot.actor.take()?;
+        let meta = self.actor_meta.remove(&pid.slot);
         let was_queued = {
             let mut exec = actor.mailbox.exec_lock();
             exec.set_retired(true);
@@ -126,6 +162,7 @@ impl State {
             .on_actor_retire(pid, exit_reason, self.closed, now);
         Some(RetiredActor {
             actor,
+            _meta: meta,
             timers: retired_timers,
             monitors: retired_monitors,
             sup_cleanup,

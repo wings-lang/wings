@@ -12,7 +12,7 @@ pub(super) struct FiberStart {
     pub(super) heap: Option<Box<AotHeap>>,
     pub(super) effects_enabled: bool,
     pub(super) inline: Option<crate::scheduler::EffectSendTarget>,
-    pub(super) payload: Option<Box<crate::scheduler::EnvelopePayload>>,
+    pub(super) payload: Option<crate::scheduler::BoxedEnvelopePayload>,
     pub(super) module: Option<ScalarModule>,
     pub(super) handler_index: usize,
 }
@@ -110,17 +110,23 @@ pub(crate) struct WorkerFibers {
     pub(super) pool: StackPool,
     pub(super) preemption: PreemptionToken,
     pub(super) slots: [Option<ParkedFiber>; 2],
+    pub(super) direct_parked: Option<Reservation>,
     pub(super) limit: usize,
     pub(super) native_stack_limit: usize,
 }
 
 pub(crate) struct PreparedDirect {
     pub(super) stack_lease: Option<(StackPool, crate::stack_pool::DirectStackLease)>,
+    pub(super) fast_borrowed: Option<(Reservation, u64)>,
     pub(super) native_stack_limit: usize,
 }
 
 impl Drop for PreparedDirect {
     fn drop(&mut self) {
+        debug_assert!(
+            self.fast_borrowed.is_none(),
+            "PreparedDirect fast_borrowed must be released explicitly"
+        );
         if let Some((pool, lease)) = self.stack_lease.take() {
             pool.release_direct_stack_charge(lease);
         }
@@ -142,14 +148,17 @@ impl WorkerFibers {
             pool: pool.clone(),
             preemption: preemption.clone(),
             slots: [None, None],
+            direct_parked: None,
             limit: pool.max_cached_slots().min(2),
             native_stack_limit,
         }
     }
 
-    pub(crate) fn can_run_direct(
+    #[inline]
+    pub(crate) fn can_run_direct_parts(
         &self,
-        process: &ScalarProcess,
+        module: &ScalarModule,
+        heap: Option<&AotHeap>,
         handler_index: usize,
         max_steps: u64,
         slice_steps: u64,
@@ -158,28 +167,43 @@ impl WorkerFibers {
         !yield_observed
             && self.native_stack_limit != 0
             && self.preemption.flag.load(Ordering::Relaxed) == 0
-            && process
-                .module
-                .direct_max_steps(handler_index, process.heap.as_deref())
+            && module
+                .direct_max_steps(handler_index, heap)
                 .is_some_and(|bound| bound <= max_steps && bound <= slice_steps)
     }
 
-    pub(crate) fn prepare_direct(
+    pub(crate) fn prepare_direct_parts(
         &mut self,
-        process: &ScalarProcess,
+        failed: bool,
         process_account: &ResourceAccount,
     ) -> Result<PreparedDirect, String> {
-        if process.failed {
+        if failed {
             return Err(crate::VmError::ProcessFailed.into());
         }
         if process_account.level() != ResourceLevel::Process {
             return Err(crate::VmError::StackPoolUnbound.into());
+        }
+        if let Some(bytes) = self.direct_parked.as_ref().and_then(|charge| {
+            process_account
+                .is_child_of(charge.account())
+                .then(|| charge.amount().bytes)
+        }) {
+            if !process_account.try_add_bytes_local(bytes) {
+                return Err(crate::VmError::ResourceExhausted(process_account.level()).into());
+            }
+            let tenant_charge = self.direct_parked.take().expect("direct_parked checked");
+            return Ok(PreparedDirect {
+                stack_lease: None,
+                fast_borrowed: Some((tenant_charge, bytes)),
+                native_stack_limit: self.native_stack_limit,
+            });
         }
         let lease = self
             .pool
             .acquire_direct_with_overhead(process_account, INVOCATION_OVERHEAD)?;
         Ok(PreparedDirect {
             stack_lease: Some((self.pool.clone(), lease)),
+            fast_borrowed: None,
             native_stack_limit: self.native_stack_limit,
         })
     }

@@ -8,7 +8,14 @@ struct ShardConfig {
   listener: int,
   first_read_timeout_ms: int,
   pending_bytes: int,
-  inflight: int
+  inflight: int,
+  next_seq: int,
+  oldest_seq: int
+}
+
+struct ConnQueue {
+  cursor: int,
+  pending_bytes: int
 }
 
 struct ShardStats {
@@ -27,10 +34,13 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     listener: 0,
     first_read_timeout_ms: 5000,
     pending_bytes: 0,
-    inflight: 0
+    inflight: 0,
+    next_seq: 0,
+    oldest_seq: 0
   }
-  state subscribers: map<int, int> = #{}
-  state queued: map<int, bytes> = #{}
+  state subscribers: map<int, ConnQueue> = #{}
+  state frames: map<int, bytes> = #{}
+  state ready: map<int, int> = #{}
   state sending: map<int, int> = #{}
   state blocked: map<int, int> = #{}
   state totals = ShardStats {
@@ -138,7 +148,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     match result {
       Reply::Ok(body) => {
         if body.len() >= 9 && body.at(0) == 0 {
-          subscribers = subscribers.set(conn, 1)
+          subscribers = subscribers.set(conn, ConnQueue { cursor: cfg.next_seq, pending_bytes: 0 })
           let _ = hostcall_async("io.tcp.listen", command(9, conn) + b"tcp_event", 5s, then: subscribed(conn))
         } else {
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
@@ -168,73 +178,116 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   on tcp_event(body: bytes) {
     if body.len() >= 9 && body.at(0) == 1 {
       let conn = body.i64_at(1)
-      if subscribers.contains(conn) {
+      if let q = subscribers.get(conn) {
         subscribers = subscribers.remove(conn)
-        if let q = queued.get(conn) {
-          cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.len(), ..cfg }
-          queued = queued.remove(conn)
+        if q.pending_bytes != 0 {
+          cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.pending_bytes, ..cfg }
         }
+        ready = ready.remove(conn)
         sending = sending.remove(conn)
         blocked = blocked.remove(conn)
         totals = add(totals, 0, 1, 0, 0)
+        self.tell(prune())
       }
     }
   }
 
   on remove(conn: int) {
-    if subscribers.contains(conn) {
+    if let q = subscribers.get(conn) {
       subscribers = subscribers.remove(conn)
-      if let q = queued.get(conn) {
-        cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.len(), ..cfg }
-        queued = queued.remove(conn)
+      if q.pending_bytes != 0 {
+        cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.pending_bytes, ..cfg }
       }
+      ready = ready.remove(conn)
       sending = sending.remove(conn)
       blocked = blocked.remove(conn)
       totals = add(totals, 0, 1, 0, 0)
       let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
+      self.tell(prune())
+    }
+  }
+
+  on prune {
+    if subscribers.len() == 0 {
+      if cfg.oldest_seq < cfg.next_seq {
+        frames = #{}
+        cfg = ShardConfig { oldest_seq: cfg.next_seq, ..cfg }
+      }
+      return
+    }
+    var min_cursor = cfg.next_seq
+    for (_, q) in subscribers {
+      if q.cursor < min_cursor {
+        min_cursor = q.cursor
+      }
+    }
+    var seq = cfg.oldest_seq
+    while seq < min_cursor {
+      frames = frames.remove(seq)
+      seq += 1
+    }
+    if seq != cfg.oldest_seq {
+      cfg = ShardConfig { oldest_seq: seq, ..cfg }
     }
   }
 
   on publish(data: bytes) {
     let chunk_len = data.len()
-    if chunk_len != 0 {
+    if chunk_len != 0 && subscribers.len() != 0 {
+      let seq = cfg.next_seq
+      frames = frames.set(seq, data)
+      let next_seq = seq + 1
       var next_pending = cfg.pending_bytes
-      for (conn, _) in subscribers {
-        let cur = queued.get(conn) ?? b""
-        let next_len = cur.len() + chunk_len
+      for (conn, q) in subscribers {
+        let next_len = q.pending_bytes + chunk_len
         if next_len > MAX_CONN_PENDING_BYTES || next_pending + chunk_len > MAX_SHARD_PENDING_BYTES {
           // Bounded slow-consumer eviction: never drop already-accepted events silently.
           subscribers = subscribers.remove(conn)
-          if cur.len() != 0 {
-            next_pending = next_pending - cur.len()
-            queued = queued.remove(conn)
+          if q.pending_bytes != 0 {
+            next_pending = next_pending - q.pending_bytes
           }
+          ready = ready.remove(conn)
           sending = sending.remove(conn)
           blocked = blocked.remove(conn)
           totals = add(totals, 0, 1, 1, 0)
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
         } else {
-          queued = queued.set(conn, cur + data)
+          subscribers = subscribers.set(conn, ConnQueue { cursor: q.cursor, pending_bytes: next_len })
           next_pending = next_pending + chunk_len
+          if !sending.contains(conn) && !blocked.contains(conn) {
+            ready = ready.set(conn, 1)
+          }
         }
       }
-      cfg = ShardConfig { pending_bytes: next_pending, ..cfg }
+      cfg = ShardConfig { pending_bytes: next_pending, next_seq: next_seq, ..cfg }
+      if subscribers.len() == 0 {
+        frames = #{}
+        cfg = ShardConfig { oldest_seq: next_seq, ..cfg }
+      } else if next_seq - cfg.oldest_seq >= 64 {
+        self.tell(prune())
+      }
     }
     self.tell(drain())
   }
 
   on drain {
     var next_inflight = cfg.inflight
-    for (conn, buf) in queued {
+    for (conn, _) in ready {
       if next_inflight >= MAX_INFLIGHT_WRITES { break }
-      if !subscribers.contains(conn) || sending.contains(conn) || blocked.contains(conn) {
+      ready = ready.remove(conn)
+      if sending.contains(conn) || blocked.contains(conn) {
         continue
       }
-      let take = if buf.len() > MAX_WRITE_CHUNK_BYTES { MAX_WRITE_CHUNK_BYTES } else { buf.len() }
-      let chunk = if take == buf.len() { buf } else { buf.slice(0, take) }
-      sending = sending.set(conn, take)
-      next_inflight += 1
-      let _ = hostcall_async("io.tcp.listen", command(4, conn) + chunk, 5s, then: written(conn, take))
+      if let q = subscribers.get(conn) {
+        if q.cursor < cfg.next_seq {
+          if let frame = frames.get(q.cursor) {
+            let take = frame.len()
+            sending = sending.set(conn, take)
+            next_inflight += 1
+            let _ = hostcall_async("io.tcp.listen", command(4, conn) + frame, 5s, then: written(conn, take))
+          }
+        }
+      }
     }
     cfg = ShardConfig { inflight: next_inflight, ..cfg }
   }
@@ -250,16 +303,19 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
       Reply::Ok(body) => {
         let st = if body.len() >= 9 { body.at(0) } else { 1 }
         if st == 0 {
-          if let q = queued.get(conn) {
-            if attempted >= q.len() {
-              cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.len(), ..cfg }
-              queued = queued.remove(conn)
-            } else {
-              cfg = ShardConfig { pending_bytes: cfg.pending_bytes - attempted, ..cfg }
-              queued = queued.set(conn, q.slice(attempted, q.len() - attempted))
+          if let q = subscribers.get(conn) {
+            let next_cursor = q.cursor + 1
+            let rem = if q.pending_bytes > attempted { q.pending_bytes - attempted } else { 0 }
+            cfg = ShardConfig { pending_bytes: cfg.pending_bytes - (q.pending_bytes - rem), ..cfg }
+            subscribers = subscribers.set(conn, ConnQueue { cursor: next_cursor, pending_bytes: rem })
+            if next_cursor < cfg.next_seq && !blocked.contains(conn) {
+              ready = ready.set(conn, 1)
             }
           }
           totals = add(totals, 1, 0, 0, 0)
+          if cfg.oldest_seq < cfg.next_seq && ready.len() == 0 && sending.len() == 0 {
+            self.tell(prune())
+          }
         } else if st == 2 {
           // Status 2 accepted zero bytes: pause only this connection until writable.
           totals = add(totals, 0, 0, 1, 0)
@@ -281,20 +337,22 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
 
   on reply writable(id: req, conn: int, result: Reply<bytes>) {
     blocked = blocked.remove(conn)
-    if !subscribers.contains(conn) {
-      return
-    }
-    match result {
-      Reply::Ok(body) => {
-        if body.len() >= 9 && body.at(0) == 0 {
-          self.tell(drain())
-        } else {
+    if let q = subscribers.get(conn) {
+      match result {
+        Reply::Ok(body) => {
+          if body.len() >= 9 && body.at(0) == 0 {
+            if q.cursor < cfg.next_seq && !sending.contains(conn) {
+              ready = ready.set(conn, 1)
+            }
+            self.tell(drain())
+          } else {
+            self.tell(remove(conn))
+          }
+        },
+        _ => {
+          totals = add(totals, 0, 0, 0, 1)
           self.tell(remove(conn))
         }
-      },
-      _ => {
-        totals = add(totals, 0, 0, 0, 1)
-        self.tell(remove(conn))
       }
     }
   }

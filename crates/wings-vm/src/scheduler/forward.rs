@@ -10,7 +10,7 @@ impl Shared {
         cap: i64,
         reply: Reply,
     ) -> bool {
-        let Some(pid) = source.inner.pid.decode_peer(cap) else {
+        let Some(pid) = source.inner.pid().decode_peer(cap) else {
             return false;
         };
         let Some(slot) = self.fast_slots.get(pid.slot as usize) else {

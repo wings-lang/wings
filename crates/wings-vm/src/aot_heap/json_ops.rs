@@ -80,7 +80,11 @@ unsafe fn write_opt(
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let index = usize::try_from(schema).map_err(|_| STATUS_INVALID_ROOT)?;
-    let Some(named) = unsafe { heap_ref(pointer) }.named.get(index).copied() else {
+    let Some(named) = unsafe { heap_ref(pointer) }
+        .named_layouts()
+        .get(index)
+        .copied()
+    else {
         return Err(STATUS_INVALID_ROOT);
     };
     if named.count != 2 || named.types[0] != wings_abi::ValueType::Bool {

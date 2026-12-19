@@ -82,36 +82,6 @@ impl DetachedProcess {
         self.image.as_ref().map_or(0, |image| image.state)
     }
 
-    /// A process image marked failed can never start again: every fiber
-    /// preparation path rejects it. Callers must not retry such actors.
-    pub(crate) fn is_failed(&self) -> bool {
-        self.image.as_ref().is_some_and(|image| image.failed)
-    }
-
-    #[inline]
-    pub(crate) fn hibernate_if_expanded(&mut self) -> bool {
-        if let Some(image) = self.image.as_mut() {
-            if let Some(heap) = image.heap.as_deref_mut() {
-                let reclaimed = heap.hibernate_if_expanded();
-                if image.module.manifest().state.is_reference() {
-                    if let Some(encoded) = heap.committed_encoded() {
-                        image.state = encoded;
-                    }
-                }
-                return reclaimed;
-            }
-        }
-        false
-    }
-
-    pub(crate) fn byte_state_snapshot(&self) -> Option<crate::ByteStateSnapshot> {
-        let image = self.image.as_ref()?;
-        if image.module.manifest().state != wings_abi::ValueType::BytesRef {
-            return None;
-        }
-        image.heap.as_deref()?.byte_state_snapshot()
-    }
-
     pub fn attach(&mut self, pool: &StackPool) -> Result<ScalarProcess, String> {
         let image = self
             .image

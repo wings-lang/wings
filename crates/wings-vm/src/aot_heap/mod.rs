@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub(crate) struct SharedAotLayouts {
-    schemas: Arc<[crate::heap::Schema]>,
+    schemas: Arc<crate::heap::SharedSchemaTable>,
     named: Arc<[NamedLayout]>,
     list_schemas: Arc<[wings_abi::ValueType]>,
 }
@@ -95,7 +95,7 @@ impl SharedAotLayouts {
             });
         }
         Ok(Arc::new(Self {
-            schemas: Arc::from(schemas),
+            schemas: crate::heap::SharedSchemaTable::new(schemas),
             named: Arc::from(named),
             list_schemas: Arc::from(list_schemas),
         }))
@@ -121,32 +121,60 @@ impl ByteUndo {
     };
 }
 
+/// Cached single-entry lookup for sequential `for (k, v) in map` loops,
+/// avoiding a second HAMT descent when `HEAP_MAP_VAL_AT(map, i)` immediately
+/// follows `HEAP_MAP_KEY_AT(map, i)`.
+#[derive(Clone, Copy)]
+pub(super) struct MapIterCache {
+    pub(super) map_encoded: u64,
+    pub(super) index: usize,
+    pub(super) entry: crate::heap::map::MapEntry,
+}
+
+/// Cold side storage for `AotHeap` fields rarely used by idle actors:
+/// multi-parameter incoming roots, in-place byte undo journal, map iteration
+/// cache, and fault message.
+struct AotHeapCold {
+    incoming: Option<Box<[u64; 64]>>,
+    byte_undos: Option<Box<[ByteUndo; MAX_BYTE_UNDOS]>>,
+    byte_undo_len: u8,
+    fault_message: Option<Box<str>>,
+    map_iter: Option<MapIterCache>,
+}
+
 pub(crate) struct AotHeap {
     heap: RecordHeap,
     roots: ShadowRoots,
-    cached_empty_list: Option<HeapRef>,
-    committed: Option<HeapRef>,
+    /// Single thin `Arc` to module-level shared record/list schemas (8 B),
+    /// replacing two fat `Arc<[_]>` slices (32 B).
+    layouts: Arc<SharedAotLayouts>,
+    /// Encoded `HeapRef` (`0` = none), 8 B instead of `Option<HeapRef>` (24 B).
+    cached_empty_list: u64,
+    /// Encoded `HeapRef` (`0` = none), 8 B instead of `Option<HeapRef>` (24 B).
+    committed: u64,
     incoming_mask: u64,
     single_incoming: u64,
-    incoming: Option<Box<[u64; 64]>>,
-    byte_undos: Option<Box<[ByteUndo; MAX_BYTE_UNDOS]>>,
-    byte_undo_len: usize,
-    named: Arc<[NamedLayout]>,
-    pub(super) list_schemas: Arc<[wings_abi::ValueType]>,
-    fault_message: Option<Box<str>>,
-    metadata_bytes: u32,
+    cold: Option<Box<AotHeapCold>>,
+}
+
+const _: () = assert!(std::mem::size_of::<AotHeap>() <= 272);
+
+impl AotHeap {
+    const METADATA_BYTES: u64 = (std::mem::size_of::<Self>()
+        - std::mem::size_of::<RecordHeap>()
+        - std::mem::size_of::<ShadowRoots>()) as u64;
 }
 
 impl Drop for AotHeap {
     fn drop(&mut self) {
-        if self.incoming.take().is_some() {
-            self.heap
-                .account
-                .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
+        if let Some(cold) = self.cold.as_deref_mut() {
+            if cold.incoming.take().is_some() {
+                self.heap
+                    .account
+                    .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
+            }
         }
-        self.heap
-            .account
-            .refund_bytes(u64::from(self.metadata_bytes));
+        self.heap.account.refund_bytes(Self::METADATA_BYTES);
     }
 }
 
@@ -163,6 +191,7 @@ mod json_tests;
 mod map_ops;
 mod ops;
 mod record_transfer;
+mod shared_transfer;
 mod strings;
 #[cfg(test)]
 mod tests;
@@ -178,7 +207,10 @@ pub(crate) use record_transfer::export_record_reply;
 pub(crate) use transfer::export_bytes;
 #[cfg(test)]
 pub(crate) use transfer::import_arguments;
-pub(crate) use transfer::{export_buffers, export_lists, import_arguments_typed};
+pub(crate) use transfer::{
+    export_buffers, export_lists, import_arguments_typed, import_single_shared_bytes,
+    import_single_shared_int_list,
+};
 pub(crate) use typed_transfer::export_typed_list_root;
 
 #[derive(Clone, Copy)]
@@ -189,9 +221,10 @@ struct NamedLayout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShadowRootError {
+pub(super) enum ShadowRootError {
     Invalid,
     Exhausted,
+    #[cfg(test)]
     Quota,
 }
 
@@ -201,8 +234,112 @@ impl AotHeap {
         &self.heap.account
     }
 
+    #[inline]
+    fn named_layouts(&self) -> &[NamedLayout] {
+        &self.layouts.named
+    }
+
+    #[inline]
+    fn list_schemas(&self) -> &[wings_abi::ValueType] {
+        &self.layouts.list_schemas
+    }
+
+    #[inline]
+    pub(super) fn committed_ref(&self) -> Option<HeapRef> {
+        (self.committed != 0).then(|| self.heap.decode_reference(self.committed))
+    }
+
+    #[inline]
+    pub(super) fn set_committed_ref(&mut self, reference: Option<HeapRef>) -> Option<HeapRef> {
+        let prev = self.committed_ref();
+        self.committed = reference.map_or(0, HeapRef::encoded);
+        prev
+    }
+
+    #[inline]
+    pub(super) fn cached_empty_list_ref(&self) -> Option<HeapRef> {
+        (self.cached_empty_list != 0).then(|| self.heap.decode_reference(self.cached_empty_list))
+    }
+
+    #[inline]
+    pub(super) fn set_cached_empty_list_ref(&mut self, reference: Option<HeapRef>) {
+        self.cached_empty_list = reference.map_or(0, HeapRef::encoded);
+    }
+
+    #[inline]
+    pub(super) fn byte_undo_len(&self) -> usize {
+        self.cold
+            .as_deref()
+            .map_or(0, |c| usize::from(c.byte_undo_len))
+    }
+
+    #[inline]
+    pub(super) fn set_fault_message(&mut self, message: Box<str>) {
+        self.ensure_cold().fault_message = Some(message);
+    }
+
+    #[inline]
+    fn ensure_cold(&mut self) -> &mut AotHeapCold {
+        self.cold.get_or_insert_with(|| {
+            Box::new(AotHeapCold {
+                incoming: None,
+                byte_undos: None,
+                byte_undo_len: 0,
+                fault_message: None,
+                map_iter: None,
+            })
+        })
+    }
+
+    #[inline]
+    pub(super) fn map_iter_cached(
+        &self,
+        map_encoded: u64,
+        index: usize,
+    ) -> Option<crate::heap::map::MapEntry> {
+        self.cold
+            .as_deref()
+            .and_then(|c| c.map_iter)
+            .filter(|c| c.map_encoded == map_encoded && c.index == index)
+            .map(|c| c.entry)
+    }
+
+    #[inline]
+    pub(super) fn set_map_iter_cache(
+        &mut self,
+        map_encoded: u64,
+        index: usize,
+        entry: crate::heap::map::MapEntry,
+    ) {
+        self.ensure_cold().map_iter = Some(MapIterCache {
+            map_encoded,
+            index,
+            entry,
+        });
+    }
+
+    #[inline]
+    pub(super) fn clear_map_iter_cache(&mut self) {
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.map_iter = None;
+        }
+    }
+
+    #[inline]
+    fn prune_cold_if_empty(&mut self) {
+        if self.cold.as_deref().is_some_and(|c| {
+            c.incoming.is_none()
+                && c.byte_undos.is_none()
+                && c.byte_undo_len == 0
+                && c.fault_message.is_none()
+                && c.map_iter.is_none()
+        }) {
+            self.cold = None;
+        }
+    }
+
     pub(crate) fn byte_state_snapshot(&self) -> Option<crate::ByteStateSnapshot> {
-        let bytes = self.heap.bytes(self.committed?).ok()?;
+        let bytes = self.heap.bytes(self.committed_ref()?).ok()?;
         let mut prefix = [0; 32];
         let count = bytes.len().min(prefix.len());
         prefix[..count].copy_from_slice(&bytes[..count]);
@@ -240,9 +377,7 @@ impl AotHeap {
             Arc::clone(&shared.schemas),
         )?;
         let metadata = account.reserve(Resources {
-            bytes: (std::mem::size_of::<Self>()
-                - std::mem::size_of::<RecordHeap>()
-                - std::mem::size_of::<ShadowRoots>()) as u64,
+            bytes: Self::METADATA_BYTES,
             ..Resources::default()
         })?;
         let roots = ShadowRoots::with_state_root(&heap)?;
@@ -250,30 +385,28 @@ impl AotHeap {
         if pointer.is_null() {
             return Err("AOT heap control allocation failed".into());
         }
-        let metadata_bytes =
-            u32::try_from(metadata.into_raw_bytes()).expect("AOT heap metadata bytes fits in u32");
+        let _ = metadata.into_raw_bytes();
         unsafe {
             pointer.write(Self {
                 heap,
                 roots,
-                cached_empty_list: None,
-                committed: None,
+                layouts: Arc::clone(shared),
+                cached_empty_list: 0,
+                committed: 0,
                 incoming_mask: 0,
                 single_incoming: 0,
-                incoming: None,
-                byte_undos: None,
-                byte_undo_len: 0,
-                named: Arc::clone(&shared.named),
-                list_schemas: Arc::clone(&shared.list_schemas),
-                fault_message: None,
-                metadata_bytes,
+                cold: None,
             })
         };
         Ok(unsafe { Box::from_raw(pointer) })
     }
 
     pub(crate) fn ensure_incoming(&mut self) -> Result<&mut [u64; 64], u32> {
-        if self.incoming.is_none() {
+        if self
+            .cold
+            .as_deref()
+            .is_none_or(|cold| cold.incoming.is_none())
+        {
             let charge = self
                 .heap
                 .account
@@ -286,22 +419,35 @@ impl AotHeap {
             }
             unsafe { pointer.write([0; 64]) };
             let _ = charge.into_raw_bytes();
-            self.incoming = Some(unsafe { Box::from_raw(pointer) });
+            self.ensure_cold().incoming = Some(unsafe { Box::from_raw(pointer) });
         }
-        Ok(self.incoming.as_deref_mut().expect("incoming initialized"))
+        Ok(self
+            .cold
+            .as_deref_mut()
+            .and_then(|c| c.incoming.as_deref_mut())
+            .expect("incoming initialized"))
     }
 
     pub(crate) fn take_fault_message(&mut self) -> Option<Box<str>> {
-        self.fault_message.take()
+        let msg = self
+            .cold
+            .as_deref_mut()
+            .and_then(|c| c.fault_message.take());
+        self.prune_cold_if_empty();
+        msg
     }
 
     pub(crate) fn clear_fault_message(&mut self) {
-        self.fault_message = None;
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.fault_message = None;
+        }
+        self.prune_cold_if_empty();
     }
 
     #[inline]
     pub(crate) fn named_layout(&self, index: usize) -> Option<RecordLayout> {
-        self.named
+        self.layouts
+            .named
             .get(index)
             .map(|named| self.heap.layout_for_index(named.layout_index))
     }
@@ -347,14 +493,14 @@ impl AotHeap {
     }
 
     pub(crate) fn committed_bytes_len(&self) -> Option<usize> {
-        let reference = self.committed?;
+        let reference = self.committed_ref()?;
         self.heap.bytes(reference).ok().map(<[u8]>::len)
     }
 
     pub(crate) fn commit_list(&mut self, encoded: i64) -> Result<(), String> {
         let reference = self.list_reference(encoded as u64)?;
         self.heap.pin_shared(reference);
-        if self.committed.replace(reference) != Some(reference) {
+        if self.set_committed_ref(Some(reference)) != Some(reference) {
             self.heap.mark_hibernate_needed();
         }
         Ok(())
@@ -370,7 +516,7 @@ impl AotHeap {
                 .typed_reference(ty, encoded)
                 .map_err(|_| "invalid named record state")?;
             self.heap.pin_shared(reference);
-            let previous = self.committed.replace(reference);
+            let previous = self.set_committed_ref(Some(reference));
             if let Some(old_ref) = previous {
                 if old_ref != reference {
                     self.heap.mark_hibernate_needed();
@@ -389,7 +535,7 @@ impl AotHeap {
             self.heap.string_bytes(reference)?;
             self.heap.shrink_string_slack(reference);
             self.heap.pin_shared(reference);
-            let previous = self.committed.replace(reference);
+            let previous = self.set_committed_ref(Some(reference));
             if let Some(old_ref) = previous {
                 if old_ref != reference {
                     self.heap.mark_hibernate_needed();
@@ -403,7 +549,7 @@ impl AotHeap {
         } else if ty == wings_abi::ValueType::BytesRef {
             let reference = self.heap.import_reference(encoded as u64)?;
             self.heap.bytes(reference)?;
-            let previous = self.committed.replace(reference);
+            let previous = self.set_committed_ref(Some(reference));
             if let Some(old_ref) = previous {
                 if old_ref != reference {
                     self.heap.mark_hibernate_needed();
@@ -418,7 +564,7 @@ impl AotHeap {
             let reference = self.heap.import_reference(encoded as u64)?;
             self.heap.map(reference)?;
             self.heap.pin_shared(reference);
-            if self.committed.replace(reference) != Some(reference) {
+            if self.set_committed_ref(Some(reference)) != Some(reference) {
                 self.heap.mark_hibernate_needed();
             }
             Ok(())
@@ -471,18 +617,18 @@ impl AotHeap {
             && !self
                 .heap
                 .has_layout(reference, self.heap.layout_for_index(2))?
+            && self.heap.int_slice_view(reference)?.is_none()
         {
             return Err("expected a list node".into());
         }
         Ok(reference)
     }
 
-    unsafe fn prepare_roots_checked(
-        &mut self,
+    pub(super) unsafe fn gather_roots_into(
+        &self,
         mut frame: *const ShadowFrame,
-    ) -> Result<(), ShadowRootError> {
-        let mut references: [std::mem::MaybeUninit<u64>; MAX_SHADOW_ROOTS + 65] =
-            [const { std::mem::MaybeUninit::uninit() }; MAX_SHADOW_ROOTS + 65];
+        references: &mut [std::mem::MaybeUninit<u64>; MAX_SHADOW_ROOTS + 65],
+    ) -> Result<usize, ShadowRootError> {
         let mut count = 0;
         let mut depth = 0;
         let mut slow = frame;
@@ -516,7 +662,7 @@ impl AotHeap {
             }
             advance_slow = !advance_slow;
         }
-        if let Some(committed) = self.committed {
+        if let Some(committed) = self.committed_ref() {
             let encoded = committed.encoded();
             self.heap
                 .import_reference(encoded)
@@ -526,13 +672,11 @@ impl AotHeap {
         }
         let mut incoming_bits = self.incoming_mask;
         if incoming_bits != 0 {
+            let incoming_table = self.cold.as_deref().and_then(|c| c.incoming.as_deref());
             while incoming_bits != 0 {
                 let slot = incoming_bits.trailing_zeros() as usize;
                 incoming_bits &= incoming_bits - 1;
-                let encoded = self
-                    .incoming
-                    .as_ref()
-                    .map_or(self.single_incoming, |slots| slots[slot]);
+                let encoded = incoming_table.map_or(self.single_incoming, |slots| slots[slot]);
                 if encoded != 0 {
                     self.heap
                         .import_reference(encoded)
@@ -542,6 +686,17 @@ impl AotHeap {
                 }
             }
         }
+        Ok(count)
+    }
+
+    #[cfg(test)]
+    unsafe fn prepare_roots_checked(
+        &mut self,
+        frame: *const ShadowFrame,
+    ) -> Result<(), ShadowRootError> {
+        let mut references: [std::mem::MaybeUninit<u64>; MAX_SHADOW_ROOTS + 65] =
+            [const { std::mem::MaybeUninit::uninit() }; MAX_SHADOW_ROOTS + 65];
+        let count = unsafe { self.gather_roots_into(frame, &mut references) }?;
         let initialized =
             unsafe { std::slice::from_raw_parts(references.as_ptr().cast::<u64>(), count) };
         self.roots
@@ -604,6 +759,43 @@ impl AotHeap {
             return Err(STATUS_INVALID_ROOT);
         };
         Ok(Some((value, tail.encoded() as i64)))
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(super) fn list_int_slice_shared(
+        &self,
+        encoded: i64,
+    ) -> Result<Option<(Arc<[u8]>, usize, usize)>, u32> {
+        let reference = self
+            .heap
+            .import_reference(encoded as u64)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        self.heap
+            .int_slice_shared(reference)
+            .map_err(|_| STATUS_INVALID_ROOT)
+    }
+
+    pub(super) fn list_int_slice_copy(
+        &self,
+        encoded: i64,
+        out: &mut [i64],
+    ) -> Result<Option<usize>, u32> {
+        let reference = self
+            .heap
+            .import_reference(encoded as u64)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let Some((bytes, start, len)) = self
+            .heap
+            .int_slice_view(reference)
+            .map_err(|_| STATUS_INVALID_ROOT)?
+        else {
+            return Ok(None);
+        };
+        if len > out.len() {
+            return Err(wings_abi::STATUS_SEND_REJECTED);
+        }
+        crate::heap::decode_int_slice_all(bytes, start, len, out);
+        Ok(Some(len))
     }
 }
 

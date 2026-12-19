@@ -100,7 +100,7 @@ impl Shared {
             };
             (
                 actor.account().clone(),
-                actor.capability_grant.clone(),
+                state.capability_grant(pid.slot).cloned(),
                 actor.mailbox.inner.cancellation_token(),
                 handler_id,
                 event_handler,
