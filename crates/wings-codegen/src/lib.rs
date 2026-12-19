@@ -38,6 +38,7 @@ mod native;
 mod prepare;
 mod sra;
 mod sra_alias;
+mod value_flow;
 
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};

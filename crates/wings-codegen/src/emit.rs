@@ -296,6 +296,7 @@ pub(super) fn poll_control(
     exit: Block,
     roots: Option<ShadowRoots>,
     live: &[usize],
+    previously_published: Option<&[usize]>,
     registers: &[Value],
     steps: i64,
 ) {
@@ -353,7 +354,14 @@ pub(super) fn poll_control(
     let next_owed = builder.ins().isub(owed, grant);
     let exhausted = builder.ins().icmp_imm(IntCC::Equal, granted_remaining, 0);
     fail_if_to(builder, exhausted, STATUS_BUDGET_EXHAUSTED, exit);
-    publish_roots(builder, pointer_type, roots, live, registers);
+    publish_roots_incremental(
+        builder,
+        pointer_type,
+        roots,
+        live,
+        previously_published,
+        registers,
+    );
     let callback = builder.ins().load(
         pointer_type,
         MemFlags::new(),

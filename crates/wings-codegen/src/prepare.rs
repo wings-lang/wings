@@ -1,5 +1,6 @@
 use super::*;
 use crate::sra::RecordAnalysis;
+use std::sync::Arc;
 
 pub(super) struct PreparedActor {
     pub index: Option<usize>,
@@ -16,10 +17,11 @@ pub(super) struct PreparedBody {
     pub reuse_donors: Vec<Option<usize>>,
     pub uses_heap: bool,
     pub leaf: bool,
+    pub borrowed_parameters: Arc<[u64]>,
 }
 
 impl PreparedBody {
-    fn new(function: Function, procedure: bool) -> Self {
+    fn new(function: Function, procedure: bool, borrowed_parameters: &Arc<[u64]>) -> Self {
         let mut analysis = RecordAnalysis::analyze(&function);
         let plan = analysis.plan_for_body(&function, procedure);
         let reuse_donors = analysis.compute_reuse_donors(&function, &plan);
@@ -41,6 +43,7 @@ impl PreparedBody {
             reuse_donors,
             uses_heap,
             leaf,
+            borrowed_parameters: Arc::clone(borrowed_parameters),
         }
     }
 }
@@ -89,17 +92,20 @@ impl PreparedActor {
             .map(|handler| prepare_handler(&handler.function))
             .collect();
         retain_called(&mut procedures, &mut initializer, &mut handlers);
-        let initializer = PreparedBody::new(initializer, false);
+        value_flow::optimize(&mut procedures, &mut initializer, &mut handlers);
+        retain_called(&mut procedures, &mut initializer, &mut handlers);
+        let borrowed = value_flow::borrow_summary(&procedures);
+        let initializer = PreparedBody::new(initializer, false, &borrowed);
         let handlers = handlers
             .into_iter()
-            .map(|body| PreparedBody::new(body, false))
+            .map(|body| PreparedBody::new(body, false, &borrowed))
             .collect();
         let procedures = procedures
             .into_iter()
             .map(|procedure| {
                 (
                     procedure.parameters.len(),
-                    PreparedBody::new(procedure.function, true),
+                    PreparedBody::new(procedure.function, true, &borrowed),
                 )
             })
             .collect();

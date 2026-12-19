@@ -74,6 +74,7 @@ pub(super) fn try_emit_superblock(
         exit,
         roots,
         &plan.at[index],
+        *published_roots,
         registers,
         total_steps as i64,
     );

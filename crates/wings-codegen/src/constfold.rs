@@ -96,6 +96,30 @@ pub(crate) fn fold_constants(function: &mut Function) {
                 Operation::PrependInt(_, _) | Operation::PrependRef(_, _) => Some(0),
                 _ => None,
             },
+            Operation::BytesLen(source) => match &function.instructions[source].operation {
+                Operation::BytesLiteral(bytes) => Some(bytes.len() as i64),
+                _ => None,
+            },
+            Operation::ByteAt(source, offset) | Operation::ReadI64Be(source, offset) => {
+                let word = matches!(
+                    function.instructions[index].operation,
+                    Operation::ReadI64Be(..)
+                );
+                known[offset].and_then(|offset| {
+                    let start = usize::try_from(offset).ok()?;
+                    let end = start.checked_add(if word { 8 } else { 1 })?;
+                    let Operation::BytesLiteral(bytes) = &function.instructions[source].operation
+                    else {
+                        return None;
+                    };
+                    let slice = bytes.get(start..end)?;
+                    if word {
+                        Some(i64::from_be_bytes(slice.try_into().ok()?))
+                    } else {
+                        Some(i64::from(slice[0]))
+                    }
+                })
+            }
             Operation::If(_) => {
                 branch_stack.push(None);
                 None

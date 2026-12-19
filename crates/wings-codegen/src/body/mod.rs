@@ -192,6 +192,7 @@ pub(super) fn try_compile_inline_body(
                     exit,
                     roots,
                     $live,
+                    published_roots,
                     &registers,
                     $steps,
                 );
@@ -325,6 +326,7 @@ pub(super) fn try_compile_inline_body(
                 function,
                 &callees,
                 callee_idx,
+                prepared.borrowed_parameters[callee_idx],
                 arguments,
                 &registers,
                 exit,
@@ -574,6 +576,7 @@ pub(super) fn try_compile_inline_body(
             exit,
             roots,
             &plan.at[function.instructions.len()],
+            published_roots,
             &registers,
             (deferred_steps + 1) as i64,
         );
