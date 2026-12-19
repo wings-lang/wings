@@ -4,7 +4,7 @@ order: 7
 
 # 资源配额
 
-- **三级四维账本（`Resources`）与热路径无全局 RMW 分配器（`WingsAllocator`）**：围绕 `bytes`、`processes`、`messages`、`requests` 四个维度建立由紧凑 128 字节 `AccountNode` 构成的 `VM -> Tenant -> Process` 树形账户。容量预留在分配前原子扣减，任一层级超限立即回滚，跨层级转移只更新非共享祖先路径，句柄释放（`Drop`）自动退账。`WingsAllocator` 在热路径消除全局原子 RMW 竞争，并通过 `native_memory_ledger` 统计全局 Rust 堆请求字节、尺寸分级可用字节、分配器碎片、峰值占用、可选全局硬上限及内核物理占用（macOS `ri_phys_footprint`、Linux `/proc/self/smaps_rollup` `Pss`）。
+- **三级四维账本（`Resources`）与热路径无全局 RMW 分配器（`WingsAllocator`）**：`VM -> Tenant -> Process` 树形账户跟踪 `bytes`、`processes`、`messages`、`requests` 四个维度。每个 `AccountNode` 占 64 B（含 `Arc` 头共 80 B），内嵌 Actor 取消控制字。只有 VM 和租户账户分配共享额度分片。容量预留在分配前原子扣减，任一层级超限立即回滚，跨层级转移只更新非共享祖先路径，句柄释放（`Drop`）自动退账。`WingsAllocator` 在热路径消除全局原子 RMW 竞争，并通过 `native_memory_ledger` 统计全局 Rust 堆请求字节、尺寸分级可用字节、分配器碎片、峰值占用、可选全局硬上限及内核物理占用（macOS `ri_phys_footprint`、Linux `/proc/self/smaps_rollup` `Pss`）。
 
 ## 子进程策略
 

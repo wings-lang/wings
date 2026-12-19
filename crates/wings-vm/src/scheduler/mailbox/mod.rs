@@ -213,8 +213,8 @@ impl Drop for SharedMailboxInner {
                 break;
             }
             let off = pos & MAILBOX_CHUNK_MASK;
-            if unsafe { *(*cur).slots[off].ready.get_mut() } != 0 {
-                let message = unsafe { (*(*cur).slots[off].data.get()).assume_init_read() };
+            if unsafe { *(*cur).ready[off].get_mut() } != 0 {
+                let message = unsafe { (*(*cur).slots[off].get()).assume_init_read() };
                 message.discard(&self.account, &self.shared.replies);
             }
         }
@@ -387,10 +387,10 @@ impl SharedMailbox {
             let chunk = unsafe { self.ensure_head_chunk(pos) };
             let off = pos & MAILBOX_CHUNK_MASK;
             let mut slot_backoff = locks::Backoff::new();
-            while unsafe { (*chunk).slots[off].ready.load(Ordering::Acquire) } == 0 {
+            while unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
                 slot_backoff.snooze();
             }
-            let message = unsafe { (*(*chunk).slots[off].data.get()).assume_init_read() };
+            let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
             drained.push(message);
         }
         unsafe {

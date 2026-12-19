@@ -48,6 +48,7 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::Continue(ref values) => ([None, None], values.as_slice(), &[]),
         Operation::Return { state, reply } => ([Some(state), Some(reply)], &[], &[]),
         Operation::Binary(_, left, right)
+        | Operation::ListCursor(_, left, right)
         | Operation::Compare(_, left, right)
         | Operation::FillBytes(left, right)
         | Operation::ConcatStrings(left, right)

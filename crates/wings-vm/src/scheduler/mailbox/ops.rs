@@ -104,9 +104,8 @@ impl SharedMailbox {
     unsafe fn publish_position(&self, chunk: *mut Chunk, pos: usize, message: Envelope) {
         let off = pos & MAILBOX_CHUNK_MASK;
         unsafe {
-            let slot = &(*chunk).slots[off];
-            (*slot.data.get()).write(message);
-            slot.ready.store(1, Ordering::Release);
+            (*(*chunk).slots[off].get()).write(message);
+            (*chunk).ready[off].store(1, Ordering::Release);
         }
         self.inner.shared.gauge.add(1);
     }
@@ -269,12 +268,12 @@ impl SharedMailbox {
                 let pos = unsafe { *self.inner.head.get() };
                 let chunk = unsafe { self.ensure_head_chunk(pos) };
                 let off = pos & MAILBOX_CHUNK_MASK;
-                let slot = unsafe { &(*chunk).slots[off] };
+                let ready = unsafe { &(*chunk).ready[off] };
                 let mut backoff = locks::Backoff::new();
-                while slot.ready.load(Ordering::Acquire) == 0 {
+                while ready.load(Ordering::Acquire) == 0 {
                     backoff.snooze();
                 }
-                let message = unsafe { (*slot.data.get()).assume_init_read() };
+                let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
                 self.prefetch(pos + 1);
                 message
             }
@@ -328,11 +327,10 @@ impl SharedMailbox {
                 break;
             };
             let off = pos & MAILBOX_CHUNK_MASK;
-            let slot = unsafe { &(*chunk).slots[off] };
-            if slot.ready.load(Ordering::Acquire) == 0 {
+            if unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
                 break;
             }
-            let message = unsafe { (*slot.data.get()).assume_init_read() };
+            let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
             stash.push_back(message);
             moved += 1;
         }
@@ -369,11 +367,10 @@ impl SharedMailbox {
         let pos = unsafe { *self.inner.head.get() };
         let chunk = unsafe { self.try_head_chunk(pos) }?;
         let off = pos & MAILBOX_CHUNK_MASK;
-        let slot = unsafe { &(*chunk).slots[off] };
-        if slot.ready.load(Ordering::Acquire) == 0 {
+        if unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
             return None;
         }
-        Some(unsafe { (*slot.data.get()).assume_init_ref() })
+        Some(unsafe { (*(*chunk).slots[off].get()).assume_init_ref() })
     }
 
     pub(in crate::scheduler) fn front_is_fast(&self) -> bool {
@@ -415,7 +412,7 @@ impl SharedMailbox {
                 *head -= 1;
                 let chunk = *self.inner.head_chunk.get();
                 debug_assert_eq!((*chunk).base, *head & !MAILBOX_CHUNK_MASK);
-                (*(*chunk).slots[*head & MAILBOX_CHUNK_MASK].data.get()).write(message);
+                (*(*chunk).slots[*head & MAILBOX_CHUNK_MASK].get()).write(message);
             }
         }
         let popped = self.inner.popped.load(Ordering::Relaxed);
@@ -428,11 +425,9 @@ impl SharedMailbox {
     pub(in crate::scheduler) fn with_slot0_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
         let chunk = self.inner.first_chunk.load(Ordering::Acquire);
         assert!(!chunk.is_null(), "first mailbox chunk allocated");
-        f(
-            &unsafe { (*(*chunk).slots[0].data.get()).assume_init_ref() }
-                .bytes()
-                .data,
-        )
+        f(&unsafe { (*(*chunk).slots[0].get()).assume_init_ref() }
+            .bytes()
+            .data)
     }
 
     #[cfg(test)]

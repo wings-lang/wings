@@ -8,7 +8,9 @@ order: 3
 
 ## 空闲 Actor
 
-Actor 仅在执行 handler 或在异步 Effect 检查点短暂让出时借用原生协程栈；handler 返回后立即归还执行栈，空闲等待消息期间不占用独立原生栈。Actor 创建过程通过分片无锁 `SlotPool` 申领槽位并直接初始化状态，不触发临时 `StackPool` `mmap`、协程栈构建。`FastSlot` 分段也在全局锁外准备；检查调度器是否关闭、安装 Actor 与发布代次仍在锁内完成。调度器槽位 `Slot` 通过复用 `SharedMailboxInner` 中的 `module`/`account`/`capability` 与紧凑 `u32` 配额记账压入单条 64 字节缓存行（`<= 64 B`）。
+Actor 仅在执行 handler 或在异步 Effect 检查点短暂让出时借用原生协程栈；handler 返回后立即归还执行栈，空闲等待消息期间不占用独立原生栈。Actor 创建过程通过分片无锁 `SlotPool` 申领槽位并直接初始化状态，不触发临时 `StackPool` `mmap`、协程栈构建。`FastSlot` 分段也在全局锁外准备；检查调度器是否关闭、安装 Actor 与发布代次仍在锁内完成。
+
+调度器表中每个 `Slot` 最多占 24 B。[邮箱](mailboxes.md)保存模块、账户和字节扣费信息，并从 PID 推导能力字。只有持有能力授权或监督退出通知发布器的 Actor 才需要单独的 `ActorMeta` 条目。
 
 ## 槽位与代次
 

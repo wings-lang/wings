@@ -71,6 +71,7 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::EmptyInts
             | Operation::PrependInt(_, _)
             | Operation::HeadInt(_)
+            | Operation::ListCursor(..)
             | Operation::TailInts(_)
             | Operation::PrependRef(_, _)
             | Operation::HeadRef(_)

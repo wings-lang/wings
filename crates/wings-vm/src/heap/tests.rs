@@ -60,11 +60,59 @@ fn map_windows_match_index_order_and_both_collectors_retain_references() {
 }
 
 #[test]
+fn map_updates_keep_full_hash_width_and_previous_versions() {
+    let (vm, heap, roots, _) = fixture();
+    let mut equal = |left, right| Ok(left == right);
+    let mut current = PreparedMap::empty(0);
+    let hashes = [0, 1 << 63, 0, 16, 32, 64, 128, 256, 512, u64::MAX];
+    for (key, hash) in hashes.into_iter().enumerate() {
+        let key = key as u64;
+        let entry = map::MapEntry {
+            hash,
+            key,
+            value: key + 10,
+        };
+        current = PreparedMap::from_insert(&current.map, entry, &heap.account, &mut equal).unwrap();
+    }
+    let entry = map::MapEntry {
+        hash: 1 << 63,
+        key: 1,
+        value: 99,
+    };
+    let changed = PreparedMap::from_insert(&current.map, entry, &heap.account, &mut equal).unwrap();
+    let removed = PreparedMap::from_remove(&changed.map, 0, 2, &heap.account, &mut equal).unwrap();
+    assert_eq!(changed.map.len(), hashes.len());
+    assert_eq!(removed.map.len(), hashes.len() - 1);
+    for (key, hash) in hashes.into_iter().enumerate() {
+        let key = key as u64;
+        let value = Some(key + 10);
+        assert_eq!(current.map.lookup(hash, key, &mut equal), Ok(value));
+        let updated = if key == 1 { Some(99) } else { value };
+        assert_eq!(changed.map.lookup(hash, key, &mut equal), Ok(updated));
+        assert_eq!(
+            removed.map.lookup(hash, key, &mut equal),
+            Ok(updated.filter(|_| key != 2))
+        );
+    }
+    drop((removed, changed, current, roots, heap));
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn single_state_root_grows_and_hibernates_without_external_storage() {
     let (vm, mut heap, original, head) = fixture();
     drop(original);
     let mut roots = ShadowRoots::with_state_root(&heap).unwrap();
     let baseline = vm.used();
+    roots.replace(&[Some(head)]);
+    let held = vm.reserve_bytes(vm.limit().bytes - baseline.bytes).unwrap();
+    assert_eq!(
+        roots.try_replace_encoded(&[0; 2]),
+        Err(RootReplaceError::Quota)
+    );
+    assert_eq!(roots.active_slice(), &[head.encoded()]);
+    drop(held);
+    assert_eq!(vm.used(), baseline);
     assert_eq!(
         roots.charged_bytes(),
         std::mem::size_of::<ShadowRoots>() as u64

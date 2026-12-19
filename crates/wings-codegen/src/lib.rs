@@ -29,6 +29,7 @@ mod emit_heap;
 mod emit_heap_alloc;
 mod emit_heap_reuse;
 mod emit_json;
+mod emit_list;
 mod emit_string;
 mod executable;
 mod inline;

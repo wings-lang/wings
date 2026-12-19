@@ -11,6 +11,14 @@ pub(crate) const MAX_LITERAL_BYTES: usize = 1 << 20;
 
 pub type Register = usize;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarListCursor {
+    HasNext,
+    Item,
+    NextList,
+    NextIndex,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Operator {
     Add,
@@ -78,6 +86,7 @@ pub enum Operation {
     PrependInt(Register, Register),
     HeadInt(Register),
     TailInts(Register),
+    ListCursor(ScalarListCursor, Register, Register),
     PrependRef(Register, Register),
     HeadRef(Register),
     TailRefs(Register),

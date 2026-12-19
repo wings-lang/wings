@@ -4,7 +4,7 @@ order: 2
 
 # Linux 评测结果
 
-[Run #48770397166](https://github.com/wings-lang/wings/actions/runs/48770397166) · `a4888a7` · 5 对重复，CI 有界采样窗口。
+[CI 基准](https://github.com/wings-lang/wings/actions/runs/48770397166)：5 对重复，有界采样窗口。
 
 下表内存单位均为二进制兆字节（`MiB`，`1024²` 字节）。进程树内存（Linux 为 `PSS`，macOS 为 `physical footprint`）包含约 19 MiB 的 Python 驱动基线；单 VM 指标来自 `WingsAllocator` 峰值可用堆与 `native_memory_ledger` 的 OS 物理占用。
 

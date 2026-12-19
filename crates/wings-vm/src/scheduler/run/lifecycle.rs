@@ -277,19 +277,10 @@ pub(super) fn finish_claimed_process(
             }
             exec.set_owner(None);
             exec.set_claimed_image(image.take());
-            let reenqueued_worker =
-                if !exec.queued() && mailbox.release_active_if_empty_owner(hibernated) {
-                    exec.set_queued(true);
-                    let last_worker = exec.last_worker();
-                    let slot_index = pid.slot as usize;
-                    Some(
-                        shared
-                            .run_queues
-                            .select_worker(slot_index, last_worker, true),
-                    )
-                } else {
-                    None
-                };
+            let requeue = !exec.queued() && mailbox.release_active_if_empty_owner(hibernated);
+            if requeue {
+                exec.set_queued(true);
+            }
             let retained = if exec.queued() { snapshot } else { None };
             exec.set_execution(retained);
             drop(exec);
@@ -310,8 +301,8 @@ pub(super) fn finish_claimed_process(
                 reply.complete_fast(shared, &mailbox, Some(index), outcome);
             }
             shared.run_queues.dec_active(index);
-            if let Some(worker) = reenqueued_worker {
-                shared.run_queues.push_and_wake(worker, mailbox);
+            if requeue {
+                shared.run_queues.push_and_wake(index, mailbox);
             } else {
                 shared.cool_mailbox(index, &mailbox);
                 drop(mailbox);

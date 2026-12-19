@@ -1,8 +1,5 @@
-use super::map::{HamtNodeRef, HamtSlot, MapEntry, NodeKind};
+use super::map::{HamtNodeRef, HamtSlot, MapEntry, NodeKind, bucket, next_shift};
 use crate::{Reservation, ResourceAccount};
-
-const HAMT_BITS: u32 = 5;
-const HAMT_MASK: u64 = (1 << HAMT_BITS) - 1;
 
 pub(super) enum RemoveOutcome {
     Unchanged,
@@ -102,7 +99,7 @@ pub(super) fn remove_from_node(
         NodeKind::Branch => {
             let bitmap = node.bitmap();
             let children = node.children();
-            let bit = 1u32 << ((hash >> shift) & HAMT_MASK);
+            let bit = 1u32 << bucket(hash, shift);
             if (bitmap & bit) == 0 {
                 return Ok(RemoveOutcome::Unchanged);
             }
@@ -115,7 +112,7 @@ pub(super) fn remove_from_node(
                     drop_branch_slot(bitmap, bit, children, idx, account, charge)
                 }
                 HamtSlot::Sub(sub) => {
-                    match remove_from_node(sub, hash, key, shift + HAMT_BITS, account, charge, eq)?
+                    match remove_from_node(sub, hash, key, next_shift(shift), account, charge, eq)?
                     {
                         RemoveOutcome::Unchanged => Ok(RemoveOutcome::Unchanged),
                         RemoveOutcome::RemovedEmpty => {

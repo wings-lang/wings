@@ -410,6 +410,7 @@ impl Lowerer<'_> {
                     body,
                     ..
                 } => {
+                    use wings_ir::ScalarListCursor;
                     let elem_vty = self.resolve_list_elem_span(list.span)?;
                     let list_reg = self.expression(list)?;
                     let cursor_key = self.fresh_temp("for_list");
@@ -426,13 +427,31 @@ impl Lowerer<'_> {
                         .filter(|k| self.bindings.contains_key(k))
                         .collect();
                     carried.push(cursor_key.clone());
+                    let index_key = if elem_vty.is_reference() {
+                        None
+                    } else {
+                        let key = self.fresh_temp("for_index");
+                        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+                        self.bindings.insert(key.clone(), zero);
+                        carried.push(key.clone());
+                        Some(key)
+                    };
                     carried.sort();
 
-                    let is_ref = elem_vty.is_reference();
                     self.lower_loop_with(
                         &carried,
                         |this| {
                             let cur = this.bindings[&cursor_key];
+                            if let Some(key) = &index_key {
+                                return this.push(
+                                    ValueType::Bool,
+                                    Operation::ListCursor(
+                                        ScalarListCursor::HasNext,
+                                        cur,
+                                        this.bindings[key],
+                                    ),
+                                );
+                            }
                             let empty = this.push(ValueType::Bool, Operation::IsEmptyInts(cur))?;
                             let zero = this.push(ValueType::Bool, Operation::Constant(0))?;
                             this.push(
@@ -442,23 +461,22 @@ impl Lowerer<'_> {
                         },
                         |this| {
                             let cur = this.bindings[&cursor_key];
-                            let head = this.push(
-                                elem_vty,
-                                if is_ref {
-                                    Operation::HeadRef(cur)
-                                } else {
-                                    Operation::HeadInt(cur)
-                                },
-                            )?;
                             let cur_ty = this.instructions[cur].ty;
-                            let tail = this.push(
-                                cur_ty,
-                                if is_ref {
-                                    Operation::TailRefs(cur)
-                                } else {
-                                    Operation::TailInts(cur)
-                                },
-                            )?;
+                            let (head, tail) = if let Some(key) = &index_key {
+                                let index = this.bindings[key];
+                                let read = |part| Operation::ListCursor(part, cur, index);
+                                let head = this.push(elem_vty, read(ScalarListCursor::Item))?;
+                                let tail = this.push(cur_ty, read(ScalarListCursor::NextList))?;
+                                let next =
+                                    this.push(ValueType::Int, read(ScalarListCursor::NextIndex))?;
+                                this.bindings.insert(key.clone(), next);
+                                (head, tail)
+                            } else {
+                                (
+                                    this.push(elem_vty, Operation::HeadRef(cur))?,
+                                    this.push(cur_ty, Operation::TailRefs(cur))?,
+                                )
+                            };
                             this.bindings.insert(cursor_key.clone(), tail);
                             let saved_outer = this.bindings.get(&binding.text).copied();
                             if binding.text != "_" && !binding.text.is_empty() {
@@ -474,6 +492,9 @@ impl Lowerer<'_> {
                         },
                     )?;
                     self.bindings.remove(&cursor_key);
+                    if let Some(key) = index_key {
+                        self.bindings.remove(&key);
+                    }
                 }
                 Statement::ForMap {
                     key,

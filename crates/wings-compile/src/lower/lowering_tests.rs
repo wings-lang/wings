@@ -1204,29 +1204,26 @@ fn inclusive_range_with_empty_start_still_validates() {
 }
 
 #[test]
-fn for_list_loop_iterates_with_head_and_tail() {
+fn scalar_list_loop_advances_a_cursor_without_materializing_tails() {
+    use wings_ir::ScalarListCursor::{HasNext, Item, NextIndex, NextList};
     let program = lower_ok(
-        r#"
-        actor P {
+        "actor P {
             state n = 0
-            on t(xs: [int]) {
-                for x in xs {
-                    n += x
-                }
-            }
-        }
-        "#,
+            on t(xs: [int]) { for item in xs { n += item } }
+        }",
     );
     let function = &handler(&program, "t").function;
     assert_eq!(count(function, |op| matches!(op, Operation::Loop(_))), 1);
-    assert_eq!(
-        count(function, |op| matches!(op, Operation::IsEmptyInts(_))),
-        1
-    );
-    assert_eq!(count(function, |op| matches!(op, Operation::HeadInt(_))), 1);
+    for part in [HasNext, Item, NextList, NextIndex] {
+        let cursors = count(
+            function,
+            |op| matches!(op, Operation::ListCursor(kind, ..) if *kind == part),
+        );
+        assert_eq!(cursors, 1);
+    }
     assert_eq!(
         count(function, |op| matches!(op, Operation::TailInts(_))),
-        1
+        0
     );
 }
 

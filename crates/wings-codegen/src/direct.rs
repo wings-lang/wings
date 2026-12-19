@@ -103,6 +103,7 @@ pub(super) fn summarize_direct_function(
             | Operation::ByteAt(_, _)
             | Operation::ReadI64Be(_, _)
             | Operation::IsEmptyInts(_)
+            | Operation::ListCursor(..)
             | Operation::HeadInt(_)
             | Operation::TailInts(_)
             | Operation::HeadRef(_)

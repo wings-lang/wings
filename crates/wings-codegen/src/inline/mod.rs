@@ -253,6 +253,9 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::PrependInt(head, tail) => Operation::PrependInt(map[head], map[tail]),
         Operation::HeadInt(list) => Operation::HeadInt(map[list]),
         Operation::TailInts(list) => Operation::TailInts(map[list]),
+        Operation::ListCursor(part, list, index) => {
+            Operation::ListCursor(part, map[list], map[index])
+        }
         Operation::PrependRef(head, tail) => Operation::PrependRef(map[head], map[tail]),
         Operation::HeadRef(list) => Operation::HeadRef(map[list]),
         Operation::TailRefs(list) => Operation::TailRefs(map[list]),

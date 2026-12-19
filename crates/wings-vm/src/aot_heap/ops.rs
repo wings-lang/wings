@@ -564,6 +564,20 @@ unsafe fn heap_call_inner(
         }
     }
     let value = match operation {
+        wings_abi::HEAP_INT_SLICE_AT => {
+            let heap = unsafe { heap_ref(pointer) };
+            let Ok(reference) = heap.heap.import_reference(argument) else {
+                return STATUS_INVALID_ROOT;
+            };
+            let Ok(Some((bytes, start, length))) = heap.heap.int_slice_view(reference) else {
+                return STATUS_INVALID_ROOT;
+            };
+            let offset = unsafe { *output };
+            if offset >= length as u64 || start + offset as usize >= bytes.len() / 8 {
+                return STATUS_INVALID_ROOT;
+            }
+            crate::heap::decode_int_slice_at(bytes, start + offset as usize) as u64
+        }
         HEAP_HEAD_INT | HEAP_TAIL_INTS | HEAP_HEAD_REF | HEAP_TAIL_REFS | HEAP_IS_EMPTY_INTS => {
             match unsafe { super::shared_transfer::handle_list_query(context, operation, argument) }
             {
