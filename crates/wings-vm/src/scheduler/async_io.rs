@@ -36,7 +36,7 @@ impl Shared {
                     "stale actor pid".into(),
                 ));
             };
-            if actor.stopping {
+            if actor.mailbox.is_stopping() {
                 return Err(crate::HostcallError::Cancelled);
             }
             let handler_id = actor

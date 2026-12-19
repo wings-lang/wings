@@ -5,7 +5,6 @@ impl SchedulerHandle {
         let mut state = self.shared.lock();
         state.open()?;
         let actor = state.actor_mut(self.shared.identity, pid)?;
-        actor.stopping = true;
         actor.mailbox.mark_stopping();
         actor.mailbox.inner.cancel();
         let detached = self.shared.fast_slots[pid.slot as usize].detach();
@@ -293,7 +292,7 @@ impl SchedulerHandle {
             let state = self.shared.lock();
             state.open()?;
             let actor = state.actor(self.shared.identity, pid)?;
-            if actor.stopping {
+            if actor.mailbox.is_stopping() {
                 return Err(crate::VmError::StalePid.into());
             }
             if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
@@ -399,7 +398,7 @@ impl SchedulerHandle {
             last_worker,
             migrations,
             queued: actor.mailbox.queued(),
-            stopping: actor.stopping,
+            stopping: actor.mailbox.is_stopping(),
             execution,
             committed_state,
             resources: actor.account().used(),

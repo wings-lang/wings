@@ -321,7 +321,7 @@ pub(super) fn finish_claimed_process(
         || closed
         || state
             .actor(shared.identity, pid)
-            .map_or(true, |actor| actor.stopping);
+            .map_or(true, |actor| actor.mailbox.is_stopping());
     // Fused continuation: keep `exec.owner()` and pop the next fast message in
     // the same critical section instead of re-linking the ready queue.
     let continuation = if !failed && allow_continue && shared.run_queues.is_empty(index) {
@@ -351,7 +351,7 @@ pub(super) fn finish_claimed_process(
         assert_eq!(exec.owner(), Some(index));
         exit_reason = if closed {
             i64::from(wings_abi::STATUS_CANCELLED)
-        } else if actor.stopping {
+        } else if actor.mailbox.is_stopping() {
             if escalating {
                 i64::from(wings_abi::STATUS_FAILED)
             } else {
@@ -366,7 +366,7 @@ pub(super) fn finish_claimed_process(
         } else {
             0
         };
-        diagnostic = if result.is_err() && !actor.stopping && !closed {
+        diagnostic = if result.is_err() && !actor.mailbox.is_stopping() && !closed {
             let name = &actor.module().manifest().handlers[handler].name;
             let mut handler_name = [0; 256];
             let mut copy_len = name.len().min(handler_name.len());

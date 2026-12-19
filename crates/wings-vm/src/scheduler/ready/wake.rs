@@ -286,7 +286,7 @@ impl State {
         let Some(actor) = slot.actor.as_ref() else {
             return WakeSignal::NONE;
         };
-        if actor.stopping {
+        if actor.mailbox.is_stopping() {
             return WakeSignal::NONE;
         }
         self.run_queues.enqueue_mailbox((*actor.mailbox).clone())
@@ -307,7 +307,7 @@ impl State {
         };
         self.run_queues.finish_enqueue_mailbox(
             (*actor.mailbox).clone(),
-            failed || self.closed || actor.stopping,
+            failed || self.closed || actor.mailbox.is_stopping(),
         )
     }
 

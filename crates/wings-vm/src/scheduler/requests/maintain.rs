@@ -86,7 +86,7 @@ impl State {
                     inner.retire_local(&requests, local_idx);
                     continue;
                 };
-                if actor.stopping {
+                if actor.mailbox.is_stopping() {
                     pending.cancel_io();
                     let pending_mut = inner.slots[local_idx]
                         .pending

@@ -1567,7 +1567,6 @@ fn ready_queues_preserve_fifo_uniqueness_removal_and_generation_reuse() {
         let actor = state
             .actor_mut(handle.shared.identity, replacement)
             .unwrap();
-        actor.stopping = true;
         actor.mailbox.mark_stopping();
     }
     state.enqueue(replacement);
@@ -3261,7 +3260,6 @@ fn mid_delivery_owner_retire_balances_completions_pending_across_all_paths() {
                 });
             });
             let actor = state.actor_mut(handle.shared.identity, owner).unwrap();
-            actor.stopping = true;
             actor.mailbox.mark_stopping();
             state
                 .requests
@@ -3408,7 +3406,6 @@ fn stale_ready_delivery_generation_does_not_clobber_reused_slot_and_stopping_own
     {
         let mut state = handle.shared.lock();
         let actor = state.actor_mut(handle.shared.identity, owner).unwrap();
-        actor.stopping = true;
         actor.mailbox.mark_stopping();
         state.maintain(handle.shared.identity);
         assert_eq!(state.requests.test_ready_total(), 0);

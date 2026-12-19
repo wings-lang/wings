@@ -410,7 +410,7 @@ impl Shared {
             if state.closed
                 || state
                     .actor(self.identity, sup_pid)
-                    .map_or(true, |actor| actor.stopping)
+                    .map_or(true, |actor| actor.mailbox.is_stopping())
             {
                 Err(())
             } else {
@@ -497,7 +497,6 @@ impl Shared {
         let Ok(actor) = state.actor_mut(self.identity, pid) else {
             return None;
         };
-        actor.stopping = true;
         actor.mailbox.mark_stopping();
         actor.mailbox.inner.cancel();
         let detached = self.fast_slots[pid.slot as usize].detach();
@@ -559,7 +558,7 @@ impl Shared {
         let Ok(actor) = state.actor_mut(self.identity, sup_pid) else {
             return true;
         };
-        if actor.stopping {
+        if actor.mailbox.is_stopping() {
             return true;
         }
         let Ok(charge_bytes) = actor

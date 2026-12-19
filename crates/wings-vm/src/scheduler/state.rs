@@ -202,7 +202,11 @@ impl State {
             .get(index)
             .filter(|slot| slot.generation == generation)
             .ok_or(crate::VmError::InvalidCapability)?;
-        if slot.actor.as_ref().is_some_and(|actor| !actor.stopping) {
+        if slot
+            .actor
+            .as_ref()
+            .is_some_and(|actor| !actor.mailbox.is_stopping())
+        {
             Ok(self.pid(identity, index))
         } else {
             Err(crate::VmError::InvalidCapability)

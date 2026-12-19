@@ -32,7 +32,7 @@ pub(super) fn rollback_failed_start(shared: &Shared, index: usize, claim: Claim)
     };
     let failed = state
         .actor(shared.identity, pid)
-        .map_or(true, |actor| actor.stopping)
+        .map_or(true, |actor| actor.mailbox.is_stopping())
         || closed
         || image_failed;
     let detached = failed

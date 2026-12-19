@@ -15,7 +15,6 @@ impl Shared {
             }
             let mut state = self.lock();
             if let Ok(actor) = state.actor_mut_checked(self.identity, pid) {
-                actor.stopping = true;
                 actor.mailbox.mark_stopping();
             }
             return (wings_abi::STATUS_CANCELLED, 0);
@@ -108,7 +107,7 @@ impl Shared {
         let mut wake = WakeSignal::NONE;
         let result: Result<i64, crate::VmError> = (|| {
             let actor = state.actor_checked(self.identity, pid)?;
-            if actor.stopping {
+            if actor.mailbox.is_stopping() {
                 return Err(crate::VmError::StalePid);
             }
             let module = actor.module().clone();

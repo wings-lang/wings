@@ -306,7 +306,6 @@ impl Shared {
             Ok::<_, String>((
                 Actor {
                     mailbox: ActorMailbox::new(shared_mailbox),
-                    stopping: false,
                 },
                 meta,
                 capability,
