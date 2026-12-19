@@ -190,11 +190,7 @@ async fn op_accept(
     let entry = Arc::new(ConnEntry {
         stream,
         read_lock: AsyncMutex::new(()),
-        write_queue: Mutex::new(WriteQueue {
-            buf: Vec::new(),
-            offset: 0,
-            _charge: None,
-        }),
+        write_queue: Mutex::new(WriteQueue::default()),
         writable_notify: Notify::new(),
         subscribed: AtomicBool::new(false),
         closed: AtomicBool::new(false),

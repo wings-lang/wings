@@ -2,13 +2,7 @@ use super::*;
 
 impl WriteQueue {
     fn append(&mut self, account: &ResourceAccount, data: &[u8]) -> Result<(), HostcallError> {
-        let pending = self.pending_len();
-        if self.offset != 0 {
-            self.buf.copy_within(self.offset.., 0);
-            self.buf.truncate(pending);
-            self.offset = 0;
-        }
-        let needed = pending + data.len();
+        let needed = self.pending_len() + data.len();
         if needed > self.buf.capacity() {
             let extra = reserve(account, needed - self.buf.capacity())?;
             self.buf
@@ -19,9 +13,29 @@ impl WriteQueue {
                 None => self._charge = Some(extra),
             }
         }
-        self.buf.extend_from_slice(data);
+        self.buf.extend(data.iter().copied());
         Ok(())
     }
+}
+
+#[test]
+fn wrapped_writes_preserve_order_and_refund_capacity() {
+    let account = ResourceAccount::vm(Resources {
+        bytes: 1024,
+        ..Resources::default()
+    });
+    let before = account.used();
+    let mut queue = WriteQueue::default();
+    queue.append(&account, b"abcdefgh").unwrap();
+    let charged = account.used();
+    queue.buf.drain(..6);
+    queue.append(&account, b"ijklmn").unwrap();
+    assert_eq!(queue.buf, b"ghijklmn");
+    assert_eq!(account.used(), charged);
+    queue.append(&account, b"op").unwrap();
+    assert_eq!(queue.buf, b"ghijklmnop");
+    drop(queue);
+    assert_eq!(account.used(), before);
 }
 
 impl ConnEntry {
@@ -39,11 +53,11 @@ impl ConnEntry {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         while queue.pending_len() > 0 {
-            let written = self.write_now(&queue.buf[queue.offset..])?;
+            let written = self.write_now(queue.buf.as_slices().0)?;
             if written == 0 {
                 break;
             }
-            queue.offset += written;
+            queue.buf.drain(..written);
         }
         if queue.pending_len() <= WRITE_QUEUE_LIMIT / 2 {
             self.writable_notify.notify_waiters();
@@ -51,9 +65,7 @@ impl ConnEntry {
         if queue.pending_len() != 0 {
             return Ok(false);
         }
-        queue.buf = Vec::new();
-        queue._charge = None;
-        queue.offset = 0;
+        *queue = WriteQueue::default();
         Ok(true)
     }
 
