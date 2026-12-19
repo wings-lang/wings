@@ -166,20 +166,6 @@ impl<T, const LEN: usize> LazyTable<T, LEN> {
             }
         }
     }
-
-    /// Visits every allocated entry mutably with its index.
-    pub(super) fn for_each_mut(&mut self, mut visit: impl FnMut(usize, &mut T)) {
-        for segment in 0..self.segments.len() {
-            let base = *self.segments[segment].get_mut();
-            if base.is_null() {
-                continue;
-            }
-            for offset in 0..self.segment_len(segment) {
-                // Safety: as in `get_mut`.
-                visit(segment * LEN + offset, unsafe { &mut *base.add(offset) });
-            }
-        }
-    }
 }
 
 impl<T, const LEN: usize> std::ops::Index<usize> for LazyTable<T, LEN> {

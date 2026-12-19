@@ -17,7 +17,7 @@ impl Drop for BatchTimerGuard<'_> {
 pub(super) fn run_fast_claim(
     shared: &Arc<Shared>,
     index: usize,
-    mut claim: Claim,
+    claim: Claim,
     pool: &StackPool,
     timer: &SharedTimerHandle,
     fibers: &mut WorkerFibers,
@@ -25,15 +25,13 @@ pub(super) fn run_fast_claim(
     yield_observed: bool,
     max_batch: usize,
 ) -> (bool, Option<Claim>) {
-    let mut process = match claim.image.attach_trusted_scheduled() {
-        Ok(process) => process,
-        Err(_) => {
-            rollback_failed_start(shared, index, claim);
-            return (false, None);
-        }
-    };
+    if claim.image.is_failed() {
+        rollback_failed_start(shared, index, claim);
+        return (false, None);
+    }
+    let mut image = claim.image;
     let mailbox = claim.mailbox;
-    let pid = mailbox.inner.pid;
+    let pid = mailbox.inner.pid();
     let capability = mailbox.inner.capability();
     let mut inline: Option<EffectSendTarget> = None;
     let mut cached_direct: Option<PreparedDirect> = None;
@@ -78,15 +76,16 @@ pub(super) fn run_fast_claim(
         };
         let sampled = shared.latency.sample_slice(index).then(Instant::now);
         let run_direct = if message.payload.is_none()
-            && fibers.can_run_direct(
-                &process,
+            && fibers.can_run_direct_parts(
+                &mailbox.inner.module,
+                image.heap.as_deref(),
                 message.handler_index(),
                 message.max_steps,
                 shared.config.slice_steps,
                 yield_observed,
             ) {
             if cached_direct.is_none() {
-                match fibers.prepare_direct(&process, &mailbox.inner.account) {
+                match fibers.prepare_direct_parts(image.failed, &mailbox.inner.account) {
                     Ok(prepared) => cached_direct = Some(prepared),
                     Err(_) => {
                         flush_batch(
@@ -99,7 +98,7 @@ pub(super) fn run_fast_claim(
                             shared,
                             index,
                             Claim {
-                                image: process.detach(),
+                                image,
                                 message,
                                 mailbox,
                             },
@@ -111,7 +110,7 @@ pub(super) fn run_fast_claim(
             true
         } else {
             if let Some(prepared) = cached_direct.take() {
-                prepared.release(fibers);
+                prepared.release(fibers, &mailbox.inner.account);
             }
             false
         };
@@ -121,11 +120,15 @@ pub(super) fn run_fast_claim(
             let max_steps = message.max_steps;
             let reply = message.reply;
             let raw_charge = message.take_charge();
-            let direct_inline = process.module.direct_uses_inline_effects(handler).then(|| {
-                &*inline.get_or_insert_with(|| {
-                    EffectSendTarget::new(shared, &mailbox, capability, index)
-                })
-            });
+            let direct_inline = mailbox
+                .inner
+                .module
+                .direct_uses_inline_effects(handler)
+                .then(|| {
+                    &*inline.get_or_insert_with(|| {
+                        EffectSendTarget::new(shared, &mailbox, capability, index)
+                    })
+                });
             reply.trace(
                 &shared.replies,
                 crate::request_trace::PHASE_SLICE_BEGIN,
@@ -133,8 +136,11 @@ pub(super) fn run_fast_claim(
                 0,
             );
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
-            let (next_process, snapshot, result) = direct.run(
-                process,
+            let (snapshot, result) = direct.run_parts(
+                &mailbox.inner.module,
+                &mut image.state,
+                &mut image.failed,
+                &mut image.heap,
                 handler,
                 message.arguments(),
                 max_steps,
@@ -151,7 +157,7 @@ pub(super) fn run_fast_claim(
                 0,
             );
             (
-                Ok((next_process, snapshot, result)),
+                Ok((image, snapshot, result)),
                 handler,
                 max_steps,
                 reply,
@@ -161,6 +167,10 @@ pub(super) fn run_fast_claim(
             )
         } else {
             batch_ctx.invalidate();
+            let process = image
+                .into_detached(&mailbox.inner.module, &mailbox.inner.account)
+                .attach_trusted_scheduled()
+                .expect("checked !image.is_failed()");
             let prepared = match fibers.prepare(&process, &mailbox.inner.account) {
                 Ok(prepared) => prepared,
                 Err(_) => {
@@ -174,7 +184,7 @@ pub(super) fn run_fast_claim(
                         shared,
                         index,
                         Claim {
-                            image: process.detach(),
+                            image: super::mailbox::ClaimedImage::from_detached(process.detach()),
                             message,
                             mailbox,
                         },
@@ -223,17 +233,25 @@ pub(super) fn run_fast_claim(
             );
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
             let payload = message.payload.take();
-            let outcome = prepared.run_first_slice(
-                fibers,
-                process,
-                handler,
-                message.arguments(),
-                payload,
-                max_steps,
-                shared.config.slice_steps,
-                &mailbox.inner.cancellation_token(),
-                Some(inline_target.clone()),
-            );
+            let outcome = prepared
+                .run_first_slice(
+                    fibers,
+                    process,
+                    handler,
+                    message.arguments(),
+                    payload,
+                    max_steps,
+                    shared.config.slice_steps,
+                    &mailbox.inner.cancellation_token(),
+                    Some(inline_target.clone()),
+                )
+                .map(|(next_process, snapshot, result)| {
+                    (
+                        super::mailbox::ClaimedImage::from_detached(next_process.detach()),
+                        snapshot,
+                        result,
+                    )
+                });
             let returned_at = started_at.map(|_| Instant::now());
             reply.trace(
                 &shared.replies,
@@ -266,8 +284,8 @@ pub(super) fn run_fast_claim(
         }
 
         match step_result {
-            Ok((next_process, mut snapshot, result)) => {
-                process = next_process;
+            Ok((next_image, mut snapshot, result)) => {
+                image = next_image;
                 if let (Some(started_at), Some(returned_at)) = (started_at, returned_at) {
                     shared.slice_observations[index].record(
                         pid,
@@ -293,7 +311,7 @@ pub(super) fn run_fast_claim(
                                 && !reply.is_some()
                                 && mailbox.queued() >= DEEP_QUEUE_MIN_MESSAGES
                                 && shared.run_queues.local_len(index) >= DEEP_QUEUE_MIN_PEERS));
-                    let fast_threshold = if sibling_ready {
+                    let fast_threshold = if sibling_ready && batch_step >= SIBLING_BATCH_THRESHOLD {
                         SIBLING_BATCH_THRESHOLD
                     } else {
                         1
@@ -338,11 +356,12 @@ pub(super) fn run_fast_claim(
                         && !shared.run_queues.closed.load(Ordering::Acquire)
                         && !mailbox.is_stopping()
                     {
-                        let committed_state = (!process.module().manifest().state.is_reference())
-                            .then_some(process.state);
+                        let committed_state =
+                            (!mailbox.inner.module.manifest().state.is_reference())
+                                .then_some(image.state);
                         let next_msg = mailbox.pop_for_claim();
                         if snapshot.heap.is_none() {
-                            snapshot.heap = process.heap_stats();
+                            snapshot.heap = image.heap_stats();
                         }
                         {
                             let mut exec = mailbox.exec_lock();
@@ -376,11 +395,11 @@ pub(super) fn run_fast_claim(
                     shared.run_queues.add_completed(index, batch_completed);
                 }
                 if let Some(prepared) = cached_direct.take() {
-                    prepared.release(fibers);
+                    prepared.release(fibers, &mailbox.inner.account);
                 }
                 drop(inline);
                 // Refund accumulated envelope charges from earlier messages in this
-                // batch before `finish_process` publishes the final reply so a
+                // batch before `finish_claimed_process` publishes the final reply so a
                 // woken caller observes zero residual message charge.
                 mailbox
                     .inner
@@ -389,13 +408,13 @@ pub(super) fn run_fast_claim(
                 // Suspended work in `local` must interleave with the hot
                 // actor, so only fuse when no older task is queued behind it.
                 if snapshot.heap.is_none() {
-                    snapshot.heap = process.heap_stats();
+                    snapshot.heap = image.heap_stats();
                 }
-                let continued = finish_process(
+                let continued = finish_claimed_process(
                     shared,
                     index,
                     mailbox,
-                    process,
+                    image,
                     Some(snapshot),
                     handler,
                     reply,

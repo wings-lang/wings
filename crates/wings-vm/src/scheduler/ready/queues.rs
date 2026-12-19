@@ -25,8 +25,9 @@ impl RunQueues {
         queues
             .try_reserve_exact(workers)
             .map_err(|_| "scheduler run queue vector allocation failed")?;
+        let steal_threshold = if workers <= 2 { 2 } else { 20 };
         for _ in 0..workers {
-            queues.push(WorkerRunQueue::new());
+            queues.push(WorkerRunQueue::new(steal_threshold));
         }
         Ok(Arc::new(Self {
             queues: queues.into_boxed_slice(),
@@ -45,10 +46,8 @@ impl RunQueues {
     #[inline]
     pub(in crate::scheduler) fn add_completed(&self, worker: usize, count: u64) {
         if let Some(queue) = self.queues.get(worker) {
-            queue
-                .completed_messages
-                .0
-                .fetch_add(count, Ordering::Relaxed);
+            let counter = &queue.completed_messages.0;
+            counter.store(counter.load(Ordering::Relaxed) + count, Ordering::Relaxed);
         }
     }
 
@@ -265,6 +264,11 @@ impl RunQueues {
         self.queues[worker].active.store(value, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub(in crate::scheduler) fn mark_urgent(&self, worker: usize) {
+        self.queues[worker].mark_urgent_ready(&self.ready_mask, 1u32 << worker);
+    }
+
     #[inline]
     pub(in crate::scheduler) fn is_solo_awake(&self, worker: usize) -> bool {
         let workers = self.queues.len();
@@ -280,70 +284,14 @@ impl RunQueues {
         (self.changed.parked_mask() & others) == others
     }
 
-    pub(in crate::scheduler) fn select_worker(
-        &self,
-        slot_index: usize,
-        last_worker: Option<usize>,
-        hysteresis: bool,
-    ) -> usize {
-        let workers = self.queues.len();
-        if workers <= 1 {
-            return 0;
-        }
-        let parked = self.changed.parked_mask();
-        let mask = (1u32 << workers) - 1;
-        let awake = mask & !parked;
-        let affinity = last_worker.filter(|&index| index < workers);
-        let preferred = affinity.unwrap_or_else(|| slot_index % workers);
-        if affinity.is_some()
-            && awake & (1 << preferred) != 0
-            && self.queues[preferred].active.load(Ordering::Relaxed) == 0
-        {
-            return preferred;
-        }
-        if affinity.is_some() || awake != mask {
-            let mut candidates = awake;
-            while candidates != 0 {
-                let candidate = candidates.trailing_zeros() as usize;
-                if self.queues[candidate].load() == 0 {
-                    return candidate;
-                }
-                candidates &= candidates - 1;
-            }
-            if (affinity.is_none() || awake == 0) && self.queues[0].load() == 0 {
-                return 0;
-            }
-        } else if self.queues.iter().all(|queue| queue.load() == 0) {
-            return 0;
-        }
-        if self.queues[preferred].active.load(Ordering::Relaxed) == 0 {
-            return preferred;
-        }
-        let mut best = preferred;
-        let mut best_load = self.queues[preferred].load();
-        let margin = usize::from(hysteresis);
-        for offset in 1..workers {
-            let candidate = (preferred + offset) % workers;
-            let load = self.queues[candidate].load();
-            if load == 0 {
-                return candidate;
-            }
-            if load + margin < best_load {
-                best = candidate;
-                best_load = load;
-            }
-        }
-        best
-    }
-
     pub(in crate::scheduler) fn push_and_wake(&self, worker: usize, mailbox: SharedMailbox) {
         let bit = 1u32 << worker;
         let (was_empty, congested) = self.queues[worker].push(mailbox, &self.ready_mask, bit);
         if was_empty {
-            self.changed.wake_bits(bit);
+            self.changed.wake_bits_seqcst(bit);
         }
         if congested {
-            self.changed.wake_one_other(bit);
+            self.changed.wake_one_other_seqcst(bit);
         }
     }
 
@@ -352,10 +300,10 @@ impl RunQueues {
         let (was_empty, congested) =
             self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit, replace);
         if was_empty {
-            self.changed.wake_bits(bit);
+            self.changed.wake_bits_seqcst(bit);
         }
         if congested {
-            self.changed.wake_one_other(bit);
+            self.changed.wake_one_other_seqcst(bit);
         }
     }
 
@@ -382,7 +330,9 @@ impl RunQueues {
             mask &= mask - 1;
             if let Some(queue) = self.queues.get(other) {
                 let len = queue.len(Ordering::Relaxed);
-                if len > 1 || (len > 0 && queue.active.load(Ordering::Relaxed) > 0) {
+                if len >= queue.steal_threshold
+                    || (len > 0 && queue.is_urgent() && queue.active.load(Ordering::Relaxed) > 0)
+                {
                     return true;
                 }
             }
@@ -401,7 +351,7 @@ impl RunQueues {
         mailbox: SharedMailbox,
         lookup: Option<&SharedMailbox>,
     ) {
-        let origin = LocalWorker::request_origin(mailbox.inner.pid, lookup);
+        let origin = LocalWorker::request_origin(mailbox.inner.pid(), lookup);
         self.enqueue_pushed_inner(WakeSource::Request(origin), mailbox);
     }
 
@@ -453,7 +403,7 @@ impl RunQueues {
             exec.set_queued(true);
             exec.last_worker()
         };
-        let slot_index = mailbox.inner.pid.slot as usize;
+        let slot_index = mailbox.inner.slot as usize;
         let worker = match source {
             WakeSource::Request(Some(origin)) => origin,
             WakeSource::Request(None) => self.select_worker(slot_index, last_worker, false),
@@ -463,8 +413,17 @@ impl RunQueues {
             WakeSource::Worker(origin) if origin == worker => {
                 self.push_lifo_and_wake(worker, mailbox, true);
             }
-            WakeSource::Request(_) if !self.queues[worker].is_empty() => {
-                self.push_lifo_and_wake(worker, mailbox, false);
+            WakeSource::Request(_) => {
+                let bit = 1u32 << worker;
+                if !self.queues[worker].is_empty() {
+                    self.push_lifo_and_wake(worker, mailbox, false);
+                } else {
+                    self.push_and_wake(worker, mailbox);
+                }
+                self.queues[worker].mark_urgent_ready(&self.ready_mask, bit);
+                if self.queues[worker].active.load(Ordering::Relaxed) > 0 {
+                    self.changed.wake_one_other_fenced(bit);
+                }
             }
             _ => self.push_and_wake(worker, mailbox),
         }
@@ -487,7 +446,7 @@ impl RunQueues {
         }
         exec.set_queued(true);
         let last_worker = exec.last_worker();
-        let slot_index = mailbox.inner.pid.slot as usize;
+        let slot_index = mailbox.inner.slot as usize;
         drop(exec);
         let worker = self.select_worker(slot_index, last_worker, true);
         self.push_deferred(worker, mailbox)
@@ -513,7 +472,7 @@ impl RunQueues {
         }
         exec.set_queued(true);
         let last_worker = exec.last_worker();
-        let slot_index = mailbox.inner.pid.slot as usize;
+        let slot_index = mailbox.inner.slot as usize;
         drop(exec);
         let worker = self.select_worker(slot_index, last_worker, true);
         self.push_deferred(worker, mailbox)
@@ -546,9 +505,7 @@ impl RunQueues {
             }
             exec.set_last_worker(Some(worker));
         }
-        let image = exec
-            .take_image(&mailbox.inner.module, &mailbox.inner.account)
-            .expect("unowned actor image");
+        let image = exec.take_claimed_image().expect("unowned actor image");
         drop(exec);
         self.inc_active(worker);
         Some(run::AcquiredActor { image, mailbox })

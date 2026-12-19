@@ -28,7 +28,7 @@ impl ResourceAccount {
             return false;
         }
         let counter = &self.node.used[1];
-        let limit = self.node.limit.processes;
+        let limit = counted_processes(self.node.limit_counts);
         let mut current = counter.load(Ordering::Relaxed);
         loop {
             // `limit` is at most `COUNT_FIELD_MAX`, so a successful add never
@@ -51,7 +51,7 @@ impl ResourceAccount {
     #[inline]
     fn try_add_requests_central(&self, delta: u64) -> bool {
         let counter = &self.node.used[1];
-        let limit = self.node.limit.requests;
+        let limit = counted_requests(self.node.limit_counts);
         let mut current = counter.load(Ordering::Relaxed);
         loop {
             if counted_requests(current) + delta > limit {
@@ -82,7 +82,7 @@ impl ResourceAccount {
         if delta > COUNT_FIELD_MAX {
             return false;
         }
-        let Some(shards) = self.node.credits.as_deref() else {
+        let Some(shards) = self.credits() else {
             return self.try_add_requests_central(delta);
         };
         let shard = &shards[thread_credit_shard()].1;
@@ -132,7 +132,7 @@ impl ResourceAccount {
 
     #[inline]
     pub(super) fn sub_requests(&self, delta: u64) {
-        if let Some(shards) = self.node.credits.as_deref() {
+        if let Some(shards) = self.credits() {
             if delta <= CREDIT_MAX_REQUESTS {
                 self.deposit_requests_credit(&shards[thread_credit_shard()].1, delta);
                 return;
@@ -143,7 +143,7 @@ impl ResourceAccount {
 
     #[inline]
     pub(super) fn drain_credits(&self) {
-        let Some(shards) = self.node.credits.as_deref() else {
+        let Some(shards) = self.credits() else {
             return;
         };
         for shard in shards.iter() {
@@ -170,11 +170,13 @@ impl ResourceAccount {
         delta: u64,
     ) -> bool {
         let counter = &self.node.used[0];
-        let limit = self.node.limit;
+        let limit_packed = self.node.limit_packed;
+        let limit_bytes = packed_bytes(limit_packed);
+        let limit_messages = packed_messages(limit_packed);
         let mut current = counter.load(Ordering::Relaxed);
         loop {
-            if packed_bytes(current) + bytes > limit.bytes
-                || packed_messages(current) + messages > limit.messages
+            if packed_bytes(current) + bytes > limit_bytes
+                || packed_messages(current) + messages > limit_messages
             {
                 return false;
             }
@@ -220,7 +222,7 @@ impl ResourceAccount {
     /// touch central `used[0]` on batch refills or exhaustion.
     #[inline]
     pub(super) fn try_add_packed_delta(&self, bytes: u64, messages: u64, delta: u64) -> bool {
-        let Some(shards) = self.node.credits.as_deref() else {
+        let Some(shards) = self.credits() else {
             return self.try_add_packed_delta_central(bytes, messages, delta);
         };
         let shard = &shards[thread_credit_shard()];
@@ -287,7 +289,7 @@ impl ResourceAccount {
 
     #[inline]
     pub(super) fn sub_packed(&self, bytes: u64, messages: u64) {
-        if let Some(shards) = self.node.credits.as_deref() {
+        if let Some(shards) = self.credits() {
             if bytes <= CREDIT_MAX_BYTES && messages <= CREDIT_MAX_MESSAGES {
                 let shard = &shards[thread_credit_shard()];
                 self.deposit_shard_credit(shard, bytes, messages);

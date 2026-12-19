@@ -422,87 +422,110 @@ impl ScalarProcess {
         bytes: Option<reply::BufferReply>,
         record: Option<RecordReply>,
     ) -> Result<ExecutionStatus, String> {
-        if let Err(mut error) = check_status(status) {
-            if let Some(heap) = &mut self.heap {
-                heap.rollback_byte_undos();
-                if status == wings_abi::STATUS_FAILED {
-                    if let Some(msg) = heap.take_fault_message() {
-                        if !msg.is_empty() {
-                            error = format!("managed failure: {msg}");
-                        }
-                    }
-                } else {
-                    heap.clear_fault_message();
-                }
-            }
-            self.failed = true;
-            return Err(error);
-        }
-        let handler_reply = self.module.inner.manifest.handlers[index].reply;
-        let reply = if (handler_reply == Some(ValueType::ListRef)
-            && matches!(list, Some(execution::ListReply::Int(_))))
-            || (matches!(handler_reply, Some(ValueType::TypedListRef(_)))
-                && matches!(list, Some(execution::ListReply::Typed(_))))
-            || (matches!(handler_reply, Some(ValueType::RecordRef(_))) && record.is_some())
-            || matches!(
-                (handler_reply, &bytes),
-                (
-                    Some(ValueType::BytesRef),
-                    Some(reply::BufferReply::Bytes(_))
-                ) | (
-                    Some(ValueType::StringRef | ValueType::JsonRef),
-                    Some(reply::BufferReply::String(_))
-                )
-            ) {
-            0
-        } else if handler_reply
-            .unwrap_or(ValueType::Unit)
-            .accepts(output.reply)
-            || (handler_reply == Some(ValueType::Pid) && output.reply >= 0)
-        {
-            output.reply
-        } else {
-            if let Some(heap) = &mut self.heap {
-                heap.rollback_byte_undos();
-            }
-            self.failed = true;
-            return Err("entry returned an invalid scalar state or reply".into());
-        };
-        if let Err(error) = commit_state(
-            self.module.inner.manifest.state,
+        finish_invocation_parts(
+            &self.module,
+            &mut self.state,
+            &mut self.failed,
             &mut self.heap,
-            output.state,
+            index,
+            status,
+            output,
+            list,
+            bytes,
+            record,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_invocation_parts(
+    module: &ScalarModule,
+    state: &mut i64,
+    failed: &mut bool,
+    heap: &mut Option<Box<aot_heap::AotHeap>>,
+    index: usize,
+    status: u32,
+    output: ScalarOutput,
+    list: Option<execution::ListReply>,
+    bytes: Option<reply::BufferReply>,
+    record: Option<RecordReply>,
+) -> Result<ExecutionStatus, String> {
+    if let Err(mut error) = check_status(status) {
+        if let Some(heap) = heap.as_deref_mut() {
+            heap.rollback_byte_undos();
+            if status == wings_abi::STATUS_FAILED {
+                if let Some(msg) = heap.take_fault_message() {
+                    if !msg.is_empty() {
+                        error = format!("managed failure: {msg}");
+                    }
+                }
+            } else {
+                heap.clear_fault_message();
+            }
+        }
+        *failed = true;
+        return Err(error);
+    }
+    let handler_reply = module.inner.manifest.handlers[index].reply;
+    let reply = if (handler_reply == Some(ValueType::ListRef)
+        && matches!(list, Some(execution::ListReply::Int(_))))
+        || (matches!(handler_reply, Some(ValueType::TypedListRef(_)))
+            && matches!(list, Some(execution::ListReply::Typed(_))))
+        || (matches!(handler_reply, Some(ValueType::RecordRef(_))) && record.is_some())
+        || matches!(
+            (handler_reply, &bytes),
+            (
+                Some(ValueType::BytesRef),
+                Some(reply::BufferReply::Bytes(_))
+            ) | (
+                Some(ValueType::StringRef | ValueType::JsonRef),
+                Some(reply::BufferReply::String(_))
+            )
         ) {
-            if let Some(heap) = &mut self.heap {
-                heap.rollback_byte_undos();
-            }
-            self.failed = true;
-            return Err(error);
+        0
+    } else if handler_reply
+        .unwrap_or(ValueType::Unit)
+        .accepts(output.reply)
+        || (handler_reply == Some(ValueType::Pid) && output.reply >= 0)
+    {
+        output.reply
+    } else {
+        if let Some(heap) = heap.as_deref_mut() {
+            heap.rollback_byte_undos();
         }
-        if let Some(heap) = &mut self.heap {
-            heap.commit_byte_undos();
+        *failed = true;
+        return Err("entry returned an invalid scalar state or reply".into());
+    };
+    if let Err(error) = commit_state(module.inner.manifest.state, heap, output.state) {
+        if let Some(heap) = heap.as_deref_mut() {
+            heap.rollback_byte_undos();
         }
-        self.state = output.state;
-        if let Some(bytes) = bytes {
-            return Ok(match bytes {
-                reply::BufferReply::Bytes(value) => ExecutionStatus::CompleteBytes(value),
-                reply::BufferReply::String(value) => ExecutionStatus::CompleteString(value),
-            });
+        *failed = true;
+        return Err(error);
+    }
+    if let Some(heap) = heap.as_deref_mut() {
+        heap.commit_byte_undos();
+    }
+    *state = output.state;
+    if let Some(bytes) = bytes {
+        return Ok(match bytes {
+            reply::BufferReply::Bytes(value) => ExecutionStatus::CompleteBytes(value),
+            reply::BufferReply::String(value) => ExecutionStatus::CompleteString(value),
+        });
+    }
+    if let Some(record) = record {
+        return Ok(ExecutionStatus::CompleteRecord(record));
+    }
+    match list {
+        Some(execution::ListReply::Int(list)) if handler_reply == Some(ValueType::ListRef) => {
+            Ok(ExecutionStatus::CompleteList(list))
         }
-        if let Some(record) = record {
-            return Ok(ExecutionStatus::CompleteRecord(record));
+        Some(execution::ListReply::Typed(list))
+            if matches!(handler_reply, Some(ValueType::TypedListRef(_))) =>
+        {
+            Ok(ExecutionStatus::CompleteTypedList(list))
         }
-        match list {
-            Some(execution::ListReply::Int(list)) if handler_reply == Some(ValueType::ListRef) => {
-                Ok(ExecutionStatus::CompleteList(list))
-            }
-            Some(execution::ListReply::Typed(list))
-                if matches!(handler_reply, Some(ValueType::TypedListRef(_))) =>
-            {
-                Ok(ExecutionStatus::CompleteTypedList(list))
-            }
-            _ => Ok(ExecutionStatus::Complete(handler_reply.map(|_| reply))),
-        }
+        _ => Ok(ExecutionStatus::Complete(handler_reply.map(|_| reply))),
     }
 }
 

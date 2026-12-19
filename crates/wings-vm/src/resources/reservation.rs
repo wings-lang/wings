@@ -164,8 +164,7 @@ impl ResourceAccount {
             return;
         }
         let _guard = gated.then(|| {
-            self.node
-                .gate
+            self.gate()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
         });
@@ -197,8 +196,7 @@ impl ResourceAccount {
             });
         }
         let _guard = amount.is_multi_dimensional().then(|| {
-            self.node
-                .gate
+            self.gate()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
         });
@@ -230,10 +228,7 @@ impl ResourceAccount {
         parent: Option<Reservation>,
         bootstrap: u64,
     ) -> Self {
-        let gate = parent.as_ref().map_or_else(
-            || Arc::new(crate::native_sync::mutex(())),
-            |parent| parent.account.node.gate.clone(),
-        );
+        let is_root = parent.is_none();
         let (parent_account, parent_charged_bytes) = match parent {
             Some(charge) => {
                 let account = charge.account.clone();
@@ -243,31 +238,32 @@ impl ResourceAccount {
             }
             None => (None, 0),
         };
-        let credits = if level != ResourceLevel::Process {
-            Some(Box::new(std::array::from_fn(|_| {
-                CreditShard(AtomicU64::new(0), AtomicU64::new(0))
-            })))
+        let shared = if level != ResourceLevel::Process {
+            Some(Box::new(SharedAccountExtra {
+                credits: std::array::from_fn(|_| CreditShard(AtomicU64::new(0), AtomicU64::new(0))),
+                gate: is_root.then(|| Arc::new(crate::native_sync::mutex(()))),
+            }))
         } else {
             None
         };
+        let limit_bytes = limit.bytes.min(BYTES_FIELD_MAX);
+        let limit_messages = limit.messages.min(MESSAGES_FIELD_MAX);
+        let limit_processes = limit.processes.min(COUNT_FIELD_MAX);
+        let limit_requests = limit.requests.min(COUNT_FIELD_MAX);
         Self {
             node: Arc::new(AccountNode {
-                level,
-                accounted_root: bootstrap != 0,
                 // Counter ceilings: limits above the field widths are saturated
                 // since `used` could never report past them anyway.
-                limit: Resources {
-                    bytes: limit.bytes.min(BYTES_FIELD_MAX),
-                    processes: limit.processes.min(COUNT_FIELD_MAX),
-                    messages: limit.messages.min(MESSAGES_FIELD_MAX),
-                    requests: limit.requests.min(COUNT_FIELD_MAX),
-                },
+                limit_packed: packed(limit_bytes, limit_messages),
+                limit_counts: (limit_requests << COUNT_BITS) | limit_processes,
                 parent: parent_account,
-                parent_charged_bytes,
-                credits,
+                shared,
+                cancellation: crate::control_flag::FlagWord::with_aux(pack_node_meta(
+                    level,
+                    bootstrap != 0,
+                    parent_charged_bytes,
+                )),
                 used: PaddedCounters([AtomicU64::new(bootstrap), AtomicU64::new(0)]),
-                gate,
-                cancellation: crate::control_flag::FlagWord::default(),
             }),
         }
     }
@@ -339,7 +335,7 @@ impl ResourceAccount {
     }
 
     pub(crate) fn has_accounted_root(&self) -> bool {
-        self.root().node.accounted_root
+        self.root().node.accounted_root()
     }
 }
 
@@ -411,8 +407,7 @@ impl Reservation {
             }
             let guard = self.amount.is_multi_dimensional().then(|| {
                 target
-                    .node
-                    .gate
+                    .gate()
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
             });
@@ -427,8 +422,7 @@ impl Reservation {
             if !self.amount.is_zero() {
                 let guard = self.amount.is_multi_dimensional().then(|| {
                     target
-                        .node
-                        .gate
+                        .gate()
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                 });
@@ -449,8 +443,7 @@ impl Reservation {
         }
         let guard = self.amount.is_multi_dimensional().then(|| {
             target
-                .node
-                .gate
+                .gate()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
         });

@@ -1,3 +1,4 @@
+mod actor_slot;
 mod async_io;
 mod effect_target;
 mod handle;
@@ -43,9 +44,12 @@ mod timing_wheel;
 use timing_wheel::{ScheduledTimer, TimerEntry};
 mod yields;
 
+#[cfg(test)]
+use actor_slot::RetiredActorHandle;
+use actor_slot::{Actor, ActorMailbox, ActorMeta, RetiredActor, Slot, clear_timers};
 pub use cpu::SchedulerWorkerCpu;
-pub(crate) use envelope::EnvelopePayload;
 use envelope::*;
+pub(crate) use envelope::{BoxedEnvelopePayload, SingleSharedBytes};
 pub use handle::SchedulerHandle;
 pub use handler_latency::HandlerLatencySnapshot;
 pub use locks::{
@@ -53,7 +57,7 @@ pub use locks::{
     SchedulerLockStatistics,
 };
 use mailbox::*;
-use monitors::{MonitorArena, MonitorEntry, NO_MONITOR, clear_monitors};
+use monitors::{MonitorArena, MonitorEntry, clear_monitors};
 pub use run::LocalWorker;
 pub use slices::{SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics};
 pub use supervisor::{
@@ -245,6 +249,7 @@ pub(crate) struct State {
     last_exit: Option<SchedulerExitSnapshot>,
     modules: Option<(Arc<[ScalarModule]>, Reservation)>,
     slots: lazy_table::LazyTable<Slot>,
+    actor_meta: std::collections::HashMap<u32, ActorMeta>,
     slot_pool: Arc<slot_pool::SlotPool>,
     requests: Arc<requests::RequestHub>,
     monitors: MonitorArena,
@@ -252,95 +257,6 @@ pub(crate) struct State {
     recent_exits: [(i64, i64); 32],
     recent_exit_cursor: usize,
     run_queues: Arc<ready::RunQueues>,
-}
-
-struct RetiredActor {
-    actor: Actor,
-    timers: Vec<TimerEntry>,
-    monitors: Option<Box<MonitorEntry>>,
-    sup_cleanup: sup_tree::SupervisorCleanup,
-}
-
-#[cfg(test)]
-impl RetiredActor {
-    fn into_actor(mut self) -> Actor {
-        clear_timers(&mut self.timers);
-        clear_monitors(&mut self.monitors);
-        self.actor
-    }
-}
-
-fn clear_timers(timers: &mut Vec<TimerEntry>) {
-    timers.clear();
-}
-
-struct Slot {
-    generation: u32,
-    watchers_head: u32,
-    owned_monitors_head: u32,
-    creating: bool,
-    actor: Option<Actor>,
-}
-
-/// Non-`Clone` wrapper around `ManuallyDrop<SharedMailbox>` so `actor.mailbox.clone()`
-/// always derefs to `SharedMailbox::clone` (never cloning a `ManuallyDrop`) while
-/// letting `Actor::drop` release the `SharedMailbox` before refunding actor quota.
-struct ActorMailbox(std::mem::ManuallyDrop<SharedMailbox>);
-
-impl ActorMailbox {
-    #[inline]
-    fn new(mailbox: SharedMailbox) -> Self {
-        Self(std::mem::ManuallyDrop::new(mailbox))
-    }
-}
-
-impl std::ops::Deref for ActorMailbox {
-    type Target = SharedMailbox;
-
-    #[inline]
-    fn deref(&self) -> &SharedMailbox {
-        &self.0
-    }
-}
-
-struct Actor {
-    mailbox: ActorMailbox,
-    capability_grant: Option<Arc<crate::CapabilityGrant>>,
-    termination: Option<supervisor::ExitPublisher>,
-    charge_bytes: u32,
-    stopping: bool,
-}
-
-const _: () = assert!(std::mem::size_of::<Slot>() <= 64);
-
-impl Actor {
-    #[inline]
-    fn module(&self) -> &ScalarModule {
-        &self.mailbox.inner.module
-    }
-
-    #[inline]
-    fn account(&self) -> &ResourceAccount {
-        &self.mailbox.inner.account
-    }
-
-    #[inline]
-    fn capability(&self) -> i64 {
-        self.mailbox.inner.capability()
-    }
-}
-
-impl Drop for Actor {
-    fn drop(&mut self) {
-        // Retire mailbox/heap, release grants, and drop the `SharedMailbox`
-        // (releasing `exec`/`cancellation` reservations) BEFORE refunding the
-        // actor's process charge and BEFORE `termination` drops to publish exit.
-        self.mailbox.retire_clear();
-        self.capability_grant = None;
-        let account = self.mailbox.inner.account.clone();
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.mailbox.0) };
-        account.refund_actor(u64::from(self.charge_bytes));
-    }
 }
 
 impl Scheduler {
@@ -446,6 +362,7 @@ impl Scheduler {
         let replies = ReplyTable::new_with_trace(tenant, config.requests, config.request_trace)?;
         let queue_gauge = queue_gauge::QueueGauge::new();
         let mailbox_shared = Arc::new(mailbox::MailboxShared {
+            scheduler_id: identity,
             replies: replies.clone(),
             gauge: queue_gauge.clone(),
             contention_observation: contention_observation.clone(),
@@ -460,9 +377,8 @@ impl Scheduler {
                     generation: 1,
                     creating: false,
                     actor: None,
-                    watchers_head: NO_MONITOR,
-                    owned_monitors_head: NO_MONITOR,
                 })?,
+                actor_meta: std::collections::HashMap::new(),
                 slot_pool: slot_pool.clone(),
                 requests: requests.clone(),
                 monitors: MonitorArena::new(),
@@ -554,20 +470,22 @@ impl Drop for Scheduler {
             if let Some(fast) = self.handle.shared.fast_slots.get(index) {
                 fast.clear(self.handle.shared.fast_slot_contention());
             }
-            let mut actor = state.slots[index].actor.take();
+            let actor = state.slots[index].actor.take();
+            let mut meta = state.actor_meta.remove(&(index as u32));
             if let Some(actor_ref) = actor.as_ref() {
                 actor_ref.mailbox.retire_clear();
             }
-            if let Some(publisher) = actor.as_mut().and_then(|actor| actor.termination.as_mut()) {
+            if let Some(publisher) = meta.as_mut().and_then(|m| m.termination.as_mut()) {
                 publisher.set(SchedulerTermination::Closed);
             }
             state.slots[index].creating = false;
             index += 1;
-            if actor.is_none() {
+            if actor.is_none() && meta.is_none() {
                 continue;
             }
             drop(state);
             drop(actor);
+            drop(meta);
             state = self
                 .handle
                 .shared

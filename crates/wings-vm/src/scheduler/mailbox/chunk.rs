@@ -83,7 +83,7 @@ impl Shared {
         if mailbox.inner.popped.load(Ordering::Relaxed) <= 1 {
             return;
         }
-        let Some(old) = self.run_queues.remember_idle(worker, mailbox.inner.pid) else {
+        let Some(old) = self.run_queues.remember_idle(worker, mailbox.inner.pid()) else {
             return;
         };
         if let Some(slot) = self.fast_slots.get(old.slot as usize) {
@@ -248,6 +248,9 @@ impl SharedMailboxInner {
     /// Releases the cached spare chunk (if any) and refunds its bytes.
     #[inline]
     pub(super) fn release_spare_chunk(&self) {
+        if self.spare_chunk.load(Ordering::Relaxed).is_null() {
+            return;
+        }
         let spare = self
             .spare_chunk
             .swap(std::ptr::null_mut(), Ordering::AcqRel);

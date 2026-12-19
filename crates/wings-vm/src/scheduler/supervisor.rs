@@ -559,7 +559,7 @@ mod tests {
                             handler_len: 0,
                         }),
                     };
-                    actor.termination.as_mut().unwrap().set(termination);
+                    state.termination_mut(pid.slot).unwrap().set(termination);
                     assert_eq!(account.used().processes, 1);
                     assert_eq!(account.used().messages, 2);
                     assert_eq!(account.used().requests, 1);

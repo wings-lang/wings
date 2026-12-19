@@ -130,10 +130,10 @@ unsafe fn byte_call(
     if inplace {
         if let Some(reference) = source {
             let heap = unsafe { heap_mut(pointer) };
-            if heap.committed == Some(reference)
+            if heap.committed_ref() == Some(reference)
                 && heap.incoming_mask == 0
                 && heap.heap.stats().allocated == 1
-                && heap.byte_undo_len < super::MAX_BYTE_UNDOS
+                && heap.byte_undo_len() < super::MAX_BYTE_UNDOS
             {
                 if let Some(saved) = heap
                     .heap
@@ -268,7 +268,7 @@ unsafe fn heap_call_inner(
         let schema = unsafe { *arguments };
         let Some(named) = usize::try_from(schema)
             .ok()
-            .and_then(|index| unsafe { heap_ref(pointer) }.named.get(index))
+            .and_then(|index| unsafe { heap_ref(pointer) }.named_layouts().get(index))
             .copied()
         else {
             return STATUS_INVALID_ROOT;
@@ -495,7 +495,7 @@ unsafe fn heap_call_inner(
             len -= 1;
         }
         let message: Box<str> = Box::from(&text[..len]);
-        heap.fault_message = Some(message);
+        heap.set_fault_message(message);
         unsafe {
             *output = 0;
         }
@@ -521,7 +521,8 @@ unsafe fn heap_call_inner(
         return match unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) } {
             Ok(value) => {
                 let heap = unsafe { heap_mut(pointer) };
-                heap.cached_empty_list = heap.heap.import_reference(value).ok();
+                let valid = heap.heap.import_reference(value).ok();
+                heap.set_cached_empty_list_ref(valid);
                 unsafe {
                     *output = value;
                 }
@@ -562,35 +563,12 @@ unsafe fn heap_call_inner(
             Err(status) => return status,
         }
     }
-    let heap = unsafe { heap_mut(pointer) };
     let value = match operation {
         HEAP_HEAD_INT | HEAP_TAIL_INTS | HEAP_HEAD_REF | HEAP_TAIL_REFS | HEAP_IS_EMPTY_INTS => {
-            let Ok(reference) = heap.list_reference(argument) else {
-                return STATUS_INVALID_ROOT;
-            };
-            let empty = heap
-                .heap
-                .has_layout(reference, heap.heap.layout_for_index(0))
-                .unwrap_or(false);
-            if operation == HEAP_IS_EMPTY_INTS {
-                u64::from(empty)
-            } else if empty {
-                return STATUS_EMPTY_LIST;
-            } else {
-                let expected = if matches!(operation, HEAP_HEAD_INT | HEAP_TAIL_INTS) {
-                    heap.heap.layout_for_index(1)
-                } else {
-                    heap.heap.layout_for_index(2)
-                };
-                if !heap.heap.has_layout(reference, expected).unwrap_or(false) {
-                    return STATUS_INVALID_ROOT;
-                }
-                let field = usize::from(matches!(operation, HEAP_TAIL_INTS | HEAP_TAIL_REFS));
-                match heap.heap.get(reference, field) {
-                    Ok(RecordValue::Int(value)) if operation == HEAP_HEAD_INT => value as u64,
-                    Ok(RecordValue::Ref(r)) if operation != HEAP_HEAD_INT => r.encoded(),
-                    _ => return STATUS_INVALID_ROOT,
-                }
+            match unsafe { super::shared_transfer::handle_list_query(context, operation, argument) }
+            {
+                Ok(v) => v,
+                Err(status) => return status,
             }
         }
         _ => return STATUS_INVALID_CONTROL,

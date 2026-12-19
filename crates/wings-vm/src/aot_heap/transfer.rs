@@ -45,7 +45,30 @@ pub(crate) unsafe fn export_lists(
             *argument = ListPayload::encode(0, 0);
             continue;
         }
-        let start = payload.len();
+        if let Some(shared) = {
+            let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
+                .ok_or(STATUS_INVALID_ROOT)?;
+            heap.list_int_slice_shared(*argument)?
+        } {
+            let (data, slice_start, slice_len) = shared;
+            if payload.shared_ints.is_none()
+                && slice_len <= crate::message_values::MAX_LIST_ELEMENTS
+            {
+                let mut rem = slice_len.div_ceil(16);
+                while rem > 0 {
+                    rem -= crate::execution::runtime_checkpoint_batch(context, rem)?;
+                }
+                payload.shared_ints = Some(crate::message_values::SharedIntList {
+                    data,
+                    start: slice_start as u32,
+                    len: slice_len as u32,
+                    arg_index: index as u8,
+                });
+                *argument = ListPayload::encode(0, slice_len);
+                continue;
+            }
+        }
+        let start = payload.values.len;
         let mut current = *argument;
         let mut scratch = [0i64; crate::message_values::MAX_LIST_ELEMENTS];
         let mut scratch_len = 0usize;
@@ -53,6 +76,13 @@ pub(crate) unsafe fn export_lists(
             crate::execution::runtime_checkpoint(context, true)?;
             let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
                 .ok_or(STATUS_INVALID_ROOT)?;
+            if let Some(copied) = heap.list_int_slice_copy(current, &mut scratch[scratch_len..])? {
+                if start + scratch_len + copied > crate::message_values::MAX_LIST_ELEMENTS {
+                    return Err(wings_abi::STATUS_SEND_REJECTED);
+                }
+                scratch_len += copied;
+                break;
+            }
             let Some((value, tail)) = heap.list_node(current)? else {
                 break;
             };
@@ -62,6 +92,32 @@ pub(crate) unsafe fn export_lists(
             scratch[scratch_len] = value;
             scratch_len += 1;
             current = tail;
+        }
+        if payload.shared_ints.is_none()
+            && scratch_len >= crate::heap::SHARED_INT_LIST_THRESHOLD
+            && mask.count_ones() == 1
+        {
+            let data = crate::heap::encode_int_slice(&scratch[..scratch_len]);
+            #[cfg(feature = "transfer-probe")]
+            crate::allocator::record_payload_copy(scratch_len * size_of::<i64>());
+            // Promote the sender's own cons-list head slot to `INT_SLICE_LAYOUT`
+            // so subsequent fanout sends of the same list value reuse `data`
+            // with zero copy and zero allocation!
+            let _ = unsafe { &mut *context.heap_data.cast::<AotHeap>() }
+                .heap
+                .try_promote_cons_to_int_slice(
+                    *argument as u64,
+                    std::sync::Arc::clone(&data),
+                    scratch_len,
+                );
+            payload.shared_ints = Some(crate::message_values::SharedIntList {
+                data,
+                start: 0,
+                len: scratch_len as u32,
+                arg_index: index as u8,
+            });
+            *argument = ListPayload::encode(0, scratch_len);
+            continue;
         }
         payload
             .values
@@ -385,120 +441,12 @@ pub(super) unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> R
     Err(STATUS_HEAP_EXHAUSTED)
 }
 
-pub(super) unsafe fn import_validated_string(
-    context: &mut ScalarContext,
-    data: &[u8],
-    cached_chars: Option<usize>,
-) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut buffer = unsafe { ops::acquire_managed_buffer(context, data.len()) }?;
-    let mut offset = 0;
-    while offset < data.len() {
-        let batch_chunks = crate::execution::runtime_checkpoint_batch(
-            context,
-            (data.len() - offset).div_ceil(256),
-        )?;
-        let end = offset
-            .saturating_add(batch_chunks.saturating_mul(256))
-            .min(data.len());
-        buffer.as_mut_vec().extend_from_slice(&data[offset..end]);
-        offset = end;
-    }
-    let char_len = match cached_chars {
-        Some(cached) => {
-            debug_assert_eq!(
-                Some(cached),
-                std::str::from_utf8(data).ok().map(|s| s.chars().count()),
-                "cached char_len must match the payload bytes"
-            );
-            cached
-        }
-        None if data.is_ascii() => data.len(),
-        None => {
-            // SAFETY: `validated_utf8_mask` is set exclusively from already-validated
-            // managed `STRING_LAYOUT` slots or Rust `&str` host inputs.
-            debug_assert!(std::str::from_utf8(data).is_ok());
-            unsafe { std::str::from_utf8_unchecked(data) }
-                .chars()
-                .count()
-        }
-    };
-    let mut buffer = Some(buffer);
-    for attempt in 0..2 {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            match unsafe { &mut *pointer }.heap.allocate_string_chunk(
-                &mut buffer,
-                char_len,
-                &mut cursor,
-            ) {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
-        }
-    }
-    Err(STATUS_HEAP_EXHAUSTED)
-}
-
-pub(super) unsafe fn import_shared_bytes(
-    context: &mut ScalarContext,
-    shared: std::sync::Arc<[u8]>,
-    is_string: bool,
-    cached_chars: Option<usize>,
-) -> Result<u64, u32> {
-    let char_len = if is_string {
-        match cached_chars {
-            Some(c) => c,
-            None => {
-                super::strings::count_utf8_slice(&shared).ok_or(wings_abi::STATUS_INVALID_STRING)?
-            }
-        }
-    } else {
-        0
-    };
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let buffer = match unsafe { &*pointer }
-        .heap
-        .prepare_shared_bytes(std::sync::Arc::clone(&shared))
-    {
-        Ok(buffer) => buffer,
-        Err(_) => {
-            unsafe { collect_managed(context) }?;
-            unsafe { &*pointer }
-                .heap
-                .prepare_shared_bytes(shared)
-                .map_err(|_| STATUS_HEAP_EXHAUSTED)?
-        }
-    };
-    let mut buffer = Some(buffer);
-    for attempt in 0..2 {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            let heap = unsafe { &mut *pointer };
-            let result = if is_string {
-                heap.heap
-                    .allocate_string_chunk(&mut buffer, char_len, &mut cursor)
-            } else {
-                heap.heap.allocate_bytes_chunk(&mut buffer, &mut cursor)
-            };
-            match result {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
-        }
-    }
-    Err(STATUS_HEAP_EXHAUSTED)
-}
+pub(super) use super::shared_transfer::{
+    import_shared_bytes, import_shared_int_slice, import_validated_string,
+};
+pub(crate) use super::shared_transfer::{
+    import_single_shared_bytes, import_single_shared_int_list,
+};
 
 #[cfg(test)]
 pub(crate) unsafe fn import_arguments(
@@ -586,12 +534,39 @@ pub(crate) unsafe fn import_arguments_typed(
             *argument = encoded;
             continue;
         }
+        if let Some(shared) = lists
+            .shared_ints
+            .as_ref()
+            .filter(|s| usize::from(s.arg_index) == index)
+        {
+            let encoded = unsafe {
+                import_shared_int_slice(
+                    context,
+                    std::sync::Arc::clone(&shared.data),
+                    shared.start as usize,
+                    shared.len as usize,
+                )
+            }?;
+            unsafe { root_incoming(context, index, encoded) }?;
+            *argument = encoded as i64;
+            continue;
+        }
+        let (start, length) = ListPayload::segment(*argument);
+        if length >= crate::heap::SHARED_INT_LIST_THRESHOLD {
+            let slice = &lists.values[start..start + length];
+            #[cfg(feature = "transfer-probe")]
+            crate::allocator::record_payload_copy(length * size_of::<i64>());
+            let shared = crate::heap::encode_int_slice(slice);
+            let encoded = unsafe { import_shared_int_slice(context, shared, 0, length) }?;
+            unsafe { root_incoming(context, index, encoded) }?;
+            *argument = encoded as i64;
+            continue;
+        }
         let layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
             .heap
             .layout_for_index(0);
         let mut encoded = unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) }?;
         unsafe { root_incoming(context, index, encoded) }?;
-        let (start, length) = ListPayload::segment(*argument);
         #[cfg(feature = "transfer-probe")]
         crate::allocator::record_payload_copy(length * size_of::<i64>());
         for value in lists.values[start..start + length].iter().rev() {

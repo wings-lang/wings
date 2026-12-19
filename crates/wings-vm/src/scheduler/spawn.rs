@@ -276,6 +276,8 @@ impl Shared {
             let heap_records_nz = heap_records
                 .and_then(|n| u16::try_from(n).ok())
                 .and_then(std::num::NonZeroU16::new);
+            let charge_bytes =
+                u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
             let shared_mailbox = SharedMailbox::new(
                 pid,
                 module.clone(),
@@ -285,6 +287,7 @@ impl Shared {
                 committed_state,
                 prefetch_limit,
                 heap_records_nz,
+                charge_bytes,
             );
             let sup_node = module
                 .manifest()
@@ -292,21 +295,25 @@ impl Shared {
                 .as_ref()
                 .map(|spec| sup_tree::SupTree::build_node(&account, spec))
                 .transpose()?;
-            let charge_bytes =
-                u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
+            let meta = if grant.is_some() || termination.is_some() {
+                Some(ActorMeta {
+                    capability_grant: grant.map(Arc::new),
+                    termination,
+                })
+            } else {
+                None
+            };
             Ok::<_, String>((
                 Actor {
                     mailbox: ActorMailbox::new(shared_mailbox),
-                    capability_grant: grant.map(Arc::new),
-                    termination,
-                    charge_bytes,
                     stopping: false,
                 },
+                meta,
                 capability,
                 sup_node,
             ))
         })();
-        let (actor, capability, sup_node) = match result {
+        let (actor, meta, capability, sup_node) = match result {
             Ok(built) => built,
             Err(error) => {
                 self.slot_pool.release_uninstalled(index, generation);
@@ -327,6 +334,7 @@ impl Shared {
                 actor.mailbox.retire_clear();
                 self.slot_pool.release_uninstalled(index, generation);
                 drop(actor);
+                drop(meta);
                 return Err(error);
             }
         };
@@ -339,6 +347,9 @@ impl Shared {
             });
             let displaced = fast_slot.set(generation, &actor.mailbox);
             state.slots[index].actor = Some(actor);
+            if let Some(meta) = meta {
+                state.actor_meta.insert(pid.slot, meta);
+            }
             self.slot_pool.mark_installed(index);
             drop(state);
             if let Some(prev) = displaced {

@@ -39,6 +39,7 @@ type ReusableCoroutine = Coroutine<FiberCommand, FiberEvent, (), FiberStack>;
 
 mod abi;
 mod callbacks;
+mod direct;
 mod fibers;
 mod prepared;
 mod task;
@@ -47,9 +48,9 @@ mod tests;
 
 pub(crate) use abi::{copy_effect_payload, runtime_checkpoint, runtime_checkpoint_batch};
 use abi::{new_coroutine, resume_invocation, send_self_reusable, suspend_reusable};
+pub(crate) use direct::DirectBatchContext;
 use fibers::{ActiveReusableFiber, FiberCommand, FiberEvent, ReusableControl};
 pub(crate) use fibers::{PreparedDirect, WorkerFibers};
-pub(crate) use prepared::DirectBatchContext;
 
 enum InvocationBackend {
     OneShot(ExecutionCoroutine),
@@ -218,7 +219,7 @@ pub(crate) fn run_supervisor_start_direct(
         control: cancellation.as_atomic(),
         remaining_steps: wings_abi::DEFAULT_MAX_STEPS,
         slice_remaining: u64::MAX,
-        slow_path: Some(prepared::direct_unexpected_slow),
+        slow_path: Some(direct::direct_unexpected_slow),
         data: effect_data,
         stack_limit,
         roots: std::ptr::null(),

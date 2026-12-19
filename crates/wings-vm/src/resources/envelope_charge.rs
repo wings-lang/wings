@@ -65,8 +65,7 @@ impl Drop for EnvelopeCharge {
         }
         let _guard = self.gated.then(|| {
             self.account
-                .node
-                .gate
+                .gate()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
         });
@@ -123,8 +122,7 @@ impl Drop for Reservation {
         if !self.amount.is_zero() {
             let _guard = self.amount.is_multi_dimensional().then(|| {
                 self.account
-                    .node
-                    .gate
+                    .gate()
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
             });

@@ -3,7 +3,7 @@ use super::*;
 impl RecordHeap {
     pub fn grow(&mut self) -> Result<usize, String> {
         let old_cap = self.slots.len();
-        if old_cap >= self.max_capacity {
+        if old_cap >= usize::from(self.max_capacity) {
             return Err(crate::VmError::HeapCapacityExhausted.into());
         }
         let next_pow2 = old_cap
@@ -12,7 +12,7 @@ impl RecordHeap {
             .unwrap_or_else(|| old_cap.saturating_mul(2));
         let new_cap = next_pow2
             .max(old_cap.saturating_add(1))
-            .min(self.max_capacity);
+            .min(usize::from(self.max_capacity));
         let old_bytes = Self::table_bytes(old_cap, self.schemas.owned_len());
         let new_bytes = Self::table_bytes(new_cap, self.schemas.owned_len());
         let delta_bytes = new_bytes.saturating_sub(old_bytes) as u64;
@@ -27,8 +27,8 @@ impl RecordHeap {
             .map_err(|error| error.to_string())?;
         let mut new_free_bits = FreeBits::new_all_free(new_cap)?;
         {
-            let dst = new_free_bits.as_mut_slice();
-            let src = self.free_bits.as_slice();
+            let dst = new_free_bits.as_mut_slice(new_cap);
+            let src = self.free_bits.as_slice(old_cap);
             dst[..src.len()].copy_from_slice(src);
             // Set newly added bits in the partial old tail word (if any).
             let old_tail = old_cap & 63;
@@ -44,19 +44,26 @@ impl RecordHeap {
         }
         // Prepare every fallible side table before touching the live heap.
         // A failed growth therefore leaves slots, bitmaps, and charging intact.
-        let new_old_bits = self.nursery.prepare_grow(new_cap)?;
+        let new_old_bits = match self.nursery.prepare_grow(old_cap, new_cap) {
+            Ok(bits) => bits,
+            Err(err) => {
+                new_free_bits.release(new_cap);
+                return Err(err);
+            }
+        };
 
+        self.drop_worklist();
         let old_slots = std::mem::take(&mut self.slots);
         new_slots.extend(old_slots.into_vec());
         new_slots.resize_with(new_cap, Slot::empty);
 
         self.slots = new_slots.into_boxed_slice();
-        self.worklist = None;
+        self.free_bits.release(old_cap);
         self.free_bits = new_free_bits;
-        self.nursery.replace_bits(new_old_bits);
+        self.nursery.replace_bits(old_cap, new_old_bits);
         self.table_charged_bytes +=
             u32::try_from(delta_charge.into_raw_bytes()).expect("record heap table delta fits");
-        self.free_hint = self.free_hint.min(old_cap);
+        self.free_hint = self.free_hint.min(old_cap as u16);
         self.hibernate_needed = true;
         Ok(new_cap)
     }
@@ -71,9 +78,10 @@ impl RecordHeap {
 
     pub(super) fn shrink_unused_tail(&mut self, idle: bool) -> Result<bool, String> {
         let old_cap = self.slots.len();
+        let min_cap = usize::from(self.min_capacity);
         let mut target_cap = old_cap;
-        while target_cap > self.min_capacity {
-            let next = (target_cap / 2).max(self.min_capacity);
+        while target_cap > min_cap {
+            let next = (target_cap / 2).max(min_cap);
             if self.slots[next..target_cap]
                 .iter()
                 .any(|slot| slot.occupied || slot.generation == 0 || !slot.extra.is_none())
@@ -91,7 +99,7 @@ impl RecordHeap {
                 .iter()
                 .rposition(|slot| slot.occupied || slot.generation == 0 || !slot.extra.is_none())
                 .map_or(0, |idx| idx + 1);
-            let exact = min_live_end.max(self.min_capacity);
+            let exact = min_live_end.max(min_cap);
             // Shrink below power-of-two halving only when it actually saves a
             // significant fraction (e.g., after draining/clearing state), avoiding
             // repeated shrink/grow thrash during steady accumulation.
@@ -111,23 +119,30 @@ impl RecordHeap {
         let new_bitmap_words = target_cap.div_ceil(64);
         let mut new_free_bits = FreeBits::new_zeroed(target_cap)?;
         {
-            let dst = new_free_bits.as_mut_slice();
-            dst.copy_from_slice(&self.free_bits.as_slice()[..new_bitmap_words]);
+            let dst = new_free_bits.as_mut_slice(target_cap);
+            dst.copy_from_slice(&self.free_bits.as_slice(old_cap)[..new_bitmap_words]);
             let tail_bits = target_cap & 63;
             if tail_bits != 0 {
                 dst[new_bitmap_words - 1] &= (1u64 << tail_bits) - 1;
             }
         }
-        let new_old_bits = self.nursery.prepare_shrink(target_cap)?;
+        let new_old_bits = match self.nursery.prepare_shrink(old_cap, target_cap) {
+            Ok(bits) => bits,
+            Err(err) => {
+                new_free_bits.release(target_cap);
+                return Err(err);
+            }
+        };
 
+        self.drop_worklist();
         let old_slots = std::mem::take(&mut self.slots);
         new_slots.extend(old_slots.into_vec().into_iter().take(target_cap));
 
         self.slots = new_slots.into_boxed_slice();
-        self.worklist = None;
+        self.free_bits.release(old_cap);
         self.free_bits = new_free_bits;
-        self.nursery.replace_bits(new_old_bits);
-        self.free_hint = self.free_hint.min(target_cap);
+        self.nursery.replace_bits(old_cap, new_old_bits);
+        self.free_hint = self.free_hint.min(target_cap as u16);
         self.drop_spare_buffer();
 
         // Refund excess capacity atomically without releasing-and-reacquiring quota.
@@ -142,7 +157,7 @@ impl RecordHeap {
         if fields.len() > MAX_FIELDS {
             return Err("record layout exceeds eight fields".into());
         }
-        if let Some(index) = self.schemas.as_slice()[..self.layout_count]
+        if let Some(index) = self.schemas.as_slice()[..usize::from(self.layout_count)]
             .iter()
             .position(|schema| schema.fields[..schema.count] == *fields)
         {
@@ -164,10 +179,10 @@ impl RecordHeap {
         let SchemaTable::Owned(schemas) = &mut self.schemas else {
             return Err("shared record schema table is read-only".into());
         };
-        if self.layout_count == schemas.len() {
+        let index = usize::from(self.layout_count);
+        if index == schemas.len() {
             return Err("record layout capacity exhausted".into());
         }
-        let index = self.layout_count;
         schemas[index].fields[..fields.len()].copy_from_slice(fields);
         schemas[index].count = fields.len();
         self.layout_count += 1;
@@ -192,22 +207,24 @@ impl RecordHeap {
 
     #[inline]
     pub(super) fn mark_slot_occupied(&mut self, index: usize) {
-        self.free_bits.as_mut_slice()[index >> 6] &= !(1u64 << (index & 63));
+        let cap = self.slots.len();
+        self.free_bits.as_mut_slice(cap)[index >> 6] &= !(1u64 << (index & 63));
     }
 
     #[inline]
     pub(super) fn mark_slot_free(&mut self, index: usize) {
-        self.free_bits.as_mut_slice()[index >> 6] |= 1u64 << (index & 63);
+        let cap = self.slots.len();
+        self.free_bits.as_mut_slice(cap)[index >> 6] |= 1u64 << (index & 63);
     }
 
     #[inline]
     pub(super) fn find_free_slot(&self, start: usize, end: usize) -> Option<usize> {
-        let bits = self.free_bits.as_slice();
+        let cap = self.slots.len();
+        let bits = self.free_bits.as_slice(cap);
         if start == 0 {
-            if self.free_hint < self.slots.len()
-                && (bits[self.free_hint >> 6] & (1u64 << (self.free_hint & 63))) != 0
-            {
-                return Some(self.free_hint);
+            let hint = usize::from(self.free_hint);
+            if hint < cap && (bits[hint >> 6] & (1u64 << (hint & 63))) != 0 {
+                return Some(hint);
             }
             for (word_idx, &word) in bits.iter().enumerate() {
                 if word != 0 {
@@ -264,7 +281,7 @@ impl RecordHeap {
             None => {
                 *cursor = end;
                 if end == self.slots.len() {
-                    if self.slots.len() < self.max_capacity {
+                    if self.slots.len() < usize::from(self.max_capacity) {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::VmError::HeapCapacityExhausted)?
@@ -276,8 +293,9 @@ impl RecordHeap {
                 }
             }
         };
-        let overflow_index = if schema.count > INLINE_RECORD_FIELDS {
-            Some(self.allocate_overflow_entry()?)
+        let overflow_fields = schema.count.saturating_sub(INLINE_RECORD_FIELDS);
+        let overflow_index = if overflow_fields > 0 {
+            Some(self.allocate_overflow_entry(overflow_fields)?)
         } else {
             None
         };
@@ -291,11 +309,10 @@ impl RecordHeap {
             slot.inline_fields
                 .copy_from_slice(&fields[..INLINE_RECORD_FIELDS]);
             if let Some(overflow_idx) = overflow_index {
-                self.overflow
-                    .as_mut()
-                    .expect("overflow pool initialized")
-                    .get_mut(overflow_idx)
-                    .copy_from_slice(&fields[INLINE_RECORD_FIELDS..]);
+                let dst = self.overflow.get_mut(overflow_idx);
+                dst[..overflow_fields].copy_from_slice(
+                    &fields[INLINE_RECORD_FIELDS..INLINE_RECORD_FIELDS + overflow_fields],
+                );
                 slot.extra = SlotExtraHandle::overflow(overflow_idx);
             } else {
                 slot.extra = SlotExtraHandle::NONE;
@@ -309,8 +326,8 @@ impl RecordHeap {
         };
         self.mark_slot_occupied(index);
         self.allocated += 1;
-        if self.free_hint == index {
-            self.free_hint = index + 1;
+        if usize::from(self.free_hint) == index {
+            self.free_hint = (index + 1) as u16;
         }
         Ok(Some(HeapRef {
             heap: self.identity,
@@ -321,7 +338,10 @@ impl RecordHeap {
 
     pub fn get(&self, reference: HeapRef, field: usize) -> Result<RecordValue, String> {
         let slot = self.validate(reference)?;
-        if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT) {
+        if matches!(
+            slot.layout,
+            BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT | INT_SLICE_LAYOUT
+        ) {
             return Err("non-record value is not a record".into());
         }
         let schema = &self.schemas[usize::from(slot.layout)];
@@ -348,65 +368,77 @@ impl RecordHeap {
 
     #[inline]
     pub(crate) fn inline_state_raw(&mut self) -> (*mut u8, *mut u64, u32, u32) {
+        let cap = self.slots.len();
         (
             self.slots.as_mut_ptr().cast::<u8>(),
-            self.free_bits.as_mut_ptr(),
-            self.slots.len() as u32,
-            self.free_hint as u32,
+            self.free_bits.as_mut_ptr(cap),
+            cap as u32,
+            u32::from(self.free_hint),
         )
     }
 
     #[inline]
     pub(crate) fn commit_inline_allocs(&mut self, free_hint: u32, inline_allocs: u32) {
-        self.free_hint = (free_hint as usize).min(self.slots.len());
-        self.allocated = self
-            .allocated
-            .saturating_add(inline_allocs as usize)
-            .min(self.slots.len());
+        let cap = self.slots.len() as u16;
+        self.free_hint = (free_hint as u16).min(cap);
+        self.allocated = self.allocated.saturating_add(inline_allocs as u16).min(cap);
     }
 
     pub fn stats(&self) -> HeapStats {
-        let spare_bytes: u64 = self
-            .spare_buffers
-            .iter()
-            .map(|buffer| u64::from(buffer.charged_bytes))
-            .sum();
-        let overflow_bytes = self
-            .overflow
-            .as_deref()
-            .map_or(0, OverflowPool::charged_bytes);
+        let spare_bytes: u64 = self.spare_buffers.as_deref().map_or(0, |spares| {
+            spares
+                .iter()
+                .map(|buffer| u64::from(buffer.charged_bytes))
+                .sum()
+        });
+        let overflow_bytes = self.overflow.charged_bytes();
         HeapStats {
             capacity: self.slots.len(),
-            allocated: self.allocated,
-            retired: self.retired,
-            layouts: self.layout_count,
-            collections: self.collections,
+            allocated: usize::from(self.allocated),
+            retired: usize::from(self.retired),
+            layouts: usize::from(self.layout_count),
+            collections: u64::from(self.collections),
             charged_bytes: u64::from(self.table_charged_bytes)
                 + overflow_bytes
-                + self.buffer_bytes
-                + self.map_bytes
+                + u64::from(self.buffer_bytes)
+                + u64::from(self.map_bytes)
                 + spare_bytes,
         }
     }
 
     pub(crate) fn has_free_slot(&self) -> bool {
-        self.allocated + self.retired < self.slots.len()
+        usize::from(self.allocated) + usize::from(self.retired) < self.slots.len()
     }
 
     /// A record can be allocated without collecting: a slot is free, or the
     /// elastic slot table has not reached its ceiling and `grow` can add more.
     pub(crate) fn has_slot_capacity(&self) -> bool {
-        self.has_free_slot() || self.slots.len() < self.max_capacity
+        self.has_free_slot() || self.slots.len() < usize::from(self.max_capacity)
     }
 
     #[inline]
     pub(crate) fn is_expanded(&self) -> bool {
-        self.slots.len() > self.min_capacity
+        self.slots.len() > usize::from(self.min_capacity)
     }
 
     #[inline]
     pub(crate) fn needs_hibernation(&self) -> bool {
         self.hibernate_needed && self.is_expanded()
+    }
+
+    /// Returns `true` when the heap is at a small steady working size (`<= 16`
+    /// slots) and the old-generation live footprint already fills at least
+    /// `cap / 2 - 2` slots (e.g. a 7-field `$State` sitting in 16 slots):
+    /// shrinking back to 8 leaves only 1 free slot, causing every subsequent
+    /// message with 2 temporaries to thrash `grow(8->16)` / `hibernate(16->8)`.
+    #[inline]
+    pub(crate) fn should_defer_small_hibernation(&self) -> bool {
+        let cap = self.slots.len();
+        if cap > 16 {
+            return false;
+        }
+        let old_count = usize::from(self.allocated).saturating_sub(self.young_count());
+        old_count >= 6
     }
 
     #[inline]
@@ -423,9 +455,7 @@ impl RecordHeap {
 
     #[inline]
     pub(crate) fn has_spare_overflow(&self) -> bool {
-        self.overflow
-            .as_deref()
-            .is_some_and(OverflowPool::has_spare)
+        self.overflow.has_spare()
     }
 
     #[inline]
@@ -437,23 +467,17 @@ impl RecordHeap {
                 .extra
                 .overflow_index()
                 .expect("wide record overflow handle");
-            self.overflow
-                .as_ref()
-                .expect("overflow pool initialized")
-                .get(overflow_idx)[index - INLINE_RECORD_FIELDS]
+            self.overflow.get(overflow_idx)[index - INLINE_RECORD_FIELDS]
         }
     }
 
-    fn allocate_overflow_entry(&mut self) -> Result<u32, String> {
+    fn allocate_overflow_entry(&mut self, overflow_fields: usize) -> Result<u32, String> {
         let attempt = |heap: &mut Self| -> Result<u32, String> {
-            match heap.overflow.as_mut() {
-                Some(pool) => pool.allocate(&heap.account, heap.max_capacity),
-                None => {
-                    let (pool, index) = OverflowPool::new_with_first(&heap.account)?;
-                    heap.overflow = Some(pool);
-                    Ok(index)
-                }
-            }
+            heap.overflow.allocate(
+                &heap.account,
+                usize::from(heap.max_capacity),
+                overflow_fields,
+            )
         };
         match attempt(self) {
             Ok(index) => Ok(index),
@@ -466,7 +490,7 @@ impl RecordHeap {
     }
 
     pub(super) fn schema(&self, layout: RecordLayout) -> Result<&Schema, String> {
-        if layout.heap != self.identity || usize::from(layout.index) >= self.layout_count {
+        if layout.heap != self.identity || layout.index >= self.layout_count {
             return Err("record layout belongs to a different heap".into());
         }
         Ok(&self.schemas[usize::from(layout.index)])
@@ -482,7 +506,7 @@ impl RecordHeap {
             .ok_or_else(|| "stale record reference".into())
     }
 
-    pub(super) fn decode_reference(&self, encoded: u64) -> HeapRef {
+    pub(crate) fn decode_reference(&self, encoded: u64) -> HeapRef {
         HeapRef {
             heap: self.identity,
             slot: encoded as u32,
@@ -519,82 +543,6 @@ impl RecordHeap {
                 .is_some_and(|s| self.layout_is_leaf(s.layout));
         if ok {
             self.reclaim_slot_to_spares(old_idx);
-        }
-    }
-
-    /// Sweeps every occupied slot other than `keep` when `keep` is the sole
-    /// live leaf root (no outgoing `Ref` fields), reclaiming dead temporaries
-    /// in O(slots.len()) without a full GC cycle.
-    pub(crate) fn sweep_except_sole_leaf(&mut self, keep: HeapRef) {
-        if self.allocated <= 1 {
-            return;
-        }
-        let keep_idx = keep.slot as usize;
-        let is_leaf = self
-            .slots
-            .get(keep_idx)
-            .filter(|s| s.occupied && s.generation == keep.generation)
-            .is_some_and(|s| self.layout_is_leaf(s.layout));
-        if !is_leaf {
-            return;
-        }
-        let total_words = self.free_bits.len();
-        let total_slots = self.slots.len();
-        for word_index in 0..total_words {
-            let base = word_index * 64;
-            let count = total_slots.saturating_sub(base).min(64);
-            let valid_mask = if count == 64 {
-                u64::MAX
-            } else {
-                (1u64 << count) - 1
-            };
-            let mut occupied = (!self.free_bits.as_slice()[word_index]) & valid_mask;
-            while occupied != 0 {
-                let bit = occupied.trailing_zeros() as usize;
-                occupied &= occupied - 1;
-                let idx = base + bit;
-                if idx != keep_idx && self.slots[idx].occupied {
-                    self.reclaim_slot_to_spares(idx);
-                    if self.allocated <= 1 {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    fn reclaim_slot_to_spares(&mut self, idx: usize) {
-        let extra = std::mem::replace(&mut self.slots[idx].extra, SlotExtraHandle::NONE);
-        if let Some(overflow_idx) = extra.overflow_index() {
-            if let Some(pool) = self.overflow.as_mut() {
-                pool.free_entry(overflow_idx);
-            }
-        } else if let Some(buf_idx) = extra.buffer_index() {
-            if let Some(buffer) = self.buffers.remove(buf_idx) {
-                self.buffer_bytes -= u64::from(buffer.charged_bytes);
-                self.push_spare_buffer(buffer);
-            }
-        } else if let Some(map_idx) = extra.map_index() {
-            if let Some(stored) = self.maps.remove(map_idx) {
-                let freed = release_map_nodes(stored.root);
-                self.map_bytes -= freed;
-                self.account.refund_bytes(freed);
-            }
-        }
-        let wrap = self.wrap_generations;
-        let retired = {
-            let slot = &mut self.slots[idx];
-            slot.occupied = false;
-            slot.unique = 0;
-            slot.generation = advance_generation(slot.generation, wrap);
-            slot.generation == 0
-        };
-        self.allocated -= 1;
-        if retired {
-            self.retired += 1;
-        } else {
-            self.mark_slot_free(idx);
-            self.free_hint = self.free_hint.min(idx);
         }
     }
 }

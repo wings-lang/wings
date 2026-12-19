@@ -22,6 +22,7 @@ pub const HEAP_LAYOUT_EMPTY_LIST: u16 = 0;
 pub const HEAP_LAYOUT_CONS_LIST: u16 = 1;
 pub const HEAP_LAYOUT_CONS_REF_LIST: u16 = 2;
 pub const HEAP_LAYOUT_NAMED_BASE: u16 = 3;
+pub const HEAP_LAYOUT_INT_SLICE: u16 = u16::MAX - 3;
 pub const HEAP_LAYOUT_MAP: u16 = u16::MAX - 2;
 pub const HEAP_LAYOUT_STRING: u16 = u16::MAX - 1;
 pub const HEAP_LAYOUT_BYTES: u16 = u16::MAX;

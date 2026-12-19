@@ -40,6 +40,8 @@ struct MonitorNode {
 /// `pending_monitors`.
 pub(super) struct MonitorArena {
     nodes: Vec<ArenaSlot>,
+    watchers_heads: std::collections::HashMap<u32, u32>,
+    owned_heads: std::collections::HashMap<u32, u32>,
     free_head: u32,
     pending_head: u32,
     pending_tail: u32,
@@ -54,9 +56,11 @@ impl Default for MonitorArena {
 }
 
 impl MonitorArena {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             nodes: Vec::new(),
+            watchers_heads: std::collections::HashMap::new(),
+            owned_heads: std::collections::HashMap::new(),
             free_head: NO_MONITOR,
             pending_head: NO_MONITOR,
             pending_tail: NO_MONITOR,
@@ -129,31 +133,37 @@ impl MonitorArena {
 
     fn link_owned(
         &mut self,
-        slots: &mut super::lazy_table::LazyTable<Slot>,
+        _slots: &mut super::lazy_table::LazyTable<Slot>,
         owner_slot: usize,
         idx: u32,
     ) {
-        let old_head = slots[owner_slot].owned_monitors_head;
+        let key = owner_slot as u32;
+        let old_head = self.owned_heads.get(&key).copied().unwrap_or(NO_MONITOR);
         self.node_mut(idx).prev_owned = NO_MONITOR;
         self.node_mut(idx).next_owned = old_head;
         if old_head != NO_MONITOR {
             self.node_mut(old_head).prev_owned = idx;
         }
-        slots[owner_slot].owned_monitors_head = idx;
+        self.owned_heads.insert(key, idx);
     }
 
     fn unlink_owned(
         &mut self,
-        slots: &mut super::lazy_table::LazyTable<Slot>,
+        _slots: &mut super::lazy_table::LazyTable<Slot>,
         owner_slot: usize,
         idx: u32,
     ) {
+        let key = owner_slot as u32;
         let prev = self.node(idx).prev_owned;
         let next = self.node(idx).next_owned;
         if prev != NO_MONITOR {
             self.node_mut(prev).next_owned = next;
-        } else if slots[owner_slot].owned_monitors_head == idx {
-            slots[owner_slot].owned_monitors_head = next;
+        } else if self.owned_heads.get(&key).copied() == Some(idx) {
+            if next == NO_MONITOR {
+                self.owned_heads.remove(&key);
+            } else {
+                self.owned_heads.insert(key, next);
+            }
         }
         if next != NO_MONITOR {
             self.node_mut(next).prev_owned = prev;
@@ -164,32 +174,38 @@ impl MonitorArena {
 
     fn link_watcher(
         &mut self,
-        slots: &mut super::lazy_table::LazyTable<Slot>,
+        _slots: &mut super::lazy_table::LazyTable<Slot>,
         target_slot: usize,
         idx: u32,
     ) {
-        let old_head = slots[target_slot].watchers_head;
-        self.node_mut(idx).target_slot = target_slot as u32;
+        let key = target_slot as u32;
+        let old_head = self.watchers_heads.get(&key).copied().unwrap_or(NO_MONITOR);
+        self.node_mut(idx).target_slot = key;
         self.node_mut(idx).prev_link = NO_MONITOR;
         self.node_mut(idx).next_link = old_head;
         if old_head != NO_MONITOR {
             self.node_mut(old_head).prev_link = idx;
         }
-        slots[target_slot].watchers_head = idx;
+        self.watchers_heads.insert(key, idx);
     }
 
     fn unlink_watcher(
         &mut self,
-        slots: &mut super::lazy_table::LazyTable<Slot>,
+        _slots: &mut super::lazy_table::LazyTable<Slot>,
         target_slot: usize,
         idx: u32,
     ) {
+        let key = target_slot as u32;
         let prev = self.node(idx).prev_link;
         let next = self.node(idx).next_link;
         if prev != NO_MONITOR {
             self.node_mut(prev).next_link = next;
-        } else if slots[target_slot].watchers_head == idx {
-            slots[target_slot].watchers_head = next;
+        } else if self.watchers_heads.get(&key).copied() == Some(idx) {
+            if next == NO_MONITOR {
+                self.watchers_heads.remove(&key);
+            } else {
+                self.watchers_heads.insert(key, next);
+            }
         }
         if next != NO_MONITOR {
             self.node_mut(next).prev_link = prev;
@@ -266,8 +282,10 @@ impl MonitorArena {
         let slot_idx = pid.slot as usize;
 
         // 1. Trigger or retire watchers attached to `pid`.
-        let mut watcher_cur = slots[slot_idx].watchers_head;
-        slots[slot_idx].watchers_head = NO_MONITOR;
+        let mut watcher_cur = self
+            .watchers_heads
+            .remove(&(slot_idx as u32))
+            .unwrap_or(NO_MONITOR);
         while watcher_cur != NO_MONITOR {
             let idx = watcher_cur;
             watcher_cur = self.node(idx).next_link;
@@ -288,8 +306,10 @@ impl MonitorArena {
 
         // 2. Cancel every monitor owned by `pid` (whether attached to another
         // live target or already sitting in `pending_head`).
-        let mut owned_cur = slots[slot_idx].owned_monitors_head;
-        slots[slot_idx].owned_monitors_head = NO_MONITOR;
+        let mut owned_cur = self
+            .owned_heads
+            .remove(&(slot_idx as u32))
+            .unwrap_or(NO_MONITOR);
         while owned_cur != NO_MONITOR {
             let idx = owned_cur;
             owned_cur = self.node(idx).next_owned;
@@ -312,12 +332,10 @@ impl MonitorArena {
 
     pub(super) fn drain_all(
         &mut self,
-        slots: &mut super::lazy_table::LazyTable<Slot>,
+        _slots: &mut super::lazy_table::LazyTable<Slot>,
     ) -> Option<Box<MonitorEntry>> {
-        slots.for_each_mut(|_, slot| {
-            slot.watchers_head = NO_MONITOR;
-            slot.owned_monitors_head = NO_MONITOR;
-        });
+        self.watchers_heads.clear();
+        self.owned_heads.clear();
         let mut head: Option<Box<MonitorEntry>> = None;
         for item in self.nodes.drain(..) {
             if let ArenaSlot::Occupied(mut node) = item {

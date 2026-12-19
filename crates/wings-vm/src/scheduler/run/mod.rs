@@ -1,11 +1,13 @@
 mod fast;
 mod lifecycle;
+mod rollback;
 mod worker;
 pub use worker::LocalWorker;
 use worker::{Turn, Worker};
 
 use fast::run_fast_claim;
-use lifecycle::{finish, finish_process, rollback_failed_start, start};
+use lifecycle::{finish, finish_claimed_process, finish_process, start};
+use rollback::rollback_failed_start;
 
 use super::locks::LockPhase;
 use super::ready::{WAKE_GLOBAL_BIT, WakeSignal};
@@ -17,7 +19,7 @@ use std::collections::VecDeque;
 
 const MIN_SPIN_WINDOW: Duration = Duration::from_micros(25);
 const INITIAL_SPIN_WINDOW: Duration = Duration::from_micros(60);
-const PEER_SPIN_WINDOW: Duration = Duration::from_micros(40);
+const PEER_SPIN_WINDOW: Duration = Duration::from_micros(25);
 const MAX_SOLO_SPIN_WINDOW: Duration = Duration::from_micros(1500);
 const SOLO_SPIN_GROW_STEP: Duration = Duration::from_micros(250);
 const SOLO_SPIN_DECAY_IDLE: Duration = Duration::from_micros(3000);
@@ -37,13 +39,13 @@ pub(super) struct Running {
 }
 
 struct Claim {
-    image: DetachedProcess,
+    image: super::mailbox::ClaimedImage,
     message: Envelope,
     mailbox: SharedMailbox,
 }
 
 pub(super) struct AcquiredActor {
-    pub(super) image: DetachedProcess,
+    pub(super) image: super::mailbox::ClaimedImage,
     pub(super) mailbox: SharedMailbox,
 }
 
@@ -153,51 +155,61 @@ pub(super) fn worker(
         if !attempted && worker.hot && !spin_window.is_zero() {
             crate::allocator::flush_current_thread_stats();
             let mut solo = shared.run_queues.is_solo_awake(index);
-            let spin_start = Instant::now();
+            // Lower-index workers (`index < 4`) form the compact active prefix
+            // that absorbs bursts without park/unpark churn; higher-index
+            // overflow workers park immediately once their queue drains so they
+            // don't burn cores or fragment actor affinity under moderate traffic.
             let window = if solo {
                 spin_window
-            } else {
+            } else if index < 4 {
                 PEER_SPIN_WINDOW.min(spin_window)
+            } else {
+                Duration::ZERO
             };
-            let Some(mut spin_deadline) = spin_start.checked_add(window) else {
+            if window.is_zero() {
                 worker.hot = false;
-                continue;
-            };
-            let has_work = || {
-                !shared.run_queues.is_empty(index)
-                    || {
-                        let m = shared.run_queues.ready_mask.load(Ordering::Acquire);
-                        (m & bit) != 0
-                            || ((m & !watch) != 0 && shared.run_queues.has_stealable(index))
+            } else {
+                let spin_start = Instant::now();
+                let Some(mut spin_deadline) = spin_start.checked_add(window) else {
+                    worker.hot = false;
+                    continue;
+                };
+                let has_work = || {
+                    !shared.run_queues.is_empty(index)
+                        || {
+                            let m = shared.run_queues.ready_mask.load(Ordering::Acquire);
+                            (m & WAKE_GLOBAL_BIT) != 0
+                                || ((m & !watch) != 0 && shared.run_queues.has_stealable(index))
+                        }
+                        || shared.has_stealable_suspended()
+                        || shared.run_queues.timer_due()
+                };
+                let mut backoff = super::locks::Backoff::new();
+                while !has_work() {
+                    for _ in 0..8 {
+                        if has_work() {
+                            break;
+                        }
+                        backoff.spin();
                     }
-                    || shared.has_stealable_suspended()
-                    || shared.run_queues.timer_due()
-            };
-            let mut backoff = super::locks::Backoff::new();
-            while !has_work() {
-                for _ in 0..8 {
                     if has_work() {
                         break;
                     }
-                    backoff.spin();
-                }
-                if has_work() {
-                    break;
-                }
-                let now = Instant::now();
-                if solo && !shared.run_queues.is_solo_awake(index) {
-                    solo = false;
-                    if let Some(peer_deadline) = spin_start.checked_add(PEER_SPIN_WINDOW) {
-                        spin_deadline = spin_deadline.min(peer_deadline);
+                    let now = Instant::now();
+                    if solo && !shared.run_queues.is_solo_awake(index) {
+                        solo = false;
+                        if let Some(peer_deadline) = spin_start.checked_add(PEER_SPIN_WINDOW) {
+                            spin_deadline = spin_deadline.min(peer_deadline);
+                        }
+                    }
+                    if now >= spin_deadline {
+                        worker.hot = false;
+                        break;
                     }
                 }
-                if now >= spin_deadline {
-                    worker.hot = false;
-                    break;
+                if has_work() {
+                    continue;
                 }
-            }
-            if has_work() {
-                continue;
             }
         }
         shared.run_queues.changed.mark_parked(bit);

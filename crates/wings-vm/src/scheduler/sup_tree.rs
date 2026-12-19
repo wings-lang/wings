@@ -294,12 +294,13 @@ impl Shared {
                 "supervisor nesting exceeds maximum depth {MAX_SUPERVISOR_DEPTH}"
             ));
         }
-        let mut image = {
+        let image = {
             let mut exec = sup_mailbox.exec_lock();
-            exec.take_image(&sup_mailbox.inner.module, &sup_mailbox.inner.account)
+            exec.take_claimed_image()
                 .ok_or_else(|| String::from("supervisor image missing during boot"))?
         };
-        let mut process = image.attach_trusted_scheduled()?;
+        let mut process = image
+            .attach_trusted_scheduled(&sup_mailbox.inner.module, &sup_mailbox.inner.account)?;
         let mut boot_error: Option<String> = None;
         for child in &spec.children {
             if self.run_queues.closed.load(Ordering::Acquire) || sup_mailbox.is_stopping() {
@@ -331,7 +332,7 @@ impl Shared {
         {
             let mut exec = sup_mailbox.exec_lock();
             exec.set_committed_state(committed_state);
-            exec.put_image(process.detach());
+            exec.put_claimed_image(mailbox::ClaimedImage::from_detached(process.detach()));
         }
         if let Some(err) = boot_error {
             self.abort_failed_supervisor(sup_pid);

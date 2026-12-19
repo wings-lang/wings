@@ -1,16 +1,37 @@
 use super::*;
 
-pub(super) enum RootSlots {
-    Inline([u64; 1]),
-    Heap(Box<[u64]>),
+pub(super) struct RootSlots {
+    inline: u64,
+    heap: Option<std::ptr::NonNull<u64>>,
 }
+
+const _: () = assert!(std::mem::size_of::<RootSlots>() == 16);
+
+unsafe impl Send for RootSlots {}
+unsafe impl Sync for RootSlots {}
 
 impl RootSlots {
     fn new(capacity: usize) -> Result<Self, String> {
         if capacity == 1 {
-            Ok(Self::Inline([0]))
+            Ok(Self {
+                inline: 0,
+                heap: None,
+            })
         } else {
-            allocate_array(capacity, 0u64).map(Self::Heap)
+            let boxed = allocate_array(capacity, 0u64)?;
+            let raw = Box::into_raw(boxed) as *mut u64;
+            Ok(Self {
+                inline: 0,
+                heap: std::ptr::NonNull::new(raw),
+            })
+        }
+    }
+
+    #[inline]
+    fn release(&mut self, capacity: usize) {
+        if let Some(ptr) = self.heap.take() {
+            let layout = std::alloc::Layout::array::<u64>(capacity).expect("root slots");
+            unsafe { std::alloc::dealloc(ptr.as_ptr().cast::<u8>(), layout) };
         }
     }
 
@@ -21,24 +42,29 @@ impl RootSlots {
             capacity * std::mem::size_of::<u64>()
         }
     }
-}
 
-impl std::ops::Deref for RootSlots {
-    type Target = [u64];
+    #[inline]
+    pub(super) fn as_slice(&self, capacity: usize) -> &[u64] {
+        match self.heap {
+            Some(ptr) => unsafe { std::slice::from_raw_parts(ptr.as_ptr(), capacity) },
+            None => std::slice::from_ref(&self.inline),
+        }
+    }
 
-    fn deref(&self) -> &[u64] {
-        match self {
-            Self::Inline(slots) => slots,
-            Self::Heap(slots) => slots,
+    #[inline]
+    pub(super) fn as_mut_slice(&mut self, capacity: usize) -> &mut [u64] {
+        match self.heap {
+            Some(ptr) => unsafe { std::slice::from_raw_parts_mut(ptr.as_ptr(), capacity) },
+            None => std::slice::from_mut(&mut self.inline),
         }
     }
 }
 
-impl std::ops::DerefMut for RootSlots {
-    fn deref_mut(&mut self) -> &mut [u64] {
-        match self {
-            Self::Inline(slots) => slots,
-            Self::Heap(slots) => slots,
+impl Drop for ShadowRoots {
+    fn drop(&mut self) {
+        self.slots.release(usize::from(self.capacity));
+        if self.charged_bytes != 0 {
+            self.account.refund_bytes(u64::from(self.charged_bytes));
         }
     }
 }
@@ -51,7 +77,12 @@ impl ShadowRoots {
 
     #[inline]
     pub(crate) fn is_expanded(&self) -> bool {
-        self.slots.len() > usize::from(self.min_capacity)
+        self.capacity > self.min_capacity
+    }
+
+    #[inline]
+    pub(super) fn active_slice(&self) -> &[u64] {
+        &self.slots.as_slice(usize::from(self.capacity))[..usize::from(self.count)]
     }
 
     pub(crate) fn shrink_to_min(&mut self) -> bool {
@@ -62,19 +93,30 @@ impl ShadowRoots {
         let Ok(slots) = RootSlots::new(capacity) else {
             return false;
         };
+        let old_cap = usize::from(self.capacity);
+        self.slots.release(old_cap);
         self.slots = slots;
-        let target = std::mem::size_of::<Self>() + RootSlots::external_bytes(capacity);
-        self.charge.shrink_bytes(target as u64);
+        self.capacity = self.min_capacity;
+        let target = (std::mem::size_of::<Self>() + RootSlots::external_bytes(capacity)) as u32;
+        if self.charged_bytes > target {
+            let refund = self.charged_bytes - target;
+            self.charged_bytes = target;
+            self.account.refund_bytes(u64::from(refund));
+        }
         true
     }
 
     fn grow_for_replacement(&mut self, len: usize) -> Result<(), String> {
         let capacity = len.next_power_of_two().min(usize::from(self.max_capacity));
-        let delta =
-            RootSlots::external_bytes(capacity) - RootSlots::external_bytes(self.slots.len());
-        let extra = self.charge.account().reserve_bytes(delta as u64)?;
-        self.slots = RootSlots::new(capacity)?;
-        self.charge.merge(extra);
+        let old_cap = usize::from(self.capacity);
+        let delta = RootSlots::external_bytes(capacity) - RootSlots::external_bytes(old_cap);
+        let extra = self.account.reserve_bytes(delta as u64)?;
+        let new_slots = RootSlots::new(capacity)?;
+        self.slots.release(old_cap);
+        self.slots = new_slots;
+        self.capacity = capacity as u8;
+        let extra_bytes = u32::try_from(extra.into_raw_bytes()).expect("root charge fits in u32");
+        self.charged_bytes += extra_bytes;
         Ok(())
     }
 
@@ -83,9 +125,11 @@ impl ShadowRoots {
     }
 
     pub(crate) fn try_replace(&mut self, values: &[Option<HeapRef>]) -> Result<(), String> {
+        let cap = usize::from(self.capacity);
         if values.is_empty() {
             if self.count != 0 {
-                self.slots[..self.count].fill(0);
+                let count = usize::from(self.count);
+                self.slots.as_mut_slice(cap)[..count].fill(0);
                 self.count = 0;
             }
             return Ok(());
@@ -93,14 +137,17 @@ impl ShadowRoots {
         if values.len() > usize::from(self.max_capacity) {
             return Err("shadow roots exceed maximum capacity".into());
         }
-        if values.len() > self.slots.len() {
+        if values.len() > cap {
             self.grow_for_replacement(values.len())?;
         }
-        for (dst, src) in self.slots.iter_mut().zip(values.iter()) {
+        let cap = usize::from(self.capacity);
+        let prev = usize::from(self.count);
+        let slice = self.slots.as_mut_slice(cap);
+        for (dst, src) in slice.iter_mut().zip(values.iter()) {
             *dst = src.map_or(0, HeapRef::encoded);
         }
-        self.slots[values.len()..self.count.max(values.len())].fill(0);
-        self.count = values.len();
+        slice[values.len()..prev.max(values.len())].fill(0);
+        self.count = values.len() as u8;
         Ok(())
     }
 
@@ -108,13 +155,16 @@ impl ShadowRoots {
         if values.len() > usize::from(self.max_capacity) {
             return Err(RootReplaceError::Capacity);
         }
-        if values.len() > self.slots.len() {
+        if values.len() > usize::from(self.capacity) {
             self.grow_for_replacement(values.len())
                 .map_err(|_| RootReplaceError::Quota)?;
         }
-        self.slots[..values.len()].copy_from_slice(values);
-        self.slots[values.len()..self.count.max(values.len())].fill(0);
-        self.count = values.len();
+        let cap = usize::from(self.capacity);
+        let prev = usize::from(self.count);
+        let slice = self.slots.as_mut_slice(cap);
+        slice[..values.len()].copy_from_slice(values);
+        slice[values.len()..prev.max(values.len())].fill(0);
+        self.count = values.len() as u8;
         Ok(())
     }
 
@@ -140,35 +190,41 @@ impl ShadowRoots {
             bytes: bytes as u64,
             ..Resources::default()
         })?;
+        let slots = RootSlots::new(initial_capacity)?;
+        let charged_bytes = u32::try_from(charge.into_raw_bytes()).expect("root charge fits");
         Ok(Self {
             heap: heap.identity,
-            slots: RootSlots::new(initial_capacity)?,
+            slots,
+            account: heap.account.clone(),
+            charged_bytes,
+            count: 0,
+            capacity: initial_capacity as u8,
             min_capacity: initial_capacity as u8,
             max_capacity: max_capacity as u8,
-            count: 0,
-            charge,
         })
     }
 
     pub fn frame(&mut self) -> RootFrame<'_> {
-        let base = self.count;
+        let base = usize::from(self.count);
         RootFrame { roots: self, base }
     }
 
     pub fn charged_bytes(&self) -> u64 {
-        self.charge.amount().bytes
+        u64::from(self.charged_bytes)
     }
 }
 
 impl RootFrame<'_> {
     pub fn push(&mut self, heap: &RecordHeap, reference: HeapRef) -> Result<usize, String> {
         self.check_reference(heap, reference)?;
-        if self.roots.count == self.roots.slots.len() {
+        let count = usize::from(self.roots.count);
+        let cap = usize::from(self.roots.capacity);
+        if count == cap {
             return Err("shadow root capacity exhausted".into());
         }
-        let index = self.roots.count;
-        self.roots.slots[index] = reference.encoded();
-        self.roots.count += 1;
+        let index = count;
+        self.roots.slots.as_mut_slice(cap)[index] = reference.encoded();
+        self.roots.count = (count + 1) as u8;
         Ok(index - self.base)
     }
 
@@ -178,11 +234,12 @@ impl RootFrame<'_> {
         index: usize,
         reference: HeapRef,
     ) -> Result<(), String> {
-        if index >= self.roots.count - self.base {
+        if index >= usize::from(self.roots.count) - self.base {
             return Err("shadow root index out of bounds".into());
         }
         self.check_reference(heap, reference)?;
-        self.roots.slots[self.base + index] = reference.encoded();
+        let cap = usize::from(self.roots.capacity);
+        self.roots.slots.as_mut_slice(cap)[self.base + index] = reference.encoded();
         Ok(())
     }
 
@@ -204,7 +261,9 @@ impl RootFrame<'_> {
 
 impl Drop for RootFrame<'_> {
     fn drop(&mut self) {
-        self.roots.slots[self.base..self.roots.count].fill(0);
-        self.roots.count = self.base;
+        let count = usize::from(self.roots.count);
+        let cap = usize::from(self.roots.capacity);
+        self.roots.slots.as_mut_slice(cap)[self.base..count].fill(0);
+        self.roots.count = self.base as u8;
     }
 }

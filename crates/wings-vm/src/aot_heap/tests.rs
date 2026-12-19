@@ -51,7 +51,7 @@ fn named_records_reject_same_shape_wrong_tags_and_stale_references() {
         ValueType::RecordRef(32),
     ] {
         assert!(heap.commit_typed(ty, first.encoded() as i64).is_err());
-        assert_eq!(heap.committed, Some(first));
+        assert_eq!(heap.committed_ref(), Some(first));
     }
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
@@ -83,7 +83,7 @@ fn named_records_reject_same_shape_wrong_tags_and_stale_references() {
         heap.typed_reference(ValueType::RecordRef(1), second.encoded() as i64)
             .is_err()
     );
-    assert_eq!(heap.committed, Some(first));
+    assert_eq!(heap.committed_ref(), Some(first));
     let (status, holder) = unsafe {
         bytes(
             &mut context,
@@ -121,7 +121,7 @@ fn named_layout_capacity_and_failed_initialization_preserve_accounting() {
     let baseline = vm.used();
     let heap = AotHeap::new_with_records(&account, 1, &records).unwrap();
     let charge = account.used().bytes;
-    assert_eq!(heap.named.len(), 32);
+    assert_eq!(heap.named_layouts().len(), 32);
     assert_ne!(
         heap.named_layout(0).unwrap(),
         heap.named_layout(31).unwrap()
@@ -180,7 +180,7 @@ fn string_literals_copy_static_data_in_chunks_with_gc_and_distinct_tags() {
             .unwrap();
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert_eq!(heap.heap.string_bytes(reference).unwrap(), value);
-        heap.committed = None;
+        heap.set_committed_ref(None);
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert!(heap.heap.import_reference(reference.encoded()).is_err());
         assert_eq!(vm.used(), before);
@@ -411,7 +411,7 @@ fn string_values_reject_invalid_utf8_wrong_tags_and_stale_references() {
             );
         }
         assert_eq!(vm.used(), baseline);
-        heap.committed = None;
+        heap.set_committed_ref(None);
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert_eq!(
             unsafe {
@@ -1313,7 +1313,7 @@ fn byte_exports_are_independent_accounted_and_bounded_before_publication() {
         Err(wings_abi::STATUS_CANCELLED)
     ));
     flag.store(0, std::sync::atomic::Ordering::SeqCst);
-    heap.committed = None;
+    heap.set_committed_ref(None);
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     assert_eq!(payload.as_slice(), vec![201; MAX_MESSAGE_BYTES].as_slice());
@@ -1343,6 +1343,7 @@ fn byte_imports_root_mixed_arguments_at_every_copy_and_collection_checkpoint() {
         mask: 4,
         values: list_values,
         typed: None,
+        shared_ints: None,
     };
     let mut arguments = [
         ListPayload::encode(0, 32768),
@@ -1692,7 +1693,7 @@ fn list_exports_poll_each_node_keep_source_roots_and_reject_stale_layouts() {
     assert_eq!(context.remaining_steps, 0);
     assert_eq!(payload.len(), 64);
     assert_eq!(
-        payload.values.as_slice(),
+        payload.to_vec().as_slice(),
         (0..64i64).rev().collect::<Vec<_>>().as_slice()
     );
     let mut arguments = [shorter];
@@ -1748,6 +1749,7 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
             v
         },
         typed: None,
+        shared_ints: None,
     };
     let mut arguments = [
         ListPayload::encode(0, 2),
@@ -2013,7 +2015,7 @@ fn committed_root_is_independent_from_sixty_four_compiler_slots() {
         )
         .is_err()
     );
-    assert_eq!(heap.committed, Some(candidate));
+    assert_eq!(heap.committed_ref(), Some(candidate));
     assert!(
         heap.commit_typed(wings_abi::ValueType::RecordRef(0), 0)
             .is_err()
@@ -2205,7 +2207,7 @@ fn idle_compaction_releases_caches_and_lazy_worklist_without_gc() {
     let process = tenant.process(limits).unwrap();
     let mut heap = AotHeap::new(&process, 64).unwrap();
     assert!(!heap.heap.has_worklist());
-    assert!(heap.byte_undos.is_none());
+    assert!(heap.cold.as_deref().is_none_or(|c| c.byte_undos.is_none()));
 
     // Populate transient incoming, byte_undos, and expanded shadow roots without growing slots.
     let before_transient = vm.used().bytes;
@@ -2224,25 +2226,34 @@ fn idle_compaction_releases_caches_and_lazy_worklist_without_gc() {
     heap.roots.try_replace_encoded(&expanded_roots).unwrap();
     heap.roots.replace(&[]);
     assert!(heap.roots.is_expanded());
-    assert!(heap.byte_undos.is_some());
+    assert!(heap.cold.as_deref().is_some_and(|c| c.byte_undos.is_some()));
 
     // Idle compaction drops all transient buffers in O(1) without triggering a GC cycle.
     heap.hibernate_if_expanded();
     assert_eq!(heap.stats().collections, 0);
-    assert!(heap.incoming.is_none());
-    assert!(heap.byte_undos.is_none());
+    assert!(heap.cold.as_deref().is_none_or(|c| c.incoming.is_none()));
+    assert!(heap.cold.as_deref().is_none_or(|c| c.byte_undos.is_none()));
     assert!(!heap.roots.is_expanded());
     assert_eq!(vm.used().bytes, before_transient);
 
-    // GC lazily allocates worklist, and subsequent idle compaction releases it.
+    // Small heaps (<= 64 slots) trace on stack; >64 slots lazily allocate & release worklist.
     heap.roots.replace(&[Some(live_ref)]);
     heap.heap.collect(&heap.roots).unwrap();
     heap.roots.replace(&[]);
-    assert!(heap.heap.has_worklist());
-    heap.hibernate_if_expanded();
     assert!(!heap.heap.has_worklist());
-
-    drop(heap);
+    let mut big_heap = AotHeap::new(&process, 128).unwrap();
+    let unit = big_heap.heap.layout_for_index(0);
+    let mut big_ref = live_ref;
+    for _ in 0..70 {
+        big_ref = big_heap.heap.allocate(unit, &[RecordValue::Unit]).unwrap();
+    }
+    big_heap.roots.replace(&[Some(big_ref)]);
+    big_heap.heap.collect(&big_heap.roots).unwrap();
+    big_heap.roots.replace(&[]);
+    assert!(big_heap.heap.has_worklist());
+    big_heap.hibernate_if_expanded();
+    assert!(!big_heap.heap.has_worklist());
+    drop((big_heap, heap));
     assert_eq!(vm.used(), Resources::default());
 }
 
@@ -2323,13 +2334,13 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
         STATUS_OK
     );
     assert_eq!(empty_out, 1u64 << 32);
-    assert!(heap.cached_empty_list.is_some());
+    assert!(heap.cached_empty_list_ref().is_some());
 
     // Simulate slot 0 wrapping back from u32::MAX -> 1 on GC sweep, then occupy slot 0
     // with a named record at generation 1.
     heap.heap.set_slot_generation(0, u32::MAX);
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
-    assert!(heap.cached_empty_list.is_none());
+    assert!(heap.cached_empty_list_ref().is_none());
 
     let layout = heap.named_layout(0).unwrap();
     let record_in_slot0 = heap.heap.allocate(layout, &[RecordValue::Int(99)]).unwrap();
@@ -2366,7 +2377,7 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
     heap.record_byte_undo(dead_ref, 0, 1, [b'o', 0, 0, 0, 0, 0, 0, 0]);
     heap.heap.set_slot_generation(dead_slot, u32::MAX);
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
-    assert_eq!(heap.byte_undo_len, 0);
+    assert_eq!(heap.byte_undo_len(), 0);
 
     let fresh_buf = raw_bytes(&mut heap, b"new!");
     assert_eq!((fresh_buf & 0xffff_ffff) as usize, dead_slot);
@@ -3035,14 +3046,4 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
         tenant,
     ));
     assert_eq!(vm.used(), Resources::default());
-}
-
-#[test]
-fn probe_struct_sizes() {
-    eprintln!(
-        "AotHeap={} RecordHeap={} ShadowRoots={}",
-        std::mem::size_of::<crate::aot_heap::AotHeap>(),
-        std::mem::size_of::<crate::RecordHeap>(),
-        std::mem::size_of::<crate::ShadowRoots>()
-    );
 }

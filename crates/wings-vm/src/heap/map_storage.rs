@@ -1,12 +1,10 @@
-use std::sync::Arc;
-
-use super::map::{HamtNode, MapEntry, RemoveOutcome, insert_into_node, remove_from_node};
+use super::map::{HamtNodeRef, MapEntry, RemoveOutcome, insert_into_node, remove_from_node};
 use super::storage::{SlotExtraHandle, try_box};
 use super::{HeapRef, MAP_LAYOUT, RecordHeap, Slot, WORK_CHUNK, map::MAX_MAP_ENTRIES};
 use crate::{Reservation, ResourceAccount};
 
 pub(crate) struct StoredMap {
-    pub(super) root: Option<Arc<HamtNode>>,
+    pub(super) root: Option<HamtNodeRef>,
     pub(crate) flags: u8,
     pub(crate) len: u16,
 }
@@ -39,7 +37,7 @@ impl StoredMap {
     #[inline]
     pub(crate) fn snapshot(&self) -> Self {
         Self {
-            root: self.root.as_ref().map(Arc::clone),
+            root: self.root.clone(),
             flags: self.flags,
             len: self.len,
         }
@@ -58,7 +56,7 @@ impl StoredMap {
     }
 
     pub(crate) fn entry_at(&self, index: usize) -> Option<MapEntry> {
-        self.root.as_deref()?.entry_at(index)
+        self.root.as_ref()?.entry_at(index)
     }
 }
 
@@ -84,7 +82,7 @@ impl PreparedMap {
         let mut charge = None;
         match &base.root {
             None => {
-                let root = HamtNode::new_singleton(entry, account, &mut charge)?;
+                let root = HamtNodeRef::new_singleton(entry, account, &mut charge)?;
                 Ok(Self {
                     map: StoredMap {
                         root: Some(root),
@@ -129,7 +127,7 @@ impl PreparedMap {
         match remove_from_node(root, hash, key, 0, account, &mut charge, eq)? {
             RemoveOutcome::Unchanged => Ok(Self {
                 map: StoredMap {
-                    root: Some(Arc::clone(root)),
+                    root: Some(root.clone()),
                     flags: base.flags,
                     len: base.len,
                 },
@@ -140,7 +138,7 @@ impl PreparedMap {
                 charge: None,
             }),
             RemoveOutcome::SingleEntry(sole) => {
-                let new_root = HamtNode::new_singleton(sole, account, &mut charge)?;
+                let new_root = HamtNodeRef::new_singleton(sole, account, &mut charge)?;
                 Ok(Self {
                     map: StoredMap {
                         root: Some(new_root),
@@ -182,7 +180,10 @@ impl MapStorage {
     pub(super) fn has_spare(&self) -> bool {
         match self {
             Self::Empty | Self::One(_) => false,
-            Self::Pool(pool) => pool.live <= 1 || pool.entries.capacity() > pool.live,
+            Self::Pool(pool) => {
+                pool.entries.capacity() > 4
+                    && (pool.live == 0 || pool.entries.capacity() > pool.live * 2)
+            }
         }
     }
 
@@ -241,38 +242,41 @@ impl MapStorage {
         }
     }
 
-    pub(super) fn compact(&mut self, slots: &mut [Slot]) {
+    pub(super) fn compact(&mut self, slots: &mut [Slot], force_demote: bool) -> bool {
         let Self::Pool(pool) = self else {
-            return;
+            return false;
         };
         let live = pool.live;
         if live == 0 {
-            *self = Self::Empty;
-            return;
+            if force_demote || pool.entries.capacity() > 4 {
+                *self = Self::Empty;
+                return true;
+            }
+            return false;
         }
-        if live == 1 {
+        if live == 1 && (force_demote || pool.entries.capacity() > 4) {
             for slot in slots.iter_mut() {
                 if slot.occupied {
                     if let Some(old_idx) = slot.extra.map_index() {
                         if let Some(map) = pool.entries[old_idx as usize].take() {
                             slot.extra = SlotExtraHandle::map(0);
                             *self = Self::One(map);
-                            return;
+                            return true;
                         }
                     }
                 }
             }
             *self = Self::Empty;
-            return;
+            return true;
         }
-        if pool.entries.capacity() <= live {
-            return;
+        if pool.entries.capacity() <= live.max(if force_demote { live } else { 4 }) {
+            return false;
         }
         let mut new_entries = Vec::new();
         let mut new_free = Vec::new();
         if new_entries.try_reserve_exact(live).is_err() || new_free.try_reserve_exact(live).is_err()
         {
-            return;
+            return false;
         }
         for slot in slots.iter_mut() {
             if slot.occupied {
@@ -287,6 +291,7 @@ impl MapStorage {
         }
         pool.entries = new_entries;
         pool.free = new_free;
+        true
     }
 }
 
@@ -326,6 +331,7 @@ impl MapPool {
 }
 
 impl RecordHeap {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn trace_map_window(
         &mut self,
         map_index: u32,
@@ -334,6 +340,7 @@ impl RecordHeap {
         young_only: bool,
         marks: &mut [u64; super::MARK_BITMAP_WORDS],
         pending: &mut usize,
+        worklist: *mut u16,
     ) -> (usize, bool) {
         let Some(stored) = self.maps.get(map_index) else {
             return (0, false);
@@ -358,10 +365,11 @@ impl RecordHeap {
                 used += 1;
             }
         });
+        let cap = self.slots.len();
         for &target in &targets[..used] {
             let index = usize::from(target);
-            if !young_only || !self.nursery.is_old(index) {
-                self.mark(index, marks, pending);
+            if !young_only || !self.nursery.is_old(cap, index) {
+                self.mark(index, marks, pending, worklist);
             }
         }
         (count, count < remaining)
@@ -395,7 +403,7 @@ impl RecordHeap {
             None => {
                 *cursor = end;
                 if end == self.slots.len() {
-                    if self.slots.len() < self.max_capacity {
+                    if self.slots.len() < usize::from(self.max_capacity) {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::VmError::HeapCapacityExhausted)?
@@ -428,10 +436,10 @@ impl RecordHeap {
             slot.generation
         };
         self.mark_slot_occupied(index);
-        self.map_bytes += charged;
+        self.map_bytes += charged as u32;
         self.allocated += 1;
-        if self.free_hint == index {
-            self.free_hint = index + 1;
+        if usize::from(self.free_hint) == index {
+            self.free_hint = (index + 1) as u16;
         }
         Ok(Some(HeapRef {
             heap: self.identity,

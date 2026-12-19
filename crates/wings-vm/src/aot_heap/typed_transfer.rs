@@ -70,6 +70,11 @@ unsafe fn export_list_value(
             .heap
             .has_layout(reference, heap.heap.layout_for_index(1))
             .map_err(|_| STATUS_INVALID_ROOT)?
+            || heap
+                .heap
+                .int_slice_view(reference)
+                .map_err(|_| STATUS_INVALID_ROOT)?
+                .is_some()
         {
             1u16
         } else {
@@ -82,6 +87,25 @@ unsafe fn export_list_value(
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
             let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            let cur_ref = heap
+                .heap
+                .import_reference(current as u64)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            if let Some((bytes, start, len)) = heap
+                .heap
+                .int_slice_view(cur_ref)
+                .map_err(|_| STATUS_INVALID_ROOT)?
+            {
+                *nodes = nodes.saturating_add(len);
+                if *nodes > MAX_TYPED_LIST_NODES {
+                    return Err(overflow_status);
+                }
+                values.try_reserve(len).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+                for i in 0..len {
+                    values.push(crate::heap::decode_int_slice_at(bytes, start + i));
+                }
+                break;
+            }
             let Some((value, tail)) = heap.list_node(current)? else {
                 break;
             };
@@ -211,7 +235,7 @@ unsafe fn export_ref_value(
         };
     }
     let named_idx = heap
-        .named
+        .named_layouts()
         .iter()
         .position(|layout| {
             heap.heap
@@ -219,7 +243,7 @@ unsafe fn export_ref_value(
                 .unwrap_or(false)
         })
         .ok_or(STATUS_INVALID_ROOT)?;
-    let named = heap.named[named_idx];
+    let named = heap.named_layouts()[named_idx];
     *nodes = nodes.saturating_add(1);
     if *nodes > MAX_TYPED_LIST_NODES {
         return Err(overflow_status);
@@ -304,7 +328,7 @@ pub(crate) unsafe fn import_typed_value(
         },
         (ValueType::TypedListRef(idx), TypedValue::IntList(vals)) => {
             let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
-                .list_schemas
+                .list_schemas()
                 .get(usize::from(idx))
                 .copied()
                 .ok_or(STATUS_INVALID_ROOT)?;
@@ -326,7 +350,7 @@ pub(crate) unsafe fn import_typed_value(
         },
         (ValueType::TypedListRef(idx), TypedValue::List(items)) => {
             let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
-                .list_schemas
+                .list_schemas()
                 .get(usize::from(idx))
                 .copied()
                 .ok_or(STATUS_INVALID_ROOT)?;
@@ -336,7 +360,7 @@ pub(crate) unsafe fn import_typed_value(
             let (layout, field_types, count) = {
                 let heap = unsafe { &*context.heap_data.cast::<AotHeap>() };
                 let named = heap
-                    .named
+                    .named_layouts()
                     .get(usize::from(schema))
                     .ok_or(STATUS_INVALID_ROOT)?;
                 let layout = heap.heap.layout_for_index(named.layout_index);

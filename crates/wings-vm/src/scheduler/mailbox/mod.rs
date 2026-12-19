@@ -22,7 +22,14 @@ pub(crate) struct SharedMailbox {
     pub(super) inner: Arc<SharedMailboxInner>,
 }
 
-#[repr(align(64))]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    repr(align(128))
+)]
+#[cfg_attr(
+    not(all(target_arch = "aarch64", target_vendor = "apple")),
+    repr(align(64))
+)]
 pub(super) struct CachePadded<T>(pub(super) T);
 
 impl<T> std::ops::Deref for CachePadded<T> {
@@ -43,8 +50,9 @@ impl<T> std::ops::DerefMut for CachePadded<T> {
 
 /// Scheduler-wide shared references held by every mailbox behind a single `Arc`
 /// so spawning/dropping actors touches one refcount instead of three and saves
-/// 16 bytes per `SharedMailboxInner`.
+/// 24 bytes per `SharedMailboxInner` (including the scheduler identity).
 pub(super) struct MailboxShared {
+    pub(super) scheduler_id: u64,
     pub(super) replies: Arc<ReplyTable>,
     pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
     pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
@@ -68,12 +76,16 @@ pub(super) struct SharedMailboxInner {
     /// pre-paid by `reserve_actor` at spawn time; every chunk beyond the first
     /// (`chunk_tokens.saturating_sub(1)`) is dynamically charged to `account`
     /// and refunded when freed.
-    pub(super) chunk_tokens: AtomicUsize,
-    pub(super) pid: SchedulerPid,
+    pub(super) chunk_tokens: AtomicU32,
+    /// Actor-level byte charge refunded on `Actor::drop`.
+    pub(super) actor_charge_bytes: u32,
+    pub(super) slot: u32,
+    pub(super) generation: u32,
     pub(super) account: ResourceAccount,
     pub(super) shared: Arc<MailboxShared>,
+    pub(super) _pad_producer: [u8; 8],
 
-    // --- Scheduling flags & run-queue link (offsets 64..128) ---
+    // --- Scheduling flags, run-queue link & cold fields (offsets 64..128) ---
     pub(super) active_or_queued: AtomicBool,
     pub(super) stopping: AtomicBool,
     pub(super) retired: AtomicBool,
@@ -89,9 +101,18 @@ pub(super) struct SharedMailboxInner {
     pub(super) first_chunk: AtomicPtr<Chunk>,
     pub(super) module: ScalarModule,
     pub(super) live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
-    _pad_consumer: [u8; 24],
+    pub(super) execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
+    #[allow(clippy::box_collection)]
+    pub(super) stash: UnsafeCell<Option<Box<VecDeque<Envelope>>>>,
+    pub(super) exec_locked: AtomicBool,
+    pub(super) live_execution_locked: AtomicBool,
+    /// Envelopes the owner may stage in its private stash per ring pop.
+    pub(super) prefetch_limit: u8,
+    _pad_mid: u8,
+    pub(super) heap_records: Option<std::num::NonZeroU16>,
+    _pad_mid2: u16,
 
-    // --- Consumer & execution state (offsets 128..200) ---
+    // --- Consumer & execution state (offsets 128..176) ---
     pub(super) head: UnsafeCell<usize>,
     pub(super) head_chunk: UnsafeCell<*mut Chunk>,
     /// Messages the owner has handed out for execution, counted from the
@@ -102,13 +123,6 @@ pub(super) struct SharedMailboxInner {
     /// Admission is not decided here: it is the owner account's `messages`
     /// quota, charged when the envelope is created.
     pub(super) popped: AtomicUsize,
-    #[allow(clippy::box_collection)]
-    pub(super) stash: UnsafeCell<Option<Box<VecDeque<Envelope>>>>,
-    pub(super) exec_locked: AtomicBool,
-    pub(super) live_execution_locked: AtomicBool,
-    /// Envelopes the owner may stage in its private stash per ring pop.
-    pub(super) prefetch_limit: u8,
-    pub(super) heap_records: Option<std::num::NonZeroU16>,
     pub(super) exec: UnsafeCell<ActorExecState>,
 }
 
@@ -117,18 +131,26 @@ const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, tail) == 0);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, active_or_queued) == 64);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, first_chunk) == 80);
 const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, head) == 128);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec_locked) == 160);
-const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 168);
-const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 200);
+const _: () = assert!(std::mem::offset_of!(SharedMailboxInner, exec) == 152);
+const _: () = assert!(std::mem::size_of::<SharedMailboxInner>() == 176);
 
 unsafe impl Send for SharedMailboxInner {}
 unsafe impl Sync for SharedMailboxInner {}
 
 impl SharedMailboxInner {
+    #[inline]
+    pub(super) fn pid(&self) -> SchedulerPid {
+        SchedulerPid {
+            scheduler: self.shared.scheduler_id,
+            slot: self.slot,
+            generation: self.generation,
+        }
+    }
+
     /// The actor capability, derived from `pid` instead of being stored.
     #[inline]
     pub(super) fn capability(&self) -> i64 {
-        wings_abi::encode_capability(self.pid.scheduler, self.pid.slot, self.pid.generation)
+        wings_abi::encode_capability(self.shared.scheduler_id, self.slot, self.generation)
             .expect("installed actor pid encodes a valid capability")
     }
 
@@ -226,16 +248,21 @@ impl SharedMailbox {
         committed_state: Option<i64>,
         prefetch_limit: usize,
         heap_records: Option<std::num::NonZeroU16>,
+        actor_charge_bytes: u32,
     ) -> Self {
+        debug_assert_eq!(pid.scheduler, shared.scheduler_id);
         Self {
             inner: Arc::new(SharedMailboxInner {
                 tail: AtomicUsize::new(0),
                 tail_chunk: AtomicPtr::new(std::ptr::null_mut()),
                 spare_chunk: AtomicPtr::new(std::ptr::null_mut()),
-                chunk_tokens: AtomicUsize::new(0),
-                pid,
+                chunk_tokens: AtomicU32::new(0),
+                actor_charge_bytes,
+                slot: pid.slot,
+                generation: pid.generation,
                 account,
                 shared,
+                _pad_producer: [0; 8],
                 active_or_queued: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 retired: AtomicBool::new(false),
@@ -245,15 +272,17 @@ impl SharedMailbox {
                 first_chunk: AtomicPtr::new(std::ptr::null_mut()),
                 module,
                 live_execution: UnsafeCell::new(None),
-                _pad_consumer: [0; 24],
-                head: UnsafeCell::new(0),
-                head_chunk: UnsafeCell::new(std::ptr::null_mut()),
-                popped: AtomicUsize::new(0),
+                execution: UnsafeCell::new(None),
                 stash: UnsafeCell::new(None),
                 exec_locked: AtomicBool::new(false),
                 live_execution_locked: AtomicBool::new(false),
                 prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
+                _pad_mid: 0,
                 heap_records,
+                _pad_mid2: 0,
+                head: UnsafeCell::new(0),
+                head_chunk: UnsafeCell::new(std::ptr::null_mut()),
+                popped: AtomicUsize::new(0),
                 exec: UnsafeCell::new(ActorExecState::new(image, committed_state)),
             }),
         }

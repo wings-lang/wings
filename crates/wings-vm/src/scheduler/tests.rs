@@ -1524,7 +1524,7 @@ fn ready_queues_preserve_fifo_uniqueness_removal_and_generation_reuse() {
     let replacement = state.pid(handle.shared.identity, 2);
     assert_ne!(replacement, pids[2]);
     retired.mailbox.exec_lock().set_retired(false);
-    state.slots[2].actor = Some(retired);
+    state.slots[2].actor = Some(retired.into_actor());
     state.slots[2].creating = false;
     state.enqueue(pids[2]);
     assert_eq!(state.pop_ready(0), None);
@@ -1549,9 +1549,19 @@ fn ready_queues_preserve_fifo_uniqueness_removal_and_generation_reuse() {
     }
     state.enqueue(replacement);
     assert_eq!(state.pop_ready(0), Some(2));
+    // Sticky affinity keeps the actor on worker 0 until worker 0 builds queued
+    // backlog, at which point wakeups spill to an idle peer.
     state.run_queues.set_active(0, 1);
     state.enqueue(replacement);
+    assert_eq!(state.pop_ready(0), Some(2));
+    for pid in [pids[0], pids[4]] {
+        let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
+        actor.mailbox.exec_lock().set_last_worker(Some(0));
+        state.enqueue(pid);
+    }
+    state.enqueue(replacement);
     assert_eq!(state.pop_ready(1), Some(2));
+    assert_eq!((state.pop_ready(0), state.pop_ready(0)), (Some(0), Some(4)));
     state.run_queues.set_active(0, 0);
     {
         let actor = state
@@ -2056,28 +2066,29 @@ fn work_stealing_claims_congested_peer_without_stealing_uncontested_single_actor
         let stolen = queues
             .claim_or_steal(1)
             .expect("worker 1 should steal from congested worker 0");
-        assert_eq!(stolen.mailbox.inner.pid, pid0);
+        assert_eq!(stolen.mailbox.inner.pid(), pid0);
         let mut exec = stolen.mailbox.exec_lock();
         assert_eq!(exec.owner(), Some(1));
         assert_eq!(exec.last_worker(), Some(1));
         exec.set_owner(None);
-        exec.put_image(stolen.image);
+        exec.put_claimed_image(stolen.image);
         stolen.mailbox.set_active_or_queued(false);
     }
     queues.dec_active(1);
 
-    // With one remaining actor on worker 0 and worker 0 marked active,
-    // worker 1 can also steal pid2 so it does not wait behind worker 0's running actor.
+    // One remaining non-urgent actor stays on worker 0; urgent wakeups steal immediately.
     queues.set_active(0, 1);
+    assert!(!queues.has_stealable(1));
+    queues.mark_urgent(0);
     assert!(queues.has_stealable(1));
     {
         let stolen = queues
             .claim_or_steal(1)
-            .expect("worker 1 should steal while worker 0 is active");
-        assert_eq!(stolen.mailbox.inner.pid, pid2);
+            .expect("worker 1 should steal urgent actor while worker 0 is active");
+        assert_eq!(stolen.mailbox.inner.pid(), pid2);
         let mut exec = stolen.mailbox.exec_lock();
         exec.set_owner(None);
-        exec.put_image(stolen.image);
+        exec.put_claimed_image(stolen.image);
         stolen.mailbox.set_active_or_queued(false);
     }
     queues.dec_active(1);

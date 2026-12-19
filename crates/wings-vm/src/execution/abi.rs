@@ -128,8 +128,21 @@ pub(super) fn new_coroutine(
                         .as_ref()
                         .ok_or(wings_abi::STATUS_INVALID_ROOT)
                         .and_then(|heap| {
-                            IntListReply::copy(heap.account(), payload.values.as_slice())
-                                .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
+                            if let Some(shared) = &payload.shared_ints {
+                                let mut vals = [0i64; crate::message_values::MAX_LIST_ELEMENTS];
+                                let len = shared.len as usize;
+                                crate::heap::decode_int_slice_all(
+                                    &shared.data,
+                                    shared.start as usize,
+                                    len,
+                                    &mut vals[..len],
+                                );
+                                IntListReply::copy(heap.account(), &vals[..len])
+                                    .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
+                            } else {
+                                IntListReply::copy(heap.account(), payload.values.as_slice())
+                                    .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
+                            }
                         });
                     match copied {
                         Ok(value) => list = Some(ListReply::Int(value)),
@@ -509,10 +522,10 @@ pub(crate) fn initialize_direct_with_args(
     let stack_limit = crate::native_stack::current_managed_limit()?;
     let mut owned_args = InvocationArgs::from_slice(arguments, true)?;
     let mut context = ScalarContext {
-        control: &prepared::DIRECT_NEVER_YIELD,
+        control: &super::direct::DIRECT_NEVER_YIELD,
         remaining_steps: wings_abi::DEFAULT_MAX_STEPS,
         slice_remaining: u64::MAX,
-        slow_path: Some(prepared::direct_unexpected_slow),
+        slow_path: Some(super::direct::direct_unexpected_slow),
         data: std::ptr::null_mut(),
         stack_limit,
         roots: std::ptr::null(),
