@@ -285,8 +285,18 @@ pub struct SupervisorSchema {
     pub children: Vec<SupervisorChildSchema>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct InstanceTypes {
+    pub optional_expr_types: HashMap<(SourceId, Span), Type>,
+    pub list_elem_types: HashMap<(SourceId, Span), Type>,
+    pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
+    pub reply_inner_types: HashMap<(SourceId, Span), Type>,
+    pub reply_expr_types: HashMap<(SourceId, Span), Type>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub instance_types: HashMap<String, InstanceTypes>,
     pub http_route: Option<String>,
     pub sources: crate::ProgramSources,
     pub actor_exports: Vec<(String, String)>,

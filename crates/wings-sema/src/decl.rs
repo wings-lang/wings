@@ -19,12 +19,12 @@ impl Checker {
         }
         let mut top_order: Vec<(usize, TypeDeclKind)> = Vec::new();
         for (idx, decl) in program.structs.iter().enumerate() {
-            top_order.push((decl.span.start, TypeDeclKind::Struct(idx)));
+            top_order.push((decl.span.end, TypeDeclKind::Struct(idx)));
         }
         for (idx, decl) in program.enums.iter().enumerate() {
-            top_order.push((decl.span.start, TypeDeclKind::Enum(idx)));
+            top_order.push((decl.span.end, TypeDeclKind::Enum(idx)));
         }
-        top_order.sort_by_key(|(start, kind)| {
+        top_order.sort_by_key(|(end, kind)| {
             let rank = self.source_map.as_ref().map(|sources| {
                 let source = match kind {
                     TypeDeclKind::Struct(index) => sources.structs[*index],
@@ -32,7 +32,7 @@ impl Checker {
                 };
                 sources.order[&source]
             });
-            (rank, *start)
+            (rank, *end)
         });
         for (_, kind) in &top_order {
             self.set_top_type_source(*kind);
@@ -405,6 +405,14 @@ impl Checker {
             self.current_call_targets.clear();
             self.current_return_type = Some(result.clone());
             self.loop_depth = 0;
+            let mut instance = function
+                .name
+                .text
+                .contains("$g")
+                .then(model::InstanceTypes::default);
+            if let Some(types) = &mut instance {
+                self.swap_types(types);
+            }
             let actual = self.block(&function.body, &mut scope);
             self.current_return_type = None;
             self.require(
@@ -416,6 +424,11 @@ impl Checker {
                     .as_ref()
                     .map_or(function.body.span, |tail| tail.span),
             );
+            if let Some(mut types) = instance {
+                self.swap_types(&mut types);
+                self.instance_types
+                    .insert(function.name.text.clone(), types);
+            }
             let mut targets = std::mem::take(&mut self.current_call_targets);
             targets.sort_unstable();
             targets.dedup();

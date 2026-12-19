@@ -246,7 +246,7 @@ unsafe fn heap_call_inner(
     let pointer = context.heap_data.cast::<AotHeap>();
     if matches!(
         operation,
-        wings_abi::HEAP_PACK_BYTES | wings_abi::HEAP_PACK_OBJECT
+        wings_abi::HEAP_PACK_BYTES | wings_abi::HEAP_PACK_OBJECT | wings_abi::HEAP_JSON_EXTEND
     ) {
         return unsafe { super::bytes_ops::pack_call(context, operation, argument, output) };
     }

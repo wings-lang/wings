@@ -67,6 +67,13 @@ pub(super) fn pure_operation_valid(
                         _ => false,
                     })
         }
+        Operation::JsonExtend(arguments) => {
+            result_ty == ValueType::JsonRef
+                && (3..=wings_abi::MAX_FORMAT_PIECES).contains(&arguments.len())
+                && arguments
+                    .iter()
+                    .all(|&reg| types.get(reg) == Some(&ValueType::JsonRef))
+        }
         Operation::PackObject(arguments) => {
             result_ty == ValueType::JsonRef
                 && arguments.len() % 2 == 0

@@ -20,6 +20,7 @@ mod effects;
 mod enum_ops;
 mod expr;
 mod format;
+mod fusion;
 mod indexed;
 mod json;
 mod map;
@@ -174,6 +175,13 @@ fn lower_actor(
             return_reply_ty: Some(result_ty),
             ..Lowerer::default()
         };
+        if let Some(types) = analysis.instance_types.get(&function.name.text) {
+            lowerer.optional_expr_types = Some(&types.optional_expr_types);
+            lowerer.list_elem_types = Some(&types.list_elem_types);
+            lowerer.map_types = Some(&types.map_types);
+            lowerer.reply_inner_types = Some(&types.reply_inner_types);
+            lowerer.reply_expr_types = Some(&types.reply_expr_types);
+        }
         let state = lowerer.push(ValueType::Unit, Operation::Constant(0))?;
         lowerer.state_layout = StateLayout::Fixed(state);
         for (index, (name, ty)) in parameters.iter().enumerate() {

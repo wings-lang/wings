@@ -263,6 +263,11 @@ impl Lowerer<'_> {
                 if matches!(receiver.kind, ExprKind::SelfPid) && method.text == "stop" {
                     return self.push(ValueType::Unit, Operation::StopSelf);
                 }
+                if method.text == "push" {
+                    if let Some(reg) = self.fuse_push(expression)? {
+                        return Ok(reg);
+                    }
+                }
                 let recv = self.expression(receiver)?;
                 let recv_ty = self.instructions[recv].ty;
                 let args: Vec<Register> = arguments
@@ -586,12 +591,7 @@ impl Lowerer<'_> {
                     chain.push((*operator, right));
                     current = left;
                 }
-                let mut acc = self.expression(current)?;
-                for (op, rhs) in chain.into_iter().rev() {
-                    let right_reg = self.expression(rhs)?;
-                    acc = self.apply_binary_op(op, acc, right_reg)?;
-                }
-                Ok(acc)
+                self.lower_chain(current, chain)
             }
             ExprKind::Error => Err("cannot lower an invalid expression".into()),
         }

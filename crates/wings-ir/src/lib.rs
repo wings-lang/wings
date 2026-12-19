@@ -67,6 +67,7 @@ pub enum Operation {
         arguments: Vec<Register>,
     },
     PackObject(Vec<Register>),
+    JsonExtend(Vec<Register>),
     IntToString(Register),
     FloatToString(Register),
     BoolToString(Register),

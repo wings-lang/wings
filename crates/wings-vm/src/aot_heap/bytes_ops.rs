@@ -23,11 +23,16 @@ pub(super) unsafe fn pack_call(
     if count > wings_abi::MAX_FORMAT_PIECES {
         return STATUS_INVALID_CONTROL;
     }
-    let parts = unsafe { std::slice::from_raw_parts(scratch.add(1).cast::<[u64; 2]>(), count) };
-    let result = if operation == wings_abi::HEAP_PACK_BYTES {
-        unsafe { pack_bytes(context, parts) }
+    let result = if operation == wings_abi::HEAP_JSON_EXTEND {
+        let values = unsafe { std::slice::from_raw_parts(scratch.add(1), count) };
+        unsafe { super::json_ops::extend_array(context, values) }
     } else {
-        unsafe { super::json_ops::pack_object(context, parts) }
+        let parts = unsafe { std::slice::from_raw_parts(scratch.add(1).cast::<[u64; 2]>(), count) };
+        if operation == wings_abi::HEAP_PACK_BYTES {
+            unsafe { pack_bytes(context, parts) }
+        } else {
+            unsafe { super::json_ops::pack_object(context, parts) }
+        }
     };
     match result {
         Ok(value) => {

@@ -104,6 +104,7 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::FormatString { .. }
             | Operation::PackBytes { .. }
             | Operation::PackObject(_)
+            | Operation::JsonExtend(_)
             | Operation::BytesLiteral(_)
             | Operation::IntToString(_)
             | Operation::FloatToString(_)
@@ -204,6 +205,7 @@ pub(super) fn setup_call_scratches(
                 Operation::FormatString { .. }
                     | Operation::PackBytes { .. }
                     | Operation::PackObject(_)
+                    | Operation::JsonExtend(_)
             )
         }) {
             272

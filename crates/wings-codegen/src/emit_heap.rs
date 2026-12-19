@@ -325,7 +325,9 @@ pub(super) fn emit_heap_op(
                 exit,
             )
         }
-        Operation::PackBytes { ref arguments, .. } | Operation::PackObject(ref arguments) => {
+        Operation::PackBytes { ref arguments, .. }
+        | Operation::PackObject(ref arguments)
+        | Operation::JsonExtend(ref arguments) => {
             let opcode = super::emit_heap_reuse::pack_arguments(
                 builder, operation, arguments, registers, output,
             );

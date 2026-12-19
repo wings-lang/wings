@@ -33,7 +33,11 @@ pub(super) fn pack_arguments(
                 (8 + 8 * index) as i32,
             );
         }
-        (wings_abi::HEAP_PACK_OBJECT, arguments.len() / 2)
+        if matches!(operation, Operation::JsonExtend(_)) {
+            (wings_abi::HEAP_JSON_EXTEND, arguments.len())
+        } else {
+            (wings_abi::HEAP_PACK_OBJECT, arguments.len() / 2)
+        }
     };
     let count = builder.ins().iconst(types::I64, count as i64);
     builder.ins().store(MemFlags::new(), count, output, 0);

@@ -169,6 +169,57 @@ fn scalar_record_value(ty: wings_abi::ValueType, bits: i64) -> Result<RecordValu
     }
 }
 
+pub(super) unsafe fn extend_array(context: &mut ScalarContext, values: &[u64]) -> Result<u64, u32> {
+    use super::json_query::{append, check_child};
+    let (&base, items) = values.split_first().ok_or(STATUS_INVALID_CONTROL)?;
+    let original = unsafe { snapshot(context, base as i64) }?;
+    if original.len() < 2 || super::json_codec::kind(&original) != JsonKind::Arr {
+        return Err(STATUS_INVALID_ROOT);
+    }
+    let separators = items.len().saturating_sub(usize::from(original.len() == 2));
+    let mut length = separators;
+    let mut chars = separators;
+    let heap = unsafe { heap_ref(context.heap_data.cast::<AotHeap>()) };
+    for &encoded in values {
+        let reference = heap
+            .heap
+            .import_reference(encoded)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let (bytes, count) = heap
+            .heap
+            .string_view(reference)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        length += bytes.len();
+        chars += count;
+    }
+    if length > super::json_codec::MAX_JSON_BYTES {
+        return Err(STATUS_INVALID_ROOT);
+    }
+    let mut buffer = unsafe { super::ops::acquire_managed_buffer(context, length) }?;
+    let document = buffer.as_mut_vec();
+    unsafe {
+        with_work(context, |work| {
+            append(document, &original[..original.len() - 1], work)
+        })
+    }?
+    .map_err(|_| STATUS_INVALID_ROOT)?;
+    for &item in items {
+        let bytes = unsafe { snapshot(context, item as i64) }?;
+        unsafe {
+            with_work(context, |work| {
+                check_child(&bytes, work)?;
+                if document.len() > 1 {
+                    document.push(b',');
+                }
+                append(document, &bytes, work)
+            })
+        }?
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    }
+    document.push(b']');
+    unsafe { super::strings::commit_string(context, buffer, chars) }
+}
+
 pub(super) unsafe fn pack_object(
     context: &mut ScalarContext,
     parts: &[[u64; 2]],

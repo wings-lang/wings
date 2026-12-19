@@ -300,6 +300,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             arguments: remap_vec(arguments, map),
         },
         Operation::PackObject(ref arguments) => Operation::PackObject(remap_vec(arguments, map)),
+        Operation::JsonExtend(ref arguments) => Operation::JsonExtend(remap_vec(arguments, map)),
         Operation::FormatString {
             ref blob,
             ref pieces,
