@@ -16,6 +16,8 @@ Conditional branches with exactly one cold successor carry LLVM branch weights. 
 
 ## Value flow across calls and branches
 
+After inlining, calls with constant arguments in initializers and handlers can be evaluated at compile time. Only straight-line `int` and `bool` operations and nested calls qualify. Limits are eight frames, 256 instructions per function and 4,096 steps per entry. Recursion, unsupported operations, overflow, division by zero or exhausted budgets leave the call at runtime. Even unused operations must succeed.
+
 After inlining, the compiler checks all remaining calls to each private procedure, including calls from the initializer. If every caller supplies the same scalar constant, the compiler folds it into the procedure. If every caller constructs a record and the procedure reads only one scalar field, the call can pass that field directly. The same projection applies when both arms of a conditional construct records and only one scalar field is read after the merge. Other uses keep the original record alive. Evaluating a discarded field can still fail.
 
 The compiler visits callees before callers to summarize possible allocation, collection, suspension, failure and external effects. It reuses this order to compute direct-call costs on each stack-frame pass. Recursive components and unknown calls retain conservative defaults. These summaries describe the body; every managed call still checks its execution budget, cancellation, preemption and stack bounds.

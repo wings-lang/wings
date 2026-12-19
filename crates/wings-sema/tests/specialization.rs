@@ -1,6 +1,38 @@
 use wings_sema::analyze;
 
 #[test]
+fn collection_callbacks_are_typed_and_cannot_escape() {
+    let source = r#"actor Test { on sum(delta: int) -> int {
+        let add = |item: int| capture(delta: int) -> int { item + delta }
+        let keep = |item: int| -> bool { item > 0 }
+        let sum = |acc: int, item: int| -> int { acc + item }
+        let entry = |acc: int, key: int, item: int| -> int { acc + key + item }
+        let table: map<int, int> = #{ 2: 3 }
+        let items: [int] = [1, 2, 3]
+        items.filter(keep).map(add).fold(table.fold(0, entry), sum)
+    }}"#;
+    let result = analyze(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    for invalid in [
+        "items.filter(add)",
+        "items.map(sum)",
+        "items.fold(0, add)",
+        "items.map(unknown)",
+        "[add]",
+        "add",
+    ] {
+        assert!(
+            !analyze(&source.replace(
+                "items.filter(keep).map(add).fold(table.fold(0, entry), sum)",
+                invalid
+            ))
+            .diagnostics
+            .is_empty()
+        );
+    }
+}
+
+#[test]
 fn nested_instances_are_registered_before_their_containers() {
     let result = analyze(
         r#"

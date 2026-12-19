@@ -55,6 +55,63 @@ fn helper() -> Procedure {
 }
 
 #[test]
+fn bounded_evaluation_preserves_faults_effects_and_recursive_calls() {
+    let call = |function| {
+        int(Operation::Call {
+            function,
+            arguments: vec![0],
+        })
+    };
+    let mut leaf = helper();
+    leaf.parameters = vec![("arg".into(), Int)];
+    leaf.function = Function {
+        instructions: vec![
+            int(Operation::Argument(0)),
+            int(Operation::Constant(2)),
+            int(Operation::Binary(Operator::Multiply, 0, 1)),
+        ],
+        state: 2,
+        reply: 2,
+    };
+    let mut nested = leaf.clone();
+    nested.function.instructions[1] = call(0);
+    nested.function.state = nested.function.instructions.len();
+    nested
+        .function
+        .instructions
+        .push(inst(Unit, Operation::Constant(0)));
+    let mut caller = Function {
+        instructions: vec![int(Operation::Constant(3)), call(1)],
+        state: 1,
+        reply: 1,
+    };
+    evaluate::fold_calls(&[leaf.clone(), nested.clone()], &mut caller);
+    assert!(matches!(
+        caller.instructions[1].operation,
+        Operation::Constant(18)
+    ));
+    for invalid in [
+        int(Operation::Binary(Operator::Divide, 0, 3)),
+        call(1),
+        int(Operation::State),
+        int(Operation::Binary(Operator::Add, 0, 4)),
+    ] {
+        let mut bad = leaf.clone();
+        bad.function.instructions.extend([
+            int(Operation::Constant(0)),
+            int(Operation::Constant(i64::MAX)),
+            invalid,
+        ]);
+        caller.instructions[1] = call(1);
+        evaluate::fold_calls(&[bad, nested.clone()], &mut caller);
+        assert!(matches!(
+            caller.instructions[1].operation,
+            Operation::Call { .. }
+        ));
+    }
+}
+
+#[test]
 fn projects_one_field_and_folds_only_agreed_constants() {
     let mut procedures = [helper()];
     let mut init = caller(7);

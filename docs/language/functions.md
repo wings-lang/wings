@@ -28,7 +28,9 @@ fn get_id<T: HasId>(item: T) -> int => item.id
 fn wrap(job: Job) -> Boxed<int> => Boxed::<int>::Value(get_id::<Job>(job))
 ```
 
-Declare templates at file scope. Use `::<T>` on calls, constructors and patterns. The compiler checks concrete instances on use. A protocol requires matching field names and types on a top-level struct in the same file. Templates accept up to eight type parameters. Each file has a budget of 96 instances and 65,536 expanded tokens, subject to the existing schema and function limits. Export concrete wrappers across modules.
+Declare templates at file scope. Use `::<T>` on calls, constructors and patterns. Export with `pub fn`, `pub enum` or `pub protocol`, then use `import "./jobs" { get_id }` in the caller. A protocol requires matching field names and types on a top-level struct, which can live in the calling module. Constraint errors point to the type argument at the call site.
+
+The compiler shares instances by template origin and concrete types, including across import aliases. Templates accept up to eight type parameters. Each file has a budget of 96 instances and 65,536 expanded tokens. The entire import graph allows 384 instances and 262,144 expanded tokens. Existing schema and function limits still apply. `wings-lsp` refreshes affected import graphs from unsaved buffers and preserves `::<T>` when renaming functions.
 
 ## Returning errors
 
@@ -50,4 +52,4 @@ fn increase(delta: int) -> int {
 }
 ```
 
-`capture` takes a snapshot at the binding. Omit it when no values are needed. Closures are local calls in concrete functions or handlers. They cannot be returned, stored or passed as values. Asynchronous [reply handlers](../actors/ask.md) capture their own context.
+`capture` takes a snapshot at the binding. Omit it when no values are needed. In concrete functions and handlers, call a local closure directly or pass it to a synchronous [collection operation](collections.md). Closures cannot be returned, stored or passed as ordinary arguments. Asynchronous [reply handlers](../actors/ask.md) capture their own context.

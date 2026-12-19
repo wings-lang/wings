@@ -1,7 +1,7 @@
 mod closures;
 mod comprehension;
 mod expr;
-mod generics;
+pub(crate) mod generics;
 mod item;
 mod native;
 mod pattern;
@@ -22,18 +22,14 @@ use crate::string::RawSegment;
 use crate::{Token, TokenKind};
 use wings_source::{Diagnostic, MAX_DIAGNOSTICS, Span};
 
-pub fn parse(
-    text: &str,
-    tokens: &[Token],
+fn new_parser<'source, 'tokens>(
+    text: &'source str,
+    tokens: &'tokens [&'tokens Token],
     diagnostics: Vec<Diagnostic>,
-) -> (Program, Vec<Diagnostic>) {
-    let filtered: Vec<&Token> = tokens
-        .iter()
-        .filter(|token| !token.kind.is_trivia())
-        .collect();
-    let mut parser = Parser {
+) -> Parser<'source, 'tokens> {
+    Parser {
         text,
-        tokens: &filtered,
+        tokens,
         cursor: 0,
         expression_nodes: 0,
         expression_depth: 0,
@@ -46,20 +42,34 @@ pub fn parse(
         lifted: Default::default(),
         result: None,
         diagnostics,
-    };
+    }
+}
+
+pub fn parse(
+    text: &str,
+    tokens: &[Token],
+    diagnostics: Vec<Diagnostic>,
+    deferred: bool,
+) -> (crate::Parse, generics::Generics) {
+    let filtered: Vec<&Token> = tokens
+        .iter()
+        .filter(|token| !token.kind.is_trivia())
+        .collect();
+    let mut parser = new_parser(text, &filtered, diagnostics);
     let mut program = Program::default();
     while !parser.at(TokenKind::Eof) {
         if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
-            parser.protocol();
+            parser.protocol(false);
         } else if parser.is_template() {
-            parser.template();
+            parser.template(false);
         } else if parser.at(TokenKind::Import) {
             program.imports.push(parser.import_decl(None));
         } else if parser.at(TokenKind::Pub) {
             let pub_start = parser.bump().start;
             if parser.is_template() {
-                parser.error("generic declarations are file-local; export a concrete wrapper");
-                parser.template();
+                parser.template(true);
+            } else if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
+                parser.protocol(true);
             } else if parser.at(TokenKind::Import) {
                 program.imports.push(parser.import_decl(Some(pub_start)));
             } else if parser.at(TokenKind::Actor) {
@@ -124,12 +134,18 @@ pub fn parse(
             parser.bump();
         }
     }
-    if parser.diagnostics.is_empty() {
+    if !deferred && parser.diagnostics.is_empty() {
         parser.specialize(&mut program);
     }
     program.functions.append(&mut parser.lifted.functions);
     parser.diagnostics.truncate(MAX_DIAGNOSTICS);
-    (program, parser.diagnostics)
+    (
+        crate::Parse {
+            program,
+            diagnostics: parser.diagnostics,
+        },
+        parser.generic,
+    )
 }
 
 struct Parser<'source, 'tokens> {

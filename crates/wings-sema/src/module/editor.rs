@@ -63,6 +63,31 @@ impl EditorIndex {
         let mut references = std::mem::take(&mut analysis.references);
         references.retain(|reference| reference.source == source);
         let mut imported = HashSet::new();
+        let mut templates = HashSet::new();
+        let template_start = symbols.len();
+        for binding in module.bindings.values() {
+            let ExportKind::Template(index) = binding.id.kind else {
+                continue;
+            };
+            if !templates.insert(binding.id) {
+                continue;
+            }
+            let owner = state.owner(binding.id.source);
+            let (name, _, kind) = &owner.generics.declarations[index];
+            symbols.push(Symbol {
+                source: owner.source,
+                span: name.span,
+                name: binding.internal.clone(),
+                scope: Span::new(0, owner.text.len()),
+                kind: match kind {
+                    wings_syntax::TokenKind::Fn => SymbolKind::Function,
+                    wings_syntax::TokenKind::Enum => SymbolKind::Enum,
+                    _ => SymbolKind::Struct,
+                },
+                ty: crate::Type::Unknown,
+            });
+        }
+        symbols[template_start..].sort_by_key(|symbol| (symbol.source.0, symbol.span.start));
         let declarations: HashMap<_, _> = symbols
             .iter()
             .enumerate()
@@ -131,7 +156,25 @@ impl EditorIndex {
             }
         }
         for reference in &mut references {
+            if symbols[reference.symbol].name.contains("$gx") {
+                if let Some(text) = module.text.get(reference.span.start..reference.span.end) {
+                    if let Some(end) = text.find(['<', ':']) {
+                        reference.span.end = reference.span.start + end;
+                    }
+                }
+            }
             if let Some(text) = module.text.get(reference.span.start..reference.span.end) {
+                if let Some(binding) = module.bindings.get(text) {
+                    if matches!(binding.id.kind, ExportKind::Template(_))
+                        && symbols[reference.symbol].name.contains("$gx")
+                    {
+                        if let Some(original) =
+                            declarations.get(&(binding.id.source, binding.internal.clone()))
+                        {
+                            reference.symbol = *original;
+                        }
+                    }
+                }
                 if let Some(&index) = aliases.get(&(reference.symbol, text)) {
                     reference.symbol = index;
                 }

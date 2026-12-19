@@ -34,6 +34,7 @@ impl Checker {
             });
             (rank, *end)
         });
+        module::order_specializations(program, &mut top_order);
         for (_, kind) in &top_order {
             self.set_top_type_source(*kind);
             match *kind {

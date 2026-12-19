@@ -8,6 +8,10 @@ order: 5
 |---|---|---|
 | `req` / `req?` | Request capability | Returned by `.ask`, passed to `on reply` handlers, and supports idempotent `.cancel()`. Direct `state inflight: req? = null` is allowed for single-inflight tracking; `req` cannot be sent across actors or stored inside structs, enums, lists, or maps |
 
+## Grouped requests
+
+`examples/request-scope.wings` tracks two child requests with two `req?` slots. `begin` rejects overlapping groups and applies the same relative timeout separately to both calls. Failure cancels the sibling. Completion and cancellation clear handles so late replies with mismatched IDs are ignored. The worker has an independent lifetime. Admission still happens per call: rejection of the second submission cannot undo the first delivery. The example does not provide atomic batch submission or a global deadline.
+
 ## Cancel a pending request
 
 ```wings

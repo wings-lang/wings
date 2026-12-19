@@ -1,4 +1,5 @@
 use super::*;
+use crate::TypeDeclKind;
 use wings_syntax::ast::{
     EnumVariantFields, Expr, ExprKind, HandlerKind, Name, Parameter, TypeExpr, TypeKind,
 };
@@ -27,13 +28,13 @@ impl LoaderState<'_> {
                     if crate::types::builtin_type(&field.text).is_some() {
                         continue;
                     }
-                    if definitions
-                        .get(&field.text)
-                        .is_some_and(|id| public.contains(id))
-                    {
+                    if self.public_type(field, definitions, &public) {
                         continue;
                     }
-                    let ty = &owner.text[field.span.start..field.span.end];
+                    let ty = owner
+                        .text
+                        .get(field.span.start..field.span.end)
+                        .unwrap_or(&field.text);
                     errors.push(ModuleDiagnostic {
                         path: owner.path.clone(),
                         diagnostic: Diagnostic::error("M012", format!("public API '{name}' exposes type '{ty}' not exported by '{}'; use 'pub' or 'pub import'", path.display()), field.span),
@@ -43,6 +44,35 @@ impl LoaderState<'_> {
         }
         self.diagnostics.extend(errors);
     }
+
+    fn public_type(
+        &self,
+        field: &Name,
+        definitions: &HashMap<String, DefId>,
+        public: &HashSet<DefId>,
+    ) -> bool {
+        let mut pending = vec![field];
+        let mut visited = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if crate::types::builtin_type(&name.text).is_some() {
+                continue;
+            }
+            let Some(id) = definitions.get(&name.text) else {
+                return false;
+            };
+            if public.contains(id) || !visited.insert(*id) {
+                continue;
+            }
+            let Some(origin) = self.template_origins.get(id) else {
+                return false;
+            };
+            if origin.is_some_and(|template| !public.contains(&template)) {
+                return false;
+            }
+            pending.extend(self.owner(id.source).dependencies(id.kind, true));
+        }
+        true
+    }
 }
 
 impl LoadedModule {
@@ -50,6 +80,7 @@ impl LoadedModule {
         let program = &self.parsed.program;
         let mut deps = Dependencies::default();
         match kind {
+            ExportKind::Template(_) => {}
             ExportKind::Const(index) => {
                 let decl = &program.consts[index];
                 if let Some(ty) = &decl.ty {
@@ -61,19 +92,7 @@ impl LoadedModule {
             }
             ExportKind::TypeAlias(index) => deps.ty(&program.type_aliases[index].target),
             ExportKind::Struct(index) => deps.fields(&program.structs[index].fields),
-            ExportKind::Enum(index) => {
-                for variant in &program.enums[index].variants {
-                    match &variant.fields {
-                        EnumVariantFields::Unit => {}
-                        EnumVariantFields::Tuple(items) => {
-                            for item in items {
-                                deps.ty(item);
-                            }
-                        }
-                        EnumVariantFields::Named(fields) => deps.fields(fields),
-                    }
-                }
-            }
+            ExportKind::Enum(index) => deps.variants(&program.enums[index]),
             ExportKind::Function(index) => {
                 let function = &program.functions[index];
                 deps.fields(&function.parameters);
@@ -106,12 +125,61 @@ impl LoadedModule {
     }
 }
 
+pub(crate) fn order_specializations(program: &Program, order: &mut [(usize, TypeDeclKind)]) {
+    if order.len() > 32
+        || !program
+            .enums
+            .iter()
+            .any(|decl| decl.name.text.contains("$gx"))
+    {
+        return;
+    }
+    let mut requirements = HashMap::new();
+    for (index, decl) in program.enums.iter().enumerate() {
+        if decl.name.text.contains("$gx") {
+            let mut deps = Dependencies::default();
+            deps.variants(decl);
+            requirements.insert(index, deps.names);
+        }
+    }
+    for start in 0..order.len() {
+        let Some(next) = order[start..].iter().position(|(_, kind)| {
+            let TypeDeclKind::Enum(index) = kind else {
+                return true;
+            };
+            let Some(deps) = requirements.get(index) else {
+                return true;
+            };
+            !order[start..].iter().any(|(_, other)| {
+                let name = match other {
+                    TypeDeclKind::Enum(index) => &program.enums[*index].name,
+                    TypeDeclKind::Struct(index) => &program.structs[*index].name,
+                };
+                deps.iter().any(|dep| dep.text == name.text)
+            })
+        }) else {
+            break;
+        };
+        order[start..=start + next].rotate_right(1);
+    }
+}
+
 #[derive(Default)]
 struct Dependencies<'source> {
     names: Vec<&'source Name>,
 }
 
 impl<'source> Dependencies<'source> {
+    fn variants(&mut self, decl: &'source wings_syntax::ast::EnumDecl) {
+        for variant in &decl.variants {
+            match &variant.fields {
+                EnumVariantFields::Unit => {}
+                EnumVariantFields::Tuple(items) => items.iter().for_each(|item| self.ty(item)),
+                EnumVariantFields::Named(fields) => self.fields(fields),
+            }
+        }
+    }
+
     fn fields(&mut self, items: &'source [Parameter]) {
         for item in items {
             self.ty(&item.ty);

@@ -1,0 +1,42 @@
+const WIDTH = 512
+
+pub struct PackedArray { length: int, pages: map<int, bytes> }
+
+pub fn packed(length: int) -> PackedArray {
+  if length < 0 || length > 524288 { fail("packed array length") }
+  PackedArray { length: length, pages: #{} }
+}
+
+fn check_index(array: PackedArray, index: int) -> int {
+  if index < 0 || index >= array.length { fail("packed array index") }
+  index / WIDTH
+}
+
+pub fn read_int(array: PackedArray, index: int) -> int {
+  let slot = check_index(array, index)
+  let page = array.pages.get(slot) else { return 0 }
+  page.i64_at((index % WIDTH) * 8)
+}
+
+pub fn write_int(array: PackedArray, index: int, value: int) -> PackedArray {
+  let slot = check_index(array, index)
+  let page = array.pages.get(slot) ?? bytes::fill(WIDTH * 8, 0)
+  let next = page.set_i64((index % WIDTH) * 8, value)
+  PackedArray { length: array.length, pages: array.pages.set(slot, next) }
+}
+
+pub fn sum_ints(array: PackedArray) -> int {
+  var sum = 0
+  var slot = 0
+  while slot * WIDTH < array.length {
+    if let page = array.pages.get(slot) {
+      var index = 0
+      while index < WIDTH && slot * WIDTH + index < array.length {
+        sum += page.i64_at(index * 8)
+        index += 1
+      }
+    }
+    slot += 1
+  }
+  sum
+}

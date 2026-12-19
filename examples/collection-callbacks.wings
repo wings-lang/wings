@@ -1,0 +1,29 @@
+actor Collections {
+  on pipeline(items: [int], delta: int) -> int {
+    let positive = |value: int| -> bool { value > 0 }
+    let add = |value: int| capture(delta: int) -> int { value + delta }
+    let total = |acc: int, value: int| -> int { acc + value }
+    items.filter(positive).map(add).fold(0, total)
+  }
+
+  on direct(items: [int], delta: int) -> int {
+    var total = 0
+    for value in items {
+      if value > 0 { total += value + delta }
+    }
+    total
+  }
+
+  on digits(items: [int]) -> int {
+    let append = |acc: int, value: int| -> int { acc * 10 + value }
+    items.fold(0, append)
+  }
+
+  on entries -> int {
+    var values: map<int, int> = #{ 1: 10, 2: 20 }
+    let snapshot = values
+    values = values.set(1, 30)
+    let add = |acc: int, key: int, value: int| -> int { acc + key * value }
+    snapshot.fold(0, add)
+  }
+}

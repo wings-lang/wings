@@ -7,6 +7,7 @@ pub use lexer::{
     DOWN_MODIFIER, KEYWORDS, REPLY_MODIFIER, SUPERVISOR_MODIFIER, Token, TokenKind,
     is_valid_identifier, lex,
 };
+pub use parser::generics::{Generics, type_key};
 use wings_source::{Diagnostic, Span};
 
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
@@ -18,22 +19,29 @@ pub struct Parse {
 }
 
 pub fn parse(text: &str) -> Parse {
+    parse_input(text, false).0
+}
+
+pub fn parse_module(text: &str) -> (Parse, Generics) {
+    parse_input(text, true)
+}
+
+fn parse_input(text: &str, deferred: bool) -> (Parse, Generics) {
     if text.len() > MAX_SOURCE_BYTES {
-        return Parse {
-            program: ast::Program::default(),
-            diagnostics: vec![Diagnostic::error(
-                "S002",
-                "source exceeds the 1 MiB frontend limit",
-                Span::new(0, 0),
-            )],
-        };
+        return (
+            Parse {
+                program: ast::Program::default(),
+                diagnostics: vec![Diagnostic::error(
+                    "S002",
+                    "source exceeds the 1 MiB frontend limit",
+                    Span::new(0, 0),
+                )],
+            },
+            Generics::default(),
+        );
     }
     let (tokens, diagnostics) = lex(text);
-    let (program, diagnostics) = parser::parse(text, &tokens, diagnostics);
-    Parse {
-        program,
-        diagnostics,
-    }
+    parser::parse(text, &tokens, diagnostics, deferred)
 }
 
 #[cfg(test)]

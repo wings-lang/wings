@@ -1,0 +1,6 @@
+{
+  "name": "standard",
+  "kind": "lib",
+  "wings": "0.0.6",
+  "entry": "lib.wings"
+}

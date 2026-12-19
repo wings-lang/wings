@@ -1,22 +1,25 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+type TypeParameter = (Name, Option<Name>);
+
 #[derive(Default)]
-pub(super) struct Generics {
+pub struct Generics {
+    pub declarations: Vec<(Name, bool, TokenKind)>,
     templates: HashMap<String, Template>,
-    protocols: HashMap<String, StructDecl>,
-    parameters: Vec<(Name, Option<Name>)>,
+    pub protocols: HashMap<String, StructDecl>,
+    parameters: Vec<TypeParameter>,
     substitutions: HashMap<String, TypeExpr>,
     collecting: bool,
-    instances: Vec<(Name, Vec<TypeExpr>, String)>,
+    pub instances: Vec<(Name, Vec<TypeExpr>, String)>,
     names: HashMap<(String, Vec<String>), String>,
 }
 
 #[derive(Clone)]
 struct Template {
     cursor: usize,
-    tokens: usize,
-    parameters: Vec<(Name, Option<Name>)>,
+    tokens: Vec<Token>,
+    parameters: Vec<TypeParameter>,
 }
 
 fn within_depth(ty: &TypeExpr, depth: usize) -> bool {
@@ -32,7 +35,7 @@ fn within_depth(ty: &TypeExpr, depth: usize) -> bool {
     }
 }
 
-fn type_key(ty: &TypeExpr) -> String {
+pub fn type_key(ty: &TypeExpr) -> String {
     match &ty.kind {
         TypeKind::Named(name) => name.text.clone(),
         TypeKind::ActorPid(name) => format!("pid<{}>", name.text),
@@ -63,8 +66,11 @@ impl Parser<'_, '_> {
                 .is_some_and(|token| token.kind == TokenKind::Less)
     }
 
-    pub(super) fn protocol(&mut self) {
+    pub(super) fn protocol(&mut self, public: bool) {
         let decl = self.struct_decl();
+        self.generic
+            .declarations
+            .push((decl.name.clone(), public, TokenKind::Struct));
         let mut seen = HashSet::new();
         if decl.fields.is_empty()
             || decl
@@ -85,7 +91,7 @@ impl Parser<'_, '_> {
         }
     }
 
-    pub(super) fn template(&mut self) {
+    pub(super) fn template(&mut self, public: bool) {
         let cursor = self.cursor;
         self.generic.collecting = true;
         let name = if self.at(TokenKind::Fn) {
@@ -94,9 +100,16 @@ impl Parser<'_, '_> {
             self.enum_decl().name
         };
         self.generic.collecting = false;
+        self.generic
+            .declarations
+            .push((name.clone(), public, self.tokens[cursor].kind));
         let template = Template {
             cursor,
-            tokens: self.cursor - cursor,
+            tokens: self.tokens[cursor..self.cursor]
+                .iter()
+                .chain(self.tokens.last())
+                .map(|token| (**token).clone())
+                .collect(),
             parameters: std::mem::take(&mut self.generic.parameters),
         };
         if name.text == "Result" || self.generic.templates.insert(name.text, template).is_some() {
@@ -259,7 +272,7 @@ impl Parser<'_, '_> {
                 self.error_at("wrong number of generic arguments", name.span);
                 continue;
             }
-            let Some(remaining) = budget.checked_sub(template.tokens) else {
+            let Some(remaining) = budget.checked_sub(template.tokens.len() - 1) else {
                 self.error_at("generic expansion budget exceeded", name.span);
                 break;
             };
@@ -288,5 +301,51 @@ impl Parser<'_, '_> {
             }
             self.generic.substitutions.clear();
         }
+    }
+}
+
+impl Generics {
+    pub fn signature(&self, name: &str) -> Option<(&[TypeParameter], usize)> {
+        self.templates
+            .get(name)
+            .map(|template| (template.parameters.as_slice(), template.tokens.len() - 1))
+    }
+
+    pub fn instantiate(
+        &mut self,
+        text: &str,
+        program: &mut Program,
+        name: &Name,
+        args: Vec<TypeExpr>,
+        instance: String,
+    ) -> Vec<Diagnostic> {
+        if name.text == "Result" {
+            program
+                .enums
+                .push(super::result::declaration(instance, name.span, args));
+            return Vec::new();
+        }
+        let template = self.templates[&name.text].clone();
+        let tokens: Vec<_> = template.tokens.iter().collect();
+        let mut parser = new_parser(text, &tokens, Vec::new());
+        parser.generic = std::mem::take(self);
+        for ((parameter, _), arg) in template.parameters.iter().zip(args) {
+            parser
+                .generic
+                .substitutions
+                .insert(parameter.text.clone(), arg);
+        }
+        if parser.at(TokenKind::Fn) {
+            let mut function = parser.function();
+            function.name.text = instance;
+            program.functions.push(function);
+        } else {
+            let mut decl = parser.enum_decl();
+            decl.name.text = instance;
+            program.enums.push(decl);
+        }
+        parser.generic.substitutions.clear();
+        *self = parser.generic;
+        parser.diagnostics
     }
 }

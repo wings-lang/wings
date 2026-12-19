@@ -25,6 +25,12 @@ let payload = json { name: "wings", tags: ["vm"], extra: null }
 
 对象字面量最多支持 16 个互不重复的标识符键。值可以是 `json`、`str`、`bool`、`int`、`float`、`null` 或由这些值组成的数组字面量。动态键使用 `.set()`。`for item in doc` 按顺序遍历数组中的 `json` 元素，其他类型不执行循环体。遍历对象时使用 `doc.keys()`。
 
+## 类型化字段
+
+`examples/standard/codec.wings` 提供 `object_field`、`int_field`、`string_field`、`nullable_string` 和 `encode_string`。读取函数接收父文档、父路径和键，返回 `Decoded<T>`。例如 `int_field(profile, "$.profile", "id")` 分别报告 `$.profile.id: missing`、`$.profile.id: null` 或 `$.profile.id: expected int`。`nullable_string` 接受显式 `null`，但不接受缺字段。`examples/typed-codec.wings` 展示嵌套结构体往返，沿用文档大小和深度限制。
+
+Apple M3 Pro 本机 release 微基准读取一个整数和一个字符串并重建对象，5 对交替批次，每批 2,000 次。校验版中位数 12.92 ms，手写成功路径 11.54 ms；开启 `transfer-probe` 时每次调用约 27.1 和 25.0 次原生分配，包含调用开销，不是 GC 对象数。
+
 ## 读取与更新
 
 `doc.get(key)` 与 `doc.at(index)` 返回 `json?`——键或下标不存在、或文档不是对应容器形状时返回 `null`。`doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` 返回可空标量（`as_int` 拒绝浮点词法数值，`as_float` 对整数做 widening）。`.len()` 统计对象或数组的条目数（其他类型为 0），`.kind()` 返回小整数标签（0 null、1 bool、2 int、3 float、4 string、5 array、6 object），`.keys()` 按插入顺序返回对象键的 `[str]` 列表（非对象返回空列表）。`doc.set(key, value)` 与 `doc.push(item)` 返回新文档——作用于不匹配的容器形状会触发故障。`.render()` 把规范文本导出为 `str`。
