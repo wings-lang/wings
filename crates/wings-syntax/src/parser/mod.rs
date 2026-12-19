@@ -6,6 +6,7 @@ mod primary;
 mod stmt;
 mod sugar;
 mod supervisor;
+mod tuple;
 
 use crate::ast::{
     Actor, AssignTarget, BinaryOperator, Block, ConstDecl, EnumDecl, EnumPatternArgs, EnumVariant,

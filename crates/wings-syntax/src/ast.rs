@@ -14,6 +14,7 @@ pub struct TypeExpr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeKind {
+    Tuple(Vec<TypeExpr>),
     Named(Name),
     Unit,
     List(Box<TypeExpr>),

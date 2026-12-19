@@ -215,6 +215,7 @@ impl Lowerer<'_> {
                     return self.lower_enum_variant(&namespace.text, &method.text, slot_values);
                 }
                 match (namespace.text.as_str(), method.text.as_str()) {
+                    ("$tuple", _) => self.lower_tuple(arguments),
                     ("bytes", "fill") => {
                         let len = self.expression(&arguments[0])?;
                         let byte = self.expression(&arguments[1])?;

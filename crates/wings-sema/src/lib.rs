@@ -18,6 +18,7 @@ mod expr_enum;
 mod expr_list;
 mod expr_map;
 mod init;
+mod message_nodes;
 mod model;
 pub mod module;
 mod module_support;

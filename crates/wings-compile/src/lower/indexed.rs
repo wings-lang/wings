@@ -2,6 +2,22 @@ use super::*;
 use wings_syntax::ast::BytePattern;
 
 impl Lowerer<'_> {
+    pub(super) fn lower_tuple(&mut self, elements: &[Expr]) -> Result<Register, String> {
+        let arguments = elements
+            .iter()
+            .map(|value| self.expression(value))
+            .collect::<Result<Vec<_>, _>>()?;
+        let types = arguments
+            .iter()
+            .map(|&reg| self.instructions[reg].ty)
+            .collect::<Vec<_>>();
+        let schema = schema::tuple_schema(&types, &mut self.records)?;
+        self.push(
+            ValueType::RecordRef(schema),
+            Operation::RecordNew { schema, arguments },
+        )
+    }
+
     pub(super) fn test_bytes(
         &mut self,
         source: Register,

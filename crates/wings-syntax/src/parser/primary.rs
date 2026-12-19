@@ -509,22 +509,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     ExprKind::Name(callee)
                 }
             }
-            TokenKind::LeftParen => {
-                self.bump();
-                if self.at(TokenKind::RightParen) {
-                    span = Span::new(start, self.bump().end);
-                    ExprKind::Unit
-                } else {
-                    let value = self.expression(0, true, true);
-                    let end = self
-                        .expect(TokenKind::RightParen, "expected ')' after expression")
-                        .end;
-                    return Expr {
-                        span: Span::new(start, end),
-                        ..value
-                    };
-                }
-            }
+            TokenKind::LeftParen => return self.parenthesized(),
             _ => {
                 self.error("expected an expression");
                 if !self.boundary()

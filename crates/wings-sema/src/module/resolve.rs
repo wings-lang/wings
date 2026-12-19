@@ -140,6 +140,7 @@ impl Resolver<'_> {
     fn ty(&self, ty: &mut TypeExpr) {
         match &mut ty.kind {
             TypeKind::Named(name) | TypeKind::ActorPid(name) => self.name(name),
+            TypeKind::Tuple(items) => items.iter_mut().for_each(|item| self.ty(item)),
             TypeKind::List(inner) | TypeKind::Reply(inner) | TypeKind::Optional(inner) => {
                 self.ty(inner)
             }

@@ -1,6 +1,34 @@
 use super::*;
 
 impl Checker {
+    pub(super) fn tuple_type(&mut self, items: Vec<Type>, span: Span) -> Type {
+        if items.iter().any(|ty| {
+            ty.contains_request_id()
+                || matches!(
+                    ty,
+                    Type::Null
+                        | Type::EmptyList
+                        | Type::EmptyMap
+                        | Type::Never
+                        | Type::Message { .. }
+                        | Type::Function { .. }
+                )
+        }) {
+            self.error(
+                "T002",
+                "tuple elements require concrete non-request types",
+                span,
+            );
+            return Type::Unknown;
+        }
+        let ty = Type::Tuple(items);
+        if !matches!(self.message_nodes(&ty), Some(0..=64)) {
+            self.error("T002", "tuple exceeds the record node limit", span);
+            return Type::Unknown;
+        }
+        ty
+    }
+
     pub(super) fn expression(&mut self, expression: &Expr, scope: &HashMap<String, usize>) -> Type {
         if self.expr_depth >= MAX_EXPR_DEPTH {
             self.error(
@@ -160,6 +188,23 @@ impl Checker {
             }
             ExprKind::Field { value, name } => {
                 let ty = self.expression(value, scope);
+                if let Type::Tuple(ref items) = ty {
+                    if let Some(index) = name
+                        .text
+                        .strip_prefix(&format!("${}_", items.len()))
+                        .and_then(|suffix| suffix.parse::<usize>().ok())
+                    {
+                        if let Some(item) = items.get(index) {
+                            return item.clone();
+                        }
+                    }
+                    self.error(
+                        "T019",
+                        "tuple binding count does not match its arity",
+                        name.span,
+                    );
+                    return Type::Unknown;
+                }
                 if let Type::Struct(ref struct_name) = ty {
                     if let Some((_, fields)) = self.structs.get(struct_name) {
                         if let Some((_, field_ty)) = fields.iter().find(|(f, _)| f == &name.text) {

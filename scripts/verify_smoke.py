@@ -59,7 +59,15 @@ actor ListCursor {
 def verify_packed_values(compiler, vm, parent):
     source = parent / "packed.wings"
     source.write_text(r'''
+struct Point { x: int, y: int }
+fn pair(value: int) -> (Point, str) => (Point { x: value, y: 1 }, "ok")
 actor Packed {
+    on tuple -> int {
+        let (point, label) = pair(39)
+        gc()
+        let Point { x, y: offset } = point
+        x + offset + label.len()
+    }
     on read(code: int) -> int {
         let packet = <<4, code:i64be, b"abc":bytes>>
         let <<4, id:i64be, data:bytes>> = packet else { return -1 }
@@ -82,7 +90,7 @@ actor Packed {
 ''')
     artifact = parent / "packed"
     aot.command([compiler, "build", source, "-o", artifact])
-    cases = [("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
+    cases = [("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
     result = aot.command([vm, "serve", "--trusted", artifact], requests)

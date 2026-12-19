@@ -162,6 +162,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 let mutable = self.at(TokenKind::Var);
                 let let_start = self.bump().start;
                 if !mutable
+                    && (self.at(TokenKind::LeftParen)
+                        || (self.at(TokenKind::Identifier) && self.next_is(TokenKind::LeftBrace)))
+                {
+                    self.destructure(let_start, &mut statements);
+                    continue;
+                }
+                if !mutable
                     && (!self.at(TokenKind::Identifier)
                         || (!self.next_is(TokenKind::Colon) && !self.next_is(TokenKind::Equal)))
                 {

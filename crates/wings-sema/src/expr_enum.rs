@@ -85,6 +85,9 @@ impl Checker {
             .iter()
             .map(|arg| self.expression(arg, scope))
             .collect();
+        if method.text == "$tuple" {
+            return self.tuple_type(arg_types, span);
+        }
         if let Some(ty) =
             self.check_builtin_enum_call(namespace, method, arguments, &arg_types, span)
         {

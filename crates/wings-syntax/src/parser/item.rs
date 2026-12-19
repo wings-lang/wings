@@ -166,7 +166,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     /// the matching `Box<TypeExpr>` drop depth — is capped at 16. Beyond the
     /// cap the remaining balanced brackets are consumed in one scan so the
     /// cascade does not re-report every unclosed level as a new statement.
-    fn parse_type_at(&mut self, depth: usize) -> TypeExpr {
+    pub(super) fn parse_type_at(&mut self, depth: usize) -> TypeExpr {
         let start = self.current().span.start;
         if depth >= MAX_TYPE_DEPTH {
             self.error("type nesting exceeds the 64-level frontend limit");
@@ -223,16 +223,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     span: Span::new(start, end),
                 }
             }
-            TokenKind::LeftParen => {
-                self.bump();
-                let end = self
-                    .expect(TokenKind::RightParen, "expected ')' for unit type '()'")
-                    .end;
-                TypeExpr {
-                    kind: TypeKind::Unit,
-                    span: Span::new(start, end),
-                }
-            }
+            TokenKind::LeftParen => self.tuple_type(depth),
             TokenKind::Identifier => {
                 let ident = self.name();
                 if ident.text == "pid" && self.at(TokenKind::Less) {
