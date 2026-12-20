@@ -171,3 +171,6 @@ pub(super) fn build_port(programs: &[Program], directory: &Path) -> Result<(), S
     }
     fs::remove_file(directory.join("port.c")).map_err(|err| err.to_string())
 }
+
+#[cfg(test)]
+mod tests;
