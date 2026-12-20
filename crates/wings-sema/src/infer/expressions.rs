@@ -81,6 +81,39 @@ impl Pass<'_, '_> {
     ) -> Option<TypeExpr> {
         use ExprKind::*;
         let span = expr.span;
+        let mut receiver_type = None;
+        if let MethodCall {
+            receiver,
+            method,
+            arguments,
+        } = &mut expr.kind
+        {
+            if self
+                .local_functions
+                .get(&method.text)
+                .or_else(|| self.catalog.functions.get(&method.text))
+                .and_then(|(params, _)| params.first())
+                .is_some_and(|param| param.name.text == "this")
+            {
+                let ty = self.expr(receiver, scope, None);
+                if ty
+                    .as_ref()
+                    .and_then(receiver_kind)
+                    .and_then(|kind| wings_stdlib::method(kind, &method.text))
+                    .is_none()
+                {
+                    arguments.insert(
+                        0,
+                        std::mem::replace(receiver.as_mut(), Expr { kind: Error, span }),
+                    );
+                    expr.kind = Call {
+                        callee: method.clone(),
+                        arguments: std::mem::take(arguments),
+                    };
+                }
+                receiver_type = Some(ty);
+            }
+        }
         let inferred = match &mut expr.kind {
             Integer(_) => named("int", span),
             Float(_) => named("float", span),
@@ -158,7 +191,7 @@ impl Pass<'_, '_> {
                 method,
                 arguments,
             } => {
-                let ty = self.expr(receiver, scope, None);
+                let ty = receiver_type.unwrap_or_else(|| self.expr(receiver, scope, None));
                 if let Some((
                     Expr {
                         kind: Closure { parameters, body },
@@ -226,10 +259,25 @@ impl Pass<'_, '_> {
                     .get(&callee.text)
                     .or_else(|| self.catalog.functions.get(&callee.text))
                     .cloned();
+                if let Some((params, _)) = &signature {
+                    if let Err(diagnostic) =
+                        super::arguments::assign(params, arguments, callee.span)
+                    {
+                        self.diagnostics.push(diagnostic);
+                        return None;
+                    }
+                }
                 let actual: Vec<_> = arguments
                     .iter_mut()
                     .enumerate()
                     .map(|(index, value)| {
+                        if let Some(ty) = receiver_type.take() {
+                            return (None, ty);
+                        }
+                        let (index, value) = match &mut value.kind {
+                            Argument { slot, value, .. } => (*slot, value.as_mut()),
+                            _ => (index, value),
+                        };
                         let hint = signature.as_ref().and_then(|(params, _)| params.get(index));
                         (None, self.expr(value, scope, hint.map(|param| &param.ty)))
                     })

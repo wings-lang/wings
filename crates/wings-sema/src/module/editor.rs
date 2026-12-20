@@ -97,7 +97,7 @@ impl EditorIndex {
         let declarations: HashMap<_, _> = symbols
             .iter()
             .enumerate()
-            .filter(|(_, symbol)| symbol.source != source)
+            .filter(|(_, symbol)| symbol.source != source && symbol.kind != SymbolKind::Parameter)
             .map(|(index, symbol)| ((symbol.source, symbol.name.clone()), index))
             .collect();
         let mut aliases = HashMap::new();

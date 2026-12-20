@@ -169,7 +169,10 @@ pub(super) fn collect_assigned_expr(
                 collect_assigned_expr(b, shadowed, out);
             }
         }
-        ExprKind::Field { value, .. } | ExprKind::Negate(value) | ExprKind::Not(value) => {
+        ExprKind::Argument { value, .. }
+        | ExprKind::Field { value, .. }
+        | ExprKind::Negate(value)
+        | ExprKind::Not(value) => {
             collect_assigned_expr(value, shadowed, out);
         }
         ExprKind::MethodCall {

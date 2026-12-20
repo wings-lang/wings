@@ -441,6 +441,7 @@ impl Resolver<'_> {
             ExprKind::Field { value, .. }
             | ExprKind::Monitor { target: value, .. }
             | ExprKind::Not(value)
+            | ExprKind::Argument { value, .. }
             | ExprKind::Negate(value)
             | ExprKind::Propagate(value)
             | ExprKind::Return(Some(value)) => self.expr(value),

@@ -174,6 +174,7 @@ pub struct State {
 pub struct Parameter {
     pub name: Name,
     pub ty: TypeExpr,
+    pub default: Option<Box<Expr>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,6 +404,11 @@ pub enum ExprKind {
         namespace: Name,
         method: Name,
         fields: Vec<(Name, Expr)>,
+    },
+    Argument {
+        label: Option<Name>,
+        slot: usize,
+        value: Box<Expr>,
     },
     Call {
         callee: Name,

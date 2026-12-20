@@ -291,16 +291,25 @@ impl Lowerer<'_> {
                 if let Some((function, result, param_types)) =
                     self.functions.get(callee.text.as_str()).cloned()
                 {
-                    let mut values = Vec::with_capacity(arguments.len());
-                    for (argument, expected_ty) in arguments.iter().zip(param_types) {
+                    let mut values = vec![None; param_types.len()];
+                    for (index, argument) in arguments.iter().enumerate() {
+                        let (slot, argument) = match &argument.kind {
+                            ExprKind::Argument { slot, value, .. } => (*slot, value.as_ref()),
+                            _ => (index, argument),
+                        };
+                        let expected_ty =
+                            *param_types.get(slot).ok_or("invalid argument position")?;
                         let reg = self.expression(argument)?;
-                        values.push(self.coerce_value(reg, expected_ty)?);
+                        values[slot] = Some(self.coerce_value(reg, expected_ty)?);
                     }
                     return self.push(
                         result,
                         Operation::Call {
                             function,
-                            arguments: values,
+                            arguments: values
+                                .into_iter()
+                                .collect::<Option<Vec<_>>>()
+                                .ok_or("missing argument")?,
                         },
                     );
                 }
@@ -492,7 +501,9 @@ impl Lowerer<'_> {
                 }
                 self.lower_chain(current, chain)
             }
-            ExprKind::Error => Err("cannot lower an invalid expression".into()),
+            ExprKind::Argument { .. } | ExprKind::Error => {
+                Err("cannot lower an invalid expression".into())
+            }
         }
     }
 }

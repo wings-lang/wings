@@ -6,7 +6,19 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut arguments = Vec::new();
         while !self.at(TokenKind::RightParen) && !self.boundary() {
             let previous = self.cursor;
-            let argument = if self.at(TokenKind::Pipe) {
+            let argument = if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Colon) {
+                let label = self.name();
+                self.bump();
+                let value = self.expression(0, true, true);
+                Expr {
+                    span: Span::new(label.span.start, value.span.end),
+                    kind: ExprKind::Argument {
+                        label: Some(label),
+                        slot: usize::MAX,
+                        value: Box::new(value),
+                    },
+                }
+            } else if self.at(TokenKind::Pipe) {
                 self.inline_closure()
             } else {
                 let value = self.expression(0, true, true);

@@ -1,6 +1,21 @@
 struct Order { paid: bool, price: int }
 
+fn format_order(this: Order, prefix: str = "#", suffix: str = "!") -> str {
+  gc()
+  prefix + this.price.to_str() + suffix
+}
+
 actor Collections {
+  on named -> str {
+    var count = 0
+    let order = Order { paid: true, price: 7 }
+    let text = order.format_order(
+      suffix: if true { count += 1; count.to_str() } else { "" },
+      prefix: if true { count += 1; count.to_str() } else { "" }
+    )
+    text + order.format_order()
+  }
+
   on paid -> int {
     let orders = [Order { paid: true, price: 3 }, Order { paid: false, price: 9 }, Order { paid: true, price: 2 }]
     orders.filter(|order| order.paid).map(|order| order.price).sum()

@@ -368,6 +368,34 @@ impl Checker {
             });
             self.functions
                 .insert(function.name.text.clone(), (symbol, fn_idx));
+            let mut scope = HashMap::new();
+            for (parameter, (_, ty)) in function.parameters.iter().zip(&parameters) {
+                self.bind(
+                    &parameter.name,
+                    SymbolKind::Parameter,
+                    ty.clone(),
+                    function.body.span,
+                    &mut scope,
+                );
+                if let Some(value) = &parameter.default {
+                    let actual = self.expression(value, &scope);
+                    self.require(&actual, ty, value.span);
+                }
+            }
+            if let Some((name, ty)) = parameters.first() {
+                if name == "this"
+                    && crate::builtins::receiver_kind(ty)
+                        .and_then(|kind| stdlib::method(kind, &function.name.text))
+                        .is_some()
+                {
+                    self.error(
+                        "T004",
+                        "extension conflicts with a built-in method",
+                        function.name.span,
+                    );
+                }
+            }
+            self.function_scopes.insert(symbol, scope);
             if idx >= local_count {
                 self.diagnostics.truncate(diag_checkpoint);
             }
@@ -386,23 +414,15 @@ impl Checker {
         call_edges.extend_from_slice(base_edges);
         call_edges.resize(base_edges.len() + fn_entries.len(), Vec::new());
 
-        for (offset, (is_local, function_index, function, parameters, result)) in
+        for (offset, (is_local, function_index, function, _, result)) in
             fn_entries.iter().enumerate()
         {
             if !*is_local {
                 continue;
             }
             self.set_function_source(source_actor, *function_index);
-            let mut scope = HashMap::new();
-            for (parameter, (_, ty)) in function.parameters.iter().zip(parameters) {
-                self.bind(
-                    &parameter.name,
-                    SymbolKind::Parameter,
-                    ty.clone(),
-                    function.body.span,
-                    &mut scope,
-                );
-            }
+            let symbol = self.functions[&function.name.text].0;
+            let mut scope = self.function_scopes[&symbol].clone();
             self.current_call_targets.clear();
             self.current_return_type = Some(result.clone());
             self.loop_depth = 0;

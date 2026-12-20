@@ -373,9 +373,30 @@ impl Checker {
                     self.error("T012", "local/state bindings are not callable", callee.span);
                     return Type::Unknown;
                 }
+                let function = self.functions.get(&callee.text).copied();
                 let arg_types: Vec<Type> = arguments
                     .iter()
-                    .map(|arg| self.expression(arg, scope))
+                    .map(|arg| {
+                        if let (Some((symbol, _)), ExprKind::Argument { label, slot, value }) =
+                            (function, &arg.kind)
+                        {
+                            if *slot != usize::MAX {
+                                if let Some(name) = label {
+                                    if let Some(&symbol) =
+                                        self.function_scopes[&symbol].get(&name.text)
+                                    {
+                                        self.references.push(Reference {
+                                            source: self.source_id(),
+                                            span: name.span,
+                                            symbol,
+                                        });
+                                    }
+                                }
+                                return self.expression(value, scope);
+                            }
+                        }
+                        self.expression(arg, scope)
+                    })
                     .collect();
 
                 if let Some((sym, schema)) = self
@@ -431,10 +452,14 @@ impl Checker {
                             expression.span,
                         );
                     }
-                    for ((actual, (_, expected)), arg) in
-                        arg_types.iter().zip(&parameters).zip(arguments)
-                    {
-                        self.require(actual, expected, arg.span);
+                    for (index, (actual, arg)) in arg_types.iter().zip(arguments).enumerate() {
+                        let index = match &arg.kind {
+                            ExprKind::Argument { slot, .. } => *slot,
+                            _ => index,
+                        };
+                        if let Some((_, expected)) = parameters.get(index) {
+                            self.require(actual, expected, arg.span);
+                        }
                     }
                     return *result;
                 }
@@ -524,6 +549,14 @@ impl Checker {
                 Type::Bool
             }
             ExprKind::Binary { .. } => self.check_binary_chain(expression, scope),
+            ExprKind::Argument { .. } => {
+                self.error(
+                    "T013",
+                    "named arguments require a concrete function",
+                    expression.span,
+                );
+                Type::Unknown
+            }
             ExprKind::Error => Type::Unknown,
         }
     }

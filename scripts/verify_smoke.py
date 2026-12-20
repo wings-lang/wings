@@ -375,6 +375,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                                    ("sorted", [[]], {"int_list": []}), ("bounded", [256], 255),
                                    ("sorted", [[4, 1, 5, 2, 4, -8, 6]], {"int_list": [-8, 1, 2, 4, 4, 5, 6]}),
                                    ("stable", [], {"string": "-1.0,-0.0,0.0,0.0,1.0,"}),
+                                   ("named", [], {"string": "271#7!"}),
                                    ("inline", [[], 3], 0), ("inline", [[2, 3, -4], 5], 15),
                                    ("captured", [], {"string": "!#1#2#3"}), ("weights", [], 50),
                                    ("direct", [[2, 3, -4], 5], 15), ("digits", [[1, 2, 3]], 123),

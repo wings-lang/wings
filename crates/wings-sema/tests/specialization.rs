@@ -1,6 +1,39 @@
 use wings_sema::analyze;
 
 #[test]
+fn arguments_bind_once_to_concrete_function_parameters() {
+    let declaration = "fn label(this: str, prefix: str = \"#\", count: int = 2) -> str => prefix + this + count.to_str()";
+    for call in [
+        "text.label()",
+        "text |> label(count: 1)",
+        "label(count: 1, this: text)",
+    ] {
+        let source = format!("{declaration}\nfn test_call(text: str) -> str => {call}");
+        assert!(analyze(&source).diagnostics.is_empty(), "{source}");
+    }
+    for call in [
+        "text.label(this: text)",
+        "text.label(count: 1, count: 2)",
+        "text.label(other: 0)",
+        "text.label(count: true)",
+        "label(count: 2)",
+        "label(this: text, text)",
+        "text.trim(other: 1)",
+    ] {
+        let source = format!("{declaration}\nfn test_call(text: str) -> str => {call}");
+        assert!(!analyze(&source).diagnostics.is_empty(), "{source}");
+    }
+    for invalid in [
+        "fn len(this: str) -> int => 0",
+        "fn bad(this: int = 0) -> int => this",
+        "fn bad(arg: int = true) -> int => arg",
+        "fn bad(arg: int = gc()) -> int => arg",
+    ] {
+        assert!(!analyze(invalid).diagnostics.is_empty(), "{invalid}");
+    }
+}
+
+#[test]
 fn trailing_reply_patterns_are_exhaustive_and_use_the_target_signature() {
     let source = r#"
 actor Worker { on compute -> int => 42 }
@@ -19,7 +52,11 @@ actor Client {
   }
 }"#;
     let analysis = analyze(source);
-    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     assert_eq!(analysis.parsed.program.actors[1].handlers.len(), 2);
     for invalid in [
         source.replace("Reply::Dead => { result = -3 },", ""),

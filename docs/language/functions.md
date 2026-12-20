@@ -18,6 +18,17 @@ actor Totals { on result -> int => sum(5) }
 
 `result` returns `15`. If depth depends on untrusted input, bound it or use a [loop](control-flow.md).
 
+## Defaults, labels and extension methods
+
+```wings
+fn label(this: str, prefix: str = "#", suffix: str = "!") -> str => prefix + this + suffix
+fn display(name: str) -> str => name.label(suffix: "?")
+```
+
+Concrete functions accept positional arguments followed by labels in any order. Each explicit argument runs once in source order, receiver first. Omitted defaults are evaluated at the call site afterwards in declaration order. Use a number, boolean, string, bytes or `null` literal (at most 256 source bytes). Duplicate, unknown and missing required arguments are errors.
+
+A required first parameter named `this` enables method syntax for a visible function, including an explicit import or alias. `name.label()` calls `label(name)`. There is no overloading and an extension cannot replace a built-in on its receiver type. The editor resolves method names and argument labels to the function and its parameters, including across files. Generic functions, message handlers and built-ins keep positional arguments.
+
 ## Type arguments and field constraints
 
 ```wings

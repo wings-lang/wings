@@ -86,6 +86,7 @@ impl Parser<'_, '_> {
             let name = self.name();
             self.expect(TokenKind::Colon, "expected ':' before parameter type");
             parameters.push(Parameter {
+                default: None,
                 name,
                 ty: self.parse_type(),
             });
@@ -198,6 +199,7 @@ impl Parser<'_, '_> {
             span: opening,
         };
         let parameter = |text: &str, kind| Parameter {
+            default: None,
             name: Name {
                 text: text.into(),
                 span: opening,
