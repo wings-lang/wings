@@ -17,6 +17,7 @@ fn builtin(kind: Kind, receiver: Option<&TypeExpr>, span: Span) -> Option<TypeEx
             return Some(*item.clone());
         }
         Kind::Mapped
+        | Kind::Decoded
         | Kind::Accumulator
         | Kind::Predicate
         | Kind::Transform
@@ -258,6 +259,9 @@ impl Pass<'_, '_> {
                     .iter_mut()
                     .map(|value| (None, self.expr(value, scope, None)))
                     .collect();
+                if method.text == "$decode" {
+                    return Some(named(&namespace.text, span));
+                }
                 if let Some(entry) = wings_stdlib::constructor(&namespace.text, &method.text) {
                     return builtin(entry.result, None, span);
                 }

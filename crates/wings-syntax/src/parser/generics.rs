@@ -172,6 +172,30 @@ impl Parser<'_, '_> {
         name
     }
 
+    pub(super) fn json_decoder(&mut self, namespace: &mut Name, method: &mut Name) {
+        self.expect(TokenKind::ColonColon, "expected json::decode::<T>(text)");
+        self.expect(TokenKind::Less, "expected '<' before JSON type");
+        self.type_angle_depth += 1;
+        let target = self.parse_type_at(0);
+        self.expect_type_close("expected '>' after JSON type");
+        self.type_angle_depth -= 1;
+        let span = method.span;
+        let error = TypeExpr {
+            kind: TypeKind::Named(Name {
+                text: "str".into(),
+                span,
+            }),
+            span,
+        };
+        namespace.text = "Result".into();
+        method.text = "$decode".into();
+        if !self.generic.collecting && self.diagnostics.is_empty() {
+            if let Err(error) = self.generic.register(namespace, vec![target, error]) {
+                self.diagnostics.push(error);
+            }
+        }
+    }
+
     pub(super) fn applied_type(&mut self, mut name: Name, depth: usize) -> TypeExpr {
         if self.at(TokenKind::Less) {
             self.apply(&mut name, depth);

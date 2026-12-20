@@ -1,4 +1,5 @@
 fn problem(parent: json, path: str, key: str, expected: str) -> str {
+  if parent.kind() == 0 { return f"{path}: null" }
   if parent.kind() != 6 { return f"{path}: expected object" }
   let value = parent.get(key) else { return f"{path}.{key}: missing" }
   if value.kind() == 0 { return f"{path}.{key}: null" }

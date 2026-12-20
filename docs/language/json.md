@@ -27,9 +27,21 @@ An object literal accepts up to 16 distinct identifier keys. Values may be `json
 
 ## Typed fields
 
+`json::decode::<T>(text)` returns `Result<T, str>`. `json::encode(value)` returns a `json` document. The compiler generates the reads and writes for `int`, `float`, `bool`, `str`, structs, nullable values and lists. Each type may expand to 64 nodes, with up to seven nested lists. No runtime type registry is needed.
+
+```wings
+struct User { id: int, label: str? }
+fn canonical(text: str) -> Result<str, str> {
+  let user = json::decode::<User>(text)?
+  Result::Ok(json::encode(user).render())
+}
+```
+
+Struct fields are required, read and written in declaration order. Unknown fields are ignored. Only nullable values accept explicit `null`. The first error includes the full path, for example `$.users[1].id: expected int`; a missing key ends in `: missing`. Invalid input or excess document depth returns `invalid JSON`. The normal JSON size, numeric and depth limits apply. Exhausting a heap quota or exceeding an encoding limit is a managed fault, not a field error.
+
 `examples/standard/codec.wings` provides `object_field`, `int_field`, `string_field`, `nullable_string` and `encode_string`. Readers take the parent document, parent path and key, returning `Result<T, str>`. For example, `int_field(profile, "$.profile", "id")` distinguishes `$.profile.id: missing`, `$.profile.id: null` and `$.profile.id: expected int`. `nullable_string` accepts explicit `null`, not a missing field. `examples/typed-codec.wings` uses `?` to return the first field error with its full path and round-trips a nested record under the same size and depth limits.
 
-On an Apple M3 Pro, a local release microbenchmark read an integer and a string and rebuilt the object. Across five alternating pairs of 2,000 calls, median time was 12.92 ms with validation versus 11.54 ms for a hand-written success path. With `transfer-probe`, native allocations averaged about 27.1 and 25.0 per call, including invocation overhead. These are not GC object counts.
+In a local release comparison of the two paths in `examples/typed-codec.wings`, both round-tripped `{"profile":{"id":42,"label":"wings"}}` from a literal. Across five alternating pairs of 2,000 calls with `transfer-probe`, median time was 14.72 ms generated and 14.60 ms manual. Native allocations averaged 51.2 and 45.5 per call, requesting 1,262 and 1,435 bytes respectively. Peak native heap was 222,272 bytes for both processes. These figures include invocation overhead and are not GC object counts.
 
 ## Access and update
 

@@ -377,6 +377,8 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     documents = ['{"profile":{"id":9223372036854775807,"label":null}}',
                  '{"profile":{"id":-9223372036854775808,"label":"ok"}}']
     checks = [(doc, doc) for doc in documents] + [
+        ('null', '$: null'),
+        ('[' * 32 + ']' * 32, '$: expected object'),
         ('[]', '$: expected object'),
         ('{}', '$.profile: missing'),
         ('{"profile":null}', '$.profile: null'),
@@ -388,7 +390,15 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
         ('{"profile":{"id":9223372036854775808}}', '$.profile.id: expected int'),
         ('{"profile":{"id":1,"label":1}}', '$.profile.label: expected str'),
         ('[' * 33 + ']' * 33, 'invalid JSON')]
-    check("typed-codec", [("roundtrip", [doc], {"string": result}) for doc, result in checks])
+    group = '{"users":[{"id":1,"label":null},{"id":2,"label":"ok"}],"active":true,"weight":1.5}'
+    check("typed-codec", [(method, [doc], {"string": result})
+                          for method in ("roundtrip", "automatic") for doc, result in checks] + [
+        ("boundary", [], 7), ("scalar", ["null"], {"string": "null"}), ("scalar", ["42"], {"string": "42"}),
+        ("arrays", ["[[1,2],[],[3]]"], {"string": "[[1,2],[],[3]]"}),
+        ("arrays", ['[[1,2],[3,"bad"]]'], {"string": "$[1][1]: expected int"}),
+        ("group", [group], {"string": group}),
+        ("group", ['{"users":[{"id":1,"label":null},{"id":false}]}'],
+         {"string": "$.users[1].id: expected int"})])
     bundle = parent / "request-scope"
     aot.command([compiler, "build-app", examples / "request-scope.wings", "-o", bundle])
     with subprocess.Popen([vm, "serve", "--trusted", bundle], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

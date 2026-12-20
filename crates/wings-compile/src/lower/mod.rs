@@ -35,6 +35,7 @@ pub(crate) use reachability::{lower_app, retained};
 mod schema;
 mod stmt;
 mod supervisor;
+mod typed_json;
 
 #[cfg(test)]
 mod float_tests;

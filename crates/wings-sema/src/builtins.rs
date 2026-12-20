@@ -28,6 +28,7 @@ fn instantiate(kind: Kind, receiver: &Type) -> Type {
         Kind::Map | Kind::List => receiver.clone(),
         Kind::Element
         | Kind::Mapped
+        | Kind::Decoded
         | Kind::Accumulator
         | Kind::Predicate
         | Kind::Transform
@@ -42,6 +43,62 @@ fn instantiate(kind: Kind, receiver: &Type) -> Type {
 }
 
 impl Checker {
+    pub(super) fn typed_json(
+        &mut self,
+        namespace: &Name,
+        method: &Name,
+        arguments: &[Type],
+        span: Span,
+    ) -> Type {
+        let name = if method.text == "$decode" {
+            "decode"
+        } else {
+            "encode"
+        };
+        if let Some(entry) = stdlib::constructor("json", name) {
+            self.builtin_calls
+                .insert((self.source_id(), method.span), entry);
+        }
+        let [input] = arguments else {
+            self.error("T013", "JSON conversion requires one argument", span);
+            return Type::Unknown;
+        };
+        let (output, payload) = if method.text == "$decode" {
+            self.require(input, &Type::String, span);
+            let result = Type::Enum(namespace.text.clone());
+            let Some((item, Type::String)) = self.result_parts(&result) else {
+                self.error("T005", "expected json::decode::<T>(text)", span);
+                return Type::Unknown;
+            };
+            (result, item)
+        } else {
+            (Type::Json, input)
+        };
+        if !self.json_shape(payload, 0, 0, &mut 64) {
+            self.error("T005", format!("unsupported JSON shape '{payload}': expected scalars, structs, nullable fields or lists within the static expansion limit"), span);
+            return Type::Unknown;
+        }
+        output
+    }
+
+    fn json_shape(&self, ty: &Type, depth: usize, lists: usize, remaining: &mut usize) -> bool {
+        if depth > 32 || lists > 7 || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        match ty {
+            Type::Int | Type::Bool | Type::Float | Type::String => true,
+            Type::Optional(item) => self.json_shape(item, depth, lists, remaining),
+            Type::List(item) => self.json_shape(item, depth + 1, lists + 1, remaining),
+            Type::Struct(name) => self.structs.get(name).is_some_and(|(_, fields)| {
+                fields
+                    .iter()
+                    .all(|(_, field)| self.json_shape(field, depth + 1, lists, remaining))
+            }),
+            _ => false,
+        }
+    }
+
     pub(super) fn check_builtin(
         &mut self,
         entry: &'static Builtin,

@@ -10,7 +10,7 @@ fn sample(kind: Kind) -> &'static str {
         Kind::Json => "doc",
         Kind::Bytes => "buffer",
         Kind::List => "numbers",
-        Kind::Accumulator => "number",
+        Kind::Accumulator | Kind::Element => "number",
         Kind::Predicate => "|item| item > 0",
         Kind::Transform => "|item| item + 1",
         Kind::Step => "|acc, item| acc + item",
@@ -24,7 +24,9 @@ fn sample(kind: Kind) -> &'static str {
 #[test]
 fn registered_calls_have_checked_lowerings() {
     for entry in BUILTINS {
-        let callee = if entry.is_static {
+        let callee = if entry.result == Kind::Decoded {
+            "json::decode::<int>".to_owned()
+        } else if entry.is_static {
             entry.label()
         } else {
             format!("{}.{}", sample(entry.receiver), entry.name)

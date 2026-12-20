@@ -172,6 +172,10 @@ impl Lowerer<'_> {
                 method,
                 arguments,
             } => {
+                if method.text == "$decode" {
+                    let text = self.expression(&arguments[0])?;
+                    return self.decode_json(&namespace.text, text);
+                }
                 if namespace.text == "ExitReason" {
                     let arg = self.expression(&arguments[0])?;
                     return self.lower_exit_reason_construct(&method.text, Some(arg));

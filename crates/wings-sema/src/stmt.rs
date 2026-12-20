@@ -1,7 +1,7 @@
 use super::*;
 
 impl Checker {
-    fn result_parts(&self, ty: &Type) -> Option<(&Type, &Type)> {
+    pub(super) fn result_parts(&self, ty: &Type) -> Option<(&Type, &Type)> {
         let Type::Enum(name) = ty else { return None };
         if !name.starts_with("Result$g") {
             return None;

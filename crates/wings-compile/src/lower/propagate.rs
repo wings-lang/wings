@@ -8,7 +8,7 @@ impl Lowerer<'_> {
         Ok(returned)
     }
 
-    fn result_payload(
+    pub(super) fn result_payload(
         &self,
         schema: u16,
         variant: &str,

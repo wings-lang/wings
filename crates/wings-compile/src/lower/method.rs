@@ -38,6 +38,7 @@ impl Lowerer<'_> {
             Kind::List
             | Kind::Element
             | Kind::Mapped
+            | Kind::Decoded
             | Kind::Accumulator
             | Kind::Predicate
             | Kind::Transform
@@ -69,6 +70,9 @@ impl Lowerer<'_> {
         let entry =
             stdlib::constructor(&namespace.text, &method.text).ok_or("unsupported static call")?;
         let args = self.builtin_args(entry, arguments)?;
+        if entry.lowering == Lowering::Static(Static::JsonEncode) {
+            return self.encode_json(args[0]);
+        }
         let result = self.builtin_result(entry.result, method.span)?;
         let operation = match entry.lowering {
             Lowering::Runtime(function) => {
@@ -86,6 +90,9 @@ impl Lowerer<'_> {
             }
         };
         let operation = match operation {
+            Static::JsonDecode | Static::JsonEncode => {
+                return Err("missing JSON type arguments".into());
+            }
             Static::BytesFill => Operation::FillBytes(args[0], args[1]),
             Static::JsonParse => Operation::JsonParse {
                 schema: record_schema(result)?,

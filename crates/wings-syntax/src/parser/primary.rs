@@ -420,13 +420,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 }
             }
             TokenKind::Identifier => {
-                let callee = self.applied_name();
+                let mut callee = self.applied_name();
                 if self.at(TokenKind::ColonColon) && !self.line_break() {
                     self.bump();
                     // `null` is a hard keyword everywhere else but names the
                     // `json::null` constructor here, so the member position
                     // accepts it as a contextual identifier.
-                    let method = if self.at(TokenKind::Null) {
+                    let mut method = if self.at(TokenKind::Null) {
                         let span = self.bump();
                         crate::ast::Name {
                             text: "null".to_owned(),
@@ -435,6 +435,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     } else {
                         self.name()
                     };
+                    if callee.text == "json" && method.text == "decode" {
+                        self.json_decoder(&mut callee, &mut method);
+                    }
                     if self.at(TokenKind::LeftParen) && !self.line_break() {
                         let is_named = self
                             .tokens

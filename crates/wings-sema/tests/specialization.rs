@@ -1,6 +1,34 @@
 use wings_sema::analyze;
 
 #[test]
+fn typed_json_uses_static_result_types_and_rejects_unsupported_shapes() {
+    let valid = analyze(
+        r#"
+        struct Record { values: [int], note: str? }
+        fn read(text: str) -> Result<str, str> {
+            let record = json::decode::<Record>(text)?
+            Result::Ok(json::encode(record).render())
+        }
+        actor Test { on run { let result = read("{}") } }
+    "#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+    for expr in [
+        "json::decode::<bytes>(text)",
+        "json::decode::<[pid]>(text)",
+        "json::decode::<int>(true)",
+        "json::decode(text)",
+        "json::decode::<str>()",
+        "json::encode(#{ 1: 2 })",
+        "json::encode(b\"bad\")",
+        "json::encode([])",
+    ] {
+        let source = format!("actor Test {{ on run(text: str) {{ let result = {expr} }} }}");
+        assert!(!analyze(&source).diagnostics.is_empty(), "{expr}");
+    }
+}
+
+#[test]
 fn inline_callbacks_bind_inferred_parameters_and_reject_mutation_or_escape() {
     let valid = analyze(
         r#"

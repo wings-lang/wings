@@ -83,7 +83,7 @@ let total = orders.filter(|order| order.paid).map(|order| order.price).sum()
 
 | 待办 | 前置条件与验收重点 |
 |---|---|
-| [ ] 类型化 JSON：`json::decode::<User>(text)`、`json::encode(user)` | 依赖 B。先支持结构体、标量、可空字段和列表；生成静态读写代码，不引入运行时反射。与手写版对照错误路径、深度、大小、分配和往返结果 |
+| [x] 类型化 JSON：`json::decode::<User>(text)`、`json::encode(user)` | 依赖 B。先支持结构体、标量、可空字段和列表；生成静态读写代码，不引入运行时反射。与手写版对照错误路径、深度、大小、分配和往返结果 |
 | [ ] 集合融合及 `sort` | 依赖 C。能证明不改变可观察行为时，把 `filter → map → sum` 合为一次遍历，否则保留分阶段执行。排序返回新集合，明确稳定性、比较规则和临时内存上限 |
 | [ ] 条件绑定链、`while let` | `if let user = users[id] && user.active { ... }` 从左到右短路，绑定仅在匹配成功的作用域可见；循环保留抢占点 |
 | [ ] Actor 回复模式 | 将 `worker.ask(...) then { ... }` 编译为独立回复处理器。检查穷尽性，允许忽略请求 ID，区分提交失败、超时、取消、目标退出和执行失败 |

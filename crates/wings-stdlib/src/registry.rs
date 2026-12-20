@@ -13,6 +13,7 @@ pub enum Kind {
     Key,
     Value,
     Element,
+    Decoded,
     Mapped,
     Accumulator,
     Predicate,
@@ -37,6 +38,7 @@ impl Display for Kind {
             Self::Key => "K",
             Self::Value => "V",
             Self::Element => "T",
+            Self::Decoded => "Result<T, str>",
             Self::Mapped => "U",
             Self::Accumulator => "A",
             Self::Predicate => "|T| -> bool",
@@ -73,7 +75,12 @@ impl Builtin {
 impl Display for Builtin {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_static {
-            write!(formatter, "{}(", self.label())?;
+            let generic = if self.lowering == Lowering::Static(Static::JsonDecode) {
+                "::<T>"
+            } else {
+                ""
+            };
+            write!(formatter, "{}{generic}(", self.label())?;
         } else {
             write!(formatter, "{}.{}(", self.receiver, self.name)?;
         }
@@ -182,6 +189,8 @@ builtins! {
         JsonKeys, Json, "keys", [], Items(&Str), "List object keys in insertion order.";
     }
     Static {
+        JsonDecode, Json, "decode", [Str], Decoded, "Decode a statically typed value or report the first error path.";
+        JsonEncode, Json, "encode", [Element], Json, "Encode scalars, nullable values, structs and lists in declaration order.";
         BytesFill, Bytes, "fill", [Int, Int], Bytes, "Create a buffer from a byte count and fill value.";
         JsonParse, Json, "parse", [Str], Optional(&Json), "Parse JSON text or return null.";
         JsonNull, Json, "null", [], Json, "Construct an explicit JSON null.";

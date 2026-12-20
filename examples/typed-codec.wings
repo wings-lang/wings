@@ -1,6 +1,8 @@
 import "./standard/codec" { object_field, int_field, nullable_string, encode_string }
 
 struct Profile { id: int, label: str? }
+struct User { profile: Profile }
+struct Group { users: [Profile], active: bool, weight: float }
 
 fn decode(doc: json) -> Result<Profile, str> {
   let profile = object_field(doc, "$", "profile")?
@@ -15,6 +17,45 @@ fn encode(profile: Profile) -> json {
 }
 
 actor Codec {
+  on boundary -> int {
+    let padded = bytes::fill(65535, 32).to_str() + "7"
+    match json::decode::<int>(padded) {
+      Result::Ok(value) => value,
+      Result::Err(_) => -1
+    }
+  }
+
+  on automatic(text: str) -> str {
+    match json::decode::<User>(text) {
+      Result::Ok(user) => json::encode(user).render(),
+      Result::Err(reason) => reason
+    }
+  }
+
+  on group(text: str) -> str {
+    match json::decode::<Group>(text) {
+      Result::Ok(group) => {
+        gc()
+        json::encode(group).render()
+      },
+      Result::Err(reason) => reason
+    }
+  }
+
+  on scalar(text: str) -> str {
+    match json::decode::<int?>(text) {
+      Result::Ok(number) => json::encode(number).render(),
+      Result::Err(reason) => reason
+    }
+  }
+
+  on arrays(text: str) -> str {
+    match json::decode::<[[int]]>(text) {
+      Result::Ok(matrix) => json::encode(matrix).render(),
+      Result::Err(reason) => reason
+    }
+  }
+
   on roundtrip(text: str) -> str {
     let doc = json::parse(text) else { return "invalid JSON" }
     match decode(doc) {

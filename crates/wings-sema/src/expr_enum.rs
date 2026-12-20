@@ -88,6 +88,9 @@ impl Checker {
         if method.text == "$tuple" {
             return self.tuple_type(arg_types, span);
         }
+        if method.text == "$decode" || (namespace.text == "json" && method.text == "encode") {
+            return self.typed_json(namespace, method, &arg_types, span);
+        }
         if let Some(ty) =
             self.check_builtin_enum_call(namespace, method, arguments, &arg_types, span)
         {
