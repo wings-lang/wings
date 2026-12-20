@@ -27,7 +27,7 @@ An object literal accepts up to 16 distinct identifier keys. Values may be `json
 
 ## Typed fields
 
-`examples/standard/codec.wings` provides `object_field`, `int_field`, `string_field`, `nullable_string` and `encode_string`. Readers take the parent document, parent path and key, returning `Decoded<T>`. For example, `int_field(profile, "$.profile", "id")` distinguishes `$.profile.id: missing`, `$.profile.id: null` and `$.profile.id: expected int`. `nullable_string` accepts explicit `null`, not a missing field. `examples/typed-codec.wings` round-trips a nested record under the same size and depth limits.
+`examples/standard/codec.wings` provides `object_field`, `int_field`, `string_field`, `nullable_string` and `encode_string`. Readers take the parent document, parent path and key, returning `Result<T, str>`. For example, `int_field(profile, "$.profile", "id")` distinguishes `$.profile.id: missing`, `$.profile.id: null` and `$.profile.id: expected int`. `nullable_string` accepts explicit `null`, not a missing field. `examples/typed-codec.wings` uses `?` to return the first field error with its full path and round-trips a nested record under the same size and depth limits.
 
 On an Apple M3 Pro, a local release microbenchmark read an integer and a string and rebuilt the object. Across five alternating pairs of 2,000 calls, median time was 12.92 ms with validation versus 11.54 ms for a hand-written success path. With `transfer-probe`, native allocations averaged about 27.1 and 25.0 per call, including invocation overhead. These are not GC object counts.
 

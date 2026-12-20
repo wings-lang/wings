@@ -1,5 +1,3 @@
-pub enum Decoded<T> { Value(T), Error(str) }
-
 fn problem(parent: json, path: str, key: str, expected: str) -> str {
   if parent.kind() != 6 { return f"{path}: expected object" }
   let value = parent.get(key) else { return f"{path}.{key}: missing" }
@@ -7,33 +5,33 @@ fn problem(parent: json, path: str, key: str, expected: str) -> str {
   f"{path}.{key}: expected {expected}"
 }
 
-pub fn object_field(parent: json, path: str, key: str) -> Decoded<json> {
+pub fn object_field(parent: json, path: str, key: str) -> Result<json, str> {
   if let value = parent.get(key) {
-    if value.kind() == 6 { return Decoded::<json>::Value(value) }
+    if value.kind() == 6 { return Result::Ok(value) }
   }
-  Decoded::<json>::Error(problem(parent, path, key, "object"))
+  Result::Err(problem(parent, path, key, "object"))
 }
 
-pub fn int_field(parent: json, path: str, key: str) -> Decoded<int> {
+pub fn int_field(parent: json, path: str, key: str) -> Result<int, str> {
   if let value = parent.get(key) {
-    if let number = value.as_int() { return Decoded::<int>::Value(number) }
+    if let number = value.as_int() { return Result::Ok(number) }
   }
-  Decoded::<int>::Error(problem(parent, path, key, "int"))
+  Result::Err(problem(parent, path, key, "int"))
 }
 
-pub fn string_field(parent: json, path: str, key: str) -> Decoded<str> {
+pub fn string_field(parent: json, path: str, key: str) -> Result<str, str> {
   if let value = parent.get(key) {
-    if let text = value.as_str() { return Decoded::<str>::Value(text) }
+    if let text = value.as_str() { return Result::Ok(text) }
   }
-  Decoded::<str>::Error(problem(parent, path, key, "str"))
+  Result::Err(problem(parent, path, key, "str"))
 }
 
-pub fn nullable_string(parent: json, path: str, key: str) -> Decoded<str?> {
+pub fn nullable_string(parent: json, path: str, key: str) -> Result<str?, str> {
   if let value = parent.get(key) {
-    if value.kind() == 0 { return Decoded::<str?>::Value(null) }
-    if let text = value.as_str() { return Decoded::<str?>::Value(text) }
+    if value.kind() == 0 { return Result::Ok(null) }
+    if let text = value.as_str() { return Result::Ok(text) }
   }
-  Decoded::<str?>::Error(problem(parent, path, key, "str"))
+  Result::Err(problem(parent, path, key, "str"))
 }
 
 pub fn encode_string(value: str?) -> json {

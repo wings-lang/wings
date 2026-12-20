@@ -27,7 +27,7 @@ let payload = json { name: "wings", tags: ["vm"], extra: null }
 
 ## 类型化字段
 
-`examples/standard/codec.wings` 提供 `object_field`、`int_field`、`string_field`、`nullable_string` 和 `encode_string`。读取函数接收父文档、父路径和键，返回 `Decoded<T>`。例如 `int_field(profile, "$.profile", "id")` 分别报告 `$.profile.id: missing`、`$.profile.id: null` 或 `$.profile.id: expected int`。`nullable_string` 接受显式 `null`，但不接受缺字段。`examples/typed-codec.wings` 展示嵌套结构体往返，沿用文档大小和深度限制。
+`examples/standard/codec.wings` 提供 `object_field`、`int_field`、`string_field`、`nullable_string` 和 `encode_string`。读取函数接收父文档、父路径和键，返回 `Result<T, str>`。例如 `int_field(profile, "$.profile", "id")` 分别报告 `$.profile.id: missing`、`$.profile.id: null` 或 `$.profile.id: expected int`。`nullable_string` 接受显式 `null`，但不接受缺字段。`examples/typed-codec.wings` 用 `?` 直接返回首个字段错误及其完整路径，并展示嵌套结构体往返，沿用文档大小和深度限制。
 
 Apple M3 Pro 本机 release 微基准读取一个整数和一个字符串并重建对象，5 对交替批次，每批 2,000 次。校验版中位数 12.92 ms，手写成功路径 11.54 ms；开启 `transfer-probe` 时每次调用约 27.1 和 25.0 次原生分配，包含调用开销，不是 GC 对象数。
 

@@ -1,2 +1,2 @@
 pub import "./packed" { PackedArray, packed, read_int, write_int, sum_ints }
-pub import "./codec" { Decoded, object_field, int_field, string_field, nullable_string, encode_string }
+pub import "./codec" { object_field, int_field, string_field, nullable_string, encode_string }

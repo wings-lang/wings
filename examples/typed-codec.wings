@@ -1,21 +1,12 @@
-import "./standard/codec" { Decoded, object_field, int_field, nullable_string, encode_string }
+import "./standard/codec" { object_field, int_field, nullable_string, encode_string }
 
 struct Profile { id: int, label: str? }
 
-fn decode(doc: json) -> Decoded<Profile> {
-  let profile = match object_field(doc, "$", "profile") {
-    Decoded::<json>::Value(value) => value,
-    Decoded::<json>::Error(reason) => return Decoded::<Profile>::Error(reason)
-  }
-  let id = match int_field(profile, "$.profile", "id") {
-    Decoded::<int>::Value(value) => value,
-    Decoded::<int>::Error(reason) => return Decoded::<Profile>::Error(reason)
-  }
-  let label = match nullable_string(profile, "$.profile", "label") {
-    Decoded::<str?>::Value(value) => value,
-    Decoded::<str?>::Error(reason) => return Decoded::<Profile>::Error(reason)
-  }
-  Decoded::<Profile>::Value(Profile { id: id, label: label })
+fn decode(doc: json) -> Result<Profile, str> {
+  let profile = object_field(doc, "$", "profile")?
+  let id = int_field(profile, "$.profile", "id")?
+  let label = nullable_string(profile, "$.profile", "label")?
+  Result::Ok(Profile { id: id, label: label })
 }
 
 fn encode(profile: Profile) -> json {
@@ -27,8 +18,8 @@ actor Codec {
   on roundtrip(text: str) -> str {
     let doc = json::parse(text) else { return "invalid JSON" }
     match decode(doc) {
-      Decoded::<Profile>::Value(profile) => encode(profile).render(),
-      Decoded::<Profile>::Error(reason) => reason
+      Result::Ok(profile) => encode(profile).render(),
+      Result::Err(reason) => reason
     }
   }
 }

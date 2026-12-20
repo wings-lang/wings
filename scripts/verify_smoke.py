@@ -364,8 +364,14 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     documents = ['{"profile":{"id":9223372036854775807,"label":null}}',
                  '{"profile":{"id":-9223372036854775808,"label":"ok"}}']
     checks = [(doc, doc) for doc in documents] + [
+        ('[]', '$: expected object'),
+        ('{}', '$.profile: missing'),
+        ('{"profile":null}', '$.profile: null'),
+        ('{"profile":[]}', '$.profile: expected object'),
         ('{"profile":{}}', '$.profile.id: missing'),
         ('{"profile":{"id":null}}', '$.profile.id: null'),
+        ('{"profile":{"id":true,"label":false}}', '$.profile.id: expected int'),
+        ('{"profile":{"id":1}}', '$.profile.label: missing'),
         ('{"profile":{"id":9223372036854775808}}', '$.profile.id: expected int'),
         ('{"profile":{"id":1,"label":1}}', '$.profile.label: expected str'),
         ('[' * 33 + ']' * 33, 'invalid JSON')]
