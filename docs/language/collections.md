@@ -21,14 +21,16 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 actor Visits {
   state counts: map<int, int> = #{}
   on visit(id: int) -> int {
-    let next = (counts.get(id) ?? 0) + 1
-    counts = counts.set(id, next)
+    let next = (counts[id] ?? 0) + 1
+    counts[id] = next
     next
   }
 }
 ```
 
 `entries[key]` is `entries.get(key)` and returns `V?`. For JSON, `doc["key"]` and `doc[index]` select `get` and `at`; a missing entry yields `null`, while an explicit JSON null remains a document. `items[index]` on a typed list uses a zero-based `int` index. A negative or out-of-range index yields `null`. Nullable elements stay nullable. The receiver and index are evaluated once, in that order. List access walks to the position in O(n) time; use `for` instead of repeatedly indexing a list.
+
+For a `var` or `state` map, `counts[id] = next` rebinds `counts` to `counts.set(id, next)`. The receiver, key and value are evaluated once in that order. Prior snapshots are unchanged. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
 
 ## Synchronous callbacks
 

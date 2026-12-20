@@ -148,7 +148,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     match result {
       Reply::Ok(body) => {
         if body.len() >= 9 && body.at(0) == 0 {
-          subscribers = subscribers.set(conn, ConnQueue { cursor: cfg.next_seq, pending_bytes: 0 })
+          subscribers[conn] = ConnQueue { cursor: cfg.next_seq, pending_bytes: 0 }
           let _ = hostcall_async("io.tcp.listen", command(9, conn) + b"tcp_event", 5s, then: subscribed(conn))
         } else {
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
@@ -235,7 +235,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     let chunk_len = data.len()
     if chunk_len != 0 && subscribers.len() != 0 {
       let seq = cfg.next_seq
-      frames = frames.set(seq, data)
+      frames[seq] = data
       let next_seq = seq + 1
       var next_pending = cfg.pending_bytes
       for (conn, q) in subscribers {
@@ -252,10 +252,10 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
           totals = add(totals, 0, 1, 1, 0)
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
         } else {
-          subscribers = subscribers.set(conn, ConnQueue { cursor: q.cursor, pending_bytes: next_len })
+          subscribers[conn] = ConnQueue { cursor: q.cursor, pending_bytes: next_len }
           next_pending = next_pending + chunk_len
           if !sending.contains(conn) && !blocked.contains(conn) {
-            ready = ready.set(conn, 1)
+            ready[conn] = 1
           }
         }
       }
@@ -282,7 +282,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
         if q.cursor < cfg.next_seq {
           if let frame = frames.get(q.cursor) {
             let take = frame.len()
-            sending = sending.set(conn, take)
+            sending[conn] = take
             next_inflight += 1
             let _ = hostcall_async("io.tcp.listen", <<4, conn:i64be, frame:bytes>>, 5s, then: written(conn, take))
           }
@@ -307,9 +307,9 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
             let next_cursor = q.cursor + 1
             let rem = if q.pending_bytes > attempted { q.pending_bytes - attempted } else { 0 }
             cfg = ShardConfig { pending_bytes: cfg.pending_bytes - (q.pending_bytes - rem), ..cfg }
-            subscribers = subscribers.set(conn, ConnQueue { cursor: next_cursor, pending_bytes: rem })
+            subscribers[conn] = ConnQueue { cursor: next_cursor, pending_bytes: rem }
             if next_cursor < cfg.next_seq && !blocked.contains(conn) {
-              ready = ready.set(conn, 1)
+              ready[conn] = 1
             }
           }
           totals = add(totals, 1, 0, 0, 0)
@@ -320,7 +320,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
           // Status 2 accepted zero bytes: pause only this connection until writable.
           totals = add(totals, 0, 0, 1, 0)
           if !blocked.contains(conn) {
-            blocked = blocked.set(conn, 1)
+            blocked[conn] = 1
             let _ = hostcall_async("io.tcp.listen", command(5, conn), 10s, then: writable(conn))
           }
         } else {
@@ -342,7 +342,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
         Reply::Ok(body) => {
           if body.len() >= 9 && body.at(0) == 0 {
             if q.cursor < cfg.next_seq && !sending.contains(conn) {
-              ready = ready.set(conn, 1)
+              ready[conn] = 1
             }
             self.tell(drain())
           } else {
@@ -382,7 +382,7 @@ actor HttpSseServer {
     while index < count {
       if !shards.contains(index) {
         let child = spawn SseShard(self, index)
-        shards = shards.set(index, child)
+        shards[index] = child
         child.tell(start(addr))
       }
       index += 1
@@ -395,7 +395,7 @@ actor HttpSseServer {
     while index < count {
       if !shards.contains(index) {
         let child = spawn SseShard(self, index)
-        shards = shards.set(index, child)
+        shards[index] = child
         child.tell(start_with_timeout(addr, read_timeout_ms))
       }
       index += 1
@@ -403,7 +403,7 @@ actor HttpSseServer {
     shards.len()
   }
 
-  on register_port(index: int, port: int) { ports = ports.set(index, port) }
+  on register_port(index: int, port: int) { ports[index] = port }
   on shard_port(index: int) -> int { ports.get(index) ?? 0 }
 
   on broadcast(msg: str) -> int {
@@ -417,14 +417,14 @@ actor HttpSseServer {
   }
 
   on update(index: int, subs: int, pending: int, totals: ShardStats) {
-    summaries = summaries.set(index, ShardStats {
+    summaries[index] = ShardStats {
       subs: subs,
       writes: totals.writes,
       disconnects: totals.disconnects,
       backpressure: totals.backpressure,
       errors: totals.errors,
       pending_bytes: pending
-    })
+    }
   }
 
   on sync_shards { for (_, child) in shards { child.tell(report()) } }

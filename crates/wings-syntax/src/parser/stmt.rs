@@ -38,6 +38,43 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let operator = Self::compound_assign_op(self.current().kind);
         self.bump();
         let value = self.expression(0, false, true);
+        if let ExprKind::MethodCall {
+            receiver,
+            method,
+            mut arguments,
+        } = lhs.kind
+        {
+            if method.text == "$index" && operator.is_none() {
+                if let ExprKind::Name(base) = &receiver.kind {
+                    let span = Span::new(lhs.span.start, value.span.end);
+                    arguments.push(value);
+                    return Statement::Assign {
+                        target: AssignTarget {
+                            base: base.clone(),
+                            fields: Vec::new(),
+                            span: lhs.span,
+                        },
+                        operator: None,
+                        value: Expr {
+                            span,
+                            kind: ExprKind::MethodCall {
+                                receiver,
+                                method: Name {
+                                    text: "$index_set".into(),
+                                    span: method.span,
+                                },
+                                arguments,
+                            },
+                        },
+                    };
+                }
+            }
+            self.error_at(
+                "invalid assignment target; use map[key] = value on a variable or state",
+                lhs.span,
+            );
+            return Statement::Expr(value);
+        }
         if let Some(target) = self.extract_assign_target(lhs) {
             Statement::Assign {
                 target,

@@ -171,7 +171,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     match res {
       Reply::Ok(body) => {
         if body.len() >= 9 && body.at(0) == 0 {
-          handshaked = handshaked.set(conn, 1)
+          handshaked[conn] = 1
           let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_ws_data"), 5000, then: on_subscribed(conn))
         } else {
           self.tell(drop_conn(conn))
@@ -265,16 +265,16 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     }
     if replies.len() != 0 {
       if let pending = queued {
-        writes = writes.set(conn, PendingWrite { tail: pending.tail + replies, closing: closed, ..pending })
+        writes[conn] = PendingWrite { tail: pending.tail + replies, closing: closed, ..pending }
       } else {
-        writes = writes.set(conn, PendingWrite { head: replies, tail: b"", closing: closed })
+        writes[conn] = PendingWrite { head: replies, tail: b"", closing: closed }
         let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write(conn))
       }
     }
     if closed || offset == buf.len() {
       recv_bufs = recv_bufs.remove(conn)
     } else {
-      recv_bufs = recv_bufs.set(conn, buf.slice(offset, buf.len() - offset))
+      recv_bufs[conn] = buf.slice(offset, buf.len() - offset)
     }
   }
 
@@ -308,7 +308,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
               writes = writes.remove(conn)
               if pending.closing { self.tell(drop_conn(conn)) }
             } else {
-              writes = writes.set(conn, PendingWrite { head: pending.tail, tail: b"", ..pending })
+              writes[conn] = PendingWrite { head: pending.tail, tail: b"", ..pending }
               let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.tail), 5000, then: on_write(conn))
             }
             return
@@ -362,7 +362,7 @@ actor WsEchoServer {
     while index < count {
       if !shards.contains(index) {
         let child = spawn WsShard(self, index)
-        shards = shards.set(index, child)
+        shards[index] = child
         child.tell(start(addr))
       }
       index += 1
@@ -375,7 +375,7 @@ actor WsEchoServer {
     while index < count {
       if !shards.contains(index) {
         let child = spawn WsShard(self, index)
-        shards = shards.set(index, child)
+        shards[index] = child
         child.tell(start_with_timeout(addr, read_timeout_ms))
       }
       index += 1
@@ -386,23 +386,23 @@ actor WsEchoServer {
   on start(addr: str) -> int {
     if !shards.contains(0) {
       let child = spawn WsShard(self, 0)
-      shards = shards.set(0, child)
+      shards[0] = child
       child.tell(start(addr))
     }
     shards.len()
   }
 
-  on register_port(index: int, port: int) { ports = ports.set(index, port) }
+  on register_port(index: int, port: int) { ports[index] = port }
   on shard_port(index: int) -> int { ports.get(index) ?? 0 }
 
   on update(index: int, open: int, totals: WsShardStats) {
-    summaries = summaries.set(index, WsShardStats {
+    summaries[index] = WsShardStats {
       open: open,
       echoed: totals.echoed,
       disconnects: totals.disconnects,
       backpressure: totals.backpressure,
       errors: totals.errors
-    })
+    }
   }
 
   on sync_shards {

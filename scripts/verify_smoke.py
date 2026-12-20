@@ -357,6 +357,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:
         raise ValueError("trim must reject unexpected arguments")
     check("subscripts", [("lookup", [7], {"string": "Ada"}), ("lookup", [8], {"string": "guest"}),
+                         ("bump", [1], 1), ("bump", [1], 12), ("bump", [2], 1), ("ordered", [], 1297),
                          ("word", [1], {"string": "乙"}), ("word", [3], {"string": "missing"}),
                          ("number", [[1, 2, 3], -1], -1), ("number", [[], 0], -1),
                          ("number", [list(range(64)), 63], 63), ("number", [[1], 2**63 - 1], -1),

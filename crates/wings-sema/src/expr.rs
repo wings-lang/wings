@@ -247,7 +247,17 @@ impl Checker {
                 if matches!(recv_ty, Type::Unknown) {
                     return Type::Unknown;
                 }
-                let lookup = if method.text == "$index" {
+                let lookup = if method.text == "$index_set" {
+                    if !matches!(recv_ty, Type::Map(..)) {
+                        self.error(
+                            "T005",
+                            "subscript assignment requires a Map variable or state",
+                            method.span,
+                        );
+                        return Type::Unknown;
+                    }
+                    "set"
+                } else if method.text == "$index" {
                     match (&recv_ty, arg_types.as_slice()) {
                         (Type::Map(..), [_]) | (Type::Json, [Type::String]) => "get",
                         (Type::Json, [_]) => "at",

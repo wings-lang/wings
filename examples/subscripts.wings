@@ -1,6 +1,25 @@
 struct User { name: str }
 
 actor Subscripts {
+  state counts: map<int, int> = #{}
+
+  on bump(id: int) -> int {
+    let snapshot = counts
+    counts[id] = (counts[id] ?? 0) + 1
+    (snapshot[id] ?? 0) * 10 + (counts[id] ?? 0)
+  }
+
+  on ordered -> int {
+    var values = #{ 0: 9 }
+    let before = values
+    var trace = 0
+    values[if true { trace = trace * 10 + 1; 0 } else { 1 }] = if true {
+      trace = trace * 10 + 2
+      7
+    } else { 0 }
+    trace * 100 + (before[0] ?? 0) * 10 + (values[0] ?? 0)
+  }
+
   on lookup(id: int) -> str {
     let users = #{ 7: User { name: "Ada" } }
     users[id]?.name ?? "guest"
