@@ -29,6 +29,7 @@ pub struct Drivers {
     pub(crate) inbound: Option<NetworkFactory>,
     pub(crate) journal: Option<JournalFactory>,
     pub(crate) clock: Option<fn() -> HostCapabilityRegistry>,
+    pub(crate) log: Option<fn() -> Arc<dyn AsyncHostCapability>>,
     pub(crate) port: Option<PortFactory>,
     pub(crate) http: Option<Listener>,
     pub(crate) tcp: Option<Listener>,
@@ -41,6 +42,7 @@ impl Drivers {
         drivers.inbound();
         drivers.storage();
         drivers.time();
+        drivers.logging();
         drivers.ports();
         drivers.http_listener();
         drivers.tcp_listener();
@@ -61,6 +63,10 @@ impl Drivers {
 
     pub fn time(&mut self) {
         self.clock = Some(HostCapabilityRegistry::with_builtins);
+    }
+
+    pub fn logging(&mut self) {
+        self.log = Some(|| Arc::new(crate::LogCapability));
     }
 
     pub fn ports(&mut self) {

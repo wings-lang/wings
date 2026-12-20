@@ -34,7 +34,11 @@ impl Shared {
             if !registered || !policy.allows(name) {
                 let option = match name.as_str() {
                     "io.journal" => "--journal-dir <directory>".to_owned(),
-                    crate::TCP_IO_CAPABILITY | crate::TCP_LISTEN_CAPABILITY | "clock.now_ms" => {
+                    crate::TCP_IO_CAPABILITY
+                    | crate::TCP_LISTEN_CAPABILITY
+                    | "clock.now_ms"
+                    | "clock.monotonic_ms"
+                    | crate::LOG_CAPABILITY => {
                         format!("--host-io {name}")
                     }
                     _ if name.starts_with("native.") => {

@@ -23,7 +23,8 @@ fn registrations(programs: &[Program], listener: Option<Listener>) -> String {
             ("io.tcp", true) => "outbound",
             ("io.tcp.listen", true) => "inbound",
             ("io.journal", true) => "journal",
-            ("clock.now_ms", false) => "clock",
+            ("clock.now_ms" | "clock.monotonic_ms", false) => "clock",
+            ("log.json", true) => "log",
             (name, true) if name.starts_with("port.") || name.starts_with("native.") => "ports",
             _ => continue,
         };

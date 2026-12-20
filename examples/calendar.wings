@@ -1,0 +1,9 @@
+import "./standard/datetime" { utc_midnight, utc_text }
+
+actor Calendar {
+  on format(epoch_ms: int) -> str => utc_text(epoch_ms) ?? "invalid"
+  on date(year: int, month: int, day: int) -> str {
+    let stamp = utc_midnight(year, month, day) else { return "invalid" }
+    utc_text(stamp) ?? "invalid"
+  }
+}

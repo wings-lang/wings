@@ -349,6 +349,11 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                      ("decimal", ["+2.5e-1"], {"string": "0.25"}),
                      ("bounded", ["-12"], 10), ("limit", [0, 4, 4], 4),
                      ("ratio", ["NaN"], {"string": "0.2"}), ("ratio", ["-0.45"], {"string": "0.45"})])
+    check("calendar", [("format", [-1], {"string": "1969-12-31T23:59:59.999Z"}),
+                       ("format", [0], {"string": "1970-01-01T00:00:00.000Z"}),
+                       ("date", [1900, 2, 29], {"string": "invalid"}),
+                       ("date", [2000, 2, 29], {"string": "2000-02-29T00:00:00.000Z"}),
+                       ("format", [253402300800000], {"string": "invalid"})])
     check("propagation", [("describe", ["-12"], {"string": "6"}),
                           ("describe", ["invalid"], {"string": "invalid number"}),
                           ("check", ["bad"], {"$tag": 1, "$p0": False, "$p1": {"string": "invalid number"}}),
