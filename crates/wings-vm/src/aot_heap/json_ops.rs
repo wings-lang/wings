@@ -445,7 +445,11 @@ pub(super) unsafe fn json_call(
         HEAP_JSON_KEYS => {
             let document = unsafe { snapshot(context, arguments[0]) }?;
             let decoded = unsafe { with_work(context, |work| keys(&document, work)) }?;
-            unsafe { write_string_list(context, &decoded) }
+            let mut keys = decoded.iter().rev();
+            build_string_list(context, keys.len(), |context| {
+                let item = keys.next().ok_or(STATUS_INVALID_ROOT)?;
+                unsafe { allocate_short_string(context, item) }
+            })
         }
         _ => Err(STATUS_INVALID_CONTROL),
     }
@@ -510,13 +514,16 @@ unsafe fn collect_json_elements(
     Err(STATUS_INVALID_ROOT)
 }
 
-/// Builds a `[str]` typed list (ref-cons chains) from decoded key bytes.
-unsafe fn write_string_list(context: &mut ScalarContext, items: &[Vec<u8>]) -> Result<u64, u32> {
+pub(super) fn build_string_list(
+    context: &mut ScalarContext,
+    count: usize,
+    mut next_back: impl FnMut(&mut ScalarContext) -> Result<u64, u32>,
+) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let empty_layout = unsafe { heap_ref(pointer) }.heap.layout_for_index(0);
     let cons_layout = unsafe { heap_ref(pointer) }.heap.layout_for_index(2);
     let mut encoded = unsafe { allocate_managed(context, empty_layout, &[RecordValue::Unit]) }?;
-    for item in items.iter().rev() {
+    for _ in 0..count {
         let mut slots = [encoded, encoded];
         let frame = ShadowFrame {
             previous: context.roots,
@@ -525,7 +532,7 @@ unsafe fn write_string_list(context: &mut ScalarContext, items: &[Vec<u8>]) -> R
         };
         context.roots = &frame;
         let result = (|| {
-            slots[1] = unsafe { allocate_short_string(context, item) }?;
+            slots[1] = next_back(context)?;
             let heap = unsafe { heap_ref(pointer) };
             let head = heap
                 .heap

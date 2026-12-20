@@ -334,7 +334,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
             raise ValueError(f"{name}: {result.stdout}")
 
     check("stdlib", [("clean", ["\u3000Hello world\n"], {"string": "Hello world"}),
-                     ("clean", ["\t\u00a0"], {"string": ""}), ("count", [" " * 255 + "界 b "], 3)])
+                     ("clean", ["\t\u00a0"], {"string": ""}), ("count", [" " * 255 + "界 b "], 3),
+                     ("has", ["", ""], True), ("has", ["abc", "bC"], False),
+                     ("fields", ["界ab界界c界", "界"], {"string": "[][ab][][c][]"}),
+                     ("fields", ["", ","], {"string": "[]"}),
+                     ("edit", ["aaaaa", "aa", "界"], {"string": "界界a"}),
+                     ("lower", ["İßΣ"], {"string": "i\u0307ßσ"})])
     invalid = parent / "invalid-trim.wings"
     invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
     if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:

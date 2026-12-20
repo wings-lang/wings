@@ -88,6 +88,14 @@ macro_rules! builtins {
             #[repr(u32)]
             pub enum $group { $($op $(= $id)?,)* }
         )*
+        impl Runtime {
+            pub fn from_id(id: u32) -> Option<Self> {
+                match id {
+                    $($($($id => Some(Self::$op),)?)*)*
+                    _ => None,
+                }
+            }
+        }
         pub static BUILTINS: &[Builtin] = &[
             $($(Builtin {
                 receiver: $receiver,
@@ -153,6 +161,10 @@ builtins! {
     }
     Runtime {
         Trim = 0, Str, "trim", [], Str, "Remove leading and trailing Unicode whitespace.";
+        Contains = 1, Str, "contains", [Str], Bool, "Check for an exact substring, including the empty string.";
+        Split = 2, Str, "split", [Str], Items(&Str), "Split at a nonempty separator, preserving empty fields (up to 1024 fields).";
+        Replace = 3, Str, "replace", [Str, Str], Str, "Replace non-overlapping matches of a nonempty substring from left to right.";
+        Lowercase = 4, Str, "to_lowercase", [], Str, "Lowercase each Unicode scalar without locale or context rules.";
     }
 }
 
@@ -186,7 +198,8 @@ mod tests {
             let resolved = match entry.lowering {
                 Lowering::Static(_) => constructor(&entry.receiver.to_string(), entry.name),
                 Lowering::Method(_) => method(entry.receiver, entry.name),
-                Lowering::Runtime(_) => {
+                Lowering::Runtime(function) => {
+                    assert_eq!(Runtime::from_id(function as u32), Some(function));
                     assert!(entry.parameters.len() <= 2);
                     method(entry.receiver, entry.name)
                 }

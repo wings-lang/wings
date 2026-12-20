@@ -202,12 +202,19 @@ pub(super) fn pure_operation_valid(
         Operation::Stdlib {
             function,
             arguments,
-        } => match function {
-            wings_stdlib::Runtime::Trim => {
-                result_ty == ValueType::StringRef
-                    && matches!(arguments.as_slice(), [source] if types.get(*source) == Some(&ValueType::StringRef))
-            }
-        },
+        } => wings_stdlib::BUILTINS.iter().any(|entry| {
+            entry.lowering == wings_stdlib::Lowering::Runtime(function)
+                && arguments.len() == entry.parameters.len() + 1
+                && std::iter::once(entry.receiver)
+                    .chain(entry.parameters.iter().copied())
+                    .zip(&arguments)
+                    .all(|(kind, register)| {
+                        types
+                            .get(*register)
+                            .is_some_and(|ty| builtin_type(kind, *ty))
+                    })
+                && builtin_type(entry.result, result_ty)
+        }),
         Operation::StringLen(value) => {
             result_ty == ValueType::Int && types.get(value) == Some(&ValueType::StringRef)
         }
@@ -378,4 +385,14 @@ pub(super) fn pure_operation_valid(
         }
         _ => return None,
     })
+}
+
+fn builtin_type(kind: wings_stdlib::Kind, ty: ValueType) -> bool {
+    use wings_stdlib::Kind;
+    matches!(
+        (kind, ty),
+        (Kind::Str, ValueType::StringRef)
+            | (Kind::Bool, ValueType::Bool)
+            | (Kind::Items(&Kind::Str), ValueType::TypedListRef(_))
+    )
 }

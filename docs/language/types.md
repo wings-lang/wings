@@ -19,6 +19,8 @@ Wings checks message signatures and value types before generating native code.
 
 `text.trim()` removes leading and trailing Unicode whitespace without changing internal whitespace. `"  A B\n".trim().len()` returns `3`. Empty and whitespace-only inputs yield the empty string.
 
+`text.contains(part)` is case-sensitive and returns `true` for an empty substring. `text.split(separator)` and `text.replace(part, replacement)` match exact UTF-8 sequences left to right without overlap or Unicode normalization. Splitting preserves empty fields: `",a,,".split(",")` returns `["", "a", "", ""]`. An empty replacement deletes matches. An empty separator or search pattern for these two operations, more than 1,024 fields, or a string result over 65,536 bytes fails the handler. `text.to_lowercase()` maps individual Unicode scalars, without locale or contextual rules; one scalar may expand into several. See [the standard library example](../../examples/stdlib.wings).
+
 ## Constants and aliases
 
 Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `float`, `bool`, and duration expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks. Both follow `pub` / `import` module visibility rules.

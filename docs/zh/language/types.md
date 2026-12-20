@@ -20,6 +20,8 @@ Wings 在生成原生代码前检查消息签名和值类型。
 
 `text.trim()` 去掉两端的 Unicode 空白，保留中间的空白。`"  A B\n".trim().len()` 返回 `3`。空字符串和全空白输入均返回空字符串。
 
+`text.contains(part)` 区分大小写，空子串始终返回 `true`。`text.split(separator)` 和 `text.replace(part, replacement)` 从左到右按 UTF-8 精确匹配，不重叠，也不做 Unicode 规范化。拆分保留空字段：`",a,,".split(",")` 返回 `["", "a", "", ""]`。替换值为空表示删除匹配项。这两个方法的分隔符或查找串为空、拆分超过 1,024 项或字符串结果超过 65,536 字节时，处理器失败。`text.to_lowercase()` 逐个转换 Unicode 标量，不依赖地区或上下文，一个标量可能展开为多个。参见[标准库示例](../../../examples/stdlib.wings)。
+
 ## 常量与别名
 
 顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`float`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开；两者均遵守 `pub` / `import` 可见性规则。

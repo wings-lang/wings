@@ -341,8 +341,11 @@ unsafe fn heap_call_inner(
             Err(status) => status,
         };
     }
+    let stdlib = operation
+        .checked_sub(wings_abi::HEAP_STDLIB_BASE)
+        .and_then(wings_stdlib::Runtime::from_id);
     if (wings_abi::HEAP_STRING_FROM_BYTES..=wings_abi::HEAP_STRING_LITERAL).contains(&base_op)
-        || operation == wings_abi::HEAP_STDLIB_BASE + wings_stdlib::Runtime::Trim as u32
+        || stdlib.is_some()
         || matches!(
             base_op,
             wings_abi::HEAP_STRING_AT | wings_abi::HEAP_STRING_SLICE
@@ -362,7 +365,9 @@ unsafe fn heap_call_inner(
                 Err(status) => return status,
             }
         }
-        let result = if base_op == wings_abi::HEAP_STRING_LITERAL {
+        let result = if let Some(function) = stdlib {
+            unsafe { super::text_ops::call(context, function, arguments) }
+        } else if base_op == wings_abi::HEAP_STRING_LITERAL {
             unsafe { string_literal(context, arguments) }
         } else {
             unsafe { string_call(context, base_op, arguments) }

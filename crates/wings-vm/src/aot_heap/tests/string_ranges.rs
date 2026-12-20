@@ -1,4 +1,96 @@
 use super::*;
+use wings_stdlib::Runtime;
+
+fn literal(context: &mut ScalarContext, text: &str) -> u64 {
+    let (status, reference) = unsafe {
+        bytes(
+            context,
+            wings_abi::HEAP_STRING_LITERAL,
+            [text.as_ptr() as i64, text.len() as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    reference
+}
+
+#[test]
+fn string_methods_bound_output_and_restore_roots_on_failure() {
+    let (vm, mut heap) = fixture(32);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+    let inputs = [
+        "a".repeat(65536),
+        "a".into(),
+        "aa".into(),
+        "".into(),
+        "İ".repeat(32768),
+        "a中a".into(),
+    ];
+    let roots = inputs.map(|text| literal(&mut context, &text));
+    let [long, single, double, empty, expanding, short] = roots.map(|word| word as i64);
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots.as_ptr(),
+        count: roots.len(),
+    };
+    context.roots = &frame;
+    context.slow_path = Some(collect_on_resume);
+    let call = |context: &mut ScalarContext, function: Runtime, args| unsafe {
+        bytes(context, wings_abi::HEAP_STDLIB_BASE + function as u32, args)
+    };
+    for (function, args) in [
+        (Runtime::Replace, [long, single, double]),
+        (Runtime::Replace, [short, empty, empty]),
+        (Runtime::Split, [short, empty, 0]),
+        (Runtime::Split, [long, single, 0]),
+        (Runtime::Lowercase, [expanding, 0, 0]),
+    ] {
+        context.remaining_steps = 100000;
+        context.slow_path = Some(resume_one_step);
+        assert_eq!(
+            call(&mut context, function, args),
+            (wings_abi::STATUS_INVALID_STRING, 79)
+        );
+    }
+    context.slow_path = Some(collect_on_resume);
+    for budget in 0..32 {
+        context.remaining_steps = budget;
+        let (status, result) = call(&mut context, Runtime::Split, [short, single, 0]);
+        assert!(std::ptr::eq(context.roots, &frame));
+        if status == STATUS_OK {
+            assert!(heap.heap.import_reference(result).is_ok());
+        } else {
+            assert_eq!((status, result), (wings_abi::STATUS_BUDGET_EXHAUSTED, 79));
+        }
+        unsafe { heap.collect(context.roots) }.unwrap();
+        assert_eq!(heap.stats().allocated, roots.len());
+    }
+    let baseline = vm.used();
+    for function in [
+        Runtime::Contains,
+        Runtime::Lowercase,
+        Runtime::Split,
+        Runtime::Replace,
+    ] {
+        let args = [long, short, empty];
+        context.remaining_steps = 5;
+        assert_eq!(
+            call(&mut context, function, args),
+            (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
+        );
+        context.remaining_steps = 1000;
+        flag.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            call(&mut context, function, args),
+            (wings_abi::STATUS_CANCELLED, 79)
+        );
+        flag.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(vm.used(), baseline);
+    }
+    drop(heap);
+    assert_eq!(vm.used(), Resources::default());
+}
 
 #[test]
 fn string_index_slice_and_trim_keep_sources_live_through_every_gc_checkpoint() {

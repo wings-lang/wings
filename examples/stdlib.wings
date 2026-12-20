@@ -1,4 +1,12 @@
 actor Standard {
   on clean(text: str) -> str => text.trim()
   on count(text: str) -> int => text.trim().len()
+  on has(text: str, pattern: str) -> bool => text.contains(pattern)
+  on fields(text: str, separator: str) -> str {
+    var result = ""
+    for field in text.split(separator) { result = result + "[" + field + "]" }
+    result
+  }
+  on edit(text: str, old: str, replacement: str) -> str => text.replace(old, replacement)
+  on lower(text: str) -> str => text.to_lowercase()
 }

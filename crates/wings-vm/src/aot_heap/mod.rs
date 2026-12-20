@@ -186,6 +186,7 @@ mod shared_transfer;
 mod strings;
 #[cfg(test)]
 mod tests;
+mod text_ops;
 mod transfer;
 mod typed_transfer;
 

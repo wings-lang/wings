@@ -38,7 +38,7 @@ LLVM 可以生成函数调用。Wings 的[对象装载器](docs/zh/internals/aot
 
 - [x] 建立 `wings-stdlib`，同步 workspace 依赖、隔离检查、增量验证范围和发布顺序。先用一个已有方法验证迁移，再用 `str.trim()` 验证新增流程。
 - [x] 每个内置项声明名称、接收者、参数、类型约束、返回值、执行策略和文档摘要。检查重复签名、未实现分发以及编译器与 LSP 的签名差异。逐项迁移后删除重复定义。
-- [ ] 字符串：`trim`、`contains`、`split`、`replace`、`to_lowercase`。明确 Unicode、空分隔符、空子串和输出超限的行为。
+- [x] 字符串：`trim`、`contains`、`split`、`replace`、`to_lowercase`。明确 Unicode、空分隔符、空子串和输出超限的行为。
 - [ ] 数值：`int::parse`、`float::parse`、数值转字符串、`abs`、`min`、`max`、`clamp`。确定非法输入、溢出、非有限值和反向边界的处理规则。
 
 验收：新增一个普通方法不需要修改解析器；悬停、类型错误和执行结果一致。需要分配的操作先计算或限制输出大小，再由 VM 准入，不能在 Rust 中提前构造无界临时结果。
