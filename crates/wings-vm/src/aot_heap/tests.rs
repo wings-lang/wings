@@ -3,6 +3,7 @@ use crate::Resources;
 
 mod fast_paths;
 mod string_ranges;
+mod typed_transfer_matrix;
 
 fn named_fixture(records: &[wings_abi::RecordSchema]) -> (ResourceAccount, Box<AotHeap>) {
     let limits = Resources {
