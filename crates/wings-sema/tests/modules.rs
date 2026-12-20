@@ -16,6 +16,63 @@ fn analyze_virtual(entry: &str, files: &[(&str, &str)]) -> ModuleAnalysis {
 }
 
 #[test]
+fn imported_result_patterns_use_callee_types_not_local_instance_indices() {
+    let result = analyze_virtual(
+        "main.wings",
+        &[
+            (
+                "lib.wings",
+                "pub fn read() -> Result<int, str> => Result::Ok(2)",
+            ),
+            (
+                "main.wings",
+                r#"import "./lib" { read }
+        fn local() -> Result<bool, int> => Result::Ok(true)
+        actor Test { on run -> int => match read() {
+            Result::Ok(value) => value + 1, Result::Err(error) => error.len()
+        } }"#,
+            ),
+        ],
+    );
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn inferred_import_aliases_share_the_explicit_instance() {
+    let result = analyze_virtual(
+        "main.wings",
+        &[
+            (
+                "lib.wings",
+                "pub protocol HasId { id: int } pub fn key<T: HasId>(item: T) -> int => item.id pub enum Slot<T> { Item(T), Empty }",
+            ),
+            (
+                "main.wings",
+                r#"import "./lib" { key as read, Slot as Boxed }
+        struct Job { id: int }
+        actor Test { on run -> int {
+            let job = Job { id: 4 }
+            let item = Boxed::Item(read(job))
+            match item { Boxed::Item(value) => value + read::<Job>(job), Boxed::Empty => 0 }
+        } }"#,
+            ),
+        ],
+    );
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let analysis = result.analysis.unwrap();
+    assert_eq!(
+        analysis
+            .parsed
+            .program
+            .functions
+            .iter()
+            .filter(|function| function.name.text.starts_with("key$gx"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn even_unused_generic_arguments_must_be_visible() {
     let result = analyze_virtual(
         "main.wings",

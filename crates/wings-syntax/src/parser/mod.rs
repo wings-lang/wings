@@ -49,7 +49,6 @@ pub fn parse(
     text: &str,
     tokens: &[Token],
     diagnostics: Vec<Diagnostic>,
-    deferred: bool,
 ) -> (crate::Parse, generics::Generics) {
     let filtered: Vec<&Token> = tokens
         .iter()
@@ -133,9 +132,6 @@ pub fn parse(
                 .error("expected 'actor', 'supervisor', 'struct', 'enum', 'const', 'type' or 'fn'");
             parser.bump();
         }
-    }
-    if !deferred && parser.diagnostics.is_empty() {
-        parser.specialize(&mut program);
     }
     program.functions.append(&mut parser.lifted.functions);
     parser.diagnostics.truncate(MAX_DIAGNOSTICS);

@@ -25,10 +25,11 @@ protocol HasId { id: int }
 struct Job { id: int, label: str }
 enum Boxed<T> { Value(T), Empty }
 fn get_id<T: HasId>(item: T) -> int => item.id
-fn wrap(job: Job) -> Boxed<int> => Boxed::<int>::Value(get_id::<Job>(job))
+fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(job))
+fn read(item: Boxed<int>) -> int => match item { Boxed::Value(id) => id, Boxed::Empty => 0 }
 ```
 
-在文件顶层声明模板，调用函数、构造枚举和匹配模式时用 `::<T>` 指定类型。用 `pub fn`、`pub enum` 或 `pub protocol` 导出，在调用方用 `import "./jobs" { get_id }` 导入。`protocol` 要求顶层结构体有同名同类型的字段，结构体可以定义在调用模块。约束不匹配时检查调用点的类型实参。
+在文件顶层声明模板。函数调用和枚举构造从实参及预期结果类型推导类型参数，模式从匹配对象推导。无载荷的分支可用 `let item: Boxed<int> = Boxed::Empty` 提供上下文，也可写成 `Boxed::<int>::Empty`。推导有歧义时用 `::<T>` 显式指定。用 `pub fn`、`pub enum` 或 `pub protocol` 导出，在调用方用 `import "./jobs" { get_id }` 导入。`protocol` 要求顶层结构体有同名同类型的字段，结构体可以定义在调用模块。
 
 编译器按模板来源和具体类型复用实例，导入别名不会产生新实例。每个模板最多有 8 个类型参数，每个文件限 96 个实例和 65,536 个展开词法单元，整个导入图限 384 个实例和 262,144 个词法单元。类型与函数数量上限仍然适用。`wings-lsp` 使用未保存的缓冲区更新受影响的导入图；重命名函数时保留 `::<T>`。
 

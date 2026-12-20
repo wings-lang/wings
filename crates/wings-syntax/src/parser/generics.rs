@@ -17,9 +17,15 @@ pub struct Generics {
 
 #[derive(Clone)]
 struct Template {
-    cursor: usize,
     tokens: Vec<Token>,
     parameters: Vec<TypeParameter>,
+    shape: TemplateShape,
+}
+
+#[derive(Clone)]
+pub enum TemplateShape {
+    Function(Vec<Parameter>, Option<TypeExpr>),
+    Enum(Vec<EnumVariant>),
 }
 
 fn within_depth(ty: &TypeExpr, depth: usize) -> bool {
@@ -94,17 +100,22 @@ impl Parser<'_, '_> {
     pub(super) fn template(&mut self, public: bool) {
         let cursor = self.cursor;
         self.generic.collecting = true;
-        let name = if self.at(TokenKind::Fn) {
-            self.function().name
+        let (name, shape) = if self.at(TokenKind::Fn) {
+            let function = self.function();
+            (
+                function.name,
+                TemplateShape::Function(function.parameters, function.result),
+            )
         } else {
-            self.enum_decl().name
+            let decl = self.enum_decl();
+            (decl.name, TemplateShape::Enum(decl.variants))
         };
         self.generic.collecting = false;
         self.generic
             .declarations
             .push((name.clone(), public, self.tokens[cursor].kind));
         let template = Template {
-            cursor,
+            shape,
             tokens: self.tokens[cursor..self.cursor]
                 .iter()
                 .chain(self.tokens.last())
@@ -201,25 +212,42 @@ impl Parser<'_, '_> {
         if self.generic.collecting || !self.diagnostics.is_empty() {
             return;
         }
+        if let Err(diagnostic) = self.generic.register(name, args) {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+}
+
+impl Generics {
+    pub fn shape(&self, name: &str) -> Option<&TemplateShape> {
+        self.templates.get(name).map(|template| &template.shape)
+    }
+
+    pub fn register(&mut self, name: &mut Name, args: Vec<TypeExpr>) -> Result<(), Diagnostic> {
         let key = (
             name.text.clone(),
             args.iter().map(type_key).collect::<Vec<_>>(),
         );
-        if let Some(instance) = self.generic.names.get(&key) {
+        if let Some(instance) = self.names.get(&key) {
             name.text.clone_from(instance);
-            return;
+            return Ok(());
         }
-        let index = self.generic.instances.len();
-        if index >= 96 || key.1.iter().map(String::len).sum::<usize>() > 512 {
-            self.error_at("generic specialization limit exceeded", name.span);
-            return;
+        let index = self.instances.len();
+        if index >= 96
+            || key.1.iter().map(String::len).sum::<usize>() > 512
+            || args.iter().any(|ty| !within_depth(ty, 0))
+        {
+            return Err(Diagnostic::error(
+                "S001",
+                "generic specialization limit exceeded",
+                name.span,
+            ));
         }
         let instance = format!("{}$g{index}", name.text);
-        self.generic.names.insert(key, instance.clone());
-        self.generic
-            .instances
-            .push((name.clone(), args, instance.clone()));
+        self.names.insert(key, instance.clone());
+        self.instances.push((name.clone(), args, instance.clone()));
         name.text = instance;
+        Ok(())
     }
 
     fn satisfies(&self, program: &Program, arg: &TypeExpr, bound: &Name) -> bool {
@@ -233,26 +261,31 @@ impl Parser<'_, '_> {
         else {
             return false;
         };
-        self.generic
-            .protocols
-            .get(&bound.text)
-            .is_some_and(|protocol| {
-                protocol.fields.iter().all(|required| {
-                    record.fields.iter().any(|field| {
-                        field.name.text == required.name.text
-                            && type_key(&field.ty) == type_key(&required.ty)
-                    })
+        self.protocols.get(&bound.text).is_some_and(|protocol| {
+            protocol.fields.iter().all(|required| {
+                record.fields.iter().any(|field| {
+                    field.name.text == required.name.text
+                        && type_key(&field.ty) == type_key(&required.ty)
                 })
             })
+        })
     }
 
-    pub(super) fn specialize(&mut self, program: &mut Program) {
+    pub fn specialize(
+        &mut self,
+        text: &str,
+        parsed: &mut crate::Parse,
+        mut infer: impl FnMut(&mut Generics, &mut Function, &mut Vec<Diagnostic>),
+    ) {
+        let program = &mut parsed.program;
+        let diagnostics = &mut parsed.diagnostics;
         let mut index = 0;
         let mut budget = 65536usize;
-        while let Some((name, args, instance)) = self.generic.instances.get(index).cloned() {
-            if !self.diagnostics.is_empty() {
+        while let Some((name, args, instance)) = self.instances.get(index).cloned() {
+            if !diagnostics.is_empty() {
                 break;
             }
+            let error = |message: &str| Diagnostic::error("S001", message, name.span);
             index += 1;
             if name.text == "Result" {
                 if args.len() == 2 {
@@ -260,47 +293,41 @@ impl Parser<'_, '_> {
                         .enums
                         .push(super::result::declaration(instance, name.span, args));
                 } else {
-                    self.error_at("Result requires two type arguments", name.span);
+                    diagnostics.push(error("Result requires two type arguments"));
                 }
                 continue;
             }
-            let Some(template) = self.generic.templates.get(&name.text).cloned() else {
-                self.error_at("unknown file-local generic declaration", name.span);
+            let Some(template) = self.templates.get(&name.text) else {
+                diagnostics.push(error("unknown file-local generic declaration"));
                 continue;
             };
             if template.parameters.len() != args.len() {
-                self.error_at("wrong number of generic arguments", name.span);
+                diagnostics.push(error("wrong number of generic arguments"));
                 continue;
             }
             let Some(remaining) = budget.checked_sub(template.tokens.len() - 1) else {
-                self.error_at("generic expansion budget exceeded", name.span);
+                diagnostics.push(error("generic expansion budget exceeded"));
                 break;
             };
             budget = remaining;
-            for ((param, bound), arg) in template.parameters.into_iter().zip(args) {
+            for ((_, bound), arg) in template.parameters.iter().zip(&args) {
                 if let Some(bound) = bound {
-                    if !self.satisfies(program, &arg, &bound) {
-                        self.error_at(
-                            &format!("type does not satisfy protocol '{}'", bound.text),
+                    if !self.satisfies(program, arg, bound) {
+                        diagnostics.push(Diagnostic::error(
+                            "S001",
+                            format!("type does not satisfy protocol '{}'", bound.text),
                             arg.span,
-                        );
+                        ));
                     }
                 }
-                self.generic.substitutions.insert(param.text, arg);
             }
-            self.cursor = template.cursor;
-            if self.at(TokenKind::Fn) {
-                let mut function = self.function();
-                function.name.text = instance;
-                program.functions.push(function);
-            } else {
-                let mut decl = self.enum_decl();
-                decl.name.text = instance;
-                decl.span = name.span;
-                program.enums.push(decl);
+            let start = program.functions.len();
+            diagnostics.extend(self.instantiate(text, program, &name, args, instance));
+            for function in &mut program.functions[start..] {
+                infer(self, function, diagnostics);
             }
-            self.generic.substitutions.clear();
         }
+        diagnostics.truncate(MAX_DIAGNOSTICS);
     }
 }
 
@@ -339,6 +366,7 @@ impl Generics {
             let mut function = parser.function();
             function.name.text = instance;
             program.functions.push(function);
+            program.functions.append(&mut parser.lifted.functions);
         } else {
             let mut decl = parser.enum_decl();
             decl.name.text = instance;

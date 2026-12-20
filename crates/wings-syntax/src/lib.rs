@@ -7,7 +7,7 @@ pub use lexer::{
     DOWN_MODIFIER, KEYWORDS, REPLY_MODIFIER, SUPERVISOR_MODIFIER, Token, TokenKind,
     is_valid_identifier, lex,
 };
-pub use parser::generics::{Generics, type_key};
+pub use parser::generics::{Generics, TemplateShape, type_key};
 use wings_source::{Diagnostic, Span};
 
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
@@ -19,14 +19,12 @@ pub struct Parse {
 }
 
 pub fn parse(text: &str) -> Parse {
-    parse_input(text, false).0
+    let (mut parsed, mut generics) = parse_module(text);
+    generics.specialize(text, &mut parsed, |_, _, _| {});
+    parsed
 }
 
 pub fn parse_module(text: &str) -> (Parse, Generics) {
-    parse_input(text, true)
-}
-
-fn parse_input(text: &str, deferred: bool) -> (Parse, Generics) {
     if text.len() > MAX_SOURCE_BYTES {
         return (
             Parse {
@@ -41,7 +39,7 @@ fn parse_input(text: &str, deferred: bool) -> (Parse, Generics) {
         );
     }
     let (tokens, diagnostics) = lex(text);
-    parser::parse(text, &tokens, diagnostics, deferred)
+    parser::parse(text, &tokens, diagnostics)
 }
 
 #[cfg(test)]

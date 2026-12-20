@@ -417,11 +417,10 @@ pub(super) fn validate_builtin_layout(
             function: wings_stdlib::Runtime::Split,
             ..
         }
-        | Operation::JsonKeys(_) => {
-            if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef))
-            {
-                return Err("expected a list of strings".into());
-            }
+        | Operation::JsonKeys(_)
+            if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef)) =>
+        {
+            return Err("expected a list of strings".into());
         }
         _ => {}
     }

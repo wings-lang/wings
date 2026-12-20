@@ -4,6 +4,7 @@ use wings_syntax::type_key;
 
 #[derive(Default)]
 struct Expansion {
+    catalogs: HashMap<SourceId, crate::infer::Catalog>,
     instances: HashMap<(Option<DefId>, Vec<String>), (String, DefId)>,
     tokens: usize,
     local: HashMap<SourceId, (usize, usize)>,
@@ -57,11 +58,88 @@ fn qualify(
 }
 
 impl LoaderState<'_> {
+    fn inference_catalog(&self, module: &LoadedModule) -> crate::infer::Catalog {
+        let mut catalog = crate::infer::Catalog::new(&module.parsed.program, &module.generics);
+        for (alias, binding) in &module.bindings {
+            if binding.id.source == module.source {
+                continue;
+            }
+            let owner = self.owner(binding.id.source);
+            match binding.id.kind {
+                ExportKind::Template(index) => catalog.template(
+                    alias,
+                    &owner.generics,
+                    &owner.generics.declarations[index].0.text,
+                ),
+                ExportKind::Function(index) => {
+                    let function = &owner.parsed.program.functions[index];
+                    catalog.function(alias, function);
+                    let Some(TypeExpr {
+                        kind: TypeKind::Named(result),
+                        ..
+                    }) = &function.result
+                    else {
+                        continue;
+                    };
+                    let Some((template, args, _)) = owner
+                        .generics
+                        .instances
+                        .iter()
+                        .find(|(_, _, id)| *id == result.text)
+                    else {
+                        continue;
+                    };
+                    let visible = |name: &str| -> Option<String> {
+                        if name == "Result" || crate::types::builtin_type(name).is_some() {
+                            return Some(name.into());
+                        }
+                        let source = owner.bindings.get(name)?;
+                        module
+                            .bindings
+                            .iter()
+                            .filter_map(|(local, binding)| {
+                                (binding.id == source.id).then_some(local)
+                            })
+                            .min()
+                            .cloned()
+                    };
+                    let Some(template) = visible(&template.text) else {
+                        continue;
+                    };
+                    let mut args = args.clone();
+                    if args.iter_mut().all(|ty| translate_argument(ty, &visible)) {
+                        catalog
+                            .imported_results
+                            .insert(alias.clone(), (template, args));
+                    }
+                }
+                _ => {}
+            }
+        }
+        catalog
+    }
+
     pub(super) fn expand_templates(&mut self, definitions: &mut HashMap<String, DefId>) {
         let mut expansion = Expansion::default();
         let mut pending = std::collections::VecDeque::new();
         for path in &self.order {
-            let module = &self.modules[path];
+            let catalog = self.inference_catalog(&self.modules[path]);
+            let module = self.modules.get_mut(path).unwrap();
+            if module.parsed.diagnostics.is_empty() {
+                catalog.infer(&mut module.generics, &mut module.parsed);
+                self.diagnostics
+                    .extend(
+                        module
+                            .parsed
+                            .diagnostics
+                            .iter()
+                            .map(|diagnostic| ModuleDiagnostic {
+                                path: path.clone(),
+                                diagnostic: diagnostic.clone(),
+                            }),
+                    );
+            }
+            expansion.catalogs.insert(module.source, catalog);
             if module.parsed.diagnostics.is_empty() {
                 pending.extend(
                     (0..module.generics.instances.len()).map(|index| (module.source, index)),
@@ -199,6 +277,17 @@ impl LoaderState<'_> {
         if let Some(diagnostic) = diagnostics.into_iter().next() {
             return Err(error(&diagnostic.message));
         }
+        for function in &mut program.functions[functions..] {
+            let mut diagnostics = Vec::new();
+            expansion.catalogs[&owner].specialized(
+                &mut module.generics,
+                function,
+                &mut diagnostics,
+            );
+            if let Some(diagnostic) = diagnostics.into_iter().next() {
+                return Err(error(&diagnostic.message));
+            }
+        }
         pending.extend((start..module.generics.instances.len()).map(|index| (owner, index)));
         let kind = if functions < program.functions.len() {
             ExportKind::Function(functions)
@@ -260,5 +349,27 @@ impl LoaderState<'_> {
                             .is_some_and(|ty| Some(ty) == canonical(&field.ty, origin))
                 })
         })
+    }
+}
+
+fn translate_argument(ty: &mut TypeExpr, visible: &impl Fn(&str) -> Option<String>) -> bool {
+    match &mut ty.kind {
+        TypeKind::Named(name) | TypeKind::ActorPid(name) => {
+            let Some(local) = visible(&name.text) else {
+                return false;
+            };
+            name.text = local;
+            true
+        }
+        TypeKind::List(inner) | TypeKind::Reply(inner) | TypeKind::Optional(inner) => {
+            translate_argument(inner, visible)
+        }
+        TypeKind::Map(key, value) => {
+            translate_argument(key, visible) && translate_argument(value, visible)
+        }
+        TypeKind::Tuple(items) => items
+            .iter_mut()
+            .all(|item| translate_argument(item, visible)),
+        TypeKind::Error | TypeKind::Unit => false,
     }
 }

@@ -176,15 +176,15 @@ actor Packed {
     }
     on generic -> int {
         let point = Point { x: 40, y: 1 }
-        let item: Boxed<int> = Boxed::<int>::Value(get_x::<Point>(point))
-        let nums = single::<int>(1)
+        let item = Boxed::Value(get_x(point))
+        let nums = single(1)
         let names = single::<str>("a")
         gc()
         let [number, .._] = nums else { return 0 }
         let [name, .._] = names else { return 0 }
         match item {
-            Boxed::<int>::Value(value) => value + number + name.len(),
-            Boxed::<int>::Empty => 0
+            Boxed::Value(value) => value + number + name.len(),
+            Boxed::Empty => 0
         }
     }
     on closure -> int {

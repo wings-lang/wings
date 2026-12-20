@@ -33,6 +33,69 @@ fn collection_callbacks_are_typed_and_cannot_escape() {
 }
 
 #[test]
+fn inferred_calls_constructors_and_patterns_share_instances() {
+    let checked = analyze(
+        r#"
+enum Boxed<T> { Value(T), Empty }
+fn single<T>(item: T) -> [T] => [item]
+fn empty<T>() -> [T] => []
+fn first<T>(items: [T], fallback: T) -> T => match items { [x, .._] => x, [] => fallback }
+fn identity<T>(item: T) -> T => item
+fn nested<T>(item: T) -> T => identity(item)
+actor Example {
+    on run(text: str) -> int {
+        let numbers = single(int::parse(text) ?? 0)
+        let other = single::<int>(1)
+        let blank: [str] = empty()
+        let missing: Boxed<int> = Boxed::Empty
+        let picked = Boxed::Value(first(numbers, nested(1)))
+        match picked { Boxed::Value(value) => value, Boxed::Empty => 0 }
+    }
+}"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    assert_eq!(
+        checked
+            .parsed
+            .program
+            .functions
+            .iter()
+            .filter(|item| item.name.text.starts_with("single$g"))
+            .count(),
+        1
+    );
+    assert_eq!(checked.parsed.program.enums.len(), 1);
+}
+
+#[test]
+fn inference_requires_unique_arguments_and_preserves_constraints() {
+    for invalid in [
+        "enum Boxed<T> { Value(T), Empty } actor Test { on run { let item = Boxed::Empty } }",
+        "fn choose<T>(a: T, b: T) -> T => a actor Test { on run { let value = choose(1, true) } }",
+        "fn empty<T>() -> [T] => [] actor Test { on run { let value = empty() } }",
+    ] {
+        let result = analyze(invalid);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|error| error.message.contains("::<T>")),
+            "{invalid}: {:?}",
+            result.diagnostics
+        );
+    }
+    let result = analyze(
+        "protocol Ident { id: int } fn key<T: Ident>(item: T) -> int => item.id actor Test { on run -> int => key(1) }",
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|error| error.message.contains("protocol"))
+    );
+}
+
+#[test]
 fn nested_instances_are_registered_before_their_containers() {
     let result = analyze(
         r#"

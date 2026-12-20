@@ -29,7 +29,7 @@ actor Propagation {
   }
 
   on describe(text: str) -> str => match width(text) {
-    Result::<int, str>::Ok(length) => length.to_str(),
-    Result::<int, str>::Err(reason) => reason
+    Result::Ok(length) => length.to_str(),
+    Result::Err(reason) => reason
   }
 }

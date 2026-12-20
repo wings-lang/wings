@@ -5,7 +5,6 @@ use wings_syntax::ast::{
     AssignTarget, BinaryOperator, Block, EnumPatternArgs, Expr, ExprKind, InterpolatedPart,
     MatchArm, MatchPattern, Name, Statement, TypeExpr, TypeKind,
 };
-use wings_syntax::parse;
 
 mod builtin_enums;
 mod builtins;
@@ -18,6 +17,7 @@ mod expr_effects;
 mod expr_enum;
 mod expr_list;
 mod expr_map;
+mod infer;
 mod init;
 mod message_nodes;
 mod model;
@@ -50,7 +50,7 @@ type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 use module_support::ModuleVisibility;
 
 pub fn analyze(text: &str) -> Analysis {
-    let parsed = parse(text);
+    let parsed = infer::parse(text);
     let counts = model::declaration_counts(&parsed.program);
     analyze_parsed(parsed, text.len(), counts.0, counts.1, counts.2)
 }
