@@ -234,12 +234,23 @@ impl Checker {
             } => {
                 self.check_named_static_call_expr(namespace, method, fields, expression.span, scope)
             }
+            ExprKind::Closure { .. } => {
+                self.error(
+                    "T005",
+                    "closures can only be passed directly to synchronous collection operations",
+                    expression.span,
+                );
+                Type::Unknown
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
                 arguments,
             } => {
                 let recv_ty = self.expression(receiver, scope);
+                if matches!(method.text.as_str(), "map" | "filter" | "fold") {
+                    return self.collection(&recv_ty, method, arguments, scope, expression.span);
+                }
                 let arg_types: Vec<Type> = arguments
                     .iter()
                     .map(|arg| self.expression(arg, scope))

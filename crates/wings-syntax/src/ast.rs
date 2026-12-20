@@ -454,6 +454,10 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    Closure {
+        parameters: Vec<Name>,
+        body: Box<Expr>,
+    },
     Propagate(Box<Expr>),
     Return(Option<Box<Expr>>),
     Break,

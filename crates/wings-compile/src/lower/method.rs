@@ -127,6 +127,9 @@ impl Lowerer<'_> {
         }
         let recv = self.expression(receiver)?;
         let recv_ty = self.instructions[recv].ty;
+        if matches!(method.text.as_str(), "map" | "filter" | "fold") {
+            return self.collection(recv, receiver, method, arguments, expression.span);
+        }
         if method.text == "$index" {
             let key = self.expression(&arguments[0])?;
             return self.lower_subscript(recv, key, expression.span);

@@ -36,13 +36,13 @@ For a `var` or `state` map, `counts[id] = next` rebinds `counts` to `counts.set(
 
 ```wings
 fn sum_positive(items: [int]) -> int {
-  let positive = |item: int| -> bool { item > 0 }
-  let sum = |acc: int, item: int| -> int { acc + item }
-  items.filter(positive).fold(0, sum)
+  items.filter(|item| item > 0).fold(0, |acc, item| acc + item)
 }
 ```
 
-`items.map(transform)` and `items.filter(predicate)` take unary local closures and produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver is evaluated once. Loops retain preemption checks and stages run separately to preserve failure and effect order.
+Inline `|item| expression` callbacks infer parameter and result types. They capture values at the call site and cannot reassign captures, escape into state or messages, or return from the enclosing function. Asynchronous replies have separate capture rules. Named, explicitly typed local closures also work.
+
+`items.map(transform)` and `items.filter(predicate)` produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver and initial value are evaluated once. Loops retain preemption checks and stages run separately to preserve failure order.
 
 `examples/collection-callbacks.wings` includes the equivalent hand-written loop. In a local Apple M3 Pro release microbenchmark, filtering 16 positive integers, adding one and summing took a median 12.11 ms per 2,000 calls across five alternating pairs, versus 6.70 ms for one loop. The pipeline builds intermediate lists. Prefer one loop when only the final result matters on a hot path.
 

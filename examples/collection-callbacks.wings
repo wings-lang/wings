@@ -1,4 +1,21 @@
 actor Collections {
+  on inline(items: [int], delta: int) -> int {
+    items.filter(|value| value > 0).map(|value| value + delta).fold(0, |total, value| total + value)
+  }
+
+  on captured -> str {
+    var prefix = "#"
+    let words = [1, 2, 3].map(|value| prefix + value.to_str())
+    prefix = "!"
+    gc()
+    words.fold(prefix, |text, word| text + word)
+  }
+
+  on weights -> int {
+    let table = #{ 1: 10, 2: 20 }
+    table.fold(0, |acc, key, value| acc + key * value)
+  }
+
   on pipeline(items: [int], delta: int) -> int {
     let positive = |value: int| -> bool { value > 0 }
     let add = |value: int| capture(delta: int) -> int { value + delta }

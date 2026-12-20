@@ -36,13 +36,13 @@ actor Visits {
 
 ```wings
 fn sum_positive(items: [int]) -> int {
-  let positive = |item: int| -> bool { item > 0 }
-  let sum = |acc: int, item: int| -> int { acc + item }
-  items.filter(positive).fold(0, sum)
+  items.filter(|item| item > 0).fold(0, |acc, item| acc + item)
 }
 ```
 
-`items.map(transform)` 和 `items.filter(predicate)` 接受一个参数的局部闭包，按输入顺序生成列表。`fold(initial, step)` 依次传入累加值和元素，映射快照则传入累加值、键和值。空集合返回初值。输入只求值一次，保留循环抢占点。各阶段独立执行，不跨阶段重排失败和副作用。
+内联闭包 `|item| expression` 自动推导参数和返回值类型，在调用处按值捕获。闭包不能修改捕获值、存入状态、通过消息传递或从外层函数返回。异步回复有独立的捕获规则。也可使用显式标注类型的具名局部闭包。
+
+`items.map(transform)` 和 `items.filter(predicate)` 按输入顺序生成列表。`fold(initial, step)` 依次传入累加值和元素，映射快照则传入累加值、键和值。空集合返回初值。输入和初值各求值一次，保留循环抢占点。各阶段独立执行，保持失败顺序。
 
 `examples/collection-callbacks.wings` 同时给出手写循环。Apple M3 Pro 本机 release 微基准中，16 个正整数过滤、加一、求和，交替测 5 对，每批 2,000 次，中位数为 12.11 ms，手写单循环为 6.70 ms。前者构造中间列表；热路径只需要最终结果时优先写单循环。
 

@@ -1,6 +1,37 @@
 use wings_sema::analyze;
 
 #[test]
+fn inline_callbacks_bind_inferred_parameters_and_reject_mutation_or_escape() {
+    let valid = analyze(
+        r#"
+fn identity<T>(item: T) -> T => item
+actor Test {
+    state amount = 2
+    on run(items: [int]) -> int {
+        let values = items.map(|amount| identity(amount)).filter(|item| item > amount)
+        values.fold(0, |acc, item| acc + item)
+    }
+}"#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+    for body in [
+        "items.map(|value| if true { amount = value; value } else { 0 })",
+        "items.map(|value| return value)",
+        "items.filter(|value| value)",
+        "items.map(|x, x| x)",
+        "items.fold(0, |total, item| true)",
+        "items.map(|value| self.tell(noop))",
+        "self.tell(noop(|value| value))",
+        "items.map(|item| item).fold(0, |x, x| x)",
+    ] {
+        let source = format!(
+            "actor Test {{ state amount = 0 on noop {{}} on run(items: [int]) {{ let ignored = {body} }} }}"
+        );
+        assert!(!analyze(&source).diagnostics.is_empty(), "{body}");
+    }
+}
+
+#[test]
 fn collection_callbacks_are_typed_and_cannot_escape() {
     let source = r#"actor Test { on sum(delta: int) -> int {
         let add = |item: int| capture(delta: int) -> int { item + delta }

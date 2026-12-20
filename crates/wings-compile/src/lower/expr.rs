@@ -249,6 +249,7 @@ impl Lowerer<'_> {
                 }
                 self.lower_enum_variant(&namespace.text, &method.text, slot_values)
             }
+            ExprKind::Closure { .. } => Err("escaping inline closure".into()),
             ExprKind::MethodCall {
                 receiver,
                 method,

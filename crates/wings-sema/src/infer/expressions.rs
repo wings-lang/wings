@@ -140,6 +140,41 @@ impl Pass<'_, '_> {
                 arguments,
             } => {
                 let ty = self.expr(receiver, scope, None);
+                if let Some((
+                    Expr {
+                        kind: Closure { parameters, body },
+                        ..
+                    },
+                    initial,
+                )) = arguments.split_last_mut()
+                {
+                    let mut inputs = Vec::new();
+                    for value in initial {
+                        inputs.push(self.expr(value, scope, None));
+                    }
+                    let seed = inputs.first().cloned().flatten();
+                    match ty.as_ref().map(|ty| &ty.kind) {
+                        Some(TypeKind::List(item)) => inputs.push(Some(*item.clone())),
+                        Some(TypeKind::Map(key, value)) => {
+                            inputs.extend([Some(*key.clone()), Some(*value.clone())])
+                        }
+                        _ => {}
+                    }
+                    let mut inner = scope.clone();
+                    for (param, input) in parameters.iter().zip(inputs) {
+                        bind(&mut inner, param, input);
+                    }
+                    let result = self.expr(body, &inner, seed.as_ref());
+                    return match method.text.as_str() {
+                        "filter" => ty,
+                        "map" => result.map(|item| TypeExpr {
+                            kind: TypeKind::List(Box::new(item)),
+                            span,
+                        }),
+                        "fold" => seed,
+                        _ => None,
+                    };
+                }
                 for arg in arguments {
                     self.expr(arg, scope, None);
                 }

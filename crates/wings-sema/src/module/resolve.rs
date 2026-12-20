@@ -271,6 +271,13 @@ impl Resolver<'_> {
 
     fn expr(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
+            ExprKind::Closure { parameters, body } => {
+                let outer = self.locals.len();
+                self.locals
+                    .extend(parameters.iter().map(|param| param.text.clone()));
+                self.expr(body);
+                self.locals.truncate(outer);
+            }
             ExprKind::Name(name) => {
                 if let Some(binding) = self.bindings.get(&name.text) {
                     if matches!(binding.id.kind, ExportKind::Const(_))

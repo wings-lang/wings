@@ -6,7 +6,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut arguments = Vec::new();
         while !self.at(TokenKind::RightParen) && !self.boundary() {
             let previous = self.cursor;
-            arguments.push(self.expression(0, true, true));
+            let argument = if self.at(TokenKind::Pipe) {
+                self.inline_closure()
+            } else {
+                let value = self.expression(0, true, true);
+                self.closure_argument(value)
+            };
+            arguments.push(argument);
             if self.cursor == previous || self.expression_nodes > 256 {
                 break;
             }
@@ -333,8 +339,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     } else if name.text == "monitor" {
                         let start = left.span.start;
                         left = self.monitor_call(left, start);
-                    } else if matches!(name.text.as_str(), "map" | "filter" | "fold") {
-                        left = self.collection_call(left, name);
                     } else {
                         let (arguments, close) = self.arguments();
                         let span = Span::new(left.span.start, close.end);

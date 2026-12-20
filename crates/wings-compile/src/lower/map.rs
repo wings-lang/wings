@@ -173,11 +173,6 @@ impl Lowerer<'_> {
     ) -> Result<(), String> {
         let (key_vty, val_vty) = self.resolve_map_span(map.span)?;
         let map_reg = self.expression(map)?;
-        let len_reg = self.push(ValueType::Int, Operation::MapLen(map_reg))?;
-        let idx_key = self.fresh_temp("for_map_idx");
-        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
-        self.bindings.insert(idx_key.clone(), zero);
-
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
         if key.text != "_" && !key.text.is_empty() {
@@ -187,10 +182,51 @@ impl Lowerer<'_> {
             shadowed.insert(value.text.clone());
         }
         collect_assigned_block(body, &mut shadowed, &mut mutated);
-        let mut carried: Vec<String> = mutated
+        let carried: Vec<String> = mutated
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
+        self.walk_map(map_reg, carried, |this, cur| {
+            let saved_key = this.bindings.get(&key.text).copied();
+            let saved_val = this.bindings.get(&value.text).copied();
+            if key.text != "_" && !key.text.is_empty() {
+                let k_reg = this.push(key_vty, Operation::MapKeyAt(map_reg, cur))?;
+                this.bindings.insert(key.text.clone(), k_reg);
+            }
+            if value.text != "_" && !value.text.is_empty() {
+                let v_reg = this.push(val_vty, Operation::MapValAt(map_reg, cur))?;
+                this.bindings.insert(value.text.clone(), v_reg);
+            }
+            this.unit_block(body)?;
+            if key.text != "_" && !key.text.is_empty() {
+                if let Some(prev) = saved_key {
+                    this.bindings.insert(key.text.clone(), prev);
+                } else {
+                    this.bindings.remove(&key.text);
+                }
+            }
+            if value.text != "_" && !value.text.is_empty() {
+                if let Some(prev) = saved_val {
+                    this.bindings.insert(value.text.clone(), prev);
+                } else {
+                    this.bindings.remove(&value.text);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn walk_map(
+        &mut self,
+        map_reg: Register,
+        mut carried: Vec<String>,
+        mut visit: impl FnMut(&mut Self, Register) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let len_reg = self.push(ValueType::Int, Operation::MapLen(map_reg))?;
+        let idx_key = self.fresh_temp("for_map_idx");
+        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        self.bindings.insert(idx_key.clone(), zero);
+
         carried.push(idx_key.clone());
         carried.sort();
 
@@ -209,32 +245,7 @@ impl Lowerer<'_> {
                 let next = this.push(ValueType::Int, Operation::Binary(Operator::Add, cur, one))?;
                 this.bindings.insert(idx_key.clone(), next);
 
-                let saved_key = this.bindings.get(&key.text).copied();
-                let saved_val = this.bindings.get(&value.text).copied();
-                if key.text != "_" && !key.text.is_empty() {
-                    let k_reg = this.push(key_vty, Operation::MapKeyAt(map_reg, cur))?;
-                    this.bindings.insert(key.text.clone(), k_reg);
-                }
-                if value.text != "_" && !value.text.is_empty() {
-                    let v_reg = this.push(val_vty, Operation::MapValAt(map_reg, cur))?;
-                    this.bindings.insert(value.text.clone(), v_reg);
-                }
-                this.unit_block(body)?;
-                if key.text != "_" && !key.text.is_empty() {
-                    if let Some(prev) = saved_key {
-                        this.bindings.insert(key.text.clone(), prev);
-                    } else {
-                        this.bindings.remove(&key.text);
-                    }
-                }
-                if value.text != "_" && !value.text.is_empty() {
-                    if let Some(prev) = saved_val {
-                        this.bindings.insert(value.text.clone(), prev);
-                    } else {
-                        this.bindings.remove(&value.text);
-                    }
-                }
-                Ok(())
+                visit(this, cur)
             },
         )?;
         self.bindings.remove(&idx_key);

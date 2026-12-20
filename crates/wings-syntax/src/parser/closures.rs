@@ -17,6 +17,68 @@ fn read(name: Name) -> Expr {
 }
 
 impl Parser<'_, '_> {
+    pub(super) fn inline_closure(&mut self) -> Expr {
+        let opening = self.bump();
+        let mut parameters = Vec::new();
+        while self.at(TokenKind::Identifier) {
+            parameters.push(self.name());
+            if !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect(TokenKind::Pipe, "expected '|' after closure parameters");
+        let body = self.expression(0, true, true);
+        Expr {
+            span: Span::new(opening.start, body.span.end),
+            kind: ExprKind::Closure {
+                parameters,
+                body: Box::new(body),
+            },
+        }
+    }
+
+    pub(super) fn closure_argument(&self, value: Expr) -> Expr {
+        let ExprKind::Name(callback) = &value.kind else {
+            return value;
+        };
+        let Some((_, lifted, captures)) = self
+            .lifted
+            .locals
+            .iter()
+            .rev()
+            .find(|(name, ..)| *name == callback.text)
+        else {
+            return value;
+        };
+        let Some(function) = self
+            .lifted
+            .functions
+            .iter()
+            .find(|function| function.name.text == *lifted)
+        else {
+            return value;
+        };
+        let parameters: Vec<_> = (0..function.parameters.len().saturating_sub(captures.len()))
+            .map(|index| Name {
+                text: format!("$arg{index}_{}", callback.span.start),
+                span: callback.span,
+            })
+            .collect();
+        let arguments = parameters.iter().cloned().map(read).collect();
+        let body = Expr {
+            span: callback.span,
+            kind: self.local_call(callback.clone(), arguments),
+        };
+        Expr {
+            span: value.span,
+            kind: ExprKind::Closure {
+                parameters,
+                body: Box::new(body),
+            },
+        }
+    }
+
     fn pipe_parameters(&mut self) -> Vec<Parameter> {
         self.bump();
         let mut parameters = Vec::new();
