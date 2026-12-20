@@ -59,6 +59,9 @@ pub const DEFAULT_HEAP_RECORDS: usize = 64;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod direct_inline_effect_tests;
+
 pub use allocator::{
     NativeAllocatorStats, WingsAllocator, allocator_usable_size, global_allocator_stats,
 };

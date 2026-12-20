@@ -8,8 +8,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::module_image::LoadedCodeImage;
-pub(crate) use entries::HandlerFastMeta;
-use entries::{DirectHandlerMeta, optional_entry_symbol, required_entry_symbol};
+pub(crate) use entries::{DirectHandlerMeta, HandlerFastMeta};
+use entries::{optional_entry_symbol, required_entry_symbol};
 use wings_abi::{DirectScalarEntry, ScalarEntry};
 use wings_artifact::{
     BundleManifest, DIRECT_META_SYMBOL, Handler, INITIALIZER_SYMBOL, MAX_LIBRARY_BYTES, Manifest,
