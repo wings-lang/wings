@@ -918,9 +918,7 @@ fn completion_lists_each_registered_signature_once() {
         text.find("len").unwrap(),
     );
     for entry in wings_sema::stdlib::BUILTINS {
-        let results = if entry.receiver == wings_sema::stdlib::Kind::Json
-            && !matches!(entry.lowering, wings_sema::stdlib::Lowering::Static(_))
-        {
+        let results = if entry.receiver == wings_sema::stdlib::Kind::Json && !entry.is_static {
             &json_methods
         } else {
             &completion

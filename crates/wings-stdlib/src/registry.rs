@@ -37,6 +37,7 @@ impl Display for Kind {
 
 #[derive(Debug)]
 pub struct Builtin {
+    pub is_static: bool,
     pub receiver: Kind,
     pub name: &'static str,
     pub parameters: &'static [Kind],
@@ -47,7 +48,7 @@ pub struct Builtin {
 
 impl Builtin {
     pub fn label(&self) -> String {
-        if matches!(self.lowering, Lowering::Static(_)) {
+        if self.is_static {
             format!("{}::{}", self.receiver, self.name)
         } else {
             self.name.to_owned()
@@ -57,7 +58,7 @@ impl Builtin {
 
 impl Display for Builtin {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if matches!(self.lowering, Lowering::Static(_)) {
+        if self.is_static {
             write!(formatter, "{}(", self.label())?;
         } else {
             write!(formatter, "{}.{}(", self.receiver, self.name)?;
@@ -82,7 +83,10 @@ pub enum Lowering {
 use Kind::*;
 
 macro_rules! builtins {
-    ($($group:ident { $($op:ident $(= $id:literal)?, $receiver:ident, $name:literal, [$($arg:expr),*], $result:expr, $summary:literal;)* })*) => {
+    (@static Static) => { true };
+    (@static Runtime static) => { true };
+    (@static $group:ident) => { false };
+    ($($group:ident { $($op:ident $(= $id:literal)?, $receiver:ident $($style:ident)?, $name:literal, [$($arg:expr),*], $result:expr, $summary:literal;)* })*) => {
         $(
             #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
             #[repr(u32)]
@@ -98,6 +102,7 @@ macro_rules! builtins {
         }
         pub static BUILTINS: &[Builtin] = &[
             $($(Builtin {
+                is_static: builtins!(@static $group $($style)?),
                 receiver: $receiver,
                 name: $name,
                 parameters: &[$($arg),*],
@@ -165,22 +170,28 @@ builtins! {
         Split = 2, Str, "split", [Str], Items(&Str), "Split at a nonempty separator, preserving empty fields (up to 1024 fields).";
         Replace = 3, Str, "replace", [Str, Str], Str, "Replace non-overlapping matches of a nonempty substring from left to right.";
         Lowercase = 4, Str, "to_lowercase", [], Str, "Lowercase each Unicode scalar without locale or context rules.";
+        ParseInt = 5, Int static, "parse", [Str], Optional(&Int), "Parse a signed decimal integer of at most 1024 bytes or return null.";
+        ParseFloat = 6, Float static, "parse", [Str], Optional(&Float), "Parse a finite decimal float of at most 1024 bytes or return null.";
+        IntAbs = 7, Int, "abs", [], Int, "Return the absolute value; fail on integer overflow.";
+        IntMin = 8, Int, "min", [Int], Int, "Return the smaller integer.";
+        IntMax = 9, Int, "max", [Int], Int, "Return the larger integer.";
+        IntClamp = 10, Int, "clamp", [Int, Int], Int, "Clamp to inclusive bounds; fail if the lower bound exceeds the upper bound.";
+        FloatAbs = 11, Float, "abs", [], Float, "Return the absolute value of a finite number.";
+        FloatMin = 12, Float, "min", [Float], Float, "Return the smaller of two finite numbers.";
+        FloatMax = 13, Float, "max", [Float], Float, "Return the larger of two finite numbers.";
+        FloatClamp = 14, Float, "clamp", [Float, Float], Float, "Clamp finite numbers to inclusive bounds; fail on reversed bounds.";
     }
 }
 
 pub fn method(receiver: Kind, name: &str) -> Option<&'static Builtin> {
-    BUILTINS.iter().find(|entry| {
-        entry.receiver == receiver
-            && entry.name == name
-            && !matches!(entry.lowering, Lowering::Static(_))
-    })
+    BUILTINS
+        .iter()
+        .find(|entry| entry.receiver == receiver && entry.name == name && !entry.is_static)
 }
 
 pub fn constructor(namespace: &str, name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|entry| {
-        entry.name == name
-            && matches!(entry.lowering, Lowering::Static(_))
-            && entry.receiver.to_string() == namespace
+        entry.name == name && entry.is_static && entry.receiver.to_string() == namespace
     })
 }
 
@@ -195,14 +206,19 @@ mod tests {
         for entry in BUILTINS {
             assert!(names.insert((entry.receiver, entry.label())), "{entry}");
             assert!(!entry.summary.is_empty());
-            let resolved = match entry.lowering {
-                Lowering::Static(_) => constructor(&entry.receiver.to_string(), entry.name),
-                Lowering::Method(_) => method(entry.receiver, entry.name),
-                Lowering::Runtime(function) => {
-                    assert_eq!(Runtime::from_id(function as u32), Some(function));
-                    assert!(entry.parameters.len() <= 2);
-                    method(entry.receiver, entry.name)
-                }
+            if let Lowering::Runtime(function) = entry.lowering {
+                assert_eq!(Runtime::from_id(function as u32), Some(function));
+                assert!(
+                    entry.parameters.len()
+                        + usize::from(!entry.is_static)
+                        + usize::from(matches!(entry.result, Optional(_)))
+                        <= 3
+                );
+            }
+            let resolved = if entry.is_static {
+                constructor(&entry.receiver.to_string(), entry.name)
+            } else {
+                method(entry.receiver, entry.name)
             };
             assert_eq!(resolved.unwrap().lowering, entry.lowering);
         }

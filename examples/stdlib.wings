@@ -9,4 +9,9 @@ actor Standard {
   }
   on edit(text: str, old: str, replacement: str) -> str => text.replace(old, replacement)
   on lower(text: str) -> str => text.to_lowercase()
+  on integer(text: str) -> str => (int::parse(text) ?? 0).to_str()
+  on decimal(text: str) -> str => (float::parse(text) ?? 0.0).to_str()
+  on bounded(text: str) -> int => (int::parse(text) ?? 0).abs().min(100).max(1).clamp(2, 10)
+  on ratio(text: str) -> str => (float::parse(text) ?? 0.0).abs().min(10.0).max(0.1).clamp(0.2, 0.9).to_str()
+  on limit(value: int, low: int, high: int) -> int => value.clamp(low, high)
 }

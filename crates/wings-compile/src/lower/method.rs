@@ -61,11 +61,21 @@ impl Lowerer<'_> {
         }
         let entry =
             stdlib::constructor(&namespace.text, &method.text).ok_or("unsupported static call")?;
-        let Lowering::Static(operation) = entry.lowering else {
-            return Err("expected a static function".into());
-        };
         let args = self.builtin_args(entry, arguments)?;
         let result = self.builtin_result(entry.result, method.span)?;
+        let operation = match entry.lowering {
+            Lowering::Runtime(function) => {
+                return self.push(
+                    result,
+                    Operation::Stdlib {
+                        function,
+                        arguments: args,
+                    },
+                );
+            }
+            Lowering::Static(operation) => operation,
+            Lowering::Method(_) => return Err("expected a static function".into()),
+        };
         let operation = match operation {
             Static::BytesFill => Operation::FillBytes(args[0], args[1]),
             Static::JsonParse => Operation::JsonParse {

@@ -204,8 +204,10 @@ pub(super) fn pure_operation_valid(
             arguments,
         } => wings_stdlib::BUILTINS.iter().any(|entry| {
             entry.lowering == wings_stdlib::Lowering::Runtime(function)
-                && arguments.len() == entry.parameters.len() + 1
-                && std::iter::once(entry.receiver)
+                && arguments.len() == entry.parameters.len() + usize::from(!entry.is_static)
+                && (!entry.is_static)
+                    .then_some(entry.receiver)
+                    .into_iter()
                     .chain(entry.parameters.iter().copied())
                     .zip(&arguments)
                     .all(|(kind, register)| {
@@ -387,11 +389,53 @@ pub(super) fn pure_operation_valid(
     })
 }
 
+pub(super) fn validate_builtin_layout(
+    program: &Program,
+    instruction: &Instruction,
+) -> Result<(), String> {
+    match &instruction.operation {
+        Operation::Stdlib {
+            function:
+                operation @ (wings_stdlib::Runtime::ParseInt | wings_stdlib::Runtime::ParseFloat),
+            ..
+        } => {
+            let expected = if *operation == wings_stdlib::Runtime::ParseInt {
+                ValueType::Int
+            } else {
+                ValueType::Float
+            };
+            let ValueType::RecordRef(schema) = instruction.ty else {
+                return Err("expected nullable number".into());
+            };
+            let fields = &program.records[usize::from(schema)].fields;
+            if !matches!(fields.as_slice(), [(_, ValueType::Bool), (_, inner)] if *inner == expected)
+            {
+                return Err("invalid nullable number layout".into());
+            }
+        }
+        Operation::Stdlib {
+            function: wings_stdlib::Runtime::Split,
+            ..
+        }
+        | Operation::JsonKeys(_) => {
+            if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef))
+            {
+                return Err("expected a list of strings".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn builtin_type(kind: wings_stdlib::Kind, ty: ValueType) -> bool {
     use wings_stdlib::Kind;
     matches!(
         (kind, ty),
         (Kind::Str, ValueType::StringRef)
+            | (Kind::Int, ValueType::Int)
+            | (Kind::Float, ValueType::Float)
+            | (Kind::Optional(_), ValueType::RecordRef(_))
             | (Kind::Bool, ValueType::Bool)
             | (Kind::Items(&Kind::Str), ValueType::TypedListRef(_))
     )

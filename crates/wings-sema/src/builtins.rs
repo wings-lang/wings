@@ -49,7 +49,7 @@ impl Checker {
         let (mut container, receiver_span) = receiver.unwrap_or((&Type::Unit, span));
         if arguments.len() != entry.parameters.len() {
             let expected = entry.parameters.len();
-            let description = if matches!(entry.lowering, Lowering::Static(_)) {
+            let description = if entry.is_static {
                 let noun = if expected == 1 {
                     "argument"
                 } else {

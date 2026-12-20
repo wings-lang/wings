@@ -1,5 +1,5 @@
 use super::*;
-use wings_sema::stdlib::{BUILTINS, Kind, Lowering};
+use wings_sema::stdlib::{BUILTINS, Kind};
 
 pub(super) fn complete(document: &Document, offset: usize, labels: &mut HashMap<String, Value>) {
     let before = document.source.text()[..offset]
@@ -19,7 +19,7 @@ pub(super) fn complete(document: &Document, offset: usize, labels: &mut HashMap<
                 .receiver_kind(prefix.len().checked_sub(1)?)
         });
     for entry in BUILTINS {
-        let constructor = matches!(entry.lowering, Lowering::Static(_));
+        let constructor = entry.is_static;
         if receiver.is_some() {
             if constructor || resolved.is_some_and(|kind| kind != entry.receiver) {
                 continue;

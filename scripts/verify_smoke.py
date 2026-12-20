@@ -339,7 +339,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                      ("fields", ["界ab界界c界", "界"], {"string": "[][ab][][c][]"}),
                      ("fields", ["", ","], {"string": "[]"}),
                      ("edit", ["aaaaa", "aa", "界"], {"string": "界界a"}),
-                     ("lower", ["İßΣ"], {"string": "i\u0307ßσ"})])
+                     ("lower", ["İßΣ"], {"string": "i\u0307ßσ"}),
+                     ("integer", ["-9223372036854775808"], {"string": "-9223372036854775808"}),
+                     ("integer", ["9223372036854775808"], {"string": "0"}),
+                     ("decimal", ["+2.5e-1"], {"string": "0.25"}),
+                     ("bounded", ["-12"], 10), ("limit", [0, 4, 4], 4),
+                     ("ratio", ["NaN"], {"string": "0.2"}), ("ratio", ["-0.45"], {"string": "0.45"})])
     invalid = parent / "invalid-trim.wings"
     invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
     if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:

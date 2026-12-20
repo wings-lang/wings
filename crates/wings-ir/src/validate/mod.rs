@@ -44,15 +44,8 @@ impl Program {
                     return Err("invalid named record type index".into());
                 }
                 match &instruction.operation {
-                    Operation::Stdlib {
-                        function: wings_stdlib::Runtime::Split,
-                        ..
-                    }
-                    | Operation::JsonKeys(_) => {
-                        if !matches!(instruction.ty, ValueType::TypedListRef(index) if self.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef))
-                        {
-                            return Err("expected a list of strings".into());
-                        }
+                    Operation::Stdlib { .. } | Operation::JsonKeys(_) => {
+                        pure_ops::validate_builtin_layout(self, instruction)?
                     }
                     Operation::RecordNew { schema, arguments } => {
                         let record = self

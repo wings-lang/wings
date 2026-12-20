@@ -1,5 +1,5 @@
 use super::*;
-use wings_sema::stdlib::{BUILTINS, Kind, Lowering};
+use wings_sema::stdlib::{BUILTINS, Kind};
 
 fn sample(kind: Kind) -> &'static str {
     match kind {
@@ -19,9 +19,10 @@ fn sample(kind: Kind) -> &'static str {
 #[test]
 fn registered_calls_have_checked_lowerings() {
     for entry in BUILTINS {
-        let callee = match entry.lowering {
-            Lowering::Static(_) => entry.label(),
-            _ => format!("{}.{}", sample(entry.receiver), entry.name),
+        let callee = if entry.is_static {
+            entry.label()
+        } else {
+            format!("{}.{}", sample(entry.receiver), entry.name)
         };
         let arguments = entry
             .parameters

@@ -1,3 +1,4 @@
+pub mod number;
 mod registry;
 pub mod search;
 pub mod text;

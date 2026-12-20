@@ -187,6 +187,55 @@ pub(super) unsafe fn call(
     function: Runtime,
     arguments: [i64; 3],
 ) -> Result<u64, u32> {
+    use wings_stdlib::number;
+    match function {
+        Runtime::IntAbs | Runtime::IntMin | Runtime::IntMax | Runtime::IntClamp => {
+            number::integer(function, arguments)
+                .map(|value| value as u64)
+                .ok_or(wings_abi::STATUS_OVERFLOW)
+        }
+        Runtime::FloatAbs | Runtime::FloatMin | Runtime::FloatMax | Runtime::FloatClamp => {
+            number::float(function, arguments.map(|word| f64::from_bits(word as u64)))
+                .map(f64::to_bits)
+                .ok_or(wings_abi::STATUS_OVERFLOW)
+        }
+        Runtime::ParseInt | Runtime::ParseFloat => {
+            runtime_checkpoint(context, true)?;
+            let heap = unsafe { heap_ref(context.heap_data.cast()) };
+            let input = Input::load(heap, arguments[0])?.bytes(heap)?;
+            let schema = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_ROOT)?;
+            let layout = heap
+                .named_layouts()
+                .get(schema)
+                .ok_or(STATUS_INVALID_ROOT)?;
+            let number = match (function, layout.types[1]) {
+                (Runtime::ParseInt, wings_abi::ValueType::Int) => number::parse_integer(input),
+                (Runtime::ParseFloat, wings_abi::ValueType::Float) => {
+                    number::parse_float(input).map(|value| value.to_bits() as i64)
+                }
+                _ => return Err(STATUS_INVALID_ROOT),
+            };
+            unsafe {
+                super::json_ops::write_opt(
+                    context,
+                    arguments[2],
+                    number.map(super::json_ops::OptPayload::Scalar),
+                )
+            }
+        }
+        Runtime::Trim
+        | Runtime::Contains
+        | Runtime::Lowercase
+        | Runtime::Split
+        | Runtime::Replace => unsafe { text_call(context, function, arguments) },
+    }
+}
+
+unsafe fn text_call(
+    context: &mut ScalarContext,
+    function: Runtime,
+    arguments: [i64; 3],
+) -> Result<u64, u32> {
     let pointer = context.heap_data.cast();
     let source = Input::load(unsafe { heap_ref(pointer) }, arguments[0])?;
     match function {
@@ -215,5 +264,6 @@ pub(super) unsafe fn call(
             let replacement = Input::load(unsafe { heap_ref(pointer) }, arguments[2])?;
             replace(context, source, pattern, replacement)
         }
+        _ => Err(STATUS_INVALID_CONTROL),
     }
 }

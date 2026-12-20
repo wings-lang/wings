@@ -73,7 +73,7 @@ unsafe fn write_json(context: &mut ScalarContext, bytes: &[u8]) -> Result<u64, u
 
 /// Allocates the `$Opt$T` result record for a nullable accessor. `payload` is
 /// the decoded payload when present; absent results write the type's default.
-unsafe fn write_opt(
+pub(super) unsafe fn write_opt(
     context: &mut ScalarContext,
     schema: i64,
     payload: Option<OptPayload>,
@@ -155,7 +155,7 @@ unsafe fn write_opt(
     result
 }
 
-enum OptPayload<'a> {
+pub(super) enum OptPayload<'a> {
     Scalar(i64),
     Text(&'a [u8]),
 }
