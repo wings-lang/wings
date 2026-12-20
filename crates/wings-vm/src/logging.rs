@@ -60,6 +60,32 @@ impl AsyncHostCapability for LogCapability {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CancellationToken, ResourceAccount};
+    use std::time::{Duration, Instant};
+
+    fn new_account(bytes: u64) -> ResourceAccount {
+        let limits = Resources {
+            bytes,
+            ..Resources::default()
+        };
+        ResourceAccount::vm(limits)
+            .tenant(limits)
+            .unwrap()
+            .process(limits)
+            .unwrap()
+    }
+
+    fn context<'a>(
+        account: &'a ResourceAccount,
+        token: &'a CancellationToken,
+    ) -> HostcallContext<'a> {
+        HostcallContext {
+            account,
+            cancellation: token,
+            deadline: Instant::now() + Duration::from_secs(5),
+            max_response_bytes: 1024,
+        }
+    }
 
     #[test]
     fn logs_require_one_bounded_json_object() {
@@ -73,5 +99,67 @@ mod tests {
             validate((limit + " ").as_bytes()),
             Err(HostcallError::PayloadTooLarge)
         );
+    }
+
+    #[test]
+    fn log_capability_executes_a_bounded_json_object() {
+        assert_eq!(LogCapability.name(), LOG_CAPABILITY);
+        let account = new_account(1 << 20);
+        let token = CancellationToken::default();
+        let ctx = context(&account, &token);
+        let reply = LogCapability
+            .execute(&ctx, br#"{"message":"hello"}"#)
+            .unwrap();
+        assert!(reply.as_slice().is_empty());
+        drop(reply);
+        assert_eq!(account.used(), Resources::default());
+    }
+
+    #[test]
+    fn log_capability_rejects_oversize_invalid_and_exhausted_payloads() {
+        let account = new_account(1 << 20);
+        let token = CancellationToken::default();
+        let ctx = context(&account, &token);
+        assert_eq!(
+            LogCapability
+                .execute(&ctx, &vec![b' '; MAX_LOG_BYTES + 1])
+                .err(),
+            Some(HostcallError::PayloadTooLarge)
+        );
+        assert!(matches!(
+            LogCapability.execute(&ctx, b"null"),
+            Err(HostcallError::ExecutionFailed(_))
+        ));
+        let tiny = new_account(1);
+        let ctx = context(&tiny, &token);
+        assert!(matches!(
+            LogCapability.execute(&ctx, br#"{"ok":true}"#),
+            Err(HostcallError::ResourceExhausted(_))
+        ));
+        assert_eq!(account.used(), Resources::default());
+    }
+
+    #[test]
+    fn log_capability_honours_cancellation_and_deadline() {
+        let account = new_account(1 << 20);
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        let ctx = context(&account, &cancelled);
+        assert_eq!(
+            LogCapability.execute(&ctx, b"{}").err(),
+            Some(HostcallError::Cancelled)
+        );
+        let token = CancellationToken::default();
+        let expired = HostcallContext {
+            account: &account,
+            cancellation: &token,
+            deadline: Instant::now() - Duration::from_secs(1),
+            max_response_bytes: 1024,
+        };
+        assert_eq!(
+            LogCapability.execute(&expired, b"{}").err(),
+            Some(HostcallError::Timeout)
+        );
+        assert_eq!(account.used(), Resources::default());
     }
 }

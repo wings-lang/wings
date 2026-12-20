@@ -568,3 +568,6 @@ impl WorkerRunQueue {
         (removed, requeued)
     }
 }
+
+#[cfg(test)]
+mod tests;
