@@ -27,3 +27,6 @@ corosensei = { version = "=0.3.3", default-features = false, features = ["defaul
 libc = "0.2"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned"] }
+
+[dev-dependencies]
+object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned", "write_core", "write_std"] }

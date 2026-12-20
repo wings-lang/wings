@@ -267,7 +267,7 @@ pub(super) fn apply_relocation(
 
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
-fn apply_aarch64_macho(
+pub(super) fn apply_aarch64_macho(
     patch_ptr: *mut u8,
     patch_addr: usize,
     target_addr: usize,
@@ -323,7 +323,7 @@ fn apply_aarch64_macho(
 }
 
 #[cfg(target_arch = "aarch64")]
-fn apply_aarch64_elf(
+pub(super) fn apply_aarch64_elf(
     patch_ptr: *mut u8,
     patch_addr: usize,
     target_addr: usize,
@@ -380,7 +380,7 @@ fn apply_aarch64_elf(
 }
 
 #[cfg(target_arch = "aarch64")]
-fn patch_aarch64_branch26(
+pub(super) fn patch_aarch64_branch26(
     patch_ptr: *mut u8,
     patch_addr: usize,
     target_addr: usize,
@@ -399,7 +399,7 @@ fn patch_aarch64_branch26(
 }
 
 #[cfg(target_arch = "aarch64")]
-fn patch_aarch64_adrp(
+pub(super) fn patch_aarch64_adrp(
     patch_ptr: *mut u8,
     patch_addr: usize,
     target_addr: usize,
@@ -421,7 +421,7 @@ fn patch_aarch64_adrp(
 }
 
 #[cfg(target_arch = "aarch64")]
-fn patch_aarch64_pageoff12(
+pub(super) fn patch_aarch64_pageoff12(
     patch_ptr: *mut u8,
     target_addr: usize,
     addend: i64,
