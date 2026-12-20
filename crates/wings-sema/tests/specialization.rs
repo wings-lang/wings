@@ -133,6 +133,35 @@ actor Example {
 }
 
 #[test]
+fn nullable_propagation_is_separate_from_result_and_reply() {
+    let valid = analyze(
+        r#"
+fn number(value: str?) -> int? => (value?).len()
+fn optional_pid(value: pid?) -> pid? => value?
+fn optional_request(value: req?) -> req? => value?
+fn other(value: req?) -> int? { let id = value?; 1 }
+actor Example { on run(value: str) -> str? => (int::parse(value)?).to_str() }
+"#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+    for invalid in [
+        "fn run(value: int?) -> int => value?",
+        "fn run(value: int?) -> Result<int, str> => Result::Ok(value?)",
+        "fn run(value: Result<int, str>) -> int? => value?",
+        "fn run(value: Reply<int>) -> int? => value?",
+        "fn run(value: int) -> int? => value?",
+    ] {
+        assert!(
+            analyze(invalid)
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("nullable")),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn invalid_specializations_are_rejected() {
     for (source, message) in [
         ("fn bad(x: int) -> int => x?", "requires a Result"),

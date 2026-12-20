@@ -27,6 +27,24 @@ impl Lowerer<'_> {
 
     pub(super) fn propagate(&mut self, value: Register) -> Result<Register, String> {
         let target = self.return_reply_ty.ok_or("missing propagation target")?;
+        if self.opt_inner_type(target).is_some()
+            || matches!(target, ValueType::Pid | ValueType::RequestId)
+        {
+            let present = self.lower_opt_is_present(value)?;
+            return self.lower_branch_with(
+                present,
+                &[],
+                |lower| lower.lower_opt_unwrap(value),
+                |lower| {
+                    let absent = if target == lower.instructions[value].ty {
+                        value
+                    } else {
+                        lower.default_value_for(target)?
+                    };
+                    lower.normal_return(absent)
+                },
+            );
+        }
         let ValueType::RecordRef(source) = self.instructions[value].ty else {
             return Err("expected a Result operand".into());
         };

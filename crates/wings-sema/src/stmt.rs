@@ -26,6 +26,21 @@ impl Checker {
             );
             return Type::Unknown;
         }
+        if let Type::Optional(inner) = operand {
+            if matches!(self.current_return_type, Some(Type::Optional(_))) {
+                return inner.as_ref().clone();
+            }
+            self.error("T005", "'?' on T? requires a nullable return type", span);
+            return Type::Unknown;
+        }
+        if matches!(self.current_return_type, Some(Type::Optional(_))) {
+            self.error(
+                "T005",
+                "'?' requires a nullable operand in a nullable return context",
+                span,
+            );
+            return Type::Unknown;
+        }
         let Some((_, expected)) = self
             .current_return_type
             .as_ref()

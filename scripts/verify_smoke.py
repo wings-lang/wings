@@ -349,7 +349,9 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                           ("describe", ["invalid"], {"string": "invalid number"}),
                           ("check", ["bad"], {"$tag": 1, "$p0": False, "$p1": {"string": "invalid number"}}),
                           ("count", [], 1), ("check", ["12"], {"$tag": 0, "$p0": True, "$p1": {"string": ""}}),
-                          ("count", [], 12)])
+                          ("count", [], 12),
+                          ("optional", ["invalid"], {"$present": False, "$value": 0}), ("count", [], 13),
+                          ("optional", ["42"], {"$present": True, "$value": 5}), ("count", [], 24)])
     invalid = parent / "invalid-trim.wings"
     invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
     if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:

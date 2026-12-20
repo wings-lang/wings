@@ -39,7 +39,10 @@ fn check(value: int) -> Result<int, str> {
   if value < 0 { Result::Err("negative") } else { Result::Ok(value) }
 }
 fn describe(value: int) -> Result<str, str> => Result::Ok((check(value)?).to_str())
+fn parse_label(text: str) -> str? => "id=" + (int::parse(text)?).to_str()
 ```
+
+In a function or request handler returning `U?`, `value?` unwraps `T?` or returns `null` normally. It commits prior state updates and skips the rest of the body. `Result`, nullable values and `Reply` cannot propagate into each other. Parenthesize `(value?).method()` to propagate before calling a method; `value?.method()` is an optional chain.
 
 `?` evaluates a `Result<T, E>` once. It extracts the `Ok` value of type `T` or returns `Err` from a function or request handler returning `Result<U, E>`. The success types may differ; the error types must match exactly, without optional wrapping. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
 

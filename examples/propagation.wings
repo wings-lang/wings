@@ -7,6 +7,8 @@ fn label(text: str) -> Result<str, str> => Result::Ok("id=" + (number(text)?).to
 
 fn width(text: str) -> Result<int, str> => Result::Ok((label(text)?).len())
 
+fn optional_label(text: str) -> str? => "id=" + (int::parse(text)?).to_str()
+
 actor Propagation {
   state calls = 0
 
@@ -18,6 +20,13 @@ actor Propagation {
   }
 
   on count -> int => calls
+
+  on optional(text: str) -> int? {
+    calls += 1
+    let value = optional_label(text)?
+    calls += 10
+    value.len()
+  }
 
   on describe(text: str) -> str => match width(text) {
     Result::<int, str>::Ok(length) => length.to_str(),
