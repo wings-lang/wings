@@ -1,0 +1,26 @@
+fn number(text: str) -> Result<int, str> {
+  if let value = int::parse(text) { return Result::Ok(value) }
+  Result::Err("invalid number")
+}
+
+fn label(text: str) -> Result<str, str> => Result::Ok("id=" + (number(text)?).to_str())
+
+fn width(text: str) -> Result<int, str> => Result::Ok((label(text)?).len())
+
+actor Propagation {
+  state calls = 0
+
+  on check(text: str) -> Result<bool, str> {
+    calls += 1
+    let length = width(text)?
+    calls += 10
+    Result::Ok(length > 4)
+  }
+
+  on count -> int => calls
+
+  on describe(text: str) -> str => match width(text) {
+    Result::<int, str>::Ok(length) => length.to_str(),
+    Result::<int, str>::Err(reason) => reason
+  }
+}

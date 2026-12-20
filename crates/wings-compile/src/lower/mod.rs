@@ -25,6 +25,7 @@ mod indexed;
 mod map;
 mod match_ops;
 mod method;
+mod propagate;
 mod reachability;
 #[cfg(test)]
 mod signatures;

@@ -294,7 +294,7 @@ pub(super) fn collect_assigned_expr(
                 collect_assigned_expr(right, shadowed, out);
             }
         }
-        ExprKind::Return(Some(value)) => {
+        ExprKind::Propagate(value) | ExprKind::Return(Some(value)) => {
             collect_assigned_expr(value, shadowed, out);
         }
         _ => {}

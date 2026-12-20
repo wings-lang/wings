@@ -108,6 +108,31 @@ actor Check {
 }
 
 #[test]
+fn result_propagation_checks_the_error_type_exactly() {
+    let source = r#"
+fn parse(value: int) -> Result<int, str> => Result::Ok(value)
+fn render(value: int) -> Result<str, str> => Result::Ok((parse(value)?).to_str())
+actor Example {
+    state calls = 0
+    on run(value: int) -> Result<bool, str> {
+        calls += 1
+        Result::Ok((render(value)?).is_empty())
+    }
+}"#;
+    let checked = analyze(source);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    for error in ["int", "str?"] {
+        let invalid = source.replace("Result<bool, str>", &format!("Result<bool, {error}>"));
+        assert!(
+            analyze(&invalid)
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("identical error types"))
+        );
+    }
+}
+
+#[test]
 fn invalid_specializations_are_rejected() {
     for (source, message) in [
         ("fn bad(x: int) -> int => x?", "requires a Result"),

@@ -428,6 +428,7 @@ impl Resolver<'_> {
             | ExprKind::Monitor { target: value, .. }
             | ExprKind::Not(value)
             | ExprKind::Negate(value)
+            | ExprKind::Propagate(value)
             | ExprKind::Return(Some(value)) => self.expr(value),
             ExprKind::Integer(_)
             | ExprKind::Float(_)

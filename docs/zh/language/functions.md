@@ -38,10 +38,10 @@ fn wrap(job: Job) -> Boxed<int> => Boxed::<int>::Value(get_id::<Job>(job))
 fn check(value: int) -> Result<int, str> {
   if value < 0 { Result::Err("negative") } else { Result::Ok(value) }
 }
-fn increment(value: int) -> Result<int, str> => Result::Ok(check(value)? + 1)
+fn describe(value: int) -> Result<str, str> => Result::Ok((check(value)?).to_str())
 ```
 
-`?` 只对操作数求值一次。遇到 `Ok` 取出值，遇到 `Err` 则从返回类型相同的函数或请求处理器提前返回。和 `fail` 不同，这是正常返回，会提交 Actor 状态。两种情况下，已发出的副作用都保留。没有对应返回类型时，显式写 `Result::<int, str>::Ok(value)`。
+`?` 只对 `Result<T, E>` 求值一次。遇到 `Ok` 取出类型为 `T` 的值，遇到 `Err` 则从返回 `Result<U, E>` 的函数或请求处理器提前返回。成功类型可以不同，错误类型必须完全相同，不隐式包装成可空值。和 `fail` 不同，这是正常返回，会提交 Actor 状态。两种情况下，已发出的副作用都保留。没有对应返回类型时，显式写 `Result::<int, str>::Ok(value)`。
 
 ## 局部闭包
 

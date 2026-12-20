@@ -404,6 +404,10 @@ impl Lowerer<'_> {
                 let scrut = self.expression(scrutinee)?;
                 self.lower_match_arms(scrut, arms, expected_opt)
             }
+            ExprKind::Propagate(value) => {
+                let operand = self.expression(value)?;
+                self.propagate(operand)
+            }
             ExprKind::Return(value) => {
                 let reply_ty = self
                     .return_reply_ty
@@ -415,16 +419,7 @@ impl Lowerer<'_> {
                     }
                     None => self.push(ValueType::Unit, Operation::Constant(0))?,
                 };
-                let state_reg = self.build_current_state()?;
-                let reg = self.push(
-                    ValueType::Unit,
-                    Operation::Return {
-                        state: state_reg,
-                        reply: reply_reg,
-                    },
-                )?;
-                self.diverging.insert(reg);
-                Ok(reg)
+                self.normal_return(reply_reg)
             }
             ExprKind::Break => {
                 let values = self.collect_loop_jump_values()?;

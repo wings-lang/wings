@@ -450,6 +450,10 @@ impl Checker {
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match(scrutinee, arms, expression.span, scope)
             }
+            ExprKind::Propagate(value) => {
+                let operand = self.expression(value, scope);
+                self.check_propagation(&operand, expression.span)
+            }
             ExprKind::Return(value) => {
                 self.check_return_expr(value.as_deref(), expression.span, scope)
             }

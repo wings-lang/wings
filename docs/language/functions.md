@@ -38,10 +38,10 @@ The compiler shares instances by template origin and concrete types, including a
 fn check(value: int) -> Result<int, str> {
   if value < 0 { Result::Err("negative") } else { Result::Ok(value) }
 }
-fn increment(value: int) -> Result<int, str> => Result::Ok(check(value)? + 1)
+fn describe(value: int) -> Result<str, str> => Result::Ok((check(value)?).to_str())
 ```
 
-`?` evaluates its operand once. It extracts `Ok` or returns `Err` from the enclosing function or request handler with the same `Result<T, E>` type. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
+`?` evaluates a `Result<T, E>` once. It extracts the `Ok` value of type `T` or returns `Err` from a function or request handler returning `Result<U, E>`. The success types may differ; the error types must match exactly, without optional wrapping. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
 
 ## Local closures
 
