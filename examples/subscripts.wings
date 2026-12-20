@@ -1,0 +1,22 @@
+struct User { name: str }
+
+actor Subscripts {
+  on lookup(id: int) -> str {
+    let users = #{ 7: User { name: "Ada" } }
+    users[id]?.name ?? "guest"
+  }
+
+  on number(items: [int], index: int) -> int => items[index] ?? -1
+
+  on word(index: int) -> str {
+    let words = "甲,乙,丙".split(",")
+    gc()
+    words[index] ?? "missing"
+  }
+
+  on price(text: str, index: int) -> int {
+    let doc = json::parse(text) else { return -3 }
+    let prices = doc["prices"] else { return -2 }
+    prices[index]?.as_int() ?? -1
+  }
+}

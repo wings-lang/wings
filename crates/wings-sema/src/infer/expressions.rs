@@ -143,6 +143,22 @@ impl Pass<'_, '_> {
                 for arg in arguments {
                     self.expr(arg, scope, None);
                 }
+                if method.text == "$index" {
+                    let inner = match ty?.kind {
+                        TypeKind::List(item) | TypeKind::Map(_, item) => item,
+                        TypeKind::Named(name) if name.text == "json" => {
+                            Box::new(named("json", span))
+                        }
+                        _ => return None,
+                    };
+                    if matches!(inner.kind, TypeKind::Optional(_)) {
+                        return Some(*inner);
+                    }
+                    return Some(TypeExpr {
+                        kind: TypeKind::Optional(inner),
+                        span,
+                    });
+                }
                 let entry = wings_stdlib::method(receiver_kind(ty.as_ref()?)?, &method.text)?;
                 return builtin(entry.result, ty.as_ref(), span);
             }

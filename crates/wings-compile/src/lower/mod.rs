@@ -22,6 +22,7 @@ mod expr;
 mod format;
 mod fusion;
 mod indexed;
+mod list;
 mod map;
 mod match_ops;
 mod method;

@@ -356,6 +356,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
     if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:
         raise ValueError("trim must reject unexpected arguments")
+    check("subscripts", [("lookup", [7], {"string": "Ada"}), ("lookup", [8], {"string": "guest"}),
+                         ("word", [1], {"string": "乙"}), ("word", [3], {"string": "missing"}),
+                         ("number", [[1, 2, 3], -1], -1), ("number", [[], 0], -1),
+                         ("number", [list(range(64)), 63], 63), ("number", [[1], 2**63 - 1], -1),
+                         ("price", ['{"prices":[3,99]}', 1], 99), ("price", ['{"prices":[]}', 0], -1),
+                         ("price", ['{}', 0], -2), ("price", ['!', 0], -3)])
     check("collection-callbacks", [("pipeline", [[], 3], 0), ("pipeline", [[2, 3, -4], 5], 15),
                                    ("direct", [[2, 3, -4], 5], 15), ("digits", [[1, 2, 3]], 123),
                                    ("entries", [], 50)])

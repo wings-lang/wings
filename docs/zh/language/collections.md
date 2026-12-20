@@ -28,6 +28,8 @@ actor Visits {
 }
 ```
 
+`entries[key]` 等价于 `entries.get(key)`，返回 `V?`。JSON 的 `doc["key"]` 和 `doc[index]` 分别调用 `get` 和 `at`，缺失返回 `null`，显式 JSON null 仍是文档。已知元素类型的列表用 `items[index]` 读取，`int` 下标从 0 开始，负数或越界返回 `null`。可空元素不会再次包装。接收者和下标从左到右各求值一次。链表访问走到目标位置即停，最坏耗时 O(n)，遍历时请用 `for`，避免反复按下标扫描。
+
 ## 同步回调
 
 ```wings

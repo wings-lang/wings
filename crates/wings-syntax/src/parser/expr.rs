@@ -290,6 +290,24 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             if self.expression_nodes > 256 || (!multiline && self.line_break()) {
                 break;
             }
+            if self.at(TokenKind::LeftBracket) {
+                let open = self.bump();
+                let key = self.expression(0, true, true);
+                let close = self.expect(TokenKind::RightBracket, "expected ']' after subscript");
+                left = Expr {
+                    span: Span::new(left.span.start, close.end),
+                    kind: ExprKind::MethodCall {
+                        receiver: Box::new(left),
+                        method: Name {
+                            text: "$index".into(),
+                            span: open,
+                        },
+                        arguments: vec![key],
+                    },
+                };
+                self.expression_nodes += 1;
+                continue;
+            }
             if self.at(TokenKind::Question) && self.next_is(TokenKind::Dot) {
                 left = self.optional_access(left);
                 self.expression_nodes += 1;

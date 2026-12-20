@@ -22,6 +22,30 @@ fn assert_error(source: &str, code: &str, needle: &str) {
 }
 
 #[test]
+fn subscripts_check_the_receiver_and_key_types() {
+    checked(
+        r#"actor Index {
+        on first(values: [int]) -> int? => values[0]
+        on read(doc: json) -> json? => doc["name"]
+        on entry(key: str) -> bool? => #{ "active": true }[key]
+    }"#,
+    );
+    for invalid in [
+        "[1][true]",
+        "#{1: 2}[false]",
+        "json::object()[false]",
+        "true[0]",
+        "[][0]",
+    ] {
+        let source = format!("actor Invalid {{ on run {{ let item = {invalid} }} }}");
+        assert!(
+            !wings_sema::analyze(&source).diagnostics.is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn return_break_continue_and_let_else_typecheck() {
     checked(
         r#"

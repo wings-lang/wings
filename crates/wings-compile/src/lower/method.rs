@@ -127,6 +127,10 @@ impl Lowerer<'_> {
         }
         let recv = self.expression(receiver)?;
         let recv_ty = self.instructions[recv].ty;
+        if method.text == "$index" {
+            let key = self.expression(&arguments[0])?;
+            return self.lower_subscript(recv, key, expression.span);
+        }
         if recv_ty == ValueType::RequestId && method.text == "cancel" {
             return self.push(ValueType::Unit, Operation::CancelRequest(recv));
         }

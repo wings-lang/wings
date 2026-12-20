@@ -28,6 +28,8 @@ actor Visits {
 }
 ```
 
+`entries[key]` is `entries.get(key)` and returns `V?`. For JSON, `doc["key"]` and `doc[index]` select `get` and `at`; a missing entry yields `null`, while an explicit JSON null remains a document. `items[index]` on a typed list uses a zero-based `int` index. A negative or out-of-range index yields `null`. Nullable elements stay nullable. The receiver and index are evaluated once, in that order. List access walks to the position in O(n) time; use `for` instead of repeatedly indexing a list.
+
 ## Synchronous callbacks
 
 ```wings

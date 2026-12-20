@@ -126,7 +126,7 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         if expected_opt.is_some()
-            || method.text != "get"
+            || !matches!(method.text.as_str(), "get" | "$index")
             || !self
                 .map_types
                 .is_some_and(|types| types.contains_key(&(self.source, left.span)))

@@ -247,8 +247,31 @@ impl Checker {
                 if matches!(recv_ty, Type::Unknown) {
                     return Type::Unknown;
                 }
-                if let Some(entry) = builtins::receiver_kind(&recv_ty)
-                    .and_then(|kind| stdlib::method(kind, &method.text))
+                let lookup = if method.text == "$index" {
+                    match (&recv_ty, arg_types.as_slice()) {
+                        (Type::Map(..), [_]) | (Type::Json, [Type::String]) => "get",
+                        (Type::Json, [_]) => "at",
+                        (Type::List(inner), [key]) => {
+                            self.require(key, &Type::Int, arguments[0].span);
+                            if matches!(inner.as_ref(), Type::Optional(_)) {
+                                return inner.as_ref().clone();
+                            }
+                            return Type::Optional(inner.clone());
+                        }
+                        _ => {
+                            self.error(
+                                "T005",
+                                "subscript requires a typed list, map or json",
+                                expression.span,
+                            );
+                            return Type::Unknown;
+                        }
+                    }
+                } else {
+                    &method.text
+                };
+                if let Some(entry) =
+                    builtins::receiver_kind(&recv_ty).and_then(|kind| stdlib::method(kind, lookup))
                 {
                     return self.check_builtin(
                         entry,
