@@ -9,7 +9,7 @@ order: 8
 
 ## Artifact compatibility
 
-Managed ABI `46` dispatches standard library operations via `HeapCall` at `0x100 + Runtime` with three scratch words (receiver and up to two arguments). The VM checks the input and owns result allocation. Rebuild applications and their runtime together.
+Managed ABI `47` dispatches standard library operations via `HeapCall` at `0x100 + Runtime` with three scratch words (receiver and up to two arguments). For nullable results, the last word identifies the result schema, including `bytes?` for decoders. The VM checks the input and owns result allocation. Rebuild applications and their runtime together.
 
 `PackBytes` and `PackObject` use one count followed by up to 16 pairs of 64-bit words. The pairs carry a segment tag and value, or a key and JSON value. `JsonExtend` uses a count followed by up to 16 references including the original array. The compiler keeps reference operands live across the call.
 

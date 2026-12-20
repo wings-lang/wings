@@ -334,6 +334,10 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
             raise ValueError(f"{name}: {result.stdout}")
 
     check("stdlib", [("clean", ["\u3000Hello world\n"], {"string": "Hello world"}),
+                     ("encode", ["a +"], {"string": "61202b:YSAr:a%20%2B"}),
+                     ("decode", ["Ff", "AA==", "%2F+"], {"string": "ff002f2b"}),
+                     ("decode", ["F", "", ""], {"string": "hex"}), ("decode", ["", "AB==", ""], {"string": "base64"}),
+                     ("decode", ["", "", "%"], {"string": "url"}), ("size", [49152], 65536),
                      ("clean", ["\t\u00a0"], {"string": ""}), ("count", [" " * 255 + "界 b "], 3),
                      ("has", ["", ""], True), ("has", ["abc", "bC"], False),
                      ("fields", ["界ab界界c界", "界"], {"string": "[][ab][][c][]"}),

@@ -98,6 +98,11 @@ pub(super) unsafe fn write_opt(
     let present = payload.is_some();
     let encoded: Option<Value> = match (payload, payload_ty.is_reference()) {
         (Some(OptPayload::Scalar(value)), false) => Some(Value::Scalar(value)),
+        (Some(OptPayload::Bytes(reference)), true)
+            if payload_ty == wings_abi::ValueType::BytesRef =>
+        {
+            Some(Value::Reference(reference))
+        }
         (Some(OptPayload::Text(bytes)), true) => {
             let allocated = unsafe { allocate_short_string(context, bytes) }?;
             let reference = unsafe { heap_ref(pointer) }
@@ -118,6 +123,16 @@ pub(super) unsafe fn write_opt(
         | (None, wings_abi::ValueType::RequestId) => RecordValue::Int(0),
         (None, wings_abi::ValueType::Bool) => RecordValue::Bool(false),
         (None, wings_abi::ValueType::Unit) => RecordValue::Unit,
+        (None, wings_abi::ValueType::BytesRef) => {
+            let buffer = unsafe { super::ops::acquire_managed_buffer(context, 0) }?;
+            let allocated = unsafe { super::bytes_ops::commit_buffer(context, pointer, buffer) }?;
+            RecordValue::Ref(
+                unsafe { heap_ref(pointer) }
+                    .heap
+                    .import_reference(allocated)
+                    .map_err(|_| STATUS_INVALID_ROOT)?,
+            )
+        }
         (None, ty) if ty.is_reference() => {
             // Reference slots must always hold valid heap references for GC
             // tracing; absent json/text payloads default to the canonical
@@ -156,6 +171,7 @@ pub(super) unsafe fn write_opt(
 }
 
 pub(super) enum OptPayload<'a> {
+    Bytes(HeapRef),
     Scalar(i64),
     Text(&'a [u8]),
 }

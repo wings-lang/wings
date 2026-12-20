@@ -396,21 +396,25 @@ pub(super) fn validate_builtin_layout(
     match &instruction.operation {
         Operation::Stdlib {
             function:
-                operation @ (wings_stdlib::Runtime::ParseInt | wings_stdlib::Runtime::ParseFloat),
+                operation @ (wings_stdlib::Runtime::ParseInt
+                | wings_stdlib::Runtime::ParseFloat
+                | wings_stdlib::Runtime::FromHex
+                | wings_stdlib::Runtime::FromBase64
+                | wings_stdlib::Runtime::FromUrl),
             ..
         } => {
-            let expected = if *operation == wings_stdlib::Runtime::ParseInt {
-                ValueType::Int
-            } else {
-                ValueType::Float
+            let expected = match operation {
+                wings_stdlib::Runtime::ParseInt => ValueType::Int,
+                wings_stdlib::Runtime::ParseFloat => ValueType::Float,
+                _ => ValueType::BytesRef,
             };
             let ValueType::RecordRef(schema) = instruction.ty else {
-                return Err("expected nullable number".into());
+                return Err("expected nullable standard library result".into());
             };
             let fields = &program.records[usize::from(schema)].fields;
             if !matches!(fields.as_slice(), [(_, ValueType::Bool), (_, inner)] if *inner == expected)
             {
-                return Err("invalid nullable number layout".into());
+                return Err("invalid nullable standard library layout".into());
             }
         }
         Operation::Stdlib {
@@ -432,6 +436,7 @@ fn builtin_type(kind: wings_stdlib::Kind, ty: ValueType) -> bool {
     matches!(
         (kind, ty),
         (Kind::Str, ValueType::StringRef)
+            | (Kind::Bytes, ValueType::BytesRef)
             | (Kind::Int, ValueType::Int)
             | (Kind::Float, ValueType::Float)
             | (Kind::Optional(_), ValueType::RecordRef(_))

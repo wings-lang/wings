@@ -68,4 +68,8 @@ fn sum_positive(items: [int]) -> int {
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
 
+`data.contains(part)`、`data.starts_with(part)` 和 `data.ends_with(part)` 逐字节比较，空模式总是匹配。`data.to_hex()` 输出小写十六进制，`bytes::from_hex(text)` 接受大小写十六进制数字对。`data.to_base64()` 和 `bytes::from_base64(text)` 使用标准字母表，要求补齐 `=`、填充位为零，不接受空白。
+
+编码 URL 组件时，`data.url_encode()` 仅保留 ASCII 字母、数字和 `-._~`。`bytes::url_decode(text)` 解码 `%HH`，保留 `+`。三种解码器都返回 `bytes?`：格式错误返回 `null`，空输入得到空字节序列，结果无需满足 UTF-8。输出超过 65,536 字节时在分配前失败。参见[编解码示例](../../../examples/stdlib.wings)。
+
 `let frame = <<4, id:i64be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。默认段类型 `u8` 接受 `0..=255` 的 `int`；`i64be` 用 8 字节大端序写入有符号整数，`bytes` 复制字节序列。整帧不能超过 64 KiB。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。

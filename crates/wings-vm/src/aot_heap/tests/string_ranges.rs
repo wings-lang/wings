@@ -14,6 +14,52 @@ fn literal(context: &mut ScalarContext, text: &str) -> u64 {
 }
 
 #[test]
+fn byte_encoders_reject_expansion_and_refund_interrupted_buffers() {
+    let (vm, mut heap) = fixture(8);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+    let (status, input) =
+        unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [65536, 255, 0]) };
+    assert_eq!(status, STATUS_OK);
+    let (status, shorter) =
+        unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [4096, 255, 0]) };
+    assert_eq!(status, STATUS_OK);
+    let slots = [input, shorter];
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: slots.as_ptr(),
+        count: slots.len(),
+    };
+    context.roots = &frame;
+    let baseline = vm.used();
+    for function in [Runtime::Hex, Runtime::Base64, Runtime::Url] {
+        let operation = wings_abi::HEAP_STDLIB_BASE + function as u32;
+        context.remaining_steps = 100000;
+        assert_eq!(
+            unsafe { bytes(&mut context, operation, [input as i64, 0, 0]) },
+            (wings_abi::STATUS_INVALID_STRING, 79)
+        );
+        context.remaining_steps = if function == Runtime::Base64 { 25 } else { 68 };
+        assert_eq!(
+            unsafe { bytes(&mut context, operation, [shorter as i64, 0, 0]) },
+            (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
+        );
+        context.remaining_steps = 1000;
+        flag.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            unsafe { bytes(&mut context, operation, [input as i64, 0, 0]) },
+            (wings_abi::STATUS_CANCELLED, 79)
+        );
+        flag.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(std::ptr::eq(context.roots, &frame));
+        assert_eq!(vm.used(), baseline);
+    }
+    drop(heap);
+    assert_eq!(vm.used(), Resources::default());
+}
+
+#[test]
 fn string_methods_bound_output_and_restore_roots_on_failure() {
     let (vm, mut heap) = fixture(32);
     let flag = std::sync::atomic::AtomicU32::new(0);

@@ -218,6 +218,15 @@ builtins! {
         FloatMin = 12, Float, "min", [Float], Float, "Return the smaller of two finite numbers.";
         FloatMax = 13, Float, "max", [Float], Float, "Return the larger of two finite numbers.";
         FloatClamp = 14, Float, "clamp", [Float, Float], Float, "Clamp finite numbers to inclusive bounds; fail on reversed bounds.";
+        BytesContains = 15, Bytes, "contains", [Bytes], Bool, "Search for an exact byte sequence.";
+        BytesStarts = 16, Bytes, "starts_with", [Bytes], Bool, "Test the first bytes against a prefix.";
+        BytesEnds = 17, Bytes, "ends_with", [Bytes], Bool, "Test the last bytes against a suffix.";
+        Hex = 18, Bytes, "to_hex", [], Str, "Encode as lowercase hexadecimal.";
+        Base64 = 19, Bytes, "to_base64", [], Str, "Encode as padded standard Base64.";
+        Url = 20, Bytes, "url_encode", [], Str, "Percent-encode a URL component, retaining unreserved bytes.";
+        FromHex = 21, Bytes static, "from_hex", [Str], Optional(&Bytes), "Decode pairs of hexadecimal digits or return null.";
+        FromBase64 = 22, Bytes static, "from_base64", [Str], Optional(&Bytes), "Decode canonical padded standard Base64 or return null.";
+        FromUrl = 23, Bytes static, "url_decode", [Str], Optional(&Bytes), "Decode percent escapes or return null; plus signs are literal.";
     }
 }
 

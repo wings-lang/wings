@@ -171,6 +171,7 @@ impl Drop for AotHeap {
 
 mod bytes_ops;
 mod collect;
+mod encoding;
 mod format;
 mod hibernate;
 mod json_codec;

@@ -68,4 +68,8 @@ For `fused`, `staged` and a direct loop over the same 16 positive integers in `e
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` yields `42`.
 
+`data.contains(part)`, `data.starts_with(part)` and `data.ends_with(part)` compare bytes exactly. Empty patterns match. `data.to_hex()` emits lowercase digits; `bytes::from_hex(text)` accepts digit pairs in either case. `data.to_base64()` and `bytes::from_base64(text)` use the standard alphabet with required padding and zero padding bits, without whitespace.
+
+For a URL component, `data.url_encode()` escapes all but ASCII letters, digits and `-._~`. `bytes::url_decode(text)` decodes `%HH`, leaving `+` unchanged. All three decoders return `bytes?`: invalid syntax returns `null`, empty input gives empty bytes, and the result need not be UTF-8. Output over 65,536 bytes fails before allocation. See [encoding examples](../../examples/stdlib.wings).
+
 `let frame = <<4, id:i64be, payload:bytes>>` builds one buffer from at most 16 segments. Each segment defaults to `u8` (an `int` in `0..=255`); `i64be` writes a signed integer in eight bytes and `bytes` copies a buffer. The 64 KiB limit applies to the entire frame. Use `for byte in frame` to read integers in order, or [match a frame](patterns.md) to decode fields.

@@ -189,6 +189,15 @@ pub(super) unsafe fn call(
 ) -> Result<u64, u32> {
     use wings_stdlib::number;
     match function {
+        Runtime::Hex
+        | Runtime::Base64
+        | Runtime::Url
+        | Runtime::FromHex
+        | Runtime::FromBase64
+        | Runtime::FromUrl
+        | Runtime::BytesContains
+        | Runtime::BytesStarts
+        | Runtime::BytesEnds => unsafe { super::encoding::call(context, function, arguments) },
         Runtime::IntAbs | Runtime::IntMin | Runtime::IntMax | Runtime::IntClamp => {
             number::integer(function, arguments)
                 .map(|value| value as u64)
