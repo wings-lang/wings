@@ -193,7 +193,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     fn if_expr(&mut self) -> Expr {
         enum IfArmCond {
             Expr(Expr),
-            Let(MatchPattern, Expr),
+            Let(Box<super::stmt::BindingChain>),
         }
         // `else if` chains are collected iteratively and folded bottom-up:
         // direct recursion here would bypass `expression_depth` (only the
@@ -205,11 +205,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             let arm_start = self.current().span.start;
             self.bump(); // 'if'
             let cond = if self.at(TokenKind::Let) {
-                self.bump(); // 'let'
-                let pattern = self.match_pattern();
-                self.expect(TokenKind::Equal, "expected '=' after 'if let' pattern");
-                let value = self.expression(0, true, false);
-                IfArmCond::Let(pattern, value)
+                IfArmCond::Let(Box::new(self.binding_chain()))
             } else {
                 IfArmCond::Expr(self.expression(0, true, false))
             };
@@ -264,12 +260,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     then_branch,
                     else_branch,
                 },
-                IfArmCond::Let(pattern, value) => ExprKind::IfLet {
-                    pattern: Box::new(pattern),
-                    value: Box::new(value),
-                    then_branch,
-                    else_branch,
-                },
+                IfArmCond::Let(chain) => chain.branch(then_branch, else_branch),
             };
             else_branch = Some(Block {
                 statements: Vec::new(),

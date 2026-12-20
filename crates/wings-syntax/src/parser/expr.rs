@@ -259,6 +259,16 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         multiline: bool,
         allow_struct_init: bool,
     ) -> Expr {
+        self.expression_until(minimum, multiline, allow_struct_init, false)
+    }
+
+    pub(super) fn expression_until(
+        &mut self,
+        minimum: u8,
+        multiline: bool,
+        allow_struct_init: bool,
+        stop_at_and: bool,
+    ) -> Expr {
         // The work-limit diagnostic fires once per statement: after recovery
         // consumes the tail, every enclosing frame re-hits the same budget
         // while unwinding, and re-reporting would bury the real error under
@@ -369,7 +379,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     break;
                 }
                 self.bump();
-                let right = self.expression(2, multiline, allow_struct_init);
+                let right = self.expression_until(2, multiline, allow_struct_init, stop_at_and);
                 let span = Span::new(left.span.start, right.span.end);
                 left = match right.kind {
                     ExprKind::Name(callee) => Expr {
@@ -406,6 +416,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             let (operator, precedence) = match self.current().kind {
                 TokenKind::QuestionQuestion => (BinaryOperator::Coalesce, 2),
                 TokenKind::OrOr => (BinaryOperator::Or, 3),
+                TokenKind::AndAnd if stop_at_and => break,
                 TokenKind::AndAnd => (BinaryOperator::And, 4),
                 TokenKind::EqualEqual => (BinaryOperator::Equal, 5),
                 TokenKind::NotEqual => (BinaryOperator::NotEqual, 5),
@@ -437,7 +448,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             } else if precedence < 5 {
                 saw_comparison = false;
             }
-            let right = self.expression(precedence + 1, multiline, allow_struct_init);
+            let right =
+                self.expression_until(precedence + 1, multiline, allow_struct_init, stop_at_and);
             let span = Span::new(left.span.start, right.span.end);
             left = Expr {
                 kind: ExprKind::Binary {

@@ -248,12 +248,19 @@ pub(super) fn collect_assigned_expr(
         ExprKind::IfLet {
             pattern,
             value,
+            guards,
             then_branch,
             else_branch,
         } => {
             collect_assigned_expr(value, shadowed, out);
             let mut inner_shadow = shadowed.clone();
             collect_pattern_bindings(pattern, &mut inner_shadow);
+            for (pattern, guard) in guards {
+                collect_assigned_expr(guard, &inner_shadow, out);
+                if let Some(pattern) = pattern {
+                    collect_pattern_bindings(pattern, &mut inner_shadow);
+                }
+            }
             collect_assigned_block(then_branch, &mut inner_shadow, out);
             if let Some(else_blk) = else_branch {
                 let mut else_shadow = shadowed.clone();

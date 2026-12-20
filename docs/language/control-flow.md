@@ -17,6 +17,20 @@ fn positive_sum(values: [int]) -> int {
 }
 ```
 
+## Conditional bindings
+
+```wings
+if let user = users[id] && user.active && let score = user.score {
+  return score
+}
+while let [head, ..tail] = rest && head >= 0 {
+  rest = tail
+  total += head
+}
+```
+
+After an initial `let`, join up to 16 conditions in total with `&&`. Each value is evaluated once from left to right. A failed pattern or false condition immediately selects `else` or exits the loop. Bindings are visible only in later conditions and the success block. Put `&&` inside parentheses when it is part of a value. `while let` repeats the tests after each iteration and `continue`, retaining the loop safepoint. See `examples/condition-chains.wings`.
+
 ## Iteration
 
 `for item in items { ... }` traverses an immutable `[T]` list without allocating an iterator, `for (k, v) in entries { ... }` iterates over the entry-time snapshot of a `map<K, V>` (order unspecified), and `start..end` / `start..=end` iterate exclusive/inclusive integer ranges. All forms keep loop safepoints.

@@ -1,5 +1,92 @@
 use super::*;
 
+pub(super) struct BindingChain {
+    pattern: MatchPattern,
+    value: Expr,
+    guards: Vec<(Option<MatchPattern>, Expr)>,
+}
+
+impl BindingChain {
+    pub(super) fn branch(self, then_branch: Block, else_branch: Option<Block>) -> ExprKind {
+        ExprKind::IfLet {
+            pattern: Box::new(self.pattern),
+            value: Box::new(self.value),
+            guards: self.guards,
+            then_branch,
+            else_branch,
+        }
+    }
+}
+
+impl Parser<'_, '_> {
+    fn condition_pattern(&mut self) -> MatchPattern {
+        self.bump();
+        let pattern = self.match_pattern();
+        self.expect(
+            TokenKind::Equal,
+            "expected '=' after 'if let' pattern or 'while let' pattern",
+        );
+        pattern
+    }
+
+    pub(super) fn binding_chain(&mut self) -> BindingChain {
+        let pattern = self.condition_pattern();
+        let value = self.expression_until(0, true, false, true);
+        let mut guards = Vec::new();
+        while self.at(TokenKind::AndAnd) {
+            self.bump();
+            if guards.len() >= 15 {
+                self.error("binding chain exceeds 16 conditions");
+                break;
+            }
+            let next = self.at(TokenKind::Let).then(|| self.condition_pattern());
+            guards.push((next, self.expression_until(0, true, false, true)));
+        }
+        BindingChain {
+            pattern,
+            value,
+            guards,
+        }
+    }
+
+    fn while_statement(&mut self) -> Statement {
+        let marker = self.bump();
+        if !self.at(TokenKind::Let) {
+            let condition = self.expression(0, true, false);
+            return Statement::While {
+                condition,
+                body: self.block(),
+            };
+        }
+        let chain = self.binding_chain();
+        let body = self.block();
+        let span = Span::new(marker.start, body.span.end);
+        let stop = Block {
+            statements: Vec::new(),
+            tail: Some(Box::new(Expr {
+                kind: ExprKind::Break,
+                span: marker,
+            })),
+            span: marker,
+        };
+        let branch = Expr {
+            kind: chain.branch(body, Some(stop)),
+            span,
+        };
+        Statement::While {
+            condition: Expr {
+                kind: ExprKind::Boolean(true),
+                span: marker,
+            },
+            body: Block {
+                statements: Vec::new(),
+                tail: Some(Box::new(branch)),
+                span,
+            },
+        }
+    }
+}
+
 impl<'source, 'tokens> Parser<'source, 'tokens> {
     pub(super) fn compound_assign_op(kind: TokenKind) -> Option<BinaryOperator> {
         match kind {
@@ -130,10 +217,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             self.expression_nodes = 0;
             self.expression_limit_reported = false;
             if self.at(TokenKind::While) {
-                self.bump();
-                let condition = self.expression(0, true, false);
-                let body = self.block();
-                statements.push(Statement::While { condition, body });
+                statements.push(self.while_statement());
                 if self.at(TokenKind::Semicolon) {
                     self.bump();
                 }

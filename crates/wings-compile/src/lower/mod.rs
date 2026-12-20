@@ -16,6 +16,7 @@ mod assigned;
 mod builtin_enums;
 mod coalesce;
 mod collections;
+mod conditions;
 mod control;
 mod effects;
 mod enum_ops;

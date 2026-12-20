@@ -401,9 +401,17 @@ impl Lowerer<'_> {
             ExprKind::IfLet {
                 pattern,
                 value,
+                guards,
                 then_branch,
                 else_branch,
-            } => self.lower_if_let_expr(pattern, value, then_branch, else_branch, expression.span),
+            } => self.lower_if_let_expr(
+                pattern,
+                value,
+                guards,
+                then_branch,
+                else_branch,
+                expression.span,
+            ),
             ExprKind::Match { scrutinee, arms } => {
                 let expected_opt = self.resolve_branch_target_span(expression.span)?;
                 let scrut = self.expression(scrutinee)?;

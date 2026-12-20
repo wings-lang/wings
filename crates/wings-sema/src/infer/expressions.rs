@@ -331,12 +331,19 @@ impl Pass<'_, '_> {
             IfLet {
                 pattern,
                 value,
+                guards,
                 then_branch,
                 else_branch,
             } => {
                 let matched = self.expr(value, scope, None);
                 let mut inner = scope.clone();
                 self.pattern(pattern, matched.as_ref(), &mut inner);
+                for (pattern, guard) in guards {
+                    let actual = self.expr(guard, &inner, None);
+                    if let Some(pattern) = pattern {
+                        self.pattern(pattern, actual.as_ref(), &mut inner);
+                    }
+                }
                 let first = self.block(then_branch, inner, expected);
                 let second = self.block(
                     else_branch.as_mut()?,

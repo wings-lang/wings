@@ -1,6 +1,21 @@
 use wings_sema::analyze;
 
 #[test]
+fn conditional_bindings_are_scoped_and_checked_in_order() {
+    for body in [
+        "if let item = items[0] && item { item } else { 0 }",
+        "if let item = items[0] && item > 0 { item } else { item }",
+        "if let item = items[0] && let item = items[1] { item } else { 0 }",
+        "if let item = items[0] && next > 0 && let next = items[1] { next } else { 0 }",
+        "while let item = items[0] { break }; item",
+        "while let item = 1 { break }; 0",
+    ] {
+        let source = format!("actor Test {{ on run(items: [int]) -> int {{ {body} }} }}");
+        assert!(!analyze(&source).diagnostics.is_empty(), "{body}");
+    }
+}
+
+#[test]
 fn typed_json_uses_static_result_types_and_rejects_unsupported_shapes() {
     let valid = analyze(
         r#"

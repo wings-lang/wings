@@ -447,6 +447,7 @@ pub enum ExprKind {
     IfLet {
         pattern: Box<MatchPattern>,
         value: Box<Expr>,
+        guards: Vec<(Option<MatchPattern>, Expr)>,
         then_branch: Block,
         else_branch: Option<Block>,
     },

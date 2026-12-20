@@ -403,12 +403,19 @@ impl Resolver<'_> {
             ExprKind::IfLet {
                 pattern,
                 value,
+                guards,
                 then_branch,
                 else_branch,
             } => {
                 self.expr(value);
                 let outer = self.locals.len();
                 self.pattern(pattern);
+                for (pattern, guard) in guards {
+                    self.expr(guard);
+                    if let Some(pattern) = pattern {
+                        self.pattern(pattern);
+                    }
+                }
                 self.block(then_branch);
                 self.locals.truncate(outer);
                 if let Some(block) = else_branch {

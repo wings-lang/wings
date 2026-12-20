@@ -364,32 +364,45 @@ impl Checker {
                 ExprKind::IfLet {
                     pattern,
                     value,
+                    guards,
                     then_branch,
                     else_branch,
                 } => {
-                    let val_ty = self.expression(value, scope);
-                    if matches!(pattern.as_ref(), MatchPattern::Binding(_))
-                        && !matches!(
-                            val_ty,
-                            Type::Optional(_) | Type::Null | Type::Unknown | Type::Never
-                        )
-                    {
-                        self.error(
-                            "T005",
-                            format!("'if let' requires an optional type 'T?', found {val_ty}"),
-                            value.span,
-                        );
-                    }
                     let mut then_scope = scope.clone();
                     let mut seen_bindings = HashSet::new();
-                    self.check_pattern(
-                        pattern,
-                        &val_ty,
-                        then_branch.span,
-                        true,
-                        &mut seen_bindings,
-                        &mut then_scope,
-                    );
+                    let conditions = std::iter::once((Some(pattern.as_ref()), value.as_ref()))
+                        .chain(
+                            guards
+                                .iter()
+                                .map(|(pattern, value)| (pattern.as_ref(), value)),
+                        );
+                    for (pattern, value) in conditions {
+                        let val_ty = self.expression(value, &then_scope);
+                        let Some(pattern) = pattern else {
+                            self.require(&val_ty, &Type::Bool, value.span);
+                            continue;
+                        };
+                        if matches!(pattern, MatchPattern::Binding(_))
+                            && !matches!(
+                                val_ty,
+                                Type::Optional(_) | Type::Null | Type::Unknown | Type::Never
+                            )
+                        {
+                            self.error(
+                                "T005",
+                                format!("'if let' requires an optional type 'T?', found {val_ty}"),
+                                value.span,
+                            );
+                        }
+                        self.check_pattern(
+                            pattern,
+                            &val_ty,
+                            Span::new(value.span.end, then_branch.span.end),
+                            true,
+                            &mut seen_bindings,
+                            &mut then_scope,
+                        );
+                    }
                     let ty = self.block(then_branch, &mut then_scope);
                     (then_branch, else_branch, ty)
                 }

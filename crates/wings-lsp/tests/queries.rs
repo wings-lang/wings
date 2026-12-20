@@ -937,6 +937,15 @@ fn completion_lists_each_registered_signature_once() {
 }
 
 #[test]
+fn conditional_bindings_resolve_inside_later_conditions() {
+    let text = "actor Main { on run(nums: [int]) -> int { if let item = nums[0] && item > 0 { item } else { 0 } } }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let item = hover_value(&mut server, text, text.find("item >").unwrap());
+    assert_eq!(item["contents"]["value"], "item: int");
+}
+
+#[test]
 fn list_search_resolves_predicate_and_item() {
     let text = "actor Main { on run(nums: [int]) -> int? => nums.find(|item| item > 1) }";
     let mut server = server();
