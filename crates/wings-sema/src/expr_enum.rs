@@ -176,105 +176,34 @@ impl Checker {
             }
             return Type::Enum(namespace.text.clone());
         }
-        match (namespace.text.as_str(), method.text.as_str()) {
-            ("bytes", "fill") => {
-                if arguments.len() != 2 {
-                    self.error(
-                        "T013",
-                        format!(
-                            "bytes::fill expects 2 arguments (len, byte), found {}",
-                            arguments.len()
-                        ),
-                        span,
-                    );
-                }
-                for (ty, arg) in arg_types.iter().zip(arguments) {
-                    self.require(ty, &Type::Int, arg.span);
-                }
-                Type::Bytes
+        if namespace.text == "json" && method.text == "$value" {
+            if !matches!(
+                arg_types.as_slice(),
+                [
+                    Type::Json
+                        | Type::Bool
+                        | Type::Int
+                        | Type::Float
+                        | Type::String
+                        | Type::Unknown
+                ]
+            ) {
+                self.error("T005", "expected a JSON value or scalar", span);
             }
-            ("json", method_name) => {
-                if method_name == "$value" {
-                    if !matches!(
-                        arg_types.as_slice(),
-                        [Type::Json
-                            | Type::Bool
-                            | Type::Int
-                            | Type::Float
-                            | Type::String
-                            | Type::Unknown]
-                    ) {
-                        self.error("T005", "expected a JSON value or scalar", span);
-                    }
-                    return Type::Json;
-                }
-                let signature: Option<(&[Type], Type, &str)> = match method_name {
-                    "parse" => Some((
-                        &[Type::String],
-                        Type::Optional(Box::new(Type::Json)),
-                        "json::parse expects 1 argument (text)",
-                    )),
-                    "null" => Some((&[], Type::Json, "json::null expects no arguments")),
-                    "bool" => Some((
-                        &[Type::Bool],
-                        Type::Json,
-                        "json::bool expects 1 argument (value)",
-                    )),
-                    "int" => Some((
-                        &[Type::Int],
-                        Type::Json,
-                        "json::int expects 1 argument (value)",
-                    )),
-                    "float" => Some((
-                        &[Type::Float],
-                        Type::Json,
-                        "json::float expects 1 argument (value)",
-                    )),
-                    "str" => Some((
-                        &[Type::String],
-                        Type::Json,
-                        "json::str expects 1 argument (content)",
-                    )),
-                    "array" => Some((
-                        &[Type::List(Box::new(Type::Json))],
-                        Type::Json,
-                        "json::array expects 1 argument (items)",
-                    )),
-                    "object" => Some((&[], Type::Json, "json::object expects no arguments")),
-                    _ => None,
-                };
-                let Some((expected, result, arity_message)) = signature else {
-                    self.error(
-                        "T012",
-                        format!("unknown static function 'json::{method_name}'"),
-                        span,
-                    );
-                    return Type::Unknown;
-                };
-                if arguments.len() != expected.len() {
-                    self.error(
-                        "T013",
-                        format!("{arity_message}, found {}", arguments.len()),
-                        span,
-                    );
-                }
-                for ((actual, expected_ty), arg) in arg_types.iter().zip(expected).zip(arguments) {
-                    self.require(actual, expected_ty, arg.span);
-                }
-                result
-            }
-            _ => {
-                self.error(
-                    "T012",
-                    format!(
-                        "unknown static function '{}::{}'",
-                        namespace.text, method.text
-                    ),
-                    span,
-                );
-                Type::Unknown
-            }
+            return Type::Json;
         }
+        if let Some(entry) = stdlib::constructor(&namespace.text, &method.text) {
+            return self.check_builtin(entry, None, method, arguments, &arg_types, span);
+        }
+        self.error(
+            "T012",
+            format!(
+                "unknown static function '{}::{}'",
+                namespace.text, method.text
+            ),
+            span,
+        );
+        Type::Unknown
     }
 
     pub(super) fn check_named_static_call_expr(

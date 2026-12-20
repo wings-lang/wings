@@ -45,6 +45,10 @@ The workspace is organized into 12 focused crates along a strict Directed Acycli
 
 CI enforces workspace dependency isolation automatically so `wings-lsp` stays lightweight and `wings-vm` never pulls in compiler crates or stack unwinding across the C ABI (`corosensei` explicitly disables `unwind` and `asm-unwind`).
 
+## Built-in signatures
+
+`wings-stdlib` declares value methods and static constructors with their parameter and result kinds, documentation and lowering strategy. The checker substitutes the receiving Map's key and value types. The editor shows the resolved signature on hover and groups overloads by name in completion. The compiler selects an IR operation or a bounded runtime call. Actor effects and closure syntax have separate checks.
+
 ## Platform Scope
 
 First-class support targets **macOS AArch64 (Apple Silicon)** and **Linux x86-64 (GNU)**. Platform-specific primitives (`kqueue` vs. `epoll` + `eventfd` wakeups, `pthread` stack bounds inspection, Mach vs. `/proc` memory accounting, and Mach-O / ELF preflight checks) are encapsulated inside `wings-vm`, keeping upper-layer IR and language semantics platform-neutral.

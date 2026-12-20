@@ -18,6 +18,11 @@ pub struct ModuleSymbols {
 }
 
 impl ModuleSymbols {
+    pub fn receiver_kind(&self, offset: usize) -> Option<wings_stdlib::Kind> {
+        self.symbol_at(offset)
+            .and_then(|symbol| crate::builtins::receiver_kind(&symbol.ty))
+    }
+
     pub fn type_detail(&self, symbol: &Symbol) -> String {
         self.names.render(symbol.ty.to_string())
     }

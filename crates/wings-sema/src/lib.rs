@@ -8,6 +8,7 @@ use wings_syntax::ast::{
 use wings_syntax::parse;
 
 mod builtin_enums;
+mod builtins;
 mod const_eval;
 mod decl;
 mod exhaustiveness;
@@ -549,8 +550,6 @@ struct EnumEntry {
 }
 
 type EnumMap = HashMap<String, EnumEntry>;
-
-const MAX_EXPR_DEPTH: usize = 64;
 
 struct Checker {
     instance_types: HashMap<String, model::InstanceTypes>,

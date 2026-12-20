@@ -43,6 +43,10 @@ Workspace 拆分为 12 个包，按依赖方向严格单向组织，不把 GC、
 
 CI 自动校验依赖树隔离，确保 `wings-lsp` 保持轻量响应，且 `wings-vm` 不引入任何编译器依赖或跨 C ABI 的栈展开（`corosensei` 显式关闭 `unwind` / `asm-unwind`）。
 
+## 内置方法签名
+
+`wings-stdlib` 声明值方法和静态构造函数的参数类型、返回类型、说明和降级策略。类型检查时按实际 Map 代入键和值的类型。编辑器悬停显示已解析的签名，补全按名称合并重载。编译器选择对应的 IR 指令或有界运行时调用。Actor 副作用和闭包语法单独检查。
+
 ## 目标平台范围
 
 首要支持并同步验证 **macOS AArch64（Apple Silicon）** 与 **Linux x86-64（GNU）**。平台相关实现收敛在 `wings-vm` 内部（kqueue / epoll+eventfd 唤醒、pthread 可用栈边界核对、Mach-O / ELF 可重定位对象校验与内存观测），上层 IR 与语言语义保持平台无关。

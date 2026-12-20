@@ -22,11 +22,12 @@ mod expr;
 mod format;
 mod fusion;
 mod indexed;
-mod json;
 mod map;
 mod match_ops;
 mod method;
 mod reachability;
+#[cfg(test)]
+mod signatures;
 pub(crate) use reachability::{lower_app, retained};
 mod schema;
 mod stmt;

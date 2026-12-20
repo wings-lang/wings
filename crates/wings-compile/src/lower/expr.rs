@@ -216,13 +216,7 @@ impl Lowerer<'_> {
                 }
                 match (namespace.text.as_str(), method.text.as_str()) {
                     ("$tuple", _) => self.lower_tuple(arguments),
-                    ("bytes", "fill") => {
-                        let len = self.expression(&arguments[0])?;
-                        let byte = self.expression(&arguments[1])?;
-                        self.push(ValueType::BytesRef, Operation::FillBytes(len, byte))
-                    }
-                    ("json", method_name) => self.lower_json_static(method_name, arguments),
-                    _ => Err("unsupported static call".into()),
+                    _ => self.lower_constructor(namespace, method, arguments),
                 }
             }
             ExprKind::NamedStaticCall {

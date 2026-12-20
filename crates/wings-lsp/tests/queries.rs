@@ -904,3 +904,56 @@ fn rename_rejects_wildcard_and_lowercase_type_names() {
     }));
     assert_eq!(bad_struct[0]["error"]["code"], -32602);
 }
+
+#[test]
+fn completion_lists_each_registered_signature_once() {
+    let text = "actor Main { on run(input: json) -> int => input.len() }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let completion = query_at(&mut server, "textDocument/completion", text, 0);
+    let json_methods = query_at(
+        &mut server,
+        "textDocument/completion",
+        text,
+        text.find("len").unwrap(),
+    );
+    for entry in wings_sema::stdlib::BUILTINS {
+        let results = if entry.receiver == wings_sema::stdlib::Kind::Json
+            && !matches!(entry.lowering, wings_sema::stdlib::Lowering::Static(_))
+        {
+            &json_methods
+        } else {
+            &completion
+        };
+        let items = results["result"]["items"].as_array().unwrap();
+        let label = entry.label();
+        let signature = entry.to_string();
+        let matching = items
+            .iter()
+            .filter(|item| item["label"] == label)
+            .flat_map(|item| item["detail"].as_str().unwrap().lines())
+            .filter(|line| *line == signature)
+            .count();
+        assert_eq!(matching, 1, "{signature}");
+    }
+}
+
+#[test]
+fn member_completion_distinguishes_lists_from_json_arrays() {
+    let text = "actor Main { on run(input: [int]) -> bool => input.is_empty() }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let response = query_at(
+        &mut server,
+        "textDocument/completion",
+        text,
+        text.find("is_empty").unwrap(),
+    );
+    let items = response["result"]["items"].as_array().unwrap();
+    assert!(!items.iter().any(|item| item["label"] == "push"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["detail"] == "[T].is_empty() -> bool")
+    );
+}

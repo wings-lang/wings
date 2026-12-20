@@ -1,6 +1,105 @@
 use super::*;
+use wings_sema::stdlib::{self, Kind, Lowering, Method, Static};
+
+fn receiver_kind(ty: ValueType) -> Option<Kind> {
+    Some(match ty {
+        ValueType::StringRef => Kind::Str,
+        ValueType::Int => Kind::Int,
+        ValueType::Float => Kind::Float,
+        ValueType::Bool => Kind::Bool,
+        ValueType::BytesRef => Kind::Bytes,
+        ValueType::JsonRef => Kind::Json,
+        ValueType::MapRef => Kind::Map,
+        _ if ty.is_list() => Kind::List,
+        _ => return None,
+    })
+}
 
 impl Lowerer<'_> {
+    fn builtin_result(&mut self, kind: Kind, span: Span) -> Result<ValueType, String> {
+        Ok(match kind {
+            Kind::Str => ValueType::StringRef,
+            Kind::Int => ValueType::Int,
+            Kind::Float => ValueType::Float,
+            Kind::Bool => ValueType::Bool,
+            Kind::Bytes => ValueType::BytesRef,
+            Kind::Json => ValueType::JsonRef,
+            Kind::Optional(inner) => {
+                let inner = self.builtin_result(*inner, span)?;
+                schema::ensure_opt_record(inner, &mut self.records, &mut self.opt_schemas)?
+            }
+            Kind::Items(inner) => {
+                let inner = self.builtin_result(*inner, span)?;
+                schema::ensure_list_schema(inner, &mut self.list_schemas)?
+            }
+            Kind::Map => ValueType::MapRef,
+            Kind::Key => self.resolve_map_span(span)?.0,
+            Kind::Value => self.resolve_map_span(span)?.1,
+            Kind::List => {
+                return Err("expected a concrete built-in result".into());
+            }
+        })
+    }
+
+    pub(super) fn lower_constructor(
+        &mut self,
+        namespace: &Name,
+        method: &Name,
+        arguments: &[Expr],
+    ) -> Result<Register, String> {
+        if namespace.text == "json" && method.text == "$value" {
+            let value = self.expression(&arguments[0])?;
+            let operation = match self.instructions[value].ty {
+                ValueType::Int => Operation::JsonInt(value),
+                ValueType::Bool => Operation::JsonBool(value),
+                ValueType::Float => Operation::JsonFloat(value),
+                ValueType::StringRef => Operation::JsonStr(value),
+                ValueType::JsonRef => return Ok(value),
+                _ => return Err("invalid JSON literal value".into()),
+            };
+            return self.push(ValueType::JsonRef, operation);
+        }
+        let entry =
+            stdlib::constructor(&namespace.text, &method.text).ok_or("unsupported static call")?;
+        let Lowering::Static(operation) = entry.lowering else {
+            return Err("expected a static function".into());
+        };
+        let args = self.builtin_args(entry, arguments)?;
+        let result = self.builtin_result(entry.result, method.span)?;
+        let operation = match operation {
+            Static::BytesFill => Operation::FillBytes(args[0], args[1]),
+            Static::JsonParse => Operation::JsonParse {
+                schema: record_schema(result)?,
+                text: args[0],
+            },
+            Static::JsonNull => Operation::JsonNull,
+            Static::JsonBool => Operation::JsonBool(args[0]),
+            Static::JsonInt => Operation::JsonInt(args[0]),
+            Static::JsonFloat => Operation::JsonFloat(args[0]),
+            Static::JsonStr => Operation::JsonStr(args[0]),
+            Static::JsonArray => {
+                let typed = schema::ensure_list_schema(ValueType::JsonRef, &mut self.list_schemas)?;
+                Operation::JsonArray(self.coerce_value(args[0], typed)?)
+            }
+            Static::JsonObject => Operation::JsonObject,
+        };
+        self.push(result, operation)
+    }
+
+    fn builtin_args(
+        &mut self,
+        entry: &stdlib::Builtin,
+        arguments: &[Expr],
+    ) -> Result<Vec<Register>, String> {
+        if arguments.len() != entry.parameters.len() {
+            return Err(format!("invalid argument count for {entry}"));
+        }
+        arguments
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect()
+    }
+
     pub(super) fn lower_method(
         &mut self,
         expression: &Expr,
@@ -18,100 +117,108 @@ impl Lowerer<'_> {
         }
         let recv = self.expression(receiver)?;
         let recv_ty = self.instructions[recv].ty;
-        let args: Vec<Register> = arguments
-            .iter()
-            .map(|a| self.expression(a))
-            .collect::<Result<_, _>>()?;
-        use wings_sema::stdlib::{self, Kind, Lowering};
-        if recv_ty == ValueType::StringRef {
-            if let Some(entry) = stdlib::method(Kind::Str, &method.text) {
-                let result = match entry.result {
-                    Kind::Int => ValueType::Int,
-                    Kind::Str => ValueType::StringRef,
-                };
-                let operation = match entry.lowering {
-                    Lowering::StringLen => Operation::StringLen(recv),
-                    Lowering::Runtime(function) => Operation::Stdlib {
+        if recv_ty == ValueType::RequestId && method.text == "cancel" {
+            return self.push(ValueType::Unit, Operation::CancelRequest(recv));
+        }
+        let entry = receiver_kind(recv_ty)
+            .and_then(|kind| stdlib::method(kind, &method.text))
+            .ok_or_else(|| format!("unsupported method '{}'", method.text))?;
+        let args = self.builtin_args(entry, arguments)?;
+        let method = match entry.lowering {
+            Lowering::Static(_) => return Err("expected an instance method".into()),
+            Lowering::Runtime(function) => {
+                let result = self.builtin_result(entry.result, expression.span)?;
+                return self.push(
+                    result,
+                    Operation::Stdlib {
                         function,
                         arguments: std::iter::once(recv).chain(args).collect(),
                     },
+                );
+            }
+            Lowering::Method(method) => method,
+        };
+        let result = self.builtin_result(entry.result, expression.span)?;
+        let operation = match method {
+            Method::IntStr => Operation::IntToString(recv),
+            Method::IntFloat => Operation::IntToFloat(recv),
+            Method::FloatStr => Operation::FloatToString(recv),
+            Method::FloatInt => Operation::FloatToInt(recv),
+            Method::BoolStr => Operation::BoolToString(recv),
+            Method::ListEmpty => Operation::IsEmptyInts(recv),
+            Method::BytesLen => Operation::BytesLen(recv),
+            Method::StringLen => Operation::StringLen(recv),
+            Method::BytesEmpty | Method::StringEmpty => {
+                let length = if method == Method::BytesEmpty {
+                    Operation::BytesLen(recv)
+                } else {
+                    Operation::StringLen(recv)
                 };
-                return self.push(result, operation);
-            }
-        }
-        match (recv_ty, method.text.as_str()) {
-            (ValueType::Int, "to_str") => {
-                self.push(ValueType::StringRef, Operation::IntToString(recv))
-            }
-            (ValueType::Int, "to_float") => {
-                self.push(ValueType::Float, Operation::IntToFloat(recv))
-            }
-            (ValueType::Float, "to_str") => {
-                self.push(ValueType::StringRef, Operation::FloatToString(recv))
-            }
-            (ValueType::Float, "to_int") => self.push(ValueType::Int, Operation::FloatToInt(recv)),
-            (ValueType::Bool, "to_str") => {
-                self.push(ValueType::StringRef, Operation::BoolToString(recv))
-            }
-            (ty, "is_empty") if ty.is_list() => {
-                self.push(ValueType::Bool, Operation::IsEmptyInts(recv))
-            }
-            (ValueType::BytesRef, "len") => self.push(ValueType::Int, Operation::BytesLen(recv)),
-            (ValueType::BytesRef, "is_empty") => {
-                let len = self.push(ValueType::Int, Operation::BytesLen(recv))?;
+                let len = self.push(ValueType::Int, length)?;
                 let zero = self.push(ValueType::Int, Operation::Constant(0))?;
-                self.push(
-                    ValueType::Bool,
-                    Operation::Compare(Comparison::Equal, len, zero),
-                )
+                Operation::Compare(Comparison::Equal, len, zero)
             }
-            (ValueType::BytesRef, "at") => {
-                self.push(ValueType::Int, Operation::ByteAt(recv, args[0]))
+            Method::BytesAt => Operation::ByteAt(recv, args[0]),
+            Method::BytesSet => Operation::ReplaceByte([recv, args[0], args[1]]),
+            Method::BytesI64At => Operation::ReadI64Be(recv, args[0]),
+            Method::BytesSetI64 => Operation::ReplaceI64Be([recv, args[0], args[1]]),
+            Method::BytesSlice => Operation::BytesSlice([recv, args[0], args[1]]),
+            Method::BytesStr => Operation::StringFromBytes(recv),
+            Method::StringAt => Operation::StringAt(recv, args[0]),
+            Method::StringSlice => Operation::StringSlice([recv, args[0], args[1]]),
+            Method::StringBytes => Operation::StringBytes(recv),
+            Method::MapLen => Operation::MapLen(recv),
+            Method::MapContains => Operation::MapContains(recv, args[0]),
+            Method::MapRemove => {
+                return self.push(ValueType::MapRef, Operation::MapRemove(recv, args[0]));
             }
-            (ValueType::BytesRef, "set") => self.push(
-                ValueType::BytesRef,
-                Operation::ReplaceByte([recv, args[0], args[1]]),
-            ),
-            (ValueType::BytesRef, "i64_at") => {
-                self.push(ValueType::Int, Operation::ReadI64Be(recv, args[0]))
+            Method::MapGet => return self.lower_map_get(recv, args[0], expression.span, result),
+            Method::MapSet => {
+                let (key_ty, value_ty) = self.resolve_map_span(expression.span)?;
+                let key = self.coerce_value(args[0], key_ty)?;
+                let value = self.coerce_value(args[1], value_ty)?;
+                return self.push(ValueType::MapRef, Operation::MapSet([recv, key, value]));
             }
-            (ValueType::BytesRef, "set_i64") => self.push(
-                ValueType::BytesRef,
-                Operation::ReplaceI64Be([recv, args[0], args[1]]),
-            ),
-            (ValueType::BytesRef, "slice") => self.push(
-                ValueType::BytesRef,
-                Operation::BytesSlice([recv, args[0], args[1]]),
-            ),
-            (ValueType::MapRef, method_name) => {
-                self.lower_map_method(recv, method_name, &args, expression.span)
-            }
-            (ValueType::BytesRef, "to_str") => {
-                self.push(ValueType::StringRef, Operation::StringFromBytes(recv))
-            }
-            (ValueType::StringRef, "is_empty") => {
-                let len = self.push(ValueType::Int, Operation::StringLen(recv))?;
-                let zero = self.push(ValueType::Int, Operation::Constant(0))?;
-                self.push(
-                    ValueType::Bool,
-                    Operation::Compare(Comparison::Equal, len, zero),
-                )
-            }
-            (ValueType::StringRef, "at") => {
-                self.push(ValueType::Int, Operation::StringAt(recv, args[0]))
-            }
-            (ValueType::StringRef, "slice") => self.push(
-                ValueType::StringRef,
-                Operation::StringSlice([recv, args[0], args[1]]),
-            ),
-            (ValueType::StringRef, "bytes") => {
-                self.push(ValueType::BytesRef, Operation::StringBytes(recv))
-            }
-            (ValueType::JsonRef, method_name) => self.lower_json_method(recv, method_name, &args),
-            (ValueType::RequestId, "cancel") => {
-                self.push(ValueType::Unit, Operation::CancelRequest(recv))
-            }
-            _ => Err(format!("unsupported method '{}'", method.text)),
-        }
+            Method::JsonLen => Operation::JsonLen(recv),
+            Method::JsonKind => Operation::JsonKind(recv),
+            Method::JsonRender => Operation::JsonRender(recv),
+            Method::JsonSet => Operation::JsonSet([recv, args[0], args[1]]),
+            Method::JsonPush => Operation::JsonPush(recv, args[0]),
+            Method::JsonKeys => Operation::JsonKeys(recv),
+            Method::JsonGet => Operation::JsonGet {
+                schema: record_schema(result)?,
+                value: recv,
+                key: args[0],
+            },
+            Method::JsonAt => Operation::JsonAt {
+                schema: record_schema(result)?,
+                value: recv,
+                index: args[0],
+            },
+            Method::JsonAsStr => Operation::JsonAsStr {
+                schema: record_schema(result)?,
+                value: recv,
+            },
+            Method::JsonAsInt => Operation::JsonAsInt {
+                schema: record_schema(result)?,
+                value: recv,
+            },
+            Method::JsonAsFloat => Operation::JsonAsFloat {
+                schema: record_schema(result)?,
+                value: recv,
+            },
+            Method::JsonAsBool => Operation::JsonAsBool {
+                schema: record_schema(result)?,
+                value: recv,
+            },
+        };
+        self.push(result, operation)
+    }
+}
+
+fn record_schema(ty: ValueType) -> Result<u16, String> {
+    match ty {
+        ValueType::RecordRef(schema) => Ok(schema),
+        _ => Err("expected a nullable result layout".into()),
     }
 }

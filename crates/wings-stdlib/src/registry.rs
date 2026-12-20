@@ -1,0 +1,197 @@
+use std::fmt::{self, Display};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Str,
+    Int,
+    Float,
+    Bool,
+    Bytes,
+    Json,
+    List,
+    Map,
+    Key,
+    Value,
+    Optional(&'static Kind),
+    Items(&'static Kind),
+}
+
+impl Display for Kind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Str => "str",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Bool => "bool",
+            Self::Bytes => "bytes",
+            Self::Json => "json",
+            Self::List => "[T]",
+            Self::Map => "map<K, V>",
+            Self::Key => "K",
+            Self::Value => "V",
+            Self::Optional(inner) => return write!(formatter, "{inner}?"),
+            Self::Items(inner) => return write!(formatter, "[{inner}]"),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Builtin {
+    pub receiver: Kind,
+    pub name: &'static str,
+    pub parameters: &'static [Kind],
+    pub result: Kind,
+    pub lowering: Lowering,
+    pub summary: &'static str,
+}
+
+impl Builtin {
+    pub fn label(&self) -> String {
+        if matches!(self.lowering, Lowering::Static(_)) {
+            format!("{}::{}", self.receiver, self.name)
+        } else {
+            self.name.to_owned()
+        }
+    }
+}
+
+impl Display for Builtin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if matches!(self.lowering, Lowering::Static(_)) {
+            write!(formatter, "{}(", self.label())?;
+        } else {
+            write!(formatter, "{}.{}(", self.receiver, self.name)?;
+        }
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            if index != 0 {
+                formatter.write_str(", ")?;
+            }
+            write!(formatter, "{parameter}")?;
+        }
+        write!(formatter, ") -> {}", self.result)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lowering {
+    Method(Method),
+    Static(Static),
+    Runtime(Runtime),
+}
+
+use Kind::*;
+
+macro_rules! builtins {
+    ($($group:ident { $($op:ident $(= $id:literal)?, $receiver:ident, $name:literal, [$($arg:expr),*], $result:expr, $summary:literal;)* })*) => {
+        $(
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+            #[repr(u32)]
+            pub enum $group { $($op $(= $id)?,)* }
+        )*
+        pub static BUILTINS: &[Builtin] = &[
+            $($(Builtin {
+                receiver: $receiver,
+                name: $name,
+                parameters: &[$($arg),*],
+                result: $result,
+                lowering: Lowering::$group($group::$op),
+                summary: $summary,
+            },)*)*
+        ];
+    };
+}
+
+builtins! {
+    Method {
+        StringLen, Str, "len", [], Int, "Count Unicode scalar values.";
+        StringEmpty, Str, "is_empty", [], Bool, "Check whether the string is empty.";
+        StringAt, Str, "at", [Int], Int, "Read the Unicode scalar at a zero-based index.";
+        StringSlice, Str, "slice", [Int, Int], Str, "Copy a range given its scalar offset and count.";
+        StringBytes, Str, "bytes", [], Bytes, "Copy the UTF-8 encoding.";
+        BytesLen, Bytes, "len", [], Int, "Count bytes.";
+        BytesEmpty, Bytes, "is_empty", [], Bool, "Check whether the buffer is empty.";
+        BytesAt, Bytes, "at", [Int], Int, "Read an unsigned byte.";
+        BytesSet, Bytes, "set", [Int, Int], Bytes, "Return a copy with one byte replaced.";
+        BytesI64At, Bytes, "i64_at", [Int], Int, "Read a signed big-endian integer at a byte offset.";
+        BytesSetI64, Bytes, "set_i64", [Int, Int], Bytes, "Write a big-endian integer into a new buffer.";
+        BytesSlice, Bytes, "slice", [Int, Int], Bytes, "Copy a range given its byte offset and count.";
+        BytesStr, Bytes, "to_str", [], Str, "Decode UTF-8, failing on invalid input.";
+        IntStr, Int, "to_str", [], Str, "Format a signed decimal integer.";
+        IntFloat, Int, "to_float", [], Float, "Convert an integer to a floating-point number.";
+        FloatStr, Float, "to_str", [], Str, "Format a floating-point number.";
+        FloatInt, Float, "to_int", [], Int, "Convert a floating-point number to an integer.";
+        BoolStr, Bool, "to_str", [], Str, "Format a boolean as true or false.";
+        ListEmpty, List, "is_empty", [], Bool, "Check whether the list has no elements.";
+        MapLen, Map, "len", [], Int, "Count entries in this snapshot.";
+        MapContains, Map, "contains", [Key], Bool, "Test key membership.";
+        MapGet, Map, "get", [Key], Optional(&Value), "Read a value or return null for an absent key.";
+        MapSet, Map, "set", [Key, Value], Map, "Return a snapshot with the entry inserted or replaced.";
+        MapRemove, Map, "remove", [Key], Map, "Return a snapshot without the entry.";
+        JsonLen, Json, "len", [], Int, "Count array elements or object fields, otherwise return zero.";
+        JsonKind, Json, "kind", [], Int, "Read the JSON kind tag.";
+        JsonGet, Json, "get", [Str], Optional(&Json), "Look up an object field, preserving explicit JSON null.";
+        JsonAt, Json, "at", [Int], Optional(&Json), "Read a zero-based JSON array element.";
+        JsonAsStr, Json, "as_str", [], Optional(&Str), "Read a JSON string or return null.";
+        JsonAsInt, Json, "as_int", [], Optional(&Int), "Read a JSON integer without truncating floats.";
+        JsonAsFloat, Json, "as_float", [], Optional(&Float), "Read a JSON number as a float.";
+        JsonAsBool, Json, "as_bool", [], Optional(&Bool), "Read a JSON boolean or return null.";
+        JsonRender, Json, "render", [], Str, "Return canonical JSON text.";
+        JsonSet, Json, "set", [Str, Json], Json, "Return an object with one field set.";
+        JsonPush, Json, "push", [Json], Json, "Return an array with one item appended.";
+        JsonKeys, Json, "keys", [], Items(&Str), "List object keys in insertion order.";
+    }
+    Static {
+        BytesFill, Bytes, "fill", [Int, Int], Bytes, "Create a buffer from a byte count and fill value.";
+        JsonParse, Json, "parse", [Str], Optional(&Json), "Parse JSON text or return null.";
+        JsonNull, Json, "null", [], Json, "Construct an explicit JSON null.";
+        JsonBool, Json, "bool", [Bool], Json, "Construct a JSON boolean.";
+        JsonInt, Json, "int", [Int], Json, "Construct a JSON integer.";
+        JsonFloat, Json, "float", [Float], Json, "Construct a finite JSON number.";
+        JsonStr, Json, "str", [Str], Json, "Construct a JSON string.";
+        JsonArray, Json, "array", [Items(&Json)], Json, "Construct a JSON array from a list.";
+        JsonObject, Json, "object", [], Json, "Construct an empty JSON object.";
+    }
+    Runtime {
+        Trim = 0, Str, "trim", [], Str, "Remove leading and trailing Unicode whitespace.";
+    }
+}
+
+pub fn method(receiver: Kind, name: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|entry| {
+        entry.receiver == receiver
+            && entry.name == name
+            && !matches!(entry.lowering, Lowering::Static(_))
+    })
+}
+
+pub fn constructor(namespace: &str, name: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|entry| {
+        entry.name == name
+            && matches!(entry.lowering, Lowering::Static(_))
+            && entry.receiver.to_string() == namespace
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn signatures_resolve_uniquely_and_runtime_calls_fit_scratch() {
+        let mut names = HashSet::new();
+        for entry in BUILTINS {
+            assert!(names.insert((entry.receiver, entry.label())), "{entry}");
+            assert!(!entry.summary.is_empty());
+            let resolved = match entry.lowering {
+                Lowering::Static(_) => constructor(&entry.receiver.to_string(), entry.name),
+                Lowering::Method(_) => method(entry.receiver, entry.name),
+                Lowering::Runtime(_) => {
+                    assert!(entry.parameters.len() <= 2);
+                    method(entry.receiver, entry.name)
+                }
+            };
+            assert_eq!(resolved.unwrap().lowering, entry.lowering);
+        }
+    }
+}

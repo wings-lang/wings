@@ -139,45 +139,29 @@ impl Lowerer<'_> {
         Ok(Some((map, key, value_ty)))
     }
 
-    pub(super) fn lower_map_method(
+    pub(super) fn lower_map_get(
         &mut self,
         recv: Register,
-        method: &str,
-        args: &[Register],
-        expr_span: wings_source::Span,
+        key_reg: Register,
+        expr_span: Span,
+        opt_ty: ValueType,
     ) -> Result<Register, String> {
-        match method {
-            "len" => self.push(ValueType::Int, Operation::MapLen(recv)),
-            "contains" => self.push(ValueType::Bool, Operation::MapContains(recv, args[0])),
-            "set" => {
-                let (key_vty, val_vty) = self.resolve_map_span(expr_span)?;
-                let k_reg = self.coerce_value(args[0], key_vty)?;
-                let v_reg = self.coerce_value(args[1], val_vty)?;
-                self.push(ValueType::MapRef, Operation::MapSet([recv, k_reg, v_reg]))
-            }
-            "remove" => self.push(ValueType::MapRef, Operation::MapRemove(recv, args[0])),
-            "get" => {
-                let (_, val_vty) = self.resolve_map_span(expr_span)?;
-                let opt_ty =
-                    schema::ensure_opt_record(val_vty, &mut self.records, &mut self.opt_schemas)?;
-                let key_reg = args[0];
-                let has_key = self.push(ValueType::Bool, Operation::MapContains(recv, key_reg))?;
-                self.lower_branch_with(
-                    has_key,
-                    &[],
-                    |this| {
-                        let raw_val = this.push(val_vty, Operation::MapGet(recv, key_reg))?;
-                        this.coerce_value(raw_val, opt_ty)
-                    },
-                    |this| {
-                        let null_reg = this.push(ValueType::Pid, Operation::NullPid)?;
-                        this.null_regs.insert(null_reg);
-                        this.coerce_value(null_reg, opt_ty)
-                    },
-                )
-            }
-            _ => Err(format!("unsupported map method '{method}'")),
-        }
+        let (_, val_vty) = self.resolve_map_span(expr_span)?;
+
+        let has_key = self.push(ValueType::Bool, Operation::MapContains(recv, key_reg))?;
+        self.lower_branch_with(
+            has_key,
+            &[],
+            |this| {
+                let raw_val = this.push(val_vty, Operation::MapGet(recv, key_reg))?;
+                this.coerce_value(raw_val, opt_ty)
+            },
+            |this| {
+                let null_reg = this.push(ValueType::Pid, Operation::NullPid)?;
+                this.null_regs.insert(null_reg);
+                this.coerce_value(null_reg, opt_ty)
+            },
+        )
     }
 
     pub(super) fn lower_for_map(

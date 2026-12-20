@@ -1,11 +1,6 @@
 use super::*;
 
-fn builtin_type(kind: stdlib::Kind) -> Type {
-    match kind {
-        stdlib::Kind::Str => Type::String,
-        stdlib::Kind::Int => Type::Int,
-    }
-}
+const MAX_EXPR_DEPTH: usize = 64;
 
 impl Checker {
     pub(super) fn tuple_type(&mut self, items: Vec<Type>, span: Span) -> Type {
@@ -252,93 +247,40 @@ impl Checker {
                 if matches!(recv_ty, Type::Unknown) {
                     return Type::Unknown;
                 }
-                if let Some(ty) = self.check_map_method(
-                    &recv_ty,
-                    receiver.span,
-                    method,
-                    arguments,
-                    &arg_types,
-                    expression.span,
-                ) {
-                    return ty;
+                if let Some(entry) = builtins::receiver_kind(&recv_ty)
+                    .and_then(|kind| stdlib::method(kind, &method.text))
+                {
+                    return self.check_builtin(
+                        entry,
+                        Some((&recv_ty, receiver.span)),
+                        method,
+                        arguments,
+                        &arg_types,
+                        expression.span,
+                    );
                 }
-                let builtin = match recv_ty {
-                    Type::String => stdlib::method(stdlib::Kind::Str, &method.text),
-                    _ => None,
-                };
-                let parameters: Vec<Type>;
-                let signature: Option<(&[Type], Type)> = if let Some(entry) = builtin {
-                    self.builtin_calls
-                        .insert((self.source_id(), method.span), entry);
-                    parameters = entry.parameters.iter().copied().map(builtin_type).collect();
-                    Some((&parameters, builtin_type(entry.result)))
-                } else {
-                    match (&recv_ty, method.text.as_str()) {
-                        (Type::Int, "to_str") => Some((&[], Type::String)),
-                        (Type::Int, "to_float") => Some((&[], Type::Float)),
-                        (Type::Float, "to_str") => Some((&[], Type::String)),
-                        (Type::Float, "to_int") => Some((&[], Type::Int)),
-                        (Type::Bool, "to_str") => Some((&[], Type::String)),
-                        (Type::Bytes, "len") => Some((&[], Type::Int)),
-                        (
-                            Type::List(_) | Type::EmptyList | Type::Bytes | Type::String,
-                            "is_empty",
-                        ) => Some((&[], Type::Bool)),
-                        (Type::Bytes, "at") => Some((&[Type::Int], Type::Int)),
-                        (Type::Bytes, "set") => Some((&[Type::Int, Type::Int], Type::Bytes)),
-                        (Type::Bytes, "i64_at") => Some((&[Type::Int], Type::Int)),
-                        (Type::Bytes, "set_i64") => Some((&[Type::Int, Type::Int], Type::Bytes)),
-                        (Type::Bytes, "slice") => Some((&[Type::Int, Type::Int], Type::Bytes)),
-                        (Type::Bytes, "to_str") => Some((&[], Type::String)),
-                        (Type::String, "at") => Some((&[Type::Int], Type::Int)),
-                        (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
-                        (Type::String, "bytes") => Some((&[], Type::Bytes)),
-                        (Type::Json, "len") => Some((&[], Type::Int)),
-                        (Type::Json, "kind") => Some((&[], Type::Int)),
-                        (Type::Json, "get") => {
-                            Some((&[Type::String], Type::Optional(Box::new(Type::Json))))
+                let signature: Option<(&[Type], Type)> = match (&recv_ty, method.text.as_str()) {
+                    (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
+                        if !self.effects_allowed || !self.in_one_way_handler {
+                            self.error(
+                                "T018",
+                                "'self.stop()' requires a handler without a reply",
+                                expression.span,
+                            );
                         }
-                        (Type::Json, "at") => {
-                            Some((&[Type::Int], Type::Optional(Box::new(Type::Json))))
-                        }
-                        (Type::Json, "as_str") => {
-                            Some((&[], Type::Optional(Box::new(Type::String))))
-                        }
-                        (Type::Json, "as_int") => Some((&[], Type::Optional(Box::new(Type::Int)))),
-                        (Type::Json, "as_float") => {
-                            Some((&[], Type::Optional(Box::new(Type::Float))))
-                        }
-                        (Type::Json, "as_bool") => {
-                            Some((&[], Type::Optional(Box::new(Type::Bool))))
-                        }
-                        (Type::Json, "render") => Some((&[], Type::String)),
-                        (Type::Json, "set") => Some((&[Type::String, Type::Json], Type::Json)),
-                        (Type::Json, "push") => Some((&[Type::Json], Type::Json)),
-                        (Type::Json, "keys") => Some((&[], Type::List(Box::new(Type::String)))),
-                        (Type::ActorPid(_), "stop")
-                            if matches!(receiver.kind, ExprKind::SelfPid) =>
-                        {
-                            if !self.effects_allowed || !self.in_one_way_handler {
-                                self.error(
-                                    "T018",
-                                    "'self.stop()' requires a handler without a reply",
-                                    expression.span,
-                                );
-                            }
-                            Some((&[], Type::Unit))
-                        }
-                        (Type::RequestId, "cancel") => {
-                            if !self.effects_allowed {
-                                self.error(
-                                    "T018",
-                                    "'cancel()' is only supported in handlers",
-                                    expression.span,
-                                );
-                            }
-                            Some((&[], Type::Unit))
-                        }
-                        _ => None,
+                        Some((&[], Type::Unit))
                     }
+                    (Type::RequestId, "cancel") => {
+                        if !self.effects_allowed {
+                            self.error(
+                                "T018",
+                                "'cancel()' is only supported in handlers",
+                                expression.span,
+                            );
+                        }
+                        Some((&[], Type::Unit))
+                    }
+                    _ => None,
                 };
                 let Some((expected_args, ret_ty)) = signature else {
                     self.error(

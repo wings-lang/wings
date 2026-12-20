@@ -1,3 +1,4 @@
+mod builtins;
 mod rename;
 mod transport;
 mod uri;
@@ -299,20 +300,6 @@ impl Server {
                     _ => {
                         let mut labels: HashMap<String, Value> = HashMap::new();
                         for (name, detail) in [
-                            ("len", "bytes/map -> int"),
-                            ("is_empty", "[T]/str/bytes -> bool"),
-                            ("at", "str/bytes.at(int) -> int"),
-                            ("slice", "str/bytes.slice(int, int) -> str/bytes"),
-                            ("bytes", "str.bytes() -> bytes"),
-                            ("contains", "map.contains(K) -> bool"),
-                            ("get", "map.get(K) -> V?"),
-                            ("set", "bytes/map.set(...) -> bytes/map"),
-                            ("remove", "map.remove(K) -> map<K, V>"),
-                            ("i64_at", "bytes.i64_at(int) -> int"),
-                            ("set_i64", "bytes.set_i64(int, int) -> bytes"),
-                            ("to_str", "int/float/bool/bytes.to_str() -> str"),
-                            ("to_float", "int.to_float() -> float"),
-                            ("to_int", "float.to_int() -> int"),
                             ("monitor", "pid.monitor(handler) -> ()"),
                             ("stop", "self.stop() -> ()"),
                             ("tell", "pid.tell(msg) -> ()"),
@@ -324,15 +311,6 @@ impl Server {
                                 name.to_owned(),
                                 json!({ "label": name, "kind": 2, "detail": detail }),
                             );
-                        }
-                        for entry in wings_sema::stdlib::BUILTINS {
-                            let item = labels.entry(entry.name.to_owned()).or_insert_with(|| {
-                                json!({ "label": entry.name, "kind": 2, "documentation": entry.summary })
-                            });
-                            item["detail"] = match item["detail"].as_str() {
-                                Some(previous) => json!(format!("{previous}\n{entry}")),
-                                None => json!(entry.to_string()),
-                            };
                         }
                         for &(keyword, _) in wings_syntax::KEYWORDS {
                             labels.insert(
@@ -362,13 +340,13 @@ impl Server {
                                 "hostcall_async",
                                 "(str, bytes, int, then: handler(ctx...)) -> req",
                             ),
-                            ("bytes::fill", "(int, int) -> bytes"),
                         ] {
                             labels.insert(
                                 name.to_owned(),
                                 json!({ "label": name, "kind": 3, "detail": detail }),
                             );
                         }
+                        builtins::complete(document, offset, &mut labels);
                         for symbol in document.analysis.visible_symbols(offset) {
                             if symbol.name.starts_with('$') || symbol.name.contains("$g") {
                                 continue;
