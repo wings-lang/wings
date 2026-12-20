@@ -44,6 +44,9 @@ The source build provides the unified `wings` command. Create an application or 
 cargo build --locked -p wings-compile -p wings-vm --bins
 target/debug/wings init demo
 target/debug/wings check demo
+target/debug/wings test examples/stdlib-tests.wings
+target/debug/wings fmt --check examples/stdlib-tests.wings
+target/debug/wings api
 echo '{"message":"inc","args":[3]}' | target/debug/wings run demo
 ```
 

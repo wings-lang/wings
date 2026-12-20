@@ -1,5 +1,7 @@
 mod fetch;
+mod format;
 mod package;
+mod test_runner;
 
 use std::env;
 use std::ffi::OsString;
@@ -12,6 +14,9 @@ const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
        wings check [input] [--frozen]
+       wings test [input] [--frozen]
+       wings fmt [input] [--check]
+       wings api
        wings run [input] [--frozen] [-- <serve-options>...]
        wings build [input] [--frozen] [-o <new-directory>]
        wings build-app [input] [--frozen] [-o <new-directory>]
@@ -71,6 +76,28 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
     match action {
         "--help" | "-h" if args.is_empty() => println!("{USAGE}"),
         "--version" | "-V" if args.is_empty() => println!("wings {}", env!("CARGO_PKG_VERSION")),
+        "api" if args.is_empty() => {
+            println!("# Wings standard library\n");
+            for entry in wings_sema::stdlib::BUILTINS {
+                println!("- `{entry}`: {}", entry.summary);
+            }
+        }
+        "test" | "fmt" => {
+            let flag = if action == "test" {
+                "--frozen"
+            } else {
+                "--check"
+            };
+            let (paths, enabled) = match args {
+                [option, paths @ ..] | [paths @ .., option] if option == flag => (paths, true),
+                _ => (args, false),
+            };
+            let path = input(paths)?;
+            if action == "test" {
+                return test_runner::run(path, enabled);
+            }
+            format::file(path, enabled)?;
+        }
         "init" => {
             let (paths, template) = match args {
                 [paths @ .., flag] if flag == "--lib" => (paths, "lib"),

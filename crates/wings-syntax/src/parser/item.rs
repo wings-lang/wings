@@ -549,6 +549,26 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    pub(super) fn test_case(&mut self) -> crate::ast::TestCase {
+        self.bump();
+        let span = self.expect(TokenKind::String, "expected a quoted test name");
+        let text = crate::string::decode(&self.text[span.start..span.end]).unwrap_or_default();
+        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+            self.error_at(
+                "expected a nonempty single-line test name of up to 256 bytes",
+                span,
+            );
+        }
+        let outer = std::mem::take(&mut self.lifted);
+        let body = self.block();
+        let functions = std::mem::replace(&mut self.lifted, outer).functions;
+        crate::ast::TestCase {
+            name: Name { text, span },
+            body,
+            functions,
+        }
+    }
+
     pub(super) fn function(&mut self) -> Function {
         let start = self.bump().start;
         let name = self.name();

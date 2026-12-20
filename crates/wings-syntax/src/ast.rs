@@ -48,6 +48,7 @@ impl ImportItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    pub tests: Vec<TestCase>,
     pub imports: Vec<ImportDecl>,
     pub consts: Vec<ConstDecl>,
     pub type_aliases: Vec<TypeAliasDecl>,
@@ -56,6 +57,13 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub actors: Vec<Actor>,
     pub supervisors: Vec<Supervisor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TestCase {
+    pub name: Name,
+    pub body: Block,
+    pub functions: Vec<Function>,
 }
 
 #[derive(Clone, Debug)]

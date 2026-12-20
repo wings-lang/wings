@@ -1,0 +1,17 @@
+import "./standard/datetime" { utc_text, utc_midnight }
+
+test "leap day" {
+  let stamp = utc_midnight(2000, 2, 29) else { return false }
+  (utc_text(stamp) ?? "") == "2000-02-29T00:00:00.000Z"
+}
+
+test "invalid calendar date" {
+  utc_midnight(1900, 2, 29) == null
+}
+
+test "binary round trip" {
+  let encoded = bytes::fill(256, 255).to_base64()
+  let decoded = bytes::from_base64(encoded) else { return false }
+  gc()
+  decoded.len() == 256 && decoded.at(255) == 255
+}

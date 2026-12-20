@@ -57,8 +57,19 @@ pub fn parse(
         .collect();
     let mut parser = new_parser(text, &filtered, diagnostics);
     let mut program = Program::default();
+    let mut test_names = std::collections::HashSet::new();
     while !parser.at(TokenKind::Eof) {
-        if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
+        if parser.at(TokenKind::Identifier) && parser.current_text() == "test" {
+            let case = parser.test_case();
+            if !test_names.insert(case.name.text.clone()) {
+                parser.error_at("duplicate test name", case.name.span);
+            }
+            if program.tests.len() < 64 {
+                program.tests.push(case);
+            } else {
+                parser.error_at("at most 64 tests per file", case.name.span);
+            }
+        } else if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
             parser.protocol(false);
         } else if parser.is_template() {
             parser.template(false);

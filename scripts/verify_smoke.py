@@ -324,6 +324,23 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     library.write_text("pub " + library.read_text())
     aot.command([compiler, "check", private])
 
+    suite = examples / "stdlib-tests.wings"
+    aot.command([compiler, "fmt", "--check", suite])
+    if "3 passed; 0 failed" not in aot.command([compiler, "test", suite]).stdout:
+        raise ValueError("standard library tests did not run")
+    failures = parent / "assertions.wings"
+    failures.write_text('test "bad"{\nfalse // retained\n}\ntest "good"{true}\n')
+    aot.command([compiler, "fmt", failures, "--check"], expected=1)
+    aot.command([compiler, "fmt", failures])
+    aot.command([compiler, "fmt", failures, "--check"])
+    result = aot.command([compiler, "test", failures], expected=1)
+    if ("// retained" not in failures.read_text() or 'assertions.wings:2:3: test "bad"' not in result.stderr
+            or "1 passed; 1 failed" not in result.stdout):
+        raise ValueError(f"test diagnostic or formatting mismatch: {result}")
+    reference = aot.command([compiler, "api"]).stdout
+    if "bytes::from_base64(str) -> bytes?" not in reference or "str.trim() -> str" not in reference:
+        raise ValueError("missing built-in API signatures")
+
     def check(name, cases):
         artifact = parent / name
         aot.command([compiler, "build", examples / f"{name}.wings", "-o", artifact])
