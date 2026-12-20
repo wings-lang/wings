@@ -61,6 +61,7 @@ impl Lowerer<'_> {
         }
         let item = self.list_item_type(input)?;
         match operation {
+            Collection::Sort => return self.sort_list(input, item),
             Collection::Find | Collection::Any | Collection::All => {
                 return self.search_list(input, item, operation, &arguments[0]);
             }

@@ -141,6 +141,11 @@ impl Lowerer<'_> {
                 return Ok(reg);
             }
         }
+        if method.text == "sum" {
+            if let Some(reg) = self.fuse_sum(receiver)? {
+                return Ok(reg);
+            }
+        }
         let recv = self.expression(receiver)?;
         let recv_ty = self.instructions[recv].ty;
         if method.text == "$index" {

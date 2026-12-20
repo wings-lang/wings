@@ -23,14 +23,16 @@ impl Checker {
         }
         match (operation, receiver) {
             (Values, Type::Map(_, value)) => return Type::List(value.clone()),
-            (Sum | Min | Max, Type::List(item)) if matches!(**item, Type::Int | Type::Float) => {
-                return if operation == Sum {
-                    *item.clone()
-                } else {
-                    Type::Optional(item.clone())
+            (Sum | Min | Max | Sort, Type::List(item))
+                if matches!(**item, Type::Int | Type::Float) =>
+            {
+                return match operation {
+                    Sum => *item.clone(),
+                    Sort => receiver.clone(),
+                    _ => Type::Optional(item.clone()),
                 };
             }
-            (Sum | Min | Max | Values, _) => {
+            (Sum | Min | Max | Sort | Values, _) => {
                 self.error(
                     "T005",
                     format!("invalid receiver for {entry}: {}", entry.summary),

@@ -1,4 +1,37 @@
+struct Order { paid: bool, price: int }
+
 actor Collections {
+  on paid -> int {
+    let orders = [Order { paid: true, price: 3 }, Order { paid: false, price: 9 }, Order { paid: true, price: 2 }]
+    orders.filter(|order| order.paid).map(|order| order.price).sum()
+  }
+
+  on fused(items: [int]) -> int {
+    items.filter(|value| value > 0).map(|value| value).sum()
+  }
+
+  on staged(items: [int]) -> int {
+    let selected = items.filter(|value| value > 0)
+    selected.map(|value| value).sum()
+  }
+
+  on sorted(items: [int]) -> [int] {
+    items.sort()
+  }
+
+  on stable -> str {
+    let numbers = [1.0, -0.0, 0.0, -1.0, 0.0].sort()
+    numbers.fold("", |text, item| text + item.to_str() + ",")
+  }
+
+  on bounded(count: int) -> int {
+    var items: [int] = []
+    for index in 0..count { items = [index, ..items] }
+    let result = items.sort()
+    gc()
+    (items[0] ?? 0) + (result[0] ?? 0)
+  }
+
   on search(items: [int]) -> int {
     let first = items.find(|value| 8 / value > 1) ?? -1
     let some = items.any(|value| 8 / value > 1)

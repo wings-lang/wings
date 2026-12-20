@@ -51,6 +51,8 @@ actor Test {
         "items.find()",
         "items.min(0)",
         "[true].max()",
+        "[true].sort()",
+        "items.sort(1)",
         "[\"hi\"].sum()",
         "#{}.values()",
         "items.map(|x, x| x)",

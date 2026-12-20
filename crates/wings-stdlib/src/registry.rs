@@ -145,6 +145,7 @@ builtins! {
         Any, List, "any", [Predicate], Bool, "Stop at the first match. Empty lists return false.";
         All, List, "all", [Predicate], Bool, "Stop at the first mismatch. Empty lists return true.";
         Sum, List, "sum", [], Element, "Add integers or floats in input order, starting at zero.";
+        Sort, List, "sort", [], List, "Stably sort up to 256 integers or finite floats in ascending order.";
         Min, List, "min", [], Optional(&Element), "Return the smallest integer or finite float, or null if empty.";
         Max, List, "max", [], Optional(&Element), "Return the largest integer or finite float, or null if empty.";
         MapFold, Map, "fold", [Accumulator, MapStep], Accumulator, "Reduce a snapshot from the seed in unspecified order.";

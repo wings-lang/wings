@@ -33,6 +33,7 @@ mod reachability;
 mod signatures;
 pub(crate) use reachability::{lower_app, retained};
 mod schema;
+mod sort;
 mod stmt;
 mod supervisor;
 mod typed_json;
