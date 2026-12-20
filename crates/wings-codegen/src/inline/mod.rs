@@ -533,3 +533,6 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod remap_tests;
