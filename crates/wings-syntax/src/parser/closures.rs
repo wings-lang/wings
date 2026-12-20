@@ -189,6 +189,53 @@ impl Parser<'_, '_> {
         ExprKind::Call { callee, arguments }
     }
 
+    pub(super) fn reply_match(&mut self, opening: Span) -> (Name, usize) {
+        if !self.lifted.actor {
+            self.error_at("reply matches require an actor", opening);
+        }
+        let name = Name {
+            text: format!("$then{}", opening.start),
+            span: opening,
+        };
+        let parameter = |text: &str, kind| Parameter {
+            name: Name {
+                text: text.into(),
+                span: opening,
+            },
+            ty: TypeExpr {
+                kind,
+                span: opening,
+            },
+        };
+        let request = parameter(
+            "$request",
+            TypeKind::Named(Name {
+                text: "req".into(),
+                span: opening,
+            }),
+        );
+        let result = parameter("$response", TypeKind::Error);
+        let saved_result = self.result.take();
+        let locals = std::mem::take(&mut self.lifted.locals);
+        let matched = self.match_body(opening.start, read(result.name.clone()));
+        self.lifted.locals = locals;
+        self.result = saved_result;
+        let span = matched.span;
+        self.lifted.handlers.push(Handler {
+            kind: HandlerKind::Reply,
+            name: name.clone(),
+            parameters: vec![request, result],
+            reply_type: None,
+            body: Block {
+                statements: Vec::new(),
+                tail: Some(Box::new(matched)),
+                span,
+            },
+            span,
+        });
+        (name, span.end)
+    }
+
     pub(super) fn callback(&mut self) -> (Name, Vec<Expr>) {
         if !self.at(TokenKind::Pipe) {
             let name = self.name();

@@ -146,6 +146,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let end = self
             .expect(TokenKind::RightBrace, "expected '}' after actor")
             .end;
+        self.lifted
+            .handlers
+            .sort_by_key(|handler| handler.span.start);
         handlers.append(&mut self.lifted.handlers);
         functions.append(&mut self.lifted.functions);
         self.lifted = outer;

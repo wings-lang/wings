@@ -408,7 +408,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
          {"string": "$.users[1].id: expected int"})])
     bundle = parent / "request-scope"
     aot.command([compiler, "build-app", examples / "request-scope.wings", "-o", bundle])
-    with subprocess.Popen([vm, "serve", "--trusted", bundle], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([vm, "serve", "--trusted", bundle, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, start_new_session=True, preexec_fn=aot.limit_child) as child:
         try:
             deadline = time.monotonic() + 15
@@ -427,6 +427,13 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                     time.sleep(0.005)
                 if result != expected or request("cancel"):
                     raise ValueError(f"request scope result: {result}")
+            for reject, cancel, expected in [(False, False, 42), (False, True, -1), (True, False, -2)]:
+                if not request("probe", reject, cancel):
+                    raise ValueError("reply match rejected")
+                while (result := request("read")) == -3:
+                    time.sleep(0.005)
+                if result != expected:
+                    raise ValueError(f"reply match result: {result}")
             child.stdin.close()
             if child.wait(timeout=5):
                 raise ValueError("request scope failed to stop")

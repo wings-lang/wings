@@ -1,6 +1,37 @@
 use wings_sema::analyze;
 
 #[test]
+fn trailing_reply_patterns_are_exhaustive_and_use_the_target_signature() {
+    let source = r#"
+actor Worker { on compute -> int => 42 }
+actor Client {
+  state result = 0
+  on start(delta: int) {
+    let worker = spawn Worker()
+    let request = worker.ask(compute, timeout: 1s) then {
+      Reply::Ok(value) => { result = value + 1 },
+      Reply::Timeout => { result = -1 },
+      Reply::Cancelled => { result = -2 },
+      Reply::Dead => { result = -3 },
+      Reply::Failed(_) => { result = -4 }
+    }
+    request.cancel()
+  }
+}"#;
+    let analysis = analyze(source);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    assert_eq!(analysis.parsed.program.actors[1].handlers.len(), 2);
+    for invalid in [
+        source.replace("Reply::Dead => { result = -3 },", ""),
+        source.replace("value + 1", "value + delta"),
+        source.replace("value + 1", "value.len()"),
+        source.replace("timeout: 1s", "timeout: 1s, then: other"),
+    ] {
+        assert!(!analyze(&invalid).diagnostics.is_empty(), "{invalid}");
+    }
+}
+
+#[test]
 fn conditional_bindings_are_scoped_and_checked_in_order() {
     for body in [
         "if let item = items[0] && item { item } else { 0 }",

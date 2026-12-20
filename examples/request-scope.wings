@@ -11,8 +11,25 @@ pub actor RequestScope {
   state right: req? = null
   state result = 0
 
+  on probe(reject: bool, stop: bool) -> bool {
+    if left != null || right != null || result == -3 { return false }
+    let target = worker ?? spawn Part()
+    worker = target
+    result = -3
+    let pending = target.ask(compute(42, reject), timeout: 5s) then {
+      Reply::Ok(value) => { result = value }
+      Reply::Timeout => { result = -4 }
+      Reply::Cancelled => { result = -1 }
+      Reply::Dead => { result = -5 }
+      Reply::Failed(_) => { result = -2 }
+    }
+    if reject { worker = null }
+    if stop { pending.cancel() }
+    true
+  }
+
   on begin(timeout: int, reject: bool, stop: bool) -> bool {
-    if left != null || right != null || timeout <= 0 { return false }
+    if left != null || right != null || result == -3 || timeout <= 0 { return false }
     result = 0
     let target = worker ?? spawn Part()
     worker = target

@@ -417,7 +417,7 @@ fn lower_actor(
         if let Some((res_name, inner_vty)) = reply_bridge {
             let synth =
                 lowerer.synthesize_reply_from_status(param_regs[1], param_regs[2], inner_vty)?;
-            if !res_name.starts_with('$') {
+            if !res_name.starts_with("$arg_") {
                 lowerer.bindings.insert(res_name, synth);
             }
         }

@@ -450,14 +450,97 @@ impl Checker {
         (signatures, call_edges)
     }
 
+    pub(super) fn check_handler_signature(
+        &mut self,
+        handler: &wings_syntax::ast::Handler,
+        parameters: &[(String, Type, Span)],
+        reply: Option<&(Type, Span)>,
+    ) {
+        match handler.kind {
+            HandlerKind::Reply if handler.name.text.starts_with("$then") => {}
+            HandlerKind::Reply => {
+                self.validate_reply_handler(handler.name.span, parameters, reply);
+            }
+            HandlerKind::Down => {
+                self.validate_down_handler(handler.name.span, parameters, reply);
+            }
+            HandlerKind::Message | HandlerKind::Request => {
+                for (_, ty, span) in parameters {
+                    if ty.contains_request_id() || self.type_contains_map(ty) {
+                        self.error(
+                            "T011",
+                            format!("{ty} is not supported in message parameters"),
+                            *span,
+                        );
+                    }
+                }
+                let mut total_nodes = 0usize;
+                for (_, ty, span) in parameters {
+                    if let Some(nodes) = self.message_nodes(ty) {
+                        total_nodes += nodes;
+                        if total_nodes > 64 {
+                            self.error(
+                                "T016",
+                                "message struct expansion exceeds 64 total nodes",
+                                *span,
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((ty, span)) = reply {
+            let span = *span;
+            if ty.contains_request_id() || self.type_contains_map(ty) {
+                self.error(
+                    "T011",
+                    format!("{ty} is not supported as a message reply"),
+                    span,
+                );
+            } else if let Type::Struct(name) = ty {
+                if !self.expandable_struct(name) {
+                    self.error(
+                        "T011",
+                        "struct reply expansion exceeds 64 total nodes",
+                        span,
+                    );
+                }
+            } else if let Type::Enum(name) = ty {
+                if !self.expandable_enum(name) {
+                    self.error("T011", "enum reply expansion exceeds 64 total nodes", span);
+                }
+            }
+        }
+    }
+
     pub(super) fn check_actor_handlers(
         &mut self,
         actor: &wings_syntax::ast::Actor,
         handler_types: Vec<HandlerTriple>,
         state_scope: &HashMap<String, usize>,
+        signatures: &mut [HandlerSignature],
     ) {
         self.effects_allowed = true;
-        for (handler, (parameters, reply)) in actor.handlers.iter().zip(handler_types) {
+        for ((handler, (mut parameters, reply)), signature) in
+            actor.handlers.iter().zip(handler_types).zip(signatures)
+        {
+            if handler.name.text.starts_with("$then") {
+                let Some(&symbol) = self.handlers.get(&handler.name.text) else {
+                    continue;
+                };
+                let Type::Message {
+                    parameters: inferred,
+                    ..
+                } = &self.symbols[symbol].ty
+                else {
+                    continue;
+                };
+                parameters[1].1 = inferred[1].1.clone();
+                signature.parameters[1].1 = inferred[1].1.clone();
+                self.validate_reply_handler(handler.name.span, &parameters, None);
+            }
             let mut scope = state_scope.clone();
             for (parameter, (_, ty, _)) in handler.parameters.iter().zip(parameters) {
                 self.bind(

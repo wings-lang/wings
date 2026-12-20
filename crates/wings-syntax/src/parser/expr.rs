@@ -222,7 +222,18 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
         }
         let close = self.expect(TokenKind::RightParen, "expected ')' after ask arguments");
-        let span = Span::new(start, close.end);
+        let mut span = Span::new(start, close.end);
+        if self.at(TokenKind::Identifier)
+            && &self.text[self.current().span.start..self.current().span.end] == "then"
+        {
+            let keyword = self.bump();
+            if then.is_some() {
+                self.error_at("cannot combine 'then:' and a trailing reply match", keyword);
+            }
+            let (handler, end) = self.reply_match(keyword);
+            then = Some((handler, Vec::new()));
+            span.end = end;
+        }
         let timeout = timeout.unwrap_or_else(|| {
             self.error_at("ask requires 'timeout: <ms>'", span);
             Expr {
