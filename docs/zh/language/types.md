@@ -18,6 +18,8 @@ Wings 在生成原生代码前检查消息签名和值类型。
 | `str` | 不可变 UTF-8 字符串 | 单值 `0..=64 KiB`，支持字面量转义、插值 `f"..."`、`+` 拼接、内容相等比较、按 Unicode 标量值 `.len()` / `.at(i)` / `.slice(start, len)` |
 | `json` | 不可变规范 JSON 文档 | 见 [JSON 文档](json.md) |
 
+`text.trim()` 去掉两端的 Unicode 空白，保留中间的空白。`"  A B\n".trim().len()` 返回 `3`。空字符串和全空白输入均返回空字符串。
+
 ## 常量与别名
 
 顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`float`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开；两者均遵守 `pub` / `import` 可见性规则。

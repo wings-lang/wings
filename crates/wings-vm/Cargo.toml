@@ -19,6 +19,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 wings-abi.workspace = true
+wings-stdlib.workspace = true
 wings-artifact.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

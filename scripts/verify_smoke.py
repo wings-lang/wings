@@ -333,6 +333,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
             raise ValueError(f"{name}: {result.stdout}")
 
+    check("stdlib", [("clean", ["\u3000Hello world\n"], {"string": "Hello world"}),
+                     ("clean", ["\t\u00a0"], {"string": ""}), ("count", [" " * 255 + "界 b "], 3)])
+    invalid = parent / "invalid-trim.wings"
+    invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
+    if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:
+        raise ValueError("trim must reject unexpected arguments")
     check("collection-callbacks", [("pipeline", [[], 3], 0), ("pipeline", [[2, 3, -4], 5], 15),
                                    ("direct", [[2, 3, -4], 5], 15), ("digits", [[1, 2, 3]], 123),
                                    ("entries", [], 50)])

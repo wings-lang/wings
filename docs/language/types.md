@@ -17,6 +17,8 @@ Wings checks message signatures and value types before generating native code.
 | `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, and Unicode scalar `.len()` / `.at(i)` / `.slice(start, len)` |
 | `json` | Immutable canonical JSON document | See [JSON documents](json.md) |
 
+`text.trim()` removes leading and trailing Unicode whitespace without changing internal whitespace. `"  A B\n".trim().len()` returns `3`. Empty and whitespace-only inputs yield the empty string.
+
 ## Constants and aliases
 
 Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `float`, `bool`, and duration expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks. Both follow `pub` / `import` module visibility rules.

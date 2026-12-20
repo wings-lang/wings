@@ -195,13 +195,35 @@ impl Server {
                     )];
                 };
                 let result = match method {
-                    "textDocument/hover" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| json!({
-                        "contents": { "kind": "plaintext", "value": format!("{}: {}", symbol.name, document.analysis.type_detail(symbol)) }
-                    })),
-                    "textDocument/definition" => document.analysis.symbol_at(offset).map_or(Value::Null, |symbol| {
-                        let (_, target) = graph.definition(symbol);
-                        json!({"uri": target.uri, "range": range(&target.source, symbol.span)})
-                    }),
+                    "textDocument/hover" => {
+                        let detail = document
+                            .analysis
+                            .builtins
+                            .iter()
+                            .find(|(span, _)| span.contains(offset))
+                            .map(|(_, entry)| format!("{entry}\n{}", entry.summary))
+                            .or_else(|| {
+                                document.analysis.symbol_at(offset).map(|symbol| {
+                                    format!(
+                                        "{}: {}",
+                                        symbol.name,
+                                        document.analysis.type_detail(symbol)
+                                    )
+                                })
+                            });
+                        detail.map_or(Value::Null, |value| {
+                            json!({
+                                "contents": { "kind": "plaintext", "value": value }
+                            })
+                        })
+                    }
+                    "textDocument/definition" => document.analysis.symbol_at(offset).map_or(
+                        Value::Null,
+                        |symbol| {
+                            let (_, target) = graph.definition(symbol);
+                            json!({"uri": target.uri, "range": range(&target.source, symbol.span)})
+                        },
+                    ),
                     "textDocument/references" => {
                         let include_decl = params
                             .pointer("/context/includeDeclaration")
@@ -212,10 +234,17 @@ impl Server {
                             Some(sym_idx) => {
                                 let symbol = &document.analysis.symbols[sym_idx];
                                 let (path, _) = graph.definition(symbol);
-                                Value::Array(self.workspace.occurrences(path, symbol.span, include_decl)
-                                    .into_iter().map(|(_, file, span)| json!({
-                                        "uri": file.uri, "range": range(&file.source, span)
-                                    })).collect())
+                                Value::Array(
+                                    self.workspace
+                                        .occurrences(path, symbol.span, include_decl)
+                                        .into_iter()
+                                        .map(|(_, file, span)| {
+                                            json!({
+                                                "uri": file.uri, "range": range(&file.source, span)
+                                            })
+                                        })
+                                        .collect(),
+                                )
                             }
                             None => Value::Array(Vec::new()),
                         }
@@ -223,7 +252,9 @@ impl Server {
                     "textDocument/prepareRename" => find_symbol_index(&document.analysis, offset)
                         .and_then(|sym_idx| {
                             let symbol = document.analysis.symbols.get(sym_idx)?;
-                            if graph.project.is_remote(graph.definition(symbol).0) { return None; }
+                            if graph.project.is_remote(graph.definition(symbol).0) {
+                                return None;
+                            }
                             let hit_span = document
                                 .analysis
                                 .references
@@ -252,7 +283,13 @@ impl Server {
                             )];
                         }
                         match find_symbol_index(&document.analysis, offset) {
-                            Some(index) => match rename::edits(&self.workspace, graph, document, index, new_name) {
+                            Some(index) => match rename::edits(
+                                &self.workspace,
+                                graph,
+                                document,
+                                index,
+                                new_name,
+                            ) {
                                 Ok(changes) => json!({ "changes": changes }),
                                 Err(reason) => return vec![error(id, -32602, reason)],
                             },
@@ -262,7 +299,7 @@ impl Server {
                     _ => {
                         let mut labels: HashMap<String, Value> = HashMap::new();
                         for (name, detail) in [
-                            ("len", "str/bytes/map -> int"),
+                            ("len", "bytes/map -> int"),
                             ("is_empty", "[T]/str/bytes -> bool"),
                             ("at", "str/bytes.at(int) -> int"),
                             ("slice", "str/bytes.slice(int, int) -> str/bytes"),
@@ -288,6 +325,15 @@ impl Server {
                                 json!({ "label": name, "kind": 2, "detail": detail }),
                             );
                         }
+                        for entry in wings_sema::stdlib::BUILTINS {
+                            let item = labels.entry(entry.name.to_owned()).or_insert_with(|| {
+                                json!({ "label": entry.name, "kind": 2, "documentation": entry.summary })
+                            });
+                            item["detail"] = match item["detail"].as_str() {
+                                Some(previous) => json!(format!("{previous}\n{entry}")),
+                                None => json!(entry.to_string()),
+                            };
+                        }
                         for &(keyword, _) in wings_syntax::KEYWORDS {
                             labels.insert(
                                 keyword.to_owned(),
@@ -295,7 +341,10 @@ impl Server {
                             );
                         }
                         for keyword in [wings_syntax::SUPERVISOR_MODIFIER, "protocol", "capture"] {
-                            labels.insert(keyword.to_owned(), json!({ "label": keyword, "kind": 14 }));
+                            labels.insert(
+                                keyword.to_owned(),
+                                json!({ "label": keyword, "kind": 14 }),
+                            );
                         }
                         for ty in wings_sema::BUILTIN_TYPES
                             .iter()
@@ -309,7 +358,10 @@ impl Server {
                             ("fail", "([str]) -> !"),
                             ("spawn", "Actor() -> pid<Actor>"),
                             ("hostcall", "(str, bytes, int) -> bytes"),
-                            ("hostcall_async", "(str, bytes, int, then: handler(ctx...)) -> req"),
+                            (
+                                "hostcall_async",
+                                "(str, bytes, int, then: handler(ctx...)) -> req",
+                            ),
                             ("bytes::fill", "(int, int) -> bytes"),
                         ] {
                             labels.insert(
@@ -318,7 +370,9 @@ impl Server {
                             );
                         }
                         for symbol in document.analysis.visible_symbols(offset) {
-                            if symbol.name.starts_with('$') || symbol.name.contains("$g") { continue; }
+                            if symbol.name.starts_with('$') || symbol.name.contains("$g") {
+                                continue;
+                            }
                             let kind = match symbol.kind {
                                 SymbolKind::Actor
                                 | SymbolKind::Struct
@@ -335,8 +389,12 @@ impl Server {
                             );
                         }
                         if expects_reply_modifier(&document.source.text()[..offset]) {
-                            for label in [wings_syntax::REPLY_MODIFIER, wings_syntax::DOWN_MODIFIER] {
-                                labels.insert(label.to_owned(), json!({ "label": label, "kind": 14 }));
+                            for label in [wings_syntax::REPLY_MODIFIER, wings_syntax::DOWN_MODIFIER]
+                            {
+                                labels.insert(
+                                    label.to_owned(),
+                                    json!({ "label": label, "kind": 14 }),
+                                );
                             }
                         }
                         let mut items: Vec<Value> = labels.into_values().collect();

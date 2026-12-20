@@ -32,6 +32,28 @@ fn hover_value(server: &mut wings_lsp::Server, text: &str, offset: usize) -> Val
 }
 
 #[test]
+fn builtin_hover_and_completion_share_signatures() {
+    let text = "actor Main { on count(input: str) -> int => input.trim().len() }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let offset = text.find("trim").unwrap();
+    let completion = query_at(&mut server, "textDocument/completion", text, offset);
+    let items = completion["result"]["items"].as_array().unwrap();
+    for (method, detail) in [("trim", "str.trim() -> str"), ("len", "str.len() -> int")] {
+        let hover = hover_value(&mut server, text, text.find(method).unwrap());
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with(detail)
+        );
+        assert!(items.iter().any(|item| {
+            item["label"] == method && item["detail"].as_str().unwrap().contains(detail)
+        }));
+    }
+}
+
+#[test]
 fn hover_covers_actor_struct_function_state_local_and_parameter_symbols() {
     let mut srv = server();
     open_clean(&mut srv, TEXT);

@@ -8,6 +8,7 @@ pub struct EditorIndex {
 }
 
 pub struct ModuleSymbols {
+    pub builtins: HashMap<Span, &'static wings_stdlib::Builtin>,
     pub source: SourceId,
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
@@ -199,6 +200,11 @@ impl EditorIndex {
         self.files.insert(
             module.path.clone(),
             ModuleSymbols {
+                builtins: analysis
+                    .builtin_calls
+                    .iter()
+                    .filter_map(|(&(file, span), &entry)| (file == source).then_some((span, entry)))
+                    .collect(),
                 source,
                 symbols,
                 references,

@@ -36,6 +36,7 @@ pub use names::{is_pascal_case, is_snake_case};
 pub use source_map::ProgramSources;
 use source_map::SourceContext;
 pub use types::BUILTIN_TYPES;
+pub use wings_stdlib as stdlib;
 
 pub use model::{
     ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
@@ -141,6 +142,7 @@ fn analyze_parsed_with_context(
         target_actors: HashMap::new(),
         actor_targets: Default::default(),
         optional_expr_types: HashMap::new(),
+        builtin_calls: HashMap::new(),
         list_elem_types: HashMap::new(),
         map_types: HashMap::new(),
         const_symbols: HashMap::new(),
@@ -528,6 +530,7 @@ fn analyze_parsed_with_context(
         functions: top_functions,
         target_actors: checker.target_actors,
         optional_expr_types: checker.optional_expr_types,
+        builtin_calls: checker.builtin_calls,
         list_elem_types: checker.list_elem_types,
         map_types: checker.map_types,
         const_values: checker.const_values,
@@ -562,6 +565,7 @@ struct Checker {
     target_actors: HashMap<(SourceId, Span), String>,
     actor_targets: std::collections::BTreeSet<String>,
     optional_expr_types: HashMap<(SourceId, Span), Type>,
+    builtin_calls: HashMap<(SourceId, Span), &'static stdlib::Builtin>,
     list_elem_types: HashMap<(SourceId, Span), Type>,
     map_types: HashMap<(SourceId, Span), (Type, Type)>,
     const_symbols: HashMap<String, usize>,

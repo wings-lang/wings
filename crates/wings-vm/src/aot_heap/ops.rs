@@ -342,6 +342,7 @@ unsafe fn heap_call_inner(
         };
     }
     if (wings_abi::HEAP_STRING_FROM_BYTES..=wings_abi::HEAP_STRING_LITERAL).contains(&base_op)
+        || operation == wings_abi::HEAP_STDLIB_BASE + wings_stdlib::Runtime::Trim as u32
         || matches!(
             base_op,
             wings_abi::HEAP_STRING_AT | wings_abi::HEAP_STRING_SLICE

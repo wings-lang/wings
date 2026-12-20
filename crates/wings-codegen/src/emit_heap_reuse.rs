@@ -387,6 +387,13 @@ pub(super) fn triple_heap_call_args(
     live_after: &[usize],
 ) -> (u32, [Option<usize>; 3]) {
     match *operation {
+        Operation::Stdlib {
+            function,
+            ref arguments,
+        } => (
+            wings_abi::HEAP_STDLIB_BASE + function as u32,
+            std::array::from_fn(|index| arguments.get(index).copied()),
+        ),
         Operation::StringFromBytes(value) => {
             (wings_abi::HEAP_STRING_FROM_BYTES, [Some(value), None, None])
         }

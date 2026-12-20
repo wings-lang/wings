@@ -1,0 +1,4 @@
+actor Standard {
+  on clean(text: str) -> str => text.trim()
+  on count(text: str) -> int => text.trim().len()
+}

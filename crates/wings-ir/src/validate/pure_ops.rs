@@ -199,6 +199,15 @@ pub(super) fn pure_operation_valid(
         Operation::StringBytes(value) => {
             result_ty == ValueType::BytesRef && types.get(value) == Some(&ValueType::StringRef)
         }
+        Operation::Stdlib {
+            function,
+            arguments,
+        } => match function {
+            wings_stdlib::Runtime::Trim => {
+                result_ty == ValueType::StringRef
+                    && matches!(arguments.as_slice(), [source] if types.get(*source) == Some(&ValueType::StringRef))
+            }
+        },
         Operation::StringLen(value) => {
             result_ty == ValueType::Int && types.get(value) == Some(&ValueType::StringRef)
         }

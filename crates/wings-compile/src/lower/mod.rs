@@ -25,6 +25,7 @@ mod indexed;
 mod json;
 mod map;
 mod match_ops;
+mod method;
 mod reachability;
 pub(crate) use reachability::{lower_app, retained};
 mod schema;

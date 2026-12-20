@@ -620,6 +620,7 @@ version = "0.0.6"
 dependencies = [
  "wings-abi",
  "wings-analysis",
+ "wings-stdlib",
 ]
 
 [[package]]
@@ -644,11 +645,16 @@ dependencies = [
  "tar",
  "wings-analysis",
  "wings-source",
+ "wings-stdlib",
  "wings-syntax",
 ]
 
 [[package]]
 name = "wings-source"
+version = "0.0.6"
+
+[[package]]
+name = "wings-stdlib"
 version = "0.0.6"
 
 [[package]]
@@ -670,6 +676,7 @@ dependencies = [
  "tokio",
  "wings-abi",
  "wings-artifact",
+ "wings-stdlib",
 ]
 
 [[package]]

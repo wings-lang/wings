@@ -8,7 +8,7 @@ order: 3
 
 - Source repository: <https://github.com/wings-lang/wings>, licensed under `Apache-2.0` (see [LICENSE](../../LICENSE)) and published exclusively to crates.io.
 - **No Backward Compatibility in `0.x` / `0.0.x`**: Early releases may introduce breaking changes to syntax, ABI layouts, artifact manifests, and Rust APIs without deprecation shims.
-- Because an unrelated third-party crate named `wings` already exists on crates.io, Wings publishes the 11 explicit workspace crates listed below rather than an umbrella `wings` or `wings-lang` package.
+- Because an unrelated third-party crate named `wings` already exists on crates.io, Wings publishes the 12 explicit workspace crates listed below rather than an umbrella `wings` or `wings-lang` package.
 
 ## Branch Protection & Manual Release Workflow
 
@@ -23,13 +23,14 @@ Internal dependencies specify both `path` and exact `version` constraints, requi
 1. `wings-source`
 2. `wings-analysis`
 3. `wings-syntax`
-4. `wings-sema`
-5. `wings-abi`
-6. `wings-ir`
-7. `wings-artifact`
-8. `wings-codegen`
-9. `wings-compile`
-10. `wings-lsp`
-11. `wings-vm`
+4. `wings-stdlib`
+5. `wings-sema`
+6. `wings-abi`
+7. `wings-ir`
+8. `wings-artifact`
+9. `wings-codegen`
+10. `wings-compile`
+11. `wings-lsp`
+12. `wings-vm`
 
 [Version history](releases.md)

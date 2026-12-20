@@ -26,6 +26,8 @@ Wings implements its runtime in Rust and compiles `wings-lang` business logic ah
 
 Trusted packages can declare [native functions and process ports](docs/applications/hostcall.md) in Wings. Calls run in a child process per actor and alias, with explicit `--native` or `--port` grants.
 
+See [standard library examples](examples/stdlib.wings) for [text operations](docs/language/types.md) such as `text.trim().len()`.
+
 ## Quick Start
 
 Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM. Directory builds emit `program.o` directly; standalone builds also need a host C compiler and linker.

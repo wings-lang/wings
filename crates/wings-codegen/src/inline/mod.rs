@@ -285,6 +285,13 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::StringFromBytes(value) => Operation::StringFromBytes(map[value]),
         Operation::StringBytes(value) => Operation::StringBytes(map[value]),
         Operation::StringLen(value) => Operation::StringLen(map[value]),
+        Operation::Stdlib {
+            function,
+            ref arguments,
+        } => Operation::Stdlib {
+            function,
+            arguments: remap_vec(arguments, map),
+        },
         Operation::StringAt(value, index) => Operation::StringAt(map[value], map[index]),
         Operation::StringSlice([value, start, end]) => {
             Operation::StringSlice([map[value], map[start], map[end]])

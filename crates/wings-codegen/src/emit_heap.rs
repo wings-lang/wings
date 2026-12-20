@@ -286,6 +286,7 @@ pub(super) fn emit_heap_op(
         | Operation::StringFromBytes(_)
         | Operation::StringBytes(_)
         | Operation::StringSlice(_)
+        | Operation::Stdlib { .. }
         | Operation::ConcatStrings(_, _)
         | Operation::JsonBool(_)
         | Operation::JsonInt(_)
