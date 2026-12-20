@@ -3,6 +3,37 @@ use super::emit_heap::emit_inline_slot_checked;
 use super::emit_heap_alloc::emit_inline_slot_alloc;
 use super::*;
 
+pub(super) fn pack_triple(
+    builder: &mut FunctionBuilder<'_>,
+    function: &Function,
+    index: usize,
+    analysis: &super::sra::RecordAnalysis,
+    live_after: &[usize],
+    registers: &[Value],
+    output: Value,
+) -> u32 {
+    let operation = &function.instructions[index].operation;
+    let schema = match (operation, function.instructions[index].ty) {
+        (Operation::Stdlib { .. }, wings_abi::ValueType::RecordRef(schema)) => i64::from(schema),
+        _ => 0,
+    };
+    let (operation, arguments) =
+        triple_heap_call_args(operation, index, function, analysis, live_after);
+    for (index, argument) in arguments.into_iter().enumerate() {
+        let value = argument
+            .map(|register| registers[register])
+            .unwrap_or_else(|| {
+                builder
+                    .ins()
+                    .iconst(types::I64, if index == 2 { schema } else { 0 })
+            });
+        builder
+            .ins()
+            .store(MemFlags::new(), value, output, (index * 8) as i32);
+    }
+    operation
+}
+
 pub(super) fn pack_arguments(
     builder: &mut FunctionBuilder<'_>,
     operation: &Operation,
@@ -387,6 +418,13 @@ pub(super) fn triple_heap_call_args(
     live_after: &[usize],
 ) -> (u32, [Option<usize>; 3]) {
     match *operation {
+        Operation::Stdlib {
+            function,
+            ref arguments,
+        } => (
+            wings_abi::HEAP_STDLIB_BASE + function as u32,
+            std::array::from_fn(|index| arguments.get(index).copied()),
+        ),
         Operation::StringFromBytes(value) => {
             (wings_abi::HEAP_STRING_FROM_BYTES, [Some(value), None, None])
         }

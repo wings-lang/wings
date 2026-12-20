@@ -15,6 +15,8 @@ use wings_syntax::ast::{
 mod assigned;
 mod builtin_enums;
 mod coalesce;
+mod collections;
+mod conditions;
 mod control;
 mod effects;
 mod enum_ops;
@@ -22,14 +24,20 @@ mod expr;
 mod format;
 mod fusion;
 mod indexed;
-mod json;
+mod list;
 mod map;
 mod match_ops;
+mod method;
+mod propagate;
 mod reachability;
+#[cfg(test)]
+mod signatures;
 pub(crate) use reachability::{lower_app, retained};
 mod schema;
+mod sort;
 mod stmt;
 mod supervisor;
+mod typed_json;
 
 #[cfg(test)]
 mod float_tests;
@@ -409,7 +417,7 @@ fn lower_actor(
         if let Some((res_name, inner_vty)) = reply_bridge {
             let synth =
                 lowerer.synthesize_reply_from_status(param_regs[1], param_regs[2], inner_vty)?;
-            if !res_name.starts_with('$') {
+            if !res_name.starts_with("$arg_") {
                 lowerer.bindings.insert(res_name, synth);
             }
         }

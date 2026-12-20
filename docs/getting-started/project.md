@@ -36,6 +36,21 @@ echo '{"message":"calculate","args":[21]}' | wings run
 
 Expect `{"reply":42}`. Libraries can be checked on their own, but need an application to run. See [Modules](../language/modules.md) for dependency rules.
 
+## Test, format and inspect APIs
+
+Add tests at file scope, alongside the functions or actors they use:
+
+```wings
+test "a positive total" {
+  let items = [-1, 2, 3]
+  items.filter(|item| item > 0).sum() == 5
+}
+```
+
+`wings test [input] [--frozen]` compiles up to 64 uniquely named tests in the selected file or package entry. Imports resolve normally; dependency tests are not run. The test body must return `bool`. Only `true` passes. Each case starts a fresh VM without host grants, limited to 5 million steps and 15 seconds. A failure reports the test name and the location of the final expression (or the test name if there is no final expression). The command returns a nonzero status on failure or if no tests were found. Normal builds exclude test handlers. See [the standard library tests](../../examples/stdlib-tests.wings).
+
+`wings fmt [input]` formats the selected file or package entry in place, preserving comments, literals and statement line breaks. `wings fmt --check [input]` reports unformatted input without writing. `wings api` prints a Markdown reference generated from the same built-in signatures used by the compiler and editor.
+
 ## Start an HTTP API
 
 The API starter lives in [wings-web](https://github.com/wings-lang/wings-web). Clone it once in a working directory. If you already have a checkout, skip the clone and point `--template` at its `templates/api` directory. Initialization is offline and does not add a package dependency.

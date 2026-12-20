@@ -32,6 +32,28 @@ fn hover_value(server: &mut wings_lsp::Server, text: &str, offset: usize) -> Val
 }
 
 #[test]
+fn builtin_hover_and_completion_share_signatures() {
+    let text = "actor Main { on count(input: str) -> int => input.trim().len() }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let offset = text.find("trim").unwrap();
+    let completion = query_at(&mut server, "textDocument/completion", text, offset);
+    let items = completion["result"]["items"].as_array().unwrap();
+    for (method, detail) in [("trim", "str.trim() -> str"), ("len", "str.len() -> int")] {
+        let hover = hover_value(&mut server, text, text.find(method).unwrap());
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with(detail)
+        );
+        assert!(items.iter().any(|item| {
+            item["label"] == method && item["detail"].as_str().unwrap().contains(detail)
+        }));
+    }
+}
+
+#[test]
 fn hover_covers_actor_struct_function_state_local_and_parameter_symbols() {
     let mut srv = server();
     open_clean(&mut srv, TEXT);
@@ -881,4 +903,80 @@ fn rename_rejects_wildcard_and_lowercase_type_names() {
         }
     }));
     assert_eq!(bad_struct[0]["error"]["code"], -32602);
+}
+
+#[test]
+fn completion_lists_each_registered_signature_once() {
+    let text = "actor Main { on run(input: json) -> int => input.len() }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let completion = query_at(&mut server, "textDocument/completion", text, 0);
+    let json_methods = query_at(
+        &mut server,
+        "textDocument/completion",
+        text,
+        text.find("len").unwrap(),
+    );
+    for entry in wings_sema::stdlib::BUILTINS {
+        let results = if entry.receiver == wings_sema::stdlib::Kind::Json && !entry.is_static {
+            &json_methods
+        } else {
+            &completion
+        };
+        let items = results["result"]["items"].as_array().unwrap();
+        let label = entry.label();
+        let signature = entry.to_string();
+        let matching = items
+            .iter()
+            .filter(|item| item["label"] == label)
+            .flat_map(|item| item["detail"].as_str().unwrap().lines())
+            .filter(|line| *line == signature)
+            .count();
+        assert_eq!(matching, 1, "{signature}");
+    }
+}
+
+#[test]
+fn conditional_bindings_resolve_inside_later_conditions() {
+    let text = "actor Main { on run(nums: [int]) -> int { if let item = nums[0] && item > 0 { item } else { 0 } } }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let item = hover_value(&mut server, text, text.find("item >").unwrap());
+    assert_eq!(item["contents"]["value"], "item: int");
+}
+
+#[test]
+fn list_search_resolves_predicate_and_item() {
+    let text = "actor Main { on run(nums: [int]) -> int? => nums.find(|item| item > 1) }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let method = hover_value(&mut server, text, text.find("find").unwrap());
+    assert!(
+        method["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("[T].find(|T| -> bool) -> T?")
+    );
+    let item = hover_value(&mut server, text, text.rfind("item").unwrap());
+    assert_eq!(item["contents"]["value"], "item: int");
+}
+
+#[test]
+fn member_completion_distinguishes_lists_from_json_arrays() {
+    let text = "actor Main { on run(input: [int]) -> bool => input.is_empty() }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let response = query_at(
+        &mut server,
+        "textDocument/completion",
+        text,
+        text.find("is_empty").unwrap(),
+    );
+    let items = response["result"]["items"].as_array().unwrap();
+    assert!(!items.iter().any(|item| item["label"] == "push"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["detail"] == "[T].is_empty() -> bool")
+    );
 }

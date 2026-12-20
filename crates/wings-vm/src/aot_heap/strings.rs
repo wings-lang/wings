@@ -256,6 +256,25 @@ pub(super) unsafe fn string_call(
         }
     }
     let mut result_chars = char_counts[0].saturating_add(char_counts[1]);
+    if operation == wings_abi::HEAP_STDLIB_BASE + wings_stdlib::Runtime::Trim as u32 {
+        let mut scan = wings_stdlib::text::Trim::default();
+        let mut offset = 0;
+        while offset < lengths[0] {
+            crate::execution::runtime_checkpoint(context, true)?;
+            let data = unsafe { heap_ref(pointer) }
+                .heap
+                .string_bytes(source)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let end = (offset + 256).min(data.len());
+            let (chunk, _) = utf8_chunk_chars(&data[offset..end], end < data.len())?;
+            scan.push(chunk);
+            offset += chunk.len();
+        }
+        let (range, scalars) = scan.finish();
+        ranges[0] = (range.start, range.len());
+        lengths[0] = range.len();
+        result_chars = scalars;
+    }
     if operation == HEAP_STRING_SLICE {
         let start = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
         let slice_chars = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;

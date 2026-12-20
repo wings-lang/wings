@@ -86,6 +86,7 @@ fn if_let_parses_binding_value_and_branches() {
         value,
         then_branch,
         else_branch,
+        ..
     } = expr.kind
     else {
         panic!("expected if let, got {:?}", expr.kind)

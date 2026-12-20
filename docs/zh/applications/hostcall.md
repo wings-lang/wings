@@ -23,6 +23,14 @@ on now -> int => hostcall("clock.now_ms", b"", 1000).i64_at(0)
 
 内置时钟返回 8 个大端字节。自定义能力先通过 `register_host_capability` 注册，再授权。仅设置 `--trusted` 不代表授予能力。
 
+## 时间与结构化日志
+
+`clock.now_ms` 返回 Unix 墙钟毫秒数，可能跳变。计算耗时应从同一个宿主能力注册表读取两次 `clock.monotonic_ms` 并相减。重建注册表会重置单调时钟起点。两种能力分别授权，都要求空载荷和至少 8 字节的响应额度，用 `.i64_at(0)` 解码。
+
+纯计算的 [UTC 库](../../../examples/standard/datetime.wings) 通过 `utc_midnight(year, month, day)` 将公历日期换算为零点毫秒数，`utc_text(ms)` 把毫秒数格式化为 UTC 时间。支持公元 1 到 9999 年，非法日期和越界时间返回 `null`，不处理本地时区或闰秒。
+
+用 `wings run examples/structured-log.wings -- --host-io clock.now_ms,clock.monotonic_ms,log.json` 运行[日志示例](../../../examples/structured-log.wings)。应用定义字段并用 `json::encode` 编码。通过 `hostcall_async("log.json", line, 1s, then: written)` 提交单个 UTF-8 JSON 对象（最多 4,096 字节，不允许未转义的回车或换行）。有界异步驱动池向标准错误写一行，成功后回复空字节序列。超时不能撤销已经写出的日志，不保证跨请求的写入顺序。嵌入式宿主先注册异步驱动 `LogCapability`，再授权。
+
 ## 异步 I/O
 
 阻塞操作应放在异步驱动池执行，绝不在 Actor worker 内联阻塞。Actor 通过 `hostcall_async(capability, payload, timeout_ms, then: handler)` 或 `hostcall_async(capability, payload, timeout_ms, then: handler(ctx1, ...))`（`EFFECT_ASYNC_HOSTCALL`）提交任务，提交本身立即返回一个 `req` 能力值：

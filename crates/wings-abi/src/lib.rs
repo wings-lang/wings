@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 44;
+pub const SCALAR_ABI_VERSION: u32 = 47;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -145,6 +145,7 @@ pub const HEAP_PACK_BYTES: u32 = 64;
 pub const HEAP_PACK_OBJECT: u32 = 65;
 pub const HEAP_JSON_ITEM: u32 = 66;
 pub const HEAP_JSON_EXTEND: u32 = 67;
+pub const HEAP_STDLIB_BASE: u32 = 0x100;
 pub const PACK_U8: u64 = 1;
 pub const PACK_I64_BE: u64 = 2;
 pub const PACK_BYTES: u64 = 3;

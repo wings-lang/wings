@@ -296,6 +296,7 @@ pub struct InstanceTypes {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    pub builtin_calls: HashMap<(SourceId, Span), &'static wings_stdlib::Builtin>,
     pub instance_types: HashMap<String, InstanceTypes>,
     pub http_route: Option<String>,
     pub sources: crate::ProgramSources,

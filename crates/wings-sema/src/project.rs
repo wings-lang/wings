@@ -47,7 +47,7 @@ pub struct Project {
 }
 
 impl Project {
-    pub(crate) fn input(path: &Path, frozen: bool) -> Result<(PathBuf, Self), String> {
+    pub fn input(path: &Path, frozen: bool) -> Result<(PathBuf, Self), String> {
         let manifest = if path.is_dir() {
             path.join(MANIFEST)
         } else if path.file_name().is_some_and(|name| name == MANIFEST) {

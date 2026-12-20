@@ -184,6 +184,7 @@ impl Parser<'_, '_> {
             span: Span::new(value.span.start, end),
             kind: ExprKind::IfLet {
                 pattern: Box::new(MatchPattern::Binding(temporary)),
+                guards: Vec::new(),
                 value: Box::new(value),
                 then_branch: tail(Expr {
                     kind,

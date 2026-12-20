@@ -126,7 +126,7 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         if expected_opt.is_some()
-            || method.text != "get"
+            || !matches!(method.text.as_str(), "get" | "$index")
             || !self
                 .map_types
                 .is_some_and(|types| types.contains_key(&(self.source, left.span)))
@@ -139,45 +139,29 @@ impl Lowerer<'_> {
         Ok(Some((map, key, value_ty)))
     }
 
-    pub(super) fn lower_map_method(
+    pub(super) fn lower_map_get(
         &mut self,
         recv: Register,
-        method: &str,
-        args: &[Register],
-        expr_span: wings_source::Span,
+        key_reg: Register,
+        expr_span: Span,
+        opt_ty: ValueType,
     ) -> Result<Register, String> {
-        match method {
-            "len" => self.push(ValueType::Int, Operation::MapLen(recv)),
-            "contains" => self.push(ValueType::Bool, Operation::MapContains(recv, args[0])),
-            "set" => {
-                let (key_vty, val_vty) = self.resolve_map_span(expr_span)?;
-                let k_reg = self.coerce_value(args[0], key_vty)?;
-                let v_reg = self.coerce_value(args[1], val_vty)?;
-                self.push(ValueType::MapRef, Operation::MapSet([recv, k_reg, v_reg]))
-            }
-            "remove" => self.push(ValueType::MapRef, Operation::MapRemove(recv, args[0])),
-            "get" => {
-                let (_, val_vty) = self.resolve_map_span(expr_span)?;
-                let opt_ty =
-                    schema::ensure_opt_record(val_vty, &mut self.records, &mut self.opt_schemas)?;
-                let key_reg = args[0];
-                let has_key = self.push(ValueType::Bool, Operation::MapContains(recv, key_reg))?;
-                self.lower_branch_with(
-                    has_key,
-                    &[],
-                    |this| {
-                        let raw_val = this.push(val_vty, Operation::MapGet(recv, key_reg))?;
-                        this.coerce_value(raw_val, opt_ty)
-                    },
-                    |this| {
-                        let null_reg = this.push(ValueType::Pid, Operation::NullPid)?;
-                        this.null_regs.insert(null_reg);
-                        this.coerce_value(null_reg, opt_ty)
-                    },
-                )
-            }
-            _ => Err(format!("unsupported map method '{method}'")),
-        }
+        let (_, val_vty) = self.resolve_map_span(expr_span)?;
+
+        let has_key = self.push(ValueType::Bool, Operation::MapContains(recv, key_reg))?;
+        self.lower_branch_with(
+            has_key,
+            &[],
+            |this| {
+                let raw_val = this.push(val_vty, Operation::MapGet(recv, key_reg))?;
+                this.coerce_value(raw_val, opt_ty)
+            },
+            |this| {
+                let null_reg = this.push(ValueType::Pid, Operation::NullPid)?;
+                this.null_regs.insert(null_reg);
+                this.coerce_value(null_reg, opt_ty)
+            },
+        )
     }
 
     pub(super) fn lower_for_map(
@@ -189,11 +173,6 @@ impl Lowerer<'_> {
     ) -> Result<(), String> {
         let (key_vty, val_vty) = self.resolve_map_span(map.span)?;
         let map_reg = self.expression(map)?;
-        let len_reg = self.push(ValueType::Int, Operation::MapLen(map_reg))?;
-        let idx_key = self.fresh_temp("for_map_idx");
-        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
-        self.bindings.insert(idx_key.clone(), zero);
-
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
         if key.text != "_" && !key.text.is_empty() {
@@ -203,10 +182,51 @@ impl Lowerer<'_> {
             shadowed.insert(value.text.clone());
         }
         collect_assigned_block(body, &mut shadowed, &mut mutated);
-        let mut carried: Vec<String> = mutated
+        let carried: Vec<String> = mutated
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
+        self.walk_map(map_reg, carried, |this, cur| {
+            let saved_key = this.bindings.get(&key.text).copied();
+            let saved_val = this.bindings.get(&value.text).copied();
+            if key.text != "_" && !key.text.is_empty() {
+                let k_reg = this.push(key_vty, Operation::MapKeyAt(map_reg, cur))?;
+                this.bindings.insert(key.text.clone(), k_reg);
+            }
+            if value.text != "_" && !value.text.is_empty() {
+                let v_reg = this.push(val_vty, Operation::MapValAt(map_reg, cur))?;
+                this.bindings.insert(value.text.clone(), v_reg);
+            }
+            this.unit_block(body)?;
+            if key.text != "_" && !key.text.is_empty() {
+                if let Some(prev) = saved_key {
+                    this.bindings.insert(key.text.clone(), prev);
+                } else {
+                    this.bindings.remove(&key.text);
+                }
+            }
+            if value.text != "_" && !value.text.is_empty() {
+                if let Some(prev) = saved_val {
+                    this.bindings.insert(value.text.clone(), prev);
+                } else {
+                    this.bindings.remove(&value.text);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn walk_map(
+        &mut self,
+        map_reg: Register,
+        mut carried: Vec<String>,
+        mut visit: impl FnMut(&mut Self, Register) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let len_reg = self.push(ValueType::Int, Operation::MapLen(map_reg))?;
+        let idx_key = self.fresh_temp("for_map_idx");
+        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        self.bindings.insert(idx_key.clone(), zero);
+
         carried.push(idx_key.clone());
         carried.sort();
 
@@ -225,32 +245,7 @@ impl Lowerer<'_> {
                 let next = this.push(ValueType::Int, Operation::Binary(Operator::Add, cur, one))?;
                 this.bindings.insert(idx_key.clone(), next);
 
-                let saved_key = this.bindings.get(&key.text).copied();
-                let saved_val = this.bindings.get(&value.text).copied();
-                if key.text != "_" && !key.text.is_empty() {
-                    let k_reg = this.push(key_vty, Operation::MapKeyAt(map_reg, cur))?;
-                    this.bindings.insert(key.text.clone(), k_reg);
-                }
-                if value.text != "_" && !value.text.is_empty() {
-                    let v_reg = this.push(val_vty, Operation::MapValAt(map_reg, cur))?;
-                    this.bindings.insert(value.text.clone(), v_reg);
-                }
-                this.unit_block(body)?;
-                if key.text != "_" && !key.text.is_empty() {
-                    if let Some(prev) = saved_key {
-                        this.bindings.insert(key.text.clone(), prev);
-                    } else {
-                        this.bindings.remove(&key.text);
-                    }
-                }
-                if value.text != "_" && !value.text.is_empty() {
-                    if let Some(prev) = saved_val {
-                        this.bindings.insert(value.text.clone(), prev);
-                    } else {
-                        this.bindings.remove(&value.text);
-                    }
-                }
-                Ok(())
+                visit(this, cur)
             },
         )?;
         self.bindings.remove(&idx_key);

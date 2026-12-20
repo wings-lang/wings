@@ -103,14 +103,8 @@ impl Lowerer<'_> {
             .filter(|k| self.bindings.contains_key(k))
             .collect();
         let expanded = expand_or_with_bindings(pattern);
-        self.lower_if_let_chain(
-            val_reg,
-            &expanded,
-            &rest_block,
-            &Some(else_branch.clone()),
-            &mutated_keys,
-            None,
-        )
+        super::conditions::Branches::new(self, &rest_block, Some(else_branch), &mutated_keys, None)
+            .patterns(self, val_reg, &expanded, &[])
     }
 
     pub(super) fn lower_loop_with<FCond, FBody>(

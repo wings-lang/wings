@@ -18,6 +18,17 @@ actor Totals { on result -> int => sum(5) }
 
 `result` 返回 `15`。递归深度取决于外部输入时，请限制输入范围或改用[循环](control-flow.md)。
 
+## 默认值、具名参数与扩展方法
+
+```wings
+fn label(this: str, prefix: str = "#", suffix: str = "!") -> str => prefix + this + suffix
+fn display(name: str) -> str => name.label(suffix: "?")
+```
+
+非泛型函数的位置实参写在具名实参之前。具名实参可任意排列。先求值接收者，再按书写顺序求值显式实参，各一次。未传入的默认值随后按声明顺序在调用点求值，仅限数字、布尔、字符串、字节或 `null` 字面量（源码至多 256 字节）。重复传参、未知参数和遗漏必填参数均报错。
+
+第一个形参名为 `this` 且必填时，可用方法语法调用可见函数，包括显式导入的函数和别名。`name.label()` 等价于 `label(name)`。不支持重载，扩展方法不能覆盖接收者类型的内置方法。编辑器可跨文件跳转到函数和形参声明，重命名时同步更新方法名和参数标签。泛型函数、消息处理器和内置方法仍使用位置实参。
+
 ## 类型参数与字段约束
 
 ```wings
@@ -25,10 +36,11 @@ protocol HasId { id: int }
 struct Job { id: int, label: str }
 enum Boxed<T> { Value(T), Empty }
 fn get_id<T: HasId>(item: T) -> int => item.id
-fn wrap(job: Job) -> Boxed<int> => Boxed::<int>::Value(get_id::<Job>(job))
+fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(job))
+fn read(item: Boxed<int>) -> int => match item { Boxed::Value(id) => id, Boxed::Empty => 0 }
 ```
 
-在文件顶层声明模板，调用函数、构造枚举和匹配模式时用 `::<T>` 指定类型。用 `pub fn`、`pub enum` 或 `pub protocol` 导出，在调用方用 `import "./jobs" { get_id }` 导入。`protocol` 要求顶层结构体有同名同类型的字段，结构体可以定义在调用模块。约束不匹配时检查调用点的类型实参。
+在文件顶层声明模板。函数调用和枚举构造从实参及预期结果类型推导类型参数，模式从匹配对象推导。无载荷的分支可用 `let item: Boxed<int> = Boxed::Empty` 提供上下文，也可写成 `Boxed::<int>::Empty`。推导有歧义时用 `::<T>` 显式指定。用 `pub fn`、`pub enum` 或 `pub protocol` 导出，在调用方用 `import "./jobs" { get_id }` 导入。`protocol` 要求顶层结构体有同名同类型的字段，结构体可以定义在调用模块。
 
 编译器按模板来源和具体类型复用实例，导入别名不会产生新实例。每个模板最多有 8 个类型参数，每个文件限 96 个实例和 65,536 个展开词法单元，整个导入图限 384 个实例和 262,144 个词法单元。类型与函数数量上限仍然适用。`wings-lsp` 使用未保存的缓冲区更新受影响的导入图；重命名函数时保留 `::<T>`。
 
@@ -38,10 +50,13 @@ fn wrap(job: Job) -> Boxed<int> => Boxed::<int>::Value(get_id::<Job>(job))
 fn check(value: int) -> Result<int, str> {
   if value < 0 { Result::Err("negative") } else { Result::Ok(value) }
 }
-fn increment(value: int) -> Result<int, str> => Result::Ok(check(value)? + 1)
+fn describe(value: int) -> Result<str, str> => Result::Ok((check(value)?).to_str())
+fn parse_label(text: str) -> str? => "id=" + (int::parse(text)?).to_str()
 ```
 
-`?` 只对操作数求值一次。遇到 `Ok` 取出值，遇到 `Err` 则从返回类型相同的函数或请求处理器提前返回。和 `fail` 不同，这是正常返回，会提交 Actor 状态。两种情况下，已发出的副作用都保留。没有对应返回类型时，显式写 `Result::<int, str>::Ok(value)`。
+在返回 `U?` 的函数或请求处理器中，`value?` 解包 `T?`，遇到空值则正常返回 `null`，提交已有状态更新，跳过剩余代码。`Result`、可空值和 `Reply` 不能互相传播。`(value?).method()` 先传播再调用方法，`value?.method()` 则是可空链式访问。
+
+`?` 只对 `Result<T, E>` 求值一次。遇到 `Ok` 取出类型为 `T` 的值，遇到 `Err` 则从返回 `Result<U, E>` 的函数或请求处理器提前返回。成功类型可以不同，错误类型必须完全相同，不隐式包装成可空值。和 `fail` 不同，这是正常返回，会提交 Actor 状态。两种情况下，已发出的副作用都保留。没有对应返回类型时，显式写 `Result::<int, str>::Ok(value)`。
 
 ## 局部闭包
 

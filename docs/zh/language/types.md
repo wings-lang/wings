@@ -18,6 +18,14 @@ Wings 在生成原生代码前检查消息签名和值类型。
 | `str` | 不可变 UTF-8 字符串 | 单值 `0..=64 KiB`，支持字面量转义、插值 `f"..."`、`+` 拼接、内容相等比较、按 Unicode 标量值 `.len()` / `.at(i)` / `.slice(start, len)` |
 | `json` | 不可变规范 JSON 文档 | 见 [JSON 文档](json.md) |
 
+`text.trim()` 去掉两端的 Unicode 空白，保留中间的空白。`"  A B\n".trim().len()` 返回 `3`。空字符串和全空白输入均返回空字符串。
+
+`text.contains(part)` 区分大小写，空子串始终返回 `true`。`text.split(separator)` 和 `text.replace(part, replacement)` 从左到右按 UTF-8 精确匹配，不重叠，也不做 Unicode 规范化。拆分保留空字段：`",a,,".split(",")` 返回 `["", "a", "", ""]`。替换值为空表示删除匹配项。这两个方法的分隔符或查找串为空、拆分超过 1,024 项或字符串结果超过 65,536 字节时，处理器失败。`text.to_lowercase()` 逐个转换 Unicode 标量，不依赖地区或上下文，一个标量可能展开为多个。参见[标准库示例](../../../examples/stdlib.wings)。
+
+`int::parse(text)` 和 `float::parse(text)` 分别返回 `int?`、`float?`，接受带可选正负号的十进制文本，浮点数也允许小数和指数。空输入、包含空白或分隔符、超过 1,024 个 UTF-8 字节、溢出或非有限值都返回 `null`。浮点下溢可能舍入为零。需要忽略两端空白时先调用 `text.trim()`。`.to_str()` 将数值转成不带地区分隔符的字符串。
+
+`value.abs()`、`value.min(other)`、`value.max(other)` 和 `value.clamp(low, high)` 要求操作数为相同数值类型。`clamp` 包含上下界，允许上下界相等。上下界反向、操作数非有限或对最小整数取绝对值会使处理器失败。`min`、`max` 遇到相等值时保留接收者，包括正负零。
+
 ## 常量与别名
 
 顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`float`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开；两者均遵守 `pub` / `import` 可见性规则。

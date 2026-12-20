@@ -438,7 +438,14 @@ impl Checker {
                             }
                             if let Some(expected_reply) = &target_reply {
                                 let reply_param = &parameters[parameters.len() - 1].1;
-                                if let Type::Reply(reply_inner) = reply_param {
+                                if then.text.starts_with("$then") {
+                                    if let Type::Message { parameters, .. } =
+                                        &mut self.symbols[then_sym].ty
+                                    {
+                                        parameters[1].1 =
+                                            Type::Reply(Box::new(expected_reply.clone()));
+                                    }
+                                } else if let Type::Reply(reply_inner) = reply_param {
                                     self.require(expected_reply, reply_inner, then.span);
                                 } else {
                                     self.require(

@@ -28,6 +28,7 @@ mod ingress_requests;
 mod journal;
 mod latency;
 mod lazy_table;
+mod logging;
 mod message_values;
 mod module;
 mod module_image;
@@ -85,6 +86,7 @@ pub use hostcall::{
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
 pub use journal::{JOURNAL_CAPABILITY, JournalCapability};
 pub use latency::HistogramSnapshot;
+pub use logging::{LOG_CAPABILITY, LogCapability};
 pub use message_values::TypedListReply;
 pub use module::{HandlerId, ScalarModule};
 pub use native_memory::{

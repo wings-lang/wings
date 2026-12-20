@@ -73,7 +73,7 @@ unsafe fn write_json(context: &mut ScalarContext, bytes: &[u8]) -> Result<u64, u
 
 /// Allocates the `$Opt$T` result record for a nullable accessor. `payload` is
 /// the decoded payload when present; absent results write the type's default.
-unsafe fn write_opt(
+pub(super) unsafe fn write_opt(
     context: &mut ScalarContext,
     schema: i64,
     payload: Option<OptPayload>,
@@ -98,6 +98,11 @@ unsafe fn write_opt(
     let present = payload.is_some();
     let encoded: Option<Value> = match (payload, payload_ty.is_reference()) {
         (Some(OptPayload::Scalar(value)), false) => Some(Value::Scalar(value)),
+        (Some(OptPayload::Bytes(reference)), true)
+            if payload_ty == wings_abi::ValueType::BytesRef =>
+        {
+            Some(Value::Reference(reference))
+        }
         (Some(OptPayload::Text(bytes)), true) => {
             let allocated = unsafe { allocate_short_string(context, bytes) }?;
             let reference = unsafe { heap_ref(pointer) }
@@ -118,6 +123,16 @@ unsafe fn write_opt(
         | (None, wings_abi::ValueType::RequestId) => RecordValue::Int(0),
         (None, wings_abi::ValueType::Bool) => RecordValue::Bool(false),
         (None, wings_abi::ValueType::Unit) => RecordValue::Unit,
+        (None, wings_abi::ValueType::BytesRef) => {
+            let buffer = unsafe { super::ops::acquire_managed_buffer(context, 0) }?;
+            let allocated = unsafe { super::bytes_ops::commit_buffer(context, pointer, buffer) }?;
+            RecordValue::Ref(
+                unsafe { heap_ref(pointer) }
+                    .heap
+                    .import_reference(allocated)
+                    .map_err(|_| STATUS_INVALID_ROOT)?,
+            )
+        }
         (None, ty) if ty.is_reference() => {
             // Reference slots must always hold valid heap references for GC
             // tracing; absent json/text payloads default to the canonical
@@ -155,7 +170,8 @@ unsafe fn write_opt(
     result
 }
 
-enum OptPayload<'a> {
+pub(super) enum OptPayload<'a> {
+    Bytes(HeapRef),
     Scalar(i64),
     Text(&'a [u8]),
 }
@@ -445,7 +461,11 @@ pub(super) unsafe fn json_call(
         HEAP_JSON_KEYS => {
             let document = unsafe { snapshot(context, arguments[0]) }?;
             let decoded = unsafe { with_work(context, |work| keys(&document, work)) }?;
-            unsafe { write_string_list(context, &decoded) }
+            let mut keys = decoded.iter().rev();
+            build_string_list(context, keys.len(), |context| {
+                let item = keys.next().ok_or(STATUS_INVALID_ROOT)?;
+                unsafe { allocate_short_string(context, item) }
+            })
         }
         _ => Err(STATUS_INVALID_CONTROL),
     }
@@ -510,13 +530,16 @@ unsafe fn collect_json_elements(
     Err(STATUS_INVALID_ROOT)
 }
 
-/// Builds a `[str]` typed list (ref-cons chains) from decoded key bytes.
-unsafe fn write_string_list(context: &mut ScalarContext, items: &[Vec<u8>]) -> Result<u64, u32> {
+pub(super) fn build_string_list(
+    context: &mut ScalarContext,
+    count: usize,
+    mut next_back: impl FnMut(&mut ScalarContext) -> Result<u64, u32>,
+) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let empty_layout = unsafe { heap_ref(pointer) }.heap.layout_for_index(0);
     let cons_layout = unsafe { heap_ref(pointer) }.heap.layout_for_index(2);
     let mut encoded = unsafe { allocate_managed(context, empty_layout, &[RecordValue::Unit]) }?;
-    for item in items.iter().rev() {
+    for _ in 0..count {
         let mut slots = [encoded, encoded];
         let frame = ShadowFrame {
             previous: context.roots,
@@ -525,7 +548,7 @@ unsafe fn write_string_list(context: &mut ScalarContext, items: &[Vec<u8>]) -> R
         };
         context.roots = &frame;
         let result = (|| {
-            slots[1] = unsafe { allocate_short_string(context, item) }?;
+            slots[1] = next_back(context)?;
             let heap = unsafe { heap_ref(pointer) };
             let head = heap
                 .heap

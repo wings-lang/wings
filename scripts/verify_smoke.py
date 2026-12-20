@@ -176,15 +176,15 @@ actor Packed {
     }
     on generic -> int {
         let point = Point { x: 40, y: 1 }
-        let item: Boxed<int> = Boxed::<int>::Value(get_x::<Point>(point))
-        let nums = single::<int>(1)
+        let item = Boxed::Value(get_x(point))
+        let nums = single(1)
         let names = single::<str>("a")
         gc()
         let [number, .._] = nums else { return 0 }
         let [name, .._] = names else { return 0 }
         match item {
-            Boxed::<int>::Value(value) => value + number + name.len(),
-            Boxed::<int>::Empty => 0
+            Boxed::Value(value) => value + number + name.len(),
+            Boxed::Empty => 0
         }
     }
     on closure -> int {
@@ -324,6 +324,23 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     library.write_text("pub " + library.read_text())
     aot.command([compiler, "check", private])
 
+    suite = examples / "stdlib-tests.wings"
+    aot.command([compiler, "fmt", "--check", suite])
+    if "3 passed; 0 failed" not in aot.command([compiler, "test", suite]).stdout:
+        raise ValueError("standard library tests did not run")
+    failures = parent / "assertions.wings"
+    failures.write_text('test "bad"{\nfalse // retained\n}\ntest "good"{true}\n')
+    aot.command([compiler, "fmt", failures, "--check"], expected=1)
+    aot.command([compiler, "fmt", failures])
+    aot.command([compiler, "fmt", failures, "--check"])
+    result = aot.command([compiler, "test", failures], expected=1)
+    if ("// retained" not in failures.read_text() or 'assertions.wings:2:3: test "bad"' not in result.stderr
+            or "1 passed; 1 failed" not in result.stdout):
+        raise ValueError(f"test diagnostic or formatting mismatch: {result}")
+    reference = aot.command([compiler, "api"]).stdout
+    if "bytes::from_base64(str) -> bytes?" not in reference or "str.trim() -> str" not in reference:
+        raise ValueError("missing built-in API signatures")
+
     def check(name, cases):
         artifact = parent / name
         aot.command([compiler, "build", examples / f"{name}.wings", "-o", artifact])
@@ -333,7 +350,60 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
             raise ValueError(f"{name}: {result.stdout}")
 
+    check("stdlib", [("clean", ["\u3000Hello world\n"], {"string": "Hello world"}),
+                     ("encode", ["a +"], {"string": "61202b:YSAr:a%20%2B"}),
+                     ("decode", ["Ff", "AA==", "%2F+"], {"string": "ff002f2b"}),
+                     ("decode", ["F", "", ""], {"string": "hex"}), ("decode", ["", "AB==", ""], {"string": "base64"}),
+                     ("decode", ["", "", "%"], {"string": "url"}), ("size", [49152], 65536),
+                     ("clean", ["\t\u00a0"], {"string": ""}), ("count", [" " * 255 + "界 b "], 3),
+                     ("has", ["", ""], True), ("has", ["abc", "bC"], False),
+                     ("fields", ["界ab界界c界", "界"], {"string": "[][ab][][c][]"}),
+                     ("fields", ["", ","], {"string": "[]"}),
+                     ("edit", ["aaaaa", "aa", "界"], {"string": "界界a"}),
+                     ("lower", ["İßΣ"], {"string": "i\u0307ßσ"}),
+                     ("integer", ["-9223372036854775808"], {"string": "-9223372036854775808"}),
+                     ("integer", ["9223372036854775808"], {"string": "0"}),
+                     ("decimal", ["+2.5e-1"], {"string": "0.25"}),
+                     ("bounded", ["-12"], 10), ("limit", [0, 4, 4], 4),
+                     ("ratio", ["NaN"], {"string": "0.2"}), ("ratio", ["-0.45"], {"string": "0.45"})])
+    check("calendar", [("format", [-1], {"string": "1969-12-31T23:59:59.999Z"}),
+                       ("format", [0], {"string": "1970-01-01T00:00:00.000Z"}),
+                       ("date", [1900, 2, 29], {"string": "invalid"}),
+                       ("date", [2000, 2, 29], {"string": "2000-02-29T00:00:00.000Z"}),
+                       ("format", [253402300800000], {"string": "invalid"})])
+    check("propagation", [("describe", ["-12"], {"string": "6"}),
+                          ("describe", ["invalid"], {"string": "invalid number"}),
+                          ("check", ["bad"], {"$tag": 1, "$p0": False, "$p1": {"string": "invalid number"}}),
+                          ("count", [], 1), ("check", ["12"], {"$tag": 0, "$p0": True, "$p1": {"string": ""}}),
+                          ("count", [], 12),
+                          ("optional", ["invalid"], {"$present": False, "$value": 0}), ("count", [], 13),
+                          ("optional", ["42"], {"$present": True, "$value": 5}), ("count", [], 24)])
+    invalid = parent / "invalid-trim.wings"
+    invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
+    if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:
+        raise ValueError("trim must reject unexpected arguments")
+    check("subscripts", [("lookup", [7], {"string": "Ada"}), ("lookup", [8], {"string": "guest"}),
+                         ("bump", [1], 1), ("bump", [1], 12), ("bump", [2], 1), ("ordered", [], 1297),
+                         ("word", [1], {"string": "乙"}), ("word", [3], {"string": "missing"}),
+                         ("number", [[1, 2, 3], -1], -1), ("number", [[], 0], -1),
+                         ("number", [list(range(64)), 63], 63), ("number", [[1], 2**63 - 1], -1),
+                         ("price", ['{"prices":[3,99]}', 1], 99), ("price", ['{"prices":[]}', 0], -1),
+                         ("price", ['{}', 0], -2), ("price", ['!', 0], -3)])
+    check("condition-chains", [("lookup", [1], 8), ("lookup", [2], -1), ("lookup", [3], -1),
+                               ("lookup", [4], -1), ("collect", [[]], 0), ("collect", [[1, 0, 2, 99, 5]], 3),
+                               ("collect", [[2, -1, 4]], 2), ("repeat", [[1, 2, 0, 1]], 2), ("repeat", [[1]], 1)])
     check("collection-callbacks", [("pipeline", [[], 3], 0), ("pipeline", [[2, 3, -4], 5], 15),
+                                   ("search", [[10, 4, 0]], 4), ("search", [[8, 9]], -1),
+                                   ("empty", [[]], True), ("stats", [[]], 2100),
+                                   ("stats", [[-4, 3, 2]], 261), ("decimal", [], 2.5),
+                                   ("snapshot", [], {"string": "alpha13"}),
+                                   ("paid", [], 5), ("fused", [[2, -1, 3]], 5), ("staged", [[2, -1, 3]], 5),
+                                   ("sorted", [[]], {"int_list": []}), ("bounded", [256], 255),
+                                   ("sorted", [[4, 1, 5, 2, 4, -8, 6]], {"int_list": [-8, 1, 2, 4, 4, 5, 6]}),
+                                   ("stable", [], {"string": "-1.0,-0.0,0.0,0.0,1.0,"}),
+                                   ("named", [], {"string": "271#7!"}),
+                                   ("inline", [[], 3], 0), ("inline", [[2, 3, -4], 5], 15),
+                                   ("captured", [], {"string": "!#1#2#3"}), ("weights", [], 50),
                                    ("direct", [[2, 3, -4], 5], 15), ("digits", [[1, 2, 3]], 123),
                                    ("entries", [], 50)])
     check("packed-array", [("get", [99999], 0), ("add", [511, 2], 2), ("snapshot", [511, 3], 2),
@@ -341,15 +411,31 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     documents = ['{"profile":{"id":9223372036854775807,"label":null}}',
                  '{"profile":{"id":-9223372036854775808,"label":"ok"}}']
     checks = [(doc, doc) for doc in documents] + [
+        ('null', '$: null'),
+        ('[' * 32 + ']' * 32, '$: expected object'),
+        ('[]', '$: expected object'),
+        ('{}', '$.profile: missing'),
+        ('{"profile":null}', '$.profile: null'),
+        ('{"profile":[]}', '$.profile: expected object'),
         ('{"profile":{}}', '$.profile.id: missing'),
         ('{"profile":{"id":null}}', '$.profile.id: null'),
+        ('{"profile":{"id":true,"label":false}}', '$.profile.id: expected int'),
+        ('{"profile":{"id":1}}', '$.profile.label: missing'),
         ('{"profile":{"id":9223372036854775808}}', '$.profile.id: expected int'),
         ('{"profile":{"id":1,"label":1}}', '$.profile.label: expected str'),
         ('[' * 33 + ']' * 33, 'invalid JSON')]
-    check("typed-codec", [("roundtrip", [doc], {"string": result}) for doc, result in checks])
+    group = '{"users":[{"id":1,"label":null},{"id":2,"label":"ok"}],"active":true,"weight":1.5}'
+    check("typed-codec", [(method, [doc], {"string": result})
+                          for method in ("roundtrip", "automatic") for doc, result in checks] + [
+        ("boundary", [], 7), ("scalar", ["null"], {"string": "null"}), ("scalar", ["42"], {"string": "42"}),
+        ("arrays", ["[[1,2],[],[3]]"], {"string": "[[1,2],[],[3]]"}),
+        ("arrays", ['[[1,2],[3,"bad"]]'], {"string": "$[1][1]: expected int"}),
+        ("group", [group], {"string": group}),
+        ("group", ['{"users":[{"id":1,"label":null},{"id":false}]}'],
+         {"string": "$.users[1].id: expected int"})])
     bundle = parent / "request-scope"
     aot.command([compiler, "build-app", examples / "request-scope.wings", "-o", bundle])
-    with subprocess.Popen([vm, "serve", "--trusted", bundle], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([vm, "serve", "--trusted", bundle, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, start_new_session=True, preexec_fn=aot.limit_child) as child:
         try:
             deadline = time.monotonic() + 15
@@ -368,6 +454,13 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                     time.sleep(0.005)
                 if result != expected or request("cancel"):
                     raise ValueError(f"request scope result: {result}")
+            for reject, cancel, expected in [(False, False, 42), (False, True, -1), (True, False, -2)]:
+                if not request("probe", reject, cancel):
+                    raise ValueError("reply match rejected")
+                while (result := request("read")) == -3:
+                    time.sleep(0.005)
+                if result != expected:
+                    raise ValueError(f"reply match result: {result}")
             child.stdin.close()
             if child.wait(timeout=5):
                 raise ValueError("request scope failed to stop")

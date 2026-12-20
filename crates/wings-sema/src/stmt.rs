@@ -1,6 +1,69 @@
 use super::*;
 
 impl Checker {
+    pub(super) fn result_parts(&self, ty: &Type) -> Option<(&Type, &Type)> {
+        let Type::Enum(name) = ty else { return None };
+        if !name.starts_with("Result$g") {
+            return None;
+        }
+        let [success, failure] = self.enums.get(name)?.variants.as_slice() else {
+            return None;
+        };
+        match (&success.fields, &failure.fields) {
+            (EnumVariantFieldsSchema::Tuple(ok), EnumVariantFieldsSchema::Tuple(err)) => {
+                Some((ok.first()?, err.first()?))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn check_propagation(&mut self, operand: &Type, span: Span) -> Type {
+        if self.in_guard || self.in_state_initializer {
+            self.error(
+                "T008",
+                "'?' cannot return from a guard or state initializer",
+                span,
+            );
+            return Type::Unknown;
+        }
+        if let Type::Optional(inner) = operand {
+            if matches!(self.current_return_type, Some(Type::Optional(_))) {
+                return inner.as_ref().clone();
+            }
+            self.error("T005", "'?' on T? requires a nullable return type", span);
+            return Type::Unknown;
+        }
+        if matches!(self.current_return_type, Some(Type::Optional(_))) {
+            self.error(
+                "T005",
+                "'?' requires a nullable operand in a nullable return context",
+                span,
+            );
+            return Type::Unknown;
+        }
+        let Some((_, expected)) = self
+            .current_return_type
+            .as_ref()
+            .and_then(|ty| self.result_parts(ty))
+        else {
+            self.error("T005", "'?' requires a Result return type", span);
+            return Type::Unknown;
+        };
+        let Some((ok, error)) = self.result_parts(operand) else {
+            self.error("T005", "'?' requires a Result operand", span);
+            return Type::Unknown;
+        };
+        if error != expected {
+            self.error(
+                "T005",
+                format!("'?' requires identical error types: expected {expected}, found {error}"),
+                span,
+            );
+            return Type::Unknown;
+        }
+        ok.clone()
+    }
+
     pub(super) fn check_return_expr(
         &mut self,
         value: Option<&Expr>,

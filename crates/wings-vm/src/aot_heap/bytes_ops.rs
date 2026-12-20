@@ -66,7 +66,7 @@ unsafe fn copy_bytes_range(
     Ok(())
 }
 
-unsafe fn commit_buffer(
+pub(super) unsafe fn commit_buffer(
     context: &mut ScalarContext,
     pointer: *mut AotHeap,
     buffer: ByteBuffer,

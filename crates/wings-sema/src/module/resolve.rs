@@ -271,6 +271,13 @@ impl Resolver<'_> {
 
     fn expr(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
+            ExprKind::Closure { parameters, body } => {
+                let outer = self.locals.len();
+                self.locals
+                    .extend(parameters.iter().map(|param| param.text.clone()));
+                self.expr(body);
+                self.locals.truncate(outer);
+            }
             ExprKind::Name(name) => {
                 if let Some(binding) = self.bindings.get(&name.text) {
                     if matches!(binding.id.kind, ExportKind::Const(_))
@@ -396,12 +403,19 @@ impl Resolver<'_> {
             ExprKind::IfLet {
                 pattern,
                 value,
+                guards,
                 then_branch,
                 else_branch,
             } => {
                 self.expr(value);
                 let outer = self.locals.len();
                 self.pattern(pattern);
+                for (pattern, guard) in guards {
+                    self.expr(guard);
+                    if let Some(pattern) = pattern {
+                        self.pattern(pattern);
+                    }
+                }
                 self.block(then_branch);
                 self.locals.truncate(outer);
                 if let Some(block) = else_branch {
@@ -427,7 +441,9 @@ impl Resolver<'_> {
             ExprKind::Field { value, .. }
             | ExprKind::Monitor { target: value, .. }
             | ExprKind::Not(value)
+            | ExprKind::Argument { value, .. }
             | ExprKind::Negate(value)
+            | ExprKind::Propagate(value)
             | ExprKind::Return(Some(value)) => self.expr(value),
             ExprKind::Integer(_)
             | ExprKind::Float(_)

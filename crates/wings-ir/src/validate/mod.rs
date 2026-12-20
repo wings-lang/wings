@@ -44,6 +44,9 @@ impl Program {
                     return Err("invalid named record type index".into());
                 }
                 match &instruction.operation {
+                    Operation::Stdlib { .. } | Operation::JsonKeys(_) => {
+                        pure_ops::validate_builtin_layout(self, instruction)?
+                    }
                     Operation::RecordNew { schema, arguments } => {
                         let record = self
                             .records

@@ -21,26 +21,38 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 actor Visits {
   state counts: map<int, int> = #{}
   on visit(id: int) -> int {
-    let next = (counts.get(id) ?? 0) + 1
-    counts = counts.set(id, next)
+    let next = (counts[id] ?? 0) + 1
+    counts[id] = next
     next
   }
 }
 ```
 
+`entries[key]` is `entries.get(key)` and returns `V?`. For JSON, `doc["key"]` and `doc[index]` select `get` and `at`; a missing entry yields `null`, while an explicit JSON null remains a document. `items[index]` on a typed list uses a zero-based `int` index. A negative or out-of-range index yields `null`. Nullable elements stay nullable. The receiver and index are evaluated once, in that order. List access walks to the position in O(n) time; use `for` instead of repeatedly indexing a list.
+
+For a `var` or `state` map, `counts[id] = next` rebinds `counts` to `counts.set(id, next)`. The receiver, key and value are evaluated once in that order. Prior snapshots are unchanged. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
+
 ## Synchronous callbacks
 
 ```wings
 fn sum_positive(items: [int]) -> int {
-  let positive = |item: int| -> bool { item > 0 }
-  let sum = |acc: int, item: int| -> int { acc + item }
-  items.filter(positive).fold(0, sum)
+  items.filter(|item| item > 0).fold(0, |acc, item| acc + item)
 }
 ```
 
-`items.map(transform)` and `items.filter(predicate)` take unary local closures and produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver is evaluated once. Loops retain preemption checks and stages run separately to preserve failure and effect order.
+Inline `|item| expression` callbacks infer parameter and result types. They capture values at the call site and cannot reassign captures, escape into state or messages, or return from the enclosing function. Asynchronous replies have separate capture rules. Named, explicitly typed local closures also work.
 
-`examples/collection-callbacks.wings` includes the equivalent hand-written loop. In a local Apple M3 Pro release microbenchmark, filtering 16 positive integers, adding one and summing took a median 12.11 ms per 2,000 calls across five alternating pairs, versus 6.70 ms for one loop. The pipeline builds intermediate lists. Prefer one loop when only the final result matters on a hot path.
+`items.map(transform)` and `items.filter(predicate)` produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver and initial value are evaluated once. Loops retain preemption checks.
+
+`find`, `any` and `all` test elements from left to right. `find` returns the first match or `null` (a matching `null` also stops the search). `any` stops on the first true predicate; `all` stops on the first false predicate. On empty lists they return `null`, `false` and `true` respectively.
+
+For `[int]` and `[float]`, `sum()` adds from zero in input order using ordinary `+` rules. `min()` and `max()` return `null` for empty lists and reject non-finite floats. `table.values()` returns a list of snapshot values, including duplicates. Neither map iteration nor `values()` guarantees order.
+
+`items.sort()` returns an ascending, stable list of at most 256 integers or finite floats. Equal keys retain their original order, including signed zeros. Larger inputs and non-finite values fail. Bottom-up merge sort takes O(n log n) time and O(n) live temporary list space. Runs and output share the actor's managed heap quota; the input snapshot remains unchanged. A tight quota can fail before the item limit.
+
+`orders.filter(|order| order.paid).map(|order| order.price).sum()` runs in one pass. Only direct projections, literals and simple ordered predicates that cannot fault qualify. Calls, checked arithmetic or a separately bound stage retain separate loops and their original failure order.
+
+For `fused`, `staged` and a direct loop over the same 16 positive integers in `examples/collection-callbacks.wings`, five alternating local release batches of 2,000 calls with `transfer-probe` returned 136 each time. Median times were 7.24, 8.89 and 7.51 ms, native allocations per call 2.016, 2.079 and 2.016, and process native heap peaks 44,704, 44,720 and 44,704 bytes respectively. Inputs were literals; the counts include invocation overhead, not individual GC objects.
 
 ## Paged integers
 
@@ -55,5 +67,9 @@ fn sum_positive(items: [int]) -> int {
 | `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, `.slice(start, len)`, `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` yields `42`.
+
+`data.contains(part)`, `data.starts_with(part)` and `data.ends_with(part)` compare bytes exactly. Empty patterns match. `data.to_hex()` emits lowercase digits; `bytes::from_hex(text)` accepts digit pairs in either case. `data.to_base64()` and `bytes::from_base64(text)` use the standard alphabet with required padding and zero padding bits, without whitespace.
+
+For a URL component, `data.url_encode()` escapes all but ASCII letters, digits and `-._~`. `bytes::url_decode(text)` decodes `%HH`, leaving `+` unchanged. All three decoders return `bytes?`: invalid syntax returns `null`, empty input gives empty bytes, and the result need not be UTF-8. Output over 65,536 bytes fails before allocation. See [encoding examples](../../examples/stdlib.wings).
 
 `let frame = <<4, id:i64be, payload:bytes>>` builds one buffer from at most 16 segments. Each segment defaults to `u8` (an `int` in `0..=255`); `i64be` writes a signed integer in eight bytes and `bytes` copies a buffer. The 64 KiB limit applies to the entire frame. Use `for byte in frame` to read integers in order, or [match a frame](patterns.md) to decode fields.

@@ -5,9 +5,10 @@ use wings_syntax::ast::{
     AssignTarget, BinaryOperator, Block, EnumPatternArgs, Expr, ExprKind, InterpolatedPart,
     MatchArm, MatchPattern, Name, Statement, TypeExpr, TypeKind,
 };
-use wings_syntax::parse;
 
 mod builtin_enums;
+mod builtins;
+mod collections;
 mod const_eval;
 mod decl;
 mod exhaustiveness;
@@ -17,6 +18,7 @@ mod expr_effects;
 mod expr_enum;
 mod expr_list;
 mod expr_map;
+mod infer;
 mod init;
 mod message_nodes;
 mod model;
@@ -36,6 +38,7 @@ pub use names::{is_pascal_case, is_snake_case};
 pub use source_map::ProgramSources;
 use source_map::SourceContext;
 pub use types::BUILTIN_TYPES;
+pub use wings_stdlib as stdlib;
 
 pub use model::{
     ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
@@ -48,7 +51,7 @@ type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 use module_support::ModuleVisibility;
 
 pub fn analyze(text: &str) -> Analysis {
-    let parsed = parse(text);
+    let parsed = infer::parse(text);
     let counts = model::declaration_counts(&parsed.program);
     analyze_parsed(parsed, text.len(), counts.0, counts.1, counts.2)
 }
@@ -141,6 +144,7 @@ fn analyze_parsed_with_context(
         target_actors: HashMap::new(),
         actor_targets: Default::default(),
         optional_expr_types: HashMap::new(),
+        builtin_calls: HashMap::new(),
         list_elem_types: HashMap::new(),
         map_types: HashMap::new(),
         const_symbols: HashMap::new(),
@@ -154,6 +158,7 @@ fn analyze_parsed_with_context(
         capabilities: Default::default(),
         native: Default::default(),
         functions: HashMap::new(),
+        function_scopes: HashMap::new(),
         current_call_targets: Vec::new(),
         handlers: HashMap::new(),
         effects_allowed: false,
@@ -292,61 +297,7 @@ fn analyze_parsed_with_context(
                 .as_ref()
                 .map(|ty| (checker.resolve_type(ty), ty.span));
 
-            match handler.kind {
-                HandlerKind::Reply => {
-                    checker.validate_reply_handler(handler.name.span, &parameters, reply.as_ref());
-                }
-                HandlerKind::Down => {
-                    checker.validate_down_handler(handler.name.span, &parameters, reply.as_ref());
-                }
-                HandlerKind::Message | HandlerKind::Request => {
-                    for (_, ty, span) in &parameters {
-                        if ty.contains_request_id() || checker.type_contains_map(ty) {
-                            checker.error(
-                                "T011",
-                                format!("{ty} is not supported in message parameters"),
-                                *span,
-                            );
-                        }
-                    }
-                    let mut total_nodes = 0usize;
-                    for (_, ty, span) in &parameters {
-                        if let Some(nodes) = checker.message_nodes(ty) {
-                            total_nodes += nodes;
-                            if total_nodes > 64 {
-                                checker.error(
-                                    "T016",
-                                    "message struct expansion exceeds 64 total nodes",
-                                    *span,
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some((ref ty, span)) = reply {
-                if ty.contains_request_id() || checker.type_contains_map(ty) {
-                    checker.error(
-                        "T011",
-                        format!("{ty} is not supported as a message reply"),
-                        span,
-                    );
-                } else if let Type::Struct(name) = ty {
-                    if !checker.expandable_struct(name) {
-                        checker.error(
-                            "T011",
-                            "struct reply expansion exceeds 64 total nodes",
-                            span,
-                        );
-                    }
-                } else if let Type::Enum(name) = ty {
-                    if !checker.expandable_enum(name) {
-                        checker.error("T011", "enum reply expansion exceeds 64 total nodes", span);
-                    }
-                }
-            }
+            checker.check_handler_signature(handler, &parameters, reply.as_ref());
 
             let message_ty = Type::Message {
                 parameters: parameters
@@ -485,7 +436,12 @@ fn analyze_parsed_with_context(
 
         checker.capabilities.clear();
         actor_tables[actor_index].native = checker.check_native_libraries(&actor.native);
-        checker.check_actor_handlers(actor, handler_types, &state_scope);
+        checker.check_actor_handlers(
+            actor,
+            handler_types,
+            &state_scope,
+            &mut actor_tables[actor_index].handlers,
+        );
         actor_tables[actor_index].targets = std::mem::take(&mut checker.actor_targets);
         actor_tables[actor_index].capabilities = std::mem::take(&mut checker.capabilities);
     }
@@ -528,6 +484,7 @@ fn analyze_parsed_with_context(
         functions: top_functions,
         target_actors: checker.target_actors,
         optional_expr_types: checker.optional_expr_types,
+        builtin_calls: checker.builtin_calls,
         list_elem_types: checker.list_elem_types,
         map_types: checker.map_types,
         const_values: checker.const_values,
@@ -547,8 +504,6 @@ struct EnumEntry {
 
 type EnumMap = HashMap<String, EnumEntry>;
 
-const MAX_EXPR_DEPTH: usize = 64;
-
 struct Checker {
     instance_types: HashMap<String, model::InstanceTypes>,
     diagnostics: Vec<Diagnostic>,
@@ -562,6 +517,7 @@ struct Checker {
     target_actors: HashMap<(SourceId, Span), String>,
     actor_targets: std::collections::BTreeSet<String>,
     optional_expr_types: HashMap<(SourceId, Span), Type>,
+    builtin_calls: HashMap<(SourceId, Span), &'static stdlib::Builtin>,
     list_elem_types: HashMap<(SourceId, Span), Type>,
     map_types: HashMap<(SourceId, Span), (Type, Type)>,
     const_symbols: HashMap<String, usize>,
@@ -575,6 +531,7 @@ struct Checker {
     capabilities: std::collections::BTreeMap<(String, bool), Span>,
     native: HashMap<(String, String), Vec<Type>>,
     functions: HashMap<String, (usize, usize)>,
+    function_scopes: HashMap<usize, HashMap<String, usize>>,
     current_call_targets: Vec<usize>,
     handlers: HashMap<String, usize>,
     effects_allowed: bool,

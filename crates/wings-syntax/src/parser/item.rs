@@ -146,6 +146,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let end = self
             .expect(TokenKind::RightBrace, "expected '}' after actor")
             .end;
+        self.lifted
+            .handlers
+            .sort_by_key(|handler| handler.span.start);
         handlers.append(&mut self.lifted.handlers);
         functions.append(&mut self.lifted.functions);
         self.lifted = outer;
@@ -349,6 +352,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         self.expect(TokenKind::Colon, "expected ':' after variant field name");
                         let ty = self.parse_type();
                         named.push(Parameter {
+                            default: None,
                             name: field_name,
                             ty,
                         });
@@ -423,6 +427,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             self.expect(TokenKind::Colon, "expected ':' after struct field name");
             let ty = self.parse_type();
             fields.push(Parameter {
+                default: None,
                 name: field_name,
                 ty,
             });
@@ -462,31 +467,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let default = self.expression(0, false, true);
         self.separator();
         State { name, ty, default }
-    }
-
-    pub(super) fn parameter_list(&mut self) -> Vec<Parameter> {
-        let mut parameters = Vec::new();
-        if self.at(TokenKind::LeftParen) {
-            self.bump();
-            while !self.at(TokenKind::RightParen)
-                && !self.at(TokenKind::LeftBrace)
-                && !self.at(TokenKind::FatArrow)
-                && !self.at(TokenKind::Arrow)
-                && !self.boundary()
-            {
-                let previous = self.cursor;
-                let name = self.name();
-                self.expect(TokenKind::Colon, "expected ':' after parameter name");
-                let ty = self.parse_type();
-                parameters.push(Parameter { name, ty });
-                if self.cursor == previous || !self.at(TokenKind::Comma) {
-                    break;
-                }
-                self.bump();
-            }
-            self.expect(TokenKind::RightParen, "expected ')' after parameters");
-        }
-        parameters
     }
 
     pub(super) fn callable_body(&mut self) -> Block {
@@ -569,11 +549,31 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    pub(super) fn test_case(&mut self) -> crate::ast::TestCase {
+        self.bump();
+        let span = self.expect(TokenKind::String, "expected a quoted test name");
+        let text = crate::string::decode(&self.text[span.start..span.end]).unwrap_or_default();
+        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+            self.error_at(
+                "expected a nonempty single-line test name of up to 256 bytes",
+                span,
+            );
+        }
+        let outer = std::mem::take(&mut self.lifted);
+        let body = self.block();
+        let functions = std::mem::replace(&mut self.lifted, outer).functions;
+        crate::ast::TestCase {
+            name: Name { text, span },
+            body,
+            functions,
+        }
+    }
+
     pub(super) fn function(&mut self) -> Function {
         let start = self.bump().start;
         let name = self.name();
         self.template_parameters();
-        let parameters = self.parameter_list();
+        let parameters = self.parameters(!self.in_template());
         if parameters.len() > 64 {
             self.error_at("function parameter count exceeds 64", name.span);
         }
