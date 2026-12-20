@@ -12,6 +12,13 @@ pub enum Kind {
     Map,
     Key,
     Value,
+    Element,
+    Mapped,
+    Accumulator,
+    Predicate,
+    Transform,
+    Step,
+    MapStep,
     Optional(&'static Kind),
     Items(&'static Kind),
 }
@@ -29,6 +36,13 @@ impl Display for Kind {
             Self::Map => "map<K, V>",
             Self::Key => "K",
             Self::Value => "V",
+            Self::Element => "T",
+            Self::Mapped => "U",
+            Self::Accumulator => "A",
+            Self::Predicate => "|T| -> bool",
+            Self::Transform => "|T| -> U",
+            Self::Step => "|A, T| -> A",
+            Self::MapStep => "|A, K, V| -> A",
             Self::Optional(inner) => return write!(formatter, "{inner}?"),
             Self::Items(inner) => return write!(formatter, "[{inner}]"),
         })
@@ -75,6 +89,7 @@ impl Display for Builtin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lowering {
+    Collection(Collection),
     Method(Method),
     Static(Static),
     Runtime(Runtime),
@@ -115,6 +130,19 @@ macro_rules! builtins {
 }
 
 builtins! {
+    Collection {
+        MapItems, List, "map", [Transform], Items(&Mapped), "Transform each item in input order.";
+        Filter, List, "filter", [Predicate], List, "Keep matching items in input order.";
+        Fold, List, "fold", [Accumulator, Step], Accumulator, "Reduce in order, starting from the seed.";
+        Find, List, "find", [Predicate], Optional(&Element), "Stop at the first match, or return null.";
+        Any, List, "any", [Predicate], Bool, "Stop at the first match. Empty lists return false.";
+        All, List, "all", [Predicate], Bool, "Stop at the first mismatch. Empty lists return true.";
+        Sum, List, "sum", [], Element, "Add integers or floats in input order, starting at zero.";
+        Min, List, "min", [], Optional(&Element), "Return the smallest integer or finite float, or null if empty.";
+        Max, List, "max", [], Optional(&Element), "Return the largest integer or finite float, or null if empty.";
+        MapFold, Map, "fold", [Accumulator, MapStep], Accumulator, "Reduce a snapshot from the seed in unspecified order.";
+        Values, Map, "values", [], Items(&Value), "List snapshot values in unspecified order, retaining duplicates.";
+    }
     Method {
         StringLen, Str, "len", [], Int, "Count Unicode scalar values.";
         StringEmpty, Str, "is_empty", [], Bool, "Check whether the string is empty.";

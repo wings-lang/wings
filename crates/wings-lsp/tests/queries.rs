@@ -937,6 +937,22 @@ fn completion_lists_each_registered_signature_once() {
 }
 
 #[test]
+fn list_search_resolves_predicate_and_item() {
+    let text = "actor Main { on run(nums: [int]) -> int? => nums.find(|item| item > 1) }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let method = hover_value(&mut server, text, text.find("find").unwrap());
+    assert!(
+        method["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("[T].find(|T| -> bool) -> T?")
+    );
+    let item = hover_value(&mut server, text, text.rfind("item").unwrap());
+    assert_eq!(item["contents"]["value"], "item: int");
+}
+
+#[test]
 fn member_completion_distinguishes_lists_from_json_arrays() {
     let text = "actor Main { on run(input: [int]) -> bool => input.is_empty() }";
     let mut server = server();

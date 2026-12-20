@@ -1,4 +1,5 @@
 use super::*;
+use wings_sema::stdlib::{Collection, Runtime};
 
 impl Lowerer<'_> {
     pub(super) fn callback(
@@ -24,25 +25,32 @@ impl Lowerer<'_> {
         &mut self,
         input: Register,
         receiver: &Expr,
-        method: &Name,
+        operation: Collection,
         arguments: &[Expr],
         span: Span,
     ) -> Result<Register, String> {
-        let (closure, rest) = arguments
-            .split_last()
-            .ok_or("missing collection callback")?;
         let input_ty = self.instructions[input].ty;
         if input_ty == ValueType::MapRef {
             let types = self.resolve_map_span(receiver.span)?;
-            let seed = self.expression(&rest[0])?;
+            let values = operation == Collection::Values;
+            let seed = if values {
+                let ty = schema::ensure_list_schema(types.1, &mut self.list_schemas)?;
+                self.push(ty, Operation::EmptyInts)?
+            } else {
+                self.expression(&arguments[0])?
+            };
             let key = self.fresh_temp("acc");
             self.bindings.insert(key.clone(), seed);
             self.walk_map(input, vec![key.clone()], |lower, cursor| {
-                let index = lower.push(types.0, Operation::MapKeyAt(input, cursor))?;
                 let value = lower.push(types.1, Operation::MapValAt(input, cursor))?;
                 let previous = lower.bindings[&key];
-                let next = lower.callback(closure, &[previous, index, value])?;
-                let updated = lower.coerce_value(next, lower.instructions[seed].ty)?;
+                let updated = if values {
+                    lower.prepend(value, previous)?
+                } else {
+                    let index = lower.push(types.0, Operation::MapKeyAt(input, cursor))?;
+                    let next = lower.callback(&arguments[1], &[previous, index, value])?;
+                    lower.coerce_value(next, lower.instructions[seed].ty)?
+                };
                 lower.bindings.insert(key.clone(), updated);
                 Ok(())
             })?;
@@ -52,7 +60,26 @@ impl Lowerer<'_> {
                 .ok_or_else(|| "missing map fold result".into());
         }
         let item = self.list_item_type(input)?;
-        if method.text == "fold" {
+        match operation {
+            Collection::Find | Collection::Any | Collection::All => {
+                return self.search_list(input, item, operation, &arguments[0]);
+            }
+            Collection::Sum => {
+                let zero = self.push(item, Operation::Constant(0))?;
+                return self.reduce_list(input, item, zero, |lower, acc, value| {
+                    lower.push(item, Operation::Binary(Operator::Add, acc, value))
+                });
+            }
+            Collection::Min | Collection::Max => {
+                return self.extreme(input, item, operation == Collection::Min);
+            }
+            Collection::MapItems | Collection::Filter | Collection::Fold => {}
+            Collection::Values | Collection::MapFold => return Err("expected a map".into()),
+        }
+        let (closure, rest) = arguments
+            .split_last()
+            .ok_or("missing collection callback")?;
+        if operation == Collection::Fold {
             let seed = self.expression(&rest[0])?;
             return self.reduce_list(input, item, seed, |lower, acc, value| {
                 let next = lower.callback(closure, &[acc, value])?;
@@ -64,7 +91,7 @@ impl Lowerer<'_> {
         let empty = self.push(ty, Operation::EmptyInts)?;
         let reversed = self.reduce_list(input, item, empty, |lower, acc, value| {
             let result = lower.callback(closure, &[value])?;
-            if method.text == "filter" {
+            if operation == Collection::Filter {
                 lower.lower_branch_with(result, &[], |lower| lower.prepend(value, acc), |_| Ok(acc))
             } else {
                 let mapped = lower.coerce_value(result, element)?;
@@ -72,6 +99,107 @@ impl Lowerer<'_> {
             }
         })?;
         self.reverse_list(reversed, element)
+    }
+
+    fn search_list(
+        &mut self,
+        input: Register,
+        item: ValueType,
+        operation: Collection,
+        closure: &Expr,
+    ) -> Result<Register, String> {
+        let find = operation == Collection::Find;
+        let all = operation == Collection::All;
+        let result = if find {
+            if self.opt_inner_type(item).is_some() {
+                item
+            } else {
+                schema::ensure_opt_record(item, &mut self.records, &mut self.opt_schemas)?
+            }
+        } else {
+            ValueType::Bool
+        };
+        let initial = if find {
+            self.default_value_for(result)?
+        } else {
+            self.push(result, Operation::Constant(i64::from(all)))?
+        };
+        let key = self.fresh_temp("match");
+        self.bindings.insert(key.clone(), initial);
+        self.walk_list(input, item, vec![key.clone()], |lower, value| {
+            let predicate = lower.callback(closure, &[value])?;
+            let stop = if all {
+                lower.push(
+                    ValueType::Bool,
+                    Operation::Compare(Comparison::NotEqual, predicate, initial),
+                )?
+            } else {
+                predicate
+            };
+            lower.lower_branch_with(
+                stop,
+                &[],
+                |lower| {
+                    let matched = if find {
+                        lower.coerce_value(value, result)?
+                    } else {
+                        predicate
+                    };
+                    lower.bindings.insert(key.clone(), matched);
+                    lower.break_loop()
+                },
+                |lower| lower.push(ValueType::Unit, Operation::Constant(0)),
+            )?;
+            Ok(())
+        })?;
+        self.bindings
+            .remove(&key)
+            .ok_or_else(|| "missing search result".into())
+    }
+
+    fn extreme(&mut self, input: Register, item: ValueType, min: bool) -> Result<Register, String> {
+        let optional = schema::ensure_opt_record(item, &mut self.records, &mut self.opt_schemas)?;
+        let empty = self.push(ValueType::Bool, Operation::IsEmptyInts(input))?;
+        self.lower_branch_with(
+            empty,
+            &[],
+            |lower| lower.default_value_for(optional),
+            |lower| {
+                let bound = match (item, min) {
+                    (ValueType::Int, true) => i64::MAX,
+                    (ValueType::Int, false) => i64::MIN,
+                    (ValueType::Float, true) => f64::MAX.to_bits() as i64,
+                    (ValueType::Float, false) => f64::MIN.to_bits() as i64,
+                    _ => return Err("expected numeric list".into()),
+                };
+                let seed = lower.push(item, Operation::Constant(bound))?;
+                let best = lower.reduce_list(input, item, seed, |lower, acc, value| {
+                    if item == ValueType::Float {
+                        let function = if min {
+                            Runtime::FloatMin
+                        } else {
+                            Runtime::FloatMax
+                        };
+                        return lower.push(
+                            item,
+                            Operation::Stdlib {
+                                function,
+                                arguments: vec![acc, value],
+                            },
+                        );
+                    }
+                    let comparison = if min {
+                        Comparison::Less
+                    } else {
+                        Comparison::Greater
+                    };
+                    let better =
+                        lower.push(ValueType::Bool, Operation::Compare(comparison, value, acc))?;
+                    lower.lower_branch_with(better, &[], |_| Ok(value), |_| Ok(acc))
+                })?;
+                lower.coerce_value(best, optional)
+            },
+        )
     }
 
     pub(super) fn list_item_type(&self, list: Register) -> Result<ValueType, String> {

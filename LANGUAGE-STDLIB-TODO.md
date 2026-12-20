@@ -68,7 +68,7 @@ fn decode(doc: json) -> Result<Profile, str> {
 - [x] `map[key]` 返回 `V?`；`doc["key"]` 与 `doc[index]` 分别对应 JSON 的 `get` 和 `at`。列表下标建议返回 `T?`，明确链表访问为 O(n)，不生成隐式重复扫描。
 - [x] 先支持 `var` 和 `state` 上的 Map 下标赋值，等价于绑定到新 Map。接收者、键、右值按顺序各求值一次，旧快照不变。首版继续显式调用 `remove`。
 - [x] 支持同步内联闭包，推导参数、返回值和按值捕获。首版不允许闭包逃逸、存入状态或跨 Actor 传递；异步回复沿用独立捕获规则。
-- [ ] 保留 `map`、`filter`、`fold`，增加 `find`、`any`、`all`、`sum`、`min`、`max`、Map `values()`。约定短路顺序和空集合结果，Map 遍历不保证顺序。
+- [x] 保留 `map`、`filter`、`fold`，增加 `find`、`any`、`all`、`sum`、`min`、`max`、Map `values()`。约定短路顺序和空集合结果，Map 遍历不保证顺序。
 
 ```wings
 counts[id] = (counts[id] ?? 0) + 1

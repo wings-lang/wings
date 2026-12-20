@@ -364,6 +364,10 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                          ("price", ['{"prices":[3,99]}', 1], 99), ("price", ['{"prices":[]}', 0], -1),
                          ("price", ['{}', 0], -2), ("price", ['!', 0], -3)])
     check("collection-callbacks", [("pipeline", [[], 3], 0), ("pipeline", [[2, 3, -4], 5], 15),
+                                   ("search", [[10, 4, 0]], 4), ("search", [[8, 9]], -1),
+                                   ("empty", [[]], True), ("stats", [[]], 2100),
+                                   ("stats", [[-4, 3, 2]], 261), ("decimal", [], 2.5),
+                                   ("snapshot", [], {"string": "alpha13"}),
                                    ("inline", [[], 3], 0), ("inline", [[2, 3, -4], 5], 15),
                                    ("captured", [], {"string": "!#1#2#3"}), ("weights", [], 50),
                                    ("direct", [[2, 3, -4], 5], 15), ("digits", [[1, 2, 3]], 123),

@@ -26,6 +26,13 @@ fn instantiate(kind: Kind, receiver: &Type) -> Type {
         Kind::Optional(inner) => Type::Optional(Box::new(instantiate(*inner, receiver))),
         Kind::Items(inner) => Type::List(Box::new(instantiate(*inner, receiver))),
         Kind::Map | Kind::List => receiver.clone(),
+        Kind::Element
+        | Kind::Mapped
+        | Kind::Accumulator
+        | Kind::Predicate
+        | Kind::Transform
+        | Kind::Step
+        | Kind::MapStep => Type::Unknown,
         Kind::Key | Kind::Value => match receiver {
             Type::Map(key, _) if kind == Kind::Key => key.as_ref().clone(),
             Type::Map(_, value) => value.as_ref().clone(),

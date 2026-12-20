@@ -1,15 +1,46 @@
 use super::*;
+use stdlib::{Builtin, Collection::*, Lowering};
 
 impl Checker {
     pub(super) fn collection(
         &mut self,
         receiver: &Type,
-        method: &Name,
+        entry: &Builtin,
         arguments: &[Expr],
         scope: &HashMap<String, usize>,
         span: Span,
     ) -> Type {
-        let fold = method.text == "fold";
+        let Lowering::Collection(operation) = entry.lowering else {
+            return Type::Unknown;
+        };
+        if entry.parameters.len() != arguments.len() {
+            self.error(
+                "T013",
+                format!("expected {} arguments for {entry}", entry.parameters.len()),
+                span,
+            );
+            return Type::Unknown;
+        }
+        match (operation, receiver) {
+            (Values, Type::Map(_, value)) => return Type::List(value.clone()),
+            (Sum | Min | Max, Type::List(item)) if matches!(**item, Type::Int | Type::Float) => {
+                return if operation == Sum {
+                    *item.clone()
+                } else {
+                    Type::Optional(item.clone())
+                };
+            }
+            (Sum | Min | Max | Values, _) => {
+                self.error(
+                    "T005",
+                    format!("invalid receiver for {entry}: {}", entry.summary),
+                    span,
+                );
+                return Type::Unknown;
+            }
+            _ => {}
+        }
+        let fold = matches!(operation, Fold | MapFold);
         let Some((closure, initial)) = arguments.split_last() else {
             self.error("T013", "expected a synchronous collection callback", span);
             return Type::Unknown;
@@ -18,10 +49,6 @@ impl Checker {
             self.error("T005", "expected a local or inline closure", closure.span);
             return Type::Unknown;
         };
-        if initial.len() != usize::from(fold) {
-            self.error("T013", "invalid collection argument count", span);
-            return Type::Unknown;
-        }
         let mut inputs = Vec::new();
         if let Some(seed) = initial.first() {
             let ty = self.expression(seed, scope);
@@ -38,11 +65,7 @@ impl Checker {
             Type::List(item) => inputs.push(*item.clone()),
             Type::Map(key, value) if fold => inputs.extend([*key.clone(), *value.clone()]),
             _ => {
-                self.error(
-                    "T005",
-                    "expected a typed list or a map for fold",
-                    method.span,
-                );
+                self.error("T005", "expected a typed list or a map for fold", span);
                 return Type::Unknown;
             }
         }
@@ -72,9 +95,15 @@ impl Checker {
             self.require(&result, &inputs[0], body.span);
             return inputs.remove(0);
         }
-        let element = if method.text == "filter" {
+        let element = if operation != MapItems {
             self.require(&result, &Type::Bool, body.span);
-            inputs.remove(0)
+            let item = inputs.remove(0);
+            match operation {
+                Any | All => return Type::Bool,
+                Find if matches!(item, Type::Optional(_)) => return item,
+                Find => return Type::Optional(Box::new(item)),
+                _ => item,
+            }
         } else {
             if result.contains_request_id()
                 || matches!(

@@ -1,4 +1,33 @@
 actor Collections {
+  on search(items: [int]) -> int {
+    let first = items.find(|value| 8 / value > 1) ?? -1
+    let some = items.any(|value| 8 / value > 1)
+    let every = items.all(|value| 8 / value <= 1)
+    if some && !every { first } else { -1 }
+  }
+
+  on stats(items: [int]) -> int {
+    items.sum() + (items.min() ?? 10) * 10 + (items.max() ?? 20) * 100
+  }
+
+  on empty(items: [int]) -> bool {
+    items.all(|value| false) && !items.any(|value| true) && items.find(|value| true) == null
+  }
+
+  on decimal -> float {
+    let prices = [-1.5, 2.0, 1.5]
+    prices.sum() + (prices.min() ?? 0.0) + (prices.max() ?? 0.0)
+  }
+
+  on snapshot -> str {
+    var table = #{ 1: "alpha", 2: "beta", 3: "beta" }
+    let names = table.values()
+    table[1] = "gone"
+    gc()
+    let original = names.find(|name| name == "alpha") ?? "missing"
+    original + names.map(|name| name.len()).sum().to_str()
+  }
+
   on inline(items: [int], delta: int) -> int {
     items.filter(|value| value > 0).map(|value| value + delta).fold(0, |total, value| total + value)
   }

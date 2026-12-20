@@ -44,6 +44,10 @@ fn sum_positive(items: [int]) -> int {
 
 `items.map(transform)` 和 `items.filter(predicate)` 按输入顺序生成列表。`fold(initial, step)` 依次传入累加值和元素，映射快照则传入累加值、键和值。空集合返回初值。输入和初值各求值一次，保留循环抢占点。各阶段独立执行，保持失败顺序。
 
+`find`、`any` 和 `all` 从左到右判断。`find` 返回首个匹配值，未命中返回 `null`，匹配到 `null` 也会停止。`any` 遇到首个真值就停止，`all` 遇到首个假值就停止。空列表分别返回 `null`、`false` 和 `true`。
+
+对 `[int]` 和 `[float]`，`sum()` 从零开始按输入顺序累加，规则与普通 `+` 相同。`min()` 和 `max()` 在空列表上返回 `null`，拒绝非有限浮点数。`table.values()` 返回保留重复值的快照列表。Map 遍历和 `values()` 均不保证顺序。
+
 `examples/collection-callbacks.wings` 同时给出手写循环。Apple M3 Pro 本机 release 微基准中，16 个正整数过滤、加一、求和，交替测 5 对，每批 2,000 次，中位数为 12.11 ms，手写单循环为 6.70 ms。前者构造中间列表；热路径只需要最终结果时优先写单循环。
 
 ## 分页整数

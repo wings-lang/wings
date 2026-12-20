@@ -35,7 +35,14 @@ impl Lowerer<'_> {
             Kind::Map => ValueType::MapRef,
             Kind::Key => self.resolve_map_span(span)?.0,
             Kind::Value => self.resolve_map_span(span)?.1,
-            Kind::List => {
+            Kind::List
+            | Kind::Element
+            | Kind::Mapped
+            | Kind::Accumulator
+            | Kind::Predicate
+            | Kind::Transform
+            | Kind::Step
+            | Kind::MapStep => {
                 return Err("expected a concrete built-in result".into());
             }
         })
@@ -74,7 +81,9 @@ impl Lowerer<'_> {
                 );
             }
             Lowering::Static(operation) => operation,
-            Lowering::Method(_) => return Err("expected a static function".into()),
+            Lowering::Method(_) | Lowering::Collection(_) => {
+                return Err("expected a static function".into());
+            }
         };
         let operation = match operation {
             Static::BytesFill => Operation::FillBytes(args[0], args[1]),
@@ -127,9 +136,6 @@ impl Lowerer<'_> {
         }
         let recv = self.expression(receiver)?;
         let recv_ty = self.instructions[recv].ty;
-        if matches!(method.text.as_str(), "map" | "filter" | "fold") {
-            return self.collection(recv, receiver, method, arguments, expression.span);
-        }
         if method.text == "$index" {
             let key = self.expression(&arguments[0])?;
             return self.lower_subscript(recv, key, expression.span);
@@ -145,10 +151,13 @@ impl Lowerer<'_> {
         let entry = receiver_kind(recv_ty)
             .and_then(|kind| stdlib::method(kind, lookup))
             .ok_or_else(|| format!("unsupported method '{}'", method.text))?;
-        let args = self.builtin_args(entry, arguments)?;
         let method = match entry.lowering {
+            Lowering::Collection(operation) => {
+                return self.collection(recv, receiver, operation, arguments, expression.span);
+            }
             Lowering::Static(_) => return Err("expected an instance method".into()),
             Lowering::Runtime(function) => {
+                let args = self.builtin_args(entry, arguments)?;
                 let result = self.builtin_result(entry.result, expression.span)?;
                 return self.push(
                     result,
@@ -160,6 +169,7 @@ impl Lowerer<'_> {
             }
             Lowering::Method(method) => method,
         };
+        let args = self.builtin_args(entry, arguments)?;
         let result = self.builtin_result(entry.result, expression.span)?;
         let operation = match method {
             Method::IntStr => Operation::IntToString(recv),

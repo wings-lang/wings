@@ -44,6 +44,10 @@ Inline `|item| expression` callbacks infer parameter and result types. They capt
 
 `items.map(transform)` and `items.filter(predicate)` produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver and initial value are evaluated once. Loops retain preemption checks and stages run separately to preserve failure order.
 
+`find`, `any` and `all` test elements from left to right. `find` returns the first match or `null` (a matching `null` also stops the search). `any` stops on the first true predicate; `all` stops on the first false predicate. On empty lists they return `null`, `false` and `true` respectively.
+
+For `[int]` and `[float]`, `sum()` adds from zero in input order using ordinary `+` rules. `min()` and `max()` return `null` for empty lists and reject non-finite floats. `table.values()` returns a list of snapshot values, including duplicates. Neither map iteration nor `values()` guarantees order.
+
 `examples/collection-callbacks.wings` includes the equivalent hand-written loop. In a local Apple M3 Pro release microbenchmark, filtering 16 positive integers, adding one and summing took a median 12.11 ms per 2,000 calls across five alternating pairs, versus 6.70 ms for one loop. The pipeline builds intermediate lists. Prefer one loop when only the final result matters on a hot path.
 
 ## Paged integers

@@ -3,7 +3,25 @@ use wings_stdlib::Kind;
 
 fn builtin(kind: Kind, receiver: Option<&TypeExpr>, span: Span) -> Option<TypeExpr> {
     let ty = match kind {
-        Kind::Optional(inner) => TypeKind::Optional(Box::new(builtin(*inner, receiver, span)?)),
+        Kind::Optional(inner) => {
+            let value = builtin(*inner, receiver, span)?;
+            if matches!(value.kind, TypeKind::Optional(_)) {
+                return Some(value);
+            }
+            TypeKind::Optional(Box::new(value))
+        }
+        Kind::Element => {
+            let TypeKind::List(item) = &receiver?.kind else {
+                return None;
+            };
+            return Some(*item.clone());
+        }
+        Kind::Mapped
+        | Kind::Accumulator
+        | Kind::Predicate
+        | Kind::Transform
+        | Kind::Step
+        | Kind::MapStep => return None,
         Kind::Items(inner) => TypeKind::List(Box::new(builtin(*inner, receiver, span)?)),
         Kind::List | Kind::Map => return receiver.cloned(),
         Kind::Key | Kind::Value => {
@@ -172,7 +190,11 @@ impl Pass<'_, '_> {
                             span,
                         }),
                         "fold" => seed,
-                        _ => None,
+                        _ => {
+                            let entry =
+                                wings_stdlib::method(receiver_kind(ty.as_ref()?)?, &method.text)?;
+                            builtin(entry.result, ty.as_ref(), span)
+                        }
                     };
                 }
                 for arg in arguments {

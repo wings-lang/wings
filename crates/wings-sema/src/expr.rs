@@ -248,8 +248,14 @@ impl Checker {
                 arguments,
             } => {
                 let recv_ty = self.expression(receiver, scope);
-                if matches!(method.text.as_str(), "map" | "filter" | "fold") {
-                    return self.collection(&recv_ty, method, arguments, scope, expression.span);
+                let entry = builtins::receiver_kind(&recv_ty)
+                    .and_then(|kind| stdlib::method(kind, &method.text));
+                if let Some(entry) =
+                    entry.filter(|entry| matches!(entry.lowering, stdlib::Lowering::Collection(_)))
+                {
+                    self.builtin_calls
+                        .insert((self.source_id(), method.span), entry);
+                    return self.collection(&recv_ty, entry, arguments, scope, expression.span);
                 }
                 let arg_types: Vec<Type> = arguments
                     .iter()
@@ -291,9 +297,9 @@ impl Checker {
                 } else {
                     &method.text
                 };
-                if let Some(entry) =
+                if let Some(entry) = entry.or_else(|| {
                     builtins::receiver_kind(&recv_ty).and_then(|kind| stdlib::method(kind, lookup))
-                {
+                }) {
                     return self.check_builtin(
                         entry,
                         Some((&recv_ty, receiver.span)),
