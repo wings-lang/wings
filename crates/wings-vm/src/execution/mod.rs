@@ -46,6 +46,9 @@ mod task;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod prepared_tests;
+
 pub(crate) use abi::{copy_effect_payload, runtime_checkpoint, runtime_checkpoint_batch};
 use abi::{new_coroutine, resume_invocation, send_self_reusable, suspend_reusable};
 pub(crate) use direct::DirectBatchContext;
