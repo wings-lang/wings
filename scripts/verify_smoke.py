@@ -14,7 +14,7 @@ import aot_support as aot
 import verify_http
 
 
-def verify_scalar_gc(compiler, vm, parent):
+def verify_scalar_gc(compiler, runtime, parent):
     source = parent / "scalar-gc.wings"
     source.write_text(
         "actor ScalarGc {\n"
@@ -25,12 +25,12 @@ def verify_scalar_gc(compiler, vm, parent):
     artifact = parent / "scalar-gc"
     aot.command([compiler, "build", source, "-o", artifact])
     for mode in ("run", "serve"):
-        result = aot.command([vm, mode, "--trusted", artifact], '{"message":"tick","args":[]}\n' * 2)
+        result = aot.command([runtime, mode, "--trusted", artifact], '{"message":"tick","args":[]}\n' * 2)
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 1}, {"reply": 2}]:
             raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
 
 
-def verify_value_flow(compiler, vm, parent):
+def verify_value_flow(compiler, runtime, parent):
     source = parent / "value-flow.wings"
     source.write_text('''
 actor Flow {
@@ -71,14 +71,14 @@ actor Flow {
     messages = '{"message":"check","args":[true,1]}\n{"message":"check","args":[false,0]}\n'
     messages += '{"message":"frame","args":[8]}\n{"message":"frame","args":[9]}\n'
     for mode in ("run", "serve"):
-        result = aot.command([vm, mode, "--trusted", artifact], messages)
+        result = aot.command([runtime, mode, "--trusted", artifact], messages)
         expected = [25, 35, -1, 1 + int.from_bytes(b'\x01' * 8, 'big')]
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for value in expected]:
             raise ValueError(f"value flow replies differ in {mode}: {result.stdout}")
-    failure = aot.command([vm, "run", "--trusted", artifact], '{"message":"check","args":[true,0]}\n', 1)
+    failure = aot.command([runtime, "run", "--trusted", artifact], '{"message":"check","args":[true,0]}\n', 1)
     if failure.stdout or "division by zero" not in failure.stderr:
         raise ValueError(f"unused field evaluation changed: {failure}")
-    failure = aot.command([vm, "run", "--trusted", artifact], '{"message":"wrong_buffer","args":[9]}\n', 1)
+    failure = aot.command([runtime, "run", "--trusted", artifact], '{"message":"wrong_buffer","args":[9]}\n', 1)
     if failure.stdout or "invalid byte buffer" not in failure.stderr:
         raise ValueError(f"unrelated guard suppressed a bounds error: {failure}")
     source.write_text('''
@@ -98,13 +98,13 @@ actor Owned {
 ''')
     owned = parent / "owned"
     aot.command([compiler, "build", source, "-o", owned])
-    result = aot.command([vm, "run", "--trusted", owned, "--heap-records", "1"],
+    result = aot.command([runtime, "run", "--trusted", owned, "--heap-records", "1"],
                          '{"message":"update","args":[]}\n' * 2)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 1}, {"reply": 2}]:
         raise ValueError(f"read-only call prevented state reuse: {result.stdout}")
 
 
-def verify_list_cursor(compiler, vm, parent):
+def verify_list_cursor(compiler, runtime, parent):
     source = parent / "list-cursor.wings"
     source.write_text('''
 actor ListCursor {
@@ -125,12 +125,12 @@ actor ListCursor {
     aot.command([compiler, "build", source, "-o", artifact])
     cases = [([], 7), ([9, 2, 1], 10), ([9, 2, 0, 3, -1, 8], 12), (list(range(32)), 503)]
     requests = ''.join(json.dumps({"message": "sum", "args": [items]}) + '\n' for items, _ in cases)
-    result = aot.command([vm, "serve", "--trusted", artifact], requests)
+    result = aot.command([runtime, "serve", "--trusted", artifact], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": total} for _, total in cases]:
         raise ValueError(f"list iteration replies differ: {result.stdout}")
 
 
-def verify_packed_values(compiler, vm, parent):
+def verify_packed_values(compiler, runtime, parent):
     source = parent / "packed.wings"
     source.write_text(r'''
 struct Point { x: int, y: int }
@@ -239,12 +239,12 @@ actor Packed {
              ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
-    result = aot.command([vm, "serve", "--trusted", artifact], requests)
+    result = aot.command([runtime, "serve", "--trusted", artifact], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
         raise ValueError(f"packed values differ: {result.stdout}")
 
 
-def verify_module_identities(compiler, vm, parent):
+def verify_module_identities(compiler, runtime, parent):
     project = parent / "clients"
     aot.command([compiler, "init", project])
     for library, value in [("cache", 17), ("search", 25)]:
@@ -283,14 +283,14 @@ actor Main {
     bundle = parent / "client-bundle"
     aot.command([compiler, "build-app", project, "-o", bundle])
     for lookup, name, expected in [("caches", "CacheClient", 17), ("searches", "SearchClient", 25)]:
-        with verify_http.serve(vm, bundle, 8, route=f"{lookup}:{name}:get") as address, \
+        with verify_http.serve(runtime, bundle, 8, route=f"{lookup}:{name}:get") as address, \
                 closing(HTTPConnection(address, timeout=3)) as client:
             verify_http.post(client, "/start", [])
             reply = verify_http.post(client, f"/{lookup}/1/get", [])
             if reply != expected:
                 raise ValueError(f"{name} replied {reply!r}, expected {expected}")
     for name in ("Client", "Hidden", "SearchClient"):
-        aot.command([vm, "serve", "--trusted", bundle, "--http", "127.0.0.1:0",
+        aot.command([runtime, "serve", "--trusted", bundle, "--http", "127.0.0.1:0",
                      "--http-route", f"caches:{name}:get"], expected=1)
     path = project / "wings.json"
     manifest = json.loads(path.read_text())
@@ -298,18 +298,18 @@ actor Main {
     path.write_text(json.dumps(manifest))
     restricted = parent / "restricted-bundle"
     aot.command([compiler, "build-app", project, "-o", restricted])
-    with verify_http.serve(vm, restricted, 8) as address, closing(HTTPConnection(address, timeout=3)) as client:
+    with verify_http.serve(runtime, restricted, 8) as address, closing(HTTPConnection(address, timeout=3)) as client:
         verify_http.post(client, "/start", [])
         if verify_http.post(client, "/caches/1/get", []) != 17:
             raise ValueError("compiled route did not select CacheClient")
         verify_http.post(client, "/searches/1/get", [], 404)
-    denied = aot.command([vm, "serve", "--trusted", restricted, "--http", "127.0.0.1:0",
+    denied = aot.command([runtime, "serve", "--trusted", restricted, "--http", "127.0.0.1:0",
                           "--http-route", "searches:SearchClient:get"], expected=1)
     if "exceeds" not in denied.stderr:
         raise ValueError(denied.stderr)
 
 
-def verify_standard(compiler, vm, parent):
+def verify_standard(compiler, runtime, parent):
     examples = aot.ROOT / "examples"
     aot.command([compiler, "check", examples / "standard"])
     private = parent / "private-template"
@@ -345,7 +345,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
         artifact = parent / name
         aot.command([compiler, "build", examples / f"{name}.wings", "-o", artifact])
         requests = "".join(json.dumps({"message": msg, "args": args}) + "\n" for msg, args, _ in cases)
-        result = aot.command([vm, "serve", "--trusted", artifact, "--heap-records", "1024",
+        result = aot.command([runtime, "serve", "--trusted", artifact, "--heap-records", "1024",
                               "--max-steps", "50000000"], requests)
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
             raise ValueError(f"{name}: {result.stdout}")
@@ -435,7 +435,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
          {"string": "$.users[1].id: expected int"})])
     bundle = parent / "request-scope"
     aot.command([compiler, "build-app", examples / "request-scope.wings", "-o", bundle])
-    with subprocess.Popen([vm, "serve", "--trusted", bundle, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([runtime, "serve", "--trusted", bundle, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, start_new_session=True, preexec_fn=aot.limit_child) as child:
         try:
             deadline = time.monotonic() + 15
@@ -469,12 +469,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                 aot.kill_group(child)
 
 
-def verify_native(compiler, vm, parent):
+def verify_native(compiler, runtime, parent):
     source = aot.ROOT / "examples/native.wings"
     for action in ("build", "build-app", "build-exe"):
         output = parent / ("native-" + action)
         aot.command([compiler, action, source, "-o", output])
-        command = [output] if action == "build-exe" else [vm, "serve", "--trusted", output]
+        command = [output] if action == "build-exe" else [runtime, "serve", "--trusted", output]
         aot.command(command, expected=1)
         with subprocess.Popen([*command, "--native", "numbers", "--native", "strings"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -583,27 +583,27 @@ def main():
     parser.add_argument("--profile", default="debug")
     arguments = parser.parse_args()
     compiler = arguments.target_dir.resolve() / arguments.profile / "wings"
-    vm = compiler.with_name("wings-vm")
+    runtime = compiler.with_name("wings-runtime")
     runner = compiler.parent / "examples" / "mvp_runtime"
-    for executable in (compiler, vm, runner):
+    for executable in (compiler, runtime, runner):
         if not executable.is_file():
             raise ValueError(f"build the smoke binaries first: {executable}")
     with tempfile.TemporaryDirectory(prefix="wings-incremental-smoke-") as temporary:
         parent = Path(temporary)
         counter = parent / "counter"
         aot.command([compiler, "build", aot.ROOT / "examples/counter.wings", "-o", counter])
-        result = aot.command([vm, "run", "--trusted", counter], (aot.ROOT / "examples/counter.messages.jsonl").read_text())
+        result = aot.command([runtime, "run", "--trusted", counter], (aot.ROOT / "examples/counter.messages.jsonl").read_text())
         expected = [{"reply": 0}, {"reply": 3}, {"reply": 7}, {"accepted": True},
                     {"accepted": True}, {"reply": 12}, {"reply": None}]
         if [json.loads(line) for line in result.stdout.splitlines()] != expected:
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
-        verify_scalar_gc(compiler, vm, parent)
-        verify_value_flow(compiler, vm, parent)
-        verify_standard(compiler, vm, parent)
-        verify_list_cursor(compiler, vm, parent)
-        verify_packed_values(compiler, vm, parent)
-        verify_native(compiler, vm, parent)
-        verify_module_identities(compiler, vm, parent)
+        verify_scalar_gc(compiler, runtime, parent)
+        verify_value_flow(compiler, runtime, parent)
+        verify_standard(compiler, runtime, parent)
+        verify_list_cursor(compiler, runtime, parent)
+        verify_packed_values(compiler, runtime, parent)
+        verify_native(compiler, runtime, parent)
+        verify_module_identities(compiler, runtime, parent)
         verify_packages(compiler, parent)
         schema_source = parent / "message-schema.wings"
         schema_source.write_text(
@@ -616,7 +616,7 @@ def main():
         schema_artifact = parent / "message-schema"
         aot.command([compiler, "build", schema_source, "-o", schema_artifact])
         schema_reply = aot.command(
-            [vm, "serve", "--trusted", schema_artifact],
+            [runtime, "serve", "--trusted", schema_artifact],
             '{"message":"read","args":[{"right":7,"left":2}]}\n',
         )
         if json.loads(schema_reply.stdout) != {"reply": 27}:
@@ -654,7 +654,7 @@ def main():
         # Correctly pinned state strings copy once when mutated through the
         # record, so the tightest fitting capacity is 5 slots (state record,
         # pinned memo copy, in-place chain slot, Pair, and one envelope slot).
-        shrink_res = aot.command([vm, "run", "--trusted", shrink_out, "--heap-records", "5"], shrink_msgs)
+        shrink_res = aot.command([runtime, "run", "--trusted", shrink_out, "--heap-records", "5"], shrink_msgs)
         expected_shrink = [
             {"reply": {"head": {"string": "seed"}, "count": 1}},
             {"reply": {"head": {"string": "seed.6.5.4.3.2.1!0!1!2!3!4!5"}, "count": 7}},
@@ -680,8 +680,8 @@ def main():
             )
         except (OSError, subprocess.SubprocessError):
             pass
-        print(aot.command([runner, "--trusted", bundle, vm]).stdout.strip())
-        verify_http.check_reliability(compiler, vm, parent)
+        print(aot.command([runner, "--trusted", bundle, runtime]).stdout.strip())
+        verify_http.check_reliability(compiler, runtime, parent)
         verify_executable(compiler, parent)
     print("AOT smoke passed; full AOT and performance acceptance were not run")
 

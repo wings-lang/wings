@@ -1,6 +1,6 @@
 [package]
 name = "wings-lsp"
-description = "Language server for wings-lang on Wings VM"
+description = "Language server for the Wings programming language"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

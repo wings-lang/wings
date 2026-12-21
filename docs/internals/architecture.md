@@ -4,29 +4,19 @@ order: 1
 
 # Architecture
 
-Wings uses a three-tier architecture combining a **single `wings-lang` frontend, a LLVM AOT backend, and a Rust managed microprocess runtime**:
+The Wings compiler and language server share a frontend. Only the compiler lowers checked source to IR and uses LLVM to [generate native code](aot.md). Wings Runtime loads the resulting object, checks its ABI, and schedules actors. It does not interpret Wings IR or link LLVM.
 
 ```text
-┌──────────────────────────────────────────────────────────────┐
-│ wings-lang Source (actor / struct / state / on)              │
-│   Static types, immutable values, non-blocking messaging     │
-├──────────────────────────────────────────────────────────────┤
-│ Compiler & Tooling Pipeline (wings-compile / wings-lsp)      │
-│   Fault-tolerant CST/AST -> Semantic & protocol checking     │
-│   -> Structured register IR + precise CFG live-root analysis │
-│   -> LLVM 23 PIC object code -> W^X loader + manifest │
-├──────────────────────────────────────────────────────────────┤
-│ Managed Microprocess Runtime (wings-vm)                      │
-│   3-level resource ledger, pooled coroutine stacks,          │
-│   chunked non-moving precise GC, O(1) slot+gen addressing,   │
-│   lock-free fast mailboxes, M:N preemptive scheduler,        │
-│   timers, monitors, supervision & stdio/TCP/HTTP serving     │
-└──────────────────────────────────────────────────────────────┘
+Wings source (.wings)
+  → Shared frontend: parsing, types, message protocols
+  → Wings Compiler (wings-compiler): IR, GC roots, safepoints, LLVM
+  → Native object (program.o) and manifest
+  → Wings Runtime (wings-runtime): W^X loader, scheduling, GC, quotas
 ```
 
 ## Workspace Crates & Dependency Isolation
 
-The workspace is organized into 12 focused crates along a strict Directed Acyclic Graph (DAG), keeping internal subsystems like GC and scheduling cohesive inside `wings-vm`:
+The workspace is organized into 12 focused crates along a strict Directed Acyclic Graph (DAG), keeping internal subsystems like GC and scheduling cohesive inside `wings-runtime`:
 
 | Crate | Kind | Responsibility | Isolation Constraint |
 |---|---|---|---|
@@ -35,15 +25,15 @@ The workspace is organized into 12 focused crates along a strict Directed Acycli
 | `wings-stdlib` | lib | Built-in signatures, lowering strategies and pure algorithms on bounded input chunks | No dependencies or managed heap access |
 | `wings-syntax` | lib | Lossless lexing, resilient recursive-descent parsing (with 64-level expression depth guard), AST definitions | Depends only on `wings-source` |
 | `wings-sema` | lib | Symbol resolution, type inference & checking, actor/struct/message validation | Independent of IR, LLVM, and LSP wire types |
-| `wings-lsp` | bin + lib | `stdio` JSON-RPC language server (diagnostics, hover, goto-def, references, document symbols, rename, completion) | **Must never depend on** `wings-ir`, `wings-codegen`, or `wings-vm` |
+| `wings-lsp` | bin + lib | `stdio` JSON-RPC language server (diagnostics, hover, goto-def, references, document symbols, rename, completion) | **Must never depend on** `wings-ir`, `wings-codegen`, or `wings-runtime` |
 | `wings-abi` | lib | Managed C ABI layouts (`ScalarContext`, `EffectRequest`, `ShadowFrame`), status codes, type schemas | Pure contract definitions; no compiler or runtime logic |
 | `wings-ir` | lib | Validated managed IR, frame/step accounting, backward CFG live-reference root analysis | Depends only on `wings-abi`, `wings-analysis` and `wings-stdlib` |
 | `wings-artifact` | lib | Bounded serialization & validation for `manifest.json` and multi-actor `bundle.json` | Depends only on `wings-abi` and `serde` |
 | `wings-codegen` | lib | IR optimization, LLVM relocatable-object emission (function simplification in debug, O3 in release), exact PEI-final frame feedback, safepoints | Isolates LLVM and its C++ emitter shim |
-| `wings-compile` | bin + lib | The `wings` CLI: offline templates, local and pinned GitHub packages, checking, HIR lowering (`lower`), builds and `run` via a separate VM process | Compiler toolchain entry point |
-| `wings-vm` | bin + lib | Native loader, coroutine execution, precise GC, M:N scheduler, 3-level ledger, `run` / `serve` CLI | **Must never depend on** frontend, IR, `wings-codegen`, or `wings-compile` (including dev-deps) |
+| `wings-compiler` | bin + lib | The `wings` CLI: offline templates, local and pinned GitHub packages, checking, HIR lowering (`lower`), builds and `run` via a separate runtime process | Compiler toolchain entry point |
+| `wings-runtime` | bin + lib | Native loader, coroutine execution, precise GC, M:N scheduler, 3-level ledger, `run` / `serve` CLI | **Must never depend on** frontend, IR, `wings-codegen`, or `wings-compiler` (including dev-deps) |
 
-CI enforces workspace dependency isolation automatically so `wings-lsp` stays lightweight and `wings-vm` never pulls in compiler crates or stack unwinding across the C ABI (`corosensei` explicitly disables `unwind` and `asm-unwind`).
+CI enforces workspace dependency isolation automatically so `wings-lsp` stays lightweight and `wings-runtime` never pulls in compiler crates or stack unwinding across the C ABI (`corosensei` explicitly disables `unwind` and `asm-unwind`).
 
 ## Built-in signatures
 
@@ -51,4 +41,4 @@ CI enforces workspace dependency isolation automatically so `wings-lsp` stays li
 
 ## Platform Scope
 
-First-class support targets **macOS AArch64 (Apple Silicon)** and **Linux x86-64 (GNU)**. Platform-specific primitives (`kqueue` vs. `epoll` + `eventfd` wakeups, `pthread` stack bounds inspection, Mach vs. `/proc` memory accounting, and Mach-O / ELF preflight checks) are encapsulated inside `wings-vm`, keeping upper-layer IR and language semantics platform-neutral.
+First-class support targets **macOS AArch64 (Apple Silicon)** and **Linux x86-64 (GNU)**. Platform-specific primitives (`kqueue` vs. `epoll` + `eventfd` wakeups, `pthread` stack bounds inspection, Mach vs. `/proc` memory accounting, and Mach-O / ELF preflight checks) are encapsulated inside `wings-runtime`, keeping upper-layer IR and language semantics platform-neutral.

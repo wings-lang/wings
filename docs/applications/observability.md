@@ -11,7 +11,7 @@ curl -fsS http://127.0.0.1:8080/faults
 
 ## Metrics
 
-`wings-vm serve --http` exposes `GET /healthz` (`503` while draining), [`GET /readyz`](serve.md), `GET /metrics` and `GET /faults`. `GET /metrics` returns the same read-only snapshot as `SchedulerHandle::metrics()` in JSON. It includes workers, drain and shutdown status, actor and message counts, faults, pending timers, `.ask` outcomes, latency samples, `WingsAllocator` requested, usable and slack bytes, and process RSS when available.
+`wings-runtime serve --http` exposes `GET /healthz` (`503` while draining), [`GET /readyz`](serve.md), `GET /metrics` and `GET /faults`. `GET /metrics` returns the same read-only snapshot as `SchedulerHandle::metrics()` in JSON. It includes workers, drain and shutdown status, actor and message counts, faults, pending timers, `.ask` outcomes, latency samples, `WingsAllocator` requested, usable and slack bytes, and process RSS when available.
 
 `queued_messages` is an O(1) sum of thread-sharded gauges. Mailboxes update them on push, pop, restore and retirement. The snapshot reads shards in sequence, while `drain()` checks the mailboxes directly to confirm completion.
 
@@ -37,13 +37,13 @@ Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_fa
 
 ## Prometheus
 
-The VM serves JSON only. For text exposition, run the optional [wings-metrics exporter](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter) from that checkout with Python 3.9+:
+The runtime serves JSON only. For text exposition, run the optional [wings-metrics exporter](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter) from that checkout with Python 3.9+:
 
 ```sh
 python3 tools/prometheus.py --vm-port 8080 --listen 9108
 ```
 
-Point the local scraper at `http://127.0.0.1:9108/metrics`. The exporter reads `127.0.0.1:8080/metrics` on each scrape, converts nanoseconds to seconds and accumulates histogram buckets. It returns `502` for invalid snapshots, snapshots larger than 4 MiB or a failed upstream request. The VM and Wings applications do not need Python.
+Point the local scraper at `http://127.0.0.1:9108/metrics`. The exporter reads `127.0.0.1:8080/metrics` on each scrape, converts nanoseconds to seconds and accumulates histogram buckets. It returns `502` for invalid snapshots, snapshots larger than 4 MiB or a failed upstream request. The runtime and Wings applications do not need Python.
 
 ## Graceful drain
 

@@ -20,7 +20,7 @@ order: 6
 
 延迟由客户端测量，包含 HTTP 往返。空载 RSS 在服务开始监听后读取，峰值为采样期间每约 10 ms 读取一次的服务进程 RSS 最大值，不含压测客户端。
 
-- **Wings**：release 构建，`examples/counter.wings`，`wings-vm serve --http-mode local --workers 1`。
+- **Wings**：release 构建，`examples/counter.wings`，`wings-runtime serve --http-mode local --workers 1`。
 - **Bun 1.4.5**：`Bun.serve`、`request.json()` 和 `Response.json()`。
 - **Go 1.27.2**：`net/http`、`encoding/json` 和 `sync.Mutex`。
 - **BEAM（Erlang/OTP 29）**：`gen_tcp`、`http_bin` 和 `json`，每条连接一个进程，另一个进程维护计数。
@@ -45,6 +45,6 @@ Wings 的 Actor 和 BEAM 的进程各自有邮箱，能独立调度和回收内�
 安装上述运行时和 `oha`、Python `psutil`，在仓库根目录运行。脚本仅监听 `127.0.0.1` 的临时端口，依次输出各轮数据和中位数。
 
 ```sh
-cargo build --release --locked -p wings-compile -p wings-vm --bins --example scheduler_sparse
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse
 python3 scripts/measure_runtimes.py
 ```

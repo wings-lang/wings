@@ -100,7 +100,7 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           rm -rf target/bench-artifacts target/bench-results-*
-          cargo build --release --locked -p wings-compile -p wings-vm --bins --examples
+          cargo build --release --locked -p wings-compiler -p wings-runtime --bins --examples
           mkdir -p target/bench-artifacts
           target/release/wings build examples/beam-multi-counter.wings -o target/bench-artifacts/counter
           target/release/wings build examples/beam-fairness.wings -o target/bench-artifacts/fairness

@@ -5,24 +5,24 @@ members = [
     "crates/wings-stdlib",
     "crates/wings-syntax",
     "crates/wings-sema",
-    "crates/wings-compile",
+    "crates/wings-compiler",
     "crates/wings-lsp",
     "crates/wings-abi",
     "crates/wings-ir",
     "crates/wings-artifact",
     "crates/wings-codegen",
-    "crates/wings-vm",
+    "crates/wings-runtime",
 ]
 resolver = "3"
 
 # Release builds optimize the single-file deployment artifact: cross-crate
 # inlining (thin LTO), whole-crate optimization, and stripped symbols. Thin
 # rather than fat LTO: with fat LTO the runtime archive links and loads
-# artifacts correctly inside the wings-vm binary but produces broken
+# artifacts correctly inside the wings-runtime binary but produces broken
 # standalone `build-exe` executables on macOS (artifact loads fail with an ABI
 # error, reproduced with a cross-matrix of fat/thin compilers and archives);
 # thin LTO links correctly in both configurations. The profile applies to the
-# distributed `wings-vm` / `wings-compile` binaries and to standalone
+# distributed `wings-runtime` and `wings` binaries and to standalone
 # `build-exe` outputs.
 [profile.release]
 lto = "thin"

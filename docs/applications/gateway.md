@@ -4,11 +4,11 @@ order: 8
 
 # Deploy Rooms and Agent behind one gateway
 
-The [example gateway](https://github.com/wings-lang/wings-examples/blob/main/examples/gateway/server.mjs) serves trusted HTTP clients on loopback. It uses Node.js 22 or later with no npm packages. Each application runs in its own VM. You can run either one alone; a request to a stopped backend returns 502.
+The [example gateway](https://github.com/wings-lang/wings-examples/blob/main/examples/gateway/server.mjs) serves trusted HTTP clients on loopback. It uses Node.js 22 or later with no npm packages. Each application runs in its own runtime process. You can run either one alone; a request to a stopped backend returns 502.
 
 ## Run the checks first
 
-Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-vm` on each terminal's `PATH`.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`.
 
 ```sh
 mkdir -p target
@@ -32,12 +32,12 @@ mkdir -p -m 700 "$HOME/.wings/agent-journal"
 Run each service in a separate terminal. The last command starts a development-only notes fixture. It loses notes on exit, so keep it running across Agent restarts or use a persistent notes service.
 
 ```sh
-wings-vm serve --trusted target/rooms --workers 2 \
+wings-runtime serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8081 --http-route rooms:Room:join,leave,members
 ```
 
 ```sh
-wings-vm serve --trusted target/agent --workers 2 \
+wings-runtime serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir "$HOME/.wings/agent-journal" --http 127.0.0.1:8082 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
@@ -76,7 +76,7 @@ post agent/1/create '[101,"first note"]'
 post agent/1/result '[101]'
 ```
 
-Use `POST /rooms/<id>/<handler>` for [room operations](../examples/rooms.md) and `POST /agent/<id>/<handler>` for [session operations](../examples/agent.md). Only `/agent/open` changes the argument list: send just the session ID. The gateway sets the loopback notes URL and a 2500 ms budget. Each prefix also exposes `GET healthz` and `GET readyz`. VM metrics and faults stay private. The gateway forwards VM status codes and never retries writes. A 504 after 31 seconds does not undo a submitted operation.
+Use `POST /rooms/<id>/<handler>` for [room operations](../examples/rooms.md) and `POST /agent/<id>/<handler>` for [session operations](../examples/agent.md). Only `/agent/open` changes the argument list: send just the session ID. The gateway sets the loopback notes URL and a 2500 ms budget. Each prefix also exposes `GET healthz` and `GET readyz`. Runtime metrics and faults stay private. The gateway forwards runtime status codes and never retries writes. A 504 after 31 seconds does not undo a submitted operation.
 
 The gateway reuses up to 128 connections per backend, keeping at most 32 idle. It verifies the full reply before forwarding it. A redirect, truncated response or body over 1 MiB returns HTTP 502.
 
@@ -94,4 +94,4 @@ kill "$gateway_pid"
 
 Lookup streams JSON Lines and exits 1 on no match. Logs contain time, request ID, method, HTTP status, duration and matched route identifiers, not credentials, raw URLs or bodies. A 200 records HTTP success, not durable completion. The access log is separate from the recovery journal.
 
-The gateway accepts JSON arrays up to 4096 bytes with `Content-Length`, rejects `Origin` and requires a shared bearer token. It provides no user isolation or TLS. Keep the VM and fixture ports private; direct connections bypass authentication. For external use, add TLS, per-user authorization, rate limits and log rotation. Stop the gateway before stopping the VMs.
+The gateway accepts JSON arrays up to 4096 bytes with `Content-Length`, rejects `Origin` and requires a shared bearer token. It provides no user isolation or TLS. Keep the runtime and fixture ports private; direct connections bypass authentication. For external use, add TLS, per-user authorization, rate limits and log rotation. Stop the gateway before shutting down the two runtime processes.

@@ -21,7 +21,7 @@ from aot_support import (
     PROFILE,
     ROOT,
     TARGET,
-    VM,
+    RUNTIME,
     command,
     invoke,
     limit_child,
@@ -31,7 +31,7 @@ from aot_support import (
 
 
 def verify_cli_record_replies(directory):
-    arguments = [VM, "run", "--trusted", directory, "--heap-records", 16]
+    arguments = [RUNTIME, "run", "--trusted", directory, "--heap-records", 16]
     requests = [message("value", -(2**63)), message("read"), message("value", 2**63 - 2),
                 message("read"), message("empty_value"), message("text")]
     result = command(arguments, "".join(json.dumps(item) + "\n" for item in requests))
@@ -61,7 +61,7 @@ def verify_cli_record_replies(directory):
         assert not result.stdout and diagnostic in result.stderr and "panicked" not in result.stderr, result
     for invalid in ({"value": 1}, [1], "raw", None):
         result = command(arguments, json.dumps(message("value", invalid)) + "\n", expected=1)
-        assert not result.stdout and result.stderr.startswith("wings-vm: "), result
+        assert not result.stdout and result.stderr.startswith("wings-runtime: "), result
     reader, writer = os.pipe()
     os.close(reader)
     try:
@@ -80,7 +80,7 @@ def verify_cli_record_replies(directory):
     source.write_text("actor P { " + " ".join(records) + " state n = 0; on read -> R31 => " + expression + " }")
     deep = directory.parent / "cli-deep-records"
     command([COMPILER, "build", source, "-o", deep])
-    result = command([VM, "run", "--trusted", deep, "--heap-records", 64], json.dumps(message("read")) + "\n")
+    result = command([RUNTIME, "run", "--trusted", deep, "--heap-records", 64], json.dumps(message("read")) + "\n")
     value = json.loads(result.stdout)["reply"]
     for _ in range(31):
         assert list(value) == ["inner"], value
@@ -102,7 +102,7 @@ def verify_cli_reporting(directory, parent):
             descriptors.append(writer)
             return writer
         try:
-            result = subprocess.run([str(VM), *map(str, arguments)], input=b"",
+            result = subprocess.run([str(RUNTIME), *map(str, arguments)], input=b"",
                                     stdout=closed_pipe() if close_output else subprocess.PIPE,
                                     stderr=closed_pipe() if close_errors else subprocess.PIPE,
                                     timeout=30, cwd=ROOT, preexec_fn=limit_child)
@@ -111,15 +111,15 @@ def verify_cli_reporting(directory, parent):
                 os.close(descriptor)
         assert result.returncode == expected and not result.stdout, (arguments, result)
         if not close_errors:
-            assert result.stderr.startswith(b"wings-vm: ") and b"broken pipe" in result.stderr.lower(), result
+            assert result.stderr.startswith(b"wings-runtime: ") and b"broken pipe" in result.stderr.lower(), result
             assert b"panicked" not in result.stderr and len(result.stderr) <= 4096
     artifact = parent / "oversized-diagnostic"
     artifact.mkdir()
     shutil.copyfile(directory / "program.o", artifact / "program.o")
     (artifact / "manifest.json").write_bytes(json.dumps("\x7f" * 60000, ensure_ascii=False).encode())
     for options in ([], ["--heap-records", "2"]):
-        result = command([VM, "run", "--trusted", artifact, *options], expected=1)
-        assert not result.stdout and result.stderr.startswith("wings-vm: "), result
+        result = command([RUNTIME, "run", "--trusted", artifact, *options], expected=1)
+        assert not result.stdout and result.stderr.startswith("wings-runtime: "), result
         assert "artifact JSON string exceeds 256 bytes" in result.stderr and len(result.stderr.encode()) <= 256, len(result.stderr.encode())
         assert "truncated" not in result.stderr
         assert "panicked" not in result.stderr
@@ -128,7 +128,7 @@ def verify_cli_reporting(directory, parent):
 
 def verify_cli_arguments(directory, parent):
     def run(arguments, expected, text=b""):
-        result = subprocess.run([os.fsencode(VM), *[os.fsencode(value) for value in arguments]],
+        result = subprocess.run([os.fsencode(RUNTIME), *[os.fsencode(value) for value in arguments]],
                                 input=text, capture_output=True, timeout=30, cwd=ROOT, preexec_fn=limit_child)
         assert result.returncode == expected and b"panicked" not in result.stderr, (arguments[:2], result)
         assert len(result.stderr) <= 4096, result
@@ -136,12 +136,12 @@ def verify_cli_arguments(directory, parent):
 
     for help_option in ("--help", "-h"):
         result = run([help_option], 0)
-        assert result.stdout.startswith(b"Usage: wings-vm run --trusted ") and b"16 KiB" in result.stdout
+        assert result.stdout.startswith(b"Usage: wings-runtime run --trusted ") and b"16 KiB" in result.stdout
         assert not result.stderr
     for arguments in ([], ["run"], ["--help", "extra"], ["run", "--trusted", directory, "--max-steps"],
                       ["run", "--trusted", directory, "--max-steps", "1", "--heap-records", "2", "extra"]):
         result = run(arguments, 2)
-        assert not result.stdout and result.stderr.startswith(b"Usage: wings-vm run --trusted "), (
+        assert not result.stdout and result.stderr.startswith(b"Usage: wings-runtime run --trusted "), (
             arguments, result.returncode, result.stdout[:200], result.stderr[:300]
         )
     result = run([b"x" * 20000] * 12, 2)
@@ -154,9 +154,9 @@ def verify_cli_arguments(directory, parent):
             if expected == 2:
                 assert result.stderr == b"CLI arguments exceed 16 KiB\n"
             else:
-                assert result.stderr.startswith(b"wings-vm: ") and b"CLI arguments exceed" not in result.stderr
+                assert result.stderr.startswith(b"wings-runtime: ") and b"CLI arguments exceed" not in result.stderr
         result = run(["run", "--trusted", b"/tmp/wings-artifact-\xff", *options], 1)
-        assert not result.stdout and result.stderr.startswith(b"wings-vm: ")
+        assert not result.stdout and result.stderr.startswith(b"wings-runtime: ")
     for option, value, diagnostic in ((b"\xff", b"1", b"unknown or duplicate execution option"),
                                       (b"--max-steps", b"\xff", b"--max-steps must"),
                                       (b"--heap-records", b"\xff", b"--heap-records must")):
@@ -184,7 +184,7 @@ def verify_cli_stdio(directory):
         return json.loads(buffer)
 
     for options in ([], ["--heap-records", "2"]):
-        arguments = [str(VM), "run", "--trusted", str(directory), *options]
+        arguments = [str(RUNTIME), "run", "--trusted", str(directory), *options]
         for broken_pipe in (False, True):
             child = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      preexec_fn=limit_child, cwd=ROOT)
@@ -218,7 +218,7 @@ def verify_cli_stdio(directory):
         finally:
             os.close(descriptor)
         assert failed_read.returncode == 1 and not failed_read.stdout, failed_read
-        assert failed_read.stderr.startswith(b"wings-vm: ") and len(failed_read.stderr) <= 256, failed_read
+        assert failed_read.stderr.startswith(b"wings-runtime: ") and len(failed_read.stderr) <= 256, failed_read
     print("Owned CLI stdio verified: scalar/heap replies before EOF, broken output and read errors; not complete host accounting")
 
 
@@ -667,7 +667,7 @@ def cargo_example(package, name, *arguments):
 
 
 def example(name, *arguments):
-    return cargo_example("wings-vm", name, "--trusted", *arguments)
+    return cargo_example("wings-runtime", name, "--trusted", *arguments)
 
 
 def module_image_budget(directory):
@@ -1218,9 +1218,9 @@ def verify_cli_module_admission(parent):
     with (directory / name).open("wb") as library:
         library.truncate(16 << 20)
     for options in [[], ["--heap-records", "1"]]:
-        result = command([VM, "run", "--trusted", directory, *options], expected=1)
+        result = command([RUNTIME, "run", "--trusted", directory, *options], expected=1)
         assert not result.stdout
-        assert "resource_exhausted at Vm" in result.stderr, result.stderr
+        assert "resource_exhausted at Runtime" in result.stderr, result.stderr
 
 
 def verify_cli_input(counter, parent):
@@ -1249,13 +1249,13 @@ def verify_cli_input(counter, parent):
     ]
     for options in [[], ["--heap-records", 4]]:
         for text in invalid:
-            result = command([VM, "run", "--trusted", counter, *options], prefix + text + "\n", expected=1)
+            result = command([RUNTIME, "run", "--trusted", counter, *options], prefix + text + "\n", expected=1)
             assert result.stdout == '{"reply":7}\n', (options, text[:128], result.stdout, result.stderr)
             assert result.stderr
             assert len(result.stderr) < 1024, (options, len(result.stderr))
         exact = '{"args":[],"mess\\u0061ge":"\\u0067et"}'
         line = exact + " " * (64 * 1024 - len(exact) - 1) + "\n"
-        result = command([VM, "run", "--trusted", counter, *options], prefix + line + exact)
+        result = command([RUNTIME, "run", "--trusted", counter, *options], prefix + line + exact)
         assert [json.loads(item) for item in result.stdout.splitlines()] == [
             {"reply": 7}, {"reply": 7}, {"reply": 7},
         ]
@@ -1271,8 +1271,8 @@ def verify_cli_input(counter, parent):
 
 def main():
     print(command([sys.executable, ROOT / "scripts/verify_slice_fairness.py", "--self-test"]).stdout.strip())
-    if not COMPILER.is_file() or not VM.is_file():
-        raise SystemExit("Build wings and wings-vm for the selected WINGS_PROFILE first")
+    if not COMPILER.is_file() or not RUNTIME.is_file():
+        raise SystemExit("Build wings and wings-runtime for the selected WINGS_PROFILE first")
     with tempfile.TemporaryDirectory(prefix="wings-aot-") as temporary:
         parent = Path(temporary)
         verify_cli_module_admission(parent)
@@ -1367,7 +1367,7 @@ def main():
         messages = [message("get"), message("inc", 3), message("inc", 4), message("reset"), message("set", 12), message("get"), message("confirm")]
         actual = [json.loads(line) for line in invoke(counter, messages).stdout.splitlines()]
         assert actual == [{"reply": 0}, {"reply": 3}, {"reply": 7}, {"accepted": True}, {"accepted": True}, {"reply": 12}, {"reply": None}]
-        controlled = [VM, "run", "--trusted", counter, "--max-steps"]
+        controlled = [RUNTIME, "run", "--trusted", counter, "--max-steps"]
         for budget in range(4):
             result = command(controlled + [budget], json.dumps(message("inc", 3)) + "\n", expected=1)
             assert not result.stdout and "step budget exhausted" in result.stderr
@@ -1428,7 +1428,7 @@ def main():
             assert 0 < row["allocations"] and row["largest_requested_bytes"] <= 128
             assert row["total_requested_bytes"] <= 1024
             if row["available_bytes"] == 0:
-                assert row["error_prefix"] == "resource_exhausted at Vm account"
+                assert row["error_prefix"] == "resource_exhausted at Runtime account"
             elif row["input_bytes"] > 16 << 10:
                 assert row["error_prefix"] == "artifact directory path exceeds 16 KiB"
                 assert row["largest_requested_bytes"] <= 128 and row["total_requested_bytes"] <= 1024
@@ -1442,7 +1442,7 @@ def main():
         command([sys.executable, Path(__file__), "--check-list-message-roots", list_messages])
         for name in ["store", "compute"]:
             result = command(
-                [VM, "run", "--trusted", list_messages, "--heap-records", 16],
+                [RUNTIME, "run", "--trusted", list_messages, "--heap-records", 16],
                 json.dumps(message(name, 2 << 32)) + "\n",
                 expected=1,
             )
@@ -1452,7 +1452,7 @@ def main():
         result = example("byte_messages", byte_messages)
         print(result.stdout.strip())
         for name in ["store", "compute"]:
-            result = command([VM, "run", "--trusted", byte_messages, "--heap-records", 10],
+            result = command([RUNTIME, "run", "--trusted", byte_messages, "--heap-records", 10],
                              json.dumps(message(name, 65536 << 32)) + "\n", expected=1)
             assert "not JSON arguments" in result.stderr
         host_values = parent / "host-values"
@@ -1505,7 +1505,7 @@ def main():
         example("stack_boundary", counter, pressure_artifact)
         records = parent / "aot-records"
         records.mkdir()
-        cargo_example("wings-compile", "build_aot_records", records)
+        cargo_example("wings-compiler", "build_aot_records", records)
         example("aot_records", records)
         named_records = parent / "named-records"
         command([COMPILER, "build", ROOT / "examples/named-records.wings", "-o", named_records])
@@ -1513,24 +1513,24 @@ def main():
         named_messages = parent / "named-record-messages"
         command([COMPILER, "build", ROOT / "examples/named-record-messages.wings", "-o", named_messages])
         print(example("named_record_messages", named_messages).stdout, end="")
-        named_run = [VM, "run", "--trusted", named_records, "--heap-records", 16]
+        named_run = [RUNTIME, "run", "--trusted", named_records, "--heap-records", 16]
         result = command(named_run, "".join(json.dumps(request) + "\n" for request in [message("read"), message("advance"), message("text"), message("select", False), message("select", True), message("read")]))
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [33, 8, {"string": "初始😀!"}, 9, 8, 35]
         language_records = parent / "language-records"
         command([COMPILER, "build", ROOT / "examples/records.wings", "-o", language_records])
-        heap_run = [VM, "run", "--trusted", language_records, "--heap-records", 2]
+        heap_run = [RUNTIME, "run", "--trusted", language_records, "--heap-records", 2]
         result = command(heap_run, json.dumps(message("work", 11)) + "\n" + json.dumps(message("get")) + "\n")
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [11, 11]
         for failure, expected in [(message("full"), "heap exhausted"), (message("fail"), "division by zero")]:
             result = command(heap_run, json.dumps(message("work", 7)) + "\n" + json.dumps(failure) + "\n", expected=1)
             assert result.stdout == '{"reply":7}\n' and expected in result.stderr
-        result = command([VM, "run", "--trusted", language_records, "--max-steps", 128, "--heap-records", 2], json.dumps(message("work", 5)) + "\n")
+        result = command([RUNTIME, "run", "--trusted", language_records, "--max-steps", 128, "--heap-records", 2], json.dumps(message("work", 5)) + "\n")
         assert result.stdout == '{"reply":5}\n'
         assert "callback" in invoke(language_records, [message("work", 5)], expected=1).stderr
         for invalid in ["0", "1025", "-1", "1.5", "not-a-number", "18446744073709551616"]:
-            assert "1..=1024" in command([VM, "run", "--trusted", language_records, "--heap-records", invalid], expected=2).stderr
+            assert "1..=1024" in command([RUNTIME, "run", "--trusted", language_records, "--heap-records", invalid], expected=2).stderr
         for options in [["--heap-records", 2, "--heap-records", 2], ["--max-steps", 4, "--max-steps", 8], ["--unknown", 1]]:
-            assert "option" in command([VM, "run", "--trusted", language_records, *options], expected=2).stderr
+            assert "option" in command([RUNTIME, "run", "--trusted", language_records, *options], expected=2).stderr
         initializer_source = parent / "record-initializer.wings"
         initializer_source.write_text("""actor P {
   struct Boxed { value: int }
@@ -1545,11 +1545,11 @@ def main():
         initializer_artifact = parent / "record-initializer"
         command([COMPILER, "build", initializer_source, "-o", initializer_artifact])
         assert "callback" in invoke(initializer_artifact, [], expected=1).stderr
-        assert command([VM, "run", "--trusted", initializer_artifact, "--heap-records", 1], json.dumps(message("get")) + "\n").stdout == '{"reply":7}\n'
+        assert command([RUNTIME, "run", "--trusted", initializer_artifact, "--heap-records", 1], json.dumps(message("get")) + "\n").stdout == '{"reply":7}\n'
         example("language_records", language_records)
         record_state = parent / "record-state"
         command([COMPILER, "build", ROOT / "examples/record-state.wings", "-o", record_state])
-        state_run = [VM, "run", "--trusted", record_state, "--heap-records", 2]
+        state_run = [RUNTIME, "run", "--trusted", record_state, "--heap-records", 2]
         messages = [message("get"), message("replace", 17), message("get"), message("set", 23), message("get")]
         result = command(state_run, "".join(json.dumps(item) + "\n" for item in messages))
         assert [json.loads(line) for line in result.stdout.splitlines()] == [{"reply": 7}, {"accepted": True}, {"reply": 17}, {"reply": 23}, {"reply": 23}]
@@ -1558,7 +1558,7 @@ def main():
         assert "accounted heap" in invoke(record_state, [], expected=1).stderr
         result = command(state_run, json.dumps(message("fail")) + "\n", expected=1)
         assert not result.stdout and "division by zero" in result.stderr
-        result = command([VM, "run", "--trusted", record_state, "--heap-records", 1], json.dumps(message("set", 1)) + "\n", expected=1)
+        result = command([RUNTIME, "run", "--trusted", record_state, "--heap-records", 1], json.dumps(message("set", 1)) + "\n", expected=1)
         assert not result.stdout and "heap exhausted" in result.stderr
         example("persistent_records", record_state)
         command([sys.executable, Path(__file__), "--check-record-roots", record_state])
@@ -1573,9 +1573,9 @@ def main():
             assert not result.stdout and reason in result.stderr
         for flag, budget in [(True, 7), (False, 6)]:
             text = json.dumps(message("select", flag, 17)) + "\n"
-            result = command([VM, "run", "--trusted", branches, "--max-steps", budget], text)
+            result = command([RUNTIME, "run", "--trusted", branches, "--max-steps", budget], text)
             assert json.loads(result.stdout)["reply"] == (17 if flag else 7)
-            result = command([VM, "run", "--trusted", branches, "--max-steps", budget - 1], text, expected=1)
+            result = command([RUNTIME, "run", "--trusted", branches, "--max-steps", budget - 1], text, expected=1)
             assert not result.stdout and "step budget exhausted" in result.stderr
         example("conditional_execution", branches)
         command([sys.executable, Path(__file__), "--check-branch-roots", branches])
@@ -1586,10 +1586,10 @@ def main():
         example("multi_worker", scheduler, loops)
         session_bundle = parent / "session-service-bundle"
         command([COMPILER, "build-app", ROOT / "examples/session-service.wings", "-o", session_bundle])
-        print(example("mvp_runtime", session_bundle, VM).stdout.strip())
+        print(example("mvp_runtime", session_bundle, RUNTIME).stdout.strip())
         byte_buffers = parent / "bytes"
         command([COMPILER, "build", ROOT / "examples/bytes.wings", "-o", byte_buffers])
-        bootstrap = example("vm_bootstrap", counter, byte_buffers)
+        bootstrap = example("runtime_bootstrap", counter, byte_buffers)
         print(bootstrap.stdout.strip())
         example("byte_buffers", byte_buffers)
         command([sys.executable, Path(__file__), "--check-byte-roots", byte_buffers])
@@ -1626,10 +1626,10 @@ def main():
         command([sys.executable, ROOT / "scripts/verify_admission_counter.py", "--artifact", mailbox_boundary])
         result = invoke(loops, [message("count", 0), message("count", 10), message("count", 5), message("count", 20), message("nested", 25)])
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [0, 10, 10, 20, 26]
-        result = command([VM, "run", "--trusted", loops, "--heap-records", 2], json.dumps(message("heap", 30)) + "\n")
+        result = command([RUNTIME, "run", "--trusted", loops, "--heap-records", 2], json.dumps(message("heap", 30)) + "\n")
         assert json.loads(result.stdout) == {"reply": 30}
         for request, budget, reason in [(message("forever"), 128, "step budget exhausted"), (message("count", 100), 32, "step budget exhausted"), (message("fail", 10), 1024, "division by zero")]:
-            result = command([VM, "run", "--trusted", loops, "--max-steps", budget], json.dumps(request) + "\n", expected=1)
+            result = command([RUNTIME, "run", "--trusted", loops, "--max-steps", budget], json.dumps(request) + "\n", expected=1)
             assert not result.stdout and reason in result.stderr
         example("loop_execution", loops)
         record_branches = parent / "record-branches"
@@ -1671,7 +1671,7 @@ def main():
             {"reply": 100 if n % 2 == 0 else 0} for n in range(8)
         ]
         arity_budget = command(
-            [VM, "run", "--trusted", arity_artifact, "--max-steps", "100"],
+            [RUNTIME, "run", "--trusted", arity_artifact, "--max-steps", "100"],
             json.dumps(message("calc", 10000)) + "\n",
             expected=1,
         )
@@ -1680,7 +1680,7 @@ def main():
         # ordinary managed calls and real frames. A large bounded input must
         # hit the checked stack limit rather than corrupt the native stack.
         arity_stack = command(
-            [VM, "run", "--trusted", arity_artifact, "--max-steps", "100000000"],
+            [RUNTIME, "run", "--trusted", arity_artifact, "--max-steps", "100000000"],
             json.dumps(message("deep", 100000)) + "\n",
             expected=1,
         )
@@ -1739,7 +1739,7 @@ def main():
         result = example("list_replies", list_replies)
         assert "72 bounded language scenarios" in result.stdout
         print(result.stdout.strip())
-        list_run = [VM, "run", "--trusted", list_replies, "--heap-records", 140]
+        list_run = [RUNTIME, "run", "--trusted", list_replies, "--heap-records", 140]
         for length in [0, 1, 64]:
             result = command(list_run, "".join(json.dumps(request) + "\n" for request in [message("make", 17, length), message("current"), message("candidate"), message("marker")]))
             values = {"int_list": list(range(17, 17 + length))}
@@ -1763,7 +1763,7 @@ def main():
         result = example("string_replies", string_replies)
         assert "72 language scenarios" in result.stdout
         print(result.stdout.strip())
-        string_reply_run = [VM, "run", "--trusted", string_replies, "--heap-records", 8]
+        string_reply_run = [RUNTIME, "run", "--trusted", string_replies, "--heap-records", 8]
         result = command(string_reply_run, json.dumps(message("unicode")) + "\n")
         assert json.loads(result.stdout)["reply"] == {"string": "中😀\0\n\r\t\\\""}
         command([COMPILER, "build", ROOT / "examples/string-values.wings", "-o", strings])
@@ -1773,10 +1773,10 @@ def main():
         print(result.stdout.strip())
         slicing = parent / "string-slicing"
         command([COMPILER, "build", ROOT / "examples/string-slicing.wings", "-o", slicing])
-        result = cargo_example("wings-vm", "string_slicing", slicing)
+        result = cargo_example("wings-runtime", "string_slicing", slicing)
         assert "Unicode scalar indexing/slicing verified:" in result.stdout
         print(result.stdout.strip())
-        slicing_run = [VM, "run", "--trusted", slicing, "--heap-records", 16]
+        slicing_run = [RUNTIME, "run", "--trusted", slicing, "--heap-records", 16]
         requests = [message("at", index) for index in range(5)] + [
             message("slice", 0, 5), message("slice", 1, 3), message("slice", 2, 2),
             message("slice", 5, 0), message("boundary"), message("fill"), message("last"),
@@ -1790,13 +1790,13 @@ def main():
             result = command(slicing_run, json.dumps(request) + "\n", expected=1)
             assert not result.stdout
             assert "string index or slice is out of bounds" in result.stderr
-        string_run = [VM, "run", "--trusted", strings, "--heap-records", 16]
+        string_run = [RUNTIME, "run", "--trusted", strings, "--heap-records", 16]
         equality = parent / "string-equality"
         command([COMPILER, "build", ROOT / "examples/string-equality.wings", "-o", equality])
         result = example("string_equality", equality)
         assert "String content equality verified:" in result.stdout
         print(result.stdout.strip())
-        equality_run = [VM, "run", "--trusted", equality, "--heap-records", 16]
+        equality_run = [RUNTIME, "run", "--trusted", equality, "--heap-records", 16]
         result = command(equality_run, "".join(json.dumps(request) + "\n" for request in [message("self_msg"), message("fill", 257), message("equal", 257), message("different", 256), message("unicode"), message("not_normalized"), message("last_byte")]))
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [True, 257, True, True, True, True, True]
         result = command(string_run, "".join(json.dumps(request) + "\n" for request in [message("unicode"), message("copy"), message("grow", 20), message("read")]))
@@ -1807,7 +1807,7 @@ def main():
         result = example("bytes_replies", bytes_replies)
         assert "72 language scenarios" in result.stdout
         print(result.stdout.strip())
-        bytes_run = [VM, "run", "--trusted", bytes_replies, "--heap-records", 8]
+        bytes_run = [RUNTIME, "run", "--trusted", bytes_replies, "--heap-records", 8]
         for length in [0, 1, 256, 257, 65536]:
             result = command(bytes_run, "".join(json.dumps(request) + "\n" for request in [message("make", length), message("current"), message("candidate"), message("marker")]))
             values = {"bytes": [255] * length}
@@ -1821,7 +1821,7 @@ def main():
         # Exact entry/exit cost for count(limit) is 5 + 6 * limit steps.
         for limit, budget in [(0, 5), (1, 11), (10, 65)]:
             for exact in [True, False]:
-                result = command([VM, "run", "--trusted", loops, "--max-steps", budget if exact else budget - 1], json.dumps(message("count", limit)) + "\n", expected=0 if exact else 1)
+                result = command([RUNTIME, "run", "--trusted", loops, "--max-steps", budget if exact else budget - 1], json.dumps(message("count", limit)) + "\n", expected=0 if exact else 1)
                 assert (json.loads(result.stdout)["reply"] == limit) if exact else (not result.stdout and "step budget exhausted" in result.stderr)
         comparisons = parent / "comparisons"
         command([COMPILER, "build", ROOT / "examples/comparisons.wings", "-o", comparisons])
@@ -1839,10 +1839,10 @@ def main():
         expected.append(True)
         result = invoke(comparisons, checks)
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == expected
-        result = command([VM, "run", "--trusted", comparisons, "--heap-records", 1], json.dumps(message("heap", -2**63)) + "\n")
+        result = command([RUNTIME, "run", "--trusted", comparisons, "--heap-records", 1], json.dumps(message("heap", -2**63)) + "\n")
         assert json.loads(result.stdout) == {"reply": True}
         for budget, success in [(5, True), (4, False)]:
-            result = command([VM, "run", "--trusted", comparisons, "--max-steps", budget], json.dumps(message("lt", -1, 0)) + "\n", expected=0 if success else 1)
+            result = command([RUNTIME, "run", "--trusted", comparisons, "--max-steps", budget], json.dumps(message("lt", -1, 0)) + "\n", expected=0 if success else 1)
             assert (json.loads(result.stdout)["reply"] is True) if success else (not result.stdout and "step budget exhausted" in result.stderr)
         example("stackful_resume", counter, resume_artifact)
         example("owned_tasks", counter, resume_artifact)
@@ -1907,7 +1907,7 @@ def main():
         float_record_checks = [
             (message("sample", 2.5), {"label": {"string": "reading"}, "value": 7.5}),
         ]
-        result = command([VM, "run", "--trusted", floats, "--heap-records", 64],
+        result = command([RUNTIME, "run", "--trusted", floats, "--heap-records", 64],
                          "".join(json.dumps(check) + "\n" for check, _ in float_record_checks))
         record_replies = [json.loads(line)["reply"] for line in result.stdout.splitlines()]
         assert record_replies == [expected for _, expected in float_record_checks], record_replies
@@ -1919,7 +1919,7 @@ def main():
             assert not result.stdout and "managed" in result.stderr and "overflow" in result.stderr, result.stderr
         showcase = parent / "showcase"
         command([COMPILER, "build", ROOT / "examples/showcase.wings", "-o", showcase])
-        showcase_run = [VM, "run", "--trusted", showcase, "--heap-records", 64]
+        showcase_run = [RUNTIME, "run", "--trusted", showcase, "--heap-records", 64]
         showcase_out = command(showcase_run, json.dumps(message("run_step", 6)) + "\n" + json.dumps(message("status")) + "\n")
         assert [json.loads(line)["reply"] for line in showcase_out.stdout.splitlines()] == [
             {"string": "v2:35:false:true:3"},
@@ -1938,7 +1938,7 @@ def main():
         rec_artifact = parent / "recursion"
         command([COMPILER, "build", rec_source, "-o", rec_artifact])
         rec_out = command(
-            [VM, "run", "--trusted", rec_artifact, "--heap-records", 32],
+            [RUNTIME, "run", "--trusted", rec_artifact, "--heap-records", 32],
             json.dumps(message("calc", 10)) + "\n" + json.dumps(message("build_str", 5)) + "\n",
         )
         assert [json.loads(line)["reply"] for line in rec_out.stdout.splitlines()] == [
@@ -1946,7 +1946,7 @@ def main():
             {"string": "ababababab"},
         ], rec_out.stdout
         deep_str_fail = command(
-            [VM, "run", "--trusted", rec_artifact, "--heap-records", 4],
+            [RUNTIME, "run", "--trusted", rec_artifact, "--heap-records", 4],
             json.dumps(message("build_str", 70)) + "\n",
             expected=1,
         )
@@ -1962,7 +1962,7 @@ def main():
         multi_bundle = parent / "multi-app"
         command([COMPILER, "build-app", ROOT / "examples/multi-actor-app.wings", "-o", multi_bundle])
         serve_proc = subprocess.Popen(
-            [str(VM), "serve", "--trusted", str(multi_bundle), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(multi_bundle), "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1997,7 +1997,7 @@ def main():
         float_bundle = parent / "float-messages-app"
         command([COMPILER, "build-app", ROOT / "examples/float-messages.wings", "-o", float_bundle])
         float_serve = subprocess.Popen(
-            [str(VM), "serve", "--trusted", str(float_bundle), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(float_bundle), "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2050,7 +2050,7 @@ def main():
             (message("store", "[" * 33 + "1" + "]" * 33), {"string": "invalid"}),
         ]
         json_serve = subprocess.Popen(
-            [str(VM), "serve", "--trusted", str(json_single), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(json_single), "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2073,7 +2073,7 @@ def main():
         json_bundle = parent / "json-messages-app"
         command([COMPILER, "build-app", ROOT / "examples/json-messages.wings", "-o", json_bundle])
         json_msg_serve = subprocess.Popen(
-            [str(VM), "serve", "--trusted", str(json_bundle), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(json_bundle), "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2107,9 +2107,9 @@ def main():
         print("Json messages verified: cross-actor json arguments, json replies and reply callbacks")
         for invalid in [message("Missing"), message("add"), message("add", True), message("add", 2**63), message("add", 1, 2)]:
             assert not invoke(arithmetic, [invalid], expected=1).stdout
-        assert "--trusted" in command([VM, "run", arithmetic], expected=2).stderr
-        assert "64 KiB" in command([VM, "run", "--trusted", arithmetic], "x" * (64 * 1024 + 1), expected=1).stderr
-        assert command([VM, "run", "--trusted", arithmetic], "not json\n", expected=1).stderr
+        assert "--trusted" in command([RUNTIME, "run", arithmetic], expected=2).stderr
+        assert "64 KiB" in command([RUNTIME, "run", "--trusted", arithmetic], "x" * (64 * 1024 + 1), expected=1).stderr
+        assert command([RUNTIME, "run", "--trusted", arithmetic], "not json\n", expected=1).stderr
         assert "new artifact directory" in command([COMPILER, "build", source_path, "-o", arithmetic], expected=1).stderr
         flag_source = parent / "flag.wings"
         flag_source.write_text("""actor Flag {
@@ -2131,19 +2131,19 @@ def main():
             changed = dict(manifest)
             changed[field] = value
             manifest_path.write_text(json.dumps(changed))
-            assert command([VM, "run", "--trusted", counter], expected=1).stderr
+            assert command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
         changed = dict(manifest)
         changed["handlers"] = manifest["handlers"] + [manifest["handlers"][0]]
         manifest_path.write_text(json.dumps(changed))
-        assert "duplicate" in command([VM, "run", "--trusted", counter], expected=1).stderr
+        assert "duplicate" in command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
         manifest_path.write_text(" " * (64 * 1024 + 1))
-        assert "64 KiB" in command([VM, "run", "--trusted", counter], expected=1).stderr
+        assert "64 KiB" in command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
         manifest_path.write_text(json.dumps(manifest))
         library = counter / ("program.o")
         saved_library = counter / "saved-library"
         library.rename(saved_library)
         library.symlink_to(saved_library)
-        assert "regular file" in command([VM, "run", "--trusted", counter], expected=1).stderr
+        assert "regular file" in command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
         failure_source = parent / "bad-initializer.wings"
         failure_source.write_text("actor Broken { state count = 1 / 0; on get -> int => count }")
         failure_artifact = parent / "bad-initializer"

@@ -10,7 +10,7 @@ A runnable multi-actor example combining `pub const`, parameterized `spawn`, `re
 
 ```sh
 wings build-app examples/session-single-inflight.wings -o target/one-request
-wings-vm serve --trusted target/one-request <<'JSON'
+wings-runtime serve --trusted target/one-request <<'JSON'
 {"message":"boot","args":[]}
 {"message":"dispatch","args":[{"session_id":42,"prompt":"hello"}]}
 {"message":"cancel_inflight","args":[]}

@@ -4,7 +4,7 @@ order: 3
 
 # Actor addressing
 
-`wings-vm` manages native artifact loading, coroutine stack pooling, per-process precise GC, capability addressing, multi-worker M:N scheduling, timers, monitors, three-level resource admission, and network serving.
+`wings-runtime` manages native artifact loading, coroutine stack pooling, per-process precise GC, capability addressing, multi-worker M:N scheduling, timers, monitors, three-level resource admission, and network serving.
 
 ## Idle actors
 

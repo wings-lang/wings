@@ -10,8 +10,8 @@ order: 1
 
 ```sh
 wings check examples/counter.wings
-wings build examples/counter.wings -o target/counter-aot
-wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
+wings build examples/counter.wings -o target/counter-native
+wings-runtime run --trusted target/counter-native < examples/counter.messages.jsonl
 ```
 
 前三个回复依次为 `0`、`3`、`7`。`reset` 和 `set` 是单向消息。

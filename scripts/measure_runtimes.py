@@ -93,7 +93,7 @@ def prepare(directory):
     aot.command(["go", "build", "-o", directory / "go-counter", SOURCES / "counter.go"], timeout=60)
     aot.command(["erlc", "-o", directory, SOURCES / "counter.erl"])
     commands = {
-        "Wings": ([RELEASE / "wings-vm", "serve", "--trusted", artifact, "--http", "127.0.0.1:0",
+        "Wings": ([RELEASE / "wings-runtime", "serve", "--trusted", artifact, "--http", "127.0.0.1:0",
                    "--http-mode", "local", "--workers", "1"],
                   [RELEASE / "examples/scheduler_sparse", "--trusted", artifact, "100000"]),
     }

@@ -1,0 +1,472 @@
+use super::*;
+
+impl RecordHeap {
+    pub(crate) fn take_spare_bytes(&mut self, length: usize) -> Option<ByteBuffer> {
+        if length == 0 {
+            return None;
+        }
+        let wanted_bytes = length as u64;
+        let spares = self.spare_buffers.as_deref_mut()?;
+        let pos = spares.iter().position(|buf| {
+            buf.is_owned_with_capacity(length) && u64::from(buf.charged_bytes) == wanted_bytes
+        })?;
+        let mut buf = spares.remove(pos);
+        buf.clear_if_owned();
+        Some(buf.into_byte_buffer(self.identity, &self.account))
+    }
+
+    pub(crate) fn prepare_bytes(&self, length: usize) -> Result<ByteBuffer, String> {
+        if length > MAX_BYTES {
+            return Err(crate::RuntimeError::ByteBufferTooLarge.into());
+        }
+        let charge = self.account.reserve(Resources {
+            bytes: length as u64,
+            ..Resources::default()
+        })?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(length)
+            .map_err(|error| error.to_string())?;
+        if data.capacity() != length {
+            return Err("allocator changed byte buffer capacity".into());
+        }
+        Ok(ByteBuffer {
+            storage: ByteStorage::Owned(data),
+            heap: self.identity,
+            _charge: charge,
+        })
+    }
+
+    pub(crate) fn prepare_shared_bytes(&self, shared: Arc<[u8]>) -> Result<ByteBuffer, String> {
+        let length = shared.len();
+        if length > MAX_BYTES {
+            return Err(crate::RuntimeError::ByteBufferTooLarge.into());
+        }
+        let charge = self.account.reserve(Resources {
+            bytes: length as u64,
+            ..Resources::default()
+        })?;
+        Ok(ByteBuffer {
+            storage: ByteStorage::Shared(shared),
+            heap: self.identity,
+            _charge: charge,
+        })
+    }
+
+    pub(crate) fn share_bytes(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+    ) -> Result<Option<Arc<[u8]>>, String> {
+        self.share_buffer(reference, is_string, None)
+    }
+
+    fn state_holds_buffer(&self, state: HeapRef, reference: HeapRef) -> bool {
+        if state == reference {
+            return true;
+        }
+        let Ok(slot) = self.validate(state) else {
+            return false;
+        };
+        if matches!(
+            slot.layout,
+            BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT | INT_SLICE_LAYOUT
+        ) {
+            return false;
+        }
+        let schema = &self.schemas[usize::from(slot.layout)];
+        (0..schema.count).any(|index| {
+            schema.fields[index] == FieldType::Ref
+                && self.slot_field(slot, index) == reference.encoded()
+        })
+    }
+
+    pub(crate) fn share_buffer(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+        committed: Option<HeapRef>,
+    ) -> Result<Option<Arc<[u8]>>, String> {
+        let slot = self.validate(reference)?;
+        let expected = if is_string {
+            STRING_LAYOUT
+        } else {
+            BYTES_LAYOUT
+        };
+        if slot.layout != expected {
+            return Err(if is_string {
+                "expected a UTF-8 string".into()
+            } else {
+                "expected a byte buffer".into()
+            });
+        }
+        let buf_idx = slot
+            .extra
+            .buffer_index()
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+        let buffer = self
+            .buffers
+            .get(buf_idx)
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+        if buffer.len() < SHARED_BYTES_THRESHOLD
+            && !(is_string
+                && committed.is_some_and(|state| {
+                    matches!(buffer.storage, ByteStorage::Shared(_))
+                        || self.state_holds_buffer(state, reference)
+                }))
+        {
+            return Ok(None);
+        }
+        let (shared, excess) = {
+            let buffer = self
+                .buffers
+                .get_mut(buf_idx)
+                .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+            let Some(shared) = buffer.promote_shared() else {
+                return Ok(None);
+            };
+            let excess = u64::from(buffer.charged_bytes).saturating_sub(shared.len() as u64);
+            if excess > 0 {
+                buffer.charged_bytes = shared.len() as u32;
+            }
+            (shared, excess)
+        };
+        if excess > 0 {
+            self.buffer_bytes -= excess as u32;
+            self.account.refund_bytes(excess);
+        }
+        self.slots[reference.slot as usize].inline_fields[0] = shared.as_ptr() as usize as u64;
+        self.slots[reference.slot as usize].unique = 0;
+        Ok(Some(shared))
+    }
+
+    pub(crate) fn try_replace_bytes_in_place(
+        &mut self,
+        reference: HeapRef,
+        offset: usize,
+        width: usize,
+        value: u64,
+    ) -> Option<[u8; 8]> {
+        let slot = self.validate(reference).ok()?;
+        if slot.layout != BYTES_LAYOUT {
+            return None;
+        }
+        if slot.unique == 0 {
+            return None;
+        }
+        let buf_idx = slot.extra.buffer_index()?;
+        let buffer = self.buffers.get_mut(buf_idx)?;
+        let ByteStorage::Owned(vec) = &mut buffer.storage else {
+            return None;
+        };
+        if width == 0 || width > 8 {
+            return None;
+        }
+        let end = offset.checked_add(width)?;
+        if end > vec.len() {
+            return None;
+        }
+        let mut saved = [0u8; 8];
+        saved[..width].copy_from_slice(&vec[offset..end]);
+        // Writes follow the big-endian contract of i64_at/set_i64: the value's
+        // low `width` bytes, most significant first. Widths 2–7 previously
+        // wrote only the single lowest byte while the restore path copied all
+        // `width` bytes back.
+        vec[offset..end].copy_from_slice(&value.to_be_bytes()[8 - width..]);
+        Some(saved)
+    }
+
+    pub(crate) fn restore_bytes_in_place(
+        &mut self,
+        reference: HeapRef,
+        offset: usize,
+        width: usize,
+        saved: &[u8; 8],
+    ) {
+        let Ok(slot) = self.validate(reference) else {
+            return;
+        };
+        if slot.layout != BYTES_LAYOUT {
+            return;
+        }
+        let Some(buf_idx) = slot.extra.buffer_index() else {
+            return;
+        };
+        let Some(buffer) = self.buffers.get_mut(buf_idx) else {
+            return;
+        };
+        if let ByteStorage::Owned(vec) = &mut buffer.storage {
+            if let Some(target) = vec.get_mut(offset..offset + width) {
+                target.copy_from_slice(&saved[..width]);
+            }
+        }
+    }
+
+    /// Promotes an immutable scalar cons-list head slot (`HEAP_LAYOUT_CONS_LIST`)
+    /// in place into a shared `INT_SLICE_LAYOUT` slot backed by `shared`, so
+    /// subsequent fanout sends of the same list reuse the `Arc<[u8]>` with zero
+    /// copy and zero allocation. Best-effort: returns `false` if quota/pool fails.
+    pub(crate) fn try_promote_cons_to_int_slice(
+        &mut self,
+        encoded: u64,
+        shared: Arc<[u8]>,
+        len: usize,
+    ) -> bool {
+        let Ok(reference) = self.import_reference(encoded) else {
+            return false;
+        };
+        let slot_idx = reference.slot as usize;
+        let slot = &self.slots[slot_idx];
+        if slot.layout != wings_abi::HEAP_LAYOUT_CONS_LIST || !slot.extra.is_none() {
+            return false;
+        }
+        let Ok(buffer) = self.prepare_shared_bytes(shared) else {
+            return false;
+        };
+        let ptr = buffer.as_slice().as_ptr() as usize as u64;
+        let Ok((buf_index, buf_bytes)) = self.buffers.insert(buffer) else {
+            return false;
+        };
+        let slot = &mut self.slots[slot_idx];
+        slot.inline_fields = [ptr, len as u64];
+        slot.extra = SlotExtraHandle::buffer(buf_index);
+        slot.layout = INT_SLICE_LAYOUT;
+        slot.unique = 0;
+        self.buffer_bytes += buf_bytes as u32;
+        true
+    }
+
+    pub(crate) fn allocate_int_slice_tail_chunk(
+        &mut self,
+        source: HeapRef,
+        start: usize,
+        len: usize,
+        cursor: &mut usize,
+        allow_grow: bool,
+    ) -> Result<SlotAlloc<HeapRef>, String> {
+        debug_assert!(len > 0);
+        let source_slot = self.validate(source)?;
+        if source_slot.layout != INT_SLICE_LAYOUT {
+            return Err("expected an int slice".into());
+        }
+        // Always point directly at the owning root slot (`extra.buffer_index().is_some()`),
+        // keeping tail chains O(1) depth and never inserting into `self.buffers`.
+        let owner_encoded = if source_slot.extra.buffer_index().is_some() {
+            source.encoded()
+        } else {
+            let owner = self.decode_reference(source_slot.inline_fields[0]);
+            self.validate(owner)?;
+            owner.encoded()
+        };
+        let index = match self.find_free_slot(*cursor, (*cursor + WORK_CHUNK).min(self.slots.len()))
+        {
+            Some(index) => index,
+            None => {
+                let end = (*cursor + WORK_CHUNK).min(self.slots.len());
+                *cursor = end;
+                if end == self.slots.len() {
+                    if !allow_grow {
+                        return Ok(SlotAlloc::NeedGc);
+                    }
+                    if self.slots.len() < usize::from(self.max_capacity) {
+                        self.grow()?;
+                        self.find_free_slot(0, self.slots.len())
+                            .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
+                    } else {
+                        return Err(crate::RuntimeError::HeapCapacityExhausted.into());
+                    }
+                } else {
+                    return Ok(SlotAlloc::Yield);
+                }
+            }
+        };
+        let generation = {
+            let slot = &mut self.slots[index];
+            slot.inline_fields = [owner_encoded, ((start as u64) << 32) | (len as u64)];
+            slot.extra = SlotExtraHandle::NONE;
+            slot.layout = INT_SLICE_LAYOUT;
+            slot.occupied = true;
+            slot.unique = 0;
+            slot.generation
+        };
+        self.mark_slot_occupied(index);
+        self.allocated += 1;
+        if usize::from(self.free_hint) == index {
+            self.free_hint = (index + 1) as u16;
+        }
+        Ok(SlotAlloc::Done(HeapRef {
+            heap: self.identity,
+            slot: index as u32,
+            generation,
+        }))
+    }
+
+    pub(crate) fn allocate_int_slice_chunk_opt(
+        &mut self,
+        buffer: &mut Option<ByteBuffer>,
+        start: usize,
+        len: usize,
+        cursor: &mut usize,
+        allow_grow: bool,
+    ) -> Result<SlotAlloc<HeapRef>, String> {
+        debug_assert!(len > 0);
+        let outcome = self.allocate_bytes_chunk_opt(buffer, cursor, allow_grow)?;
+        if let SlotAlloc::Done(reference) = outcome {
+            let slot = &mut self.slots[reference.slot as usize];
+            let ptr = slot.inline_fields[0];
+            slot.inline_fields = [ptr, ((start as u64) << 32) | (len as u64)];
+            slot.layout = INT_SLICE_LAYOUT;
+            slot.unique = 0;
+        }
+        Ok(outcome)
+    }
+
+    #[inline]
+    fn int_slice_owner_buffer(&self, slot: &Slot) -> Result<u32, String> {
+        if let Some(buf_idx) = slot.extra.buffer_index() {
+            Ok(buf_idx)
+        } else {
+            let owner = self.validate(self.decode_reference(slot.inline_fields[0]))?;
+            owner
+                .extra
+                .buffer_index()
+                .ok_or_else(|| "missing occupied int slice buffer".to_string())
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn int_slice_view(
+        &self,
+        reference: HeapRef,
+    ) -> Result<Option<(&[u8], usize, usize)>, String> {
+        let slot = self.validate(reference)?;
+        if slot.layout != INT_SLICE_LAYOUT {
+            return Ok(None);
+        }
+        let buf_idx = self.int_slice_owner_buffer(slot)?;
+        let bytes = self
+            .buffers
+            .get(buf_idx)
+            .ok_or_else(|| "missing occupied int slice buffer".to_string())?
+            .as_slice();
+        let meta = slot.inline_fields[1];
+        let start = (meta >> 32) as usize;
+        let len = (meta as u32) as usize;
+        Ok(Some((bytes, start, len)))
+    }
+
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn int_slice_shared(
+        &self,
+        reference: HeapRef,
+    ) -> Result<Option<(Arc<[u8]>, usize, usize)>, String> {
+        let slot = self.validate(reference)?;
+        if slot.layout != INT_SLICE_LAYOUT {
+            return Ok(None);
+        }
+        let buf_idx = self.int_slice_owner_buffer(slot)?;
+        let stored = self
+            .buffers
+            .get(buf_idx)
+            .ok_or_else(|| "missing occupied int slice buffer".to_string())?;
+        let ByteStorage::Shared(arc) = &stored.storage else {
+            return Ok(None);
+        };
+        let meta = slot.inline_fields[1];
+        let start = (meta >> 32) as usize;
+        let len = (meta as u32) as usize;
+        Ok(Some((Arc::clone(arc), start, len)))
+    }
+
+    pub(crate) fn bytes(&self, reference: HeapRef) -> Result<&[u8], String> {
+        let slot = self.validate(reference)?;
+        if slot.layout != BYTES_LAYOUT {
+            return Err("expected a byte buffer".into());
+        }
+        let buf_idx = slot
+            .extra
+            .buffer_index()
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+        Ok(self
+            .buffers
+            .get(buf_idx)
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?
+            .as_slice())
+    }
+
+    pub(crate) fn allocate_bytes_chunk(
+        &mut self,
+        buffer: &mut Option<ByteBuffer>,
+        cursor: &mut usize,
+    ) -> Result<Option<HeapRef>, String> {
+        match self.allocate_bytes_chunk_opt(buffer, cursor, true)? {
+            SlotAlloc::Done(reference) => Ok(Some(reference)),
+            SlotAlloc::Yield => Ok(None),
+            SlotAlloc::NeedGc => Err(crate::RuntimeError::HeapCapacityExhausted.into()),
+        }
+    }
+
+    pub(crate) fn allocate_bytes_chunk_opt(
+        &mut self,
+        buffer: &mut Option<ByteBuffer>,
+        cursor: &mut usize,
+        allow_grow: bool,
+    ) -> Result<SlotAlloc<HeapRef>, String> {
+        let data = buffer.as_ref().ok_or("missing byte buffer")?;
+        if data.heap != self.identity {
+            return Err("byte buffer belongs to a different heap".into());
+        }
+        if data.storage.backing_len() as u64 != data._charge.amount().bytes {
+            return Err("incomplete byte buffer".into());
+        }
+        let is_owned = matches!(data.storage, ByteStorage::Owned(_));
+        let end = (*cursor + WORK_CHUNK).min(self.slots.len());
+        let index = match self.find_free_slot(*cursor, end) {
+            Some(index) => index,
+            None => {
+                *cursor = end;
+                if end == self.slots.len() {
+                    if !allow_grow {
+                        return Ok(SlotAlloc::NeedGc);
+                    }
+                    if self.slots.len() < usize::from(self.max_capacity) {
+                        self.grow()?;
+                        self.find_free_slot(0, self.slots.len())
+                            .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
+                    } else {
+                        return Err(crate::RuntimeError::HeapCapacityExhausted.into());
+                    }
+                } else {
+                    return Ok(SlotAlloc::Yield);
+                }
+            }
+        };
+        let buf = buffer.take().ok_or("missing byte buffer")?;
+        let (data_ptr, data_len) = {
+            let slice = buf.as_slice();
+            (slice.as_ptr() as usize as u64, slice.len() as u64)
+        };
+        let (buf_index, buf_bytes) = self.buffers.insert(buf)?;
+        let generation = {
+            let slot = &mut self.slots[index];
+            slot.inline_fields = [data_ptr, data_len];
+            slot.extra = SlotExtraHandle::buffer(buf_index);
+            slot.layout = BYTES_LAYOUT;
+            slot.occupied = true;
+            slot.unique = u8::from(is_owned);
+            slot.generation
+        };
+        self.mark_slot_occupied(index);
+        self.buffer_bytes += buf_bytes as u32;
+        self.allocated += 1;
+        if usize::from(self.free_hint) == index {
+            self.free_hint = (index + 1) as u16;
+        }
+        Ok(SlotAlloc::Done(HeapRef {
+            heap: self.identity,
+            slot: index as u32,
+            generation,
+        }))
+    }
+}

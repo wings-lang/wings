@@ -27,15 +27,15 @@ CFG_TEST_RE = re.compile(r"^\s*#\[cfg\(\s*test\s*\)\]")
 # pinned at their size at that time. Do not add new entries — split the file
 # instead. Lower a pinned cap whenever the file shrinks.
 LEGACY_TOTAL_CAPS = {
-    "crates/wings-vm/src/scheduler/tests.rs": 4139,
-    "crates/wings-vm/src/aot_heap/tests.rs": 3051,
+    "crates/wings-runtime/src/scheduler/tests.rs": 4139,
+    "crates/wings-runtime/src/aot_heap/tests.rs": 3051,
     "crates/wings-sema/tests/semantics_extra.rs": 2911,
-    "crates/wings-compile/src/lower/lowering_tests.rs": 2333,
-    "crates/wings-vm/src/tests/scheduler.rs": 1978,
+    "crates/wings-compiler/src/lower/lowering_tests.rs": 2333,
+    "crates/wings-runtime/src/tests/scheduler.rs": 1978,
     "crates/wings-ir/tests/validation.rs": 1973,
     "crates/wings-codegen/tests/programs.rs": 1725,
-    "crates/wings-vm/src/tests.rs": 1032,
-    "crates/wings-compile/tests/compiler.rs": 1009,
+    "crates/wings-runtime/src/tests.rs": 1032,
+    "crates/wings-compiler/tests/compiler.rs": 1009,
 }
 
 

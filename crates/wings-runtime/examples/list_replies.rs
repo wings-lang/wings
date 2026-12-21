@@ -1,0 +1,408 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use wings_abi::ValueType;
+use wings_runtime::{
+    ActorSpawnPolicy, CancellationToken, ExecutionFault, ExecutionPhase, ExecutionStatus,
+    IntListReply, MessageValue, PreemptionToken, RequestOutcome, ResourceAccount, Resources,
+    ScalarModule, ScalarTask, Scheduler, SchedulerConfig, SchedulerExitReason, StackPool,
+};
+
+fn limits() -> Resources {
+    Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 8,
+        requests: 8,
+    }
+}
+
+fn remaining(deadline: Instant) -> Duration {
+    let left = deadline.saturating_duration_since(Instant::now());
+    assert!(!left.is_zero(), "list reply stage deadline");
+    left
+}
+
+fn expected(seed: i64, length: usize) -> Vec<i64> {
+    (0..length).map(|index| seed + index as i64).collect()
+}
+
+fn reply(outcome: Option<RequestOutcome>) -> IntListReply {
+    match outcome {
+        Some(RequestOutcome::ReplyList(values)) => values,
+        other => panic!("expected owned list reply: {other:?}"),
+    }
+}
+
+fn direct(module: &ScalarModule, tenant: &ResourceAccount) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let account = tenant.process_accounted(limits()).unwrap();
+    let shared = StackPool::new_accounted(tenant, 1, 0).unwrap();
+    let pool = shared.for_process(&account).unwrap();
+    let mut process = module.instantiate_with_heap(&pool, &account, 140).unwrap();
+    for (seed, length) in [(i64::MIN, 1), (i64::MAX, 1), (17, 0), (17, 1), (17, 64)] {
+        assert!(
+            process
+                .invoke("make", &[seed, length])
+                .unwrap_err()
+                .contains("invoke_list")
+        );
+        let result = process
+            .invoke_list(
+                "make",
+                &[seed, length],
+                32768,
+                &CancellationToken::default(),
+            )
+            .unwrap();
+        assert_eq!(result.as_slice(), expected(seed, length as usize));
+        process.invoke("clear", &[]).unwrap();
+        assert_eq!(result.as_slice(), expected(seed, length as usize));
+    }
+    process
+        .invoke_list("make", &[17, 64], 32768, &CancellationToken::default())
+        .unwrap();
+    let candidate = process
+        .invoke_list("candidate", &[], 32768, &CancellationToken::default())
+        .unwrap();
+    assert_eq!(candidate.as_slice(), expected(17, 64));
+    assert_eq!(process.invoke("marker", &[]).unwrap(), Some(77));
+    let result = process
+        .invoke_list("make", &[0, 65], 32768, &CancellationToken::default())
+        .unwrap_err();
+    assert!(result.contains("exceeds 64"));
+    drop(process);
+    let process = module.instantiate_with_heap(&pool, &account, 140).unwrap();
+    let mut task = ScalarTask::new(process);
+    task.start(
+        &module.handler("make").unwrap(),
+        &[17, 64],
+        32768,
+        &CancellationToken::default(),
+        &PreemptionToken::default(),
+        &pool,
+    )
+    .unwrap();
+    let mut suspended = 0;
+    let retained = loop {
+        remaining(deadline);
+        match task.resume(1).unwrap() {
+            ExecutionStatus::Suspended => suspended += 1,
+            ExecutionStatus::CompleteList(values) => break values,
+            other => panic!("expected task list reply: {other:?}"),
+        }
+    };
+    assert!(suspended >= 65);
+    assert_eq!(task.snapshot().unwrap().phase, ExecutionPhase::Complete);
+    assert_eq!(retained.as_slice(), expected(17, 64));
+    drop((candidate, task, pool, shared, account));
+    assert_eq!(retained.as_slice(), expected(17, 64));
+    drop(retained);
+    remaining(deadline);
+}
+
+fn scheduler_host(module: &ScalarModule, tenant: &ResourceAccount, workers: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let scheduler = Scheduler::new(
+        tenant,
+        SchedulerConfig {
+            workers,
+            capacity: 2,
+            requests: 4,
+            slice_steps: 1,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let owner = handle.spawn_with_heap(module, limits(), 140).unwrap();
+    for length in [0, 1, 64] {
+        let mut request = handle
+            .request(
+                owner,
+                &module.handler("make").unwrap(),
+                &[17, length],
+                32768,
+                remaining(deadline),
+            )
+            .unwrap();
+        assert_eq!(request.reply_type(), ValueType::ListRef);
+        assert_eq!(
+            reply(request.wait(remaining(deadline)).unwrap()).as_slice(),
+            expected(17, length as usize)
+        );
+    }
+    let input = [i64::MIN, i64::MAX, 0];
+    let mut request = handle
+        .request_values(
+            owner,
+            &module.handler("echo").unwrap(),
+            &[MessageValue::IntList(&input)],
+            32768,
+            remaining(deadline),
+        )
+        .unwrap();
+    assert_eq!(
+        reply(request.wait(remaining(deadline)).unwrap()).as_slice(),
+        input
+    );
+    let mut request = handle
+        .request(
+            owner,
+            &module.handler("make").unwrap(),
+            &[37, 64],
+            32768,
+            Duration::ZERO,
+        )
+        .unwrap();
+    assert_eq!(
+        request.wait(remaining(deadline)).unwrap(),
+        Some(RequestOutcome::TimedOut)
+    );
+    let mut retained = handle
+        .request(
+            owner,
+            &module.handler("current").unwrap(),
+            &[],
+            32768,
+            remaining(deadline),
+        )
+        .unwrap();
+    loop {
+        remaining(deadline);
+        let snapshot = handle.snapshot(owner).unwrap();
+        if snapshot.owner.is_none() && snapshot.queued == 0 {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    handle.stop(owner).unwrap();
+    let list = reply(retained.wait(remaining(deadline)).unwrap());
+    drop((request, retained, handle, scheduler));
+    assert_eq!(list.as_slice(), expected(37, 64));
+    remaining(deadline);
+}
+
+fn args(length: usize, mode: usize, same: bool) -> [i64; 5] {
+    [
+        length as i64,
+        if mode == 1 { 0 } else { 60000 },
+        i64::from(mode == 2),
+        i64::from(mode == 3),
+        i64::from(same),
+    ]
+}
+
+fn check(status: i64, list: &IntListReply, length: usize, mode: usize, same: bool) {
+    match mode {
+        0 => assert_eq!(status, 0),
+        1 => assert_eq!(status, 1),
+        2 if same => assert_eq!(status, 2),
+        2 => assert!(matches!(status, 0 | 2)),
+        3 => assert_eq!(status, 3),
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        list.as_slice(),
+        if status == 0 {
+            expected(17, length)
+        } else {
+            vec![]
+        }
+    );
+}
+
+fn language_scheduler(
+    module: &ScalarModule,
+    tenant: &ResourceAccount,
+    workers: usize,
+    length: usize,
+    mode: usize,
+    same: bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let scheduler = Scheduler::new(
+        tenant,
+        SchedulerConfig {
+            workers,
+            capacity: 2,
+            requests: 4,
+            slice_steps: 1,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    // Language `spawn` no longer inherits the parent's heap (children get at
+    // most 64 records by default), and the replied lists need 140.
+    handle
+        .set_actor_policy(
+            module,
+            ActorSpawnPolicy {
+                heap_records: Some(140),
+                ..ActorSpawnPolicy::default()
+            },
+        )
+        .unwrap();
+    let owner = handle.spawn_with_heap(module, limits(), 140).unwrap();
+    let mut request = handle
+        .request(
+            owner,
+            &module.handler("start").unwrap(),
+            &args(length, mode, same),
+            32768,
+            remaining(deadline),
+        )
+        .unwrap();
+    let outcome = request.wait(remaining(deadline)).unwrap();
+    if (same && mode == 3) || (mode == 2 && !same && outcome == Some(RequestOutcome::Failed)) {
+        loop {
+            remaining(deadline);
+            if let Some(exit) = handle.last_exit() {
+                assert_eq!(exit.pid, owner);
+                assert_eq!(
+                    exit.reason,
+                    SchedulerExitReason::Managed(if same {
+                        ExecutionFault::DivisionByZero
+                    } else {
+                        ExecutionFault::RequestRejected
+                    })
+                );
+                if same {
+                    assert_eq!(outcome, Some(RequestOutcome::Reply(9)));
+                }
+                break;
+            }
+            std::thread::yield_now();
+        }
+    } else {
+        assert_eq!(outcome, Some(RequestOutcome::Reply(9)));
+        loop {
+            remaining(deadline);
+            let snapshot = handle.snapshot(owner).unwrap();
+            if snapshot.owner.is_none() && snapshot.queued == 0 {
+                let mut marker = handle
+                    .request(
+                        owner,
+                        &module.handler("marker").unwrap(),
+                        &[],
+                        32768,
+                        remaining(deadline),
+                    )
+                    .unwrap();
+                if marker.wait(remaining(deadline)).unwrap() == Some(RequestOutcome::Reply(999)) {
+                    break;
+                }
+            }
+            std::thread::yield_now();
+        }
+        let mut status = handle
+            .request(
+                owner,
+                &module.handler("completed_status").unwrap(),
+                &[],
+                32768,
+                remaining(deadline),
+            )
+            .unwrap();
+        let Some(RequestOutcome::Reply(status)) = status.wait(remaining(deadline)).unwrap() else {
+            panic!("missing status");
+        };
+        let mut list = handle
+            .request(
+                owner,
+                &module.handler("completed_values").unwrap(),
+                &[],
+                32768,
+                remaining(deadline),
+            )
+            .unwrap();
+        check(
+            status,
+            &reply(list.wait(remaining(deadline)).unwrap()),
+            length,
+            mode,
+            same,
+        );
+    }
+    drop((request, handle, scheduler));
+    assert_eq!(tenant.used().requests, 0);
+    assert_eq!(tenant.used().messages, 0);
+    remaining(deadline);
+}
+
+fn import_failure(module: &ScalarModule, tenant: &ResourceAccount, workers: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let scheduler = Scheduler::new(
+        tenant,
+        SchedulerConfig {
+            workers,
+            capacity: 2,
+            requests: 4,
+            slice_steps: 1,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let owner = handle.spawn_with_heap(module, limits(), 3).unwrap();
+    let mut request = handle
+        .request(
+            owner,
+            &module.handler("start_import_fail").unwrap(),
+            &[],
+            32768,
+            remaining(deadline),
+        )
+        .unwrap();
+    assert_eq!(
+        request.wait(remaining(deadline)).unwrap(),
+        Some(RequestOutcome::Reply(9))
+    );
+    loop {
+        remaining(deadline);
+        if let Some(exit) = handle.last_exit() {
+            assert_eq!(exit.pid, owner);
+            assert_eq!(exit.handler(), "done");
+            assert_eq!(
+                exit.reason,
+                SchedulerExitReason::Managed(ExecutionFault::HeapExhausted)
+            );
+            break;
+        }
+        std::thread::yield_now();
+    }
+    drop((request, handle, scheduler));
+    remaining(deadline);
+}
+
+fn main() {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    assert!(arguments.len() == 2 && arguments[0] == "--trusted");
+    let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
+    let baseline = runtime.used();
+    let module =
+        unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
+    let tenant = runtime.tenant_accounted(limits()).unwrap();
+    direct(&module, &tenant);
+    for workers in [1, 2] {
+        scheduler_host(&module, &tenant, workers);
+    }
+    for length in [0, 1, 64] {
+        for mode in 0..4 {
+            for same in [false, true] {
+                for workers in [1, 2] {
+                    language_scheduler(&module, &tenant, workers, length, mode, same);
+                }
+            }
+        }
+    }
+    for workers in [1, 2] {
+        import_failure(&module, &tenant, workers);
+    }
+    drop((module, tenant));
+    assert_eq!(runtime.used(), baseline);
+    println!(
+        "Accounted list replies verified: 72 bounded language scenarios, exact copies, exit roots, GC, host/ingress/supervision ownership, failed imports and cleanup; not complete MVP"
+    );
+}

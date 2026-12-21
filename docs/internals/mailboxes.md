@@ -4,7 +4,7 @@ order: 5
 
 # Mailboxes and messages
 
-The mailbox has no capacity of its own. Every envelope reserves one unit of the owning process's `messages` quota (and bytes) when it is built, so a process at its quota rejects the next message immediately with `resource_exhausted at Process account` (a tenant or VM at its limit reports its own level) rather than silently dropping messages or growing memory without bound. The quota counts messages from enqueue until their handler finishes, so it bounds queued plus executing messages. `ask` completions and monitor notifications reserve their message at creation, so delivering them never waits for space.
+The mailbox has no capacity of its own. Every envelope reserves one unit of the owning process's `messages` quota (and bytes) when it is built, so a process at its quota rejects the next message immediately with `resource_exhausted at Process account` (a tenant or runtime at its limit reports its own level) rather than silently dropping messages or growing memory without bound. The quota counts messages from enqueue until their handler finishes, so it bounds queued plus executing messages. `ask` completions and monitor notifications reserve their message at creation, so delivering them never waits for space.
 
 ## Chunk layout
 
@@ -18,7 +18,7 @@ Producers track tail retries separately from waits for chunk installation. Only 
 
 ## Idle memory release
 
-Small managed heaps with no live shadow roots, nonempty buffers or populated maps can keep their slot table, generations and committed state in a compact representation. On wakeup, the VM rebuilds metadata using prepaid quota without rerunning the initializer. Automatic compaction on eviction from the warm set requires at least 1 ms of inactivity. Explicit `trim_idle` can compact immediately.
+Small managed heaps with no live shadow roots, nonempty buffers or populated maps can keep their slot table, generations and committed state in a compact representation. On wakeup, the runtime rebuilds metadata using prepaid quota without rerunning the initializer. Automatic compaction on eviction from the warm set requires at least 1 ms of inactivity. Explicit `trim_idle` can compact immediately.
 
 When a successful handler leaves its actor idle, the scheduler skips storing an execution snapshot. The mailbox frees prefetch storage and excess chunks. After just one message it also releases the tail. Later it can keep one chunk for reuse.
 

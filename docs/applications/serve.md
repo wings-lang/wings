@@ -29,7 +29,7 @@ With multiple entries, PID routing requires `--http-partition first-int`. You ca
 
 An unavailable partition returns 503 without falling back to another entry. Changing `N` remaps keys and does not migrate state. This selects an actor, not a CPU: the scheduler can move work between workers, and requests to the same actor still run serially.
 
-The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup itself is hidden from direct HTTP calls. Only listed request handlers are reachable on the target. The VM checks the PID generation and target module before delivery. Keep the lookup read-only: the target arguments are decoded after lookup.
+The lookup takes one `int` and returns a PID (`null` means HTTP 404). The lookup itself is hidden from direct HTTP calls. Only listed request handlers are reachable on the target. The runtime checks the PID generation and target module before delivery. Keep the lookup read-only: the target arguments are decoded after lookup.
 
 Both stages use nonblocking requests with one 30-second deadline. For a zero-argument target and an empty body, `[]` or `{}`, the lookup worker can submit the second message directly using the same request slot. The lookup still runs on every request. Each actor needs its own message quota. A timeout does not undo a delivered message. This is an HTTP feature; it does not change the language's `ask` or automatic reply rules.
 
@@ -37,7 +37,7 @@ Use `--route-messages 128` with `--http-route` to set a per-instance message lim
 
 `--spin-us 0..=1500` caps adaptive idle polling by scheduler workers after processing work. The default ceiling is 8 µs for HTTP and 1,500 µs for TCP and standard input. `0` skips the spin loop. A smaller ceiling can save CPU between bursts but increase wake-up latency. Compare CPU per successful request and P99 at the same arrival rate. This is neither a CPU quota nor a request timeout.
 
-Budget for the running message as well as timers and monitors. For example, a `Room` needs at least three slots during `start` and retains two for its monitor and idle timer. A larger queue can absorb bursts but may increase tail latency. It does not raise the tenant or VM limit.
+Budget for the running message as well as timers and monitors. For example, a `Room` needs at least three slots during `start` and retains two for its monitor and idle timer. A larger queue can absorb bursts but may increase tail latency. It does not raise the tenant or runtime limit.
 
 ## Readiness, restart and overload
 
@@ -50,7 +50,7 @@ HTTP rejects work with 503 for an unavailable actor (`actor_unavailable`), a ful
 ## TCP and standard input
 
 ```sh
-wings-vm serve --trusted target/session-bundle --tcp 127.0.0.1:9000
+wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000
 ```
 
 Send a JSON object per line, for example `{"message":"boot","args":[]}`. Omit both network flags to use standard input.
@@ -63,7 +63,7 @@ Use `--journal-dir DIR` to grant [local journal access](hostcall.md) to all acto
 
 ## Persistent connections
 
-For `wings-vm serve` and standalone executables built with a listener, pass `--max-connections 65536 --idle-timeout-secs 300` at startup to set the defaults explicitly. These options require `--http` or `--tcp`. All reactors share the connection limit. At capacity the listener attempts to send `server_busy` (HTTP 503) and closes the new socket. Idle connections do not occupy `--requests` slots or `--messages` mailbox capacity.
+For `wings-runtime serve` and standalone executables built with a listener, pass `--max-connections 65536 --idle-timeout-secs 300` at startup to set the defaults explicitly. These options require `--http` or `--tcp`. All reactors share the connection limit. At capacity the listener attempts to send `server_busy` (HTTP 503) and closes the new socket. Idle connections do not occupy `--requests` slots or `--messages` mailbox capacity.
 
 The idle timer starts at accept and resets on successful I/O. It applies while waiting for the first or next frame. An incomplete frame or a write with no progress still has a 30-second timeout; request deadlines are unchanged. Each reactor checks due sockets in batches of up to 128. Expiration can lag the deadline by a timer tick (250 ms) or longer under load. See [configuration and limits](limits.md) for resource requirements.
 

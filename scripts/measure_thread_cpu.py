@@ -88,7 +88,7 @@ def cpu_delta_ms(before, after):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pid", type=int, help="Target wings-vm PID")
+    parser.add_argument("pid", type=int, help="Target wings-runtime PID")
     args = parser.parse_args()
     system = platform.system().lower()
     if system == "linux":

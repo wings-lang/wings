@@ -6,11 +6,11 @@ order: 3
 
 [CI 基准](https://github.com/wings-lang/wings/actions/runs/48801534350)：5 对重复，有界采样窗口。
 
-下表内存单位均为二进制兆字节（`MiB`，`1024²` 字节）。进程树内存（Linux 为 `PSS`，macOS 为 `physical footprint`）包含约 19 MiB 的 Python 驱动基线；单 VM 指标来自 `WingsAllocator` 峰值可用堆与 `native_memory_ledger` 的 OS 物理占用。
+下表内存单位均为二进制兆字节（`MiB`，`1024²` 字节）。进程树内存（Linux 为 `PSS`，macOS 为 `physical footprint`）包含约 19 MiB 的 Python 驱动基线；单个运行时进程指标来自 `WingsAllocator` 峰值可用堆与 `native_memory_ledger` 的 OS 物理占用。
 
 ## macOS AArch64（`macos-15` 云端共享虚拟化 Runner，OTP 29）
 
-| 场景 | 规模与负载 | 吞吐 / 计算完成率（Wings vs BEAM） | 延迟 p50 / p99（Wings vs BEAM） | 进程树峰值物理内存（Wings vs BEAM） | Wings 单 VM 堆 / OS | 门禁（洁净轮次） |
+| 场景 | 规模与负载 | 吞吐 / 计算完成率（Wings vs BEAM） | 延迟 p50 / p99（Wings vs BEAM） | 进程树峰值物理内存（Wings vs BEAM） | Wings 单进程堆 / OS | 门禁（洁净轮次） |
 |---|---|---|---|---|---|---|
 | `hot-queue` | 1 个热点 Actor，10,000 RPS | `10,000.0/s` vs. `9,954.2/s` | `2.71 µs / 1,263.0 µs` vs. `2.67 µs / 5,642.1 µs` | `21.42 MiB` vs. `58.16 MiB` (`0.37×`) | `1.02 MiB` / `2.61 MiB` | 未通过（`4/5` vs. `0/5`）¹ |
 | `sparse-256` | 10,000 个 Actor，1,000 RPS | `1,000.0/s` vs. `1,000.0/s` | `7.21 µs / 1,391.4 µs` vs. `8.92 µs / 106.04 µs` | `38.50 MiB` vs. `91.72 MiB` (`0.42×`) | `21.24 MiB` / `5.95 MiB` | 通过（`5/5` vs. `4/5`） |
@@ -21,4 +21,4 @@ order: 3
 
 ## 本机 Apple Silicon
 
-- 同口径（3s 预热 / 5s 采样 × 3 对）四组配对套件均以 3/3 零拒绝、零超时通过：`hot-queue`（服务 p99 约 `5.4 µs` vs `14.5 µs`）、`sparse-256`（服务 p99 约 `7.9 µs` vs `19.0 µs`）、`mixed-4k`（服务 p99 约 `11.8 µs` vs `20.6 µs`）与 `fairness`（计算完成率约 `1,079.6/s` vs `68.2/s`，心跳 p99 约 `218 µs` vs `445 µs`）。本机单 VM 实测 `sparse-256`（10,000 Actor）峰值可用堆约 `20.1 MB`（OS 物理占用约 `6.0 MB`），`mixed-4k` 峰值可用堆约 `5.9 MB`。
+- 同口径（3s 预热 / 5s 采样 × 3 对）四组配对套件均以 3/3 零拒绝、零超时通过：`hot-queue`（服务 p99 约 `5.4 µs` vs `14.5 µs`）、`sparse-256`（服务 p99 约 `7.9 µs` vs `19.0 µs`）、`mixed-4k`（服务 p99 约 `11.8 µs` vs `20.6 µs`）与 `fairness`（计算完成率约 `1,079.6/s` vs `68.2/s`，心跳 p99 约 `218 µs` vs `445 µs`）。本机单个运行时进程实测 `sparse-256`（10,000 Actor）峰值可用堆约 `20.1 MB`（OS 物理占用约 `6.0 MB`），`mixed-4k` 峰值可用堆约 `5.9 MB`。

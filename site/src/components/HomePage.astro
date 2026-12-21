@@ -8,15 +8,14 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import BenchmarkResults from './BenchmarkResults.astro';
 import MessagePaths from './MessagePaths.astro';
 import { type Locale, localePath } from '../lib/docs';
-import { version } from '../../package.json';
 import '../styles/home.css';
 
 interface Props { locale: Locale }
 const { locale } = Astro.props;
 const zh = locale === 'zh';
 const doc = (slug: string) => localePath(locale, `/docs/${slug}/`);
-const description = zh ? '面向有状态服务的 Actor 虚拟机。用 Wings 编写消息处理器，通过 LLVM 编译为原生代码。'
-  : 'An actor VM for stateful services. Write message handlers in Wings and compile to native code with LLVM.';
+const description = zh ? '面向高并发有状态应用的原生编译型编程语言。每个 Actor 独立管理状态，通过消息与其他 Actor 协作。'
+  : 'A natively compiled programming language for highly concurrent, stateful applications. Each actor owns its state and communicates through messages.';
 const samples = [
   { name: 'hello', slug: 'getting-started/first-actor', message: 'inc', args: [3], reply: 3 },
   { name: 'visits', slug: 'language/collections', message: 'visit', args: [42], reply: 1 },
@@ -40,19 +39,19 @@ const guides = zh ? [
   ['examples/restart', 'Failure and recovery', 'Trigger a managed failure. Watch the manager restart its worker and retain its own state.'],
 ];
 ---
-<BaseLayout locale={locale} title={`Wings VM · ${zh ? '有状态服务的 Actor 虚拟机' : 'Actor VM for stateful services'}`} description={description}>
+<BaseLayout locale={locale} title={`Wings · ${zh ? '面向高并发有状态应用的编程语言' : 'A programming language for concurrent, stateful applications'}`} description={description}>
   <section class="intro">
     <MessagePaths />
     <div class="intro-inner container">
-      <h1>Wings VM</h1>
+      <h1>Wings</h1>
       <p>{description}</p>
       <div class="actions">
         <a class="action primary" href={doc('getting-started/install')}>{zh ? '快速开始' : 'Get started'} <ArrowRight size={18} /></a>
         <a class="action" href={doc('examples')}><CodeXml size={18} />{zh ? '查看示例' : 'Examples'}</a>
       </div>
       <div class="install">
-        <a href={doc('contributing/releases')}>{zh ? '已发布' : 'Release'} {version}</a>
-        <pre data-copy><code>{`cargo build --locked -p wings-compile -p wings-vm --bins\nexport PATH="$PWD/target/debug:$PATH"`}</code></pre>
+        <a href={doc('getting-started/install')}>{zh ? '源码构建' : 'Build from source'}</a>
+        <pre data-copy><code>{`cargo build --locked -p wings-compiler -p wings-runtime --bins\nexport PATH="$PWD/target/debug:$PATH"`}</code></pre>
       </div>
     </div>
   </section>

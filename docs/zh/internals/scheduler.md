@@ -19,7 +19,7 @@ order: 4
 ## 安全点与定时器
 
 - 请求维护在同一个缓冲区内先收集已就绪的回复，再追加到期请求。分片锁内只有尚无结果的请求会到期，两组不会重复。`ask` 快路径遇到零超时会立即处理到期请求；对于小于 50 ms 的正超时，只有全局最早截止时间提前时才唤醒一个休眠 worker。
-- 编译代码在寄存器内维护有效步数预算，并在分支/循环/调用安全点通过单次 32 位读取轮询 `ScalarContext::control` 合并控制字（`CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`），同时全调度器共享的单线程抢占计时器（`SharedDeadlineTimer`，每 worker 独立 64B 缓存行槽位）在时间片到期时原子镜像置位让出标志；`send_after` 定时器采用分片 64 槽位分层时间轮（`TimerHub`）并支持按 Actor 索引的 O(1) 退出清理，`monitor` 通过索引化 `MonitorArena` 实现 O(k) 退出通知，VM 内部 `ask` 请求、取消、回复完成与超时回收通过分片 `RequestHub` + `FastSlot` 快路径脱离全局调度锁执行——维护与到期处理只访问就绪位图和按分片截止时间索引的到期前缀，不再全表扫描在途请求，开销跟随到期工作量而非在途总数。
+- 编译代码在寄存器内维护有效步数预算，并在分支/循环/调用安全点通过单次 32 位读取轮询 `ScalarContext::control` 合并控制字（`CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`），同时全调度器共享的单线程抢占计时器（`SharedDeadlineTimer`，每 worker 独立 64B 缓存行槽位）在时间片到期时原子镜像置位让出标志；`send_after` 定时器采用分片 64 槽位分层时间轮（`TimerHub`）并支持按 Actor 索引的 O(1) 退出清理，`monitor` 通过索引化 `MonitorArena` 实现 O(k) 退出通知，运行时内部 `ask` 请求、取消、回复完成与超时回收通过分片 `RequestHub` + `FastSlot` 快路径脱离全局调度锁执行——维护与到期处理只访问就绪位图和按分片截止时间索引的到期前缀，不再全表扫描在途请求，开销跟随到期工作量而非在途总数。
 - 长计算或死循环 handler 到达安全点后自动挂起活栈并排回就绪队列尾部，同 worker 上的其他健康 Actor 继续获得推进机会。
 
 空闲 worker 通过平台原生事件机制（macOS `kqueue`、Linux `epoll` + `eventfd`）阻塞等待新消息或最早到期时间（请求超时与 `send_after` 定时器），避免空转轮询。

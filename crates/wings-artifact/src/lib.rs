@@ -41,7 +41,7 @@ impl BundleManifest {
             return Err("unsupported bundle format or scalar ABI version".into());
         }
         if self.target != host_target()? {
-            return Err("bundle target does not match this VM host".into());
+            return Err("bundle target does not match this runtime host".into());
         }
         if self.actors.is_empty() || self.actors.len() > MAX_BUNDLE_ACTORS {
             return Err("bundle requires 1..=32 actors".into());
@@ -384,7 +384,7 @@ impl Manifest {
             return Err("unsupported artifact format or scalar ABI version".into());
         }
         if self.target != host_target()? {
-            return Err("artifact target does not match this VM host".into());
+            return Err("artifact target does not match this runtime host".into());
         }
         if !valid_name(&self.process) || self.handlers.len() > 128 {
             return Err("invalid process name or handler count".into());

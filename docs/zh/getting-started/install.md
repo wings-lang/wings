@@ -22,18 +22,14 @@ llvm-config --version
 ```sh
 git clone https://github.com/wings-lang/wings.git
 cd wings
-cargo build --locked -p wings-compile -p wings-vm -p wings-lsp
+cargo build --locked -p wings-compiler -p wings-runtime -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"
 wings --version
-wings-vm --help
+wings-runtime --help
 ```
 
-Cargo 包 `wings-compile` 生成的命令为 `wings`。`wings run` 需要同目录下的 `wings-vm`。使用[工程模板](project.md)请构建源码版，以下发布版尚无统一 CLI。
+Cargo 包 `wings-compiler` 生成 `wings` 命令。`wings run` 和 `wings test` 都会启动同目录下的 `wings-runtime`。请一起构建这两个工具，升级后重新编译原生模块。使用[工程模板](project.md)请构建源码版。
 
-## 改用已发布版本
+## 早期发布版
 
-```sh
-cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
-```
-
-> 发布版不包含仓库中的示例文件，也不一定支持源码版的全部特性。编译器与 VM 请使用同一版本，升级后重新构建产物。
+发布版 `0.0.4` 使用不同的包名，尚无统一 CLI。原安装命令见[版本记录](../contributing/releases.md)。请勿混用发布版和源码版工具。

@@ -1,0 +1,32 @@
+[package]
+name = "wings-runtime"
+description = "Actor runtime for Wings with preemptive scheduling, per-actor GC, and resource quotas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+transfer-probe = []
+
+[[example]]
+name = "wings_runtime"
+path = "src/runtime.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+wings-abi.workspace = true
+wings-stdlib.workspace = true
+wings-artifact.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+corosensei = { version = "=0.3.3", default-features = false, features = ["default-stack"] }
+libc = "0.2"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned"] }
+
+[dev-dependencies]
+object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned", "write_core", "write_std"] }

@@ -28,11 +28,11 @@ cargo test --workspace --locked
 python3 scripts/verify_workspace.py --output target/workspace-validation/debug
 
 # 3. Bounded smoke and full end-to-end native AOT verification (Debug & Release)
-cargo build --locked -p wings-compile -p wings-vm --bins --examples
+cargo build --locked -p wings-compiler -p wings-runtime --bins --examples
 python3 scripts/verify_smoke.py --target-dir "$PWD/target"
 WINGS_PREBUILT_EXAMPLES=1 python3 scripts/verify_scalar_aot.py
 
-cargo build --release --locked -p wings-compile -p wings-vm --bins --examples
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins --examples
 python3 scripts/verify_smoke.py --target-dir "$PWD/target" --profile release
 WINGS_PROFILE=release WINGS_PREBUILT_EXAMPLES=1 python3 scripts/verify_scalar_aot.py
 ```

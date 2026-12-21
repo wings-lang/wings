@@ -8,7 +8,7 @@ Wings aims to **achieve both higher sustained throughput and lower whole-machine
 
 ## Reference Workloads & Correctness Suites
 
-The repository maintains semantically equivalent Wings and Erlang/OTP workloads under `scripts/` and `crates/wings-vm/examples/`:
+The repository maintains semantically equivalent Wings and Erlang/OTP workloads under `scripts/` and `crates/wings-runtime/examples/`:
 
 1. **State & Protocol Equivalence**: Covers single/multi-actor counters, legal two-sender interleavings, 64 KiB `bytes` TCP framing & pipelining (`verify_tcp_bytes.py`), concurrent request cancellation, divide-by-zero faults, and out-of-process supervision soak tests (`verify_recovery_soak.py`, `verify_failure_soak.py`).
 2. **Scheduled Open-Loop Throughput & Service Latency (`measure_open_loop.py`)**:

@@ -10,12 +10,12 @@ For authenticated access, request logs and concurrent tests, see [gateway deploy
 
 ## Run from source
 
-Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-vm` on each terminal's `PATH`. The published `0.0.4` CLI lacks [HTTP routing](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`. The published `0.0.4` CLI lacks [HTTP routing](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.
 
 ```sh
 mkdir -p target
 wings build-app examples/rooms -o target/rooms
-wings-vm serve --trusted target/rooms --workers 2 \
+wings-runtime serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
@@ -48,12 +48,12 @@ Rooms monitor the registry too. When it exits, its rooms stop. Restarting the se
 
 ## Limits and tests
 
-Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body return `invalid_id`. With default VM settings, the example accepts 128 rooms and 32 users per room. Additional entries return `full`. The user limit leaves heap space to build the list reply with `[user_id, ..result]`.
+Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body return `invalid_id`. With default runtime settings, the example accepts 128 rooms and 32 users per room. Additional entries return `full`. The user limit leaves heap space to build the list reply with `[user_id, ..result]`.
 
 To split the registry by room ID, use two entries and two local workers:
 
 ```sh
-wings-vm serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
+wings-runtime serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
   --entry-instances 2 --http-partition first-int --actors 512 \
   --http-route rooms:Room:join,leave,members --route-messages 128
 ```
@@ -90,6 +90,6 @@ Each point starts fresh processes, warms up for 0.5 seconds, then runs for 3 sec
 
 Compare medians at the same concurrency, membership and error rate. `ok_qps` counts 200s only. Report success P99, all statuses and transport errors together. Lists are checked before and after load, not on every response. `recovery_probe_ms` measures a fresh read after the driver finishes outstanding requests, including any 503 retries. No write is retried. Larger queues can trade rejections for longer waits.
 
-`cpu_us_per_ok` includes all server threads and the gateway when enabled. Peak RSS is sampled about every 50 ms and summed across servers; shared pages can count twice. VM deltas include the recovery probe. Handler and GC timings are elapsed time, not CPU. Gateway timing covers its entire lifetime including warmup. On Linux, `--cpu-quota-us 20000 --cpu-period-us 10000` checks an existing dedicated cgroup v2 budget for the entire job including the load generator. Worker counts alone do not equalize CPU budgets. These local reads do not measure TLS, arbitrary proxies or Agent recovery.
+`cpu_us_per_ok` includes all server threads and the gateway when enabled. Peak RSS is sampled about every 50 ms and summed across servers; shared pages can count twice. Runtime deltas include the recovery probe. Handler and GC timings are elapsed time, not CPU. Gateway timing covers its entire lifetime including warmup. On Linux, `--cpu-quota-us 20000 --cpu-period-us 10000` checks an existing dedicated cgroup v2 budget for the entire job including the load generator. Worker counts alone do not equalize CPU budgets. These local reads do not measure TLS, arbitrary proxies or Agent recovery.
 
 [Preview roadmap](../roadmap.md)

@@ -4,13 +4,15 @@ order: 1
 
 # What is Wings?
 
-Wings is a microprocess virtual machine built for stateful, high-concurrency services, aiming to **run faster and consume less memory than BEAM under identical workloads** while preserving message isolation, fair preemptive scheduling, hierarchical resource quotas, and fault recovery.
+Wings is a statically typed, natively compiled programming language for highly concurrent, stateful applications. Each actor owns its state and handles one message at a time. For example, a [room](../examples/rooms.md) can update its member list while other rooms handle their own messages independently.
+
+The `wings` compiler checks message types and generates native machine code with LLVM. Wings Runtime schedules actors, collects garbage per actor, enforces resource quotas, and restarts failed actors according to their supervision policy. You can [deploy](../applications/build.md) a single executable with the runtime built in or load an application bundle with `wings-runtime`.
 
 The project is currently in its `0.0.x` early evolution phase, prioritizing execution-model soundness, runtime efficiency, and code simplicity **without promising backward compatibility for syntax, ABI, artifact manifests, or host APIs**.
 
 ## Target Workloads & Non-Goals
 
-Wings targets stateful backend services built by trusted engineering teams willing to adopt a focused domain language:
+Wings targets services that run trusted application code:
 
 1. **IM / IoT Session Gateways & Routing**: Hundreds of thousands of small-state, low-duty-cycle persistent sessions managed as isolated state-machine actors.
 2. **AI Agent Session & Workflow Orchestration**: Long-lived conversational state, asynchronous sub-task fan-out (`spawn` / `ask`), periodic heartbeats (`send_after`), and crash recovery (`monitor`).
@@ -30,7 +32,7 @@ High-density stateful session workloads require both lightweight per-session fau
 | Native Rust Actors (Tokio / kameo) | Native machine code | Partial panic catching; no automatic CPU preemption or per-actor memory quotas | High raw throughput ceiling, but infinite loops, memory fairness, and state isolation rely entirely on developer discipline |
 | WASM Actors (Wasmtime) | JIT / AOT sandbox | Strong linear-memory & trap isolation for untrusted code | Per-instance linear memory, tables, and host-bridge overhead are heavy for millions of tiny stateful sessions |
 | BEAM (Erlang / Elixir) | JIT bytecode VM | Battle-tested process heap isolation, preemptive scheduling, and OTP supervision | Dynamic tagging, message copying, and dispatch overhead leave room for improvement in compute-mixed and dense session workloads |
-| **Wings VM** | Managed `wings-lang` AOT | Immutable domain language + compiler-enforced safepoints + 3-level resource admission | Trades arbitrary native Rust library reuse and OTP ecosystem breadth for static layouts, low memory density, and native AOT throughput |
+| **Wings** | Native code with an actor runtime | Isolated actor state, compiler-inserted safepoints, and runtime, tenant, and process quotas | Native modules target a specific platform and must come from a trusted build. |
 
 BEAM serves as the primary throughput and memory baseline; native Tokio implementations establish hardware lower bounds, while Wasmtime contrasts an alternative managed runtime boundary.
 

@@ -38,8 +38,8 @@ jobs:
           key: nightly-release-${{ matrix.arch }}
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.arch }}"
-      - name: Build release CLI, VM, and examples
-        run: cargo build --release --locked -p wings-compile -p wings-vm --bins --examples
+      - name: Build release CLI, runtime, and examples
+        run: cargo build --release --locked -p wings-compiler -p wings-runtime --bins --examples
       - name: Verify full scalar AOT suite (Release)
         env:
           WINGS_PROFILE: release

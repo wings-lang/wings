@@ -10,7 +10,7 @@ Actors invoke explicitly granted host capabilities via `hostcall(capability, pay
 
 Use literal names for both hostcall forms. In each package list the capabilities it calls directly, for example `"requires": ["clock.now_ms"]` in `wings.json`. Missing declarations give `M013`. A standalone source infers requirements. Each actor records its own names and driver modes; extra declarations grant nothing. Build output reports these requirements.
 
-Before spawning, register the driver and set the scheduler policy. The CLI checks every bundled actor before serving. Spawn and restart bind only the target actor's requirements. Use `--host-io clock.now_ms` with `serve`, `wings run . --` or a standalone binary. The scalar `wings-vm run` command has no driver grants.
+Before spawning, register the driver and set the scheduler policy. The CLI checks every bundled actor before serving. Spawn and restart bind only the target actor's requirements. Use `--host-io clock.now_ms` with `serve`, `wings run . --` or a standalone binary. The scalar `wings-runtime run` command has no driver grants.
 
 ```rust
 handle.grant_default_capability("clock.now_ms");
@@ -100,13 +100,13 @@ The [agent example](../examples/agent.md) includes the protocol sources from `wi
 
 ## Inbound TCP: `io.tcp.listen`
 
-`--host-io io.tcp.listen` grants declaring actors explicit inbound TCP listening without mixing business protocols into the VM scheduler. Raw file descriptors are never exposed: the VM tracks actor-scoped listener and connection handles with generation checks, bounds per-connection write queues (64 KiB), and refunds permits and byte reservations on close, cancellation, or actor exit.
+`--host-io io.tcp.listen` grants declaring actors explicit inbound TCP listening without mixing business protocols into the runtime scheduler. Raw file descriptors are never exposed: the runtime tracks actor-scoped listener and connection handles with generation checks, bounds per-connection write queues (64 KiB), and refunds permits and byte reservations on close, cancellation, or actor exit.
 
 Operations encoded in the first payload byte:
 
 - `1` (bind): 8-byte big-endian address length + UTF-8 `ip:port`; returns 8-byte listener handle + 2-byte big-endian bound port.
 - `2` (accept): 8-byte listener handle; returns 8-byte connection handle.
-- `3` (read): 8-byte connection handle + optional 4-byte max chunk (up to 16 KiB); reserves the read buffer (`read_cap + 9` bytes) through `Process -> Tenant -> VM` before allocating or reading from the socket, hands the reservation directly to the reply on success without double charging, and refunds it on timeout, cancellation, EOF, or actor exit. Returns 1-byte status (`0` OK, `1` disconnected) + 8-byte handle + bytes.
+- `3` (read): 8-byte connection handle + optional 4-byte max chunk (up to 16 KiB); reserves the read buffer (`read_cap + 9` bytes) through `Process -> Tenant -> Runtime` before allocating or reading from the socket, hands the reservation directly to the reply on success without double charging, and refunds it on timeout, cancellation, EOF, or actor exit. Returns 1-byte status (`0` OK, `1` disconnected) + 8-byte handle + bytes.
 - `4` (write): 8-byte connection handle + bytes; returns 1-byte status (`0` OK, `1` disconnected, `2` write queue full / backpressure) + 8-byte handle.
 - `5` (wait writable) / `6` (wait close): 8-byte connection handle; notifies when write pressure drops below the low watermark or when the peer disconnects.
 - `7` (close connection) / `8` (close listener): 8-byte handle; closes the resource and bumps its slot generation so stale handles cannot write into a reused slot.

@@ -10,12 +10,12 @@ order: 5
 
 ## 从源码运行
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-vm` 加入每个终端的 `PATH`。已发布的 `0.0.4` 工具不支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-runtime` 加入每个终端的 `PATH`。已发布的 `0.0.4` 工具不支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。
 
 ```sh
 mkdir -p target
 wings build-app examples/rooms -o target/rooms
-wings-vm serve --trusted target/rooms --workers 2 \
+wings-runtime serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8080 --http-route rooms:Room:join,leave,members
 ```
 
@@ -48,12 +48,12 @@ post rooms/1/members '[]'
 
 ## 边界与测试
 
-房间 ID 和用户 ID 均为正整数。JSON 请求体中的非正 ID 会得到 `invalid_id`。使用 VM 默认配置时，示例允许创建 128 个房间，每个房间最多 32 人，超出后返回 `full`。人数上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
+房间 ID 和用户 ID 均为正整数。JSON 请求体中的非正 ID 会得到 `invalid_id`。使用运行时默认配置时，示例允许创建 128 个房间，每个房间最多 32 人，超出后返回 `full`。人数上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
 
 要按房间号拆分目录，可启动两个入口和两个 local worker：
 
 ```sh
-wings-vm serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
+wings-runtime serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode local --workers 2 \
   --entry-instances 2 --http-partition first-int --actors 512 \
   --http-route rooms:Room:join,leave,members --route-messages 128
 ```
@@ -90,6 +90,6 @@ python3 scripts/benchmark_rooms.py --concurrency 14 --qps 5000 --spin-us 8 --sec
 
 在相同并发、人数和错误率下比较多轮中位数。`ok_qps` 只统计 200，需同时报告成功 P99、各状态码和传输错误。压测前后校验成员列表，不逐个检查压测响应。`recovery_probe_ms` 从压测器等完在途请求后开始测一次新查询，包含遇到 503 时的重试，不重试写操作。扩大队列可能减少拒绝，但会延长等待。
 
-`cpu_us_per_ok` 包含所有服务端线程，网关模式也计入网关进程。峰值 RSS 约每 50 毫秒采样一次，跨进程求和可能重复计算共享页。VM 指标差值包含恢复探测。处理器和 GC 的计时是经过时间，不是 CPU 时间。网关计时覆盖包含预热的整个进程周期。Linux 上的 `--cpu-quota-us 20000 --cpu-period-us 10000` 检查预先设置的独占 cgroup v2 配额，范围包括压测器在内的整个任务。相同 worker 数不等于相同 CPU 配额。本地读请求的结果不适用于 TLS、其他代理和 Agent 恢复。
+`cpu_us_per_ok` 包含所有服务端线程，网关模式也计入网关进程。峰值 RSS 约每 50 毫秒采样一次，跨进程求和可能重复计算共享页。运行时指标差值包含恢复探测。处理器和 GC 的计时是经过时间，不是 CPU 时间。网关计时覆盖包含预热的整个进程周期。Linux 上的 `--cpu-quota-us 20000 --cpu-period-us 10000` 检查预先设置的独占 cgroup v2 配额，范围包括压测器在内的整个任务。相同 worker 数不等于相同 CPU 配额。本地读请求的结果不适用于 TLS、其他代理和 Agent 恢复。
 
 [开发者预览计划](../roadmap.md)

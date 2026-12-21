@@ -23,8 +23,8 @@ actor Counter {
 
 ```sh
 wings check hello.wings
-wings build hello.wings -o hello-aot
-printf '%s\n' '{"message":"inc","args":[3]}' '{"message":"inc","args":[4]}' | wings-vm run --trusted hello-aot
+wings build hello.wings -o hello-native
+printf '%s\n' '{"message":"inc","args":[3]}' '{"message":"inc","args":[4]}' | wings-runtime run --trusted hello-native
 ```
 
 ## 读取结果

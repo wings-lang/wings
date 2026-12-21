@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GLOBAL_INPUTS = ("Cargo.toml", "Cargo.lock", ".cargo/", "rust-toolchain", "rust-toolchain.toml",
                  "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml",
                  "scripts/", ".github/", "AGENTS.md")
-SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compile", "wings-vm", "wings-stdlib"}
+SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compiler", "wings-runtime", "wings-stdlib"}
 DOC_INPUTS = ("docs/", "README.md", "README.zh-CN.md")
 
 
@@ -118,14 +118,14 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
         elif filename in {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"} or filename.startswith(".cargo/"):
             seeds.update(graph)
         elif filename.startswith("examples/"):
-            seeds.update({"wings-compile", "wings-vm"} & graph.keys())
+            seeds.update({"wings-compiler", "wings-runtime"} & graph.keys())
             smoke = True
         elif filename.startswith(("scripts/", ".github/workflows/", ".githooks/")) or filename == "AGENTS.md":
             python = True
             if filename == "scripts/verify_file_sizes.py":
                 file_sizes = True
             if filename in {"scripts/verify_smoke.py", "scripts/verify_http.py", "scripts/aot_support.py"}:
-                seeds.update({"wings-compile", "wings-vm"} & graph.keys())
+                seeds.update({"wings-compiler", "wings-runtime"} & graph.keys())
                 smoke = True
         elif filename.startswith(("docs/", "site/")) or filename in {"README.md", "README.zh-CN.md"}:
             site = True
@@ -164,7 +164,7 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
         ]]
     if smoke:
         add("aot-smoke", "command", [*directories.values(), "examples/"], [
-            ["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-compile", "-p", "wings-vm",
+            ["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-compiler", "-p", "wings-runtime",
              "--bins", "--example", "mvp_runtime", "--example", "wings_runtime"],
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
         ], ["rust-tests"] if packages else [])
@@ -217,7 +217,7 @@ def llvm_config_path():
 def execution_context(plan):
     aot_smoke = any(task["name"] == "aot-smoke" for task in plan["tasks"])
     tools = [["rustc", "-vV"], ["cargo", "--version"]] if plan["packages"] or aot_smoke else []
-    if "wings-codegen" in plan["packages"] or "wings-compile" in plan["packages"] or aot_smoke:
+    if "wings-codegen" in plan["packages"] or "wings-compiler" in plan["packages"] or aot_smoke:
         config = llvm_config_path()
         if config is None:
             raise ValueError("LLVM 23.1 is required for codegen verification; set LLVM_SYS_231_PREFIX")
@@ -281,14 +281,14 @@ def run_command(command, root, log, timeout=900):
 def verify_isolation(root, log):
     for package, forbidden in (
         ("wings-stdlib", r"^(?!wings-stdlib\s)\S"),
-        ("wings-lsp", r"^(?:llvm-sys|wings-(?:codegen|ir|vm|compile|abi|artifact)\s)"),
-        ("wings-vm", r"^(?:llvm-sys|wings-(?:codegen|ir|compile|source|syntax|sema|lsp)\s)"),
+        ("wings-lsp", r"^(?:llvm-sys|wings-(?:codegen|ir|runtime|compiler|abi|artifact)\s)"),
+        ("wings-runtime", r"^(?:llvm-sys|wings-(?:codegen|ir|compiler|source|syntax|sema|lsp)\s)"),
     ):
         output = subprocess.check_output(["cargo", "tree", "-p", package, "--locked", "--prefix", "none"], cwd=root, text=True)
         log.write(output)
         if re.search(forbidden, output, re.MULTILINE):
             raise ValueError(f"dependency isolation violated: {package}")
-    output = subprocess.check_output(["cargo", "tree", "-p", "wings-vm", "--locked", "-e", "features"], cwd=root, text=True)
+    output = subprocess.check_output(["cargo", "tree", "-p", "wings-runtime", "--locked", "-e", "features"], cwd=root, text=True)
     log.write(output)
     if re.search(r'corosensei feature "(?:default|unwind|asm-unwind)"', output):
         raise ValueError("corosensei must not enable unwinding")

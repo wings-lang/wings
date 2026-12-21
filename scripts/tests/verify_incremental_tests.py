@@ -19,8 +19,8 @@ GRAPH = {
     "wings-artifact": {"wings-abi"},
     "wings-ir": {"wings-abi"},
     "wings-codegen": {"wings-ir", "wings-abi"},
-    "wings-compile": {"wings-sema", "wings-codegen", "wings-artifact"},
-    "wings-vm": {"wings-abi", "wings-artifact"},
+    "wings-compiler": {"wings-sema", "wings-codegen", "wings-artifact"},
+    "wings-runtime": {"wings-abi", "wings-artifact"},
     "wings-lsp": {"wings-sema"},
 }
 DIRECTORIES = {name: f"crates/{name}/" for name in GRAPH}
@@ -28,7 +28,7 @@ DIRECTORIES = {name: f"crates/{name}/" for name in GRAPH}
 
 class IncrementalPlanning(unittest.TestCase):
     def plan(self, changes, **options):
-        examples = {"wings-vm": ["beam_failure_counter", "beam_failure_soak", "beam_open_loop"]}
+        examples = {"wings-runtime": ["beam_failure_counter", "beam_failure_soak", "beam_open_loop"]}
         return incremental.make_plan(changes, GRAPH, DIRECTORIES, examples=examples, **options)
 
     def tasks(self, changes):
@@ -36,17 +36,17 @@ class IncrementalPlanning(unittest.TestCase):
 
     def test_frontend_changes_select_transitive_dependents_without_runtime_crate(self):
         plan = self.plan(["crates/wings-source/src/lib.rs"])
-        self.assertEqual(set(plan["packages"]), {"wings-source", "wings-syntax", "wings-sema", "wings-compile", "wings-lsp"})
+        self.assertEqual(set(plan["packages"]), {"wings-source", "wings-syntax", "wings-sema", "wings-compiler", "wings-lsp"})
         self.assertIn("aot-smoke", {task["name"] for task in plan["tasks"]})
 
     def test_runtime_and_lsp_changes_stay_within_their_dependents(self):
-        self.assertEqual(self.plan(["crates/wings-vm/src/scheduler/run.rs"])["packages"], ["wings-vm"])
+        self.assertEqual(self.plan(["crates/wings-runtime/src/scheduler/run.rs"])["packages"], ["wings-runtime"])
         self.assertEqual(self.plan(["crates/wings-lsp/src/lib.rs"])["packages"], ["wings-lsp"])
         self.assertNotIn("aot-smoke", self.tasks(["crates/wings-lsp/src/lib.rs"]))
 
     def test_abi_changes_cover_compiler_runtime_and_artifacts(self):
         self.assertEqual(set(self.plan(["crates/wings-abi/src/lib.rs"])["packages"]),
-                         {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compile", "wings-vm"})
+                         {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compiler", "wings-runtime"})
 
     def test_docs_python_and_no_changes_do_not_trigger_release_or_performance(self):
         self.assertEqual(self.tasks(["docs/benchmarks/method.md"]), {"python", "site"})
@@ -106,7 +106,7 @@ class IncrementalPlanning(unittest.TestCase):
             self.assertIn("--target-dir", smoke["commands"][0])
             self.assertIn("wings_runtime", smoke["commands"][0])
             self.assertIn("examples/", smoke["inputs"])
-        lint = next(task for task in self.plan(["crates/wings-vm/src/lib.rs"])["tasks"] if task["name"] == "lint")
+        lint = next(task for task in self.plan(["crates/wings-runtime/src/lib.rs"])["tasks"] if task["name"] == "lint")
         self.assertIn("crates/wings-abi/", lint["inputs"])
         self.assertNotIn("crates/wings-source/", lint["inputs"])
 
@@ -123,9 +123,9 @@ class IncrementalPlanning(unittest.TestCase):
             self.assertNotIn("push:", header)
 
     def test_runtime_tests_use_core_harnesses_without_starting_every_example(self):
-        tests = next(task for task in self.plan(["crates/wings-vm/src/lib.rs"])["tasks"] if task["name"] == "rust-tests")
+        tests = next(task for task in self.plan(["crates/wings-runtime/src/lib.rs"])["tasks"] if task["name"] == "rust-tests")
         self.assertEqual(tests["targets"], ["--lib", "--bins", "--tests"])
-        tests = next(task for task in self.plan(["crates/wings-vm/examples/beam_open_loop.rs"])["tasks"] if task["name"] == "rust-tests")
+        tests = next(task for task in self.plan(["crates/wings-runtime/examples/beam_open_loop.rs"])["tasks"] if task["name"] == "rust-tests")
         self.assertEqual(tests["targets"][-2:], ["--example", "beam_open_loop"])
 
     def test_nested_example_support_files_never_select_a_nonexistent_target(self):
@@ -134,16 +134,16 @@ class IncrementalPlanning(unittest.TestCase):
         # Nested files select the owning package's real targets instead of a
         # stem-derived name that cargo would reject.
         names = incremental.example_targets(
-            ["crates/wings-vm/examples/support/failure_counter.rs"], DIRECTORIES,
-            {"wings-vm": ["beam_failure_counter", "beam_failure_soak"]})
+            ["crates/wings-runtime/examples/support/failure_counter.rs"], DIRECTORIES,
+            {"wings-runtime": ["beam_failure_counter", "beam_failure_soak"]})
         self.assertEqual(names, ["beam_failure_counter", "beam_failure_soak"])
-        tests = next(task for task in self.plan(["crates/wings-vm/examples/support/failure_counter.rs"])["tasks"] if task["name"] == "rust-tests")
+        tests = next(task for task in self.plan(["crates/wings-runtime/examples/support/failure_counter.rs"])["tasks"] if task["name"] == "rust-tests")
         self.assertNotIn("failure_counter", tests["targets"])
 
     def test_root_lint_and_format_configs_are_global_cache_inputs(self):
         for config in ("rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml"):
             self.assertIn(config, incremental.GLOBAL_INPUTS)
-        plan = self.plan(["crates/wings-vm/src/lib.rs"])
+        plan = self.plan(["crates/wings-runtime/src/lib.rs"])
         for task in plan["tasks"]:
             self.assertIn("rustfmt.toml", task["inputs"])
             self.assertIn("clippy.toml", task["inputs"])

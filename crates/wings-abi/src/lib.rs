@@ -426,7 +426,7 @@ pub fn host_target() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("linux", "x86_64") if cfg!(target_env = "gnu") => Ok("x86_64-unknown-linux-gnu"),
-        _ => Err("scalar AOT requires macOS AArch64 or Linux x86-64".into()),
+        _ => Err("native compilation requires macOS AArch64 or Linux x86-64".into()),
     }
 }
 

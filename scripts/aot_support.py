@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PROFILE = os.environ.get("WINGS_PROFILE", "debug")
 TARGET = Path(os.environ.get("WINGS_TARGET_DIR", ROOT / "target"))
 COMPILER = TARGET / PROFILE / "wings"
-VM = TARGET / PROFILE / "wings-vm"
+RUNTIME = TARGET / PROFILE / "wings-runtime"
 
 # Opt-in bounded native sampling of processes that already exceeded a deadline.
 TIMEOUT_SAMPLE = os.environ.get("WINGS_TIMEOUT_SAMPLE") == "1"
@@ -97,7 +97,7 @@ def command(arguments, text="", expected=0, timeout=30, *, cwd=ROOT):
 
 def invoke(directory, messages, expected=0):
     text = "".join(json.dumps(message) + "\n" for message in messages)
-    return command([VM, "run", "--trusted", directory], text, expected)
+    return command([RUNTIME, "run", "--trusted", directory], text, expected)
 
 
 def cargo_example(package, name, *arguments):
@@ -111,7 +111,7 @@ def cargo_example(package, name, *arguments):
 
 
 def example(name, *arguments):
-    return cargo_example("wings-vm", name, "--trusted", *arguments)
+    return cargo_example("wings-runtime", name, "--trusted", *arguments)
 
 
 def message(name, *arguments):

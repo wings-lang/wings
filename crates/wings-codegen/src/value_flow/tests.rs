@@ -334,7 +334,7 @@ fn escaping_records_survive_reply_and_delivery() {
 }
 
 #[test]
-fn literal_reads_fold_exact_ranges_and_leave_faults_to_the_vm() {
+fn literal_reads_fold_exact_ranges_and_leave_faults_to_the_runtime() {
     let mut body = Function {
         instructions: vec![
             inst(

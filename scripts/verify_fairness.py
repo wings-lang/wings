@@ -290,7 +290,7 @@ def verify(artifact, compare_beam, output):
         code, result = invoke([*commands[0][1][:2], artifact / "missing", *suffix], b"")
         require(code == 2 and result == {"version": 7, "status": "invalid"}, "invalid observed config")
     for budget, expected in ((100, 1), (10000000, 0)):
-        result = aot.command([aot.VM, "run", "--trusted", artifact, "--heap-records", 4, "--max-steps", budget],
+        result = aot.command([aot.RUNTIME, "run", "--trusted", artifact, "--heap-records", 4, "--max-steps", budget],
                              '{"message":"cpu","args":[1,2,0,0]}\n', expected=expected)
         require("budget" in result.stderr if expected else json.loads(result.stdout) == {"reply": 1000000}, "CPU budget bypass/value")
     code, observed = invoke([aot.TARGET / aot.PROFILE / "examples/observed_yield", "--trusted", artifact], b"")
