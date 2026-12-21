@@ -407,9 +407,18 @@ fn last_owner_drop_refunds_accounted_child_metadata_along_parent_path() {
     assert_eq!(runtime.used().bytes, bootstrap);
 }
 
+fn sample_count(default: u64) -> u64 {
+    std::env::var("WINGS_RELIABILITY_SAMPLES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
 #[test]
 fn differential_quota_sequences_match_model_in_both_reconciliation_modes() {
-    for seed in 1u64..=40 {
+    let samples = sample_count(40);
+    for seed in 1u64..=samples {
         let ops = generate_ops(seed, 80);
         replay_sequence(&ops, Mode::StepDrain, seed);
         replay_sequence(&ops, Mode::Continuous, seed);

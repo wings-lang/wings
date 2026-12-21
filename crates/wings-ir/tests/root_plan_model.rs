@@ -762,9 +762,18 @@ fn checker_detects_dropped_swapped_stale_and_duplicate_roots() {
     );
 }
 
+fn sample_count(default: u64) -> u64 {
+    std::env::var("WINGS_RELIABILITY_SAMPLES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
 #[test]
 fn differential_generated_control_flow_functions_match_reference_model() {
-    for seed in 1u64..=200 {
+    let samples = sample_count(200);
+    for seed in 1u64..=samples {
         let case = generator::generate_function(seed);
         let expected = reference_root_plan(&case.function);
         let actual = case.function.root_plan();

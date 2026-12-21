@@ -364,9 +364,18 @@ impl Rng {
     }
 }
 
+fn sample_count(default: u64) -> u64 {
+    std::env::var("WINGS_RELIABILITY_SAMPLES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
 #[test]
 fn differential_sra_rewrites_preserve_reachability_and_budgets() {
-    for seed in 1u64..=120 {
+    let samples = sample_count(120);
+    for seed in 1u64..=samples {
         let mut rng = Rng::new(seed);
         let mut instructions = Vec::new();
         let mut strs = Vec::new();
