@@ -41,6 +41,7 @@ pub(super) struct WorkerRunQueue {
     pub(super) active: AtomicU32,
     request_slot: AtomicPtr<SharedMailboxInner>,
     priority_streak: UnsafeCell<u8>,
+    previous_slow: AtomicBool,
     completed_messages: CachePadded<AtomicU64>,
     failed_messages: AtomicU64,
     pub(super) steal_threshold: usize,
@@ -78,6 +79,7 @@ impl WorkerRunQueue {
             active: AtomicU32::new(0),
             request_slot: AtomicPtr::new(std::ptr::null_mut()),
             priority_streak: UnsafeCell::new(0),
+            previous_slow: AtomicBool::new(false),
             completed_messages: CachePadded(AtomicU64::new(0)),
             failed_messages: AtomicU64::new(0),
             steal_threshold,
@@ -396,6 +398,15 @@ impl WorkerRunQueue {
         if self.ordinary_len(Ordering::Acquire) < self.steal_threshold {
             return 0;
         }
+        self.take_ordinary_batch(out, ready_mask, bit)
+    }
+
+    fn take_ordinary_batch(
+        &self,
+        out: &mut [Option<SharedMailbox>; MAX_STEAL_BATCH],
+        ready_mask: &AtomicU32,
+        bit: u32,
+    ) -> usize {
         let active = self.active.load(Ordering::Acquire);
         let mut stolen = 0;
         // Always steal `fast_slot` first (lock-free, oldest waiting actor).

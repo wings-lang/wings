@@ -10,7 +10,7 @@
 //! delay) sample one event in N without thread-local state, which is costly on
 //! some platforms; rare ones (asks, GC) record every event.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -153,41 +153,25 @@ pub const SLICE_SAMPLE_EVERY: u32 = 64;
 /// timestamps its idle-to-runnable transition.
 pub const SCHEDULE_SAMPLE_EVERY: usize = 16;
 
-/// One counter per worker, padded so workers never share a cache line.
-#[repr(align(64))]
-struct WorkerTick(AtomicU32);
+#[derive(Default)]
+pub(crate) struct SliceSampler(u32);
+
+impl SliceSampler {
+    #[inline]
+    pub(crate) fn sample(&mut self) -> bool {
+        self.0 = self.0.wrapping_add(1);
+        self.0 & (SLICE_SAMPLE_EVERY - 1) == 0
+    }
+}
 
 /// The scheduler's sampled latency histograms.
+#[derive(Default)]
 pub struct SchedulerLatency {
     /// A worker running one actor's handler: one fast-path message, or one
     /// preemption slice of a longer handler.
     pub execution_slice: Histogram,
     /// An actor going from idle to runnable until a worker claims it.
     pub schedule_delay: Histogram,
-    slice_ticks: Box<[WorkerTick]>,
-}
-
-impl SchedulerLatency {
-    pub fn new(workers: usize) -> Self {
-        Self {
-            execution_slice: Histogram::default(),
-            schedule_delay: Histogram::default(),
-            slice_ticks: (0..workers)
-                .map(|_| WorkerTick(AtomicU32::new(0)))
-                .collect(),
-        }
-    }
-
-    /// True for one in `SLICE_SAMPLE_EVERY` calls from `worker`. Each worker
-    /// owns its counter, so a plain load and store is enough.
-    #[inline]
-    pub fn sample_slice(&self, worker: usize) -> bool {
-        // `worker` is below the worker count the scheduler was built with.
-        let tick = &self.slice_ticks[worker].0;
-        let next = tick.load(Ordering::Relaxed).wrapping_add(1);
-        tick.store(next, Ordering::Relaxed);
-        next & (SLICE_SAMPLE_EVERY - 1) == 0
-    }
 }
 
 /// Duration of garbage collections, across every scheduler in the process
@@ -266,9 +250,8 @@ mod tests {
 
     #[test]
     fn slice_sampling_is_one_in_n_per_worker() {
-        let latency = SchedulerLatency::new(2);
-        for worker in 0..2 {
-            let hits = (0..1024).filter(|_| latency.sample_slice(worker)).count();
+        for mut sampler in [SliceSampler::default(), SliceSampler(u32::MAX - 15)] {
+            let hits = (0..1024).filter(|_| sampler.sample()).count();
             assert_eq!(hits, 1024 / SLICE_SAMPLE_EVERY as usize);
         }
     }

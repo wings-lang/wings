@@ -98,13 +98,14 @@ fn start(
             route_messages,
             listen,
             inbound_max_sockets,
+            io_workers,
             host_io,
             journal_dir,
         } => {
             serve(
                 &account,
                 application,
-                *workers,
+                usize::from(*workers),
                 *max_spin,
                 *max_steps,
                 *heap_records,
@@ -116,6 +117,7 @@ fn start(
                 *route_messages,
                 *listen,
                 *inbound_max_sockets,
+                usize::from(*io_workers),
                 host_io,
                 journal_dir.as_deref().map(Path::new),
                 extensions,
@@ -142,6 +144,7 @@ fn serve(
     route_messages: Option<usize>,
     listen: Option<cli_args::Network>,
     inbound_max_sockets: usize,
+    io_workers: usize,
     host_io: &[String],
     journal_dir: Option<&Path>,
     extensions: &Extensions,
@@ -206,6 +209,7 @@ fn serve(
         capacity: actors,
         requests,
         inbound_max_sockets,
+        io_workers,
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];

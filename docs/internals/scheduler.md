@@ -12,6 +12,8 @@ Ordinary sends prefer the previous worker, including after a steal. If it is bac
 
 External requests without an origin worker prefer an awake idle worker. A busy peer can check a request hint between batches and take just the waiting actor, even below the ordinary stealing threshold. The hint does not transfer ownership: only one worker can take the slot. Compare [throughput and heartbeat latency](../benchmarks/profiling.md) when choosing a worker count.
 
+With more than four workers, two consecutive execution samples of at least 4 µs on one worker allow it to transfer a batch to an idle parked peer if 4–63 ordinary actors are waiting. The scheduler reuses the one-in-64 slice sample. A single slow sample or a deep mailbox alone cannot trigger it.
+
 ## Batch size
 
 With no sibling ready, a batch handles up to 64 messages. With siblings, ordinary fast batches normally handle up to five. After a one-way message, the batch can extend to eight if at least 64 messages remain, at least eight actors are ready locally and the local request slot is empty. Short claims still alternate 1-for-1 with suspended tasks. The scheduler reserves storage for 32 queue gauge shards, aligned to 128 B on Apple Silicon and 64 B elsewhere.

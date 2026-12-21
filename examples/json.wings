@@ -23,6 +23,14 @@ actor JsonDocuments {
       -2
     }
   }
+  on flag(key: str) -> bool {
+    let value = doc.get(key) else { return true }
+    value.as_bool() ?? true
+  }
+  on real(key: str) -> float {
+    let value = doc.get(key) else { return -2.0 }
+    value.as_float() ?? -1.0
+  }
   on set_field(key: str, value: int) -> str {
     doc = doc.set(key, json::int(value))
     doc.render()

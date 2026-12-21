@@ -9,6 +9,36 @@ fn canonicalize(text: &[u8]) -> Result<Vec<u8>, ()> {
 }
 
 #[test]
+fn query_cache_admits_by_scan_cost_and_evicts_the_colder_document() {
+    let text = br#"{"a":0,"b":1,"c":2,"d":3,"e":4,"f":5,"g":6,"long_last_key":7}"#;
+    let account = crate::ResourceAccount::vm(crate::Resources {
+        bytes: 4096,
+        ..Default::default()
+    });
+    let mut cache = json_query::QueryCache::default();
+    let mut work = JsonWork::default();
+    for _ in 0..2 {
+        assert_eq!(
+            cache.lookup(1, text, b"a", &account, &mut work),
+            Some(&b"0"[..])
+        );
+    }
+    assert_eq!(account.used().bytes, 0);
+    for id in [1, 2, 1, 2] {
+        assert_eq!(
+            cache.lookup(id, text, b"long_last_key", &account, &mut work),
+            Some(&b"7"[..])
+        );
+    }
+    let both = account.used().bytes;
+    assert!(both > 0);
+    assert_eq!(cache.lookup(3, text, b"absent", &account, &mut work), None);
+    assert_eq!(account.used().bytes * 2, both);
+    drop(cache);
+    assert_eq!(account.used().bytes, 0);
+}
+
+#[test]
 fn field_index_matches_scan_and_refunds_table() {
     let text = br#"{"a":0,"b":1,"c":2,"d":3,"e":4,"f":5,"g":6,"q\"k":[7,8]}"#;
     let account = crate::ResourceAccount::vm(crate::Resources {

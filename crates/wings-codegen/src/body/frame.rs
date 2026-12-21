@@ -352,6 +352,25 @@ pub(super) fn try_finalize_inline_function(
     Ok(Some((identifier, identifier.frame_hint.unwrap_or(0))))
 }
 
+pub(super) fn declare_body(
+    module: &mut ObjectModule,
+    name: &str,
+    kind: BodyKind,
+    signature: &crate::llvm::Signature,
+) -> Result<FuncId, String> {
+    match kind {
+        BodyKind::InlineLeafHandler {
+            declared_id: Some(id),
+            ..
+        } => return Ok(id),
+        BodyKind::InlineLeafHandler { linkage, .. } => {
+            module.declare_function(name, linkage, signature)
+        }
+        _ => module.declare_function(&format!("{name}_body"), Linkage::Local, signature),
+    }
+    .map_err(|error| error.to_string())
+}
+
 pub(super) fn configure_body_signature(
     signature: &mut crate::llvm::Signature,
     kind: BodyKind,

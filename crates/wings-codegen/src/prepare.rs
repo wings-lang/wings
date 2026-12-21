@@ -14,6 +14,7 @@ pub(super) struct PreparedActor {
 pub(super) struct PreparedBody {
     pub function: Function,
     pub analysis: RecordAnalysis,
+    pub json: json_scalar::JsonScalars,
     pub plan: wings_ir::RootPlan,
     pub reuse_donors: Vec<Option<usize>>,
     pub uses_heap: bool,
@@ -22,10 +23,17 @@ pub(super) struct PreparedBody {
 }
 
 impl PreparedBody {
-    fn new(function: Function, procedure: bool, borrowed_parameters: &Arc<[u64]>) -> Self {
+    fn new(
+        function: Function,
+        procedure: bool,
+        borrowed_parameters: &Arc<[u64]>,
+        records: &[wings_abi::RecordSchema],
+    ) -> Self {
         let mut analysis = RecordAnalysis::analyze(&function);
-        let plan = analysis.plan_for_body(&function, procedure);
-        let reuse_donors = analysis.compute_reuse_donors(&function, &plan);
+        let mut plan = analysis.plan_for_body(&function, procedure);
+        let mut reuse_donors = analysis.compute_reuse_donors(&function, &plan);
+        let json = json_scalar::JsonScalars::analyze(&function, records);
+        json.prune(&mut plan, &mut reuse_donors);
         let uses_heap = function
             .instructions
             .iter()
@@ -40,6 +48,7 @@ impl PreparedBody {
         Self {
             function,
             analysis,
+            json,
             plan,
             reuse_donors,
             uses_heap,
@@ -99,17 +108,19 @@ impl PreparedActor {
             callee_order,
             borrowed,
         } = value_flow::CallPlan::new(&procedures);
-        let initializer = PreparedBody::new(initializer, false, &borrowed);
+        let prepare =
+            |body, procedure| PreparedBody::new(body, procedure, &borrowed, &program.records);
+        let initializer = prepare(initializer, false);
         let handlers = handlers
             .into_iter()
-            .map(|body| PreparedBody::new(body, false, &borrowed))
+            .map(|body| prepare(body, false))
             .collect();
         let procedures = procedures
             .into_iter()
             .map(|procedure| {
                 (
                     procedure.parameters.len(),
-                    PreparedBody::new(procedure.function, true, &borrowed),
+                    prepare(procedure.function, true),
                 )
             })
             .collect();

@@ -16,7 +16,13 @@ Prefetch reserves storage only when there is a backlog. If any account rejects t
 
 Producers track tail retries separately from waits for chunk installation. Only the latter can yield the thread. On Apple Silicon, the spin count varies with the tail position and is capped at 2,048 hints. The producer reloads the tail after spinning before retrying.
 
+For one-way `send` with up to four scalars, the fast path validates the arguments and reserves quota before claiming a slot. It writes the envelope inline. Larger argument lists allocate their storage before claiming a slot so allocation failure cannot leave a gap in the FIFO. A failed slot reservation refunds the charge at every level.
+
+`send_batch` reserves a contiguous prefix in one chunk, refunds unused quota and publishes from last to first. The consumer cannot pass the first entry until the whole prefix is ready. One wake decision covers the prefix. See [Rust delivery semantics](../applications/rust.md).
+
 ## Idle memory release
+
+Eligible heaps with at most eight slots store one 64-bit header per slot and only the nonzero inline fields of occupied slots. Failure to reserve temporary storage leaves the active heap intact. Compression reduces allocated memory, not reserved quota.
 
 Small managed heaps with no live shadow roots, nonempty buffers or populated maps can keep their slot table, generations and committed state in a compact representation. On wakeup, the VM rebuilds metadata using prepaid quota without rerunning the initializer. Automatic compaction on eviction from the warm set requires at least 1 ms of inactivity. Explicit `trim_idle` can compact immediately.
 

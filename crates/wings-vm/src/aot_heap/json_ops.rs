@@ -8,12 +8,14 @@
 use super::json_codec::{JsonKind, canonicalize, escape_into};
 use super::json_index::JsonWork;
 use super::json_query::{
-    FieldIndex, array_from, array_item, array_push, as_bool, as_float, as_int, decode_string,
-    entry_count, keys, object_get, object_set, render_float, render_int,
+    array_from, array_item, array_push, as_bool, as_float, as_int, decode_string, entry_count,
+    keys, object_get, object_set, render_float, render_int,
 };
 use super::ops::{heap_mut, heap_ref};
 use super::strings::allocate_short_string;
 use super::*;
+
+mod scalar;
 
 const MAX_WALK_ITEMS: usize = 4096;
 
@@ -294,6 +296,49 @@ pub(super) unsafe fn pack_object(
     unsafe { super::strings::commit_string(context, buffer, chars) }
 }
 
+unsafe fn lookup<'a>(
+    context: &mut ScalarContext,
+    id: u64,
+    document: &'a [u8],
+    key: &[u8],
+) -> Result<Option<&'a [u8]>, u32> {
+    if document.len() < 256 || document.first() != Some(&b'{') {
+        return unsafe { with_work(context, |work| object_get(document, key, work)) };
+    }
+    let pointer = context.heap_data.cast::<AotHeap>();
+    let heap = unsafe { heap_mut(pointer) };
+    let account = heap.account().clone();
+    let mut cache = heap.ensure_cold().query.take().unwrap_or_default();
+    let result = unsafe {
+        with_work(context, |work| {
+            cache.lookup(id, document, key, &account, work)
+        })
+    }?;
+    unsafe { heap_mut(pointer) }.ensure_cold().query = Some(cache);
+    Ok(result)
+}
+
+pub(super) unsafe fn scalar_call(
+    context: &mut ScalarContext,
+    argument: u64,
+    output: *mut u64,
+) -> u32 {
+    if argument == 0 || argument != output as usize as u64 {
+        return STATUS_INVALID_ROOT;
+    }
+    let scratch = output.cast::<[i64; 3]>();
+    match unsafe { scalar::convert(context, *scratch) } {
+        Ok((flags, value)) => {
+            unsafe {
+                *output.add(1) = value;
+                *output = flags;
+            }
+            wings_abi::STATUS_OK
+        }
+        Err(status) => status,
+    }
+}
+
 pub(super) unsafe fn json_call(
     context: &mut ScalarContext,
     operation: u32,
@@ -356,33 +401,7 @@ pub(super) unsafe fn json_call(
         HEAP_JSON_GET => {
             let key = unsafe { snapshot(context, arguments[2]) }?;
             let document = unsafe { snapshot(context, arguments[1]) }?;
-            let found = if document.len() >= 256 && document.first() == Some(&b'{') {
-                let pointer = context.heap_data.cast::<AotHeap>();
-                let heap = unsafe { heap_mut(pointer) };
-                let account = heap.account().clone();
-                let mut cache = heap.ensure_cold().query.take().unwrap_or_default();
-                let id = arguments[1] as u64;
-                let result = unsafe {
-                    with_work(context, |work| {
-                        if cache.object != id {
-                            cache.object = id;
-                            cache.attempted = false;
-                            cache.fields = None;
-                        } else if !cache.attempted {
-                            cache.attempted = true;
-                            cache.fields = FieldIndex::build(&document, &account, work);
-                        }
-                        match &cache.fields {
-                            Some(fields) => fields.get(&document, &key, work),
-                            None => object_get(&document, &key, work),
-                        }
-                    })
-                }?;
-                unsafe { heap_mut(pointer) }.ensure_cold().query = Some(cache);
-                result
-            } else {
-                unsafe { with_work(context, |work| object_get(&document, &key, work)) }?
-            };
+            let found = unsafe { lookup(context, arguments[1] as u64, &document, &key) }?;
             let payload = found.map(OptPayload::Text);
             unsafe { write_opt(context, arguments[0], payload) }
         }

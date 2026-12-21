@@ -25,6 +25,7 @@ order: 5
 
 - `burst`（默认）逐个向分配的 Actor 集中投递；`round-robin` 在每个生产线程分配到的 Actor 之间轮转投递。
 - `shared` 将每个 Actor 的消息分给多个生产线程。设 `ACTORS=1` 可单独观察同一邮箱的争用。
+- `batched` 按相同比例分配消息，每次最多发送 8 行，只重试未接收的后缀。请在单 Actor 下与 `shared` 对比；多个 Actor 时遍历顺序不同。
 - `mixed` 在轮转投递期间向独立 Actor 同步请求 `get`，两次请求的发起时间至少相隔 50 µs。`heartbeat_p99_ns` 合并各轮样本计算，排空阶段不再发起请求，无样本时为 `null`。它用于观察争用，不能替代配对公平性基准。
 
 `send_per_second_median` 计时到生产线程结束，`messages_per_second_median` 则包含排空队列和等待最后一批回复的时间。两者的差距反映发送结束后剩余的工作量。`migrations_median` 统计所有计数器 Actor 更换 worker 的总次数，包含最后一批读取，不包含心跳 Actor。各字段分别取多次运行的中位数。

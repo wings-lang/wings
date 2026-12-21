@@ -568,6 +568,58 @@ fn counters_hold_far_more_than_the_old_packed_ceilings() {
 }
 
 #[test]
+fn packed_admission_checks_field_widths_and_rolls_back_each_level() {
+    let limit = Resources {
+        bytes: 1 << 20,
+        messages: 1024,
+        requests: 128,
+        ..Resources::default()
+    };
+    let vm = ResourceAccount::vm(limit);
+    let tenant = vm.tenant(limit).unwrap();
+    let process = tenant.process(limit).unwrap();
+    let accounts = [&process, &tenant, &vm];
+    for (bytes, messages) in [(BYTES_FIELD_MAX + 1, 1), (64, MESSAGES_FIELD_MAX + 1)] {
+        assert_eq!(
+            process.reserve_packed_status(bytes, messages, 1),
+            Err(ResourceLevel::Process)
+        );
+        assert_eq!(
+            accounts.map(ResourceAccount::used),
+            [Resources::default(); 3]
+        );
+    }
+    for target in accounts {
+        for fill in [
+            Resources {
+                bytes: limit.bytes,
+                ..Resources::default()
+            },
+            Resources {
+                messages: limit.messages,
+                ..Resources::default()
+            },
+            Resources {
+                requests: limit.requests,
+                ..Resources::default()
+            },
+        ] {
+            let held = target.reserve(fill).unwrap();
+            let full = accounts.map(ResourceAccount::used);
+            assert_eq!(process.reserve_packed_status(64, 1, 1), Err(target.level()));
+            assert_eq!(accounts.map(ResourceAccount::used), full);
+            drop(held);
+            process.reserve_packed_status(64, 1, 1).unwrap();
+            process.refund_packed_all(64, 1, 1);
+            assert_eq!(
+                accounts.map(ResourceAccount::used),
+                [Resources::default(); 3]
+            );
+        }
+    }
+}
+
+#[test]
 fn request_limits_are_exact_per_level_and_refund_after_rejection() {
     let limit = |requests| Resources {
         bytes: 1 << 20,
