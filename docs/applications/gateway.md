@@ -8,7 +8,7 @@ The [example gateway](https://github.com/wings-lang/wings-examples/blob/main/exa
 
 ## Run the checks first
 
-Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`.
 
 ```sh
 mkdir -p target

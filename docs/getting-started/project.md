@@ -4,7 +4,7 @@ order: 4
 
 # Create a project
 
-Use the [source build](install.md) with `wings` and `wings-runtime` in the same directory. The basic app and library templates ship inside `wings`; initialization needs no network access. Use a new or empty directory. `wings init .` uses the current directory.
+[Install](install.md) matching versions of `wings` and `wings-runtime` in the same directory. The basic app and library templates ship inside `wings`; initialization needs no network access. Use a new or empty directory. `wings init .` uses the current directory.
 
 ## Create an app and a library
 

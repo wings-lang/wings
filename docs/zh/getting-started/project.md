@@ -4,7 +4,7 @@ order: 4
 
 # 创建多文件工程
 
-使用[源码版工具链](install.md)，将 `wings` 和 `wings-runtime` 放在同一目录。基础应用和库模板内嵌在 `wings` 中，初始化不需要联网。目标目录必须为空或尚不存在。`wings init .` 使用当前目录。
+将同版本的 `wings` 和 `wings-runtime` [安装](install.md)在同一目录。基础应用和库模板内嵌在 `wings` 中，初始化不需要联网。目标目录必须为空或尚不存在。`wings init .` 使用当前目录。
 
 ## 创建应用和库
 

@@ -15,12 +15,22 @@ rustc --version
 llvm-config --version
 ```
 
-## Build the source tree
-
-The tutorials use examples and features from the source tree. Run the following commands in one terminal and keep the repository root as the working directory.
+## Install from crates.io
 
 ```sh
-git clone https://github.com/wings-lang/wings.git
+cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+wings --version
+wings-runtime --help
+```
+
+`wings-compiler` installs `wings`. Both `wings run` and `wings test` launch `wings-runtime` from the same directory. Keep the versions in sync and recompile native modules after upgrading. You can omit `wings-lsp` if you do not need editor support. The [project templates](project.md) are built into `wings`.
+
+## Build from source
+
+Clone the release tag for the repository examples. To work on the current development version, omit `--branch v0.0.6`. The [standalone executable](../applications/build.md) command `wings build-exe` also needs the matching runtime archive, which `cargo install` does not install.
+
+```sh
+git clone --branch v0.0.6 https://github.com/wings-lang/wings.git
 cd wings
 cargo build --locked -p wings-compiler -p wings-runtime -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"
@@ -28,8 +38,6 @@ wings --version
 wings-runtime --help
 ```
 
-The `wings-compiler` package builds the `wings` command. Both `wings run` and `wings test` launch `wings-runtime` from the same directory. Build them together and rebuild native modules after upgrading. Use this source build for the [project templates](project.md).
-
 ## Earlier releases
 
-Release `0.0.4` uses different package names and predates the unified CLI. See [release history](../contributing/releases.md) for the original install commands. Do not mix those binaries with the source build.
+Release `0.0.4` uses different package names and predates the unified CLI. See [release history](../contributing/releases.md) for the original install commands. Do not mix those binaries with `0.0.6`.

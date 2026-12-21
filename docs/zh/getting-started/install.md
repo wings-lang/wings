@@ -15,12 +15,22 @@ rustc --version
 llvm-config --version
 ```
 
-## 构建源码版
-
-教程使用仓库中的示例和源码版功能。在同一终端执行以下命令，后续操作均以仓库根目录为工作目录。
+## 从 crates.io 安装
 
 ```sh
-git clone https://github.com/wings-lang/wings.git
+cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+wings --version
+wings-runtime --help
+```
+
+`wings-compiler` 安装 `wings` 命令。`wings run` 和 `wings test` 都会启动同目录下的 `wings-runtime`。请保持两者版本一致，升级后重新编译原生模块。不需要编辑器支持时可以省略 `wings-lsp`。`wings` 已内置[工程模板](project.md)。
+
+## 构建源码版
+
+要运行仓库中的示例，可克隆对应版本的源码。参与开发时可省略 `--branch v0.0.6`，使用当前开发版。构建[单文件可执行程序](../applications/build.md)的命令 `wings build-exe` 还需要配套的运行时静态库，`cargo install` 不会安装这个文件。
+
+```sh
+git clone --branch v0.0.6 https://github.com/wings-lang/wings.git
 cd wings
 cargo build --locked -p wings-compiler -p wings-runtime -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"
@@ -28,8 +38,6 @@ wings --version
 wings-runtime --help
 ```
 
-Cargo 包 `wings-compiler` 生成 `wings` 命令。`wings run` 和 `wings test` 都会启动同目录下的 `wings-runtime`。请一起构建这两个工具，升级后重新编译原生模块。使用[工程模板](project.md)请构建源码版。
-
 ## 早期发布版
 
-发布版 `0.0.4` 使用不同的包名，尚无统一 CLI。原安装命令见[版本记录](../contributing/releases.md)。请勿混用发布版和源码版工具。
+发布版 `0.0.4` 使用不同的包名，尚无统一 CLI。原安装命令见[版本记录](../contributing/releases.md)。请勿将旧版工具与 `0.0.6` 混用。

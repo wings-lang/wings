@@ -34,19 +34,18 @@
 
 环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM。目录构建直接生成 `program.o`，单文件构建还需宿主机的 C 编译器和链接器。
 
-以下命令使用[源码版](docs/zh/getting-started/install.md)。请将同一次构建生成的 `wings` 和 `wings-runtime` 放在同一目录。发布版 `0.0.4` 尚无统一 CLI。
-
-源码版提供统一命令 `wings`，可离线创建应用或库（`--lib`）。接入本地库或使用 [wings-web](https://github.com/wings-lang/wings-web) 提供的可选 HTTP 模板，见[创建工程](docs/zh/getting-started/project.md)。
+从 crates.io [安装工具链](docs/zh/getting-started/install.md)。`wings-compiler` 包提供 `wings` 命令，请将它和同版本的 `wings-runtime` 放在同一目录。
 
 ```sh
-cargo build --locked -p wings-compiler -p wings-runtime --bins
-target/debug/wings init demo
-target/debug/wings check demo
-target/debug/wings test examples/stdlib-tests.wings
-target/debug/wings fmt --check examples/stdlib-tests.wings
-target/debug/wings api
-echo '{"message":"inc","args":[3]}' | target/debug/wings run demo
+cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+wings init demo
+wings check demo
+echo '{"message":"inc","args":[3]}' | wings run demo
 ```
+
+预期回复为 `{"reply":3}`。应用和库（`--lib`）模板都能离线使用。如何接入本地依赖、运行测试、格式化代码或使用 [wings-web](https://github.com/wings-lang/wings-web) 的可选 HTTP 模板，见[创建工程](docs/zh/getting-started/project.md)。
+
+以下示例请在[源码仓库](docs/zh/getting-started/install.md)根目录执行。
 
 ### 1. 检查与单 Actor 运行
 

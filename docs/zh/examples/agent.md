@@ -10,7 +10,7 @@ order: 6
 
 ## 从源码运行
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-runtime` 加入每个终端的 `PATH`。在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。首次构建时产物目录必须不存在。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先[安装](../getting-started/install.md)配套的 `wings` 和 `wings-runtime`，并将它们加入每个终端的 `PATH`。在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。首次构建时产物目录必须不存在。
 
 ```sh
 mkdir -p target

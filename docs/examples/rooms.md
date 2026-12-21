@@ -10,7 +10,7 @@ For authenticated access, request logs and concurrent tests, see [gateway deploy
 
 ## Run from source
 
-Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`. The published `0.0.4` CLI lacks [HTTP routing](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`. Version `0.0.6` supports [HTTP routing by ID](../applications/serve.md). The bundle directory must not exist on the first build. Reuse it when restarting the service.
 
 ```sh
 mkdir -p target
