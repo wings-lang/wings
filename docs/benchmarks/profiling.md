@@ -6,7 +6,7 @@ order: 5
 
 ## Wings read and write microbenchmarks
 
-Two persistent release VMs on a shared Apple M3 Pro received identical requests over stdio. The baseline is Wings without the Map lookup and traversal changes, JSON access optimizations, or fusion of consecutive joins and appends. Times include stdio and dispatch, in microseconds per request.
+Two long-running release builds of Wings Runtime on a shared Apple M3 Pro received identical requests over stdio. The baseline is Wings without the Map lookup and traversal changes, JSON access optimizations, or fusion of consecutive joins and appends. Times include stdio and dispatch, in microseconds per request.
 
 | Operation | Baseline (µs) | Optimized (µs) | Speedup |
 |---|---:|---:|---:|
@@ -17,7 +17,7 @@ Two persistent release VMs on a shared Apple M3 Pro received identical requests 
 | Join eight 256 B buffers | 48.167 | 19.661 | 2.48× |
 | Append eight integers to a JSON array | 110.850 | 40.371 | 2.56× |
 
-The first four cases use 128 entries and perform 128 reads or one full traversal per request. The last two repeat each group 32 times per request. Each VM warmed up for 24 requests per case, followed by 11 pairs of 128 requests in alternating order. Every reply was checked. Each column reports its own median, with speedup computed as baseline time divided by optimized time within each pair.
+The first four cases use 128 entries and perform 128 reads or one full traversal per request. The last two repeat each group 32 times per request. Each runtime warmed up for 24 requests per case, followed by 11 pairs of 128 requests in alternating order. Every reply was checked. Each column reports its own median, with speedup computed as baseline time divided by optimized time within each pair.
 
 ## Throughput modes
 
@@ -44,10 +44,10 @@ Shared Apple M3 Pro, release, four producers, 256 actors, 2,000 `set` messages p
 Send throughput also falls at eight workers. The completion decline cannot be attributed to scheduler locks alone. Five separate single-repetition `--observe-locks` runs gave medians of 3 and 49 contended tail reservations, 0.004 and 0.177 ms of cumulative wait, and 66.9 and 104.9 ms total worker CPU for four and eight workers respectively. With four producers sharing one mailbox and four workers, contention rose to 9,204 reservations and 101.7 ms of wait. Uninstrumented throughput was 15.38 million messages/s. Thread waits can overlap.
 
 ```bash
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
 ```
 
 ## HTTP keep-alive capacity
@@ -94,7 +94,7 @@ The paired workloads do not isolate the cost of many outstanding actor `.ask` re
 
 ## Mixed HTTP+CPU and per-thread sampling
 
-Build `wings` and `wings-vm` in release mode. Keep one `/inc` counter. Use one CPU client and actor for isolation, then keep a larger actor and client count fixed while varying workers. Each client targets `/workers/<id>/cpu` in `examples/mixed-http.wings`.
+Build `wings` and `wings-runtime` in release mode. Keep one `/inc` counter. Use one CPU client and actor for isolation, then keep a larger actor and client count fixed while varying workers. Each client targets `/workers/<id>/cpu` in `examples/mixed-http.wings`.
 
 ```bash
 python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000 --warmup-seconds 2
@@ -110,7 +110,7 @@ In local Apple Silicon release probes (not hard-quota bare-metal acceptance): pu
 
 ## Streaming delivery
 
-`cargo test -p wings-vm --lib slow_readers_isolate -- --nocapture` writes until each slow reader causes backpressure, then checks 128 transfers on a healthy connection. In one local debug run, healthy p99 was 55.6, 55.4, 82.7 and 75.7 µs with 0, 1, 4 and 8 slow readers. Observed backlog peaked at 57,864 B per socket against a 65,536 B limit. Draining eight readers sequentially took 13.8 ms. All nine reconnects succeeded and closing restored socket permits and resource balances. This measures loopback TCP, not end-to-end SSE or WebSocket latency.
+`cargo test -p wings-runtime --lib slow_readers_isolate -- --nocapture` writes until each slow reader causes backpressure, then checks 128 transfers on a healthy connection. In one local debug run, healthy p99 was 55.6, 55.4, 82.7 and 75.7 µs with 0, 1, 4 and 8 slow readers. Observed backlog peaked at 57,864 B per socket against a 65,536 B limit. Draining eight readers sequentially took 13.8 ms. All nine reconnects succeeded and closing restored socket permits and resource balances. This measures loopback TCP, not end-to-end SSE or WebSocket latency.
 
 ```bash
 python3 scripts/verify_ws.py
@@ -120,6 +120,6 @@ python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
   --slow-clients 0 --messages 3 --inbound-max-sockets 10100 --reconnect-rounds 2
 ```
 
-Each shard owns one loopback listener. Budget one descriptor per client and enough [inbound sockets](../applications/limits.md) for all listeners and clients. SSE measures the initial comment separately from complete sequenced events and breaks out RPC dispatch (`rpc_dispatch_*`), first-byte (`first_byte_*`), client drain wall time (`drain_wall_*`), and client read CPU (`client_read_cpu_ms`). It checks missing, duplicate, malformed and reordered messages, reports delayed readers separately, checks disconnects in batches (`--close-batch`), supports multi-round reconnect verification (`--reconnect-rounds`), and can reuse bounded client source ports across shards (`--source-port-base`) to avoid ephemeral-port exhaustion at 50k connections. RSS includes the server's allocator and runtime; the 4 KiB connection reservation is not RSS. A delayed reader need not fill the kernel buffer; the VM slow-reader test separately forces write backpressure and checks autonomous drainage.
+Each shard owns one loopback listener. Budget one descriptor per client and enough [inbound sockets](../applications/limits.md) for all listeners and clients. SSE measures the initial comment separately from complete sequenced events and breaks out RPC dispatch (`rpc_dispatch_*`), first-byte (`first_byte_*`), client drain wall time (`drain_wall_*`), and client read CPU (`client_read_cpu_ms`). It checks missing, duplicate, malformed and reordered messages, reports delayed readers separately, checks disconnects in batches (`--close-batch`), supports multi-round reconnect verification (`--reconnect-rounds`), and can reuse bounded client source ports across shards (`--source-port-base`) to avoid ephemeral-port exhaustion at 50k connections. RSS includes the server's allocator and runtime; the 4 KiB connection reservation is not RSS. A delayed reader need not fill the kernel buffer; the runtime slow-reader test separately forces write backpressure and checks autonomous drainage.
 
 `verify_ws.py` covers split/coalesced frames, close, and reconnect, and accepts `--shards` / `--conns-per-shard` to measure steady-state sharded echo capacity, echo p99, slow-client drain, and reconnect rate over `examples/ws-echo-server.wings` (fixed-handshake echo probe only, not a full RFC 6455 server). On local Apple Silicon, steady-state `io.tcp.listen` RSS deltas measured `~1.73–1.85 KiB/conn` across 1k, 10k, and 50k SSE/WS connections with zero errors and full disconnect cleanup (`after_disconnect_subs == 0` / `after_disconnect_open == 0`).

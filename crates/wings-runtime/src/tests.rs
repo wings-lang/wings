@@ -1,0 +1,473 @@
+//! Runtime unit tests use small trusted Rust ABI entries, not generated native code.
+//! Compiler safepoint coverage and real AOT execution remain in verify_scalar_aot.py.
+use std::sync::{Arc, atomic::Ordering};
+use std::time::Duration;
+
+use wings_abi::{
+    SCALAR_ABI_VERSION, STATUS_BUDGET_EXHAUSTED, STATUS_CANCELLED, STATUS_DIVISION_BY_ZERO,
+    STATUS_INVALID_CONTROL, STATUS_OK, STATUS_OVERFLOW, ScalarContext, ScalarEntry, ScalarOutput,
+    ValueType,
+};
+use wings_artifact::{FORMAT_VERSION, Handler, Manifest};
+
+use crate::module::ModuleData;
+use crate::*;
+
+mod async_io;
+mod batch7_runtime;
+mod bytes_replies;
+mod list_replies;
+mod named_record_replies;
+mod persistent_state;
+mod preemption;
+mod primitives;
+mod request_context;
+mod scheduler;
+mod scheduler_scale;
+mod spawn_and_lists;
+mod stack_boundary;
+mod string_replies;
+mod string_values;
+mod supervisor_declarative;
+
+fn limits(bytes: u64) -> Resources {
+    Resources {
+        bytes,
+        processes: 16,
+        messages: 16,
+        requests: 16,
+    }
+}
+
+fn accounts() -> [ResourceAccount; 3] {
+    let runtime = ResourceAccount::runtime(limits(16 << 20));
+    let tenant = runtime.tenant(limits(16 << 20)).unwrap();
+    let process = tenant.process(limits(8 << 20)).unwrap();
+    [runtime, tenant, process]
+}
+
+unsafe extern "C" fn initialize(
+    _state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    unsafe { (*context).output = ScalarOutput { state: 0, reply: 0 } };
+    STATUS_OK
+}
+
+// Keep all failure paths non-panicking: unwinding across ScalarEntry is forbidden.
+unsafe fn checkpoint(context: *mut ScalarContext) -> u32 {
+    let context = unsafe { &mut *context };
+    loop {
+        let flags = unsafe { &*context.control }.load(Ordering::SeqCst);
+        if (flags & wings_abi::CONTROL_CANCELLED) != 0 {
+            return STATUS_CANCELLED;
+        }
+        if context.remaining_steps == 0 {
+            return STATUS_BUDGET_EXHAUSTED;
+        }
+        if context.slice_remaining == 0 || (flags & wings_abi::CONTROL_YIELD_REQUESTED) != 0 {
+            let Some(slow_path) = context.slow_path else {
+                return STATUS_INVALID_CONTROL;
+            };
+            let status = unsafe { slow_path(context) };
+            if status != STATUS_OK {
+                return status;
+            }
+            continue;
+        }
+        context.remaining_steps -= 1;
+        context.slice_remaining -= 1;
+        return STATUS_OK;
+    }
+}
+
+unsafe extern "C" fn increment(
+    state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    for _ in 0..4 {
+        let status = unsafe { checkpoint(context) };
+        if status != STATUS_OK {
+            return status;
+        }
+    }
+    let Some(next) = state.checked_add(unsafe { *args }) else {
+        return STATUS_OVERFLOW;
+    };
+    unsafe {
+        (*context).output = ScalarOutput {
+            state: next,
+            reply: next,
+        }
+    };
+    STATUS_OK
+}
+
+unsafe extern "C" fn add(
+    state: i64,
+    a0: i64,
+    a1: i64,
+    a2: i64,
+    args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let status = unsafe { increment(state, a0, a1, a2, args, context) };
+    if status == STATUS_OK {
+        unsafe { ((*context).output).reply = 0 };
+    }
+    status
+}
+
+unsafe extern "C" fn get(
+    state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let status = unsafe { checkpoint(context) };
+    if status == STATUS_OK {
+        unsafe {
+            (*context).output = ScalarOutput {
+                state,
+                reply: state,
+            }
+        };
+    }
+    status
+}
+
+unsafe extern "C" fn unit(
+    state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let status = unsafe { checkpoint(context) };
+    if status == STATUS_OK {
+        unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
+    }
+    status
+}
+
+unsafe extern "C" fn fail(
+    _state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    // Even candidate output from a failed trusted entry must not be committed.
+    unsafe {
+        (*context).output = ScalarOutput {
+            state: 99,
+            reply: 99,
+        }
+    };
+    STATUS_DIVISION_BY_ZERO
+}
+
+unsafe extern "C" fn invalid_output(
+    _state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _args: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    unsafe { (*context).output = ScalarOutput { state: 2, reply: 2 } };
+    STATUS_OK
+}
+
+pub(crate) unsafe extern "C" fn list_reply(
+    state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _arguments: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    unsafe {
+        let Some(heap_call) = (*context).heap_call else {
+            return STATUS_INVALID_CONTROL;
+        };
+        let mut encoded = 0;
+        let status = heap_call(context, wings_abi::HEAP_EMPTY_INTS, 0, &mut encoded);
+        if status != STATUS_OK {
+            return status;
+        }
+        (*context).output = ScalarOutput {
+            state,
+            reply: encoded as i64,
+        };
+    }
+    STATUS_OK
+}
+
+pub(crate) unsafe extern "C" fn list_completion(
+    _state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    arguments: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    unsafe {
+        let Some(heap_call) = (*context).heap_call else {
+            return STATUS_INVALID_CONTROL;
+        };
+        let mut empty = 0;
+        let status = heap_call(
+            context,
+            wings_abi::HEAP_IS_EMPTY_INTS,
+            *arguments.add(2) as u64,
+            &mut empty,
+        );
+        if status != STATUS_OK {
+            return status;
+        }
+        (*context).output = ScalarOutput {
+            state: *arguments.add(1) * 100 + 1 - empty as i64,
+            reply: 0,
+        };
+    }
+    STATUS_OK
+}
+
+pub(crate) unsafe extern "C" fn bytes_reply(
+    state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _arguments: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let Some(call) = (unsafe { (*context).heap_call }) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    let scratch = [0i64; 3];
+    let mut reference = 0;
+    let status = unsafe {
+        call(
+            context,
+            wings_abi::HEAP_FILL_BYTES,
+            scratch.as_ptr() as usize as u64,
+            &mut reference,
+        )
+    };
+    if status == STATUS_OK {
+        unsafe {
+            (*context).output = ScalarOutput {
+                state,
+                reply: reference as i64,
+            }
+        };
+    }
+    status
+}
+
+pub(crate) unsafe extern "C" fn string_reply(
+    state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    _arguments: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let Some(call) = (unsafe { (*context).heap_call }) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    let scratch = [b"".as_ptr() as usize as i64, 0, 0];
+    let mut reference = 0;
+    let status = unsafe {
+        call(
+            context,
+            wings_abi::HEAP_STRING_LITERAL,
+            scratch.as_ptr() as usize as u64,
+            &mut reference,
+        )
+    };
+    if status == STATUS_OK {
+        unsafe {
+            (*context).output = ScalarOutput {
+                state,
+                reply: reference as i64,
+            };
+        }
+    }
+    status
+}
+
+pub(crate) unsafe extern "C" fn string_completion(
+    _state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    arguments: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let Some(call) = (unsafe { (*context).heap_call }) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    let scratch = [unsafe { *arguments.add(2) }, 0, 0];
+    let mut length = 0;
+    let status = unsafe {
+        call(
+            context,
+            wings_abi::HEAP_STRING_LEN,
+            scratch.as_ptr() as usize as u64,
+            &mut length,
+        )
+    };
+    if status == STATUS_OK {
+        unsafe {
+            (*context).output = ScalarOutput {
+                state: *arguments.add(1) * 100 + length as i64,
+                reply: 0,
+            };
+        }
+    }
+    status
+}
+
+pub(crate) fn copied_string_reply(account: &ResourceAccount, text: &str) -> StringReply {
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = ScalarContext {
+        control: &flag,
+        remaining_steps: 4096,
+        slice_remaining: 4096,
+        slow_path: None,
+        data: std::ptr::null_mut(),
+        stack_limit: 0,
+        roots: std::ptr::null(),
+        heap_call: None,
+        heap_data: std::ptr::null_mut(),
+        heap_slots: std::ptr::null_mut(),
+        heap_free_bits: std::ptr::null_mut(),
+        heap_capacity: 0,
+        heap_free_hint: 0,
+        heap_inline_allocs: 0,
+        _heap_pad: 0,
+        heap_empty_list: 0,
+        effect_call: None,
+        output: wings_abi::ScalarOutput::default(),
+    };
+    let mut payload = crate::message_values::BytePayload::new(account, 1, text.len()).unwrap();
+    payload.string_mask = 1;
+    payload.data.extend_from_slice(text.as_bytes());
+    StringReply::from_payload(account, payload, &mut context).unwrap()
+}
+
+pub(crate) unsafe extern "C" fn bytes_completion(
+    _state: i64,
+    _a0: i64,
+    _a1: i64,
+    _a2: i64,
+    arguments: *const i64,
+    context: *mut wings_abi::ScalarContext,
+) -> u32 {
+    let Some(call) = (unsafe { (*context).heap_call }) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    let scratch = [unsafe { *arguments.add(2) }, 0, 0];
+    let mut length = 0;
+    let status = unsafe {
+        call(
+            context,
+            wings_abi::HEAP_BYTES_LEN,
+            scratch.as_ptr() as usize as u64,
+            &mut length,
+        )
+    };
+    if status == STATUS_OK {
+        unsafe {
+            (*context).output = ScalarOutput {
+                state: *arguments.add(1) * 100 + length as i64,
+                reply: 0,
+            }
+        };
+    }
+    status
+}
+
+pub(crate) fn module() -> ScalarModule {
+    let p = |ty| vec![("value".into(), ty)];
+    let handlers = [
+        ("Add", p(ValueType::Int), None, add as ScalarEntry),
+        (
+            "Bump",
+            p(ValueType::Int),
+            Some(ValueType::Int),
+            increment as ScalarEntry,
+        ),
+        ("Get", vec![], Some(ValueType::Int), get as ScalarEntry),
+        ("Ack", vec![], Some(ValueType::Unit), unit as ScalarEntry),
+        ("Fail", vec![], None, fail as ScalarEntry),
+        (
+            "FailRequest",
+            vec![],
+            Some(ValueType::Int),
+            fail as ScalarEntry,
+        ),
+        ("Bool", p(ValueType::Bool), None, unit as ScalarEntry),
+        ("Unit", p(ValueType::Unit), None, unit as ScalarEntry),
+    ];
+    let manifest = Manifest {
+        records: Vec::new(),
+        list_schemas: Vec::new(),
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
+        format: FORMAT_VERSION,
+        abi: SCALAR_ABI_VERSION,
+        target: wings_abi::host_target().unwrap().into(),
+        process: "RuntimeFixture".into(),
+        state: ValueType::Int,
+        handlers: handlers
+            .iter()
+            .map(|(name, parameters, reply, _)| Handler {
+                name: (*name).into(),
+                kind: reply.map_or(wings_abi::HandlerKind::Message, |_| {
+                    wings_abi::HandlerKind::Request
+                }),
+                parameters: parameters.clone(),
+                reply: *reply,
+                source_parameters: None,
+                context: Vec::new(),
+                completion: None,
+            })
+            .collect(),
+        uses_heap: false,
+        capabilities: vec![],
+        supervisor: None,
+    };
+    manifest.validate().unwrap();
+    ScalarModule {
+        inner: Arc::new(ModuleData {
+            routes: Default::default(),
+            manifest,
+            initializer: initialize,
+            entries: handlers.into_iter().map(|(_, _, _, entry)| entry).collect(),
+            direct_entries: Box::new([]),
+            direct_meta: Box::new([]),
+            aot_layouts: std::sync::OnceLock::new(),
+            record_schemas: std::sync::OnceLock::new(),
+            _image: None,
+            lease: None,
+        }),
+    }
+}
+
+mod execution_tasks;
+mod instances;

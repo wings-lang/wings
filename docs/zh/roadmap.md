@@ -33,7 +33,7 @@ order: 6
 | 2 | 受管执行与语言基础 | 精确 CFG shadow stack、原生栈界检查、分支/循环/有界递归、双平台唤醒 | 已完成 |
 | 3 | 多进程与有界邮箱 | `spawn`、单向发送、异步 `ask` 回复与超时、单发送者 FIFO、配额显式背压（`resource_exhausted`） | 已完成 |
 | 4 | 业务值、GC 与三级账本 | `str`/`bytes`/`[int]`/具名 `struct`、可空 `pid<Actor>`、分块精确 GC、三级预留 + `WingsAllocator` 与 OS 内存对账 | 已完成（W^X 内存对象加载，系统层面仍按整进程物理内存对账） |
-| 5 | 公平调度与网络服务 | M:N 抢占调度、`send_after` 定时、`wings-vm serve`（`stdio`/`--tcp`/`--http`） | 已完成 |
+| 5 | 公平调度与网络服务 | M:N 抢占调度、`send_after` 定时、`wings-runtime serve`（`stdio`/`--tcp`/`--http`） | 已完成 |
 | 6 | 故障隔离、监控与监督 | 受管错误回滚未提交状态、`monitor` 退出通知、宿主有界重启强度控制与诊断快照 | 已完成 |
 | 7 | 双平台业务与性能门禁 | 在 macOS AArch64 和 Linux x86-64 上分别与 BEAM 同机对照，Linux 使用硬 CPU 配额 | [Linux](benchmarks/linux.md) 四项通过；[共享 macOS](benchmarks/macos.md) 的 `hot-queue` 未通过。裸机长稳待验收。 |
 
@@ -43,12 +43,12 @@ order: 6
 
 1. **云端抖动与长稳验证**：共享 `macos-15` 环境存在宿主机调度抖动。短时 CI 结果不能替代独占裸机上预热 30 秒、采样 60 秒、交替重复 5 对的[长稳验收](benchmarks/method.md)。
 2. **系统动态装载器元数据边界**：受管堆、栈池、邮箱、模块段跨度与全局 Rust 堆分配/碎片（`WingsAllocator`）已显式追踪，系统动态装载器（`dyld`/`ld.so`）内部结构通过 `native_memory_ledger` 与 OS 进程树 RSS / physical footprint / PSS 联合对账。
-3. **专用语言迁移成本**：`wings-lang` 不透明复用任意 Rust 库。通过完善现代语法表达力、`wings-lsp` 即时诊断补全与开箱即用的 `--http` / `--tcp` JSON-RPC 服务模式降低试用门槛。
+3. **专用语言迁移成本**：Wings 不透明复用任意 Rust 库。通过完善现代语法表达力、`wings-lsp` 即时诊断补全与开箱即用的 `--http` / `--tcp` JSON-RPC 服务模式降低试用门槛。
 
 ## 其他工程里程碑
 
 - **M1–M2**：已支持模块、函数、枚举、模式匹配、循环、监督树和持久化集合。语言还支持[元组与记录解构](language/records.md)、[字节帧](language/collections.md)、原始字符串、JSON 字面量和可空访问。
 - 跨模块泛型函数和枚举支持显式类型参数与 `protocol` 字段约束，见[函数](language/functions.md)。
 - **TODO**：独占裸金属主机 30s/60s 长稳基准。
-- **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-vm serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 112 B、按需分配队列控制结构、`ActorExecState` owner 改 `u8`、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与[空闲分块回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开 VM 级互斥锁。后续：`AotHeap` / `RecordHeap` / `ShadowRoots` 面向 `288 B` 有堆 Actor 目标的结构性压缩，以及与 BEAM 配对的 `million-idle` 基准。
+- **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-runtime serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 112 B、按需分配队列控制结构、`ActorExecState` owner 改 `u8`、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与[空闲分块回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开运行时级互斥锁。后续：`AotHeap` / `RecordHeap` / `ShadowRoots` 面向 `288 B` 有堆 Actor 目标的结构性压缩，以及与 BEAM 配对的 `million-idle` 基准。
 - **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新、Linux AArch64 支持与外部插件子进程池。

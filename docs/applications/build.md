@@ -4,32 +4,32 @@ order: 2
 
 # Build and bundle
 
-Use `build-exe` to deploy one executable. To run with a separate `wings-vm`, use `build` for one actor or `build-app` for an application bundle. The output file or directory must not already exist.
+Use `build-exe` to deploy one executable. To run with a separate `wings-runtime`, use `build` for one actor or `build-app` for an application bundle. The output file or directory must not already exist.
 
-The input defaults to the working directory. Without `-o`, `build`, `build-app` and `build-exe` write `target/actor`, `target/app` and `target/service` respectively under the working directory. For repeated development runs, `wings run` builds a temporary bundle and starts the matching `wings-vm` next to `wings`. Pass service options after `--`. Only run trusted source.
+The input defaults to the working directory. Without `-o`, `build`, `build-app` and `build-exe` write `target/actor`, `target/app` and `target/service` respectively under the working directory. For repeated development runs, `wings run` builds a temporary bundle and starts the matching `wings-runtime` next to `wings`. Pass service options after `--`. Only run trusted source.
 
 ## Standalone executable
 
 From the repository root, build the compiler and matching runtime archive once. This requires the [source build prerequisites](../getting-started/install.md) and a host C compiler and linker.
 
 ```sh
-cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example wings_runtime
 target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_vm::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 8 and bundle format 9. For example, build and serve the session example:
+The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_runtime::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 8 and bundle format 9. For example, build and serve the session example:
 
 ```sh
 target/release/wings build-exe examples/session-service.wings --listen http -o target/session-server
 ./target/session-server --http 127.0.0.1:8080
 ```
 
-The executable reads JSON Lines from stdin by default. Choose `--listen http` or `--listen tcp` at build time to also support the matching [service option](serve.md) at startup. An omitted listener cannot be enabled later. A standalone program runs only its embedded application: omit `serve`, `--trusted` and the bundle path. The general-purpose `wings-vm serve` still supports both listeners.
+The executable reads JSON Lines from stdin by default. Choose `--listen http` or `--listen tcp` at build time to also support the matching [service option](serve.md) at startup. An omitted listener cannot be enabled later. A standalone program runs only its embedded application: omit `serve`, `--trusted` and the bundle path. The general-purpose `wings-runtime serve` still supports both listeners.
 
 The linker selects outbound TCP (`io.tcp`), inbound TCP (`io.tcp.listen`), journal, clock and process ports from the actual calls of retained actors across packages. `requires` checks package declarations; unused declarations add no driver. Listening via `--listen` does not require or grant `io.tcp` or `io.tcp.listen`. Linking is not authorization: grant capabilities explicitly at startup, for example `--host-io io.tcp,clock.now_ms --journal-dir DIR`. Custom archives must implement the matching `wings_start_linked` and selected `wings_link_*` entry points.
 
-Deploy just the executable. It loads the embedded bundle in memory without extracting files and needs neither LLVM nor a separate VM. Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
+Deploy just the executable. It loads the embedded bundle in memory without extracting files and needs neither LLVM nor a separate runtime. Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
 
 At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
 
@@ -53,15 +53,15 @@ For bare-metal or self-hosted deployments where the binary never leaves the mach
 
 ```sh
 wings check examples/counter.wings
-wings build examples/counter.wings -o target/counter-aot
-wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
+wings build examples/counter.wings -o target/counter-native
+wings-runtime run --trusted target/counter-native < examples/counter.messages.jsonl
 ```
 
 ## Application bundle
 
 ```sh
 wings build-app examples/session-service.wings -o target/session-bundle
-wings-vm serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 ```
 
 Keep the generated manifest and object files together. Rebuild from source after changing the compiler, runtime or target.

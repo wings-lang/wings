@@ -24,13 +24,13 @@
 | `wings-syntax` | 解析语法，保留源码位置 | 下标、闭包、条件绑定链、回复模式 |
 | `wings-stdlib` | 声明内置方法、参数与结果类型规则、执行策略；提供不接触受管堆的纯算法 | 字符串扫描、数值解析、编码转换 |
 | `wings-sema`、`wings-lsp` | 使用同一份声明完成推导、诊断、补全和悬停 | 推导 `filter` 参数和 `map` 返回值 |
-| `wings-compile`、`wings-ir`、`wings-codegen` | 按具体类型生成受管循环、标量指令或 ABI 调用 | `find`、`fold`、`min`、结构体编解码 |
-| `wings-abi`、`wings-vm` | 维护调用契约、引用校验、分配、GC、配额和抢占 | 读取字符串、构造结果列表、更新持久化 Map |
+| `wings-compiler`、`wings-ir`、`wings-codegen` | 按具体类型生成受管循环、标量指令或 ABI 调用 | `find`、`fold`、`min`、结构体编解码 |
+| `wings-abi`、`wings-runtime` | 维护调用契约、引用校验、分配、GC、配额和抢占 | 读取字符串、构造结果列表、更新持久化 Map |
 | 独立 Wings 包 | 组合基础能力，表达协议和业务策略 | HTTP、WebSocket、路由、鉴权、重试、限流 |
 
-`wings-stdlib` 不依赖编译器、LLVM 或 VM。用自身的小型类型描述表达签名，不把前端 AST、IR 或 VM 堆指针传给库。编译器和 VM 各自按需依赖它；LSP 继续通过语义层获取信息。标准库注册表只描述内置能力，不承担用户扩展方法的解析。
+`wings-stdlib` 不依赖编译器、LLVM 或运行时。用自身的小型类型描述表达签名，不把前端 AST、IR 或运行时堆指针传给库。编译器和运行时各自按需依赖它；LSP 继续通过语义层获取信息。标准库注册表只描述内置能力，不承担用户扩展方法的解析。
 
-LLVM 可以生成函数调用。Wings 的[对象装载器](docs/zh/internals/aot.md)限制外部符号，因此运行时算法静态编入 VM，生成代码经[受管 ABI](docs/zh/internals/abi.md)调用。优先复用 `HeapCall`，不开放任意 Rust 符号，不要求额外动态库或进程。纯语法糖无需新增 ABI；契约变化时同步升级版本并重编产物。
+LLVM 可以生成函数调用。Wings 的[对象装载器](docs/zh/internals/aot.md)限制外部符号，因此运行时算法静态编入运行时，生成代码经[受管 ABI](docs/zh/internals/abi.md)调用。优先复用 `HeapCall`，不开放任意 Rust 符号，不要求额外动态库或进程。纯语法糖无需新增 ABI；契约变化时同步升级版本并重编产物。
 
 ## 3. P0：先跑通三条开发路径
 
@@ -41,7 +41,7 @@ LLVM 可以生成函数调用。Wings 的[对象装载器](docs/zh/internals/aot
 - [x] 字符串：`trim`、`contains`、`split`、`replace`、`to_lowercase`。明确 Unicode、空分隔符、空子串和输出超限的行为。
 - [x] 数值：`int::parse`、`float::parse`、数值转字符串、`abs`、`min`、`max`、`clamp`。确定非法输入、溢出、非有限值和反向边界的处理规则。
 
-验收：新增一个普通方法不需要修改解析器；悬停、类型错误和执行结果一致。需要分配的操作先计算或限制输出大小，再由 VM 准入，不能在 Rust 中提前构造无界临时结果。
+验收：新增一个普通方法不需要修改解析器；悬停、类型错误和执行结果一致。需要分配的操作先计算或限制输出大小，再由运行时准入，不能在 Rust 中提前构造无界临时结果。
 
 ### B. 错误传播、类型推导与 JSON
 

@@ -1,6 +1,6 @@
 [package]
 name = "wings-artifact"
-description = "Bounded AOT module manifest and multi-actor bundle metadata for Wings VM"
+description = "Native module manifests and multi-actor bundle metadata for Wings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

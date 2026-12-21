@@ -4,11 +4,11 @@ order: 8
 
 # 通过同一网关部署 Rooms 和 Agent
 
-[示例网关](https://github.com/wings-lang/wings-examples/blob/main/examples/gateway/server.mjs)在回环地址为可信 HTTP 客户端提供服务，需要 Node.js 22 或更高版本，无需安装 npm 包。两个应用各用一个 VM，可独立运行。请求未启动的后端会得到 HTTP 502。
+[示例网关](https://github.com/wings-lang/wings-examples/blob/main/examples/gateway/server.mjs)在回环地址为可信 HTTP 客户端提供服务，需要 Node.js 22 或更高版本，无需安装 npm 包。两个应用各用一个运行时进程，可独立运行。请求未启动的后端会得到 HTTP 502。
 
 ## 先运行测试
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-vm` 加入每个终端的 `PATH`。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-runtime` 加入每个终端的 `PATH`。
 
 ```sh
 mkdir -p target
@@ -21,7 +21,7 @@ python3 scripts/verify_gateway.py --clients 4 --rounds 2
 
 ## 启动后端
 
-手动部署时，首次构建所需的应用包，输出目录不能已存在。Agent 恢复日志放在构建目录之外，只允许一个 VM 写入。
+手动部署时，首次构建所需的应用包，输出目录不能已存在。Agent 恢复日志放在构建目录之外，只允许一个运行时进程写入。
 
 ```sh
 wings build-app examples/rooms -o target/rooms
@@ -32,12 +32,12 @@ mkdir -p -m 700 "$HOME/.wings/agent-journal"
 分别在独立终端运行各服务。最后一条命令启动仅供开发的内存笔记服务，退出即丢失笔记。重启 Agent 时请保持该服务运行，或改用持久化笔记服务。
 
 ```sh
-wings-vm serve --trusted target/rooms --workers 2 \
+wings-runtime serve --trusted target/rooms --workers 2 \
   --http 127.0.0.1:8081 --http-route rooms:Room:join,leave,members
 ```
 
 ```sh
-wings-vm serve --trusted target/agent --workers 2 \
+wings-runtime serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir "$HOME/.wings/agent-journal" --http 127.0.0.1:8082 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
@@ -76,7 +76,7 @@ post agent/1/create '[101,"first note"]'
 post agent/1/result '[101]'
 ```
 
-[房间操作](../examples/rooms.md)使用 `POST /rooms/<id>/<handler>`，[会话操作](../examples/agent.md)使用 `POST /agent/<id>/<handler>`。只有 `/agent/open` 的参数发生变化：只传会话 ID，网关填入回环笔记服务地址和 2500 毫秒超时。两个前缀均支持 `GET healthz` 和 `GET readyz`，不开放 VM 指标和故障记录。网关透传 VM 状态码，不重试写操作。等待 31 秒后返回 504 也不会撤销已提交的操作。
+[房间操作](../examples/rooms.md)使用 `POST /rooms/<id>/<handler>`，[会话操作](../examples/agent.md)使用 `POST /agent/<id>/<handler>`。只有 `/agent/open` 的参数发生变化：只传会话 ID，网关填入回环笔记服务地址和 2500 毫秒超时。两个前缀均支持 `GET healthz` 和 `GET readyz`，不开放运行时指标和故障记录。网关透传运行时状态码，不重试写操作。等待 31 秒后返回 504 也不会撤销已提交的操作。
 
 网关为每个后端复用最多 128 条连接，保留最多 32 条空闲连接。收到完整响应后再转发。上游重定向、响应截断或正文超过 1 MiB 时返回 HTTP 502。
 
@@ -94,4 +94,4 @@ kill "$gateway_pid"
 
 查询命令逐行读取 JSON Lines，没有匹配记录时退出码为 1。日志包含时间、请求 ID、方法、HTTP 状态码、耗时及命中的路由标识，不记录凭证、原始 URL 或正文。HTTP 200 不表示业务结果已落盘。网关访问日志与 Agent 恢复日志相互独立。
 
-网关接收带 `Content-Length`、不超过 4096 字节的 JSON 数组，拒绝带 `Origin` 的请求，使用共享 Bearer 令牌，不提供用户隔离或 TLS。直连 VM 和测试服务会绕过鉴权，端口必须保持私有。对外部署还需配置 TLS、用户级授权、限流和日志轮转。停机时先停网关，再停 VM。
+网关接收带 `Content-Length`、不超过 4096 字节的 JSON 数组，拒绝带 `Origin` 的请求，使用共享 Bearer 令牌，不提供用户隔离或 TLS。直连运行时和测试服务会绕过鉴权，端口必须保持私有。对外部署还需配置 TLS、用户级授权、限流和日志轮转。停机时先停网关，再停运行时。

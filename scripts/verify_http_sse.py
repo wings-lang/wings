@@ -33,7 +33,7 @@ def rpc(proc, message, args):
     out = proc.stdout.readline()
     if not out:
         err = proc.stderr.read()
-        raise RuntimeError(f"wings-vm exited unexpectedly: {err}")
+        raise RuntimeError(f"wings-runtime exited unexpectedly: {err}")
     parsed = json.loads(out)
     if "error" in parsed:
         raise RuntimeError(f"RPC {message}({args}) failed: {parsed['error']}")
@@ -133,12 +133,12 @@ def start_shards(proc, shards, first_read_timeout_ms=None):
     return ports
 
 
-def verify_first_read_timeout_recovery(vm_bin, artifact, rounds=3, read_timeout_ms=250):
+def verify_first_read_timeout_recovery(runtime_bin, artifact, rounds=3, read_timeout_ms=250):
     """Acceptance test for item 1: 1 listener + 1 connection permit across 3 rounds
     of first-read timeout -> reconnect -> normal SSE handshake without restarting."""
     proc = subprocess.Popen(
         [
-            str(vm_bin),
+            str(runtime_bin),
             "serve",
             "--trusted", str(artifact),
             "--actors", "32",
@@ -192,14 +192,14 @@ def verify_first_read_timeout_recovery(vm_bin, artifact, rounds=3, read_timeout_
             proc.wait()
 
 
-def verify_slow_subscriber_isolation(vm_bin, artifact, same_shard: bool):
+def verify_slow_subscriber_isolation(runtime_bin, artifact, same_shard: bool):
     """Acceptance test for item 2: verify actual backpressure occurs on a paused slow
     subscriber while a healthy subscriber (same-shard or cross-shard) continues receiving
     consecutive, duplicate-free events without blocking, and pending bytes/subs return to baseline."""
     shards = 1 if same_shard else 2
     proc = subprocess.Popen(
         [
-            str(vm_bin),
+            str(runtime_bin),
             "serve",
             "--trusted", str(artifact),
             "--actors", "64",
@@ -639,9 +639,9 @@ def main():
 
     profile = os.environ.get("WINGS_PROFILE", "release")
     wings_bin = ROOT / "target" / profile / "wings"
-    vm_bin = ROOT / "target" / profile / "wings-vm"
-    if not wings_bin.is_file() or not vm_bin.is_file():
-        print(f"missing {wings_bin} or {vm_bin}", file=sys.stderr)
+    runtime_bin = ROOT / "target" / profile / "wings-runtime"
+    if not wings_bin.is_file() or not runtime_bin.is_file():
+        print(f"missing {wings_bin} or {runtime_bin}", file=sys.stderr)
         sys.exit(2)
 
     with tempfile.TemporaryDirectory(prefix="wings-sse-verify-") as tmp:
@@ -653,7 +653,7 @@ def main():
         )
         proc = subprocess.Popen(
             [
-                str(vm_bin),
+                str(runtime_bin),
                 "serve",
                 "--trusted", str(artifact),
                 "--actors", str(max(256, args.shards + 32)),
@@ -744,10 +744,10 @@ def main():
             timeout_recovery = None
             isolation = None
             if not args.skip_isolation_checks:
-                timeout_recovery = verify_first_read_timeout_recovery(vm_bin, artifact)
+                timeout_recovery = verify_first_read_timeout_recovery(runtime_bin, artifact)
                 isolation = [
-                    verify_slow_subscriber_isolation(vm_bin, artifact, same_shard=True),
-                    verify_slow_subscriber_isolation(vm_bin, artifact, same_shard=False),
+                    verify_slow_subscriber_isolation(runtime_bin, artifact, same_shard=True),
+                    verify_slow_subscriber_isolation(runtime_bin, artifact, same_shard=False),
                 ]
             print(json.dumps({
                 "status": "ok",

@@ -4,7 +4,7 @@ order: 1
 
 # Basic syntax
 
-`wings-lang` is a statically typed language tailored for stateful microprocesses: all business values are immutable, actors interact exclusively via asynchronous messages, there is no shared mutable memory, and handlers never block on selective `receive` or synchronous `await`.
+Wings is statically typed. Actors own their state and exchange immutable values through asynchronous messages. Actors never share mutable memory, and handlers never block on selective `receive` or synchronous `await`.
 
 > **Evolution Note**: During `0.0.x`, syntax and built-ins evolve directly toward clarity and conciseness without retaining legacy transitional forms.
 

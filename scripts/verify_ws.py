@@ -33,7 +33,7 @@ def rpc(proc, message, args):
     proc.stdin.flush()
     out = proc.stdout.readline()
     if not out:
-        raise RuntimeError(f"wings-vm exited unexpectedly: {proc.stderr.read()}")
+        raise RuntimeError(f"wings-runtime exited unexpectedly: {proc.stderr.read()}")
     parsed = json.loads(out)
     if "error" in parsed:
         raise RuntimeError(f"RPC {message}({args}) failed: {parsed['error']}")
@@ -176,12 +176,12 @@ def start_shards(proc, shards, first_read_timeout_ms=None):
     return ports
 
 
-def verify_first_read_timeout_recovery(vm_bin, artifact, rounds=3, read_timeout_ms=250):
+def verify_first_read_timeout_recovery(runtime_bin, artifact, rounds=3, read_timeout_ms=250):
     """Acceptance test for item 1: 1 listener + 1 connection permit across 3 rounds
     of first-read timeout -> reconnect -> normal WS handshake + echo without restarting."""
     proc = subprocess.Popen(
         [
-            str(vm_bin),
+            str(runtime_bin),
             "serve",
             "--trusted", str(artifact),
             "--actors", "32",
@@ -510,9 +510,9 @@ def main():
 
     profile = os.environ.get("WINGS_PROFILE", "release")
     wings_bin = ROOT / "target" / profile / "wings"
-    vm_bin = ROOT / "target" / profile / "wings-vm"
-    if not wings_bin.is_file() or not vm_bin.is_file():
-        print(f"missing {wings_bin} or {vm_bin}", file=sys.stderr)
+    runtime_bin = ROOT / "target" / profile / "wings-runtime"
+    if not wings_bin.is_file() or not runtime_bin.is_file():
+        print(f"missing {wings_bin} or {runtime_bin}", file=sys.stderr)
         sys.exit(2)
 
     with tempfile.TemporaryDirectory(prefix="wings-ws-verify-") as tmp:
@@ -524,7 +524,7 @@ def main():
         )
         proc = subprocess.Popen(
             [
-                str(vm_bin),
+                str(runtime_bin),
                 "serve",
                 "--trusted", str(artifact),
                 "--actors", str(max(256, args.shards + 32)),
@@ -568,7 +568,7 @@ def main():
             rpc(proc, "stop_server", [])
             timeout_recovery = None
             if not args.skip_timeout_recovery:
-                timeout_recovery = verify_first_read_timeout_recovery(vm_bin, artifact)
+                timeout_recovery = verify_first_read_timeout_recovery(runtime_bin, artifact)
             print(json.dumps({
                 "status": "ok",
                 "port": port,

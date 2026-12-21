@@ -1,0 +1,351 @@
+use super::*;
+use crate::message_values::{TypedBuffer, TypedValue};
+use std::sync::atomic::AtomicU32;
+use wings_abi::{HEAP_CONCAT_BYTES, HEAP_MAP_CONTAINS, HEAP_MAP_EMPTY, HEAP_MAP_GET, HEAP_MAP_SET};
+
+#[test]
+fn dormant_heap_keeps_state_generation_and_prepaid_quota_until_exit() {
+    let (runtime, mut heap) = fixture(32);
+    let layout = heap.named_layout(0).unwrap();
+    let state = heap.heap.allocate(layout, &[RecordValue::Int(42)]).unwrap();
+    heap.set_committed_ref(Some(state));
+    let used = runtime.used();
+    let stats = heap.stats();
+    let held = runtime
+        .reserve_bytes(runtime.limit().bytes - used.bytes)
+        .unwrap();
+    assert!(heap.park().is_none());
+    assert_eq!(heap.heap.get(state, 0).unwrap(), RecordValue::Int(42));
+    drop(held);
+    for _ in 0..4 {
+        let mut dormant = heap.park().unwrap();
+        drop(heap);
+        assert_eq!(runtime.used(), used);
+        heap = AotHeap::resume(&mut dormant).unwrap();
+        assert_eq!(heap.committed_ref(), Some(state));
+        assert_eq!(heap.heap.get(state, 0).unwrap(), RecordValue::Int(42));
+        assert_eq!(heap.stats(), stats);
+        assert_eq!(runtime.used(), used);
+    }
+    let dormant = heap.park().unwrap();
+    drop((heap, dormant));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn slice_reads_preserve_offsets_without_allocating_or_polling() {
+    let (runtime, mut heap) = fixture(8);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    let bytes = crate::heap::encode_int_slice(&[99, -2, 3, i64::MIN, 5]);
+    let list =
+        unsafe { shared_transfer::import_shared_int_slice(&mut context, bytes, 1, 3) }.unwrap();
+    let mut tail = 0;
+    assert_eq!(
+        unsafe { heap_call(&mut context, HEAP_TAIL_INTS, list, &mut tail) },
+        STATUS_OK
+    );
+    let initial = heap.stats().allocated;
+    let steps = context.remaining_steps;
+    for (reference, offset, value) in [(list, 0, -2), (tail, 0, 3), (tail, 1, i64::MIN)] {
+        let mut output = offset;
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut context,
+                    wings_abi::HEAP_INT_SLICE_AT,
+                    reference,
+                    &mut output,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!(output as i64, value);
+    }
+    for (reference, offset) in [(list, 3), (tail, 2), (tail, u64::MAX), (0, 0)] {
+        let mut output = offset;
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut context,
+                    wings_abi::HEAP_INT_SLICE_AT,
+                    reference,
+                    &mut output,
+                )
+            },
+            STATUS_INVALID_ROOT
+        );
+        assert_eq!(output, offset);
+    }
+    assert_eq!(heap.stats().allocated, initial);
+    assert_eq!(context.remaining_steps, steps);
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let account = runtime.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new(&account, 8).unwrap();
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx = context(&mut heap, &flag);
+    ctx.slow_path = Some(resume_one_step);
+    let text = format!("\"{}中文\"", "a".repeat(254));
+    let encoded = unsafe { strings::allocate_short_string(&mut ctx, text.as_bytes()) }.unwrap();
+    let reference = heap.heap.import_reference(encoded).unwrap();
+    assert_eq!(
+        heap.heap.string_view(reference).unwrap(),
+        (text.as_bytes(), text.chars().count())
+    );
+}
+#[test]
+fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
+    use wings_abi::{HEAP_JSON_KEYS, HEAP_JSON_LEN, HEAP_JSON_PARSE, STATUS_BUDGET_EXHAUSTED};
+
+    let (_, mut heap) = named_fixture(&[]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    let text = format!(r#"{{"first":"{}","second":2}}"#, "a".repeat(4096));
+    let input = unsafe { strings::allocate_short_string(&mut context, text.as_bytes()) }.unwrap();
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: &input,
+        count: 1,
+    };
+    context.roots = &frame;
+    for (operation, arguments) in [
+        (HEAP_JSON_LEN, [input as i64, 0, 0]),
+        (HEAP_JSON_PARSE, [0, input as i64, 0]),
+    ] {
+        context.slice_remaining = 1;
+        context.remaining_steps = 2;
+        let result = unsafe { json_ops::json_call(&mut context, operation, arguments) };
+        assert_eq!(result, Err(STATUS_BUDGET_EXHAUSTED));
+        assert_eq!(context.remaining_steps, 0);
+        assert!(std::ptr::eq(context.roots, &frame));
+    }
+    context.remaining_steps = 4096;
+    let encoded =
+        unsafe { json_ops::json_call(&mut context, HEAP_JSON_KEYS, [input as i64, 0, 0]) }.unwrap();
+    assert!(std::ptr::eq(context.roots, &frame));
+    let mut list = heap.heap.import_reference(encoded).unwrap();
+    for expected in ["first", "second"] {
+        let RecordValue::Ref(key) = heap.heap.get(list, 0).unwrap() else {
+            panic!("missing key")
+        };
+        assert_eq!(heap.heap.string_bytes(key).unwrap(), expected.as_bytes());
+        let RecordValue::Ref(next) = heap.heap.get(list, 1).unwrap() else {
+            panic!("missing tail")
+        };
+        list = next;
+    }
+}
+
+#[test]
+fn json_payload_survives_collection_between_text_and_optional_record() {
+    use wings_abi::{HEAP_JSON_PARSE, RecordSchema, ValueType};
+
+    let (_, mut heap) = named_fixture(&[RecordSchema {
+        name: "$Opt$json".into(),
+        fields: vec![
+            ("present".into(), ValueType::Bool),
+            ("value".into(), ValueType::JsonRef),
+        ],
+    }]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    for _ in 0..14 {
+        unsafe { strings::allocate_short_string(&mut context, b"garbage") }.unwrap();
+    }
+    let input = unsafe { strings::allocate_short_string(&mut context, b"[42]") }.unwrap();
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: &input,
+        count: 1,
+    };
+    context.roots = &frame;
+    let (status, encoded) = unsafe { bytes(&mut context, HEAP_JSON_PARSE, [0, input as i64, 0]) };
+    assert_eq!(status, STATUS_OK);
+    assert!(std::ptr::eq(context.roots, &frame));
+    let optional = heap.heap.import_reference(encoded).unwrap();
+    let RecordValue::Ref(payload) = heap.heap.get(optional, 1).unwrap() else {
+        panic!("missing JSON payload");
+    };
+    assert_eq!(heap.heap.string_bytes(payload).unwrap(), b"[42]");
+}
+
+fn export_one(context: &mut ScalarContext, source: u64) -> TypedValue {
+    let mut list = 0;
+    assert_eq!(
+        unsafe { heap_call(context, wings_abi::HEAP_EMPTY_INTS, 0, &mut list) },
+        STATUS_OK
+    );
+    assert_eq!(
+        unsafe { heap_call(context, wings_abi::HEAP_PREPEND_REF, source, &mut list) },
+        STATUS_OK
+    );
+    let TypedValue::List(mut items) =
+        unsafe { export_typed_list_root(context, list as i64, STATUS_INVALID_ROOT) }.unwrap()
+    else {
+        panic!()
+    };
+    items.pop().unwrap()
+}
+
+#[test]
+fn typed_buffers_share_backing_across_heaps_and_preserve_character_counts() {
+    for is_string in [false, true] {
+        let (sender_runtime, mut sender) = fixture(16);
+        let (receiver_runtime, mut receiver) = fixture(16);
+        let control = AtomicU32::new(0);
+        let mut send = context(&mut sender, &control);
+        send.slice_remaining = 4096;
+        let text = "中文".repeat(128);
+        let source = if is_string {
+            let (status, source) = unsafe {
+                bytes(
+                    &mut send,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [text.as_ptr() as usize as i64, text.len() as i64, 0],
+                )
+            };
+            assert_eq!(status, STATUS_OK);
+            source
+        } else {
+            raw_bytes(&mut sender, text.as_bytes())
+        };
+        let value = export_one(&mut send, source);
+        let TypedValue::Buffer(TypedBuffer::Shared(data, chars)) = &value else {
+            panic!()
+        };
+        assert_eq!(*chars, is_string.then_some(256));
+        let original = sender.heap.import_reference(source).unwrap();
+        let address = data.as_ptr();
+        assert_eq!(
+            transfer::message_buffer_meta(&sender, original, is_string)
+                .unwrap()
+                .0
+                .as_ptr(),
+            address
+        );
+        drop(sender);
+        assert_eq!(sender_runtime.used(), Resources::default());
+        let mut receive = context(&mut receiver, &control);
+        receive.slice_remaining = 4096;
+        let ty = if is_string {
+            wings_abi::ValueType::StringRef
+        } else {
+            wings_abi::ValueType::BytesRef
+        };
+        let encoded =
+            unsafe { typed_transfer::import_typed_value(&mut receive, &value, ty, 0) }.unwrap();
+        drop(value);
+        let imported = receiver.heap.import_reference(encoded as u64).unwrap();
+        let (data, chars) = transfer::message_buffer_meta(&receiver, imported, is_string).unwrap();
+        assert_eq!(data.as_ptr(), address);
+        assert_eq!(data, text.as_bytes());
+        assert_eq!(chars, is_string.then_some(256));
+        drop(receiver);
+        assert_eq!(receiver_runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn typed_bytes_with_pending_undo_are_copied() {
+    let (runtime, mut heap) = fixture(16);
+    let source = raw_bytes(&mut heap, &[19; 1024]);
+    let reference = heap.heap.import_reference(source).unwrap();
+    heap.record_byte_undo(reference, 0, 1, [3; 8]);
+    let control = AtomicU32::new(0);
+    let mut send = context(&mut heap, &control);
+    send.slice_remaining = 4096;
+    let value = export_one(&mut send, source);
+    heap.rollback_byte_undos();
+    assert_eq!(heap.heap.bytes(reference).unwrap()[0], 3);
+    assert_eq!(
+        value,
+        TypedValue::Buffer(TypedBuffer::Bytes(vec![19; 1024]))
+    );
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn empty_concat_shares_large_backing_in_both_orders() {
+    let (runtime, mut heap) = fixture(8);
+    heap.heap.grow().unwrap();
+    let source = raw_bytes(&mut heap, &[17; 2048]);
+    let empty = raw_bytes(&mut heap, &[]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    let original = heap.heap.import_reference(source).unwrap();
+    let backing = heap.heap.bytes(original).unwrap().as_ptr();
+    for (left, right) in [(source, empty), (empty, source)] {
+        let (status, result) = unsafe {
+            bytes(
+                &mut context,
+                HEAP_CONCAT_BYTES,
+                [left as i64, right as i64, 0],
+            )
+        };
+        assert_eq!(status, STATUS_OK);
+        assert_ne!(result, source);
+        let view = heap.heap.import_reference(result).unwrap();
+        let data = heap.heap.bytes(view).unwrap();
+        assert_eq!(data.as_ptr(), backing);
+        assert_eq!(data, &[17; 2048]);
+    }
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn scalar_map_reads_respect_versions_and_distinguish_missing_from_zero() {
+    let (runtime, mut heap) = fixture(8);
+    heap.heap.grow().unwrap();
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+    let mut empty = 0;
+    assert_eq!(
+        unsafe { heap_call(&mut context, HEAP_MAP_EMPTY, 0, &mut empty) },
+        STATUS_OK
+    );
+    let mut call = |operation, map: u64, value| unsafe {
+        bytes(&mut context, operation, [map as i64, -7, value])
+    };
+    let (status, first) = call(HEAP_MAP_SET, empty, 0);
+    assert_eq!(status, STATUS_OK);
+    let (status, second) = call(HEAP_MAP_SET, first, 42);
+    assert_eq!(status, STATUS_OK);
+    assert_eq!(call(HEAP_MAP_CONTAINS, empty, 0), (STATUS_OK, 0));
+    assert_eq!(call(HEAP_MAP_GET, empty, 0).0, STATUS_INVALID_ROOT);
+    assert_eq!(call(HEAP_MAP_CONTAINS, first, 0), (STATUS_OK, 1));
+    assert_eq!(call(HEAP_MAP_GET, first, 0), (STATUS_OK, 0));
+    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 42));
+    let replace = HEAP_MAP_SET | wings_abi::HEAP_OP_INPLACE_FLAG;
+    assert_eq!(call(replace, second, 77), (STATUS_OK, second));
+    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
+    assert_eq!(call(HEAP_MAP_GET, first, 0), (STATUS_OK, 0));
+    let reference = heap.heap.import_reference(second).unwrap();
+    let snapshot = heap.heap.map(reference).unwrap().snapshot();
+    let (status, third) = call(replace, second, 88);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(third, second);
+    assert_eq!(snapshot.entry_at(0).unwrap().value, 77);
+    heap.heap.pin_shared(reference);
+    drop(snapshot);
+    assert_ne!(call(replace, second, 99).1, second);
+    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

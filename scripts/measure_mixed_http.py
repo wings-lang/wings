@@ -99,9 +99,9 @@ def wrap_server_command(cmd, server_cpus=None, cpu_quota=None):
 
 
 def start_wings(artifact_dir, port, workers, http_mode, cpu_actors, server_cpus=None, cpu_quota=None):
-    vm_bin = ROOT / "target" / "release" / "wings-vm"
+    runtime_bin = ROOT / "target" / "release" / "wings-runtime"
     cmd = wrap_server_command([
-        str(vm_bin),
+        str(runtime_bin),
         "serve",
         "--trusted", str(artifact_dir),
         "--http", f"127.0.0.1:{port}",

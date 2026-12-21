@@ -638,7 +638,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wings-compile"
+name = "wings-compiler"
 version = "0.0.6"
 dependencies = [
  "flate2",
@@ -674,6 +674,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wings-runtime"
+version = "0.0.6"
+dependencies = [
+ "corosensei",
+ "libc",
+ "object",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wings-abi",
+ "wings-artifact",
+ "wings-stdlib",
+]
+
+[[package]]
 name = "wings-sema"
 version = "0.0.6"
 dependencies = [
@@ -702,21 +717,6 @@ name = "wings-syntax"
 version = "0.0.6"
 dependencies = [
  "wings-source",
-]
-
-[[package]]
-name = "wings-vm"
-version = "0.0.6"
-dependencies = [
- "corosensei",
- "libc",
- "object",
- "serde",
- "serde_json",
- "tokio",
- "wings-abi",
- "wings-artifact",
- "wings-stdlib",
 ]
 
 [[package]]

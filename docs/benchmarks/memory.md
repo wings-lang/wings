@@ -23,7 +23,7 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 ## Capacity under a fixed quota
 
-The VM and tenant each have a 64 MiB limit. Each process can use up to 4 MiB; the scheduler has 100,000 slots. Reserve 1 MiB, spawn until the first quota rejection, then release that reserve for wakeups. First delivery measures submission to host observation in batches of 32 for the actors first woken in each phase. RSS includes the whole process; heap deltas exclude the PID array.
+The runtime and tenant each have a 64 MiB limit. Each process can use up to 4 MiB; the scheduler has 100,000 slots. Reserve 1 MiB, spawn until the first quota rejection, then release that reserve for wakeups. First delivery measures submission to host observation in batches of 32 for the actors first woken in each phase. RSS includes the whole process; heap deltas exclude the PID array.
 
 | Woken | Actors | Heap B/actor | RSS (MiB) | First p99 (µs) | First p99.9 (µs) |
 |---:|---:|---:|---:|---:|---:|
@@ -40,7 +40,7 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 ## Heap-bearing actors
 
-`scheduler_heap_memory` runs eight burst rounds on 4,096 actors with `str`, `[int]` and `map<int, str>` state. The table reports medians across five release runs after one warmup on a shared Apple M3 Pro. Heap deltas include the PID array and latency samples. VM charges returned to zero after each run.
+`scheduler_heap_memory` runs eight burst rounds on 4,096 actors with `str`, `[int]` and `map<int, str>` state. The table reports medians across five release runs after one warmup on a shared Apple M3 Pro. Heap deltas include the PID array and latency samples. Runtime charges returned to zero after each run.
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
@@ -72,8 +72,8 @@ Wall time is `elapsed_ns / operations`, including acknowledgements and host poll
 
 ```bash
 target/release/wings build examples/transfer-probe.wings -o target/transfer-probe
-cargo run --release --locked -p wings-vm --example scheduler_transfer -- --trusted target/transfer-probe 32
-cargo run --release --locked -p wings-vm --features transfer-probe \
+cargo run --release --locked -p wings-runtime --example scheduler_transfer -- --trusted target/transfer-probe 32
+cargo run --release --locked -p wings-runtime --features transfer-probe \
   --example scheduler_transfer -- --trusted target/transfer-probe 32
 ```
 
@@ -94,7 +94,7 @@ Ten owners each receive a burst of 200 jobs. Each admitted `ask` runs 40,000 ite
 | 16 | 148 | 1,840 | 12 | 6.13 | 21.8 |
 | 12 | 120 | 1,880 | 0 | 5.08 | 17.0 |
 
-Window 12 avoided timeouts but completed fewer jobs on time. This is a caller policy, not a VM default. Timeouts do not withdraw delivered work. These short samples do not establish hard CPU isolation.
+Window 12 avoided timeouts but completed fewer jobs on time. This is a caller policy, not a runtime default. Timeouts do not withdraw delivered work. These short samples do not establish hard CPU isolation.
 
 ```bash
 target/release/wings build examples/ask-load.wings -o target/ask-load

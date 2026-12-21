@@ -6,7 +6,7 @@ order: 6
 
 ## Precise CFG Root Liveness & Chunked GC
 - `wings-ir` skips the liveness graph for functions without reference registers. Otherwise it numbers only references in its bitmaps, solves backward liveness over the control-flow graph, then restores original register IDs at each checkpoint. Phi inputs belong to incoming edges. The backend links a `ShadowFrame` only on paths that publish live roots, without conservative stack or register scanning.
-- `wings-vm` runs per-process non-moving mark-sweep GC starting from committed `state`, the `ShadowFrame` chain, entry arguments, and candidate reply roots, polling step budgets and yield flags every 16 visited nodes/roots while pooling backing byte buffers.
+- `wings-runtime` runs per-process non-moving mark-sweep GC starting from committed `state`, the `ShadowFrame` chain, entry arguments, and candidate reply roots, polling step budgets and yield flags every 16 visited nodes/roots while pooling backing byte buffers.
 
 ## RecordHeap
 
@@ -26,4 +26,4 @@ When a message has one list argument, exporting a linked `[int]` with at least f
 
 A single state root is inline; shrinking back to it on hibernation needs no allocation. Minor and full GC read only reference fields when tracing records. GC skips visited map prefixes by subtree size and traces at most 16 entries per batch. Scalar-key lookups borrow the map directly; string comparisons keep a snapshot across checkpoints.
 
-A `bytes` slice or a concatenation with empty bytes can share storage if the result spans at least 256 B and at least half the backing, with no pending undo on the source. Each view is charged for the full backing length. Ineligible views and failed reservations use the copy path. AOT can reuse the length supplied to a fill or slice and the same-typed scalar just written under the same SSA key. Constructors still run validation and quota checks.
+A `bytes` slice or a concatenation with empty bytes can share storage if the result spans at least 256 B and at least half the backing, with no pending undo on the source. Each view is charged for the full backing length. Ineligible views and failed reservations use the copy path. The compiler can reuse the length supplied to a fill or slice and the same-typed scalar just written under the same SSA key. Constructors still run validation and quota checks.

@@ -3,7 +3,7 @@
 Three phases, each in an isolated target directory so the shared cargo cache
 is not invalidated:
 
-1. instrumented build (`-Cprofile-generate`) of wings-vm/wings
+1. instrumented build (`-Cprofile-generate`) of wings-runtime/wings
 2. training: drive the instrumented runtime with representative workloads —
    actor message churn, allocation/GC pressure, HTTP ingress, timers,
    cross-actor ask/reply traffic and async host I/O
@@ -64,7 +64,7 @@ def cargo_build(target_dir, rustflags, jobs=None, examples=False):
     env = dict(os.environ)
     env["RUSTFLAGS"] = rustflags
     env["CARGO_TARGET_DIR"] = str(target_dir)
-    command = ["cargo", "build", "--release", "--locked", "-p", "wings-compile", "-p", "wings-vm", "--bins",
+    command = ["cargo", "build", "--release", "--locked", "-p", "wings-compiler", "-p", "wings-runtime", "--bins",
                "--example", "wings_runtime"]
     if examples:
         command.extend(["--example", "mvp_runtime"])
@@ -125,7 +125,7 @@ actor Workload {
     return source
 
 
-def train(vm, compiler, artifact_parent, seconds):
+def train(runtime, compiler, artifact_parent, seconds):
     """Drive the instrumented binaries through representative runtime paths."""
     artifact = artifact_parent / "workload"
     subprocess.run([compiler, "build", artifact_parent / "workload.wings", "-o", artifact], check=True,
@@ -135,7 +135,7 @@ def train(vm, compiler, artifact_parent, seconds):
     # timers, actor invocation scheduling.
     deadline = time.monotonic() + max(4, seconds * 2 // 3)
     proc = subprocess.Popen(
-        [vm, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp"],
+        [runtime, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     counter = 0
     while time.monotonic() < deadline:
@@ -155,7 +155,7 @@ def train(vm, compiler, artifact_parent, seconds):
     subprocess.run([compiler, "build", ROOT / "examples/ingress-probe.wings", "-o", probe], check=True,
                    capture_output=True)
     server = subprocess.Popen(
-        [vm, "serve", "--trusted", probe, "--workers", "2",
+        [runtime, "serve", "--trusted", probe, "--workers", "2",
          "--http", "127.0.0.1:0", "--http-route", "lookup:Probe:bump,read"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     port = None
@@ -211,7 +211,7 @@ def train(vm, compiler, artifact_parent, seconds):
         except OSError:
             time.sleep(0.1)
     io_proc = subprocess.Popen(
-        [vm, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp"],
+        [runtime, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     end = time.monotonic() + max(3, seconds // 3)
     endpoint = f"127.0.0.1:{STUB_PORT}"
@@ -245,14 +245,14 @@ def main():
 
     print("==> building instrumented binaries")
     instrumented = cargo_build(instrumented_dir, f"-Cprofile-generate={profiles}")
-    vm = instrumented / "wings-vm"
+    runtime = instrumented / "wings-runtime"
     compiler = instrumented / "wings"
 
     print(f"==> training for ~{arguments.train_seconds}s of representative traffic")
     with tempfile.TemporaryDirectory(prefix="wings-pgo-train-") as temporary:
         parent = Path(temporary)
         write_workload_source(parent)
-        train(vm, compiler, parent, arguments.train_seconds)
+        train(runtime, compiler, parent, arguments.train_seconds)
 
     raw_profiles = list(profiles.glob("**/*.profraw"))
     if not raw_profiles:
@@ -268,7 +268,7 @@ def main():
     release_out = arguments.output / "release"
     examples_out = release_out / "examples"
     examples_out.mkdir(parents=True, exist_ok=True)
-    for binary in ("wings-vm", "wings"):
+    for binary in ("wings-runtime", "wings"):
         shutil.copy2(optimized / binary, release_out / binary)
     for example in ("libwings_runtime.a", "mvp_runtime"):
         source = optimized / "examples" / example
@@ -277,8 +277,8 @@ def main():
             # in its examples/ subdirectory; shipping it under examples/ means
             # standalone applications built from this distribution are PGO'd too.
             shutil.copy2(source, examples_out / example)
-    sizes = {binary: (release_out / binary).stat().st_size // 1024 for binary in ("wings-vm", "wings")}
-    print(f"PGO distribution in {release_out}: wings-vm {sizes['wings-vm']} KiB, wings {sizes['wings']} KiB")
+    sizes = {binary: (release_out / binary).stat().st_size // 1024 for binary in ("wings-runtime", "wings")}
+    print(f"PGO distribution in {release_out}: wings-runtime {sizes['wings-runtime']} KiB, wings {sizes['wings']} KiB")
 
 
 if __name__ == "__main__":

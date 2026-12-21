@@ -2,13 +2,15 @@
 order: 2
 ---
 
-# LLVM AOT compilation
+# Native compilation with LLVM
+
+Wings compiles ahead of time (AOT): LLVM produces machine code for the target platform during the build. The compiler also records where execution can pause and which references must stay live. Wings Runtime uses that information to schedule actors and collect garbage while the CPU executes the native code.
 
 A Rust proc-macro cannot inspect or bound arbitrary loops, native stack growth, or hidden interior pointers inside opaque third-party Rust functions. A dedicated frontend lets the compiler place deterministic checks at every function entry, loop backedge, and allocation site.
 
 ## Code generation
 
-`wings-compile` lowers checked programs to `wings-ir`. The backend inserts stack checks, safepoints and live-root tracking before emitting native relocatable objects. Only the compiler links LLVM.
+`wings-compiler` lowers checked programs to `wings-ir`. The backend inserts stack checks, safepoints and live-root tracking before emitting native relocatable objects. Only the compiler links LLVM.
 
 The compiler prepares each actor once, including bounded leaf inlining, constant folding, record analysis and GC root plans. Scalar leaves with inexpensive constants can exceed the usual 32-instruction limit, up to 64 instructions. The inliner checks the entire resulting caller against a 1,024-instruction cap and preserves the call-chain root budget. LLVM does not inline managed functions independently. Each frame-feedback pass builds a fresh module and measures final stack frames after prologue and epilogue insertion. Only the converged object is written, directly from the emitter's buffer.
 
@@ -22,7 +24,7 @@ After inlining, the compiler checks all remaining calls to each private procedur
 
 The compiler visits callees before callers to summarize possible allocation, collection, suspension, failure and external effects. It reuses this order to compute direct-call costs on each stack-frame pass. Recursive components and unknown calls retain conservative defaults. These summaries describe the body; every managed call still checks its execution budget, cancellation, preemption and stack bounds.
 
-Non-tail calls can borrow `bytes` and `str` for length or byte reads, including through proven helpers. Branch and loop aliases must all be read-only. Record and list reads also require proof that the callee cannot reuse the slot. Returning or storing the input prevents borrowing. The VM still checks ownership before an in-place update.
+Non-tail calls can borrow `bytes` and `str` for length or byte reads, including through proven helpers. Branch and loop aliases must all be read-only. Record and list reads also require proof that the callee cannot reuse the slot. Returning or storing the input prevents borrowing. The runtime still checks ownership before an in-place update.
 
 A non-tail call and its preceding poll share one publication of the same live roots. Slow safepoints reuse the unchanged prefix of already published GC roots; control-flow joins invalidate this information.
 
@@ -30,5 +32,5 @@ Constant reads of byte literals fold only within bounds. In the true arm of a le
 
 ## Artifact Verification & Loader Boundaries
 - `build` emits `manifest.json` plus a host-native relocatable object (`program.o`); `build-app` emits `bundle.json` and one `program.o` with actor-specific symbols. Neither directory build needs a linker or `dlopen`. Codegen uses the LLVM `generic` CPU without host-specific feature flags; CPU feature portability therefore follows the recorded OS/architecture triple, subject separately to ABI and manifest compatibility checks.
-- [Standalone builds](../applications/build.md) link the VM runtime archive with a read-only copy of the bundle manifest and object. At startup the runtime reads these bytes directly and uses the same resource reservations, ABI checks and managed object loader as directory builds.
-- Manifests are limited to 64 KiB for a single artifact and 512 KiB for a bundle. Objects are limited to 64 MiB. Directory inputs must be regular files. Before mapping, `wings-vm` accepts only host-matching ELF64 / Mach-O64 relocatable files, validates section kinds, alignment, symbol spans, relocation widths and section bounds, and direct-metadata length, and resolves external references only to internal module symbols or bounded compiler builtins such as `memcpy` / `memset`. Duplicate exported symbol names are rejected. Code, read-only data and writable data are mapped into separate page-aligned ranges with W^X permissions, followed by instruction-cache synchronization.
+- [Standalone builds](../applications/build.md) link the runtime archive with a read-only copy of the bundle manifest and object. At startup the runtime reads these bytes directly and uses the same resource reservations, ABI checks and managed object loader as directory builds.
+- Manifests are limited to 64 KiB for a single artifact and 512 KiB for a bundle. Objects are limited to 64 MiB. Directory inputs must be regular files. Before mapping, `wings-runtime` accepts only host-matching ELF64 / Mach-O64 relocatable files, validates section kinds, alignment, symbol spans, relocation widths and section bounds, and direct-metadata length, and resolves external references only to internal module symbols or bounded compiler builtins such as `memcpy` / `memset`. Duplicate exported symbol names are rejected. Code, read-only data and writable data are mapped into separate page-aligned ranges with W^X permissions, followed by instruction-cache synchronization.

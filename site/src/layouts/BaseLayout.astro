@@ -50,7 +50,7 @@ const theme = zh ? '切换主题' : 'Toggle theme';
     <a href="#content" class="skip">{zh ? '跳到正文' : 'Skip to content'}</a>
     <header class="site-head">
       <div class="container head-inner">
-        <a class="brand" href={localePath(locale)}><img src={withBase('/favicon.svg')} alt="" width="30" height="30" />Wings VM</a>
+        <a class="brand" href={localePath(locale)}><img src={withBase('/favicon.svg')} alt="" width="30" height="30" />Wings</a>
         <nav id="site-nav" aria-label={menu}>
           {links.map(([id, name, route]) => <a href={localePath(locale, route)} aria-current={activeNav === id ? 'location' : undefined}>{name}</a>)}
           <a class="repo-link" href={repo}>GitHub <ArrowUpRight size={15}/></a>
@@ -66,7 +66,7 @@ const theme = zh ? '切换主题' : 'Toggle theme';
     <main id="content"><slot /></main>
     <footer class="site-foot">
       <div class="container">
-        <span>Wings VM · Apache-2.0</span>
+        <span>Wings · Apache-2.0</span>
         <a href={localePath(locale, '/docs/contributing/limitations/')}>{zh ? '已知限制' : 'Known limits'}</a>
         <a href={localePath(locale, '/docs/contributing/releases/')}>{zh ? '版本记录' : 'Releases'}</a>
         <a href={repo}>GitHub <ArrowUpRight size={14} /></a>

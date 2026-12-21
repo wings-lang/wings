@@ -4,9 +4,7 @@
 Rust production files are limited to 600 non-test lines (``#[cfg(test)]``
 items are excluded from the count). In addition, every Rust file — production
 or test — is limited to 1000 total lines so that test modules cannot grow
-files without bound either. Files that already exceeded the total limit when
-it was introduced are pinned at their size at that time (``LEGACY_TOTAL_CAPS``):
-they may shrink but never grow, and splitting them is encouraged. Files under
+files without bound either. Files under
 ``examples/`` are standalone benchmark programs and are not checked.
 """
 
@@ -22,21 +20,6 @@ MAX_RUST_TOTAL_LINES = 1000
 MAX_SITE_LINES = 600
 SITE_EXTENSIONS = {".astro", ".ts", ".tsx", ".js", ".mjs", ".css"}
 CFG_TEST_RE = re.compile(r"^\s*#\[cfg\(\s*test\s*\)\]")
-
-# Files already above MAX_RUST_TOTAL_LINES when the limit was introduced,
-# pinned at their size at that time. Do not add new entries — split the file
-# instead. Lower a pinned cap whenever the file shrinks.
-LEGACY_TOTAL_CAPS = {
-    "crates/wings-vm/src/scheduler/tests.rs": 4139,
-    "crates/wings-vm/src/aot_heap/tests.rs": 3051,
-    "crates/wings-sema/tests/semantics_extra.rs": 2911,
-    "crates/wings-compile/src/lower/lowering_tests.rs": 2333,
-    "crates/wings-vm/src/tests/scheduler.rs": 1978,
-    "crates/wings-ir/tests/validation.rs": 1973,
-    "crates/wings-codegen/tests/programs.rs": 1725,
-    "crates/wings-vm/src/tests.rs": 1032,
-    "crates/wings-compile/tests/compiler.rs": 1009,
-}
 
 
 def is_rust_file(rel_path: str) -> bool:
@@ -205,9 +188,8 @@ def check_files(
         if is_rust_file(rel):
             text = full.read_text(encoding="utf-8")
             total = len(text.splitlines())
-            total_cap = LEGACY_TOTAL_CAPS.get(rel.replace("\\", "/"), max_total_lines)
-            if total > total_cap:
-                violations.append((rel, total, total_cap, "total lines"))
+            if total > max_total_lines:
+                violations.append((rel, total, max_total_lines, "total lines"))
             elif is_rust_prod_file(rel):
                 count = count_rust_prod_lines(text)
                 if count > max_rust_lines:

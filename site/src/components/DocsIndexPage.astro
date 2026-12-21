@@ -12,7 +12,7 @@ const all = zh ? '文档' : 'Documentation';
 const title = group?.title ?? all;
 const active = group && ['examples', 'benchmarks'].includes(group.id) ? group.id : 'docs';
 ---
-<BaseLayout locale={locale} title={`${title} · Wings VM`} activeNav={active}>
+<BaseLayout locale={locale} title={`${title} · Wings`} activeNav={active}>
   <div class:list={['directory', 'container', { single: group }]}>
     {group && <a class="back" href={localePath(locale, '/docs/')}>{all} <ChevronRight size={16}/></a>}
     <header>

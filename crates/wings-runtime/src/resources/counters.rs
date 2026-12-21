@@ -1,0 +1,310 @@
+//! Lock-free counter operations behind `ResourceAccount`: the packed
+//! bytes+messages word, the processes+requests word, and the thread-sharded
+//! credit caches that keep the shared runtime and tenant accounts off cross-core
+//! cache lines.
+
+use super::*;
+
+#[inline]
+fn retained_credit(total: u64, batch: u64) -> u64 {
+    if total > batch * 2 { batch } else { total }
+}
+
+impl ResourceAccount {
+    #[inline]
+    pub(super) fn try_add_dim(&self, index: usize, delta: u64) -> bool {
+        // Deltas that exceed a field's width are rejected as exhaustion.
+        match index {
+            0 => self.try_add_packed(delta, 0),
+            1 => self.try_add_processes(delta),
+            2 => self.try_add_packed(0, delta),
+            _ => self.try_add_requests(delta, None),
+        }
+    }
+
+    #[inline]
+    fn try_add_processes(&self, delta: u64) -> bool {
+        if delta > COUNT_FIELD_MAX {
+            return false;
+        }
+        let counter = &self.node.used[1];
+        let limit = counted_processes(self.node.limit_counts);
+        let mut current = counter.load(Ordering::Relaxed);
+        loop {
+            // `limit` is at most `COUNT_FIELD_MAX`, so a successful add never
+            // carries into the requests half.
+            if counted_processes(current) + delta > limit {
+                return false;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + delta,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    #[inline]
+    fn try_add_requests_central(&self, delta: u64) -> bool {
+        let counter = &self.node.used[1];
+        let limit = counted_requests(self.node.limit_counts);
+        let mut current = counter.load(Ordering::Relaxed);
+        loop {
+            if counted_requests(current) + delta > limit {
+                return false;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + (delta << COUNT_BITS),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    #[inline]
+    fn sub_requests_central(&self, delta: u64) {
+        self.node.used[1].fetch_sub(delta << COUNT_BITS, Ordering::Relaxed);
+    }
+
+    /// Counts `delta` in-flight requests. On shared `Runtime`/`Tenant` accounts the
+    /// fast path draws from a thread-sharded credit cache and touches the
+    /// central counter only on batch refills or exhaustion.
+    #[inline]
+    pub(super) fn try_add_requests(&self, delta: u64, index: Option<usize>) -> bool {
+        if delta > COUNT_FIELD_MAX {
+            return false;
+        }
+        let Some(shards) = self.credits() else {
+            return self.try_add_requests_central(delta);
+        };
+        let shard = &shards[index.unwrap_or_else(thread_credit_shard)].1;
+        let mut credit = shard.load(Ordering::Relaxed);
+        while credit >= delta {
+            match shard.compare_exchange_weak(
+                credit,
+                credit - delta,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => credit = actual,
+            }
+        }
+        if delta <= CREDIT_BATCH_REQUESTS
+            && self.try_add_requests_central(delta + CREDIT_BATCH_REQUESTS)
+        {
+            self.deposit_requests_credit(shard, CREDIT_BATCH_REQUESTS);
+            return true;
+        }
+        if self.try_add_requests_central(delta) {
+            return true;
+        }
+        // Reclaim unspent credits across all shards before declaring exhaustion.
+        self.drain_credits();
+        self.try_add_requests_central(delta)
+    }
+
+    #[inline]
+    fn deposit_requests_credit(&self, shard: &AtomicU64, amount: u64) {
+        let mut credit = shard.load(Ordering::Relaxed);
+        loop {
+            let total = credit + amount;
+            let keep = retained_credit(total, CREDIT_BATCH_REQUESTS);
+            match shard.compare_exchange_weak(credit, keep, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => {
+                    if total > keep {
+                        self.sub_requests_central(total - keep);
+                    }
+                    return;
+                }
+                Err(actual) => credit = actual,
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn sub_requests(&self, delta: u64) {
+        if let Some(shards) = self.credits() {
+            if delta <= CREDIT_MAX_REQUESTS {
+                self.deposit_requests_credit(&shards[thread_credit_shard()].1, delta);
+                return;
+            }
+        }
+        self.sub_requests_central(delta);
+    }
+
+    #[inline]
+    pub(super) fn drain_credits(&self) {
+        let Some(shards) = self.credits() else {
+            return;
+        };
+        for shard in shards.iter() {
+            if shard.0.load(Ordering::Acquire) != 0 {
+                let word = shard.0.swap(0, Ordering::AcqRel);
+                if word != 0 {
+                    self.node.used[0].fetch_sub(word, Ordering::Release);
+                }
+            }
+            if shard.1.load(Ordering::Acquire) != 0 {
+                let requests = shard.1.swap(0, Ordering::AcqRel);
+                if requests != 0 {
+                    self.sub_requests_central(requests);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn try_add_packed_delta_central(
+        &self,
+        bytes: u64,
+        messages: u64,
+        delta: u64,
+    ) -> bool {
+        let counter = &self.node.used[0];
+        let limit_packed = self.node.limit_packed;
+        let limit_bytes = packed_bytes(limit_packed);
+        let limit_messages = packed_messages(limit_packed);
+        let mut current = counter.load(Ordering::Relaxed);
+        loop {
+            if packed_bytes(current) + bytes > limit_bytes
+                || packed_messages(current) + messages > limit_messages
+            {
+                return false;
+            }
+            let next = current + delta;
+            match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    #[inline]
+    fn deposit_shard_credit(&self, shard: &CreditShard, bytes: u64, messages: u64) {
+        let mut current = shard.0.load(Ordering::Relaxed);
+        loop {
+            let total_bytes = packed_bytes(current) + bytes;
+            let total_messages = packed_messages(current) + messages;
+            let keep_bytes = retained_credit(total_bytes, CREDIT_BATCH_BYTES);
+            let keep_messages = retained_credit(total_messages, CREDIT_BATCH_MESSAGES);
+            match shard.0.compare_exchange_weak(
+                current,
+                packed(keep_bytes, keep_messages),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    let overflow = packed(total_bytes - keep_bytes, total_messages - keep_messages);
+                    if overflow != 0 {
+                        self.node.used[0].fetch_sub(overflow, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    /// One CAS attempt on the shared bytes+messages word using a prevalidated,
+    /// prepacked `delta`: both fields must satisfy their dimension limits for
+    /// the whole add to land. On shared `Runtime`/`Tenant` accounts, fast-path
+    /// reservations draw from a thread-sharded local credit cache and only
+    /// touch central `used[0]` on batch refills or exhaustion.
+    #[inline]
+    pub(super) fn try_add_packed_delta(&self, delta: u64, index: Option<usize>) -> bool {
+        let bytes = packed_bytes(delta);
+        let messages = packed_messages(delta);
+        let Some(shards) = self.credits() else {
+            return self.try_add_packed_delta_central(bytes, messages, delta);
+        };
+        let shard = &shards[index.unwrap_or_else(thread_credit_shard)];
+        let mut current = shard.0.load(Ordering::Relaxed);
+        while packed_bytes(current) >= bytes && packed_messages(current) >= messages {
+            match shard.0.compare_exchange_weak(
+                current,
+                current - delta,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        self.refill_packed(shard, current, delta)
+    }
+
+    #[cold]
+    fn refill_packed(&self, shard: &CreditShard, current: u64, delta: u64) -> bool {
+        let bytes = packed_bytes(delta);
+        let messages = packed_messages(delta);
+        // Refill local shard with a bounded batch when the request itself is small.
+        let refill_b = if bytes > packed_bytes(current) && bytes <= CREDIT_BATCH_BYTES {
+            CREDIT_BATCH_BYTES
+        } else {
+            0
+        };
+        let refill_m = if messages > packed_messages(current) && messages <= CREDIT_BATCH_MESSAGES {
+            CREDIT_BATCH_MESSAGES
+        } else {
+            0
+        };
+        if refill_b != 0 || refill_m != 0 {
+            let total_b = bytes + refill_b;
+            let total_m = messages + refill_m;
+            if packed_delta_fits(total_b, total_m)
+                && self.try_add_packed_delta_central(total_b, total_m, packed(total_b, total_m))
+            {
+                self.deposit_shard_credit(shard, refill_b, refill_m);
+                return true;
+            }
+        }
+        if self.try_add_packed_delta_central(bytes, messages, delta) {
+            return true;
+        }
+        // Reclaim unspent credits across all shards before declaring exhaustion.
+        self.drain_credits();
+        self.try_add_packed_delta_central(bytes, messages, delta)
+    }
+
+    #[inline]
+    pub(super) fn try_add_packed(&self, bytes: u64, messages: u64) -> bool {
+        if !packed_delta_fits(bytes, messages) {
+            return false;
+        }
+        self.try_add_packed_delta(packed(bytes, messages), None)
+    }
+
+    #[inline]
+    pub(super) fn sub_dim(&self, index: usize, delta: u64) {
+        match index {
+            0 => self.sub_packed(delta, 0),
+            1 => {
+                self.node.used[1].fetch_sub(delta, Ordering::Relaxed);
+            }
+            2 => self.sub_packed(0, delta),
+            _ => self.sub_requests(delta),
+        }
+    }
+
+    #[inline]
+    pub(super) fn sub_packed(&self, bytes: u64, messages: u64) {
+        if let Some(shards) = self.credits() {
+            if bytes <= CREDIT_MAX_BYTES && messages <= CREDIT_MAX_MESSAGES {
+                let shard = &shards[thread_credit_shard()];
+                self.deposit_shard_credit(shard, bytes, messages);
+                return;
+            }
+        }
+        self.node.used[0].fetch_sub(packed(bytes, messages), Ordering::Relaxed);
+    }
+}

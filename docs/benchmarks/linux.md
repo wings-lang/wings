@@ -6,11 +6,11 @@ order: 2
 
 [CI benchmark](https://github.com/wings-lang/wings/actions/runs/48770397166): 5 pairs, bounded sampling windows.
 
-All memory values below use binary mebibytes (`MiB`, `1024²` bytes). Process-tree memory (`PSS` on Linux, `physical footprint` on macOS) includes the Python benchmark driver (~19 MiB baseline); standalone VM numbers come from `WingsAllocator` peak usable heap and `native_memory_ledger` OS footprint.
+All memory values below use binary mebibytes (`MiB`, `1024²` bytes). Process-tree memory (`PSS` on Linux, `physical footprint` on macOS) includes the Python benchmark driver (~19 MiB baseline); standalone runtime numbers come from `WingsAllocator` peak usable heap and `native_memory_ledger` OS footprint.
 
 ## Linux x86-64 (`ubuntu-24.04`, `cgroup v2` 2.0-vCPU Hard Quota, OTP 28)
 
-| Workload | Scope | Throughput / CPU Rate (Wings vs. BEAM) | Latency p50 / p99 (Wings vs. BEAM) | Process-Tree Peak PSS (Wings vs. BEAM) | Wings VM Heap / OS | Gate (Clean Runs) |
+| Workload | Scope | Throughput / CPU Rate (Wings vs. BEAM) | Latency p50 / p99 (Wings vs. BEAM) | Process-Tree Peak PSS (Wings vs. BEAM) | Wings Runtime Heap / OS | Gate (Clean Runs) |
 |---|---|---|---|---|---|---|
 | `hot-queue` | 1 hot actor, 10,000 RPS | `10,000.0/s` vs. `10,000.0/s` | `2.12 µs / 4.39 µs` vs. `1.70 µs / 9.73 µs` | `16.82 MiB` vs. `59.14 MiB` (`0.28×`) | `0.89 MiB` / `2.42 MiB` | Pass (`5/5` vs. `5/5`) |
 | `sparse-256` | 10,000 actors, 1,000 RPS | `1,000.0/s` vs. `1,000.0/s` | `2.79 µs / 6.34 µs` vs. `3.30 µs / 9.50 µs` | `41.11 MiB` vs. `96.68 MiB` (`0.43×`) | `21.39 MiB` / `23.27 MiB` | Pass (`5/5` vs. `5/5`) |

@@ -1,6 +1,6 @@
 [package]
 name = "wings-codegen"
-description = "LLVM AOT machine-code backend for Wings VM"
+description = "LLVM native code backend for the Wings compiler"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

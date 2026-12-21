@@ -1,0 +1,439 @@
+//! Coverage for the AOT heap typed-value transfer matrix.
+
+use super::*;
+use crate::message_values::{TypedBuffer, TypedValue};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use wings_abi::{MAX_LIST_DEPTH, RecordSchema, ValueType};
+
+fn shared_fixture_with(
+    records: &[RecordSchema],
+    list_schemas: &[ValueType],
+    capacity: usize,
+) -> (ResourceAccount, Box<AotHeap>) {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let shared = crate::aot_heap::SharedAotLayouts::build(records, list_schemas).unwrap();
+    (
+        runtime,
+        AotHeap::new_with_shared_layouts(&account, capacity, &shared).unwrap(),
+    )
+}
+
+fn shared_fixture(
+    records: &[RecordSchema],
+    list_schemas: &[ValueType],
+) -> (ResourceAccount, Box<AotHeap>) {
+    shared_fixture_with(records, list_schemas, 64)
+}
+
+#[test]
+fn typed_scalar_import_matrix_accepts_and_rejects_each_variant() {
+    let (runtime, mut heap) = shared_fixture(&[], &[]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+
+    let accepted: [(ValueType, TypedValue, i64); 11] = [
+        (ValueType::Int, TypedValue::Int(5), 5),
+        (ValueType::Float, TypedValue::Int(-3), -3),
+        (ValueType::Bool, TypedValue::Bool(true), 1),
+        (ValueType::Bool, TypedValue::Bool(false), 0),
+        (ValueType::Bool, TypedValue::Int(1), 1),
+        (ValueType::Bool, TypedValue::Int(0), 0),
+        (ValueType::Unit, TypedValue::Unit, 0),
+        (ValueType::Unit, TypedValue::Int(0), 0),
+        (ValueType::Pid, TypedValue::Pid(7), 7),
+        (ValueType::Pid, TypedValue::Int(7), 7),
+        (ValueType::Int, TypedValue::Int(i64::MIN), i64::MIN),
+    ];
+    for (ty, value, expected) in accepted {
+        assert_eq!(
+            unsafe { typed_transfer::import_typed_value(&mut context, &value, ty, 0) },
+            Ok(expected),
+            "{ty:?} {value:?}"
+        );
+    }
+
+    let rejected = [
+        (ValueType::Bool, TypedValue::Int(2)),
+        (ValueType::Unit, TypedValue::Int(1)),
+        (ValueType::Pid, TypedValue::Pid(-1)),
+        (ValueType::Pid, TypedValue::Int(-1)),
+        (ValueType::Int, TypedValue::Bool(true)),
+        (ValueType::Int, TypedValue::Unit),
+        (ValueType::StringRef, TypedValue::Int(1)),
+        (ValueType::BytesRef, TypedValue::Bool(true)),
+    ];
+    for (ty, value) in rejected {
+        assert_eq!(
+            unsafe { typed_transfer::import_typed_value(&mut context, &value, ty, 0) },
+            Err(STATUS_INVALID_CONTROL),
+            "{ty:?} {value:?}"
+        );
+    }
+
+    assert_eq!(
+        unsafe {
+            typed_transfer::import_typed_value(
+                &mut context,
+                &TypedValue::Int(1),
+                ValueType::Int,
+                MAX_LIST_DEPTH + 1,
+            )
+        },
+        Err(STATUS_INVALID_CONTROL)
+    );
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn typed_buffer_imports_cover_owned_shared_and_mismatched_forms() {
+    let (runtime, mut heap) = shared_fixture(&[], &[]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+
+    let owned_bytes = TypedValue::Buffer(TypedBuffer::Bytes(vec![1, 2, 3]));
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &owned_bytes, ValueType::BytesRef, 0)
+    }
+    .unwrap();
+    assert!(encoded > 0);
+    let owned_string = TypedValue::Buffer(TypedBuffer::String("hi".into()));
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &owned_string, ValueType::StringRef, 0)
+    }
+    .unwrap();
+    assert!(encoded > 0);
+    let shared_bytes = TypedValue::Buffer(TypedBuffer::Shared(Arc::from(&[9u8, 8][..]), None));
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &shared_bytes, ValueType::BytesRef, 0)
+    }
+    .unwrap();
+    assert!(encoded > 0);
+    let shared_string = TypedValue::Buffer(TypedBuffer::Shared(Arc::from(&b"ab"[..]), Some(2)));
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &shared_string, ValueType::StringRef, 0)
+    }
+    .unwrap();
+    assert!(encoded > 0);
+
+    let mismatched = [
+        (ValueType::StringRef, owned_bytes.clone()),
+        (ValueType::BytesRef, owned_string.clone()),
+        (ValueType::StringRef, shared_bytes.clone()),
+        (ValueType::BytesRef, shared_string.clone()),
+    ];
+    for (ty, value) in mismatched {
+        assert_eq!(
+            unsafe { typed_transfer::import_typed_value(&mut context, &value, ty, 0) },
+            Err(STATUS_INVALID_CONTROL)
+        );
+    }
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
+    let records = [RecordSchema {
+        name: "Item".into(),
+        fields: vec![("value".into(), ValueType::Int)],
+    }];
+    let list_schemas = [
+        ValueType::Int,
+        ValueType::StringRef,
+        ValueType::RecordRef(0),
+    ];
+    let (runtime, mut heap) = shared_fixture(&records, &list_schemas);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+
+    let round_trip =
+        |context: &mut ScalarContext, value: &TypedValue, ty: ValueType| -> TypedValue {
+            let encoded =
+                unsafe { typed_transfer::import_typed_value(context, value, ty, 0) }.unwrap();
+            unsafe { export_typed_list_root(context, encoded, STATUS_INVALID_ROOT) }.unwrap()
+        };
+
+    assert_eq!(
+        round_trip(
+            &mut context,
+            &TypedValue::IntList(vec![1, 2, 3]),
+            ValueType::ListRef
+        ),
+        TypedValue::IntList(vec![1, 2, 3])
+    );
+    assert_eq!(
+        round_trip(
+            &mut context,
+            &TypedValue::IntList(vec![-7]),
+            ValueType::TypedListRef(0)
+        ),
+        TypedValue::IntList(vec![-7])
+    );
+    assert_eq!(
+        round_trip(
+            &mut context,
+            &TypedValue::IntList(vec![]),
+            ValueType::TypedListRef(1)
+        ),
+        TypedValue::IntList(vec![])
+    );
+    assert_eq!(
+        round_trip(
+            &mut context,
+            &TypedValue::List(vec![TypedValue::Int(4), TypedValue::Int(5)]),
+            ValueType::ListRef
+        ),
+        TypedValue::IntList(vec![4, 5])
+    );
+    assert_eq!(
+        round_trip(
+            &mut context,
+            &TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("x".into()))]),
+            ValueType::TypedListRef(1)
+        ),
+        TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("x".into()))])
+    );
+    assert_eq!(
+        round_trip(
+            &mut context,
+            &TypedValue::List(vec![TypedValue::Record(vec![TypedValue::Int(8)])]),
+            ValueType::TypedListRef(2)
+        ),
+        TypedValue::List(vec![TypedValue::Record(vec![TypedValue::Int(8)])])
+    );
+
+    assert_eq!(
+        unsafe {
+            typed_transfer::import_typed_value(
+                &mut context,
+                &TypedValue::IntList(vec![1]),
+                ValueType::TypedListRef(1),
+                0,
+            )
+        },
+        Err(STATUS_INVALID_CONTROL)
+    );
+    assert_eq!(
+        unsafe {
+            typed_transfer::import_typed_value(
+                &mut context,
+                &TypedValue::IntList(vec![1]),
+                ValueType::TypedListRef(9),
+                0,
+            )
+        },
+        Err(STATUS_INVALID_ROOT)
+    );
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn typed_record_import_export_covers_scalar_and_reference_fields() {
+    let records = [
+        RecordSchema {
+            name: "Point".into(),
+            fields: vec![
+                ("x".into(), ValueType::Int),
+                ("flag".into(), ValueType::Bool),
+                ("name".into(), ValueType::StringRef),
+            ],
+        },
+        RecordSchema {
+            name: "Unit".into(),
+            fields: vec![("value".into(), ValueType::Unit)],
+        },
+    ];
+    let list_schemas = [ValueType::RecordRef(0), ValueType::RecordRef(1)];
+    let (runtime, mut heap) = shared_fixture(&records, &list_schemas);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+
+    let point = TypedValue::Record(vec![
+        TypedValue::Int(3),
+        TypedValue::Bool(true),
+        TypedValue::Buffer(TypedBuffer::String("hi".into())),
+    ]);
+    assert!(
+        unsafe {
+            typed_transfer::import_typed_value(&mut context, &point, ValueType::RecordRef(0), 0)
+        }
+        .is_ok()
+    );
+
+    // A typed list whose element is a named record exercises the record export path.
+    let list = TypedValue::List(vec![point.clone(), point.clone()]);
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &list, ValueType::TypedListRef(0), 0)
+    }
+    .unwrap();
+    assert_eq!(
+        unsafe { export_typed_list_root(&mut context, encoded, STATUS_INVALID_ROOT) }.unwrap(),
+        list
+    );
+
+    let unit = TypedValue::Record(vec![TypedValue::Unit]);
+    let unit_list = TypedValue::List(vec![unit.clone()]);
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &unit_list, ValueType::TypedListRef(1), 0)
+    }
+    .unwrap();
+    assert_eq!(
+        unsafe { export_typed_list_root(&mut context, encoded, STATUS_INVALID_ROOT) }.unwrap(),
+        unit_list
+    );
+
+    assert_eq!(
+        unsafe {
+            typed_transfer::import_typed_value(
+                &mut context,
+                &TypedValue::Record(vec![TypedValue::Int(1)]),
+                ValueType::RecordRef(0),
+                0,
+            )
+        },
+        Err(STATUS_INVALID_CONTROL)
+    );
+    assert_eq!(
+        unsafe {
+            typed_transfer::import_typed_value(
+                &mut context,
+                &TypedValue::Record(vec![TypedValue::Int(1)]),
+                ValueType::RecordRef(9),
+                0,
+            )
+        },
+        Err(STATUS_INVALID_ROOT)
+    );
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn single_shared_int_list_and_bytes_import_into_arguments() {
+    let (runtime, mut heap) = shared_fixture(&[], &[]);
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+
+    let mut buffer = Vec::new();
+    for value in [4i64, 5, 6] {
+        buffer.extend_from_slice(&value.to_ne_bytes());
+    }
+    let shared = crate::message_values::SharedIntList {
+        data: Arc::from(buffer),
+        start: 0,
+        len: 3,
+        arg_index: 1,
+    };
+    let mut arguments = [0i64; 2];
+    assert_eq!(
+        unsafe {
+            crate::aot_heap::import_single_shared_int_list(&mut context, &mut arguments, &shared)
+        },
+        Ok(())
+    );
+    assert_ne!(arguments[1], 0);
+    assert_eq!(
+        unsafe { export_typed_list_root(&mut context, arguments[1], STATUS_INVALID_ROOT) }.unwrap(),
+        TypedValue::IntList(vec![4, 5, 6])
+    );
+    let mut short = [0i64; 1];
+    assert_eq!(
+        unsafe {
+            crate::aot_heap::import_single_shared_int_list(&mut context, &mut short, &shared)
+        },
+        Err(STATUS_INVALID_CONTROL)
+    );
+
+    let payload = crate::scheduler::SingleSharedBytes {
+        mask: 1,
+        string_mask: 0,
+        shared_mask: 1,
+        shared: Arc::from(&b"abc"[..]),
+        char_len: None,
+        _charge: None,
+    };
+    let mut arguments = [0i64; 1];
+    assert_eq!(
+        unsafe {
+            crate::aot_heap::import_single_shared_bytes(&mut context, &mut arguments, &payload)
+        },
+        Ok(())
+    );
+    let reference = heap.heap.import_reference(arguments[0] as u64).unwrap();
+    assert_eq!(heap.heap.bytes(reference).unwrap(), b"abc");
+
+    let string_payload = crate::scheduler::SingleSharedBytes {
+        mask: 1,
+        string_mask: 1,
+        shared_mask: 1,
+        shared: Arc::from(&b"hi"[..]),
+        char_len: Some(2),
+        _charge: None,
+    };
+    let mut arguments = [0i64; 1];
+    assert_eq!(
+        unsafe {
+            crate::aot_heap::import_single_shared_bytes(
+                &mut context,
+                &mut arguments,
+                &string_payload,
+            )
+        },
+        Ok(())
+    );
+    let reference = heap.heap.import_reference(arguments[0] as u64).unwrap();
+    assert_eq!(heap.heap.string_bytes(reference).unwrap(), b"hi");
+
+    let empty_string_payload = crate::scheduler::SingleSharedBytes {
+        mask: 1,
+        string_mask: 1,
+        shared_mask: 0,
+        shared: Arc::from(&b""[..]),
+        char_len: Some(0),
+        _charge: None,
+    };
+    let mut arguments = [0i64; 1];
+    assert_eq!(
+        unsafe {
+            crate::aot_heap::import_single_shared_bytes(
+                &mut context,
+                &mut arguments,
+                &empty_string_payload,
+            )
+        },
+        Ok(())
+    );
+
+    let mut empty_arguments: [i64; 0] = [];
+    assert_eq!(
+        unsafe {
+            crate::aot_heap::import_single_shared_bytes(
+                &mut context,
+                &mut empty_arguments,
+                &payload,
+            )
+        },
+        Err(STATUS_INVALID_CONTROL)
+    );
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

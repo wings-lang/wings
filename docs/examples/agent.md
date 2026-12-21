@@ -10,13 +10,13 @@ For a fixed upstream, access logs and concurrent tests, see [gateway deployment]
 
 ## Run from source
 
-Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-vm` on each terminal's `PATH`. Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. The bundle directory must not exist on the first build.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`. Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. The bundle directory must not exist on the first build.
 
 ```sh
 mkdir -p target
 wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
-wings-vm serve --trusted target/agent --workers 2 \
+wings-runtime serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
@@ -41,7 +41,7 @@ post sessions/1/status '[]'
 
 ## Restart and retry
 
-Stop the VM, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
+Stop the runtime, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
 
 The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. [wings-journal](https://github.com/wings-lang/wings-journal) encodes conditional writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings) reads typed fields with [wings-json](https://github.com/wings-lang/wings-json) and applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes. The [manifest](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json) pins all three libraries by commit and SHA-256. Their archives are included for offline builds.
 
@@ -57,6 +57,6 @@ The two `req?` slots correlate HTTP callbacks within a process. The client reque
 
 The registry accepts 64 sessions with IDs `1..=65535`. Each session retains 32 distinct requests, then returns `full` instead of evicting deduplication keys. The encoded intent must fit in 384 bytes (`too_large`); `order` omits response titles whose JSON strings exceed 384 bytes. `open` sets the HTTP timeout in milliseconds. Keep the plain HTTP service on loopback or behind a TLS-terminating proxy.
 
-Run `python3 scripts/verify_agent.py` after building the binaries. It checks CRUD, out-of-order replies, timeouts and cancellation on loopback, kills the VM after an upstream write, reopens sessions, counts upstream calls on retries and verifies that a corrupt journal affects only its own session.
+Run `python3 scripts/verify_agent.py` after building the binaries. It checks CRUD, out-of-order replies, timeouts and cancellation on loopback, kills the runtime after an upstream write, reopens sessions, counts upstream calls on retries and verifies that a corrupt journal affects only its own session.
 
 [Preview roadmap](../roadmap.md)

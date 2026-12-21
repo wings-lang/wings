@@ -7,19 +7,19 @@ import verify_file_sizes as file_sizes
 
 class FileSizeVerificationTests(unittest.TestCase):
     def test_rust_file_filter_includes_tests_but_skips_examples(self):
-        self.assertTrue(file_sizes.is_rust_file("crates/wings-vm/src/timer.rs"))
-        self.assertTrue(file_sizes.is_rust_file("crates/wings-vm/src/tests.rs"))
-        self.assertTrue(file_sizes.is_rust_file("crates/wings-vm/tests/runtime.rs"))
-        self.assertFalse(file_sizes.is_rust_file("crates/wings-vm/examples/beam_open_loop.rs"))
+        self.assertTrue(file_sizes.is_rust_file("crates/wings-runtime/src/timer.rs"))
+        self.assertTrue(file_sizes.is_rust_file("crates/wings-runtime/src/tests.rs"))
+        self.assertTrue(file_sizes.is_rust_file("crates/wings-runtime/tests/runtime.rs"))
+        self.assertFalse(file_sizes.is_rust_file("crates/wings-runtime/examples/beam_open_loop.rs"))
         self.assertFalse(file_sizes.is_rust_file("scripts/verify_file_sizes.py"))
 
     def test_rust_prod_filter_skips_test_and_example_paths(self):
-        self.assertTrue(file_sizes.is_rust_prod_file("crates/wings-vm/src/timer.rs"))
-        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-vm/src/tests.rs"))
-        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-vm/src/scheduler/tests.rs"))
-        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-compile/src/lower/lowering_tests.rs"))
-        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-vm/tests/runtime.rs"))
-        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-vm/examples/beam_open_loop.rs"))
+        self.assertTrue(file_sizes.is_rust_prod_file("crates/wings-runtime/src/timer.rs"))
+        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-runtime/src/tests.rs"))
+        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-runtime/src/scheduler/tests.rs"))
+        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-compiler/src/lower/lowering_tests.rs"))
+        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-runtime/tests/runtime.rs"))
+        self.assertFalse(file_sizes.is_rust_prod_file("crates/wings-runtime/examples/beam_open_loop.rs"))
 
     def test_count_rust_prod_lines_excludes_cfg_test_blocks_and_mod_decls(self):
         source = """\
@@ -48,7 +48,7 @@ mod inline_tests {
     def test_check_files_reports_violations_for_rust_and_site(self):
         with tempfile.TemporaryDirectory(prefix="wings-file-sizes-") as tmp:
             root = Path(tmp)
-            rust_file = root / "crates/wings-vm/src/big.rs"
+            rust_file = root / "crates/wings-runtime/src/big.rs"
             rust_file.parent.mkdir(parents=True)
             rust_file.write_text("fn f() {}\n" * 10 + "#[cfg(test)]\nmod tests {\n" + "fn t() {}\n" * 50 + "}\n")
 
@@ -64,35 +64,34 @@ mod inline_tests {
             self.assertEqual(
                 violations,
                 [
-                    ("crates/wings-vm/src/big.rs", 10, 8, "non-test lines"),
+                    ("crates/wings-runtime/src/big.rs", 10, 8, "non-test lines"),
                     ("site/src/components/Big.astro", 12, 10, "total lines"),
                 ],
             )
 
-    def test_total_line_limit_applies_to_test_files_and_legacy_caps(self):
+    def test_total_line_limit_applies_to_all_test_files(self):
         with tempfile.TemporaryDirectory(prefix="wings-file-sizes-") as tmp:
             root = Path(tmp)
-            test_file = root / "crates/wings-vm/tests/runtime.rs"
+            test_file = root / "crates/wings-runtime/tests/runtime.rs"
             test_file.parent.mkdir(parents=True)
             test_file.write_text("fn t() {}\n" * 30)
 
-            small_test = root / "crates/wings-vm/tests/small.rs"
+            small_test = root / "crates/wings-runtime/tests/small.rs"
             small_test.write_text("fn t() {}\n" * 9)
 
             # Test-only files are exempt from the non-test-line limit but not
             # from the total-line limit.
             violations = file_sizes.check_files(root, max_total_lines=20)
-            self.assertEqual(violations, [("crates/wings-vm/tests/runtime.rs", 30, 20, "total lines")])
+            self.assertEqual(violations, [("crates/wings-runtime/tests/runtime.rs", 30, 20, "total lines")])
 
-            # A legacy-pinned file may use its pinned cap but no more.
-            legacy = root / "crates/wings-vm/src/scheduler/tests.rs"
+            legacy = root / "crates/wings-runtime/src/scheduler/tests.rs"
             legacy.parent.mkdir(parents=True, exist_ok=True)
-            legacy.write_text("fn t() {}\n" * (file_sizes.LEGACY_TOTAL_CAPS["crates/wings-vm/src/scheduler/tests.rs"] + 1))
+            legacy.write_text("fn t() {}\n" * (file_sizes.MAX_RUST_TOTAL_LINES + 1))
             for stale in (test_file, small_test):
                 stale.unlink()
             violations = file_sizes.check_files(root)
             self.assertEqual(len(violations), 1)
-            self.assertEqual(violations[0][0], "crates/wings-vm/src/scheduler/tests.rs")
+            self.assertEqual(violations[0][0], "crates/wings-runtime/src/scheduler/tests.rs")
             self.assertEqual(violations[0][3], "total lines")
 
 

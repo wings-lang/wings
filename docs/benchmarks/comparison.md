@@ -20,7 +20,7 @@ Two separate probes measure an HTTP counter and 100,000 idle counters on one sha
 
 Latency includes the HTTP round trip as measured by the client. Idle RSS is read when the server starts listening. Peak RSS is the largest server process sample taken roughly every 10 ms during measurement. Both exclude the load generator.
 
-- **Wings**: release build, `examples/counter.wings`, `wings-vm serve --http-mode local --workers 1`.
+- **Wings**: release build, `examples/counter.wings`, `wings-runtime serve --http-mode local --workers 1`.
 - **Bun 1.4.5**: `Bun.serve`, `request.json()` and `Response.json()`.
 - **Go 1.27.2**: `net/http`, `encoding/json` and `sync.Mutex`.
 - **BEAM (Erlang/OTP 29)**: `gen_tcp`, `http_bin` and `json`, one process per connection and one counter process.
@@ -45,6 +45,6 @@ Wings actors and BEAM processes each have a mailbox, independent scheduling and 
 Install the runtimes and `oha` listed above, plus Python `psutil`. Run from the repository root. The script binds only to ephemeral ports on `127.0.0.1` and prints each round followed by the medians.
 
 ```sh
-cargo build --release --locked -p wings-compile -p wings-vm --bins --example scheduler_sparse
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse
 python3 scripts/measure_runtimes.py
 ```

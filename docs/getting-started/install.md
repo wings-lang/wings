@@ -22,18 +22,14 @@ The tutorials use examples and features from the source tree. Run the following 
 ```sh
 git clone https://github.com/wings-lang/wings.git
 cd wings
-cargo build --locked -p wings-compile -p wings-vm -p wings-lsp
+cargo build --locked -p wings-compiler -p wings-runtime -p wings-lsp
 export PATH="$PWD/target/debug:$PATH"
 wings --version
-wings-vm --help
+wings-runtime --help
 ```
 
-The `wings-compile` Cargo package builds the `wings` command. Keep `wings-vm` beside it for `wings run`. Use this source build for the [project templates](project.md); the release below predates the unified CLI.
+The `wings-compiler` package builds the `wings` command. Both `wings run` and `wings test` launch `wings-runtime` from the same directory. Build them together and rebuild native modules after upgrading. Use this source build for the [project templates](project.md).
 
-## Install the published release instead
+## Earlier releases
 
-```sh
-cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
-```
-
-> The release does not include the example files or all features in the source tree. Keep the compiler and VM at the same revision. Rebuild artifacts after an upgrade.
+Release `0.0.4` uses different package names and predates the unified CLI. See [release history](../contributing/releases.md) for the original install commands. Do not mix those binaries with the source build.

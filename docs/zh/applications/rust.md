@@ -15,11 +15,11 @@ let limits = Resources {
     messages: 256,
     requests: 64,
 };
-let vm = ResourceAccount::vm_accounted(limits).unwrap();
+let runtime = ResourceAccount::runtime_accounted(limits).unwrap();
 {
-    let tenant = vm.tenant_accounted(limits).unwrap();
+    let tenant = runtime.tenant_accounted(limits).unwrap();
     let (modules, _) =
-        unsafe { ScalarModule::load_bundle_accounted(bundle_dir, &vm) }.unwrap();
+        unsafe { ScalarModule::load_bundle_accounted(bundle_dir, &runtime) }.unwrap();
     let scheduler = Scheduler::new(
         &tenant,
         SchedulerConfig {
@@ -35,7 +35,7 @@ let vm = ResourceAccount::vm_accounted(limits).unwrap();
 }
 ```
 
-片段中的 `bundle_dir` 由调用方提供。[完整宿主示例](../../../crates/wings-vm/examples/mvp_runtime.rs)还演示了创建入口 Actor、发送 `boot` 和校验回复。
+片段中的 `bundle_dir` 由调用方提供。[完整宿主示例](../../../crates/wings-runtime/examples/mvp_runtime.rs)还演示了创建入口 Actor、发送 `boot` 和校验回复。
 
 ## 投递与退出
 

@@ -1,0 +1,614 @@
+use super::*;
+
+#[test]
+fn string_literals_copy_static_data_in_chunks_with_gc_and_distinct_tags() {
+    for value in [
+        Vec::new(),
+        b"literal\0\n".to_vec(),
+        [vec![b'a'; 255], "😀中文".as_bytes().to_vec()].concat(),
+        "😀".repeat(16384).into_bytes(),
+    ] {
+        let (runtime, mut heap) = fixture(4);
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        let before = runtime.used();
+        let arguments = [value.as_ptr() as usize as i64, value.len() as i64, 0];
+        let (status, reference) =
+            unsafe { bytes(&mut context, wings_abi::HEAP_STRING_LITERAL, arguments) };
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(runtime.used().bytes, before.bytes + value.len() as u64);
+        let reference = heap.heap.import_reference(reference).unwrap();
+        assert_eq!(heap.heap.string_bytes(reference).unwrap(), value);
+        assert!(heap.heap.bytes(reference).is_err());
+        heap.commit_typed(wings_abi::ValueType::StringRef, reference.encoded() as i64)
+            .unwrap();
+        unsafe { heap.collect(std::ptr::null()) }.unwrap();
+        assert_eq!(heap.heap.string_bytes(reference).unwrap(), value);
+        heap.set_committed_ref(None);
+        unsafe { heap.collect(std::ptr::null()) }.unwrap();
+        assert!(heap.heap.import_reference(reference.encoded()).is_err());
+        assert_eq!(runtime.used(), before);
+        drop(heap);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn string_literal_invalid_input_budget_and_cancel_leave_output_and_charges_unchanged() {
+    for value in [
+        vec![0xff],
+        vec![0xc0, 0xaf],
+        vec![0xed, 0xa0, 0x80],
+        [vec![b'a'; 255], vec![0xf0, 0x9f]].concat(),
+    ] {
+        let (runtime, mut heap) = fixture(4);
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        let before = runtime.used();
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [value.as_ptr() as usize as i64, value.len() as i64, 0],
+                )
+            },
+            (wings_abi::STATUS_INVALID_STRING, 79)
+        );
+        assert_eq!(runtime.used(), before);
+    }
+    let value = vec![b'a'; 65536];
+    let (runtime, mut heap) = fixture(4);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+    let before = runtime.used();
+    for length in [-1, 65537, i64::MAX] {
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [value.as_ptr() as usize as i64, length, 0],
+                )
+            },
+            (wings_abi::STATUS_INVALID_STRING, 79)
+        );
+    }
+    assert_eq!(
+        unsafe { bytes(&mut context, wings_abi::HEAP_STRING_LITERAL, [0, 0, 0]) },
+        (wings_abi::STATUS_INVALID_STRING, 79)
+    );
+    for steps in [0, 1, 64, 128, 255, 256] {
+        context.remaining_steps = steps;
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [value.as_ptr() as usize as i64, 65536, 0],
+                )
+            },
+            (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
+        );
+        assert_eq!(runtime.used(), before);
+    }
+    context.remaining_steps = 4096;
+    flag.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_STRING_LITERAL,
+                [value.as_ptr() as usize as i64, 65536, 0],
+            )
+        },
+        (wings_abi::STATUS_CANCELLED, 79)
+    );
+    assert_eq!(runtime.used(), before);
+}
+
+#[test]
+fn string_literal_storage_admission_rolls_back_at_all_three_levels() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    for level in 0..3 {
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let account = tenant.process(limits).unwrap();
+        let mut heap = AotHeap::new(&account, 4).unwrap();
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        context.slow_path = Some(resume_one_step);
+        let levels = [&runtime, &tenant, &account];
+        let charge = levels[level]
+            .reserve(Resources {
+                bytes: limits.bytes - levels[level].used().bytes - 4,
+                ..Resources::default()
+            })
+            .unwrap();
+        let before = levels.map(ResourceAccount::used);
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [b"hello".as_ptr() as usize as i64, 5, 0],
+                )
+            },
+            (STATUS_HEAP_EXHAUSTED, 79)
+        );
+        assert_eq!(levels.map(ResourceAccount::used), before);
+        drop(charge);
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [b"hello".as_ptr() as usize as i64, 5, 0],
+                )
+            }
+            .0,
+            STATUS_OK
+        );
+        drop((heap, account, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn string_values_validate_utf8_boundaries_and_copy_independent_storage() {
+    use wings_abi::{HEAP_STRING_BYTES, HEAP_STRING_FROM_BYTES, HEAP_STRING_LEN};
+    for data in [
+        Vec::new(),
+        b"hello\0world".to_vec(),
+        "中文😀e\u{301}".as_bytes().to_vec(),
+        [vec![b'a'; 255], "😀中文".as_bytes().to_vec()].concat(),
+        "😀".repeat(16384).into_bytes(),
+    ] {
+        let (runtime, mut heap) = fixture(4);
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        let original = raw_bytes(&mut heap, &data);
+        heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
+            .unwrap();
+        let baseline = runtime.used();
+        let (status, string) = unsafe {
+            bytes(
+                &mut context,
+                HEAP_STRING_FROM_BYTES,
+                [original as i64, 0, 0],
+            )
+        };
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(runtime.used().bytes, baseline.bytes + data.len() as u64);
+        let reference = heap.heap.import_reference(string).unwrap();
+        assert_eq!(heap.heap.string_bytes(reference).unwrap(), data);
+        assert!(heap.heap.bytes(reference).is_err());
+        assert!(heap.heap.get(reference, 0).is_err());
+        assert!(
+            heap.commit_typed(wings_abi::ValueType::BytesRef, string as i64)
+                .is_err()
+        );
+        heap.commit_typed(wings_abi::ValueType::StringRef, string as i64)
+            .unwrap();
+        assert_eq!(
+            unsafe { bytes(&mut context, HEAP_STRING_LEN, [string as i64, 0, 0]) },
+            (
+                STATUS_OK,
+                std::str::from_utf8(&data).unwrap().chars().count() as u64
+            )
+        );
+        let (status, copy) =
+            unsafe { bytes(&mut context, HEAP_STRING_BYTES, [string as i64, 0, 0]) };
+        assert_eq!(status, STATUS_OK);
+        let copy = heap.heap.import_reference(copy).unwrap();
+        assert_eq!(heap.heap.bytes(copy).unwrap(), data);
+        assert!(heap.heap.string_bytes(copy).is_err());
+        assert!(
+            heap.commit_typed(wings_abi::ValueType::StringRef, copy.encoded() as i64)
+                .is_err()
+        );
+        assert!(heap.stats().collections > 0);
+        drop(heap);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn string_values_reject_invalid_utf8_wrong_tags_and_stale_references() {
+    use wings_abi::{
+        HEAP_STRING_BYTES, HEAP_STRING_FROM_BYTES, HEAP_STRING_LEN, STATUS_INVALID_STRING,
+    };
+    for data in [
+        vec![0x80],
+        vec![0xc0, 0xaf],
+        vec![0xed, 0xa0, 0x80],
+        vec![0xf4, 0x90, 0x80, 0x80],
+        vec![0xe4, 0xb8],
+        [vec![b'a'; 255], vec![0xe4, 0xb8]].concat(),
+        [vec![b'a'; 256], vec![0xff]].concat(),
+    ] {
+        let (runtime, mut heap) = fixture(4);
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        let original = raw_bytes(&mut heap, &data);
+        heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
+            .unwrap();
+        let baseline = runtime.used();
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    HEAP_STRING_FROM_BYTES,
+                    [original as i64, 0, 0],
+                )
+            },
+            (STATUS_INVALID_STRING, 79)
+        );
+        for operation in [HEAP_STRING_BYTES, HEAP_STRING_LEN] {
+            assert_eq!(
+                unsafe { bytes(&mut context, operation, [original as i64, 0, 0]) },
+                (STATUS_INVALID_ROOT, 79)
+            );
+        }
+        assert_eq!(runtime.used(), baseline);
+        heap.set_committed_ref(None);
+        unsafe { heap.collect(std::ptr::null()) }.unwrap();
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    HEAP_STRING_FROM_BYTES,
+                    [original as i64, 0, 0],
+                )
+            },
+            (STATUS_INVALID_ROOT, 79)
+        );
+    }
+}
+
+#[test]
+fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() {
+    use wings_abi::{
+        HEAP_CONCAT_STRINGS, HEAP_STRING_FROM_BYTES, HEAP_STRING_LEN, STATUS_INVALID_STRING,
+    };
+    let (runtime, mut heap) = fixture(8);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    let original = raw_bytes(&mut heap, &vec![b'a'; 32768]);
+    heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
+        .unwrap();
+    let (status, string) = unsafe {
+        bytes(
+            &mut context,
+            HEAP_STRING_FROM_BYTES,
+            [original as i64, 0, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    heap.commit_typed(wings_abi::ValueType::StringRef, string as i64)
+        .unwrap();
+    let (status, doubled) = unsafe {
+        bytes(
+            &mut context,
+            HEAP_CONCAT_STRINGS,
+            [string as i64, string as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let roots = [string, doubled];
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots.as_ptr(),
+        count: roots.len(),
+    };
+    context.roots = &frame;
+    assert_eq!(
+        unsafe { bytes(&mut context, HEAP_STRING_LEN, [doubled as i64, 0, 0]) },
+        (STATUS_OK, 65536)
+    );
+    let before = runtime.used();
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                HEAP_CONCAT_STRINGS,
+                [doubled as i64, string as i64, 0],
+            )
+        },
+        (STATUS_INVALID_STRING, 79)
+    );
+    assert_eq!(runtime.used(), before);
+    assert_eq!(
+        heap.heap
+            .string_bytes(heap.heap.import_reference(doubled).unwrap())
+            .unwrap(),
+        vec![b'a'; 65536]
+    );
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn string_copy_budget_and_cancellation_release_unpublished_reservations() {
+    use wings_abi::{HEAP_CONCAT_STRINGS, HEAP_STRING_BYTES, HEAP_STRING_FROM_BYTES};
+    for operation in [
+        HEAP_STRING_FROM_BYTES,
+        HEAP_STRING_BYTES,
+        HEAP_CONCAT_STRINGS,
+    ] {
+        let budgets: &[u64] = if operation == HEAP_STRING_FROM_BYTES {
+            &[0, 1, 2, 64, 128, 256, 258, 300, 512]
+        } else {
+            &[0, 1, 2, 64, 128, 256]
+        };
+        for &steps in budgets {
+            let (runtime, mut heap) = fixture(4);
+            let flag = std::sync::atomic::AtomicU32::new(0);
+            let mut context = context(&mut heap, &flag);
+            context.slow_path = Some(resume_one_step);
+            let original = raw_bytes(&mut heap, &vec![b'a'; 65536]);
+            heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
+                .unwrap();
+            let (status, string) = unsafe {
+                bytes(
+                    &mut context,
+                    HEAP_STRING_FROM_BYTES,
+                    [original as i64, 0, 0],
+                )
+            };
+            assert_eq!(status, STATUS_OK);
+            let roots = [original, string];
+            let frame = ShadowFrame {
+                previous: std::ptr::null(),
+                slots: roots.as_ptr(),
+                count: roots.len(),
+            };
+            context.roots = &frame;
+            let source = if operation == HEAP_STRING_FROM_BYTES {
+                original
+            } else {
+                string
+            };
+            let other = if operation == HEAP_CONCAT_STRINGS {
+                let empty = raw_bytes(&mut heap, &[]);
+                let (status, empty) =
+                    unsafe { bytes(&mut context, HEAP_STRING_FROM_BYTES, [empty as i64, 0, 0]) };
+                assert_eq!(status, STATUS_OK);
+                heap.commit_typed(wings_abi::ValueType::StringRef, empty as i64)
+                    .unwrap();
+                empty
+            } else {
+                0
+            };
+            // Warm up one full operation so the elastic heap table and the
+            // incremental root array reach their steady-state capacities, then
+            // collect the warm-up output. Measured usage must stay flat.
+            context.remaining_steps = 4096;
+            let (warm_status, _) =
+                unsafe { bytes(&mut context, operation, [source as i64, other as i64, 0]) };
+            assert_eq!(warm_status, STATUS_OK);
+            unsafe { heap.collect(context.roots) }.unwrap();
+            let before = runtime.used();
+            context.remaining_steps = steps;
+            assert_eq!(
+                unsafe { bytes(&mut context, operation, [source as i64, other as i64, 0]) },
+                (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
+            );
+            assert_eq!(runtime.used(), before);
+            context.remaining_steps = 4096;
+            flag.store(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                unsafe { bytes(&mut context, operation, [source as i64, other as i64, 0]) },
+                (wings_abi::STATUS_CANCELLED, 79)
+            );
+            flag.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(runtime.used(), before);
+            drop(heap);
+            assert_eq!(runtime.used(), Resources::default());
+        }
+    }
+}
+
+#[test]
+fn string_copy_admission_rejects_at_each_resource_level_without_leaking() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    for level in 0..3 {
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let account = tenant.process(limits).unwrap();
+        let mut heap = AotHeap::new(&account, 4).unwrap();
+        let original = raw_bytes(&mut heap, b"hello");
+        heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
+            .unwrap();
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        context.slow_path = Some(resume_one_step);
+        let levels = [&runtime, &tenant, &account];
+        let guard = levels[level]
+            .reserve(Resources {
+                bytes: limits.bytes - levels[level].used().bytes - 4,
+                ..Resources::default()
+            })
+            .unwrap();
+        let before = levels.map(ResourceAccount::used);
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_FROM_BYTES,
+                    [original as i64, 0, 0],
+                )
+            },
+            (STATUS_HEAP_EXHAUSTED, 79)
+        );
+        assert_eq!(levels.map(ResourceAccount::used), before);
+        drop(guard);
+        let (status, _) = unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_STRING_FROM_BYTES,
+                [original as i64, 0, 0],
+            )
+        };
+        assert_eq!(status, STATUS_OK);
+        drop((heap, account, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn string_equality_compares_contents_without_allocating_and_survives_every_gc_checkpoint() {
+    let cases = [
+        (String::new(), String::new(), true),
+        ("中😀\0".into(), "中😀\0".into(), true),
+        ("é".into(), "e\u{301}".into(), false),
+        ("a".repeat(65536), "a".repeat(65536), true),
+        ("a".repeat(255), "a".repeat(255), true),
+        ("a".repeat(256), "a".repeat(256), true),
+        ("a".repeat(257), "a".repeat(257), true),
+        ("b".to_string() + &"a".repeat(256), "a".repeat(257), false),
+        ("a".repeat(65535) + "b", "a".repeat(65536), false),
+        ("a".repeat(256), "a".repeat(257), false),
+    ];
+    for (first, second, expected) in cases {
+        let (runtime, mut heap) = fixture(4);
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut context = context(&mut heap, &flag);
+        context.slow_path = Some(resume_one_step);
+        let mut sources = [0; 2];
+        for (index, value) in [first, second].iter().enumerate() {
+            let (status, reference) = unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_STRING_LITERAL,
+                    [value.as_ptr() as usize as i64, value.len() as i64, 0],
+                )
+            };
+            assert_eq!(status, STATUS_OK);
+            sources[index] = reference;
+        }
+        assert_ne!(sources[0], sources[1]);
+        let frame = ShadowFrame {
+            previous: std::ptr::null(),
+            slots: sources.as_ptr(),
+            count: 2,
+        };
+        context.roots = &frame;
+        context.slow_path = Some(collect_on_resume);
+        // Warm up the incremental root array so byte equality measures leaks only.
+        unsafe { heap.collect(context.roots) }.unwrap();
+        let before = runtime.used();
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_EQUAL_STRINGS,
+                    [sources[0] as i64, sources[1] as i64, 0],
+                )
+            },
+            (STATUS_OK, u64::from(expected))
+        );
+        assert_eq!(runtime.used(), before);
+        assert!(heap.stats().collections > 0);
+        drop(heap);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_output_commit() {
+    let (runtime, mut heap) = fixture(4);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+    let value = "a".repeat(65536);
+    let (status, source) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STRING_LITERAL,
+            [value.as_ptr() as usize as i64, value.len() as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let (status, peer) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STRING_LITERAL,
+            [value.as_ptr() as usize as i64, value.len() as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let before = runtime.used();
+    // Identical handle short-circuits in 1 step after the upfront checkpoint.
+    context.remaining_steps = 1;
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_EQUAL_STRINGS,
+                [source as i64, source as i64, 0],
+            )
+        },
+        (STATUS_OK, 1)
+    );
+    for steps in [0, 1, 128, 256] {
+        context.remaining_steps = steps;
+        assert_eq!(
+            unsafe {
+                bytes(
+                    &mut context,
+                    wings_abi::HEAP_EQUAL_STRINGS,
+                    [source as i64, peer as i64, 0],
+                )
+            },
+            (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
+        );
+        assert_eq!(runtime.used(), before);
+    }
+    context.remaining_steps = 4096;
+    flag.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_EQUAL_STRINGS,
+                [source as i64, source as i64, 0],
+            )
+        },
+        (wings_abi::STATUS_CANCELLED, 79)
+    );
+    flag.store(0, std::sync::atomic::Ordering::SeqCst);
+    let (status, wrong_type) =
+        unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [0, 0, 0]) };
+    assert_eq!(status, STATUS_OK);
+    for operands in [
+        [wrong_type as i64, source as i64, 0],
+        [source as i64, wrong_type as i64, 0],
+        [0, source as i64, 0],
+    ] {
+        assert_eq!(
+            unsafe { bytes(&mut context, wings_abi::HEAP_EQUAL_STRINGS, operands) },
+            (STATUS_INVALID_ROOT, 79)
+        );
+    }
+    unsafe { heap.collect(std::ptr::null()) }.unwrap();
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_EQUAL_STRINGS,
+                [source as i64, source as i64, 0],
+            )
+        },
+        (STATUS_INVALID_ROOT, 79)
+    );
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

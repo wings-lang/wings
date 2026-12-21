@@ -176,13 +176,13 @@ class WorkspaceVerification(unittest.TestCase):
         def build(command, **options):
             self.assertNotIn("--workspace", command)
             self.assertEqual(command.count("-p"), 2)
-            self.assertEqual(command[-4:], ["-p", "wings-source", "-p", "wings-vm"])
+            self.assertEqual(command[-4:], ["-p", "wings-runtime", "-p", "wings-source"])
             options["stdout"].write(("\n".join(map(json.dumps, inventory)) + "\n").encode())
 
         with patch.object(workspace.subprocess, "run", side_effect=build) as build_call, patch.object(
             workspace, "execute", return_value={"status": "passed", "tests": 3}
         ):
-            self.assertTrue(workspace.run("debug", self.parent / "selected", ["wings-vm", "wings-source", "wings-vm"]))
+            self.assertTrue(workspace.run("debug", self.parent / "selected", ["wings-source", "wings-runtime", "wings-source"]))
             self.assertEqual(build_call.call_count, 1)
 
     def test_incremental_core_target_scope_does_not_change_full_runner_default(self):
@@ -198,7 +198,7 @@ class WorkspaceVerification(unittest.TestCase):
         with patch.object(workspace.subprocess, "run", side_effect=build), patch.object(
             workspace, "execute", return_value={"status": "passed", "tests": 3}
         ):
-            self.assertTrue(workspace.run("debug", self.parent / "core", ["wings-vm"],
+            self.assertTrue(workspace.run("debug", self.parent / "core", ["wings-runtime"],
                                           ["--lib", "--bins", "--tests", "--example", "beam_open_loop"]))
 
     def test_parallel_harnesses_overlap_and_preserve_inventory_order(self):

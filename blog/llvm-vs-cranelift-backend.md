@@ -14,9 +14,9 @@ Wings `0.0.x` started with a Cranelift-based AOT backend: fast to compile, small
 
 The managed runtime has hard requirements that not every compiler pipeline respects out of the box:
 
-- **Exact compile-time stack accounting.** Managed actors run on small pooled coroutine stacks. The compiler emits an exact frame-size probe at every entry point, and the VM rejects work that cannot fit. Cranelift exposed final frame sizes directly; LLVM only knows them after prologue/epilogue insertion (PEI).
+- **Exact compile-time stack accounting.** Managed actors run on small pooled coroutine stacks. The compiler emits an exact frame-size probe at every entry point, and the runtime rejects work that cannot fit. Cranelift exposed final frame sizes directly; LLVM only knows them after prologue/epilogue insertion (PEI).
 - **Preemption safepoints.** Handlers poll a cross-thread control word at superblock entries and call sites. An optimizer that treats that poll as an ordinary load may hoist it out of loops and silently disable preemption.
-- **No unwinding.** Rust panics must never cross the managed C ABI, so unwind tables are dead weight — but the object the VM's W^X loader receives must not contain section kinds it does not understand.
+- **No unwinding.** Rust panics must never cross the managed C ABI, so unwind tables are dead weight — but the object the runtime's W^X loader receives must not contain section kinds it does not understand.
 - **Tail calls.** Bounded direct and mutual recursion inside managed frames relies on guaranteed tail-call elimination, not best-effort optimization.
 
 ## Why migrate at all

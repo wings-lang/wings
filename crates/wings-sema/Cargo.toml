@@ -1,6 +1,6 @@
 [package]
 name = "wings-sema"
-description = "Local name resolution and type checking for the Wings VM language"
+description = "Name resolution and type checking for the Wings programming language"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

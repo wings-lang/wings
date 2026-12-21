@@ -8,7 +8,7 @@ Wings 的核心目标是**在相同业务负载下同时取得高于 BEAM 的持
 
 ## 对照负载与正确性基线
 
-仓库在 `scripts/` 与 `crates/wings-vm/examples/` 中维护与 Erlang/OTP 同语义的可执行对照负载：
+仓库在 `scripts/` 与 `crates/wings-runtime/examples/` 中维护与 Erlang/OTP 同语义的可执行对照负载：
 
 1. **状态与消息等价验证**：覆盖单 Actor / 多 Actor 计数器、双发送者合法交错、64 KiB `bytes` TCP 分片/流水线服务（`verify_tcp_bytes.py`），以及并发请求取消、除零故障与独立子进程监督重启等价性（`verify_recovery_soak.py`、`verify_failure_soak.py`）。
 2. **计划开环吞吐与服务延迟（`measure_open_loop.py`）**：

@@ -1,10 +1,12 @@
-# Wings VM
+# Wings
 
-**English** | [简体中文](README.zh-CN.md) · [Website & Docs](https://wings-lang.github.io/wings/) · [crates.io](https://crates.io/crates/wings-vm)
+**English** | [简体中文](README.zh-CN.md) · [Website & Docs](https://wings-lang.github.io/wings/) · [Releases](docs/contributing/releases.md)
 
-A managed AOT microprocess virtual machine for high-concurrency stateful applications.
+**Wings is a natively compiled programming language for highly concurrent, stateful applications.**
 
-Wings implements its runtime in Rust and compiles `wings-lang` business logic ahead-of-time (AOT) into managed native machine code via LLVM. Its goal is to **deliver higher sustained throughput and lower memory footprint than BEAM under identical stateful workloads**, while preserving message isolation, preemptive fairness, hierarchical resource quotas, and fault recovery.
+Each actor owns its state and communicates through messages. A chat room, for example, can keep its member list in one actor and handle joins and departures one message at a time.
+
+The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, written in Rust, schedules actors preemptively, collects garbage per actor, enforces resource quotas, and supervises restarts. Deploy a [standalone executable](docs/applications/build.md) with the runtime built in, or load a native module or application bundle with `wings-runtime`.
 
 - **Throughput Goal**: Achieve higher sustained throughput under identical CPU quotas and tail-latency (p99 / p999) constraints.
 - **Memory Goal**: Lower total machine memory footprint and raise single-node process density under identical session state, mailbox depth, and active ratios. See [fixed-quota capacity and wakeup latency](docs/benchmarks/memory.md).
@@ -15,10 +17,10 @@ Wings implements its runtime in Rust and compiles `wings-lang` business logic ah
 
 ## Current Capabilities
 
-- **Language & Frontend (`wings-lang`)**: Supports `actor`, declarative `supervisor` trees, immutable `struct` and algebraic `enum` types, top-level `const` / `type` aliases and `fn` / `pub fn`, cross-file `pub` / `import` modules, `let` / `var` bindings, multiple `state` bindings, `int` (with bitwise ops `& | ^ << >>`) / `float` / `bool` / `()` / generic immutable `[T]` (including across actor boundaries) / `bytes` (with `.slice` and `+`) / `str` / canonical opaque `json` documents / actor-local persistent `map<K, V>`, non-null `pid<Actor>`, nullable `T?` (`== null`, `if let`, `??`), `req?` request handles, typed `Reply<T>` / `ExitReason`, diverging `fail`, `if / else`, exhaustive nested `match` (with recursive list patterns, or-patterns, and guards), `let ... else`, `return` / `break` / `continue`, `while` and `for` loops, bounded direct and mutual recursion within managed stack frames, and a lightweight `wings-lsp` language server (diagnostics, hover, goto-definition, references, document symbols, rename, completion).
+- **Language & Frontend**: Supports `actor`, declarative `supervisor` trees, immutable `struct` and algebraic `enum` types, top-level `const` / `type` aliases and `fn` / `pub fn`, cross-file `pub` / `import` modules, `let` / `var` bindings, multiple `state` bindings, `int` (with bitwise ops `& | ^ << >>`) / `float` / `bool` / `()` / generic immutable `[T]` (including across actor boundaries) / `bytes` (with `.slice` and `+`) / `str` / canonical opaque `json` documents / actor-local persistent `map<K, V>`, non-null `pid<Actor>`, nullable `T?` (`== null`, `if let`, `??`), `req?` request handles, typed `Reply<T>` / `ExitReason`, diverging `fail`, `if / else`, exhaustive nested `match` (with recursive list patterns, or-patterns, and guards), `let ... else`, `return` / `break` / `continue`, `while` and `for` loops, bounded direct and mutual recursion within managed stack frames, and a lightweight `wings-lsp` language server (diagnostics, hover, goto-definition, references, document symbols, rename, completion).
 - **Actor Messaging & Fault Tolerance**: Supports parameterized `spawn Actor(args...)`, one-way messaging (`.tell(...)`), non-blocking requests with timeout, context, and idempotent cancellation (`.ask(..., timeout: ..., then: cb(ctx...))`, `req.cancel()`), delayed timers (`target.send_after(...)`), explicit lifecycle exit handlers (`on down` via `.monitor(...)`), and declarative `supervisor` restart trees (`one_for_one` / `one_for_all` / `rest_for_one`).
-- **Compiler & Runtime**: Precise CFG-based GC root liveness analysis, per-process chunked bitmap mark-sweep GC with inline single-buffer storage (`BufferStorage::One`), O(1) `slot + generation` capability addressing (`Slot <= 24 B`) over lazily segmented process tables and `SlotPool`, request tables growing in 64-slot segments, pooled reusable coroutine stacks with zero-stack direct spawn, chunked lock-free mailboxes with idle chunk reclamation (176 B `SharedMailboxInner`, 64 B `Envelope`), multi-worker preemptive `Scheduler` with zero-alloc intrusive ready lists, three-level (`VM -> Tenant -> Process`, 64 B `AccountNode`) resource admission, and zero-RMW global Rust allocator + OS process memory accounting (`WingsAllocator` / `native_memory_ledger`).
-- **Bundling & Network Serving**: Multi-actor bundling via `wings build-app`, and event-driven non-blocking `Reactor` serving (native `kqueue`/`epoll` + slab connection indexing + reply wakeup pipe + `Condvar` graceful drain) via `wings-vm serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/metrics`, `/faults`). For outbound HTTP, the `wings-http` package uses the asynchronous TCP transport granted with `--host-io io.tcp` (see [AI agent sessions](docs/examples/agent.md)).
+- **Compiler & Runtime**: Precise CFG-based GC root liveness analysis, per-process chunked bitmap mark-sweep GC with inline single-buffer storage (`BufferStorage::One`), O(1) `slot + generation` capability addressing (`Slot <= 24 B`) over lazily segmented process tables and `SlotPool`, request tables growing in 64-slot segments, pooled reusable coroutine stacks with zero-stack direct spawn, chunked lock-free mailboxes with idle chunk reclamation (176 B `SharedMailboxInner`, 64 B `Envelope`), multi-worker preemptive `Scheduler` with zero-alloc intrusive ready lists, three-level (`Runtime -> Tenant -> Process`, 64 B `AccountNode`) resource admission, and zero-RMW global Rust allocator + OS process memory accounting (`WingsAllocator` / `native_memory_ledger`).
+- **Bundling & Network Serving**: Multi-actor bundling via `wings build-app`, and event-driven non-blocking `Reactor` serving (native `kqueue`/`epoll` + slab connection indexing + reply wakeup pipe + `Condvar` graceful drain) via `wings-runtime serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/metrics`, `/faults`). For outbound HTTP, the `wings-http` package uses the asynchronous TCP transport granted with `--host-io io.tcp` (see [AI agent sessions](docs/examples/agent.md)).
 - **Source packages**: The compiler and `wings-lsp` share [offline package resolution and module scopes](docs/language/modules.md). Use `as` for aliases and `pub import` for re-exports. `wings fetch` pins GitHub source archives by SHA-256; `--vendor` prepares a project for `--frozen` builds.
 - **Working with data**: [Unpack tuples and records](docs/language/records.md), [build and match byte frames](docs/language/collections.md), or use [JSON literals](docs/language/json.md), raw strings and `?.` for optional reads.
 - **Functions**: Use [cross-module generics, field constraints, `Result` and closures](docs/language/functions.md), [collection callbacks and packed integers](docs/language/collections.md), [typed JSON fields](docs/language/json.md) and [inline reply handlers](docs/actors/ask.md).
@@ -32,16 +34,12 @@ See [standard library examples](examples/stdlib.wings) for [text operations](doc
 
 Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM. Directory builds emit `program.o` directly; standalone builds also need a host C compiler and linker.
 
-The published CLI is `0.0.4`. Build from source and use [wings-examples](https://github.com/wings-lang/wings-examples) to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md), or [AI agent sessions](docs/examples/agent.md) with snapshot recovery and request deduplication. [Deploy both behind a gateway](docs/applications/gateway.md), look up requests and run concurrent workloads. Rebuild older native artifacts with the matching compiler.
-
-```sh
-cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
-```
+The commands here use a [source build](docs/getting-started/install.md). Keep `wings` and `wings-runtime` from the same build in the same directory. Release `0.0.4` predates the unified CLI.
 
 The source build provides the unified `wings` command. Create an application or a library (`--lib`) offline. See [Create a project](docs/getting-started/project.md) to connect a local library or use the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
+cargo build --locked -p wings-compiler -p wings-runtime --bins
 target/debug/wings init demo
 target/debug/wings check demo
 target/debug/wings test examples/stdlib-tests.wings
@@ -54,26 +52,28 @@ echo '{"message":"inc","args":[3]}' | target/debug/wings run demo
 
 ```sh
 # Static syntax, type, and protocol check
-cargo run -p wings-compile -- check examples/counter.wings
+cargo run -p wings-compiler -- check examples/counter.wings
 
-# Build a single-actor native AOT artifact (output directory must not exist)
-cargo run -p wings-compile -- build examples/counter.wings -o target/counter-aot
+# Build a native module for one actor (output directory must not exist)
+cargo run -p wings-compiler -- build examples/counter.wings -o target/counter-native
 
 # Execute a JSON Lines message stream (--trusted is for trusted local builds only)
-cargo run -p wings-vm -- run --trusted target/counter-aot < examples/counter.messages.jsonl
+cargo run -p wings-runtime -- run --trusted target/counter-native < examples/counter.messages.jsonl
 ```
 
 ### 2. Multi-Actor Application Bundle & Serving
 
+Use [wings-examples](https://github.com/wings-lang/wings-examples) to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md), or [AI agent sessions](docs/examples/agent.md) with snapshot recovery and request deduplication. [Deploy both behind a gateway](docs/applications/gateway.md), look up requests and run concurrent workloads.
+
 ```sh
 # Compile a multi-actor bundle (includes supervision restart and heartbeat timers)
-cargo run -p wings-compile -- build-app examples/session-service.wings -o target/session-bundle
+cargo run -p wings-compiler -- build-app examples/session-service.wings -o target/session-bundle
 
 # Start a multi-worker HTTP server (POST /<handler> and GET /healthz)
-cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 
 # Or start a TCP JSON Lines server
-cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
 ```
 
 HTTP and TCP listeners default to `--max-connections 65536 --idle-timeout-secs 300`. The [connection limit](docs/applications/limits.md) is shared across reactors and separate from the in-flight request table.
@@ -89,7 +89,7 @@ Tune [TCP I/O workers](docs/applications/hostcall.md) separately from actor work
 Build the compiler and matching runtime archive once from the source tree. Choose a new output filename for each build.
 
 ```sh
-cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example wings_runtime
 target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
@@ -111,7 +111,7 @@ python3 scripts/verify_incremental.py
 python3 scripts/verify_incremental.py --base main
 ```
 
-Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and release verification, including bounded end-to-end AOT smoke, runs manually through `release.yml` before publishing; paired BEAM benchmarks remain a separate manual workflow. See [Testing and verification](docs/contributing/testing.md) for scope and cache rules.
+Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and release verification, including bounded end-to-end native code smoke tests, runs manually through `release.yml` before publishing; paired BEAM benchmarks remain a separate manual workflow. See [Testing and verification](docs/contributing/testing.md) for scope and cache rules.
 
 ## Documentation
 
@@ -124,7 +124,7 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 | Actor programming | [Actors and PIDs](docs/actors/pid.md) · [Create an actor](docs/actors/spawn.md) · [Send a message with tell](docs/actors/tell.md) · [Requests and replies with ask](docs/actors/ask.md) · [Timeouts and cancellation](docs/actors/cancellation.md) · [Timers](docs/actors/timers.md) · [Lifecycle and monitor](docs/actors/monitor.md) · [Supervision trees](docs/actors/supervisor.md) · [Errors and effects](docs/actors/errors.md) |
 | Applications | [Project structure](docs/applications/structure.md) · [Build and bundle](docs/applications/build.md) · [HTTP and TCP](docs/applications/serve.md) · [Embed in Rust](docs/applications/rust.md) · [Host capabilities](docs/applications/hostcall.md) · [Metrics and diagnostics](docs/applications/observability.md) · [Configuration and limits](docs/applications/limits.md) · [Gateway and workloads](docs/applications/gateway.md) |
 | Examples | [Counter](docs/examples/counter.md) · [Multi-actor session](docs/examples/session-service.md) · [One pending request](docs/examples/session-single-inflight.md) · [Supervision and restart](docs/examples/restart.md) · [Wings Rooms](docs/examples/rooms.md) · [AI agent sessions](docs/examples/agent.md) |
-| Runtime internals | [Architecture](docs/internals/architecture.md) · [LLVM AOT compilation](docs/internals/aot.md) · [Actor addressing](docs/internals/addressing.md) · [Scheduling and preemption](docs/internals/scheduler.md) · [Mailboxes and messages](docs/internals/mailboxes.md) · [Garbage collection](docs/internals/gc.md) · [Resource quotas](docs/internals/quotas.md) · [Managed C ABI](docs/internals/abi.md) |
+| Runtime internals | [Architecture](docs/internals/architecture.md) · [Native compilation with LLVM](docs/internals/aot.md) · [Actor addressing](docs/internals/addressing.md) · [Scheduling and preemption](docs/internals/scheduler.md) · [Mailboxes and messages](docs/internals/mailboxes.md) · [Garbage collection](docs/internals/gc.md) · [Resource quotas](docs/internals/quotas.md) · [Managed C ABI](docs/internals/abi.md) |
 | Benchmarks | [Benchmark methodology](docs/benchmarks/method.md) · [Linux results](docs/benchmarks/linux.md) · [macOS results](docs/benchmarks/macos.md) · [Memory and actor density](docs/benchmarks/memory.md) · [Performance analysis](docs/benchmarks/profiling.md) · [Runtime comparison](docs/benchmarks/comparison.md) |
 | Contributing | [Development environment](docs/contributing/setup.md) · [Testing and verification](docs/contributing/testing.md) · [Publishing crates](docs/contributing/publishing.md) · [Release history](docs/contributing/releases.md) · [Known limits](docs/contributing/limitations.md) |
 

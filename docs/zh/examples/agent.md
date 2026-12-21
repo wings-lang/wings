@@ -10,13 +10,13 @@ order: 6
 
 ## 从源码运行
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-vm` 加入每个终端的 `PATH`。在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。首次构建时产物目录必须不存在。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-runtime` 加入每个终端的 `PATH`。在独立终端执行 `python3 scripts/verify_agent.py --notes-port 9000` 启动内存笔记服务。首次构建时产物目录必须不存在。
 
 ```sh
 mkdir -p target
 wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
-wings-vm serve --trusted target/agent --workers 2 \
+wings-runtime serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
 ```
@@ -41,7 +41,7 @@ post sessions/1/status '[]'
 
 ## 重启与重试
 
-停止 VM，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
+停止运行时，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
 
 会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json)固定了三个库的提交和 SHA-256，随附归档可离线构建。
 
@@ -57,6 +57,6 @@ post sessions/1/status '[]'
 
 注册表接纳 64 个会话，ID 范围为 `1..=65535`。每个会话保留 32 个不同请求，之后返回 `full`，不淘汰去重记录。编码后的请求意图不得超过 384 字节（`too_large`）；`order` 忽略编码成 JSON 字符串后超过 384 字节的响应标题。`open` 设置 HTTP 超时毫秒数。纯 HTTP 上游服务应放在回环地址或 TLS 终止代理之后。
 
-构建二进制后运行 `python3 scripts/verify_agent.py`。脚本在回环地址检查 CRUD、乱序回复、超时和取消，在上游写入后强制终止 VM，重开会话并统计重试时的上游调用次数，最后确认损坏的日志只影响对应会话。
+构建二进制后运行 `python3 scripts/verify_agent.py`。脚本在回环地址检查 CRUD、乱序回复、超时和取消，在上游写入后强制终止运行时，重开会话并统计重试时的上游调用次数，最后确认损坏的日志只影响对应会话。
 
 [预览路线图](../roadmap.md)

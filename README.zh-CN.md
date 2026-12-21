@@ -1,10 +1,12 @@
-# Wings VM
+# Wings
 
-[English](README.md) | **简体中文** · [官网与文档](https://wings-lang.github.io/wings/zh/) · [crates.io](https://crates.io/crates/wings-vm)
+[English](README.md) | **简体中文** · [官网与文档](https://wings-lang.github.io/wings/zh/) · [版本记录](docs/zh/contributing/releases.md)
 
-面向高并发有状态应用的受管 AOT 微进程虚拟机。
+**Wings 是一门面向高并发有状态应用的原生编译型编程语言。**
 
-Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT 编译为受管原生机器码，目标是**在相同业务负载下，比 BEAM 更快、更省内存**，同时保留消息隔离、抢占调度、资源配额与故障恢复能力。
+每个 Actor 独立管理状态，通过消息与其他 Actor 协作。例如，一个聊天室可以用一个 Actor 保存成员列表，逐条处理加入和离开消息。
+
+`wings` 编译器通过 LLVM 生成原生机器码。用 Rust 实现的 Wings Runtime 负责抢占式调度、每个 Actor 的垃圾回收、资源配额和监督重启。部署时可以使用内置运行时的[单文件可执行程序](docs/zh/applications/build.md)，也可以用 `wings-runtime` 加载原生模块或应用包。
 
 - **性能目标**：在相同 CPU 配额和尾延迟要求下，取得更高的持续吞吐。
 - **内存目标**：在相同业务状态、邮箱深度和活跃比例下，降低整机内存占用，提高单机进程密度。见[固定额度下的容量和唤醒延迟](docs/zh/benchmarks/memory.md)。
@@ -17,8 +19,8 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 
 - **语言与前端**：支持 `actor`、声明式 `supervisor` 监督树、不可变 `struct` 与代数枚举 `enum`、顶层 `const` / `type` 别名与纯函数 `fn` / `pub fn`、跨文件 `pub` / `import` 模块、`let` / `var` 绑定、多 `state` 绑定、`int`（含 `& | ^ << >>` 位运算） / `float` / `bool` / `()` / 泛型不可变列表 `[T]`（含跨 Actor 消息与回复传递） / `bytes`（含 `.slice` 与 `+`） / `str` / 规范化不透明 `json` 文档 / Actor 内持久化 `map<K, V>`、非空 `pid<Actor>`、通用可空 `T?`（`== null`、`if let`、`??`）、可空请求句柄 `req?`、类型化 `Reply<T>` / `ExitReason`、发散 `fail`、`if / else`、穷尽嵌套 `match`（支持递归列表、或模式与守卫）、`let ... else`、`return` / `break` / `continue`、`while` 与 `for` 循环、受管栈帧内的有界函数递归（含互递归），以及配套 `wings-lsp` 语言服务器（诊断、悬停、跳转、引用查找、文档符号、重命名、补全）。
 - **Actor 交互与容错**：支持参数化 `spawn Actor(args...)`、单向消息（`.tell(...)`）、带超时、回调上下文与幂等取消的异步请求（`.ask(..., timeout: ..., then: cb(ctx...))`、`req.cancel()`）、延时消息（`target.send_after(...)`）、显式退出监听（`on down` 与 `.monitor(...)`）以及声明式 `supervisor` 监督树（`one_for_one` / `one_for_all` / `rest_for_one`）。
-- **编译与运行时**：支持精确 CFG GC 根计算、进程内分块位图非移动 mark-sweep GC 与单缓冲内联（`BufferStorage::One`）、基于分段进程表与 `SlotPool` 的 O(1) `slot + generation` 能力寻址（`Slot <= 24 B`）、按 64 槽分段增长的请求表、可复用协程栈池与零栈直建、可回收空闲分块的无锁快速邮箱（176 B `SharedMailboxInner`、64 B `Envelope`）、带零分配侵入式就绪链表的抢占式 `Scheduler`、`VM -> Tenant -> Process`（64 B `AccountNode`）三级资源准入，以及热路径无全局 RMW 分配器与 OS 物理内存对账（`WingsAllocator` / `native_memory_ledger`）。
-- **应用打包与网络接入**：支持 `wings build-app` 打包多 Actor 应用，并通过 `wings-vm serve` 提供事件驱动非阻塞 `Reactor`（原生 `kqueue`/`epoll` + 固定槽位 Slab 连接索引 + 回复唤醒管道 + `Condvar` 优雅排水）的 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `/healthz`、`/metrics`、`/faults`）服务入口。出站 HTTP 由 Wings 包 `wings-http` 处理，VM 通过 `--host-io io.tcp` 提供异步 TCP 连接（见 [AI agent 会话](docs/zh/examples/agent.md)）。
+- **编译与运行时**：支持精确 CFG GC 根计算、进程内分块位图非移动 mark-sweep GC 与单缓冲内联（`BufferStorage::One`）、基于分段进程表与 `SlotPool` 的 O(1) `slot + generation` 能力寻址（`Slot <= 24 B`）、按 64 槽分段增长的请求表、可复用协程栈池与零栈直建、可回收空闲分块的无锁快速邮箱（176 B `SharedMailboxInner`、64 B `Envelope`）、带零分配侵入式就绪链表的抢占式 `Scheduler`、`Runtime -> Tenant -> Process`（64 B `AccountNode`）三级资源准入，以及热路径无全局 RMW 分配器与 OS 物理内存对账（`WingsAllocator` / `native_memory_ledger`）。
+- **应用打包与网络接入**：支持 `wings build-app` 打包多 Actor 应用，并通过 `wings-runtime serve` 提供事件驱动非阻塞 `Reactor`（原生 `kqueue`/`epoll` + 固定槽位 Slab 连接索引 + 回复唤醒管道 + `Condvar` 优雅排水）的 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `/healthz`、`/metrics`、`/faults`）服务入口。出站 HTTP 由 Wings 包 `wings-http` 处理，运行时通过 `--host-io io.tcp` 提供异步 TCP 连接（见 [AI agent 会话](docs/zh/examples/agent.md)）。
 - **源码包**：编译器与 `wings-lsp` 共用[离线包解析与模块作用域](docs/zh/language/modules.md)。用 `as` 区分同名声明，用 `pub import` 转导出。`wings fetch` 用 SHA-256 固定 GitHub 源码归档，`--vendor` 为 `--frozen` 构建准备项目镜像。
 - **数据处理**：可[解构元组与记录](docs/zh/language/records.md)、[构造和匹配字节帧](docs/zh/language/collections.md)，也可用 [JSON 字面量](docs/zh/language/json.md)、原始字符串和 `?.` 读取可空字段。
 - **函数**：支持[跨模块泛型、字段约束、`Result` 和闭包](docs/zh/language/functions.md)、[集合回调与分页整数](docs/zh/language/collections.md)、[类型化 JSON 字段](docs/zh/language/json.md)及[内联回复处理](docs/zh/actors/ask.md)。
@@ -32,16 +34,12 @@ Wings 用 Rust 实现运行时，通过 LLVM 将 `wings-lang` 业务代码 AOT �
 
 环境要求：Rust `1.85+`、LLVM `23.1` 开发文件，以及用于编译目标码发射垫片的 C++17 编译器（支持 `CXX`）。`llvm-config` 需位于 `PATH`，或将 `LLVM_SYS_231_PREFIX` 指向 LLVM 安装前缀。macOS 可使用 `brew install llvm`；Linux 可通过 `apt.llvm.org` 安装 LLVM 23。仅编译器链接 LLVM。目录构建直接生成 `program.o`，单文件构建还需宿主机的 C 编译器和链接器。
 
-已发布的命令行工具为 `0.0.4`。请从源码构建工具链，配合 [wings-examples](https://github.com/wings-lang/wings-examples) 体验 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)，或尝试 [AI Agent 会话](docs/zh/examples/agent.md)的快照恢复与请求去重。也可以[通过同一网关部署两个应用](docs/zh/applications/gateway.md)，按请求 ID 查日志并运行并发负载测试。旧原生产物需用配套编译器重新构建。
-
-```sh
-cargo install wings-compile wings-vm wings-lsp --version 0.0.4 --locked
-```
+以下命令使用[源码版](docs/zh/getting-started/install.md)。请将同一次构建生成的 `wings` 和 `wings-runtime` 放在同一目录。发布版 `0.0.4` 尚无统一 CLI。
 
 源码版提供统一命令 `wings`，可离线创建应用或库（`--lib`）。接入本地库或使用 [wings-web](https://github.com/wings-lang/wings-web) 提供的可选 HTTP 模板，见[创建工程](docs/zh/getting-started/project.md)。
 
 ```sh
-cargo build --locked -p wings-compile -p wings-vm --bins
+cargo build --locked -p wings-compiler -p wings-runtime --bins
 target/debug/wings init demo
 target/debug/wings check demo
 target/debug/wings test examples/stdlib-tests.wings
@@ -54,26 +52,28 @@ echo '{"message":"inc","args":[3]}' | target/debug/wings run demo
 
 ```sh
 # 静态语法与类型检查
-cargo run -p wings-compile -- check examples/counter.wings
+cargo run -p wings-compiler -- check examples/counter.wings
 
-# 编译单 Actor AOT 产物（输出目录须不存在）
-cargo run -p wings-compile -- build examples/counter.wings -o target/counter-aot
+# 编译单 Actor 原生模块（输出目录须不存在）
+cargo run -p wings-compiler -- build examples/counter.wings -o target/counter-native
 
 # 通过 JSON Lines 执行消息序列（--trusted 仅用于运行可信本地构建产物）
-cargo run -p wings-vm -- run --trusted target/counter-aot < examples/counter.messages.jsonl
+cargo run -p wings-runtime -- run --trusted target/counter-native < examples/counter.messages.jsonl
 ```
 
 ### 2. 多 Actor 应用打包与服务化启动
 
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 中，可以试用 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)，或验证 [AI Agent 会话](docs/zh/examples/agent.md)的快照恢复与请求去重。也可以[通过同一网关部署两个应用](docs/zh/applications/gateway.md)，按请求 ID 查日志并运行并发负载测试。
+
 ```sh
 # 编译多 Actor 应用包（含监督重启与定时心跳示例）
-cargo run -p wings-compile -- build-app examples/session-service.wings -o target/session-bundle
+cargo run -p wings-compiler -- build-app examples/session-service.wings -o target/session-bundle
 
 # 启动多 worker HTTP 服务（支持 POST /<handler> 与 GET /healthz）
-cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
 
 # 或启动 TCP JSON Lines 服务
-cargo run -p wings-vm -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
 ```
 
 HTTP 和 TCP 监听器默认使用 `--max-connections 65536 --idle-timeout-secs 300`。所有网络分片共用[连接上限](docs/zh/applications/limits.md)，与在途请求表分开计数。
@@ -89,7 +89,7 @@ Wings 应用自行监听 TCP 时，需显式授予 `--host-io io.tcp.listen`。�
 先从源码构建一次编译器和配套运行时静态库。每次打包指定一个尚不存在的文件名。
 
 ```sh
-cargo build --release --locked -p wings-compile -p wings-vm --bins --example wings_runtime
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example wings_runtime
 target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
@@ -111,7 +111,7 @@ python3 scripts/verify_incremental.py
 python3 scripts/verify_incremental.py --base main
 ```
 
-日常 CI 使用同一增量调度器；双平台、MSRV 与包含有界端到端 AOT 冒烟的发布验证仅在发布前手动运行 `release.yml`，BEAM 配对基准保留独立手动入口。验证范围与缓存规则见[评估与验收](docs/zh/contributing/testing.md)。
+日常 CI 使用同一增量调度器；双平台、MSRV 与包含有界原生代码端到端冒烟测试的发布验证仅在发布前手动运行 `release.yml`，BEAM 配对基准保留独立手动入口。验证范围与缓存规则见[评估与验收](docs/zh/contributing/testing.md)。
 
 ## 文档导航
 
@@ -124,7 +124,7 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 | Actor 编程 | [Actor 与 PID](docs/zh/actors/pid.md) · [创建 Actor](docs/zh/actors/spawn.md) · [单向消息 tell](docs/zh/actors/tell.md) · [请求与回复 ask](docs/zh/actors/ask.md) · [超时与取消](docs/zh/actors/cancellation.md) · [定时器](docs/zh/actors/timers.md) · [生命周期与 Monitor](docs/zh/actors/monitor.md) · [Supervisor 监督树](docs/zh/actors/supervisor.md) · [错误处理与副作用](docs/zh/actors/errors.md) |
 | 应用开发 | [工程结构](docs/zh/applications/structure.md) · [构建与应用打包](docs/zh/applications/build.md) · [HTTP 与 TCP 服务](docs/zh/applications/serve.md) · [Rust 宿主集成](docs/zh/applications/rust.md) · [Hostcall 宿主能力](docs/zh/applications/hostcall.md) · [指标与故障诊断](docs/zh/applications/observability.md) · [配置与容量限制](docs/zh/applications/limits.md) · [网关部署与业务负载测试](docs/zh/applications/gateway.md) |
 | 示例与实战 | [计数器](docs/zh/examples/counter.md) · [多 Actor 会话服务](docs/zh/examples/session-service.md) · [单在途请求与取消](docs/zh/examples/session-single-inflight.md) · [故障监督与重启](docs/zh/examples/restart.md) · [Wings Rooms 实时房间](docs/zh/examples/rooms.md) · [AI Agent 会话编排](docs/zh/examples/agent.md) |
-| 运行时原理 | [整体架构](docs/zh/internals/architecture.md) · [LLVM AOT 编译](docs/zh/internals/aot.md) · [微进程与能力寻址](docs/zh/internals/addressing.md) · [调度器与抢占](docs/zh/internals/scheduler.md) · [邮箱与消息传递](docs/zh/internals/mailboxes.md) · [垃圾回收](docs/zh/internals/gc.md) · [资源配额](docs/zh/internals/quotas.md) · [受管 C ABI](docs/zh/internals/abi.md) |
+| 运行时原理 | [整体架构](docs/zh/internals/architecture.md) · [LLVM 原生编译](docs/zh/internals/aot.md) · [Actor 与能力寻址](docs/zh/internals/addressing.md) · [调度器与抢占](docs/zh/internals/scheduler.md) · [邮箱与消息传递](docs/zh/internals/mailboxes.md) · [垃圾回收](docs/zh/internals/gc.md) · [资源配额](docs/zh/internals/quotas.md) · [受管 C ABI](docs/zh/internals/abi.md) |
 | 性能与评测 | [评测方法](docs/zh/benchmarks/method.md) · [Linux 评测结果](docs/zh/benchmarks/linux.md) · [macOS 评测结果](docs/zh/benchmarks/macos.md) · [内存与 Actor 密度](docs/zh/benchmarks/memory.md) · [性能分析工具](docs/zh/benchmarks/profiling.md) · [多运行时对比](docs/zh/benchmarks/comparison.md) |
 | 项目开发 | [开发环境](docs/zh/contributing/setup.md) · [测试与验证](docs/zh/contributing/testing.md) · [发布流程](docs/zh/contributing/publishing.md) · [版本记录](docs/zh/contributing/releases.md) · [已知限制](docs/zh/contributing/limitations.md) |
 

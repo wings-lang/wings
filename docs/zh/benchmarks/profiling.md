@@ -6,7 +6,7 @@ order: 5
 
 ## Wings 读写微基准
 
-共享 Apple M3 Pro，两个常驻的 release VM 通过标准输入输出接收相同请求。基线为未启用这组优化的 Wings，优化版使用 Map 读取与遍历优化、JSON 访问索引和连续拼接或追加融合。耗时包含标准输入输出和消息调度，单位为每请求微秒。
+共享 Apple M3 Pro，两个常驻的运行时进程（release 构建）通过标准输入输出接收相同请求。基线为未启用这组优化的 Wings，优化版使用 Map 读取与遍历优化、JSON 访问索引和连续拼接或追加融合。耗时包含标准输入输出和消息调度，单位为每请求微秒。
 
 | 操作 | 基线 (µs) | 优化版 (µs) | 加速比 |
 |---|---:|---:|---:|
@@ -17,7 +17,7 @@ order: 5
 | 拼接 8 段 256 B 字节串 | 48.167 | 19.661 | 2.48× |
 | JSON 数组追加 8 个整数 | 110.850 | 40.371 | 2.56× |
 
-前四项使用 128 个元素，每次请求读取 128 次或完整遍历一次。后两项每次请求重复 32 组。每项每台 VM 预热 24 次，再交替先后顺序测 11 对，每轮 128 个请求，逐条校验回复。各列分别取中位数，加速比按每对的基线耗时除以优化版耗时计算。
+前四项使用 128 个元素，每次请求读取 128 次或完整遍历一次。后两项每次请求重复 32 组。每个运行时进程针对每项测试预热 24 次，再交替先后顺序测 11 对，每轮 128 个请求，逐条校验回复。各列分别取中位数，加速比按每对的基线耗时除以优化版耗时计算。
 
 ## 吞吐测试模式
 
@@ -44,10 +44,10 @@ order: 5
 8 个 worker 时发送速率也下降，不能将完成吞吐下降单独归因于调度锁。另开 `--observe-locks` 测 5 组单轮，4 和 8 个 worker 的队尾争用中位数分别为 3 和 49 次，累计等待 0.004 和 0.177 ms，worker CPU 合计 66.9 和 104.9 ms。4 个生产线程共用一个邮箱、4 个 worker 时，争用达 9,204 次，累计等待 101.7 ms，关闭观测时完成吞吐 1,538 万条/秒。各线程等待可重叠。
 
 ```bash
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
-cargo run --release --locked -p wings-vm --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 8 256 2000 15 4 mixed
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 1 512000 15 4 shared
+cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --observe-locks --trusted target/counter 4 1 512000 1 4 shared
 ```
 
 ## HTTP 长连接容量
@@ -94,7 +94,7 @@ sudo systemd-run --quiet --wait --pipe --collect -p "User=$(id -un)" \
 
 ## 混合 HTTP+CPU 与逐线程采样
 
-先构建 release 版 `wings` 和 `wings-vm`。保留单个 `/inc` 计数器。测隔离时用一个计算客户端和一个计算 Actor；测扩展时固定较多的 Actor 和客户端，只改变 worker 数。每个客户端通过 `/workers/<id>/cpu` 访问 `examples/mixed-http.wings` 中的计算 Actor。
+先构建 release 版 `wings` 和 `wings-runtime`。保留单个 `/inc` 计数器。测隔离时用一个计算客户端和一个计算 Actor；测扩展时固定较多的 Actor 和客户端，只改变 worker 数。每个客户端通过 `/workers/<id>/cpu` 访问 `examples/mixed-http.wings` 中的计算 Actor。
 
 ```bash
 python3 scripts/measure_mixed_http.py --runtimes wings --workers 2 --cpu-iters 500000 --warmup-seconds 2
@@ -110,7 +110,7 @@ python3 scripts/measure_mixed_http.py --runtimes wings go beam bun node --worker
 
 ## 流式消息送达
 
-`cargo test -p wings-vm --lib slow_readers_isolate -- --nocapture` 逐条写到慢端返回背压，再检查正常连接的 128 次收发。一次本机调试构建中，0、1、4、8 个慢端下正常连接 p99 分别为 55.6、55.4、82.7、75.7 µs。单连接观测积压最大 57,864 B，上限 65,536 B。8 个慢端依次恢复读取共耗时 13.8 ms，9 次重连全部成功，关闭后套接字许可和资源额度恢复。该测试只覆盖回环 TCP，不代表 SSE 或 WebSocket 端到端延迟。
+`cargo test -p wings-runtime --lib slow_readers_isolate -- --nocapture` 逐条写到慢端返回背压，再检查正常连接的 128 次收发。一次本机调试构建中，0、1、4、8 个慢端下正常连接 p99 分别为 55.6、55.4、82.7、75.7 µs。单连接观测积压最大 57,864 B，上限 65,536 B。8 个慢端依次恢复读取共耗时 13.8 ms，9 次重连全部成功，关闭后套接字许可和资源额度恢复。该测试只覆盖回环 TCP，不代表 SSE 或 WebSocket 端到端延迟。
 
 ```bash
 python3 scripts/verify_ws.py
@@ -120,6 +120,6 @@ python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
   --slow-clients 0 --messages 3 --inbound-max-sockets 10100 --reconnect-rounds 2
 ```
 
-每个分片持有一个回环监听器。客户端每条连接需一个描述符，服务端[入站额度](../applications/limits.md)需覆盖全部监听器和连接。SSE 初始注释与带序号的完整事件分别计时，并拆分报告 RPC 派发（`rpc_dispatch_*`）、首字节（`first_byte_*`）、客户端排空墙钟（`drain_wall_*`）和客户端读 CPU（`client_read_cpu_ms`）。脚本检查遗漏、重复、内容错误和乱序，单列延迟读取的客户端，分批检查断开（`--close-batch`），支持多轮重连校验（`--reconnect-rounds`）与跨分片源端口复用（`--source-port-base`，避免 5 万连接时临时端口耗尽）。RSS 包含服务端分配器和运行时，不能与每条连接 4 KiB 的基础预留等同。延迟读取未必填满内核缓冲区，VM 另有慢端测试强制触发背压并检查自动排空。
+每个分片持有一个回环监听器。客户端每条连接需一个描述符，服务端[入站额度](../applications/limits.md)需覆盖全部监听器和连接。SSE 初始注释与带序号的完整事件分别计时，并拆分报告 RPC 派发（`rpc_dispatch_*`）、首字节（`first_byte_*`）、客户端排空墙钟（`drain_wall_*`）和客户端读 CPU（`client_read_cpu_ms`）。脚本检查遗漏、重复、内容错误和乱序，单列延迟读取的客户端，分批检查断开（`--close-batch`），支持多轮重连校验（`--reconnect-rounds`）与跨分片源端口复用（`--source-port-base`，避免 5 万连接时临时端口耗尽）。RSS 包含服务端分配器和运行时，不能与每条连接 4 KiB 的基础预留等同。延迟读取未必填满内核缓冲区，运行时另有慢端测试强制触发背压并检查自动排空。
 
 `verify_ws.py` 除验证分段、多帧、关闭和重连外，也支持 `--shards` / `--conns-per-shard` 在 `examples/ws-echo-server.wings` 上测量分片稳态连接回显吞吐、回显 p99、慢端排空和重连成功率（仅测固定握手回显示例，不外推到完整 RFC 6455 服务）。本机 Apple Silicon 下，1k、10k、50k SSE/WS 连接稳态 `io.tcp.listen` 每连接 RSS 增量均约 `1.73–1.85 KiB/conn`，零错误且断开后连接与订阅数归零（`after_disconnect_subs == 0` / `after_disconnect_open == 0`）。

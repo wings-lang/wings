@@ -29,8 +29,8 @@ order: 3
 7. `wings-ir`
 8. `wings-artifact`
 9. `wings-codegen`
-10. `wings-compile`
+10. `wings-compiler`
 11. `wings-lsp`
-12. `wings-vm`
+12. `wings-runtime`
 
 [版本记录](releases.md)

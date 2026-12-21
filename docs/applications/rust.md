@@ -15,11 +15,11 @@ let limits = Resources {
     messages: 256,
     requests: 64,
 };
-let vm = ResourceAccount::vm_accounted(limits).unwrap();
+let runtime = ResourceAccount::runtime_accounted(limits).unwrap();
 {
-    let tenant = vm.tenant_accounted(limits).unwrap();
+    let tenant = runtime.tenant_accounted(limits).unwrap();
     let (modules, _) =
-        unsafe { ScalarModule::load_bundle_accounted(bundle_dir, &vm) }.unwrap();
+        unsafe { ScalarModule::load_bundle_accounted(bundle_dir, &runtime) }.unwrap();
     let scheduler = Scheduler::new(
         &tenant,
         SchedulerConfig {
@@ -35,7 +35,7 @@ let vm = ResourceAccount::vm_accounted(limits).unwrap();
 }
 ```
 
-This excerpt uses `bundle_dir` from the caller. The [complete host example](../../crates/wings-vm/examples/mvp_runtime.rs) spawns the entry actor, sends `boot` and checks the reply.
+This excerpt uses `bundle_dir` from the caller. The [complete host example](../../crates/wings-runtime/examples/mvp_runtime.rs) spawns the entry actor, sends `boot` and checks the reply.
 
 ## Send and stop
 

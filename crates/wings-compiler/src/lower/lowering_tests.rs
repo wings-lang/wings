@@ -1,0 +1,56 @@
+//! Extended IR-lowering tests: each test lowers a small actor through the full
+//! frontend pipeline and inspects the resulting `wings-ir` instruction stream.
+
+use super::*;
+use crate::check;
+
+fn handler<'a>(program: &'a Program, name: &str) -> &'a Handler {
+    program
+        .handlers
+        .iter()
+        .find(|handler| handler.name == name)
+        .unwrap_or_else(|| panic!("missing handler '{name}'"))
+}
+
+fn procedure<'a>(program: &'a Program, name: &str) -> &'a Procedure {
+    program
+        .functions
+        .iter()
+        .find(|function| function.name == name)
+        .unwrap_or_else(|| panic!("missing function '{name}'"))
+}
+
+fn positions(function: &Function, predicate: impl Fn(&Operation) -> bool) -> Vec<usize> {
+    function
+        .instructions
+        .iter()
+        .enumerate()
+        .filter(|(_, instruction)| predicate(&instruction.operation))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn count(function: &Function, predicate: impl Fn(&Operation) -> bool) -> usize {
+    positions(function, predicate).len()
+}
+
+fn op_at(function: &Function, index: usize) -> &Operation {
+    &function.instructions[index].operation
+}
+
+fn lower_ok(source: &str) -> Program {
+    let analysis = check(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}\nsource:\n{source}",
+        analysis.diagnostics
+    );
+    lower(&analysis).expect("lowering failed")
+}
+
+mod actors;
+mod control_flow;
+mod expressions;
+mod messaging;
+mod robustness;
+mod values;

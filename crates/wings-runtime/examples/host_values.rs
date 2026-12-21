@@ -1,0 +1,176 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use wings_runtime::{
+    MessageValue, RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler,
+    SchedulerConfig,
+};
+
+fn limits() -> Resources {
+    Resources {
+        bytes: 32 << 20,
+        processes: 8,
+        messages: 16,
+        requests: 8,
+    }
+}
+
+fn remaining(deadline: Instant) -> Duration {
+    let left = deadline.saturating_duration_since(Instant::now());
+    assert!(!left.is_zero(), "host values stage deadline");
+    left
+}
+
+fn values<'value>(
+    first: &'value [u8],
+    second: &'value [u8],
+    integers: &'value [i64],
+) -> [MessageValue<'value>; 6] {
+    [
+        MessageValue::Bytes(first),
+        MessageValue::Int(7),
+        MessageValue::IntList(integers),
+        MessageValue::Bytes(second),
+        MessageValue::Bool(true),
+        MessageValue::Unit,
+    ]
+}
+
+fn score(first: &[u8], second: &[u8], integers: &[i64]) -> i64 {
+    let bytes = |data: &[u8]| {
+        data.len() as i64 * 512 + data.first().map_or(0, |value| i64::from(*value) * 2)
+    };
+    bytes(first) + bytes(second) + 8 + integers.iter().take(2).sum::<i64>()
+}
+
+fn scheduled(module: &ScalarModule, tenant: &ResourceAccount, workers: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let scheduler = Scheduler::new(
+        tenant,
+        SchedulerConfig {
+            workers,
+            capacity: 2,
+            requests: 2,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let pid = handle.spawn_with_heap(module, limits(), 68).unwrap();
+    for (first_length, second_length, list_length) in
+        [(0, 0, 0), (0, 65536, 1), (32768, 32768, 2), (65536, 0, 64)]
+    {
+        let mut first = vec![17; first_length];
+        let mut second = vec![23; second_length];
+        let mut integers = vec![3; list_length];
+        let expected = score(&first, &second, &integers);
+        handle
+            .send_values(
+                pid,
+                &module.handler("store").unwrap(),
+                &values(&first, &second, &integers),
+                32768,
+            )
+            .unwrap();
+        let mut read = handle
+            .request_values(
+                pid,
+                &module.handler("get").unwrap(),
+                &[],
+                32768,
+                remaining(deadline),
+            )
+            .unwrap();
+        first.fill(99);
+        second.fill(99);
+        integers.fill(99);
+        assert_eq!(
+            read.wait(remaining(deadline)).unwrap(),
+            Some(RequestOutcome::Reply(expected))
+        );
+        let expected = score(&first, &second, &integers);
+        let mut query = handle
+            .request_values(
+                pid,
+                &module.handler("compute").unwrap(),
+                &values(&first, &second, &integers),
+                32768,
+                Duration::ZERO,
+            )
+            .unwrap();
+        assert_eq!(
+            query.wait(remaining(deadline)).unwrap(),
+            Some(RequestOutcome::TimedOut)
+        );
+        let mut read = handle
+            .request_values(
+                pid,
+                &module.handler("get").unwrap(),
+                &[],
+                32768,
+                remaining(deadline),
+            )
+            .unwrap();
+        assert_eq!(
+            read.wait(remaining(deadline)).unwrap(),
+            Some(RequestOutcome::Reply(expected))
+        );
+    }
+    for (name, argument, expected) in [
+        ("echo", MessageValue::Bool(true), 1),
+        ("ack", MessageValue::Bytes(&[]), 0),
+    ] {
+        let mut query = handle
+            .request_values(
+                pid,
+                &module.handler(name).unwrap(),
+                &[argument],
+                32768,
+                remaining(deadline),
+            )
+            .unwrap();
+        assert_eq!(
+            query.wait(remaining(deadline)).unwrap(),
+            Some(RequestOutcome::Reply(expected))
+        );
+    }
+    assert!(
+        handle
+            .send(pid, &module.handler("store").unwrap(), &[0; 6], 32)
+            .is_err()
+    );
+    let failing = handle.spawn_with_heap(module, limits(), 2).unwrap();
+    let mut query = handle
+        .request_values(
+            failing,
+            &module.handler("compute").unwrap(),
+            &values(&[17; 8], &[23; 8], &[3, 5]),
+            32768,
+            remaining(deadline),
+        )
+        .unwrap();
+    assert_eq!(
+        query.wait(remaining(deadline)).unwrap(),
+        Some(RequestOutcome::Failed)
+    );
+    drop((query, handle, scheduler));
+    remaining(deadline);
+}
+
+fn main() {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    assert!(arguments.len() == 2 && arguments[0] == "--trusted");
+    let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
+    let baseline = runtime.used();
+    let module =
+        unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
+    let tenant = runtime.tenant_accounted(limits()).unwrap();
+    for workers in [1, 2] {
+        scheduled(&module, &tenant, workers);
+    }
+    drop((module, tenant));
+    assert_eq!(runtime.used(), baseline);
+    println!(
+        "Typed host values verified: independent mixed copies, GC import, scalar replies, retained timeout/cancel, import failure and cleanup across worker/supervisor/Scheduler"
+    );
+}

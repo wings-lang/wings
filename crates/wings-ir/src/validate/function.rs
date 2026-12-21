@@ -368,7 +368,7 @@ impl Function {
             return Err("invalid scalar IR state or reply register".into());
         }
         if self.root_plan().capacity > MAX_SHADOW_ROOTS {
-            return Err("AOT function exceeds 64 simultaneously live reference roots".into());
+            return Err("function exceeds 64 simultaneously live reference roots".into());
         }
         Ok(())
     }

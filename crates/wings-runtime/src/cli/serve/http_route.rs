@@ -1,0 +1,231 @@
+use super::reactor::{PendingResponse, ReactorBuffers, ReactorConn};
+use super::rpc::{RpcMethod, RpcSubmission, RpcTarget, submit_rpc};
+use super::*;
+use wings_runtime::HandlerId;
+
+pub struct HttpRoute<'app> {
+    pub(super) lookup: HandlerId,
+    pub target: &'app ScalarModule,
+    actions: Vec<HandlerId>,
+    _charge: wings_runtime::Reservation,
+}
+
+pub(super) struct PendingRoute {
+    registry: SchedulerPid,
+    key: i64,
+    handler: usize,
+    pub(super) body_len: usize,
+    deadline: Instant,
+}
+
+impl<'app> HttpRoute<'app> {
+    pub fn select(
+        spec: Option<&str>,
+        entry: &ScalarModule,
+        modules: &'app [ScalarModule],
+        account: &ResourceAccount,
+    ) -> Result<Option<Self>, String> {
+        let table = entry.http_table();
+        if let Some(spec) = spec {
+            let route = Self::resolve(spec, entry, modules, account)?;
+            if let Some(table) = table {
+                if table.lookup != route.lookup.index
+                    || !std::ptr::eq(route.target, &modules[table.target])
+                    || route
+                        .actions
+                        .iter()
+                        .any(|action| !table.actions.contains(&action.index))
+                {
+                    return Err("--http-route exceeds the application's http_route".into());
+                }
+            }
+            return Ok(Some(route));
+        }
+        let Some(table) = table else { return Ok(None) };
+        let target = modules.get(table.target).ok_or("missing route target")?;
+        let charge = account.reserve(Resources {
+            bytes: (table.actions.len() * std::mem::size_of::<HandlerId>()) as u64,
+            ..Resources::default()
+        })?;
+        let mut actions = Vec::new();
+        actions
+            .try_reserve_exact(table.actions.len())
+            .map_err(|err| err.to_string())?;
+        for &index in &table.actions {
+            actions.push(target.handler_by_index(index)?);
+        }
+        Ok(Some(Self {
+            lookup: entry.handler_by_index(table.lookup)?,
+            target,
+            actions,
+            _charge: charge,
+        }))
+    }
+
+    pub fn resolve(
+        spec: &str,
+        entry: &ScalarModule,
+        modules: &'app [ScalarModule],
+        account: &ResourceAccount,
+    ) -> Result<Self, String> {
+        let mut fields = spec.split(':');
+        let (Some(lookup), Some(actor), Some(actions), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err("--http-route requires lookup:Actor:handler,...".into());
+        };
+        let lookup = entry.handler(lookup)?;
+        let schema = lookup.schema();
+        if schema.is_system()
+            || schema.reply != Some(ValueType::Pid)
+            || !matches!(schema.parameters.as_slice(), [(_, ValueType::Int)])
+            || schema
+                .source_parameters
+                .as_ref()
+                .is_some_and(|types| types != &[ValueType::Int])
+        {
+            return Err("--http-route lookup must accept one int and return a pid".into());
+        }
+        let target = modules
+            .iter()
+            .find(|module| module.accepts_route(actor, &schema.name))
+            .ok_or_else(|| {
+                format!(
+                    "unknown --http-route actor {actor} or incompatible PID lookup {}",
+                    schema.name
+                )
+            })?;
+        let count = actions.split(',').count();
+        let charge = account.reserve(Resources {
+            bytes: (count * std::mem::size_of::<HandlerId>()) as u64,
+            ..Resources::default()
+        })?;
+        let mut handlers = Vec::new();
+        handlers
+            .try_reserve_exact(count)
+            .map_err(|err| err.to_string())?;
+        for action in actions.split(',') {
+            let handler = target.handler(action)?;
+            let schema = handler.schema();
+            if schema.is_system() || matches!(schema.reply, None | Some(ValueType::Pid)) {
+                return Err(format!(
+                    "--http-route requires a public RPC reply from {action}"
+                ));
+            }
+            handlers.push(handler);
+        }
+        Ok(Self {
+            lookup,
+            target,
+            actions: handlers,
+            _charge: charge,
+        })
+    }
+
+    pub(super) fn start(
+        &self,
+        entry: ShardEntry<'_>,
+        path: &str,
+        body: &[u8],
+        handle: &SchedulerHandle,
+        max_steps: u64,
+        http_close: bool,
+    ) -> Result<Option<PendingResponse>, RpcError> {
+        let Some(rest) = path
+            .strip_prefix('/')
+            .and_then(|path| path.strip_prefix(self.lookup.schema().name.as_str()))
+            .and_then(|path| path.strip_prefix('/'))
+        else {
+            return Ok(None);
+        };
+        let (key, action) = rest.split_once('/').ok_or(RpcError::TargetNotFound)?;
+        let handler = self
+            .actions
+            .iter()
+            .position(|handler| handler.schema().name == action)
+            .ok_or(RpcError::TargetNotFound)?;
+        let key = key
+            .parse::<i64>()
+            .map_err(|_| RpcError::BadRequest("expected an integer route key".into()))?;
+        let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
+        let registry = entry.pid_for_key(key)?;
+        let target = &self.actions[handler];
+        let schema = target.schema();
+        let request = if schema.parameters.is_empty()
+            && schema.source_parameters.as_ref().is_none_or(Vec::is_empty)
+            && matches!(body.trim_ascii(), b"" | b"[]" | b"{}")
+        {
+            handle.request_lookup(registry, &self.lookup, key, target, max_steps, deadline)
+        } else {
+            handle.request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
+        }
+        .map_err(RpcError::from_dispatch_error)?;
+        Ok(Some(PendingResponse {
+            request,
+            http_close,
+            route: Some(PendingRoute {
+                registry,
+                key,
+                handler,
+                body_len: body.len(),
+                deadline,
+            }),
+        }))
+    }
+}
+
+impl PendingRoute {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn forward(
+        &self,
+        outcome: RequestOutcome,
+        entry: ShardEntry<'_>,
+        conn: &ReactorConn,
+        adapter: &cli::Adapter,
+        handle: &SchedulerHandle,
+        max_steps: u64,
+        bufs: &mut ReactorBuffers,
+    ) -> Result<wings_runtime::IngressRequest, RpcError> {
+        let pid = match outcome {
+            RequestOutcome::Reply(0) => return Err(RpcError::TargetNotFound),
+            RequestOutcome::Reply(cap) => {
+                if entry.pid_for_key(self.key)? != self.registry {
+                    return Err(RpcError::Unavailable);
+                }
+                self.registry
+                    .decode_peer(cap)
+                    .ok_or(RpcError::HandlerFailed)?
+            }
+            RequestOutcome::TimedOut => return Err(RpcError::TimedOut),
+            RequestOutcome::Cancelled => return Err(RpcError::Cancelled),
+            _ => return Err(RpcError::HandlerFailed),
+        };
+        let route = entry.route.ok_or(RpcError::HandlerFailed)?;
+        let handler = &route.actions[self.handler];
+        let name = &handler.schema().name;
+        let body = &conn.read_buf[conn.read_pos..][..self.body_len];
+        let (view, _, args) =
+            bufs.json
+                .parse_http_route(name, body)
+                .map_err(|error| match error {
+                    RouteError::BadRequest(message) => RpcError::BadRequest(message),
+                    RouteError::NotFound => RpcError::TargetNotFound,
+                })?;
+        match submit_rpc(
+            &conn.account,
+            adapter,
+            route.target,
+            RpcTarget::Fixed(pid),
+            handle,
+            max_steps,
+            RpcMethod::Routed(handler, self.deadline),
+            view,
+            args,
+            &mut bufs.byte_args,
+            &mut bufs.out,
+        )? {
+            RpcSubmission::Pending(request) => Ok(request),
+            RpcSubmission::Immediate => Err(RpcError::HandlerFailed),
+        }
+    }
+}

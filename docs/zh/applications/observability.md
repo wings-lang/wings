@@ -11,7 +11,7 @@ curl -fsS http://127.0.0.1:8080/faults
 
 ## 指标
 
-`wings-vm serve --http` 提供 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics` 与 `GET /faults`。`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
+`wings-runtime serve --http` 提供 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics` 与 `GET /faults`。`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
 
 `queued_messages` 以 O(1) 读取按线程分片的计数器之和。邮箱在推入、弹出、放回和退役时更新计数。快照逐个读取分片，`drain()` 则直接扫描邮箱确认排空。
 
@@ -37,13 +37,13 @@ Actor 故障写入最多保留 64 条 `FaultReport` 的环形缓冲区（`recent
 
 ## Prometheus
 
-VM 只提供 JSON 快照。如需文本格式，在 [wings-metrics 导出工具](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter)所在仓库的根目录用 Python 3.9 或更高版本运行：
+运行时只提供 JSON 快照。如需文本格式，在 [wings-metrics 导出工具](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter)所在仓库的根目录用 Python 3.9 或更高版本运行：
 
 ```sh
 python3 tools/prometheus.py --vm-port 8080 --listen 9108
 ```
 
-将本机抓取目标设为 `http://127.0.0.1:9108/metrics`。导出工具每次抓取都读取 `127.0.0.1:8080/metrics`，将纳秒换算为秒，并累加直方图各桶的计数。快照格式错误、超过 4 MiB 或上游请求失败时返回 `502`。VM 和 Wings 应用本身不依赖 Python。
+将本机抓取目标设为 `http://127.0.0.1:9108/metrics`。导出工具每次抓取都读取 `127.0.0.1:8080/metrics`，将纳秒换算为秒，并累加直方图各桶的计数。快照格式错误、超过 4 MiB 或上游请求失败时返回 `502`。运行时和 Wings 应用本身不依赖 Python。
 
 ## 优雅排水
 

@@ -15,6 +15,6 @@ Managed ABI `48` adds `HEAP_JSON_SCALAR` (68). Argument and output point to the 
 
 `PackBytes` and `PackObject` use one count followed by up to 16 pairs of 64-bit words. The pairs carry a segment tag and value, or a key and JSON value. `JsonExtend` uses a count followed by up to 16 references including the original array. The compiler keeps reference operands live across the call.
 
-> **Early Evolution Policy**: During `0.0.x`, the managed ABI, IR instruction set, artifact schemas, and crate interfaces carry no legacy compatibility shims; protocol changes update the implementation directly and require recompiling artifacts. `SCALAR_ABI_VERSION` currently serves only as an internal binary-layout mismatch guard between compiled artifacts and `wings-vm`—formal ABI stabilization and resetting the ABI version to `v1` will be handled in `0.1.0`.
+> **Early Evolution Policy**: During `0.0.x`, the managed ABI, IR instruction set, artifact schemas, and crate interfaces carry no legacy compatibility shims; protocol changes update the implementation directly and require recompiling artifacts. `SCALAR_ABI_VERSION` currently serves only as an internal binary-layout mismatch guard between compiled artifacts and `wings-runtime`—formal ABI stabilization and resetting the ABI version to `v1` will be handled in `0.1.0`.
 
 [Compilation and loading](aot.md)

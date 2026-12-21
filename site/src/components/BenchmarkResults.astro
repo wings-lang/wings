@@ -41,8 +41,8 @@ const views = [
   },
   {
     id: 'capacity', label: zh ? 'Actor 容量' : 'Actor capacity',
-    setup: zh ? 'Apple M3 Pro · VM 和租户各限 64 MiB · 2 个 worker · 5 轮中位数'
-      : 'Apple M3 Pro · 64 MiB VM and tenant limits · 2 workers · Median of five runs',
+    setup: zh ? 'Apple M3 Pro · 运行时和租户各限 64 MiB · 2 个 worker · 5 轮中位数'
+      : 'Apple M3 Pro · 64 MiB runtime and tenant limits · 2 workers · Median of five runs',
     table: table(memory, zh ? '已唤醒比例' : 'Woken'),
     note: zh ? '预留 1 MiB 用于唤醒。每批向 32 个新 Actor 发送首次请求，逐一核对回复。RSS 含整个进程。'
       : '1 MiB reserved for wakeups. First requests go to 32 new actors per batch, with every reply checked. RSS covers the whole process.',

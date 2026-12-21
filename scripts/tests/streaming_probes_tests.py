@@ -42,7 +42,7 @@ class ProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_cpu_list('5-2')
         for base_cmd in (
-            ['wings-vm', 'serve'],
+            ['wings-runtime', 'serve'],
             ['go-mixed'],
             ['escript', 'mixed_http.escript', '8080'],
             ['bun', 'server.mjs'],

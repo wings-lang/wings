@@ -10,8 +10,8 @@ Read, increment and reset state in a single actor.
 
 ```sh
 wings check examples/counter.wings
-wings build examples/counter.wings -o target/counter-aot
-wings-vm run --trusted target/counter-aot < examples/counter.messages.jsonl
+wings build examples/counter.wings -o target/counter-native
+wings-runtime run --trusted target/counter-native < examples/counter.messages.jsonl
 ```
 
 The first three replies contain `0`, `3`, then `7`. `reset` and `set` are one-way messages.

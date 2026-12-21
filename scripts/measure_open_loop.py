@@ -1153,7 +1153,7 @@ def main():
                       "thread_schedstat": arguments.thread_schedstat,
                       "request_trace": request_trace},
         "cpu_quota_preflight": None if cpu_control is None else cpu_control.initial,
-        "memory_scope": "driver plus captured descendants; census/probe helpers excluded from tree totals; host compressor/swap not attributed to VM; non-atomic samples",
+        "memory_scope": "driver plus captured descendants; census/probe helpers excluded from tree totals; host compressor/swap not attributed to the runtime; non-atomic samples",
     }
     (output / "environment.json").write_text(json.dumps(environment, indent=2) + "\n")
     points = []

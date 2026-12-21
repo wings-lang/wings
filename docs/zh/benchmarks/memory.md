@@ -23,7 +23,7 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 ## 固定额度下的容量
 
-VM 和租户各限 64 MiB，每个进程上限 4 MiB，调度器最多 10 万个槽位。先预留 1 MiB，再创建到首次配额拒绝，释放预留后分批唤醒。首投延迟从提交到宿主读到回复，每批 32 个，只统计该阶段首次唤醒的 Actor。RSS 是整进程驻留量，堆增量不含 PID 数组。
+运行时和租户各限 64 MiB，每个进程上限 4 MiB，调度器最多 10 万个槽位。先预留 1 MiB，再创建到首次配额拒绝，释放预留后分批唤醒。首投延迟从提交到宿主读到回复，每批 32 个，只统计该阶段首次唤醒的 Actor。RSS 是整进程驻留量，堆增量不含 PID 数组。
 
 | 已唤醒比例 | Actor 总数 | 堆 B/Actor | RSS (MiB) | 首投 p99 (µs) | 首投 p99.9 (µs) |
 |---:|---:|---:|---:|---:|---:|
@@ -40,7 +40,7 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 ## 有堆 Actor
 
-`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。在共享 Apple M3 Pro 上运行 release 构建，预热 1 组后取 5 组中位数。堆增量含 PID 数组和延迟样本，每组退出时 VM 记账均归零。
+`scheduler_heap_memory` 测量 4,096 个含 `str`、`[int]`、`map<int, str>` 状态的 Actor，每组连续执行 8 轮突发。在共享 Apple M3 Pro 上运行 release 构建，预热 1 组后取 5 组中位数。堆增量含 PID 数组和延迟样本，每组退出时运行时记账均归零。
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
@@ -72,8 +72,8 @@ JSON 组重复发送同一份规范化文档，首次转为不可变共享存储
 
 ```bash
 target/release/wings build examples/transfer-probe.wings -o target/transfer-probe
-cargo run --release --locked -p wings-vm --example scheduler_transfer -- --trusted target/transfer-probe 32
-cargo run --release --locked -p wings-vm --features transfer-probe \
+cargo run --release --locked -p wings-runtime --example scheduler_transfer -- --trusted target/transfer-probe 32
+cargo run --release --locked -p wings-runtime --features transfer-probe \
   --example scheduler_transfer -- --trusted target/transfer-probe 32
 ```
 
@@ -94,7 +94,7 @@ cargo run --release --locked -p wings-vm --features transfer-probe \
 | 16 | 148 | 1,840 | 12 | 6.13 | 21.8 |
 | 12 | 120 | 1,880 | 0 | 5.08 | 17.0 |
 
-窗口 12 虽然没有超时，按时完成数也更少。窗口属于调用方策略，不是 VM 默认值。已投递的工作不会因超时而撤回。各组采样窗口较短，不能据此推断硬 CPU 隔离。
+窗口 12 虽然没有超时，按时完成数也更少。窗口属于调用方策略，不是运行时默认值。已投递的工作不会因超时而撤回。各组采样窗口较短，不能据此推断硬 CPU 隔离。
 
 ```bash
 target/release/wings build examples/ask-load.wings -o target/ask-load

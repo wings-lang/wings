@@ -38,10 +38,42 @@ jobs:
           key: nightly-release-${{ matrix.arch }}
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.arch }}"
-      - name: Build release CLI, VM, and examples
-        run: cargo build --release --locked -p wings-compile -p wings-vm --bins --examples
+      - name: Build release CLI, runtime, and examples
+        run: cargo build --release --locked -p wings-compiler -p wings-runtime --bins --examples
       - name: Verify full scalar AOT suite (Release)
         env:
           WINGS_PROFILE: release
           WINGS_PREBUILT_EXAMPLES: "1"
         run: python3 scripts/verify_scalar_aot.py
+
+  notify:
+    needs: scalar-aot
+    if: >-
+      !cancelled() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (needs.scalar-aot.result == 'failure' || needs.scalar-aot.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          RESULT: ${{ needs.scalar-aot.result }}
+        with:
+          script: |
+            const repo = context.repo;
+            const title = 'Nightly Scalar AOT Suite failed on the default branch';
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...repo, state: 'open', creator: 'github-actions[bot]', per_page: 100
+            });
+            const issue = issues.find(item => !item.pull_request && item.title === title);
+            const failed = process.env.RESULT === 'failure';
+            const url = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}/attempts/${process.env.GITHUB_RUN_ATTEMPT}`;
+            const body = `${failed ? 'Failed' : 'Recovered'} at ${context.sha}. [Linux and macOS job logs](${url})`;
+            if (issue) {
+              const target = { ...repo, issue_number: issue.number };
+              await github.rest.issues.createComment({ ...target, body });
+              if (!failed) await github.rest.issues.update({ ...target, state: 'closed' });
+            } else if (failed) {
+              await github.rest.issues.create({ ...repo, title, body });
+            }

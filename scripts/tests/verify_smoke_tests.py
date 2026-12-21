@@ -12,7 +12,7 @@ class IncrementalSmoke(unittest.TestCase):
     def test_smoke_uses_built_binaries_trusted_bundle_and_expected_counter_replies(self):
         with tempfile.TemporaryDirectory(prefix="wings-smoke-test-") as temporary:
             target = Path(temporary).resolve()
-            for filename in ("wings", "wings-vm", "examples/mvp_runtime"):
+            for filename in ("wings", "wings-runtime", "examples/mvp_runtime"):
                 executable = target / "debug" / filename
                 executable.parent.mkdir(parents=True, exist_ok=True)
                 executable.touch()
@@ -47,7 +47,7 @@ class IncrementalSmoke(unittest.TestCase):
                 smoke.main()
             parent = standalone.call_args.args[1]
             for check in (native, identities, http, packed, flow, standard):
-                check.assert_called_once_with(target / "debug/wings", target / "debug/wings-vm", parent)
+                check.assert_called_once_with(target / "debug/wings", target / "debug/wings-runtime", parent)
             for check in (packages, standalone):
                 check.assert_called_once_with(target / "debug/wings", parent)
             self.assertEqual(command.call_count, 13)
@@ -57,7 +57,7 @@ class IncrementalSmoke(unittest.TestCase):
                 self.assertNotIn("--heap-records", call.args[0])
             arguments = command.call_args_list[-1].args[0]
             self.assertEqual(arguments[1], "--trusted")
-            self.assertEqual(arguments[-1], target / "debug/wings-vm")
+            self.assertEqual(arguments[-1], target / "debug/wings-runtime")
 
     def test_package_smoke_uses_only_generated_frozen_inputs(self):
         def invoke(command, *args):

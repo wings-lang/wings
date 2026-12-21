@@ -1,6 +1,6 @@
 [package]
 name = "wings-syntax"
-description = "Lossless tokens and a recovering parser for the Wings VM language"
+description = "Lossless tokens and a recovering parser for the Wings programming language"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
