@@ -10,12 +10,24 @@ order: 6
 
 ```wings
 fn read_id(frame: bytes) -> int {
-  let <<4, id:i64be, _:bytes>> = frame else { return -1 }
+  let <<4:u8, id:i64be, _:bytes>> = frame else { return -1 }
   id
+}
+
+fn route(raw: bytes) -> bytes? {
+  match raw {
+    <<b"GET /events ", rest:bytes>> => rest
+    _ => null
+  }
+}
+
+fn decode_body(buf: bytes) -> bytes? {
+  let <<len:u32be, _:u8, body:bytes(len), _:bytes>> = buf else { return null }
+  body
 }
 ```
 
-首字节必须是 `4`，长度不足或标记不符都走 `else`。不带末尾 `:bytes` 时，帧长必须完全匹配。`:bytes` 只能出现在模式末尾，匹配余下的全部字节，可以为空。在 `match` 中需提供兜底分支。
+整数段必须显式标注宽度：`u8`、`u16be`、`u16le`、`u32be`、`u32le` 或 `i64be`。固定字节字面量 `b"..."` 作为定长段直接逐字节匹配，不加 `:bytes`。`:bytes(n)` 精确读取 `n` 字节，其中 `n` 为非负整数常量或同一模式左侧已绑定的整数；当 `n < 0` 或 `n` 超过剩余字节数时模式不匹配，不会按外部声明的长度预分配。无长度的 `:bytes` 只能出现在模式末尾，匹配余下的全部字节（可以为空）；省略尾段时，帧长必须完全匹配。在 `match` 中需提供兜底分支。
 
 ## 解构列表
 
