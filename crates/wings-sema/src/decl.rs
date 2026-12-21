@@ -368,6 +368,34 @@ impl Checker {
             });
             self.functions
                 .insert(function.name.text.clone(), (symbol, fn_idx));
+            let mut scope = HashMap::new();
+            for (parameter, (_, ty)) in function.parameters.iter().zip(&parameters) {
+                self.bind(
+                    &parameter.name,
+                    SymbolKind::Parameter,
+                    ty.clone(),
+                    function.body.span,
+                    &mut scope,
+                );
+                if let Some(value) = &parameter.default {
+                    let actual = self.expression(value, &scope);
+                    self.require(&actual, ty, value.span);
+                }
+            }
+            if let Some((name, ty)) = parameters.first() {
+                if name == "this"
+                    && crate::builtins::receiver_kind(ty)
+                        .and_then(|kind| stdlib::method(kind, &function.name.text))
+                        .is_some()
+                {
+                    self.error(
+                        "T004",
+                        "extension conflicts with a built-in method",
+                        function.name.span,
+                    );
+                }
+            }
+            self.function_scopes.insert(symbol, scope);
             if idx >= local_count {
                 self.diagnostics.truncate(diag_checkpoint);
             }
@@ -386,23 +414,15 @@ impl Checker {
         call_edges.extend_from_slice(base_edges);
         call_edges.resize(base_edges.len() + fn_entries.len(), Vec::new());
 
-        for (offset, (is_local, function_index, function, parameters, result)) in
+        for (offset, (is_local, function_index, function, _, result)) in
             fn_entries.iter().enumerate()
         {
             if !*is_local {
                 continue;
             }
             self.set_function_source(source_actor, *function_index);
-            let mut scope = HashMap::new();
-            for (parameter, (_, ty)) in function.parameters.iter().zip(parameters) {
-                self.bind(
-                    &parameter.name,
-                    SymbolKind::Parameter,
-                    ty.clone(),
-                    function.body.span,
-                    &mut scope,
-                );
-            }
+            let symbol = self.functions[&function.name.text].0;
+            let mut scope = self.function_scopes[&symbol].clone();
             self.current_call_targets.clear();
             self.current_return_type = Some(result.clone());
             self.loop_depth = 0;
@@ -450,14 +470,97 @@ impl Checker {
         (signatures, call_edges)
     }
 
+    pub(super) fn check_handler_signature(
+        &mut self,
+        handler: &wings_syntax::ast::Handler,
+        parameters: &[(String, Type, Span)],
+        reply: Option<&(Type, Span)>,
+    ) {
+        match handler.kind {
+            HandlerKind::Reply if handler.name.text.starts_with("$then") => {}
+            HandlerKind::Reply => {
+                self.validate_reply_handler(handler.name.span, parameters, reply);
+            }
+            HandlerKind::Down => {
+                self.validate_down_handler(handler.name.span, parameters, reply);
+            }
+            HandlerKind::Message | HandlerKind::Request => {
+                for (_, ty, span) in parameters {
+                    if ty.contains_request_id() || self.type_contains_map(ty) {
+                        self.error(
+                            "T011",
+                            format!("{ty} is not supported in message parameters"),
+                            *span,
+                        );
+                    }
+                }
+                let mut total_nodes = 0usize;
+                for (_, ty, span) in parameters {
+                    if let Some(nodes) = self.message_nodes(ty) {
+                        total_nodes += nodes;
+                        if total_nodes > 64 {
+                            self.error(
+                                "T016",
+                                "message struct expansion exceeds 64 total nodes",
+                                *span,
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((ty, span)) = reply {
+            let span = *span;
+            if ty.contains_request_id() || self.type_contains_map(ty) {
+                self.error(
+                    "T011",
+                    format!("{ty} is not supported as a message reply"),
+                    span,
+                );
+            } else if let Type::Struct(name) = ty {
+                if !self.expandable_struct(name) {
+                    self.error(
+                        "T011",
+                        "struct reply expansion exceeds 64 total nodes",
+                        span,
+                    );
+                }
+            } else if let Type::Enum(name) = ty {
+                if !self.expandable_enum(name) {
+                    self.error("T011", "enum reply expansion exceeds 64 total nodes", span);
+                }
+            }
+        }
+    }
+
     pub(super) fn check_actor_handlers(
         &mut self,
         actor: &wings_syntax::ast::Actor,
         handler_types: Vec<HandlerTriple>,
         state_scope: &HashMap<String, usize>,
+        signatures: &mut [HandlerSignature],
     ) {
         self.effects_allowed = true;
-        for (handler, (parameters, reply)) in actor.handlers.iter().zip(handler_types) {
+        for ((handler, (mut parameters, reply)), signature) in
+            actor.handlers.iter().zip(handler_types).zip(signatures)
+        {
+            if handler.name.text.starts_with("$then") {
+                let Some(&symbol) = self.handlers.get(&handler.name.text) else {
+                    continue;
+                };
+                let Type::Message {
+                    parameters: inferred,
+                    ..
+                } = &self.symbols[symbol].ty
+                else {
+                    continue;
+                };
+                parameters[1].1 = inferred[1].1.clone();
+                signature.parameters[1].1 = inferred[1].1.clone();
+                self.validate_reply_handler(handler.name.span, &parameters, None);
+            }
             let mut scope = state_scope.clone();
             for (parameter, (_, ty, _)) in handler.parameters.iter().zip(parameters) {
                 self.bind(

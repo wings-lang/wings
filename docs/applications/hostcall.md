@@ -23,6 +23,14 @@ on now -> int => hostcall("clock.now_ms", b"", 1000).i64_at(0)
 
 The built-in clock returns eight big-endian bytes. Register custom capabilities with `register_host_capability` before granting them. `--trusted` alone does not grant a capability.
 
+## Time and structured logs
+
+`clock.now_ms` returns Unix wall time in milliseconds. It can jump. Use `clock.monotonic_ms` for elapsed time, subtracting two readings from the same host registry. The monotonic origin resets when that registry is recreated. Each capability requires its own grant, an empty payload and an eight-byte response allowance. Decode both with `.i64_at(0)`.
+
+The pure [UTC library](../../examples/standard/datetime.wings) converts a Gregorian date to midnight milliseconds with `utc_midnight(year, month, day)` and formats milliseconds with `utc_text(ms)`. Years 1 through 9999 are supported. Invalid dates and out-of-range timestamps return `null`. No local time zones or leap seconds are applied.
+
+Run [the logger](../../examples/structured-log.wings) with `wings run examples/structured-log.wings -- --host-io clock.now_ms,clock.monotonic_ms,log.json`. The application chooses fields and uses `json::encode`. Submit a single UTF-8 JSON object (at most 4,096 bytes, no raw CR or LF) to `hostcall_async("log.json", line, 1s, then: written)`. The bounded async pool writes one line to stderr and replies with empty bytes on success. A timeout cannot retract an already written line. There is no delivery ordering guarantee across requests. Embedded hosts register `LogCapability` as an async driver before granting it.
+
 ## Asynchronous I/O
 
 `serve --io-workers N` (`SchedulerConfig::io_workers`, default 1, range 1–8) sets worker threads per TCP driver pool. Outbound and inbound pools start independently on demand. Each additional worker reserves 2 MiB of stack quota per linked pool at scheduler startup. This does not grant capabilities, change socket or in-flight limits, or tune the JSON-RPC listener's `--reactors`.

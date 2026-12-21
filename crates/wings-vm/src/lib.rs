@@ -28,6 +28,7 @@ mod ingress_requests;
 mod journal;
 mod latency;
 mod lazy_table;
+mod logging;
 mod message_values;
 mod module;
 mod module_image;
@@ -58,6 +59,9 @@ pub const DEFAULT_HEAP_RECORDS: usize = 64;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod direct_inline_effect_tests;
+
 pub use allocator::{
     NativeAllocatorStats, WingsAllocator, allocator_usable_size, global_allocator_stats,
 };
@@ -85,6 +89,7 @@ pub use hostcall::{
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
 pub use journal::{JOURNAL_CAPABILITY, JournalCapability};
 pub use latency::HistogramSnapshot;
+pub use logging::{LOG_CAPABILITY, LogCapability};
 pub use message_values::TypedListReply;
 pub use module::{HandlerId, ScalarModule};
 pub use native_memory::{

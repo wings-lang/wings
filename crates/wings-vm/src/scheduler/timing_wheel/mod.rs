@@ -301,3 +301,6 @@ impl Ord for TimerEntry {
             .then_with(|| other.0.seq.cmp(&self.0.seq))
     }
 }
+
+#[cfg(test)]
+mod tests;

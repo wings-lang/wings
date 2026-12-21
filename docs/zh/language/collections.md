@@ -21,26 +21,38 @@ order: 8
 actor Visits {
   state counts: map<int, int> = #{}
   on visit(id: int) -> int {
-    let next = (counts.get(id) ?? 0) + 1
-    counts = counts.set(id, next)
+    let next = (counts[id] ?? 0) + 1
+    counts[id] = next
     next
   }
 }
 ```
 
+`entries[key]` 等价于 `entries.get(key)`，返回 `V?`。JSON 的 `doc["key"]` 和 `doc[index]` 分别调用 `get` 和 `at`，缺失返回 `null`，显式 JSON null 仍是文档。已知元素类型的列表用 `items[index]` 读取，`int` 下标从 0 开始，负数或越界返回 `null`。可空元素不会再次包装。接收者和下标从左到右各求值一次。链表访问走到目标位置即停，最坏耗时 O(n)，遍历时请用 `for`，避免反复按下标扫描。
+
+对 `var` 或 `state` 声明的 Map，`counts[id] = next` 将 `counts` 重新绑定到 `counts.set(id, next)`。接收者、键、值依次各求值一次，旧快照保持不变。删除键仍用 `counts = counts.remove(id)`，不支持写入 `null` 或对下标使用复合赋值。
+
 ## 同步回调
 
 ```wings
 fn sum_positive(items: [int]) -> int {
-  let positive = |item: int| -> bool { item > 0 }
-  let sum = |acc: int, item: int| -> int { acc + item }
-  items.filter(positive).fold(0, sum)
+  items.filter(|item| item > 0).fold(0, |acc, item| acc + item)
 }
 ```
 
-`items.map(transform)` 和 `items.filter(predicate)` 接受一个参数的局部闭包，按输入顺序生成列表。`fold(initial, step)` 依次传入累加值和元素，映射快照则传入累加值、键和值。空集合返回初值。输入只求值一次，保留循环抢占点。各阶段独立执行，不跨阶段重排失败和副作用。
+内联闭包 `|item| expression` 自动推导参数和返回值类型，在调用处按值捕获。闭包不能修改捕获值、存入状态、通过消息传递或从外层函数返回。异步回复有独立的捕获规则。也可使用显式标注类型的具名局部闭包。
 
-`examples/collection-callbacks.wings` 同时给出手写循环。Apple M3 Pro 本机 release 微基准中，16 个正整数过滤、加一、求和，交替测 5 对，每批 2,000 次，中位数为 12.11 ms，手写单循环为 6.70 ms。前者构造中间列表；热路径只需要最终结果时优先写单循环。
+`items.map(transform)` 和 `items.filter(predicate)` 按输入顺序生成列表。`fold(initial, step)` 依次传入累加值和元素，映射快照则传入累加值、键和值。空集合返回初值。输入和初值各求值一次，保留循环抢占点。
+
+`find`、`any` 和 `all` 从左到右判断。`find` 返回首个匹配值，未命中返回 `null`，匹配到 `null` 也会停止。`any` 遇到首个真值就停止，`all` 遇到首个假值就停止。空列表分别返回 `null`、`false` 和 `true`。
+
+对 `[int]` 和 `[float]`，`sum()` 从零开始按输入顺序累加，规则与普通 `+` 相同。`min()` 和 `max()` 在空列表上返回 `null`，拒绝非有限浮点数。`table.values()` 返回保留重复值的快照列表。Map 遍历和 `values()` 均不保证顺序。
+
+`items.sort()` 对最多 256 个整数或有限浮点数稳定升序排列，返回新列表。相等值保持原顺序，包括正负零。超过上限或遇到非有限值会失败。自底向上归并耗时 O(n log n)，临时列表的活跃空间为 O(n)。各段和结果都受 Actor 堆配额约束，原快照不变。配额较小时可能在达到元素上限前失败。
+
+`orders.filter(|order| order.paid).map(|order| order.price).sum()` 只遍历一次。仅直接取值、字面量和不会报错的简单大小判断等可融合。涉及函数调用、带溢出检查的运算或单独绑定的中间结果时仍分阶段执行，保留失败顺序。
+
+以 `examples/collection-callbacks.wings` 中 `fused`、`staged` 和手写循环的逻辑处理同一组 16 个正整数字面量，本机 release 开启 `transfer-probe`，交替测 5 轮，每批 2,000 次，均返回 136。三者中位耗时分别为 7.24、8.89 和 7.51 ms，每次原生分配 2.016、2.079 和 2.016 次，进程原生堆峰值 44,704、44,720 和 44,704 字节。统计包含调用开销，不是 GC 对象计数。
 
 ## 分页整数
 
@@ -55,5 +67,9 @@ fn sum_positive(items: [int]) -> int {
 | `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、`.slice(start, len)`、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
+
+`data.contains(part)`、`data.starts_with(part)` 和 `data.ends_with(part)` 逐字节比较，空模式总是匹配。`data.to_hex()` 输出小写十六进制，`bytes::from_hex(text)` 接受大小写十六进制数字对。`data.to_base64()` 和 `bytes::from_base64(text)` 使用标准字母表，要求补齐 `=`、填充位为零，不接受空白。
+
+编码 URL 组件时，`data.url_encode()` 仅保留 ASCII 字母、数字和 `-._~`。`bytes::url_decode(text)` 解码 `%HH`，保留 `+`。三种解码器都返回 `bytes?`：格式错误返回 `null`，空输入得到空字节序列，结果无需满足 UTF-8。输出超过 65,536 字节时在分配前失败。参见[编解码示例](../../../examples/stdlib.wings)。
 
 `let frame = <<4, id:i64be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。默认段类型 `u8` 接受 `0..=255` 的 `int`；`i64be` 用 8 字节大端序写入有符号整数，`bytes` 复制字节序列。整帧不能超过 64 KiB。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。

@@ -111,6 +111,7 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::StringLen(_)
             | Operation::StringAt(_, _)
             | Operation::StringSlice(_)
+            | Operation::Stdlib { .. }
             | Operation::ConcatStrings(_, _)
             | Operation::EqualStrings(_, _)
             | Operation::StringLiteral(_)

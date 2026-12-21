@@ -17,6 +17,20 @@ fn positive_sum(values: [int]) -> int {
 }
 ```
 
+## 条件绑定
+
+```wings
+if let user = users[id] && user.active && let score = user.score {
+  return score
+}
+while let [head, ..tail] = rest && head >= 0 {
+  rest = tail
+  total += head
+}
+```
+
+从 `let` 开始，用 `&&` 连接最多 16 个条件。各条件从左到右求值一次，模式不匹配或条件为假就进入 `else` 或退出循环。绑定仅在后续条件和成功分支可见。值内部的 `&&` 需加括号。`while let` 每轮结束和 `continue` 后都重新判断，保留循环抢占点。完整例子见 `examples/condition-chains.wings`。
+
 ## 遍历
 
 `for item in items { ... }` 遍历不可变泛型列表 `[T]` 且不分配迭代器，`for (k, v) in entries { ... }` 遍历进入循环时的 `map<K, V>` 快照（不保证顺序），`start..end` / `start..=end` 遍历左闭右开与闭区间整数范围；均保留循环 safepoint。

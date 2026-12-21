@@ -8,6 +8,7 @@ pub struct EditorIndex {
 }
 
 pub struct ModuleSymbols {
+    pub builtins: HashMap<Span, &'static wings_stdlib::Builtin>,
     pub source: SourceId,
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
@@ -17,6 +18,11 @@ pub struct ModuleSymbols {
 }
 
 impl ModuleSymbols {
+    pub fn receiver_kind(&self, offset: usize) -> Option<wings_stdlib::Kind> {
+        self.symbol_at(offset)
+            .and_then(|symbol| crate::builtins::receiver_kind(&symbol.ty))
+    }
+
     pub fn type_detail(&self, symbol: &Symbol) -> String {
         self.names.render(symbol.ty.to_string())
     }
@@ -91,7 +97,7 @@ impl EditorIndex {
         let declarations: HashMap<_, _> = symbols
             .iter()
             .enumerate()
-            .filter(|(_, symbol)| symbol.source != source)
+            .filter(|(_, symbol)| symbol.source != source && symbol.kind != SymbolKind::Parameter)
             .map(|(index, symbol)| ((symbol.source, symbol.name.clone()), index))
             .collect();
         let mut aliases = HashMap::new();
@@ -199,6 +205,11 @@ impl EditorIndex {
         self.files.insert(
             module.path.clone(),
             ModuleSymbols {
+                builtins: analysis
+                    .builtin_calls
+                    .iter()
+                    .filter_map(|(&(file, span), &entry)| (file == source).then_some((span, entry)))
+                    .collect(),
                 source,
                 symbols,
                 references,

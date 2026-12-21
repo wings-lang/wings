@@ -17,5 +17,6 @@ tar = { version = "0.4.46", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 wings-analysis.workspace = true
+wings-stdlib.workspace = true
 wings-source.workspace = true
 wings-syntax.workspace = true

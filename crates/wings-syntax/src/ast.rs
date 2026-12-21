@@ -48,6 +48,7 @@ impl ImportItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    pub tests: Vec<TestCase>,
     pub imports: Vec<ImportDecl>,
     pub consts: Vec<ConstDecl>,
     pub type_aliases: Vec<TypeAliasDecl>,
@@ -56,6 +57,13 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub actors: Vec<Actor>,
     pub supervisors: Vec<Supervisor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TestCase {
+    pub name: Name,
+    pub body: Block,
+    pub functions: Vec<Function>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +182,7 @@ pub struct State {
 pub struct Parameter {
     pub name: Name,
     pub ty: TypeExpr,
+    pub default: Option<Box<Expr>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,6 +413,11 @@ pub enum ExprKind {
         method: Name,
         fields: Vec<(Name, Expr)>,
     },
+    Argument {
+        label: Option<Name>,
+        slot: usize,
+        value: Box<Expr>,
+    },
     Call {
         callee: Name,
         arguments: Vec<Expr>,
@@ -447,6 +461,7 @@ pub enum ExprKind {
     IfLet {
         pattern: Box<MatchPattern>,
         value: Box<Expr>,
+        guards: Vec<(Option<MatchPattern>, Expr)>,
         then_branch: Block,
         else_branch: Option<Block>,
     },
@@ -454,6 +469,11 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    Closure {
+        parameters: Vec<Name>,
+        body: Box<Expr>,
+    },
+    Propagate(Box<Expr>),
     Return(Option<Box<Expr>>),
     Break,
     Continue,

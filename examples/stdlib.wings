@@ -1,0 +1,30 @@
+actor Standard {
+  on encode(text: str) -> str {
+    let data = text.bytes()
+    data.to_hex() + ":" + data.to_base64() + ":" + data.url_encode()
+  }
+  on decode(hex: str, base: str, url: str) -> str {
+    let first = bytes::from_hex(hex) else { return "hex" }
+    let second = bytes::from_base64(base) else { return "base64" }
+    let third = bytes::url_decode(url) else { return "url" }
+    gc()
+    (first + second + third).to_hex()
+  }
+  on search(data: bytes) -> bool => data.starts_with(b"ab") && data.contains(b"cd") && data.ends_with(b"ef")
+  on size(length: int) -> int => bytes::fill(length, 255).to_base64().len()
+  on clean(text: str) -> str => text.trim()
+  on count(text: str) -> int => text.trim().len()
+  on has(text: str, pattern: str) -> bool => text.contains(pattern)
+  on fields(text: str, separator: str) -> str {
+    var result = ""
+    for field in text.split(separator) { result = result + "[" + field + "]" }
+    result
+  }
+  on edit(text: str, old: str, replacement: str) -> str => text.replace(old, replacement)
+  on lower(text: str) -> str => text.to_lowercase()
+  on integer(text: str) -> str => (int::parse(text) ?? 0).to_str()
+  on decimal(text: str) -> str => (float::parse(text) ?? 0.0).to_str()
+  on bounded(text: str) -> int => (int::parse(text) ?? 0).abs().min(100).max(1).clamp(2, 10)
+  on ratio(text: str) -> str => (float::parse(text) ?? 0.0).abs().min(10.0).max(0.1).clamp(0.2, 0.9).to_str()
+  on limit(value: int, low: int, high: int) -> int => value.clamp(low, high)
+}

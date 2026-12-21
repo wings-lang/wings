@@ -22,6 +22,53 @@ fn assert_error(source: &str, code: &str, needle: &str) {
 }
 
 #[test]
+fn only_mutable_map_bindings_allow_subscript_assignment() {
+    checked(
+        "actor Maps { state m: map<int, int> = #{} on put { var copy = m; copy[1] = 2; m[2] = copy[1] ?? 0 } }",
+    );
+    for body in [
+        "let m = #{1: 2}; m[1] = 3",
+        "var m = #{1: 2}; m[1] += 1",
+        "var m = #{1: 2}; m[1] = null",
+        "var m = #{1: 2}; m[false] = 2",
+        "var values = [1]; values[0] = 2",
+        "var data = b\"a\"; data[0] = 1",
+        "var doc = json::object(); doc[\"id\"] = json::null()",
+    ] {
+        assert!(
+            !wings_sema::analyze(&format!("actor Invalid {{ on run {{ {body} }} }}"))
+                .diagnostics
+                .is_empty(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn subscripts_check_the_receiver_and_key_types() {
+    checked(
+        r#"actor Index {
+        on first(values: [int]) -> int? => values[0]
+        on read(doc: json) -> json? => doc["name"]
+        on entry(key: str) -> bool? => #{ "active": true }[key]
+    }"#,
+    );
+    for invalid in [
+        "[1][true]",
+        "#{1: 2}[false]",
+        "json::object()[false]",
+        "true[0]",
+        "[][0]",
+    ] {
+        let source = format!("actor Invalid {{ on run {{ let item = {invalid} }} }}");
+        assert!(
+            !wings_sema::analyze(&source).diagnostics.is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn return_break_continue_and_let_else_typecheck() {
     checked(
         r#"

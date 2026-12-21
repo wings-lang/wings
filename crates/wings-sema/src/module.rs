@@ -5,6 +5,8 @@ mod scope;
 mod signature;
 pub(crate) use signature::order_specializations;
 mod target;
+mod testsuite;
+pub use testsuite::analyze_tests;
 mod visibility;
 
 pub use editor::{EditorIndex, ModuleSymbols};
@@ -100,12 +102,22 @@ where
 pub fn analyze_project_with<F>(
     entry: &Path,
     project: &Project,
-    mut loader: F,
-    mut index: Option<&mut EditorIndex>,
+    loader: F,
+    index: Option<&mut EditorIndex>,
 ) -> ModuleAnalysis
 where
     F: FnMut(&Path) -> Result<String, String>,
 {
+    analyze_project(entry, project, loader, index, None)
+}
+
+fn analyze_project(
+    entry: &Path,
+    project: &Project,
+    mut loader: impl FnMut(&Path) -> Result<String, String>,
+    mut index: Option<&mut EditorIndex>,
+    tests: Option<&mut Vec<wings_syntax::ast::Name>>,
+) -> ModuleAnalysis {
     let entry_path = normalize_path(entry);
     let mut state = LoaderState {
         project,
@@ -120,6 +132,9 @@ where
     };
 
     state.load_recursive(&entry_path, None, 0, &mut loader);
+    if let (Some(names), Some(entry)) = (tests, state.modules.get_mut(&entry_path)) {
+        testsuite::install(&mut entry.parsed.program, names);
+    }
     let definitions = state.resolve_scopes(&entry_path);
     if let Some(index) = index.as_deref_mut() {
         index.paths.clone_from(&state.source_paths);

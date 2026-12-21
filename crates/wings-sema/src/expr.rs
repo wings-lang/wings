@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_EXPR_DEPTH: usize = 64;
+
 impl Checker {
     pub(super) fn tuple_type(&mut self, items: Vec<Type>, span: Span) -> Type {
         if items.iter().any(|ty| {
@@ -232,12 +234,29 @@ impl Checker {
             } => {
                 self.check_named_static_call_expr(namespace, method, fields, expression.span, scope)
             }
+            ExprKind::Closure { .. } => {
+                self.error(
+                    "T005",
+                    "closures can only be passed directly to synchronous collection operations",
+                    expression.span,
+                );
+                Type::Unknown
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
                 arguments,
             } => {
                 let recv_ty = self.expression(receiver, scope);
+                let entry = builtins::receiver_kind(&recv_ty)
+                    .and_then(|kind| stdlib::method(kind, &method.text));
+                if let Some(entry) =
+                    entry.filter(|entry| matches!(entry.lowering, stdlib::Lowering::Collection(_)))
+                {
+                    self.builtin_calls
+                        .insert((self.source_id(), method.span), entry);
+                    return self.collection(&recv_ty, entry, arguments, scope, expression.span);
+                }
                 let arg_types: Vec<Type> = arguments
                     .iter()
                     .map(|arg| self.expression(arg, scope))
@@ -245,52 +264,52 @@ impl Checker {
                 if matches!(recv_ty, Type::Unknown) {
                     return Type::Unknown;
                 }
-                if let Some(ty) = self.check_map_method(
-                    &recv_ty,
-                    receiver.span,
-                    method,
-                    arguments,
-                    &arg_types,
-                    expression.span,
-                ) {
-                    return ty;
+                let lookup = if method.text == "$index_set" {
+                    if !matches!(recv_ty, Type::Map(..)) {
+                        self.error(
+                            "T005",
+                            "subscript assignment requires a Map variable or state",
+                            method.span,
+                        );
+                        return Type::Unknown;
+                    }
+                    "set"
+                } else if method.text == "$index" {
+                    match (&recv_ty, arg_types.as_slice()) {
+                        (Type::Map(..), [_]) | (Type::Json, [Type::String]) => "get",
+                        (Type::Json, [_]) => "at",
+                        (Type::List(inner), [key]) => {
+                            self.require(key, &Type::Int, arguments[0].span);
+                            if matches!(inner.as_ref(), Type::Optional(_)) {
+                                return inner.as_ref().clone();
+                            }
+                            return Type::Optional(inner.clone());
+                        }
+                        _ => {
+                            self.error(
+                                "T005",
+                                "subscript requires a typed list, map or json",
+                                expression.span,
+                            );
+                            return Type::Unknown;
+                        }
+                    }
+                } else {
+                    &method.text
+                };
+                if let Some(entry) = entry.or_else(|| {
+                    builtins::receiver_kind(&recv_ty).and_then(|kind| stdlib::method(kind, lookup))
+                }) {
+                    return self.check_builtin(
+                        entry,
+                        Some((&recv_ty, receiver.span)),
+                        method,
+                        arguments,
+                        &arg_types,
+                        expression.span,
+                    );
                 }
                 let signature: Option<(&[Type], Type)> = match (&recv_ty, method.text.as_str()) {
-                    (Type::Int, "to_str") => Some((&[], Type::String)),
-                    (Type::Int, "to_float") => Some((&[], Type::Float)),
-                    (Type::Float, "to_str") => Some((&[], Type::String)),
-                    (Type::Float, "to_int") => Some((&[], Type::Int)),
-                    (Type::Bool, "to_str") => Some((&[], Type::String)),
-                    (Type::Bytes, "len") => Some((&[], Type::Int)),
-                    (Type::List(_) | Type::EmptyList | Type::Bytes | Type::String, "is_empty") => {
-                        Some((&[], Type::Bool))
-                    }
-                    (Type::Bytes, "at") => Some((&[Type::Int], Type::Int)),
-                    (Type::Bytes, "set") => Some((&[Type::Int, Type::Int], Type::Bytes)),
-                    (Type::Bytes, "i64_at") => Some((&[Type::Int], Type::Int)),
-                    (Type::Bytes, "set_i64") => Some((&[Type::Int, Type::Int], Type::Bytes)),
-                    (Type::Bytes, "slice") => Some((&[Type::Int, Type::Int], Type::Bytes)),
-                    (Type::Bytes, "to_str") => Some((&[], Type::String)),
-                    (Type::String, "len") => Some((&[], Type::Int)),
-                    (Type::String, "at") => Some((&[Type::Int], Type::Int)),
-                    (Type::String, "slice") => Some((&[Type::Int, Type::Int], Type::String)),
-                    (Type::String, "bytes") => Some((&[], Type::Bytes)),
-                    (Type::Json, "len") => Some((&[], Type::Int)),
-                    (Type::Json, "kind") => Some((&[], Type::Int)),
-                    (Type::Json, "get") => {
-                        Some((&[Type::String], Type::Optional(Box::new(Type::Json))))
-                    }
-                    (Type::Json, "at") => {
-                        Some((&[Type::Int], Type::Optional(Box::new(Type::Json))))
-                    }
-                    (Type::Json, "as_str") => Some((&[], Type::Optional(Box::new(Type::String)))),
-                    (Type::Json, "as_int") => Some((&[], Type::Optional(Box::new(Type::Int)))),
-                    (Type::Json, "as_float") => Some((&[], Type::Optional(Box::new(Type::Float)))),
-                    (Type::Json, "as_bool") => Some((&[], Type::Optional(Box::new(Type::Bool)))),
-                    (Type::Json, "render") => Some((&[], Type::String)),
-                    (Type::Json, "set") => Some((&[Type::String, Type::Json], Type::Json)),
-                    (Type::Json, "push") => Some((&[Type::Json], Type::Json)),
-                    (Type::Json, "keys") => Some((&[], Type::List(Box::new(Type::String)))),
                     (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
                         if !self.effects_allowed || !self.in_one_way_handler {
                             self.error(
@@ -354,9 +373,30 @@ impl Checker {
                     self.error("T012", "local/state bindings are not callable", callee.span);
                     return Type::Unknown;
                 }
+                let function = self.functions.get(&callee.text).copied();
                 let arg_types: Vec<Type> = arguments
                     .iter()
-                    .map(|arg| self.expression(arg, scope))
+                    .map(|arg| {
+                        if let (Some((symbol, _)), ExprKind::Argument { label, slot, value }) =
+                            (function, &arg.kind)
+                        {
+                            if *slot != usize::MAX {
+                                if let Some(name) = label {
+                                    if let Some(&symbol) =
+                                        self.function_scopes[&symbol].get(&name.text)
+                                    {
+                                        self.references.push(Reference {
+                                            source: self.source_id(),
+                                            span: name.span,
+                                            symbol,
+                                        });
+                                    }
+                                }
+                                return self.expression(value, scope);
+                            }
+                        }
+                        self.expression(arg, scope)
+                    })
                     .collect();
 
                 if let Some((sym, schema)) = self
@@ -412,10 +452,14 @@ impl Checker {
                             expression.span,
                         );
                     }
-                    for ((actual, (_, expected)), arg) in
-                        arg_types.iter().zip(&parameters).zip(arguments)
-                    {
-                        self.require(actual, expected, arg.span);
+                    for (index, (actual, arg)) in arg_types.iter().zip(arguments).enumerate() {
+                        let index = match &arg.kind {
+                            ExprKind::Argument { slot, .. } => *slot,
+                            _ => index,
+                        };
+                        if let Some((_, expected)) = parameters.get(index) {
+                            self.require(actual, expected, arg.span);
+                        }
                     }
                     return *result;
                 }
@@ -481,6 +525,10 @@ impl Checker {
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match(scrutinee, arms, expression.span, scope)
             }
+            ExprKind::Propagate(value) => {
+                let operand = self.expression(value, scope);
+                self.check_propagation(&operand, expression.span)
+            }
             ExprKind::Return(value) => {
                 self.check_return_expr(value.as_deref(), expression.span, scope)
             }
@@ -501,6 +549,14 @@ impl Checker {
                 Type::Bool
             }
             ExprKind::Binary { .. } => self.check_binary_chain(expression, scope),
+            ExprKind::Argument { .. } => {
+                self.error(
+                    "T013",
+                    "named arguments require a concrete function",
+                    expression.span,
+                );
+                Type::Unknown
+            }
             ExprKind::Error => Type::Unknown,
         }
     }

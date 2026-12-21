@@ -615,3 +615,6 @@ mod tests {
         assert!(checked_relocation_range(16, 0, 16).is_err());
     }
 }
+
+#[cfg(test)]
+mod module_image_tests;

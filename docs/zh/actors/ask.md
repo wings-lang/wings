@@ -16,6 +16,20 @@ worker.ask(step(cmd), timeout: 500ms, then: on_step_done);
 
 ## 处理所有结果
 
+用 `then { ... }` 直接匹配 `Reply<T>`，无需声明请求 ID。编译器从目标消息推导 `T` 并检查穷尽性。该块作为独立处理器运行，读取回复送达时的 Actor 状态，不捕获调用方局部变量。需要取消时可绑定 `ask` 的返回值。回调需要请求 ID 或显式上下文时使用 `then:`。
+
+```wings
+let pending = worker.ask(step(cmd), timeout: 500ms) then {
+  Reply::Ok(text) => { last_reply = text }
+  Reply::Timeout => { last_reply = "timeout" }
+  Reply::Cancelled => { last_reply = "cancelled" }
+  Reply::Dead => { last_reply = "target exited" }
+  Reply::Failed(_) => { last_reply = "execution failed" }
+}
+```
+
+也可以用具名处理器表达同样的结果：
+
 ```wings
 on reply on_step_done(id: req, res: Reply<str>) {
   match res {

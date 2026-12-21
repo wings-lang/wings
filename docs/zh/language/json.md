@@ -27,9 +27,21 @@ let payload = json { name: "wings", tags: ["vm"], extra: null }
 
 ## 类型化字段
 
-`examples/standard/codec.wings` 提供 `object_field`、`int_field`、`string_field`、`nullable_string` 和 `encode_string`。读取函数接收父文档、父路径和键，返回 `Decoded<T>`。例如 `int_field(profile, "$.profile", "id")` 分别报告 `$.profile.id: missing`、`$.profile.id: null` 或 `$.profile.id: expected int`。`nullable_string` 接受显式 `null`，但不接受缺字段。`examples/typed-codec.wings` 展示嵌套结构体往返，沿用文档大小和深度限制。
+`json::decode::<T>(text)` 返回 `Result<T, str>`，`json::encode(value)` 返回 `json` 文档。编译器为 `int`、`float`、`bool`、`str`、结构体、可空值和列表生成读写代码，不依赖运行时反射。单个类型最多展开 64 个节点，列表最多嵌套七层。
 
-Apple M3 Pro 本机 release 微基准读取一个整数和一个字符串并重建对象，5 对交替批次，每批 2,000 次。校验版中位数 12.92 ms，手写成功路径 11.54 ms；开启 `transfer-probe` 时每次调用约 27.1 和 25.0 次原生分配，包含调用开销，不是 GC 对象数。
+```wings
+struct User { id: int, label: str? }
+fn canonical(text: str) -> Result<str, str> {
+  let user = json::decode::<User>(text)?
+  Result::Ok(json::encode(user).render())
+}
+```
+
+结构体按声明顺序读写，每个字段都必须存在，忽略额外字段。只有可空值接受显式 `null`。首个错误带完整路径，如 `$.users[1].id: expected int`；缺字段以 `: missing` 结尾。非法输入或文档嵌套过深返回 `invalid JSON`。沿用 JSON 的大小、数值和深度限制。堆配额用尽或编码超过上限触发受管故障，不作为字段错误返回。
+
+`examples/standard/codec.wings` 提供 `object_field`、`int_field`、`string_field`、`nullable_string` 和 `encode_string`。读取函数接收父文档、父路径和键，返回 `Result<T, str>`。例如 `int_field(profile, "$.profile", "id")` 分别报告 `$.profile.id: missing`、`$.profile.id: null` 或 `$.profile.id: expected int`。`nullable_string` 接受显式 `null`，但不接受缺字段。`examples/typed-codec.wings` 用 `?` 直接返回首个字段错误及其完整路径，并展示嵌套结构体往返，沿用文档大小和深度限制。
+
+本机 release 对照 `examples/typed-codec.wings` 的两种写法，以字面量 `{"profile":{"id":42,"label":"wings"}}` 为输入做往返。开启 `transfer-probe`，交替测 5 对，每批 2,000 次，自动版中位数 14.72 ms，手写版 14.60 ms。每次调用原生分配约 51.2 和 45.5 次，累计申请约 1,262 和 1,435 字节。两个进程的原生堆峰值均为 222,272 字节。这些数据含调用开销，不是 GC 对象数。
 
 ## 读取与更新
 

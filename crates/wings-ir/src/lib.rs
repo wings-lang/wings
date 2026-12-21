@@ -116,6 +116,10 @@ pub enum Operation {
     StringFromBytes(Register),
     StringBytes(Register),
     StringLen(Register),
+    Stdlib {
+        function: wings_stdlib::Runtime,
+        arguments: Vec<Register>,
+    },
     StringAt(Register, Register),
     StringSlice([Register; 3]),
     ConcatStrings(Register, Register),

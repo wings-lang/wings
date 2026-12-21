@@ -248,6 +248,7 @@ impl HostCapabilityRegistry {
     pub fn with_builtins() -> Self {
         let registry = Self::new();
         registry.register(Arc::new(ClockCapability));
+        registry.register(Arc::new(MonotonicClock(Instant::now())));
         registry
     }
 
@@ -309,6 +310,28 @@ impl HostCapabilityRegistry {
 /// epoch milliseconds.
 pub struct ClockCapability;
 
+struct MonotonicClock(Instant);
+
+impl HostCapability for MonotonicClock {
+    fn name(&self) -> &str {
+        "clock.monotonic_ms"
+    }
+
+    fn invoke(
+        &self,
+        context: &HostcallContext<'_>,
+        payload: &[u8],
+    ) -> Result<HostcallResponse, HostcallError> {
+        if !payload.is_empty() {
+            return Err(HostcallError::ExecutionFailed(
+                "expected an empty clock payload".into(),
+            ));
+        }
+        let elapsed = self.0.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        context.respond(&elapsed.to_be_bytes())
+    }
+}
+
 impl HostCapability for ClockCapability {
     fn name(&self) -> &str {
         "clock.now_ms"
@@ -317,8 +340,13 @@ impl HostCapability for ClockCapability {
     fn invoke(
         &self,
         context: &HostcallContext<'_>,
-        _payload: &[u8],
+        payload: &[u8],
     ) -> Result<HostcallResponse, HostcallError> {
+        if !payload.is_empty() {
+            return Err(HostcallError::ExecutionFailed(
+                "expected an empty clock payload".into(),
+            ));
+        }
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0u64, |d| d.as_millis().min(u64::MAX as u128) as u64);

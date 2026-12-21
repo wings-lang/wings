@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GLOBAL_INPUTS = ("Cargo.toml", "Cargo.lock", ".cargo/", "rust-toolchain", "rust-toolchain.toml",
                  "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml",
                  "scripts/", ".github/", "AGENTS.md")
-SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compile", "wings-vm"}
+SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compile", "wings-vm", "wings-stdlib"}
 DOC_INPUTS = ("docs/", "README.md", "README.zh-CN.md")
 
 
@@ -280,6 +280,7 @@ def run_command(command, root, log, timeout=900):
 
 def verify_isolation(root, log):
     for package, forbidden in (
+        ("wings-stdlib", r"^(?!wings-stdlib\s)\S"),
         ("wings-lsp", r"^(?:llvm-sys|wings-(?:codegen|ir|vm|compile|abi|artifact)\s)"),
         ("wings-vm", r"^(?:llvm-sys|wings-(?:codegen|ir|compile|source|syntax|sema|lsp)\s)"),
     ):

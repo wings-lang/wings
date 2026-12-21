@@ -18,7 +18,7 @@ macro_rules! serve_usage {
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
-            " [--host-io io.tcp,io.tcp.listen,clock.now_ms] [--journal-dir <directory>]",
+            " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
     };
@@ -288,9 +288,11 @@ impl Startup {
                                 wings_vm::TCP_IO_CAPABILITY
                                     | wings_vm::TCP_LISTEN_CAPABILITY
                                     | "clock.now_ms"
+                                    | "clock.monotonic_ms"
+                                    | wings_vm::LOG_CAPABILITY
                             ) {
                                 return Err(format!(
-                                    "unknown host I/O capability '{name}' (available: io.tcp, io.tcp.listen, clock.now_ms)"
+                                    "unknown host I/O capability '{name}' (available: io.tcp, io.tcp.listen, clock.now_ms, clock.monotonic_ms, log.json)"
                                 ));
                             }
                             if !host_io.iter().any(|seen| seen == name) {

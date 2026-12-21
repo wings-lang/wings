@@ -3,7 +3,7 @@ pub(super) use super::emit_heap_alloc::is_inline_alloc_op;
 use super::emit_heap_alloc::{
     emit_inline_bytes_read, emit_inline_empty_ints, emit_inline_record_new,
 };
-use super::emit_heap_reuse::{emit_inline_prepend_int, triple_heap_call_args};
+use super::emit_heap_reuse::{emit_inline_prepend_int, pack_triple};
 use super::emit_string::emit_inline_string_op;
 use super::sra::RecordAnalysis;
 use super::*;
@@ -286,6 +286,7 @@ pub(super) fn emit_heap_op(
         | Operation::StringFromBytes(_)
         | Operation::StringBytes(_)
         | Operation::StringSlice(_)
+        | Operation::Stdlib { .. }
         | Operation::ConcatStrings(_, _)
         | Operation::JsonBool(_)
         | Operation::JsonInt(_)
@@ -299,16 +300,9 @@ pub(super) fn emit_heap_op(
         | Operation::JsonSet(_)
         | Operation::JsonItem(_, _)
         | Operation::JsonPush(_, _) => {
-            let (operation, arguments) =
-                triple_heap_call_args(operation, index, function, analysis, live_after);
-            for (index, argument) in arguments.into_iter().enumerate() {
-                let value = argument
-                    .map(|register| registers[register])
-                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                builder
-                    .ins()
-                    .store(MemFlags::new(), value, output, (index * 8) as i32);
-            }
+            let operation = pack_triple(
+                builder, function, index, analysis, live_after, registers, output,
+            );
             let argument = if pointer_type == types::I64 {
                 output
             } else {

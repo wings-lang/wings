@@ -58,6 +58,47 @@ fn rename(server: &mut Server, uri: &str, text: &str, name: &str, new_name: &str
 }
 
 #[test]
+fn extension_calls_and_argument_labels_follow_the_export() {
+    let mut server = server();
+    let lib = "pub fn scale(this: int, factor: int = 2) -> int => this * factor";
+    let main = "import \"./math\" { scale }\nactor Main { on run(value: int) -> int => value.scale(factor: 3).scale() }";
+    open(&mut server, MATH, 1, lib);
+    assert_eq!(
+        diagnostics(&open(&mut server, MAIN, 1, main), MAIN),
+        &json!([])
+    );
+    for (name, replacement, references) in [("scale", "multiply", 3), ("factor", "amount", 1)] {
+        let column = main.lines().last().unwrap().find(name).unwrap() as u32;
+        let definition = query(&mut server, "textDocument/definition", MAIN, 1, column);
+        assert_eq!(definition["result"]["uri"], MATH, "{definition}");
+        assert_eq!(
+            definition["result"]["range"]["start"],
+            position_json(lib, lib.find(name).unwrap())
+        );
+        let edits = rename(&mut server, MAIN, main, name, replacement);
+        assert_eq!(
+            edits["result"]["changes"][MAIN].as_array().map(Vec::len),
+            Some(references),
+            "{edits}"
+        );
+        assert_eq!(
+            edits["result"]["changes"][MATH].as_array().map(Vec::len),
+            Some(if name == "scale" { 1 } else { 2 }),
+            "{edits}"
+        );
+    }
+    let invalid = server.handle(&notification("textDocument/didChange", json!({
+        "textDocument":{"uri":MATH,"version":2},"contentChanges":[{"text":lib.replace("factor", "amount")}]
+    })));
+    assert!(
+        diagnostics(&invalid, MAIN)
+            .to_string()
+            .contains("unknown parameter"),
+        "{invalid:?}"
+    );
+}
+
+#[test]
 fn generic_workspace_edits_keep_type_arguments_and_recheck_dependents() {
     let mut server = server();
     let lib = "pub fn identity<T>(value: T) -> T => value";

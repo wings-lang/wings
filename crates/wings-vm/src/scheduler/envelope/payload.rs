@@ -208,3 +208,147 @@ pub(in crate::scheduler) fn box_envelope_payload(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message_values::ListValues;
+    use crate::{ResourceAccount, Resources};
+
+    fn account() -> ResourceAccount {
+        ResourceAccount::vm(Resources {
+            bytes: 8 << 20,
+            processes: 1,
+            messages: 0,
+            requests: 0,
+        })
+    }
+
+    fn shared_bytes(account: &ResourceAccount) -> BytePayload {
+        BytePayload::from_shared_with_meta(account, 1, 0, 1, Arc::from(&b"abc"[..]), None).unwrap()
+    }
+
+    fn shared_ints() -> ListPayload {
+        let data: Arc<[u8]> = Arc::from(&7i64.to_ne_bytes()[..]);
+        ListPayload {
+            mask: 1,
+            values: ListValues::default(),
+            shared_ints: Some(SharedIntList {
+                data,
+                start: 0,
+                len: 1,
+                arg_index: 0,
+            }),
+            typed: None,
+        }
+    }
+
+    fn inline_lists() -> ListPayload {
+        let mut lists = ListPayload {
+            mask: 1,
+            ..ListPayload::default()
+        };
+        lists.values.try_extend(&[4, 5]).unwrap();
+        lists
+    }
+
+    #[test]
+    fn box_envelope_payload_round_trips_every_tag_variant() {
+        let account = account();
+
+        let payload = box_envelope_payload(ListPayload::default(), shared_bytes(&account)).unwrap();
+        assert!(payload.single_shared().is_some());
+        assert!(payload.single_shared_ints().is_none());
+        assert!(payload.bytes_ref().is_none());
+        assert_eq!(payload.lists().mask, 0);
+        drop(payload);
+
+        let payload = box_envelope_payload(
+            ListPayload::default(),
+            BytePayload::new(&account, 1, 4).unwrap(),
+        )
+        .unwrap();
+        assert!(payload.bytes_ref().is_some());
+        assert!(payload.single_shared().is_none());
+        assert!(payload.single_shared_ints().is_none());
+        assert_eq!(payload.lists().mask, 0);
+        drop(payload);
+
+        let payload = box_envelope_payload(shared_ints(), BytePayload::default()).unwrap();
+        assert!(payload.single_shared_ints().is_some());
+        assert!(payload.single_shared().is_none());
+        assert!(payload.bytes_ref().is_none());
+        assert_eq!(payload.lists().mask, 0);
+        drop(payload);
+
+        let payload = box_envelope_payload(inline_lists(), BytePayload::default()).unwrap();
+        assert_eq!(payload.lists().mask, 1);
+        assert_eq!(payload.lists().to_vec(), vec![4, 5]);
+        assert!(payload.bytes_ref().is_none());
+        drop(payload);
+
+        let payload =
+            box_envelope_payload(inline_lists(), BytePayload::new(&account, 1, 4).unwrap())
+                .unwrap();
+        assert_eq!(payload.lists().mask, 1);
+        assert!(payload.bytes_ref().is_some());
+        drop(payload);
+    }
+
+    #[test]
+    fn parts_mut_upgrades_single_shared_tags_to_full_payloads() {
+        let account = account();
+        let mut payload =
+            box_envelope_payload(ListPayload::default(), shared_bytes(&account)).unwrap();
+        assert!(payload.single_shared().is_some());
+        {
+            let (lists, bytes) = payload.parts_mut();
+            assert_eq!(lists.mask, 0);
+            assert_eq!(bytes.unwrap().mask, 1);
+        }
+        assert!(payload.single_shared().is_none());
+        assert_eq!(payload.bytes_ref().unwrap().mask, 1);
+        drop(payload);
+
+        let mut payload = box_envelope_payload(shared_ints(), BytePayload::default()).unwrap();
+        assert!(payload.single_shared_ints().is_some());
+        {
+            let (lists, bytes) = payload.parts_mut();
+            assert_eq!(lists.mask, 1);
+            assert_eq!(lists.shared_ints.as_ref().unwrap().len, 1);
+            assert!(bytes.is_none());
+        }
+        assert!(payload.single_shared_ints().is_none());
+        assert_eq!(payload.lists().to_vec(), vec![7]);
+        drop(payload);
+
+        let mut payload =
+            box_envelope_payload(inline_lists(), BytePayload::new(&account, 1, 4).unwrap())
+                .unwrap();
+        {
+            let (lists, bytes) = payload.parts_mut();
+            assert_eq!(lists.to_vec(), vec![4, 5]);
+            assert_eq!(bytes.unwrap().mask, 1);
+        }
+        assert!(payload.bytes_mut().is_some());
+        drop(payload);
+    }
+
+    #[test]
+    fn byte_and_list_accessors_cover_absent_tags() {
+        let account = account();
+        let mut payload = box_envelope_payload(shared_ints(), BytePayload::default()).unwrap();
+        assert!(payload.bytes_mut().is_none());
+        assert!(payload.bytes_ref().is_none());
+        drop(payload);
+
+        let mut payload = box_envelope_payload(
+            ListPayload::default(),
+            BytePayload::new(&account, 1, 4).unwrap(),
+        )
+        .unwrap();
+        assert!(payload.bytes_mut().is_some());
+        assert!(payload.lists().is_empty());
+        drop(payload);
+    }
+}

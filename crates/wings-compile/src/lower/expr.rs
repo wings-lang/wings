@@ -172,6 +172,10 @@ impl Lowerer<'_> {
                 method,
                 arguments,
             } => {
+                if method.text == "$decode" {
+                    let text = self.expression(&arguments[0])?;
+                    return self.decode_json(&namespace.text, text);
+                }
                 if namespace.text == "ExitReason" {
                     let arg = self.expression(&arguments[0])?;
                     return self.lower_exit_reason_construct(&method.text, Some(arg));
@@ -216,13 +220,7 @@ impl Lowerer<'_> {
                 }
                 match (namespace.text.as_str(), method.text.as_str()) {
                     ("$tuple", _) => self.lower_tuple(arguments),
-                    ("bytes", "fill") => {
-                        let len = self.expression(&arguments[0])?;
-                        let byte = self.expression(&arguments[1])?;
-                        self.push(ValueType::BytesRef, Operation::FillBytes(len, byte))
-                    }
-                    ("json", method_name) => self.lower_json_static(method_name, arguments),
-                    _ => Err("unsupported static call".into()),
+                    _ => self.lower_constructor(namespace, method, arguments),
                 }
             }
             ExprKind::NamedStaticCall {
@@ -255,109 +253,12 @@ impl Lowerer<'_> {
                 }
                 self.lower_enum_variant(&namespace.text, &method.text, slot_values)
             }
+            ExprKind::Closure { .. } => Err("escaping inline closure".into()),
             ExprKind::MethodCall {
                 receiver,
                 method,
                 arguments,
-            } => {
-                if matches!(receiver.kind, ExprKind::SelfPid) && method.text == "stop" {
-                    return self.push(ValueType::Unit, Operation::StopSelf);
-                }
-                if method.text == "push" {
-                    if let Some(reg) = self.fuse_push(expression)? {
-                        return Ok(reg);
-                    }
-                }
-                let recv = self.expression(receiver)?;
-                let recv_ty = self.instructions[recv].ty;
-                let args: Vec<Register> = arguments
-                    .iter()
-                    .map(|a| self.expression(a))
-                    .collect::<Result<_, _>>()?;
-                match (recv_ty, method.text.as_str()) {
-                    (ValueType::Int, "to_str") => {
-                        self.push(ValueType::StringRef, Operation::IntToString(recv))
-                    }
-                    (ValueType::Int, "to_float") => {
-                        self.push(ValueType::Float, Operation::IntToFloat(recv))
-                    }
-                    (ValueType::Float, "to_str") => {
-                        self.push(ValueType::StringRef, Operation::FloatToString(recv))
-                    }
-                    (ValueType::Float, "to_int") => {
-                        self.push(ValueType::Int, Operation::FloatToInt(recv))
-                    }
-                    (ValueType::Bool, "to_str") => {
-                        self.push(ValueType::StringRef, Operation::BoolToString(recv))
-                    }
-                    (ty, "is_empty") if ty.is_list() => {
-                        self.push(ValueType::Bool, Operation::IsEmptyInts(recv))
-                    }
-                    (ValueType::BytesRef, "len") => {
-                        self.push(ValueType::Int, Operation::BytesLen(recv))
-                    }
-                    (ValueType::BytesRef, "is_empty") => {
-                        let len = self.push(ValueType::Int, Operation::BytesLen(recv))?;
-                        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
-                        self.push(
-                            ValueType::Bool,
-                            Operation::Compare(Comparison::Equal, len, zero),
-                        )
-                    }
-                    (ValueType::BytesRef, "at") => {
-                        self.push(ValueType::Int, Operation::ByteAt(recv, args[0]))
-                    }
-                    (ValueType::BytesRef, "set") => self.push(
-                        ValueType::BytesRef,
-                        Operation::ReplaceByte([recv, args[0], args[1]]),
-                    ),
-                    (ValueType::BytesRef, "i64_at") => {
-                        self.push(ValueType::Int, Operation::ReadI64Be(recv, args[0]))
-                    }
-                    (ValueType::BytesRef, "set_i64") => self.push(
-                        ValueType::BytesRef,
-                        Operation::ReplaceI64Be([recv, args[0], args[1]]),
-                    ),
-                    (ValueType::BytesRef, "slice") => self.push(
-                        ValueType::BytesRef,
-                        Operation::BytesSlice([recv, args[0], args[1]]),
-                    ),
-                    (ValueType::MapRef, method_name) => {
-                        self.lower_map_method(recv, method_name, &args, expression.span)
-                    }
-                    (ValueType::BytesRef, "to_str") => {
-                        self.push(ValueType::StringRef, Operation::StringFromBytes(recv))
-                    }
-                    (ValueType::StringRef, "len") => {
-                        self.push(ValueType::Int, Operation::StringLen(recv))
-                    }
-                    (ValueType::StringRef, "is_empty") => {
-                        let len = self.push(ValueType::Int, Operation::StringLen(recv))?;
-                        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
-                        self.push(
-                            ValueType::Bool,
-                            Operation::Compare(Comparison::Equal, len, zero),
-                        )
-                    }
-                    (ValueType::StringRef, "at") => {
-                        self.push(ValueType::Int, Operation::StringAt(recv, args[0]))
-                    }
-                    (ValueType::StringRef, "slice") => self.push(
-                        ValueType::StringRef,
-                        Operation::StringSlice([recv, args[0], args[1]]),
-                    ),
-                    (ValueType::StringRef, "bytes") => {
-                        self.push(ValueType::BytesRef, Operation::StringBytes(recv))
-                    }
-                    (ValueType::JsonRef, method_name) => {
-                        self.lower_json_method(recv, method_name, &args)
-                    }
-                    (ValueType::RequestId, "cancel") => {
-                        self.push(ValueType::Unit, Operation::CancelRequest(recv))
-                    }
-                    _ => Err(format!("unsupported method '{}'", method.text)),
-                }
-            }
+            } => self.lower_method(expression, receiver, method, arguments),
             ExprKind::Send { .. }
             | ExprKind::SendAfter { .. }
             | ExprKind::Monitor { .. }
@@ -390,16 +291,25 @@ impl Lowerer<'_> {
                 if let Some((function, result, param_types)) =
                     self.functions.get(callee.text.as_str()).cloned()
                 {
-                    let mut values = Vec::with_capacity(arguments.len());
-                    for (argument, expected_ty) in arguments.iter().zip(param_types) {
+                    let mut values = vec![None; param_types.len()];
+                    for (index, argument) in arguments.iter().enumerate() {
+                        let (slot, argument) = match &argument.kind {
+                            ExprKind::Argument { slot, value, .. } => (*slot, value.as_ref()),
+                            _ => (index, argument),
+                        };
+                        let expected_ty =
+                            *param_types.get(slot).ok_or("invalid argument position")?;
                         let reg = self.expression(argument)?;
-                        values.push(self.coerce_value(reg, expected_ty)?);
+                        values[slot] = Some(self.coerce_value(reg, expected_ty)?);
                     }
                     return self.push(
                         result,
                         Operation::Call {
                             function,
-                            arguments: values,
+                            arguments: values
+                                .into_iter()
+                                .collect::<Option<Vec<_>>>()
+                                .ok_or("missing argument")?,
                         },
                     );
                 }
@@ -500,13 +410,25 @@ impl Lowerer<'_> {
             ExprKind::IfLet {
                 pattern,
                 value,
+                guards,
                 then_branch,
                 else_branch,
-            } => self.lower_if_let_expr(pattern, value, then_branch, else_branch, expression.span),
+            } => self.lower_if_let_expr(
+                pattern,
+                value,
+                guards,
+                then_branch,
+                else_branch,
+                expression.span,
+            ),
             ExprKind::Match { scrutinee, arms } => {
                 let expected_opt = self.resolve_branch_target_span(expression.span)?;
                 let scrut = self.expression(scrutinee)?;
                 self.lower_match_arms(scrut, arms, expected_opt)
+            }
+            ExprKind::Propagate(value) => {
+                let operand = self.expression(value)?;
+                self.propagate(operand)
             }
             ExprKind::Return(value) => {
                 let reply_ty = self
@@ -519,23 +441,9 @@ impl Lowerer<'_> {
                     }
                     None => self.push(ValueType::Unit, Operation::Constant(0))?,
                 };
-                let state_reg = self.build_current_state()?;
-                let reg = self.push(
-                    ValueType::Unit,
-                    Operation::Return {
-                        state: state_reg,
-                        reply: reply_reg,
-                    },
-                )?;
-                self.diverging.insert(reg);
-                Ok(reg)
+                self.normal_return(reply_reg)
             }
-            ExprKind::Break => {
-                let values = self.collect_loop_jump_values()?;
-                let reg = self.push(ValueType::Unit, Operation::Break(values))?;
-                self.diverging.insert(reg);
-                Ok(reg)
-            }
+            ExprKind::Break => self.break_loop(),
             ExprKind::Continue => {
                 let values = self.collect_loop_jump_values()?;
                 let reg = self.push(ValueType::Unit, Operation::Continue(values))?;
@@ -593,7 +501,9 @@ impl Lowerer<'_> {
                 }
                 self.lower_chain(current, chain)
             }
-            ExprKind::Error => Err("cannot lower an invalid expression".into()),
+            ExprKind::Argument { .. } | ExprKind::Error => {
+                Err("cannot lower an invalid expression".into())
+            }
         }
     }
 }

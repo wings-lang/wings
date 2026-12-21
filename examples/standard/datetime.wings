@@ -1,0 +1,47 @@
+fn days_before(year: int) -> int {
+  let prior = year - 1
+  prior * 365 + prior / 4 - prior / 100 + prior / 400
+}
+
+fn month_days(year: int, month: int) -> int {
+  if month == 2 {
+    if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { return 29 }
+    return 28
+  }
+  if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+  31
+}
+
+pub fn utc_midnight(year: int, month: int, day: int) -> int? {
+  if year < 1 || year > 9999 || month < 1 || month > 12 { return null }
+  if day < 1 || day > month_days(year, month) { return null }
+  var days = days_before(year) - days_before(1970) + day - 1
+  for index in 1..month { days += month_days(year, index) }
+  days * 86_400_000
+}
+
+fn pad(number: int, width: int = 2) -> str {
+  let text = number.to_str()
+  "0000".slice(0, width - text.len()) + text
+}
+
+pub fn utc_text(epoch_ms: int) -> str? {
+  if epoch_ms < -62_135_596_800_000 || epoch_ms >= 253_402_300_800_000 { return null }
+  let positive = epoch_ms + days_before(1970) * 86_400_000
+  let days = positive / 86_400_000
+  var year = 1
+  var upper = 10000
+  while year + 1 < upper {
+    let middle = (upper + year) / 2
+    if days_before(middle) <= days { year = middle } else { upper = middle }
+  }
+  var day = days - days_before(year) + 1
+  var month = 1
+  while day > month_days(year, month) {
+    day -= month_days(year, month)
+    month += 1
+  }
+  let date = pad(year, 4) + "-" + pad(month) + "-" + pad(day)
+  let time = pad(positive / 3_600_000 % 24) + ":" + pad(positive / 60_000 % 60) + ":" + pad(positive / 1000 % 60)
+  date + "T" + time + "." + pad(positive % 1000, 3) + "Z"
+}

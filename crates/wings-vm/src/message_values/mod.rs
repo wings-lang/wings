@@ -2,6 +2,8 @@ mod bytes;
 #[cfg(test)]
 mod tests;
 pub(crate) mod typed_list;
+#[cfg(test)]
+mod typed_list_tests;
 
 pub(crate) use bytes::{BytePayload, SharedSegment};
 pub use typed_list::TypedListReply;

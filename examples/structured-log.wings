@@ -1,0 +1,31 @@
+import "./standard/datetime" { utc_text }
+
+struct Event { at: str, level: str, message: str, elapsed_ms: int }
+
+actor Logger {
+  state status = "idle"
+
+  on write(message: str) -> bool {
+    if status == "pending" { return false }
+    let start = hostcall("clock.monotonic_ms", b"", 1s).i64_at(0)
+    let wall = hostcall("clock.now_ms", b"", 1s).i64_at(0)
+    let at = utc_text(wall) else { return false }
+    let elapsed_ms = hostcall("clock.monotonic_ms", b"", 1s).i64_at(0) - start
+    let line = json::encode(Event { at, level: "info", message, elapsed_ms }).render().bytes()
+    if line.len() > 4096 { return false }
+    status = "pending"
+    let _ = hostcall_async("log.json", line, 1s, then: written)
+    true
+  }
+
+  on reply written(id: req, result: Reply<bytes>) {
+    status = match result {
+      Reply::Ok(_) => "written",
+      Reply::Timeout => "timeout",
+      Reply::Cancelled => "cancelled",
+      _ => "failed"
+    }
+  }
+
+  on read -> str => status
+}

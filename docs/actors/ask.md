@@ -16,6 +16,20 @@ worker.ask(step(cmd), timeout: 500ms, then: on_step_done);
 
 ## Handle all outcomes
 
+Use `then { ... }` to match `Reply<T>` without naming the request ID. The compiler infers `T` from the target and checks exhaustiveness. The block runs in a separate handler and sees the actor state at delivery, not the caller's locals. Bind the `ask` result to retain a cancellation handle. Use `then:` instead when you need the request ID or explicit context.
+
+```wings
+let pending = worker.ask(step(cmd), timeout: 500ms) then {
+  Reply::Ok(text) => { last_reply = text }
+  Reply::Timeout => { last_reply = "timeout" }
+  Reply::Cancelled => { last_reply = "cancelled" }
+  Reply::Dead => { last_reply = "target exited" }
+  Reply::Failed(_) => { last_reply = "execution failed" }
+}
+```
+
+An explicitly named handler expresses the same outcomes:
+
 ```wings
 on reply on_step_done(id: req, res: Reply<str>) {
   match res {

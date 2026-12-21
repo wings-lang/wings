@@ -221,6 +221,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     pub(super) fn match_expr(&mut self, start: usize) -> Expr {
         self.bump(); // 'match'
         let scrutinee = self.expression(0, true, false);
+        self.match_body(start, scrutinee)
+    }
+
+    pub(super) fn match_body(&mut self, start: usize, scrutinee: Expr) -> Expr {
         self.expect(TokenKind::LeftBrace, "expected '{' after match scrutinee");
         let mut arms = Vec::new();
         while !self.at(TokenKind::RightBrace) && !self.boundary() {

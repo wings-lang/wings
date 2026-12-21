@@ -93,23 +93,19 @@ actor SessionManager {
 
   on dispatch(cmd: SessionCommand) -> bool {
     if let w = worker {
-      w.ask(step(cmd), timeout: 500ms, then: on_step_done);
+      w.ask(step(cmd), timeout: 500ms) then {
+        Reply::Ok(text) => {
+          turns += 1
+          last_reply = text
+        }
+        Reply::Timeout => { last_reply = "err:timeout" }
+        Reply::Cancelled => { last_reply = "err:cancelled" }
+        Reply::Dead => { last_reply = "err:dead" }
+        Reply::Failed(_) => { last_reply = "err:failed" }
+      };
       true
     } else {
       false
-    }
-  }
-
-  on reply on_step_done(id: req, res: Reply<str>) {
-    match res {
-      Reply::Ok(text) => {
-        turns += 1
-        last_reply = text
-      }
-      Reply::Timeout => { last_reply = "err:timeout" }
-      Reply::Cancelled => { last_reply = "err:cancelled" }
-      Reply::Dead => { last_reply = "err:dead" }
-      Reply::Failed(_) => { last_reply = "err:failed" }
     }
   }
 

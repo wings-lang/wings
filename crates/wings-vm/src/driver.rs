@@ -163,7 +163,9 @@ fn serve(
     for name in host_io {
         if (name == crate::TCP_IO_CAPABILITY && drivers.network.is_none())
             || (name == crate::TCP_LISTEN_CAPABILITY && drivers.inbound.is_none())
-            || (name == "clock.now_ms" && drivers.clock.is_none())
+            || (matches!(name.as_str(), "clock.now_ms" | "clock.monotonic_ms")
+                && drivers.clock.is_none())
+            || (name == crate::LOG_CAPABILITY && drivers.log.is_none())
         {
             return Err(format!("host capability {name} not linked"));
         }
@@ -250,6 +252,8 @@ fn serve(
                     | wings_vm::TCP_LISTEN_CAPABILITY
                     | wings_vm::JOURNAL_CAPABILITY
                     | "clock.now_ms"
+                    | "clock.monotonic_ms"
+                    | crate::LOG_CAPABILITY
             ) || !names.insert(name)
             {
                 return Err(format!("reserved or duplicate extension: {name}"));
@@ -262,6 +266,10 @@ fn serve(
             handle.grant_default_capability(wings_vm::JOURNAL_CAPABILITY);
         }
         for capability in host_io {
+            if capability == crate::LOG_CAPABILITY {
+                let create = drivers.log.ok_or("log driver not linked")?;
+                handle.register_async_capability(create());
+            }
             if capability.starts_with("native.") || capability.starts_with("port.") {
                 let requested = capability.split('=').next().unwrap_or_default();
                 if !modules.iter().any(|module| {

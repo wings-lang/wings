@@ -36,6 +36,21 @@ echo '{"message":"calculate","args":[21]}' | wings run
 
 预期回复 `{"reply":42}`。库可单独检查，运行时需要应用入口。依赖规则见[模块与导入](../language/modules.md)。
 
+## 测试、格式化与查询 API
+
+在文件顶层编写测试，可以与被测函数或 Actor 放在一起：
+
+```wings
+test "a positive total" {
+  let items = [-1, 2, 3]
+  items.filter(|item| item > 0).sum() == 5
+}
+```
+
+`wings test [input] [--frozen]` 编译指定文件或包入口里的测试，最多 64 个，名称不能重复。导入规则不变，不执行依赖的测试。测试体必须返回 `bool`，只有 `true` 表示通过。每例使用独立的 VM 进程，没有宿主授权，上限为 500 万步和 15 秒。失败时报告测试名和末尾表达式所在的行列；没有末尾表达式时定位到测试名。测试失败或未找到测试均返回非零退出码。普通构建不包含测试处理器。参见[标准库测试](../../../examples/stdlib-tests.wings)。
+
+`wings fmt [input]` 就地格式化指定源文件或包入口，保留注释、字面量和语句换行。`wings fmt --check [input]` 只检查格式，不写文件。`wings api` 输出 Markdown 参考，签名来自编译器和编辑器使用的同一份内置注册表。
+
 ## 启动 HTTP API
 
 API 模板由 [wings-web](https://github.com/wings-lang/wings-web) 提供。在工作目录中克隆一次即可。已有本地副本时，跳过克隆，将 `--template` 指向其中的 `templates/api` 目录。初始化可离线完成，不会添加包依赖。

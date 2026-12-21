@@ -6,7 +6,25 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut arguments = Vec::new();
         while !self.at(TokenKind::RightParen) && !self.boundary() {
             let previous = self.cursor;
-            arguments.push(self.expression(0, true, true));
+            let argument = if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Colon) {
+                let label = self.name();
+                self.bump();
+                let value = self.expression(0, true, true);
+                Expr {
+                    span: Span::new(label.span.start, value.span.end),
+                    kind: ExprKind::Argument {
+                        label: Some(label),
+                        slot: usize::MAX,
+                        value: Box::new(value),
+                    },
+                }
+            } else if self.at(TokenKind::Pipe) {
+                self.inline_closure()
+            } else {
+                let value = self.expression(0, true, true);
+                self.closure_argument(value)
+            };
+            arguments.push(argument);
             if self.cursor == previous || self.expression_nodes > 256 {
                 break;
             }
@@ -216,7 +234,18 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
         }
         let close = self.expect(TokenKind::RightParen, "expected ')' after ask arguments");
-        let span = Span::new(start, close.end);
+        let mut span = Span::new(start, close.end);
+        if self.at(TokenKind::Identifier)
+            && &self.text[self.current().span.start..self.current().span.end] == "then"
+        {
+            let keyword = self.bump();
+            if then.is_some() {
+                self.error_at("cannot combine 'then:' and a trailing reply match", keyword);
+            }
+            let (handler, end) = self.reply_match(keyword);
+            then = Some((handler, Vec::new()));
+            span.end = end;
+        }
         let timeout = timeout.unwrap_or_else(|| {
             self.error_at("ask requires 'timeout: <ms>'", span);
             Expr {
@@ -252,6 +281,16 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         minimum: u8,
         multiline: bool,
         allow_struct_init: bool,
+    ) -> Expr {
+        self.expression_until(minimum, multiline, allow_struct_init, false)
+    }
+
+    pub(super) fn expression_until(
+        &mut self,
+        minimum: u8,
+        multiline: bool,
+        allow_struct_init: bool,
+        stop_at_and: bool,
     ) -> Expr {
         // The work-limit diagnostic fires once per statement: after recovery
         // consumes the tail, every enclosing frame re-hits the same budget
@@ -290,6 +329,24 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             if self.expression_nodes > 256 || (!multiline && self.line_break()) {
                 break;
             }
+            if self.at(TokenKind::LeftBracket) {
+                let open = self.bump();
+                let key = self.expression(0, true, true);
+                let close = self.expect(TokenKind::RightBracket, "expected ']' after subscript");
+                left = Expr {
+                    span: Span::new(left.span.start, close.end),
+                    kind: ExprKind::MethodCall {
+                        receiver: Box::new(left),
+                        method: Name {
+                            text: "$index".into(),
+                            span: open,
+                        },
+                        arguments: vec![key],
+                    },
+                };
+                self.expression_nodes += 1;
+                continue;
+            }
             if self.at(TokenKind::Question) && self.next_is(TokenKind::Dot) {
                 left = self.optional_access(left);
                 self.expression_nodes += 1;
@@ -315,8 +372,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     } else if name.text == "monitor" {
                         let start = left.span.start;
                         left = self.monitor_call(left, start);
-                    } else if matches!(name.text.as_str(), "map" | "filter" | "fold") {
-                        left = self.collection_call(left, name);
                     } else {
                         let (arguments, close) = self.arguments();
                         let span = Span::new(left.span.start, close.end);
@@ -347,7 +402,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     break;
                 }
                 self.bump();
-                let right = self.expression(2, multiline, allow_struct_init);
+                let right = self.expression_until(2, multiline, allow_struct_init, stop_at_and);
                 let span = Span::new(left.span.start, right.span.end);
                 left = match right.kind {
                     ExprKind::Name(callee) => Expr {
@@ -384,6 +439,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             let (operator, precedence) = match self.current().kind {
                 TokenKind::QuestionQuestion => (BinaryOperator::Coalesce, 2),
                 TokenKind::OrOr => (BinaryOperator::Or, 3),
+                TokenKind::AndAnd if stop_at_and => break,
                 TokenKind::AndAnd => (BinaryOperator::And, 4),
                 TokenKind::EqualEqual => (BinaryOperator::Equal, 5),
                 TokenKind::NotEqual => (BinaryOperator::NotEqual, 5),
@@ -415,7 +471,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             } else if precedence < 5 {
                 saw_comparison = false;
             }
-            let right = self.expression(precedence + 1, multiline, allow_struct_init);
+            let right =
+                self.expression_until(precedence + 1, multiline, allow_struct_init, stop_at_and);
             let span = Span::new(left.span.start, right.span.end);
             left = Expr {
                 kind: ExprKind::Binary {

@@ -18,6 +18,17 @@ actor Totals { on result -> int => sum(5) }
 
 `result` returns `15`. If depth depends on untrusted input, bound it or use a [loop](control-flow.md).
 
+## Defaults, labels and extension methods
+
+```wings
+fn label(this: str, prefix: str = "#", suffix: str = "!") -> str => prefix + this + suffix
+fn display(name: str) -> str => name.label(suffix: "?")
+```
+
+Concrete functions accept positional arguments followed by labels in any order. Each explicit argument runs once in source order, receiver first. Omitted defaults are evaluated at the call site afterwards in declaration order. Use a number, boolean, string, bytes or `null` literal (at most 256 source bytes). Duplicate, unknown and missing required arguments are errors.
+
+A required first parameter named `this` enables method syntax for a visible function, including an explicit import or alias. `name.label()` calls `label(name)`. There is no overloading and an extension cannot replace a built-in on its receiver type. The editor resolves method names and argument labels to the function and its parameters, including across files. Generic functions, message handlers and built-ins keep positional arguments.
+
 ## Type arguments and field constraints
 
 ```wings
@@ -25,10 +36,11 @@ protocol HasId { id: int }
 struct Job { id: int, label: str }
 enum Boxed<T> { Value(T), Empty }
 fn get_id<T: HasId>(item: T) -> int => item.id
-fn wrap(job: Job) -> Boxed<int> => Boxed::<int>::Value(get_id::<Job>(job))
+fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(job))
+fn read(item: Boxed<int>) -> int => match item { Boxed::Value(id) => id, Boxed::Empty => 0 }
 ```
 
-Declare templates at file scope. Use `::<T>` on calls, constructors and patterns. Export with `pub fn`, `pub enum` or `pub protocol`, then use `import "./jobs" { get_id }` in the caller. A protocol requires matching field names and types on a top-level struct, which can live in the calling module. Constraint errors point to the type argument at the call site.
+Declare templates at file scope. Calls and constructors infer type arguments from their inputs and expected result type. Patterns use the matched value's type. For a variant with no payload, supply context (`let item: Boxed<int> = Boxed::Empty`) or write `Boxed::<int>::Empty`. Use `::<T>` whenever inference is ambiguous. Export with `pub fn`, `pub enum` or `pub protocol`, then use `import "./jobs" { get_id }` in the caller. A protocol requires matching field names and types on a top-level struct, which can live in the calling module.
 
 The compiler shares instances by template origin and concrete types, including across import aliases. Templates accept up to eight type parameters. Each file has a budget of 96 instances and 65,536 expanded tokens. The entire import graph allows 384 instances and 262,144 expanded tokens. Existing schema and function limits still apply. `wings-lsp` refreshes affected import graphs from unsaved buffers and preserves `::<T>` when renaming functions.
 
@@ -38,10 +50,13 @@ The compiler shares instances by template origin and concrete types, including a
 fn check(value: int) -> Result<int, str> {
   if value < 0 { Result::Err("negative") } else { Result::Ok(value) }
 }
-fn increment(value: int) -> Result<int, str> => Result::Ok(check(value)? + 1)
+fn describe(value: int) -> Result<str, str> => Result::Ok((check(value)?).to_str())
+fn parse_label(text: str) -> str? => "id=" + (int::parse(text)?).to_str()
 ```
 
-`?` evaluates its operand once. It extracts `Ok` or returns `Err` from the enclosing function or request handler with the same `Result<T, E>` type. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
+In a function or request handler returning `U?`, `value?` unwraps `T?` or returns `null` normally. It commits prior state updates and skips the rest of the body. `Result`, nullable values and `Reply` cannot propagate into each other. Parenthesize `(value?).method()` to propagate before calling a method; `value?.method()` is an optional chain.
+
+`?` evaluates a `Result<T, E>` once. It extracts the `Ok` value of type `T` or returns `Err` from a function or request handler returning `Result<U, E>`. The success types may differ; the error types must match exactly, without optional wrapping. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
 
 ## Local closures
 
