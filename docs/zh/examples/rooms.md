@@ -10,7 +10,7 @@ order: 5
 
 ## 从源码运行
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-runtime` 加入每个终端的 `PATH`。已发布的 `0.0.4` 工具不支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先[安装](../getting-started/install.md)配套的 `wings` 和 `wings-runtime`，并将它们加入每个终端的 `PATH`。`0.0.6` 支持[按 ID 路由](../applications/serve.md)。首次构建时输出目录不能已存在，重启服务时可复用原应用包。
 
 ```sh
 mkdir -p target

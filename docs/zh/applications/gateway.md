@@ -8,7 +8,7 @@ order: 8
 
 ## 先运行测试
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先把[源码构建](../getting-started/install.md)的配套 `wings` 和 `wings-runtime` 加入每个终端的 `PATH`。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行以下命令。请先[安装](../getting-started/install.md)配套的 `wings` 和 `wings-runtime`，并将它们加入每个终端的 `PATH`。
 
 ```sh
 mkdir -p target

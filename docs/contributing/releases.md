@@ -4,6 +4,16 @@ order: 4
 
 # Release history
 
+## `0.0.6` (2026-12-21)
+
+[Wings 0.0.6](https://github.com/wings-lang/wings/releases/tag/v0.0.6) ships 12 crates. `wings-compiler` replaces `wings-compile` and installs the unified `wings` command. `wings-runtime` replaces `wings-vm`. The new `wings-stdlib` crate provides built-in signatures and bounded algorithms. Recompile your sources for managed ABI 48.
+
+```sh
+cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+```
+
+Use `wings init`, `check`, `test`, `fmt` and `run` to [develop a project](../getting-started/project.md). For a [standalone executable](../applications/build.md), build the matching runtime archive from source.
+
 ## `0.0.4` (2026-12-06)
 
 Full workspace upgrade across all 11 crates featuring multi-actor bundles compiled into a single shared library (bundle v2), ABI v26/v27 inline heap allocation fast paths and inline `bytes` reads, duration literals (`ms`/`s`/`m`/`h`) & the `fail()` builtin, LSP `prepareRename`/`rename`/`documentSymbol`/`references`, scheduler fast-lock contention attribution, extensive memory-safety, concurrency, quota, codegen, and frontend fixes from the full-audit series, and the first publication of the `wings-analysis` crate. Install via:

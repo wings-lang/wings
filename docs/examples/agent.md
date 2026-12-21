@@ -10,7 +10,7 @@ For a fixed upstream, access logs and concurrent tests, see [gateway deployment]
 
 ## Run from source
 
-Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [source-built tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`. Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. The bundle directory must not exist on the first build.
+Run the following from the [wings-examples](https://github.com/wings-lang/wings-examples) checkout with matching [tools](../getting-started/install.md) `wings` and `wings-runtime` on each terminal's `PATH`. Run `python3 scripts/verify_agent.py --notes-port 9000` in a separate terminal for an in-memory notes service. The bundle directory must not exist on the first build.
 
 ```sh
 mkdir -p target

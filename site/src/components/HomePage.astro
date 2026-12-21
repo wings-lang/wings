@@ -50,8 +50,8 @@ const guides = zh ? [
         <a class="action" href={doc('examples')}><CodeXml size={18} />{zh ? '查看示例' : 'Examples'}</a>
       </div>
       <div class="install">
-        <a href={doc('getting-started/install')}>{zh ? '源码构建' : 'Build from source'}</a>
-        <pre data-copy><code>{`cargo build --locked -p wings-compiler -p wings-runtime --bins\nexport PATH="$PWD/target/debug:$PATH"`}</code></pre>
+        <a href={doc('getting-started/install')}>{zh ? '安装工具链' : 'Install Wings'}</a>
+        <pre data-copy><code>cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp</code></pre>
       </div>
     </div>
   </section>

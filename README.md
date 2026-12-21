@@ -34,19 +34,18 @@ See [standard library examples](examples/stdlib.wings) for [text operations](doc
 
 Prerequisites: Rust `1.85+`, LLVM `23.1` development files, and a C++17 compiler for the emitter shim (`CXX` is respected). `llvm-config` must be on `PATH`, or set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix. macOS can use `brew install llvm`; Linux packages are available from `apt.llvm.org` for LLVM 23. Only the compiler links LLVM. Directory builds emit `program.o` directly; standalone builds also need a host C compiler and linker.
 
-The commands here use a [source build](docs/getting-started/install.md). Keep `wings` and `wings-runtime` from the same build in the same directory. Release `0.0.4` predates the unified CLI.
-
-The source build provides the unified `wings` command. Create an application or a library (`--lib`) offline. See [Create a project](docs/getting-started/project.md) to connect a local library or use the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
+Install the [toolchain](docs/getting-started/install.md) from crates.io. The `wings-compiler` package provides `wings`. Keep it next to the matching `wings-runtime` binary.
 
 ```sh
-cargo build --locked -p wings-compiler -p wings-runtime --bins
-target/debug/wings init demo
-target/debug/wings check demo
-target/debug/wings test examples/stdlib-tests.wings
-target/debug/wings fmt --check examples/stdlib-tests.wings
-target/debug/wings api
-echo '{"message":"inc","args":[3]}' | target/debug/wings run demo
+cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+wings init demo
+wings check demo
+echo '{"message":"inc","args":[3]}' | wings run demo
 ```
+
+Expect `{"reply":3}`. The app and library (`--lib`) templates work offline. See [Create a project](docs/getting-started/project.md) for local dependencies, testing, formatting and the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
+
+For the examples below, run the commands from the [source tree](docs/getting-started/install.md).
 
 ### 1. Static Check & Single-Actor Execution
 
