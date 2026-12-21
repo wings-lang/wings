@@ -27,9 +27,10 @@ fn wait_state(handle: &SchedulerHandle, pid: SchedulerPid, get: &HandlerId, expe
         let mut ticket = handle
             .request(pid, get, &[], 32, Duration::from_secs(1))
             .unwrap();
-        if let Ok(Some(RequestOutcome::Reply(val))) = ticket.wait(Duration::from_secs(1))
-            && val == expected
-        {
+        if matches!(
+            ticket.wait(Duration::from_secs(1)),
+            Ok(Some(RequestOutcome::Reply(val))) if val == expected
+        ) {
             return;
         }
         assert!(Instant::now() < deadline, "state did not reach {expected}");

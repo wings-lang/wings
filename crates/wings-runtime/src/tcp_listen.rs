@@ -226,16 +226,20 @@ impl InboundSessions {
     pub(super) fn close_listener(&self, handle: u64) -> bool {
         let (idx, generation) = decode_handle(handle);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = state.listeners.get_mut(idx)
-            && slot.generation == generation
-            && let Some(entry) = slot.entry.take()
-        {
-            entry.closed.store(true, Ordering::Release);
-            entry.closed_notify.notify_waiters();
-            slot.generation = slot.generation.wrapping_add(1).max(1);
-            return true;
-        }
-        false
+        let Some(slot) = state
+            .listeners
+            .get_mut(idx)
+            .filter(|slot| slot.generation == generation)
+        else {
+            return false;
+        };
+        let Some(entry) = slot.entry.take() else {
+            return false;
+        };
+        entry.closed.store(true, Ordering::Release);
+        entry.closed_notify.notify_waiters();
+        slot.generation = slot.generation.wrapping_add(1).max(1);
+        true
     }
 
     pub(super) fn alloc_conn(&self, entry: Arc<ConnEntry>) -> Result<u64, HostcallError> {
@@ -271,16 +275,20 @@ impl InboundSessions {
     pub(super) fn close_conn(&self, handle: u64) -> bool {
         let (idx, generation) = decode_handle(handle);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = state.conns.get_mut(idx)
-            && slot.generation == generation
-            && let Some(entry) = slot.entry.take()
-        {
-            entry.mark_closed();
-            slot.generation = slot.generation.wrapping_add(1).max(1);
-            state.free_conns.push(idx);
-            return true;
-        }
-        false
+        let Some(slot) = state
+            .conns
+            .get_mut(idx)
+            .filter(|slot| slot.generation == generation)
+        else {
+            return false;
+        };
+        let Some(entry) = slot.entry.take() else {
+            return false;
+        };
+        entry.mark_closed();
+        slot.generation = slot.generation.wrapping_add(1).max(1);
+        state.free_conns.push(idx);
+        true
     }
 }
 
