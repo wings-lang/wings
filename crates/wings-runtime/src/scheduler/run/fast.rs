@@ -22,6 +22,7 @@ pub(super) fn run_fast_claim(
     timer: &SharedTimerHandle,
     fibers: &mut WorkerFibers,
     local: &mut VecDeque<Running>,
+    sampler: &mut SliceSampler,
     yield_observed: bool,
     max_batch: usize,
 ) -> (bool, Option<Claim>) {
@@ -74,7 +75,7 @@ pub(super) fn run_fast_claim(
                 *batch_gated = false;
             }
         };
-        let sampled = shared.latency.sample_slice(index).then(Instant::now);
+        let sampled = sampler.sample().then(Instant::now);
         let run_direct = if message.payload.is_none()
             && fibers.can_run_direct_parts(
                 &mailbox.inner.module,
@@ -277,6 +278,7 @@ pub(super) fn run_fast_claim(
             step;
         if let Some(sampled) = sampled {
             let elapsed = sampled.elapsed();
+            shared.run_queues.observe_slice(index, elapsed);
             shared.latency.execution_slice.record(elapsed);
             shared
                 .handler_latency

@@ -82,6 +82,8 @@ HTTP 和 TCP 监听器默认使用 `--max-connections 65536 --idle-timeout-secs 
 
 Wings 应用自行监听 TCP 时，需显式授予 `--host-io io.tcp.listen`。用 `--inbound-max-sockets` 单独限制监听器与已接入连接的总数（默认 1,024）。详见[网络限制](docs/zh/applications/limits.md)和[流式通信探针](docs/zh/benchmarks/profiling.md)。
 
+[TCP I/O 线程数](docs/zh/applications/hostcall.md)可与 Actor worker 数分开配置。可用[按目标划分的 ask 窗口](docs/zh/actors/ask.md)限制在途请求，或在 Rust 宿主中[批量投递单向消息](docs/zh/applications/rust.md)。
+
 ### 3. 构建单文件可执行程序
 
 先从源码构建一次编译器和配套运行时静态库。每次打包指定一个尚不存在的文件名。

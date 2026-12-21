@@ -1,11 +1,18 @@
 use super::*;
 
+fn prefix_len(position: usize, requested: usize) -> usize {
+    requested.min(MAILBOX_CHUNK_SIZE - (position & MAILBOX_CHUNK_MASK))
+}
+
 impl SharedMailbox {
-    /// Reserves the next logical position and returns its owning `(chunk, pos)`
+    /// Reserves a prefix up to the chunk boundary and returns its first `(chunk, pos)`
     /// or `None` when chunk admission fails. The mailbox has no capacity of its
     /// own: how many messages may be outstanding is the owner account's
     /// `messages` quota, charged when the envelope was built.
-    fn reserve_position(&self) -> Option<(*mut Chunk, usize)> {
+    fn reserve_positions<const BATCH: bool>(
+        &self,
+        requested: usize,
+    ) -> Option<(*mut Chunk, usize)> {
         let observation = self
             .inner
             .shared
@@ -32,6 +39,7 @@ impl SharedMailbox {
                 continue;
             }
             let pos = raw_tail & TAIL_POSITION;
+            let count = if BATCH { prefix_len(pos, requested) } else { 1 };
             let actual = if (pos & MAILBOX_CHUNK_MASK) == 0 || raw_tail & TAIL_COLD_BIT != 0 {
                 match queue.tail.compare_exchange_weak(
                     raw_tail,
@@ -57,7 +65,7 @@ impl SharedMailbox {
                                 (*prev).next.store(new_chunk, Ordering::Release);
                             }
                         }
-                        queue.tail.store(pos + 1, Ordering::SeqCst);
+                        queue.tail.store(pos + count, Ordering::SeqCst);
                         break Some((new_chunk, pos));
                     }
                     Err(actual) => actual,
@@ -69,7 +77,7 @@ impl SharedMailbox {
                 let chunk = queue.tail_chunk.load(Ordering::Acquire);
                 match queue.tail.compare_exchange_weak(
                     pos,
-                    pos + 1,
+                    pos + count,
                     Ordering::SeqCst,
                     Ordering::Acquire,
                 ) {
@@ -101,7 +109,7 @@ impl SharedMailbox {
     /// Publishes an envelope into a previously reserved chunk slot.
     ///
     /// # Safety
-    /// `(chunk, pos)` must come from a successful `reserve_position` on this
+    /// `(chunk, pos)` must come from a successful `reserve_positions` on this
     /// mailbox; `chunk` remains alive until the consumer reads `ready[off] == 1`.
     unsafe fn publish_position(&self, chunk: *mut Chunk, pos: usize, message: Envelope) {
         let off = pos & MAILBOX_CHUNK_MASK;
@@ -129,25 +137,73 @@ impl SharedMailbox {
         closed: &AtomicBool,
         message: Envelope,
     ) -> Result<bool, (FastPushError, Envelope)> {
-        if closed.load(Ordering::Acquire)
-            || self.inner.stopping.load(Ordering::Acquire)
-            || self.is_retired()
-        {
-            return Err((FastPushError::ClosedOrStopped, message));
-        }
-        let Some((chunk, pos)) = self.reserve_position() else {
-            return Err((FastPushError::ResourceExhausted, message));
+        let (chunk, pos) = match self.reserve_fast_position(closed) {
+            Ok(position) => position,
+            Err(error) => return Err((error, message)),
         };
         unsafe {
             self.publish_position(chunk, pos, message);
         }
+        Ok(self.mark_published(pos))
+    }
+
+    #[inline]
+    fn reserve_fast_position(
+        &self,
+        closed: &AtomicBool,
+    ) -> Result<(*mut Chunk, usize), FastPushError> {
+        if closed.load(Ordering::Acquire) || self.is_stopping() || self.is_retired() {
+            return Err(FastPushError::ClosedOrStopped);
+        }
+        self.reserve_positions::<false>(1)
+            .ok_or(FastPushError::ResourceExhausted)
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn try_send_scalar(
+        &self,
+        closed: &AtomicBool,
+        handler: &HandlerId,
+        arguments: &[i64],
+        max_steps: u64,
+    ) -> Result<Option<bool>, String> {
+        let account = &self.inner.account;
+        let result = if arguments.len() <= crate::message_values::INLINE_MESSAGE_ARGUMENTS {
+            let bytes = size_of::<Envelope>() as u64;
+            account.reserve_envelope_raw(bytes)?;
+            match self.reserve_fast_position(closed) {
+                Ok((chunk, pos)) => {
+                    let message = Envelope::inline_send(handler, arguments, max_steps);
+                    unsafe { self.publish_position(chunk, pos, message) };
+                    return Ok(Some(self.mark_published(pos)));
+                }
+                Err(error) => {
+                    account.release_envelope_raw(bytes, 1, false);
+                    Err(error)
+                }
+            }
+        } else {
+            let message = envelope_precopied(account, handler, arguments, max_steps, Reply::NONE)?;
+            self.try_push_fast(closed, message)
+        };
+        match result {
+            Ok(active) => Ok(Some(active)),
+            Err(FastPushError::ClosedOrStopped) => Ok(None),
+            Err(FastPushError::ResourceExhausted) => {
+                Err(crate::RuntimeError::ResourceExhausted(account.level()).into())
+            }
+        }
+    }
+
+    #[inline]
+    fn mark_published(&self, pos: usize) -> bool {
         // Pair with `release_active_if_empty_owner`'s `SeqCst` store/load:
-        // `reserve_position` already published `tail` with `SeqCst`, so a
+        // `reserve_positions` already published `tail` with `SeqCst`, so a
         // `SeqCst` load of `active_or_queued` forms a complete Dekker pair
         // without an extra full `fence(SeqCst)`. Under sustained load the flag
         // stays set, avoiding an RMW on this contended line for every hot push.
         if self.inner.active_or_queued.load(Ordering::SeqCst) {
-            return Ok(true);
+            return true;
         }
         let was_active = self.inner.active_or_queued.swap(true, Ordering::AcqRel);
         if !was_active && pos & (crate::latency::SCHEDULE_SAMPLE_EVERY - 1) == 0 {
@@ -155,7 +211,47 @@ impl SharedMailbox {
                 .ready_at_us
                 .store(crate::latency::monotonic_us32(), Ordering::Relaxed);
         }
-        Ok(was_active)
+        was_active
+    }
+
+    pub(in crate::scheduler) fn push_batch<const ARITY: usize>(
+        &self,
+        handler: &HandlerId,
+        rows: &[[i64; ARITY]],
+        max_steps: u64,
+    ) -> Result<(usize, bool), crate::RuntimeError> {
+        if !(1..=MAILBOX_CHUNK_SIZE).contains(&rows.len())
+            || ARITY > crate::message_values::INLINE_MESSAGE_ARGUMENTS
+        {
+            return Err(crate::RuntimeError::InvalidArguments(
+                "expected 1..=8 rows of up to four scalars",
+            ));
+        }
+        let account = &self.inner.account;
+        let bytes = size_of::<Envelope>() as u64;
+        let requested = rows.len();
+        account
+            .reserve_packed_status(bytes * requested as u64, requested as u64, 0)
+            .map_err(crate::RuntimeError::ResourceExhausted)?;
+        let Some((chunk, pos)) = self.reserve_positions::<true>(requested) else {
+            account.release_envelope_raw(bytes * requested as u64, requested as u64, false);
+            return Err(crate::RuntimeError::ResourceExhausted(account.level()));
+        };
+        let count = prefix_len(pos, requested);
+        if count != requested {
+            let extra = (requested - count) as u64;
+            account.release_envelope_raw(bytes * extra, extra, false);
+        }
+        let start = pos & MAILBOX_CHUNK_MASK;
+        for (offset, row) in rows[..count].iter().enumerate().rev() {
+            let envelope = Envelope::inline_send(handler, row, max_steps);
+            unsafe {
+                (*(*chunk).slots[start + offset].get()).write(envelope);
+                (*chunk).ready[start + offset].store(1, Ordering::Release);
+            }
+        }
+        self.inner.shared.gauge.add(count as i64);
+        Ok((count, self.mark_published(pos)))
     }
 
     pub(in crate::scheduler) fn push(&self, message: Envelope) -> Result<(), String> {
@@ -186,7 +282,7 @@ impl SharedMailbox {
     /// Enqueues one envelope; returns it back when the mailbox cannot take
     /// another ring chunk within its byte quota.
     pub(in crate::scheduler) fn push_admitted(&self, message: Envelope) -> Option<Envelope> {
-        let Some((chunk, pos)) = self.reserve_position() else {
+        let Some((chunk, pos)) = self.reserve_positions::<false>(1) else {
             return Some(message);
         };
         unsafe {
@@ -262,6 +358,11 @@ impl SharedMailbox {
                 message
             }
         };
+        self.finish_pop(message)
+    }
+
+    #[inline]
+    fn finish_pop(&self, message: Envelope) -> Envelope {
         message.reply.trace(
             &self.inner.shared.replies,
             crate::request_trace::PHASE_ENVELOPE_POP,
@@ -362,10 +463,20 @@ impl SharedMailbox {
         threshold: usize,
         remaining: usize,
     ) -> Option<Envelope> {
-        if self.inner.stopping.load(Ordering::Relaxed) || self.queued() < threshold {
+        if self.inner.stopping.load(Ordering::Relaxed) {
             return None;
         }
-        if !self.front_message()?.fast_eligible() {
+        if let Some(stash) = unsafe { (*self.inner.queue().stash.get()).as_deref_mut() } {
+            if let Some(front) = stash.messages.front() {
+                if !front.fast_eligible()
+                    || (stash.messages.len() < threshold && self.queued() < threshold)
+                {
+                    return None;
+                }
+                return Some(self.finish_pop(stash.messages.pop_front()?));
+            }
+        }
+        if self.queued() < threshold || !self.front_message()?.fast_eligible() {
             return None;
         }
         Some(self.pop_with_budget(remaining))

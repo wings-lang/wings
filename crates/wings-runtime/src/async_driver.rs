@@ -17,6 +17,7 @@ pub const MAX_INBOUND_SOCKETS: usize = 65_536;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AsyncDriverConfig {
     pub workers: usize,
+    pub io_workers: usize,
     pub max_inflight: usize,
     pub inbound_max_sockets: usize,
 }
@@ -25,6 +26,7 @@ impl Default for AsyncDriverConfig {
     fn default() -> Self {
         Self {
             workers: DEFAULT_ASYNC_DRIVER_WORKERS,
+            io_workers: 1,
             max_inflight: DEFAULT_ASYNC_DRIVER_MAX_INFLIGHT,
             inbound_max_sockets: DEFAULT_INBOUND_MAX_SOCKETS,
         }
@@ -153,6 +155,7 @@ impl AsyncDriver {
                 ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
+                    io_workers: config.io_workers.clamp(1, 8),
                     max_inflight,
                     inbound_max_sockets,
                 },
@@ -214,6 +217,10 @@ impl AsyncDriver {
             }
         }
         self.contains(name)
+    }
+
+    pub(crate) fn io_workers(&self) -> usize {
+        self.inner.config.io_workers
     }
 
     pub(crate) fn admit_network(&self) -> Result<(u64, impl Send + use<>), HostcallError> {

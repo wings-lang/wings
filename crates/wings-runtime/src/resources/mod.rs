@@ -430,13 +430,13 @@ impl ResourceAccount {
     /// first (one CAS), then requests, undoing the packed add if requests are
     /// refused.
     #[inline]
-    fn try_add_level(&self, bytes: u64, messages: u64, requests: u64) -> bool {
-        if (bytes != 0 || messages != 0) && !self.try_add_packed(bytes, messages) {
+    fn try_add_level(&self, delta: u64, requests: u64, shard: usize) -> bool {
+        if delta != 0 && !self.try_add_packed_delta(delta, Some(shard)) {
             return false;
         }
-        if requests != 0 && !self.try_add_requests(requests) {
-            if bytes != 0 || messages != 0 {
-                self.sub_packed(bytes, messages);
+        if requests != 0 && !self.try_add_requests(requests, Some(shard)) {
+            if delta != 0 {
+                self.sub_packed(packed_bytes(delta), packed_messages(delta));
             }
             return false;
         }
@@ -462,16 +462,21 @@ impl ResourceAccount {
         messages: u64,
         requests: u64,
     ) -> Result<(), ResourceLevel> {
-        if !self.try_add_level(bytes, messages, requests) {
+        if !packed_delta_fits(bytes, messages) {
+            return Err(self.level());
+        }
+        let delta = packed(bytes, messages);
+        let shard = thread_credit_shard();
+        if !self.try_add_level(delta, requests, shard) {
             return Err(self.level());
         }
         if let Some(parent) = self.node.parent.as_ref() {
-            if !parent.try_add_level(bytes, messages, requests) {
+            if !parent.try_add_level(delta, requests, shard) {
                 self.sub_level(bytes, messages, requests);
                 return Err(parent.level());
             }
             if let Some(root) = parent.node.parent.as_ref() {
-                if !root.try_add_level(bytes, messages, requests) {
+                if !root.try_add_level(delta, requests, shard) {
                     parent.sub_level(bytes, messages, requests);
                     self.sub_level(bytes, messages, requests);
                     return Err(root.level());

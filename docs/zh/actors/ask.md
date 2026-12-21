@@ -59,4 +59,10 @@ let pending = worker.ask(step(cmd), timeout: 500ms, then: |id: req, session: int
 
 > 提交被拒绝（如目标邮箱已满）会在调用点触发受管失败，不会触发完成回调。超时不会撤回已经投递的消息。
 
+## 按目标限制在途请求
+
+`examples/ask-window.wings` 为每个目标单独维护 `ask_window(initial, ceiling)`。发送前调用 `try_admit(window, remaining, service)`，传入剩余时间与单次服务耗时估计值，单位均为毫秒。窗口已满或时间不足以覆盖在途请求和本次请求时返回 `null`。提交请求成功后才保存新窗口。
+
+每次完成调用一次 `finish_ask(window, success)`。连续成功一个窗口后上限加一，最多到 `ceiling`；超时或其他失败回复使上限减半，最低为一。这是可选的 Wings 策略，不是调度器限制。超时的工作仍可能在目标端执行。
+
 [超时与取消](cancellation.md)

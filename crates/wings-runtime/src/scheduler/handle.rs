@@ -319,50 +319,21 @@ impl SchedulerHandle {
                             ) {
                                 return Some(Err(error));
                             }
-                            let meta = handler.fast_meta();
-                            if meta.reply.is_some() {
+                            if handler.fast_meta().reply.is_some() {
                                 return Some(
                                     Err(crate::RuntimeError::OneWayHandlerRequired.into()),
                                 );
                             }
-                            let charge_bytes = match mailbox.inner.account.reserve_envelope_raw(
-                                std::mem::size_of::<Envelope>() as u64
-                                    + MessageArguments::overflow_bytes(arguments.len()),
-                            ) {
-                                Ok(bytes) => bytes,
-                                Err(error) => return Some(Err(String::from(error))),
-                            };
-                            let message = match Envelope::from_parts(
-                                handler.index as u16,
-                                meta.fast_scalar(),
+                            match mailbox.try_send_scalar(
+                                &self.shared.run_queues.closed,
+                                handler,
                                 arguments,
                                 max_steps,
-                                None,
-                                Reply::NONE,
-                                charge_bytes,
-                                true,
-                                false,
                             ) {
-                                Ok(message) => message,
-                                Err(error) => {
-                                    mailbox.inner.account.release_envelope_raw(
-                                        u64::from(charge_bytes),
-                                        1,
-                                        false,
-                                    );
-                                    return Some(Err(String::from(error)));
-                                }
-                            };
-                            match mailbox.try_push_fast(&self.shared.run_queues.closed, message) {
-                                Ok(true) => Some(Ok(None)),
-                                Ok(false) => Some(Ok(Some(mailbox.clone()))),
-                                Err(FastPushError::ResourceExhausted) => {
-                                    Some(Err(crate::RuntimeError::ResourceExhausted(
-                                        mailbox.inner.account.level(),
-                                    )
-                                    .into()))
-                                }
-                                Err(FastPushError::ClosedOrStopped) => None,
+                                Ok(Some(true)) => Some(Ok(None)),
+                                Ok(Some(false)) => Some(Ok(Some(mailbox.clone()))),
+                                Ok(None) => None,
+                                Err(error) => Some(Err(error)),
                             }
                         },
                     )
@@ -383,7 +354,8 @@ impl SchedulerHandle {
         if handler.fast_meta().reply.is_some() {
             return Err(crate::RuntimeError::OneWayHandlerRequired.into());
         }
-        let message = envelope_precopied(actor, handler, arguments, max_steps, Reply::NONE)?;
+        let message =
+            envelope_precopied(actor.account(), handler, arguments, max_steps, Reply::NONE)?;
         actor.mailbox.push(message)?;
         let wake = state.enqueue(pid);
         self.shared.publish_signal(&mut state);
@@ -553,7 +525,8 @@ impl SchedulerHandle {
                 "request requires a scalar, Pid, IntList, Bytes, String or Record reply".into(),
             );
         };
-        let mut message = envelope_precopied(actor, handler, arguments, max_steps, Reply::NONE)?;
+        let mut message =
+            envelope_precopied(actor.account(), handler, arguments, max_steps, Reply::NONE)?;
         let (request, publisher) = match self.shared.replies.start_on(
             deadline,
             actor.account(),

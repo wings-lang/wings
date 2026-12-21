@@ -39,6 +39,8 @@ This excerpt uses `bundle_dir` from the caller. The [complete host example](../.
 
 ## Send and stop
 
+For one-way traffic to a single PID and handler, `handle.send_batch(pid, &handler, &rows, max_steps)` accepts 1–8 rows of up to four scalar arguments each (`&[[i64; N]]`). `max_steps` applies to each message. The call validates the batch and reserves quota for all rows before publishing. `Ok(n)` commits a nonempty FIFO prefix that fits the current chunk. Retry only `&rows[n..]`. An error commits no rows from this call. Use smaller batches when quota is tight.
+
 Use `send_values` for one-way calls, `request_values` for replies and `stop(pid)` to retire an instance. The host can supervise children with `SchedulerSupervisor`.
 
 [Host capabilities](hostcall.md)

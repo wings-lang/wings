@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn http_route_requires_http_and_explicit_partitioning_for_multiple_entries() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[
+        b"serve",
+        b"--trusted",
+        b"bundle",
+        b"--http-route",
+        b"rooms:Room:join",
+    ];
+    for options in [
+        &[] as &[&[u8]],
+        &[b"--tcp", b"127.0.0.1:0"],
+        &[b"--http", b"127.0.0.1:0", b"--entry-instances", b"2"],
+        &[
+            b"--http",
+            b"127.0.0.1:0",
+            b"--http-route",
+            b"other:Room:leave",
+        ],
+    ] {
+        assert!(parse(&account, &[base, options].concat()).is_err());
+    }
+}
+
+#[test]
 fn serve_accepts_tcp_or_http_and_rejects_conflicts_or_run_listeners() {
     let (_, _, account) = accounts();
     let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
@@ -150,6 +175,38 @@ fn local_http_owns_one_worker_per_reactor_and_does_not_spin() {
     ] {
         assert!(parse(&account, &invalid).is_err());
     }
+}
+
+#[test]
+fn network_workers_are_bounded_and_serve_only() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let option: &[&[u8]] = &[b"--io-workers", b"3"];
+    assert!(matches!(
+        parse(&account, base).unwrap().command(),
+        Command::Serve { io_workers: 1, .. }
+    ));
+    assert!(matches!(
+        parse(&account, &[base, option].concat()).unwrap().command(),
+        Command::Serve { io_workers: 3, .. }
+    ));
+    assert!(parse(&account, &[base, option, option].concat()).is_err());
+    for invalid in ["0", "9", "bad"] {
+        assert!(
+            parse(
+                &account,
+                &[base, &[b"--io-workers", invalid.as_bytes()]].concat()
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        parse(
+            &account,
+            &[b"run", b"--trusted", b"artifact", b"--io-workers", b"2"]
+        )
+        .is_err()
+    );
 }
 
 #[test]

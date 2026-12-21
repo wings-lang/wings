@@ -301,6 +301,36 @@ impl RunQueues {
         }
     }
 
+    pub(in crate::scheduler) fn observe_slice(&self, worker: usize, elapsed: Duration) {
+        if self.queues.len() <= 4 {
+            return;
+        }
+        let queue = &self.queues[worker];
+        let slow = elapsed >= Duration::from_micros(4);
+        let sustained = slow && queue.previous_slow.load(Ordering::Relaxed);
+        queue.previous_slow.store(slow, Ordering::Relaxed);
+        if sustained && (4..queue.steal_threshold).contains(&queue.ordinary_len(Ordering::Relaxed))
+        {
+            self.share_backlog(worker);
+        }
+    }
+
+    #[cold]
+    fn share_backlog(&self, worker: usize) {
+        let parked = self.changed.parked_mask() & !(1 << worker);
+        let peer = parked.trailing_zeros() as usize;
+        let Some(target) = self.queues.get(peer).filter(|queue| queue.load() == 0) else {
+            return;
+        };
+        let mut batch = [const { None }; MAX_STEAL_BATCH];
+        let count =
+            self.queues[worker].take_ordinary_batch(&mut batch, &self.ready_mask, 1 << worker);
+        if count != 0 {
+            target.push_batch(&mut batch[..count], &self.ready_mask, 1 << peer);
+            self.changed.wake_bits_seqcst(1 << peer);
+        }
+    }
+
     fn push_lifo_and_wake(&self, worker: usize, mailbox: SharedMailbox) {
         let bit = 1u32 << worker;
         let (was_empty, congested) = self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit);

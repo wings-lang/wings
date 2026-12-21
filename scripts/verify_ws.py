@@ -491,6 +491,7 @@ def main():
                         help="Echo rounds per active connection during scale mode")
     parser.add_argument("--slow-clients", type=int, default=4)
     parser.add_argument("--inbound-max-sockets", type=int, default=4096)
+    parser.add_argument("--io-workers", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--close-batch", type=int, default=1024)
     parser.add_argument("--source-port-base", type=int, default=25000)
     parser.add_argument("--reconnect-sample", type=int, default=64)
@@ -530,6 +531,7 @@ def main():
                 "--messages", "4096",
                 "--requests", "4096",
                 "--inbound-max-sockets", str(inbound_limit),
+                "--io-workers", str(args.io_workers),
                 "--host-io", "io.tcp.listen",
             ],
             stdin=subprocess.PIPE,

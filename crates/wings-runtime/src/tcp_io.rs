@@ -172,7 +172,8 @@ impl NetworkRequest for Request {
         if runtime.is_none() {
             *runtime = Some(
                 tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
+                    .worker_threads(driver.io_workers())
+                    .thread_stack_size(2 << 20)
                     .max_blocking_threads(4)
                     .thread_name("wings-net")
                     .enable_io()
@@ -181,13 +182,18 @@ impl NetworkRequest for Request {
                     .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
             );
         }
-        let runtime = runtime.as_ref().ok_or(HostcallError::Cancelled)?;
+        let handle = runtime
+            .as_ref()
+            .ok_or(HostcallError::Cancelled)?
+            .handle()
+            .clone();
+        drop(runtime);
         let mut job = self.start(account, payload, deadline, limit, network.sockets.clone())?;
         let mut completion = NetworkCompletion {
             id,
             callback: Some(callback),
         };
-        runtime.spawn(async move {
+        handle.spawn(async move {
             let outcome = job.run().await;
             drop(job);
             drop(inflight);

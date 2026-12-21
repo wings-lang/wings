@@ -16,6 +16,7 @@ pub(super) struct Worker {
     pool: StackPool,
     pub(super) local: VecDeque<Running>,
     fibers: WorkerFibers,
+    sampler: SliceSampler,
     pub(super) hot: bool,
     // A `finish_process` fused continuation carries the already-claimed next
     // message for the same actor; it is dispatched before touching the state
@@ -62,6 +63,7 @@ impl Worker {
             pool,
             local,
             fibers,
+            sampler: SliceSampler::default(),
             hot: false,
             pending_claim: None,
             prefer_local: false,
@@ -109,6 +111,7 @@ impl Worker {
                     timer,
                     fibers,
                     local,
+                    &mut self.sampler,
                     allow_continue,
                 ) {
                     self.pending_claim = Some(fused);
@@ -206,6 +209,7 @@ impl Worker {
                 timer,
                 fibers,
                 local,
+                &mut self.sampler,
                 yield_observed,
                 max_batch,
             );
@@ -269,6 +273,7 @@ impl Worker {
                     timer,
                     fibers,
                     local,
+                    &mut self.sampler,
                     allow_continue,
                 ) {
                     self.pending_claim = Some(fused);

@@ -45,6 +45,8 @@ fn canonical(text: str) -> Result<str, str> {
 
 ## 读取与更新
 
+对至少 256 字节的对象，Actor 跟踪最近查询的两个大对象。累计扫描达到文档长度的一半后，下次查询尝试在配额内建立索引；无法建立时继续扫描。若可空 `int`、`float` 或 `bool` 只在本地读取存在标志和载荷，编译器可直接用寄存器保存，并将仅用于一次转换的 `get` 与转换合并。逃逸的结果保留原有表示。
+
 `doc.get(key)` 与 `doc.at(index)` 返回 `json?`——键或下标不存在、或文档不是对应容器形状时返回 `null`。`doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` 返回可空标量（`as_int` 拒绝浮点词法数值，`as_float` 对整数做 widening）。`.len()` 统计对象或数组的条目数（其他类型为 0），`.kind()` 返回小整数标签（0 null、1 bool、2 int、3 float、4 string、5 array、6 object），`.keys()` 按插入顺序返回对象键的 `[str]` 列表（非对象返回空列表）。`doc.set(key, value)` 与 `doc.push(item)` 返回新文档——作用于不匹配的容器形状会触发故障。`.render()` 把规范文本导出为 `str`。
 
 `json` 值与 `str` 一样可以跨越 actor 消息、回复与 `spawn` 边界。CLI JSON-RPC 边界不直接接受 `json` 参数：传入 `str` 并在 actor 内部解析。

@@ -5,7 +5,7 @@
 //! compared by their medians. It exercises the push, pop and quota paths and
 //! nothing else, so a few nanoseconds per message show up.
 //!
-//! Usage: `scheduler_throughput --trusted <counter artifact> [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|mixed]`
+//! Usage: `scheduler_throughput --trusted <counter artifact> [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|batched|mixed]`
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -118,6 +118,17 @@ fn one_run(
                             }
                         }
                     }
+                    "batched" => {
+                        let rows = [[7]; 8];
+                        for pid in pids.iter() {
+                            let mut left = (producer..per_actor).step_by(producers).len();
+                            while left != 0 {
+                                left -= handle
+                                    .send_batch(*pid, set, &rows[..left.min(rows.len())], 64)
+                                    .unwrap();
+                            }
+                        }
+                    }
                     "shared" => {
                         for _ in (producer..per_actor).step_by(producers) {
                             (0..pids.len()).for_each(send);
@@ -222,7 +233,7 @@ fn main() {
     }
     if !(2..=8).contains(&arguments.len()) || arguments[0] != "--trusted" {
         eprintln!(
-            "usage: scheduler_throughput [--observe-locks] --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|mixed]"
+            "usage: scheduler_throughput [--observe-locks] --trusted ARTIFACT [WORKERS] [ACTORS] [PER_ACTOR] [REPS] [PRODUCERS] [burst|round-robin|shared|batched|mixed]"
         );
         std::process::exit(2);
     }
@@ -241,7 +252,10 @@ fn main() {
         || actors == 0
         || per_actor == 0
         || actors.saturating_mul(per_actor) >= 1 << 22
-        || !matches!(mode, "burst" | "round-robin" | "shared" | "mixed")
+        || !matches!(
+            mode,
+            "burst" | "round-robin" | "shared" | "batched" | "mixed"
+        )
     {
         eprintln!("invalid workload, expected 1..=64 producers and fewer than 2^22 messages");
         std::process::exit(2);

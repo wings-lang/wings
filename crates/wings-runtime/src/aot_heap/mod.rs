@@ -231,7 +231,7 @@ impl AotHeap {
     }
 
     pub(crate) fn resume(parked: &mut crate::heap::DormantHeap) -> Result<Box<Self>, &'static str> {
-        let (heap, roots, committed, cached_empty_list) = parked.restore();
+        let (heap, roots, committed, cached_empty_list) = parked.restore()?;
         crate::heap::try_box(Self {
             heap,
             roots,

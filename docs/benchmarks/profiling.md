@@ -25,6 +25,7 @@ For the same counter artifact, run `scheduler_throughput [--observe-locks] --tru
 
 - `burst` (default) fills one assigned actor at a time. `round-robin` rotates through the actors assigned to each producer.
 - `shared` splits each actor's messages across producers. Set `ACTORS=1` to isolate contention on one mailbox.
+- `batched` uses the same producer shares but sends up to eight rows per call, retrying only the unaccepted suffix. Compare with `shared` using one actor; with multiple actors the traversal order differs.
 - `mixed` adds synchronous `get` requests to a separate actor during round-robin production, spacing request starts at least 50 µs apart. `heartbeat_p99_ns` pools samples across repetitions, excludes the drain period and is `null` without samples. This is a contention probe, not the paired fairness benchmark.
 
 `send_per_second_median` stops timing when the producers finish, while `messages_per_second_median` includes draining and the final replies. A gap indicates work left after production. `migrations_median` counts worker changes across the counter actors, including the final reads but excluding the heartbeat actor. Each field takes its own median across repetitions.

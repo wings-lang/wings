@@ -418,8 +418,7 @@ impl RunQueues {
 mod tests {
     use super::*;
 
-    #[test]
-    fn busy_workers_help_once_and_ignore_removed_requests() {
+    fn with_mailboxes(test: impl FnOnce(&[SharedMailbox; 4])) {
         let limits = Resources {
             bytes: 32 << 20,
             processes: 4,
@@ -445,42 +444,72 @@ mod tests {
             let state = handle.shared.lock();
             (*state.actor(handle.shared.identity, pid).unwrap().mailbox).clone()
         });
-        let queues = RunQueues::new(3).unwrap();
-        let slot = |index: usize| mailboxes[index].inner.slot as usize;
-        for (worker, mailbox) in mailboxes.iter().take(3).enumerate() {
-            queues.push_deferred(worker, mailbox.clone());
-        }
-        queues.push_request_and_wake(2, mailboxes[3].clone());
-        let gate = std::sync::Barrier::new(2);
-        let claims = std::thread::scope(|scope| {
-            [0, 1]
-                .map(|worker| {
-                    let queues = &queues;
-                    let gate = &gate;
-                    scope.spawn(move || {
-                        gate.wait();
-                        queues.pop_ready_slot(worker).unwrap()
-                    })
-                })
-                .map(|job| job.join().unwrap())
-        });
-        assert_eq!(
-            claims.iter().filter(|&&claimed| claimed == slot(3)).count(),
-            1
-        );
-        let helper = usize::from(claims[1] == slot(3));
-        assert_eq!(claims[1 - helper], slot(1 - helper));
-        queues.push_request_and_wake(2, mailboxes[3].clone());
-        assert_eq!(queues.pop_ready_slot(helper), Some(slot(helper)));
-        queues.remove_ready_slot(slot(3));
-        queues.push_deferred(helper, mailboxes[helper].clone());
-        assert_eq!(queues.pop_ready_slot(helper), Some(slot(helper)));
-        assert_eq!(queues.pop_ready_slot(2), Some(slot(2)));
-        for worker in 0..3 {
-            assert_eq!(queues.pop_ready_slot(worker), None);
-        }
-        drop((queues, mailboxes, handle, scheduler, module, tenant));
+        test(&mailboxes);
+        drop((mailboxes, handle, scheduler, module, tenant));
         assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn busy_workers_help_once_and_ignore_removed_requests() {
+        with_mailboxes(|mailboxes| {
+            let queues = RunQueues::new(3).unwrap();
+            let slot = |index: usize| mailboxes[index].inner.slot as usize;
+            for (worker, mailbox) in mailboxes.iter().take(3).enumerate() {
+                queues.push_deferred(worker, mailbox.clone());
+            }
+            queues.push_request_and_wake(2, mailboxes[3].clone());
+            let gate = std::sync::Barrier::new(2);
+            let claims = std::thread::scope(|scope| {
+                [0, 1]
+                    .map(|worker| {
+                        let queues = &queues;
+                        let gate = &gate;
+                        scope.spawn(move || {
+                            gate.wait();
+                            queues.pop_ready_slot(worker).unwrap()
+                        })
+                    })
+                    .map(|job| job.join().unwrap())
+            });
+            assert_eq!(
+                claims.iter().filter(|&&claimed| claimed == slot(3)).count(),
+                1
+            );
+            let helper = usize::from(claims[1] == slot(3));
+            assert_eq!(claims[1 - helper], slot(1 - helper));
+            queues.push_request_and_wake(2, mailboxes[3].clone());
+            assert_eq!(queues.pop_ready_slot(helper), Some(slot(helper)));
+            queues.remove_ready_slot(slot(3));
+            queues.push_deferred(helper, mailboxes[helper].clone());
+            assert_eq!(queues.pop_ready_slot(helper), Some(slot(helper)));
+            assert_eq!(queues.pop_ready_slot(2), Some(slot(2)));
+            for worker in 0..3 {
+                assert_eq!(queues.pop_ready_slot(worker), None);
+            }
+        });
+    }
+
+    #[test]
+    fn slow_slices_let_one_peer_help_a_compact_queue() {
+        with_mailboxes(|mailboxes| {
+            let queues = RunQueues::new(8).unwrap();
+            for mailbox in mailboxes {
+                queues.push_deferred(0, mailbox.clone());
+            }
+            queues.changed.mark_parked(1 << 5);
+            queues.observe_slice(0, Duration::from_nanos(500));
+            queues.observe_slice(0, Duration::from_micros(10));
+            assert!(queues.is_empty(5));
+            queues.observe_slice(0, Duration::from_micros(10));
+            assert_eq!(queues.local_len(5), 2);
+            for (index, worker) in [5, 5, 0, 0].into_iter().enumerate() {
+                assert_eq!(
+                    queues.pop_ready_slot(worker),
+                    Some(mailboxes[index].inner.slot as usize)
+                );
+            }
+            assert!(queues.is_empty(0) && queues.is_empty(5));
+        });
     }
 
     #[test]

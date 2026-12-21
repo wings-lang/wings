@@ -3,6 +3,121 @@ use crate::RequestOutcome;
 use std::sync::{Arc, Barrier};
 
 #[test]
+fn batch_publishes_a_prefix_and_rejects_invalid_rows_before_admission() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 128,
+        requests: 16,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            capacity: 4,
+            requests: 8,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let module = crate::tests::module();
+    let add = module.handler("Add").unwrap();
+    let pid = handle.spawn(&module, limits).unwrap();
+    let boolean = module.handler("Bool").unwrap();
+    assert!(handle.send_batch::<1>(pid, &add, &[], 64).is_err());
+    assert!(handle.send_batch(pid, &add, &[[1]; 9], 64).is_err());
+    assert!(handle.send_batch(pid, &add, &[[1; 5]], 64).is_err());
+    assert!(handle.send_batch(pid, &boolean, &[[1], [2]], 64).is_err());
+    let small = handle
+        .spawn(
+            &module,
+            Resources {
+                messages: 2,
+                ..limits
+            },
+        )
+        .unwrap();
+    assert!(handle.send_batch(small, &add, &[[1]; 3], 64).is_err());
+    assert_eq!(handle.send_batch(pid, &add, &[[1]; 3], 64).unwrap(), 3);
+    assert_eq!(handle.send_batch(pid, &add, &[[2]; 8], 64).unwrap(), 5);
+    assert_eq!(handle.send_batch(pid, &add, &[[2]; 3], 64).unwrap(), 3);
+    let timeout = Duration::from_secs(5);
+    let mut check = handle
+        .request(pid, &module.handler("Get").unwrap(), &[], 64, timeout)
+        .unwrap();
+    assert_eq!(
+        check.wait(timeout).unwrap(),
+        Some(RequestOutcome::Reply(19))
+    );
+    drop((check, handle, scheduler, tenant));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn scalar_send_refunds_closed_and_failed_chunk_reservations() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 4,
+        messages: 128,
+        requests: 16,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(&tenant, SchedulerConfig::default()).unwrap();
+    let handle = scheduler.handle();
+    let module = crate::tests::module();
+    let add = module.handler("Add").unwrap();
+    let process = Resources {
+        bytes: 1 << 20,
+        ..limits
+    };
+    let pid = handle.spawn(&module, process).unwrap();
+    {
+        let state = handle.shared.lock();
+        let actor = state.actor(handle.shared.identity, pid).unwrap();
+        let mailbox = &actor.mailbox;
+        let accounts = [actor.account(), &tenant, &runtime];
+        let baseline = accounts.map(ResourceAccount::used);
+        let closed = AtomicBool::new(true);
+        let send = |row: &[i64]| mailbox.try_send_scalar(&closed, &add, row, 64);
+        let values = [i64::MIN, 0, 1, i64::MAX, -7];
+        for len in 0..=values.len() {
+            assert_eq!(send(&values[..len]).unwrap(), None);
+            assert_eq!(accounts.map(ResourceAccount::used), baseline);
+        }
+        closed.store(false, Ordering::Release);
+        let rows = (0..=values.len())
+            .map(|len| &values[..len])
+            .cycle()
+            .take(MAILBOX_CHUNK_SIZE);
+        for (index, row) in rows.clone().enumerate() {
+            assert_eq!(send(row).unwrap(), Some(index != 0));
+        }
+        let remaining = process.bytes - actor.account().used().bytes;
+        let pin = actor
+            .account()
+            .reserve_bytes(remaining - size_of::<Envelope>() as u64)
+            .unwrap();
+        let full = accounts.map(ResourceAccount::used);
+        assert!(send(&[1]).is_err());
+        assert_eq!(mailbox.queued(), MAILBOX_CHUNK_SIZE);
+        assert_eq!(accounts.map(ResourceAccount::used), full);
+        drop(pin);
+        assert_eq!(send(&[1]).unwrap(), Some(true));
+        for row in rows {
+            assert_eq!(mailbox.pop().arguments(), row);
+        }
+        assert_eq!(mailbox.pop().arguments(), &[1]);
+        assert_eq!(mailbox.queued(), 0);
+        assert_eq!(actor.account().used().messages, 0);
+    }
+    drop((handle, scheduler, tenant));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
 fn competing_producers_preserve_each_senders_fifo_across_chunks() {
     const PRODUCERS: usize = 8;
     const PER_SENDER: usize = 256;
@@ -35,19 +150,43 @@ fn competing_producers_preserve_each_senders_fifo_across_chunks() {
             .clone()
     };
     let barrier = Barrier::new(PRODUCERS);
+    let closed = AtomicBool::new(false);
+    let add = mailbox.inner.module.handler("Add").unwrap();
     std::thread::scope(|scope| {
         for sender in 0..PRODUCERS {
             let mailbox = &mailbox;
             let barrier = &barrier;
+            let closed = &closed;
+            let add = &add;
             scope.spawn(move || {
                 barrier.wait();
+                if sender % 2 == 0 {
+                    let mut start = 0;
+                    while start < PER_SENDER {
+                        let rows: [[i64; 1]; 7] = std::array::from_fn(|offset| {
+                            [((start + offset) * PRODUCERS + sender + 1) as i64]
+                        });
+                        let count = rows.len().min(PER_SENDER - start);
+                        start += mailbox.push_batch(add, &rows[..count], 64).unwrap().0;
+                    }
+                    return;
+                }
                 for sequence in 0..PER_SENDER {
+                    let tag = (sequence * PRODUCERS + sender + 1) as u64;
+                    if sender % 4 == 1 {
+                        assert!(
+                            mailbox
+                                .try_send_scalar(closed, add, &[tag as i64], 64)
+                                .unwrap()
+                                .is_some()
+                        );
+                        continue;
+                    }
                     let charge = mailbox
                         .inner
                         .account
                         .reserve_envelope_raw(std::mem::size_of::<Envelope>() as u64)
                         .unwrap();
-                    let tag = (sequence * PRODUCERS + sender + 1) as u64;
                     let message = Envelope::from_parts(
                         0,
                         true,
@@ -68,7 +207,13 @@ fn competing_producers_preserve_each_senders_fifo_across_chunks() {
     assert_eq!(mailbox.queued(), PRODUCERS * PER_SENDER);
     let mut next = [0; PRODUCERS];
     for _ in 0..PRODUCERS * PER_SENDER {
-        let tag = mailbox.pop().max_steps as usize - 1;
+        let message = mailbox.pop();
+        let tag = message
+            .arguments()
+            .first()
+            .copied()
+            .map_or(message.max_steps, |value| value as u64) as usize
+            - 1;
         let sender = tag % PRODUCERS;
         assert_eq!(tag / PRODUCERS, next[sender]);
         next[sender] += 1;
@@ -239,8 +384,14 @@ fn optional_prefetch_reserves_only_while_active_and_falls_back_at_quota() {
         let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
         let baseline = actor.account().used();
         for sequence in 1..=CLAIM_PREFETCH {
-            let message =
-                envelope_precopied(actor, &handler, &[1], sequence as u64, Reply::NONE).unwrap();
+            let message = envelope_precopied(
+                actor.account(),
+                &handler,
+                &[1],
+                sequence as u64,
+                Reply::NONE,
+            )
+            .unwrap();
             actor.mailbox.push(message).unwrap();
         }
         let queued = actor.account().used();
@@ -262,7 +413,20 @@ fn optional_prefetch_reserves_only_while_active_and_falls_back_at_quota() {
         );
         actor.mailbox.restore(claimed);
         for sequence in 2..=CLAIM_PREFETCH {
-            assert_eq!(actor.mailbox.pop().max_steps, sequence as u64);
+            let queued = CLAIM_PREFETCH + 1 - sequence;
+            assert!(
+                actor
+                    .mailbox
+                    .try_pop_batch_fast(queued + 1, CLAIM_PREFETCH)
+                    .is_none()
+            );
+            let mut message = actor
+                .mailbox
+                .try_pop_batch_fast(queued, CLAIM_PREFETCH)
+                .unwrap();
+            assert_eq!(message.max_steps, sequence as u64);
+            message.refund(actor.account());
+            assert_eq!(actor.mailbox.queued(), queued - 1);
         }
         assert!(!actor.mailbox.release_active_if_empty_owner(false));
         assert_eq!(actor.account().used(), baseline);
@@ -302,8 +466,14 @@ fn idle_boundary_reuses_prepaid_chunk_and_still_trims() {
             })
             .unwrap();
         for sequence in 1..=3 * MAILBOX_CHUNK_SIZE {
-            let message =
-                envelope_precopied(actor, &handler, &[1], sequence as u64, Reply::NONE).unwrap();
+            let message = envelope_precopied(
+                actor.account(),
+                &handler,
+                &[1],
+                sequence as u64,
+                Reply::NONE,
+            )
+            .unwrap();
             actor.mailbox.push(message).unwrap();
             assert_eq!(actor.mailbox.pop().max_steps, sequence as u64);
             assert!(!actor.mailbox.release_active_if_empty_owner(false));

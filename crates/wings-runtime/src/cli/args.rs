@@ -16,7 +16,7 @@ macro_rules! serve_usage {
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
-            " [--inbound-max-sockets <1..=65536>]",
+            " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
             " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
@@ -68,7 +68,7 @@ pub enum Command {
     },
     Serve {
         application: Application,
-        workers: usize,
+        workers: u8,
         max_spin: std::time::Duration,
         max_steps: u64,
         heap_records: Option<usize>,
@@ -80,6 +80,7 @@ pub enum Command {
         route_messages: Option<usize>,
         listen: Option<Network>,
         inbound_max_sockets: usize,
+        io_workers: u8,
         host_io: Vec<String>,
         journal_dir: Option<OsString>,
     },
@@ -133,6 +134,7 @@ impl Startup {
             let mut max_connections = None;
             let mut idle_timeout = None;
             let mut inbound_max_sockets = None;
+            let mut io_workers = None;
             let mut max_spin = None;
             let mut actors = None;
             let mut messages = None;
@@ -184,6 +186,9 @@ impl Startup {
                     b"--idle-timeout-secs" if is_serve && idle_timeout.is_none() => {
                         idle_timeout =
                             Some(parse_bounded(option[1], 1..=86400, "--idle-timeout-secs")?);
+                    }
+                    b"--io-workers" if is_serve && io_workers.is_none() => {
+                        io_workers = Some(parse_bounded(option[1], 1..=8, "--io-workers")?);
                     }
                     b"--inbound-max-sockets" if is_serve && inbound_max_sockets.is_none() => {
                         inbound_max_sockets = Some(parse_bounded(
@@ -350,7 +355,7 @@ impl Startup {
                             Application::Directory(std::ffi::OsStr::from_bytes(values[2]).into())
                         }
                     },
-                    workers,
+                    workers: workers as u8,
                     max_spin: max_spin.unwrap_or_else(|| match listen {
                         Some(ListenEndpoint::Http(_)) if local => std::time::Duration::ZERO,
                         Some(ListenEndpoint::Http(_)) => std::time::Duration::from_micros(8),
@@ -373,6 +378,7 @@ impl Startup {
                     }),
                     inbound_max_sockets: inbound_max_sockets
                         .unwrap_or(wings_runtime::DEFAULT_INBOUND_MAX_SOCKETS),
+                    io_workers: io_workers.unwrap_or(1) as u8,
                     host_io,
                     journal_dir,
                 }
@@ -765,31 +771,6 @@ mod tests {
     }
 
     mod network;
-
-    #[test]
-    fn http_route_requires_http_and_explicit_partitioning_for_multiple_entries() {
-        let (_, _, account) = accounts();
-        let base: &[&[u8]] = &[
-            b"serve",
-            b"--trusted",
-            b"bundle",
-            b"--http-route",
-            b"rooms:Room:join",
-        ];
-        for options in [
-            &[] as &[&[u8]],
-            &[b"--tcp", b"127.0.0.1:0"],
-            &[b"--http", b"127.0.0.1:0", b"--entry-instances", b"2"],
-            &[
-                b"--http",
-                b"127.0.0.1:0",
-                b"--http-route",
-                b"other:Room:leave",
-            ],
-        ] {
-            assert!(parse(&account, &[base, options].concat()).is_err());
-        }
-    }
 
     #[test]
     fn spin_limit_accepts_zero_and_rejects_duplicates_and_overflow() {

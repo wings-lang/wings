@@ -464,6 +464,9 @@ unsafe fn heap_call_inner(
             Err(status) => status,
         };
     }
+    if operation == wings_abi::HEAP_JSON_SCALAR {
+        return unsafe { super::json_ops::scalar_call(context, argument, output) };
+    }
     if operation == wings_abi::HEAP_JSON_ITEM
         || (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation)
     {

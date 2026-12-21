@@ -33,6 +33,7 @@ mod emit_list;
 mod emit_string;
 mod executable;
 mod inline;
+mod json_scalar;
 mod llvm;
 mod native;
 mod prepare;

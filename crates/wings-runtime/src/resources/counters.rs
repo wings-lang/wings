@@ -18,7 +18,7 @@ impl ResourceAccount {
             0 => self.try_add_packed(delta, 0),
             1 => self.try_add_processes(delta),
             2 => self.try_add_packed(0, delta),
-            _ => self.try_add_requests(delta),
+            _ => self.try_add_requests(delta, None),
         }
     }
 
@@ -78,14 +78,14 @@ impl ResourceAccount {
     /// fast path draws from a thread-sharded credit cache and touches the
     /// central counter only on batch refills or exhaustion.
     #[inline]
-    pub(super) fn try_add_requests(&self, delta: u64) -> bool {
+    pub(super) fn try_add_requests(&self, delta: u64, index: Option<usize>) -> bool {
         if delta > COUNT_FIELD_MAX {
             return false;
         }
         let Some(shards) = self.credits() else {
             return self.try_add_requests_central(delta);
         };
-        let shard = &shards[thread_credit_shard()].1;
+        let shard = &shards[index.unwrap_or_else(thread_credit_shard)].1;
         let mut credit = shard.load(Ordering::Relaxed);
         while credit >= delta {
             match shard.compare_exchange_weak(
@@ -221,11 +221,13 @@ impl ResourceAccount {
     /// reservations draw from a thread-sharded local credit cache and only
     /// touch central `used[0]` on batch refills or exhaustion.
     #[inline]
-    pub(super) fn try_add_packed_delta(&self, bytes: u64, messages: u64, delta: u64) -> bool {
+    pub(super) fn try_add_packed_delta(&self, delta: u64, index: Option<usize>) -> bool {
+        let bytes = packed_bytes(delta);
+        let messages = packed_messages(delta);
         let Some(shards) = self.credits() else {
             return self.try_add_packed_delta_central(bytes, messages, delta);
         };
-        let shard = &shards[thread_credit_shard()];
+        let shard = &shards[index.unwrap_or_else(thread_credit_shard)];
         let mut current = shard.0.load(Ordering::Relaxed);
         while packed_bytes(current) >= bytes && packed_messages(current) >= messages {
             match shard.0.compare_exchange_weak(
@@ -238,6 +240,13 @@ impl ResourceAccount {
                 Err(actual) => current = actual,
             }
         }
+        self.refill_packed(shard, current, delta)
+    }
+
+    #[cold]
+    fn refill_packed(&self, shard: &CreditShard, current: u64, delta: u64) -> bool {
+        let bytes = packed_bytes(delta);
+        let messages = packed_messages(delta);
         // Refill local shard with a bounded batch when the request itself is small.
         let refill_b = if bytes > packed_bytes(current) && bytes <= CREDIT_BATCH_BYTES {
             CREDIT_BATCH_BYTES
@@ -272,7 +281,7 @@ impl ResourceAccount {
         if !packed_delta_fits(bytes, messages) {
             return false;
         }
-        self.try_add_packed_delta(bytes, messages, packed(bytes, messages))
+        self.try_add_packed_delta(packed(bytes, messages), None)
     }
 
     #[inline]

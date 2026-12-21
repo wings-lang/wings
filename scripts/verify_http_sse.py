@@ -615,6 +615,7 @@ def main():
     parser.add_argument("--messages", type=int, default=5)
     parser.add_argument("--slow-clients", type=int, default=1)
     parser.add_argument("--inbound-max-sockets", type=int, default=4096)
+    parser.add_argument("--io-workers", type=int, choices=range(1, 9), default=1)
     parser.add_argument('--close-batch', type=int, default=1024)
     parser.add_argument('--reconnect-rounds', type=int, default=1,
                         help="Number of full connect -> broadcast -> disconnect rounds (tracks RSS trend)")
@@ -659,6 +660,7 @@ def main():
                 "--messages", "4096",
                 "--requests", "4096",
                 "--inbound-max-sockets", str(args.inbound_max_sockets),
+                "--io-workers", str(args.io_workers),
                 "--host-io", "io.tcp.listen",
             ],
             stdin=subprocess.PIPE,
