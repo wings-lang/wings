@@ -43,6 +43,7 @@ fn main() {
         ("Reuse", 1, 11),
         ("Many", 64, 715),
         ("Integer", 1, 1_i64 << 32),
+        ("SraRefGc", 8, 1105),
     ] {
         let mut actor = process(&module, &bound, &account, capacity);
         for _ in 0..3 {

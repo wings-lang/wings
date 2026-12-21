@@ -592,4 +592,6 @@ impl RecordAnalysis {
 #[cfg(test)]
 mod donor_tests;
 #[cfg(test)]
+mod root_rewrite_tests;
+#[cfg(test)]
 mod tests;
