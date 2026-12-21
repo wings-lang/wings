@@ -123,6 +123,7 @@ unsafe extern "C" fn scalar_completion(
     wings_abi::STATUS_OK
 }
 
+mod cancel_exit;
 mod deadlines;
 mod delivery;
 mod envelopes;

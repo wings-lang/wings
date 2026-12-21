@@ -516,6 +516,8 @@ impl Reservation {
 }
 
 #[cfg(test)]
+mod concurrent_tests;
+#[cfg(test)]
 mod model_tests;
 #[cfg(test)]
 mod tests;

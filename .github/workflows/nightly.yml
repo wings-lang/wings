@@ -45,6 +45,25 @@ jobs:
           WINGS_PROFILE: release
           WINGS_PREBUILT_EXAMPLES: "1"
         run: python3 scripts/verify_scalar_aot.py
+      - name: Run extended reliability model and concurrency samples
+        timeout-minutes: 10
+        env:
+          WINGS_RELIABILITY_SAMPLES: "1000"
+        run: |
+          mkdir -p target/reliability-repro
+          set -o pipefail
+          cargo test --release --locked -p wings-ir --test root_plan_model -- --nocapture 2>&1 | tee target/reliability-repro/wings-ir.log
+          cargo test --release --locked -p wings-codegen --lib sra::root_rewrite_tests -- --nocapture 2>&1 | tee target/reliability-repro/wings-codegen.log
+          cargo test --release --locked -p wings-runtime --lib resources::model_tests -- --nocapture 2>&1 | tee target/reliability-repro/wings-runtime-model.log
+          cargo test --release --locked -p wings-runtime --lib resources::concurrent_tests -- --nocapture 2>&1 | tee target/reliability-repro/wings-runtime-concurrent.log
+          cargo test --release --locked -p wings-runtime --lib scheduler::tests::cancel_exit -- --nocapture 2>&1 | tee target/reliability-repro/wings-runtime-cancel.log
+      - name: Upload reliability failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reliability-repro-${{ matrix.runner }}
+          path: target/reliability-repro/
+          if-no-files-found: ignore
 
   notify:
     needs: scalar-aot
