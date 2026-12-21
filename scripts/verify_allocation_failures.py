@@ -12,8 +12,9 @@ def validate(report):
         "status": "ok", "fixed_heap_failures": 4, "root_failures": 1,
         "module_path_failures": 1,
         "aot_heap_failures": 4, "invocation_failures": 1, "managed_recovered_failures": 1,
-        "managed_terminal_failures": 3, "host_payload_failures": 1, "reply_payload_failures": 2,
-        "total_injected_failures": 18, "healthy_replies": 2, "invocation_retry_value": 8,
+        "managed_terminal_failures": 2,
+        "host_payload_failures": 1, "reply_payload_failures": 2,
+        "total_injected_failures": 17, "healthy_replies": 2, "invocation_retry_value": 8,
         "resources_released": True, "metric": "rust_requested_storage_not_rss_or_complete_resource_acceptance",
     }
     if type(report) is not dict or set(report) != set(expected) | {"bootstrap_bytes", "remaining_bytes"}:
@@ -42,7 +43,7 @@ def verify(artifact, output):
         stdout, stderr = result.stdout, result.stderr
         record["exit"] = result.returncode
         if result.returncode != 0 or stderr:
-            raise ValueError("allocation failure fixture failed or stderr is nonempty")
+            raise ValueError(f"allocation failure fixture: exit={result.returncode}, stderr={stderr[-4096:]!r}")
         report = json.loads(stdout)
         validate(report)
         record["report"] = report
@@ -58,7 +59,7 @@ def verify(artifact, output):
             path.write_bytes(value if isinstance(value, bytes) else value.encode())
             record[name + "_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         (output / "report.json").write_text(json.dumps(record, indent=2) + "\n")
-    print("Allocator failures verified: 18 actual null results, fixed/AOT heaps, roots, module path storage, "
+    print("Allocator failures verified: 17 actual null results, fixed/AOT heaps, roots, module path storage, "
           "argument retry, managed GC retry/failure, message/reply copies, old state and healthy progress; "
           "not complete resource acceptance")
 

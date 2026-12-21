@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 from verify_resource_receipt import validate as validate_resource_receipt
 from verify_atomic_progress import validate as validate_atomic_progress
@@ -811,8 +812,8 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 assert operation == 2
                 result[0] = 0
             return 0
-        except Exception as error:
-            errors.append(f"heap operation {operation}, argument {argument}: {error!r}")
+        except Exception:
+            errors.append(f"heap operation {operation}, argument {argument}: {traceback.format_exc(limit=3)}")
             return 8
 
     slow_type = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.POINTER(Context))
@@ -825,8 +826,8 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 flag.value = 1
             pointer.contents.slice_remaining = 1
             return 0
-        except Exception as error:
-            errors.append(repr(error))
+        except Exception:
+            errors.append(traceback.format_exc(limit=3))
             return 8
 
     effects = []
@@ -855,10 +856,10 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 else:
                     schema = manifest["handlers"][current.handler]
                     expected_lists = sum(1 << index for index, parameter in enumerate(schema["parameters"]) if parameter[1] == "ListRef")
-                    assert current.list_mask == expected_lists
+                    assert current.list_mask == expected_lists, (schema["name"], current.list_mask, expected_lists)
                     for index, value in enumerate(values):
                         if expected_lists & (1 << index):
-                            assert value in roots
+                            assert value in roots, (schema["name"], index, value, roots)
                             copied = []
                             while records[value] is not None:
                                 node = records[value]
@@ -893,8 +894,8 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 pointer.contents.slice_remaining = 1
             output[0] = 42 if current.operation == 2 else (43 if current.operation == 4 else 0)
             return failed
-        except Exception as error:
-            errors.append(repr(error))
+        except Exception:
+            errors.append(traceback.format_exc(limit=3))
             return 8
 
     library = load_managed_test_library(directory)
@@ -1269,6 +1270,27 @@ def verify_cli_input(counter, parent):
     assert not invoke(artifact, [message("sum", *range(65))], expected=1).stdout
 
 
+def verify_record_pressure(parent):
+    records = parent / "aot-records"
+    records.mkdir()
+    cargo_example("wings-compiler", "build_aot_records", records)
+    example("aot_records", records)
+
+
+def verify_allocation_pressure(parent):
+    from verify_allocation_failures import verify
+    artifact = parent / "allocation-failures"
+    command([COMPILER, "build", ROOT / "examples/allocation-failures.wings", "-o", artifact])
+    verify(artifact, parent / "allocation-failure-evidence")
+
+
+def verify_list_message_roots(parent):
+    artifact = parent / "list-messages"
+    command([COMPILER, "build", ROOT / "examples/list-messages.wings", "-o", artifact])
+    command([sys.executable, Path(__file__), "--check-list-message-roots", artifact])
+    return artifact
+
+
 def main():
     print(command([sys.executable, ROOT / "scripts/verify_slice_fairness.py", "--self-test"]).stdout.strip())
     if not COMPILER.is_file() or not RUNTIME.is_file():
@@ -1436,10 +1458,8 @@ def main():
         example("resource_accounts")
         print(example("sync_accounting").stdout, end="")
         example("record_heap")
-        list_messages = parent / "list-messages"
-        command([COMPILER, "build", ROOT / "examples/list-messages.wings", "-o", list_messages])
+        list_messages = verify_list_message_roots(parent)
         example("list_messages", list_messages)
-        command([sys.executable, Path(__file__), "--check-list-message-roots", list_messages])
         for name in ["store", "compute"]:
             result = command(
                 [RUNTIME, "run", "--trusted", list_messages, "--heap-records", 16],
@@ -1472,10 +1492,7 @@ def main():
         command([COMPILER, "build", ROOT / "examples/tcp-bytes-counter.wings", "-o", tcp_bytes])
         from verify_tcp_bytes import verify as verify_tcp_bytes
         verify_tcp_bytes(tcp_bytes, parent / "tcp-bytes-evidence")
-        allocation_artifact = parent / "allocation-failures"
-        command([COMPILER, "build", ROOT / "examples/allocation-failures.wings", "-o", allocation_artifact])
-        from verify_allocation_failures import verify as verify_allocation_failures
-        verify_allocation_failures(allocation_artifact, parent / "allocation-failure-evidence")
+        verify_allocation_pressure(parent)
         command([TARGET / PROFILE / "examples/tcp_counter", "--trusted", counter, 1, 1], expected=1)
         command([TARGET / PROFILE / "examples/frame_limits", parent / "frame-limit-rejected"])
         resume_source = parent / "resume.wings"
@@ -1503,10 +1520,7 @@ def main():
         command([COMPILER, "build", pressure_source, "-o", pressure_artifact])
         assert json.loads(invoke(pressure_artifact, [message("work", 2)]).stdout) == {"reply": 8384}
         example("stack_boundary", counter, pressure_artifact)
-        records = parent / "aot-records"
-        records.mkdir()
-        cargo_example("wings-compiler", "build_aot_records", records)
-        example("aot_records", records)
+        verify_record_pressure(parent)
         named_records = parent / "named-records"
         command([COMPILER, "build", ROOT / "examples/named-records.wings", "-o", named_records])
         example("named_records", named_records)
@@ -2160,7 +2174,13 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--check-control":
+    if sys.argv[1:] == ["--check-regressions"]:
+        os.environ["WINGS_PREBUILT_EXAMPLES"] = "1"
+        with tempfile.TemporaryDirectory() as directory:
+            verify_list_message_roots(Path(directory))
+            verify_allocation_pressure(Path(directory))
+            verify_record_pressure(Path(directory))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--check-control":
         verify_control_abi(Path(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "--check-record-roots":
         verify_persistent_roots(Path(sys.argv[2]))

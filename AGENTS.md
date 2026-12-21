@@ -50,7 +50,7 @@ This document applies to the entire repository. / 本文件适用于整个仓库
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - `cargo +1.85.0 check --workspace --all-targets --locked`
   - `cargo test --workspace --tests --locked && cargo test --workspace --doc --locked`
-  - Run the release workflow's bounded AOT smoke (`python3 scripts/verify_smoke.py --target-dir target`) after building the CLI and `mvp_runtime` example; daily ABI/codegen/scheduler/CLI changes use the same scheduler check. Build `site/` for documentation/website changes through the incremental scheduler.
+  - Run the full scalar suite and bounded smoke after building the CLI, runtime and examples. Daily incremental checks include `verify_scalar_aot.py --check-regressions` for allocation failures, record pressure and list message roots. Investigate the default-branch nightly issue until both platforms pass. Build `site/` for documentation/website changes through the incremental scheduler.
 
 ---
 
@@ -97,4 +97,5 @@ This document applies to the entire repository. / 本文件适用于整个仓库
 - 同步维护根目录 `README.md`、`README.zh-CN.md` 和 `docs/`（英文）、`docs/zh/`（简体中文）。官网直接从 Markdown 构建；中英文页面路径、顺序和 TODO 状态保持一致。表达具体、克制。
 - 文档按主题和读者任务组织，每篇只讲一个主题，相关内容相互链接，尚未实现的内容明确标注 TODO。不新增临时验证日志、一次性提案、重复说明或碎片化 ADR 文件。
 - 崩溃、非法访存与分配失败注入只能在带 CPU/墙钟/core 限制的隔离测试子进程内执行，不在宿主机直接制造无界资源耗尽。
+- 日常增量检查通过 `verify_scalar_aot.py --check-regressions` 验证分配失败、记录堆容量边界和列表消息根。默认分支的 nightly 告警由 GitHub Issue 跟踪，直至双平台通过。
 - 包发布遵循 `Apache-2.0` 许可证与 `docs/zh/contributing/publishing.md` 依赖顺序，仅在维护者明确要求时手动执行。

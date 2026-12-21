@@ -66,8 +66,12 @@ class IncrementalPlanning(unittest.TestCase):
             ["-s", "scripts/tests", "-t", "scripts", "-p", "*_tests.py"],
         )
         commands = json.dumps(plan["tasks"])
-        for forbidden in ("measure_open_loop", "measure_fairness", "+1.85.0", "verify_scalar_aot.py\""):
+        for forbidden in ("measure_open_loop", "measure_fairness", "+1.85.0"):
             self.assertNotIn(forbidden, commands)
+        for task in plan["tasks"]:
+            for command in task.get("commands", []):
+                if "scripts/verify_scalar_aot.py" in command:
+                    self.assertEqual(command[1:], ["scripts/verify_scalar_aot.py", "--check-regressions"])
 
     def test_root_notes_do_not_expand_checks_or_hide_other_inputs(self):
         notes = ["OPTIMIZATION-TODO.md", "notes.MD"]
@@ -100,11 +104,15 @@ class IncrementalPlanning(unittest.TestCase):
 
     def test_smoke_script_changes_select_built_smoke_and_dependent_inputs(self):
         for script in ("scripts/verify_smoke.py", "scripts/verify_http.py", "scripts/aot_support.py",
+                       "scripts/verify_scalar_aot.py", "scripts/verify_allocation_failures.py",
                        "examples/ingress-probe.wings"):
             plan = self.plan([script])
             smoke = next(task for task in plan["tasks"] if task["name"] == "aot-smoke")
             self.assertIn("--target-dir", smoke["commands"][0])
             self.assertIn("wings_runtime", smoke["commands"][0])
+            for example in ("allocation_failures", "aot_records", "build_aot_records"):
+                self.assertIn(example, smoke["commands"][0])
+            self.assertIn("--check-regressions", smoke["commands"][1])
             self.assertIn("examples/", smoke["inputs"])
         lint = next(task for task in self.plan(["crates/wings-runtime/src/lib.rs"])["tasks"] if task["name"] == "lint")
         self.assertIn("crates/wings-abi/", lint["inputs"])

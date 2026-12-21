@@ -124,7 +124,8 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             python = True
             if filename == "scripts/verify_file_sizes.py":
                 file_sizes = True
-            if filename in {"scripts/verify_smoke.py", "scripts/verify_http.py", "scripts/aot_support.py"}:
+            if filename in {"scripts/verify_smoke.py", "scripts/verify_http.py", "scripts/aot_support.py",
+                            "scripts/verify_scalar_aot.py", "scripts/verify_allocation_failures.py"}:
                 seeds.update({"wings-compiler", "wings-runtime"} & graph.keys())
                 smoke = True
         elif filename.startswith(("docs/", "site/")) or filename in {"README.md", "README.zh-CN.md"}:
@@ -165,7 +166,9 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
     if smoke:
         add("aot-smoke", "command", [*directories.values(), "examples/"], [
             ["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-compiler", "-p", "wings-runtime",
-             "--bins", "--example", "mvp_runtime", "--example", "wings_runtime"],
+             "--bins", "--example", "mvp_runtime", "--example", "wings_runtime", "--example", "build_aot_records",
+             "--example", "aot_records", "--example", "allocation_failures"],
+            [sys.executable, "scripts/verify_scalar_aot.py", "--check-regressions"],
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
         ], ["rust-tests"] if packages else [])
     if site:

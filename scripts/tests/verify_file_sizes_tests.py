@@ -69,7 +69,7 @@ mod inline_tests {
                 ],
             )
 
-    def test_total_line_limit_applies_to_test_files_and_legacy_caps(self):
+    def test_total_line_limit_applies_to_all_test_files(self):
         with tempfile.TemporaryDirectory(prefix="wings-file-sizes-") as tmp:
             root = Path(tmp)
             test_file = root / "crates/wings-runtime/tests/runtime.rs"
@@ -84,10 +84,9 @@ mod inline_tests {
             violations = file_sizes.check_files(root, max_total_lines=20)
             self.assertEqual(violations, [("crates/wings-runtime/tests/runtime.rs", 30, 20, "total lines")])
 
-            # A legacy-pinned file may use its pinned cap but no more.
             legacy = root / "crates/wings-runtime/src/scheduler/tests.rs"
             legacy.parent.mkdir(parents=True, exist_ok=True)
-            legacy.write_text("fn t() {}\n" * (file_sizes.LEGACY_TOTAL_CAPS["crates/wings-runtime/src/scheduler/tests.rs"] + 1))
+            legacy.write_text("fn t() {}\n" * (file_sizes.MAX_RUST_TOTAL_LINES + 1))
             for stale in (test_file, small_test):
                 stale.unlink()
             violations = file_sizes.check_files(root)

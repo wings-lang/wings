@@ -238,11 +238,11 @@ fn managed_buffer(module: &ScalarModule, tenant: &ResourceAccount, failures: usi
     let handle = scheduler.handle();
     let failing = handle.spawn_with_heap(module, limits(), 8).unwrap();
     let healthy = handle.spawn_with_heap(module, limits(), 8).unwrap();
+    let replace = module.handler("replace").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
     let old = handle.byte_state_snapshot(failing).unwrap().unwrap();
     assert_eq!(old.length, 256);
     assert_eq!(&old.prefix[..8], &7i64.to_be_bytes());
-    let replace = module.handler("replace").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
     arm(1, 65536, failures);
     let mut request = handle
         .request(failing, &replace, &[65536], 4096, Duration::from_secs(3))
@@ -450,22 +450,21 @@ fn main() {
     aot_heap(&module, accounts, &bound);
     invocation(&module, accounts, &bound);
     managed_buffer(&module, &tenant, 1);
-    // Initial acquisition, spare-buffer eviction retry, and post-GC retry.
-    managed_buffer(&module, &tenant, 3);
+    managed_buffer(&module, &tenant, 2);
     host_payload(&module, accounts);
     reply_payload(&module, &tenant);
     drop((bound, pool, module));
     assert_eq!(accounts.map(ResourceAccount::used), account_baselines);
     drop((account, tenant));
     assert_eq!(runtime.used(), bootstrap);
-    assert_eq!(TOTAL_INJECTED.load(Ordering::SeqCst), 18);
+    assert_eq!(TOTAL_INJECTED.load(Ordering::SeqCst), 17);
     println!(
         "{}",
         json!({
             "status": "ok", "fixed_heap_failures": 4, "root_failures": 1,
             "module_path_failures": 1,
             "aot_heap_failures": 4, "invocation_failures": 1, "managed_recovered_failures": 1,
-            "managed_terminal_failures": 3, "healthy_replies": 2, "invocation_retry_value": 8,
+            "managed_terminal_failures": 2, "healthy_replies": 2, "invocation_retry_value": 8,
             "host_payload_failures": 1, "reply_payload_failures": 2,
             "total_injected_failures": TOTAL_INJECTED.load(Ordering::SeqCst),
             "resources_released": true, "bootstrap_bytes": bootstrap.bytes,

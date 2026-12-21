@@ -39,6 +39,7 @@ fn main() {
     let baseline = runtime.used();
     for (name, capacity, expected) in [
         ("Live", 2, 22),
+        ("Full", 3, 83),
         ("Reuse", 1, 11),
         ("Many", 64, 715),
         ("Integer", 1, 1_i64 << 32),
@@ -174,14 +175,11 @@ fn main() {
     let mut actor = process(&initializer, &bound, &account, 1);
     assert_eq!(actor.invoke("Get", &[]), Ok(Some(7)));
     drop(actor);
-    let mut no_heap = module.instantiate().expect("scalar initializer");
+    let denied = module.instantiate().err().expect("heap admission required");
     assert!(
-        no_heap
-            .invoke("Live", &[])
-            .unwrap_err()
-            .contains("callback")
+        denied.contains("heap-using modules require a process-accounted stack pool"),
+        "{denied}"
     );
-    drop(no_heap);
     assert_eq!(runtime.used(), baseline);
     drop((bound, pool));
     assert_eq!(runtime.used(), Resources::default());

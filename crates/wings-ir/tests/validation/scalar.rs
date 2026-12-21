@@ -1,0 +1,449 @@
+use super::*;
+
+#[test]
+fn comparison_types_and_operands_are_validated_before_codegen() {
+    for comparison in [
+        Comparison::Equal,
+        Comparison::NotEqual,
+        Comparison::Less,
+        Comparison::LessEqual,
+        Comparison::Greater,
+        Comparison::GreaterEqual,
+    ] {
+        let mut program = valid_program();
+        program.handlers[0].reply = Some(ValueType::Bool);
+        let function = &mut program.handlers[0].function;
+        function.instructions[2] =
+            instruction(ValueType::Bool, Operation::Compare(comparison, 0, 1));
+        function.state = 0;
+        program.validate().unwrap();
+        program.handlers[0].function.instructions[2].ty = ValueType::Int;
+        rejects(&program, "operand, type");
+    }
+    for (left, right) in [(usize::MAX, 1), (0, 2), (2, 0)] {
+        let mut program = valid_program();
+        program.handlers[0].function.instructions[2] = instruction(
+            ValueType::Bool,
+            Operation::Compare(Comparison::Equal, left, right),
+        );
+        rejects(&program, "operand, type");
+    }
+    for (ty, comparison, valid) in [
+        (ValueType::Bool, Comparison::Equal, true),
+        (ValueType::Unit, Comparison::NotEqual, true),
+        (ValueType::Bool, Comparison::Less, false),
+        (ValueType::RecordRef(0), Comparison::Equal, false),
+    ] {
+        let mut program = valid_program();
+        let function = &mut program.handlers[0].function;
+        function.instructions = vec![
+            instruction(ValueType::Int, Operation::Constant(0)),
+            instruction(
+                ty,
+                if ty == ValueType::RecordRef(0) {
+                    record_int(0)
+                } else {
+                    Operation::Constant(0)
+                },
+            ),
+            instruction(ValueType::Bool, Operation::Compare(comparison, 1, 1)),
+        ];
+        function.state = 0;
+        program.handlers[0].reply = Some(ValueType::Bool);
+        if valid {
+            program.validate().unwrap();
+        } else {
+            rejects(&program, "operand, type");
+        }
+    }
+}
+
+#[test]
+fn conditional_structure_types_depth_and_branch_scopes_are_validated() {
+    fn conditional() -> Program {
+        let mut program = valid_program();
+        program.initializer.instructions = vec![
+            instruction(ValueType::Bool, Operation::Constant(1)),
+            instruction(ValueType::Unit, Operation::If(0)),
+            instruction(ValueType::Int, Operation::Constant(7)),
+            instruction(ValueType::Unit, Operation::Else(vec![2])),
+            instruction(ValueType::Int, Operation::Constant(9)),
+            instruction(ValueType::Int, Operation::EndIf(vec![4])),
+            instruction(ValueType::Unit, Operation::Constant(0)),
+        ];
+        program.initializer.state = 5;
+        program.initializer.reply = 6;
+        program
+    }
+    conditional().validate().unwrap();
+    for (index, replacement, message) in [
+        (
+            0,
+            instruction(ValueType::Int, Operation::Constant(1)),
+            "operand, type",
+        ),
+        (
+            1,
+            instruction(ValueType::Unit, Operation::Else(vec![0])),
+            "else without",
+        ),
+        (
+            3,
+            instruction(ValueType::Unit, Operation::EndIf(vec![2])),
+            "end-if without",
+        ),
+        (
+            4,
+            instruction(ValueType::Int, Operation::Negate(2)),
+            "branch scope",
+        ),
+        (
+            4,
+            instruction(ValueType::Int, Operation::Negate(3)),
+            "branch scope",
+        ),
+        (
+            4,
+            instruction(ValueType::Unit, Operation::Else(vec![0])),
+            "duplicate else",
+        ),
+        (
+            5,
+            instruction(ValueType::Bool, Operation::EndIf(vec![4])),
+            "operand, type",
+        ),
+        (
+            5,
+            instruction(ValueType::Int, Operation::Constant(0)),
+            "unterminated",
+        ),
+        (
+            6,
+            instruction(ValueType::Int, Operation::Negate(4)),
+            "branch scope",
+        ),
+        (
+            6,
+            instruction(ValueType::Int, Operation::Negate(2)),
+            "branch scope",
+        ),
+    ] {
+        let mut program = conditional();
+        program.initializer.instructions[index] = replacement;
+        rejects(&program, message);
+    }
+    for state in [2, 4] {
+        let mut program = conditional();
+        program.initializer.state = state;
+        rejects(&program, "state or reply register");
+    }
+    for depth in [64, 65] {
+        let mut program = conditional();
+        let function = &mut program.initializer;
+        function.instructions.truncate(1);
+        for _ in 0..depth {
+            function
+                .instructions
+                .push(instruction(ValueType::Unit, Operation::If(0)));
+        }
+        function
+            .instructions
+            .push(instruction(ValueType::Int, Operation::Constant(7)));
+        let mut value = function.instructions.len() - 1;
+        for _ in 0..depth {
+            function
+                .instructions
+                .push(instruction(ValueType::Unit, Operation::Else(vec![value])));
+            function
+                .instructions
+                .push(instruction(ValueType::Int, Operation::Constant(9)));
+            function.instructions.push(instruction(
+                ValueType::Int,
+                Operation::EndIf(vec![function.instructions.len() - 1]),
+            ));
+            value = function.instructions.len() - 1;
+        }
+        function.state = value;
+        function.reply = function.instructions.len();
+        function
+            .instructions
+            .push(instruction(ValueType::Unit, Operation::Constant(0)));
+        if depth == 64 {
+            program.validate().unwrap();
+        } else {
+            rejects(&program, "nesting exceeds 64");
+        }
+    }
+}
+
+#[test]
+fn accepts_scalar_state_argument_and_arithmetic() {
+    let mut program = valid_program();
+    for operator in [
+        Operator::Add,
+        Operator::Subtract,
+        Operator::Multiply,
+        Operator::Divide,
+    ] {
+        program.handlers[0].function.instructions[2].operation = Operation::Binary(operator, 0, 1);
+        program.validate().unwrap();
+    }
+}
+
+#[test]
+fn accepts_backwards_negation_and_nonfinal_output_registers() {
+    let mut program = valid_program();
+    let function = &mut program.handlers[0].function;
+    function
+        .instructions
+        .push(instruction(ValueType::Int, Operation::Negate(2)));
+    // Output registers need not be the last instruction or even the same register.
+    function.state = 0;
+    function.reply = 3;
+    program.validate().unwrap();
+}
+
+#[test]
+fn accepts_each_scalar_type_for_state_and_reply() {
+    for ty in [ValueType::Int, ValueType::Bool, ValueType::Unit] {
+        let mut program = valid_program();
+        program.state = ty;
+        program.initializer.instructions[0].ty = ty;
+        let handler = &mut program.handlers[0];
+        handler.parameters[0].1 = ty;
+        handler.reply = Some(ty);
+        handler.function = Function {
+            instructions: vec![
+                instruction(ty, Operation::State),
+                instruction(ty, Operation::Argument(0)),
+            ],
+            state: 0,
+            reply: 1,
+        };
+        program.validate().unwrap();
+    }
+}
+
+#[test]
+fn accepts_no_handlers_and_the_maximum_handler_count() {
+    let mut program = valid_program();
+    let handler = program.handlers[0].clone();
+    program.handlers.clear();
+    program.validate().unwrap();
+    program.handlers = vec![handler; MAX_HANDLERS];
+    program.validate().unwrap();
+}
+
+#[test]
+fn rejects_one_more_than_the_handler_limit() {
+    let mut program = valid_program();
+    program.handlers = vec![program.handlers[0].clone(); MAX_HANDLERS + 1];
+    rejects(&program, "too many handlers");
+}
+
+#[test]
+fn accepts_exact_parameter_limit_and_rejects_one_more() {
+    let mut program = valid_program();
+    program.handlers[0].parameters = (0..MAX_PARAMETERS)
+        .map(|index| (format!("p{index}"), ValueType::Int))
+        .collect();
+    program.handlers[0].function.instructions[1].operation =
+        Operation::Argument(MAX_PARAMETERS - 1);
+    program.validate().unwrap();
+    program.handlers[0]
+        .parameters
+        .push(("extra".into(), ValueType::Int));
+    rejects(&program, "too many parameters");
+}
+
+#[test]
+fn accepts_exact_operation_limit_and_rejects_one_more_in_each_entry() {
+    let zero = instruction(ValueType::Int, Operation::Constant(0));
+    for init in [true, false] {
+        let mut p = valid_program();
+        pick_fn(&mut p, init)
+            .instructions
+            .resize(MAX_OPERATIONS, zero.clone());
+        p.validate().unwrap();
+        pick_fn(&mut p, init).instructions.push(zero.clone());
+        rejects(&p, "too many operations");
+    }
+}
+
+#[test]
+fn rejects_state_reads_in_the_initializer() {
+    let mut program = valid_program();
+    program.initializer.instructions[0].operation = Operation::State;
+    rejects(&program, "operand, type or forward reference");
+}
+
+#[test]
+fn rejects_arguments_in_the_initializer() {
+    let mut program = valid_program();
+    program.initializer.instructions[0].operation = Operation::Argument(0);
+    rejects(&program, "operand, type or forward reference");
+}
+
+#[test]
+fn rejects_state_reads_with_the_wrong_type() {
+    let mut program = valid_program();
+    program.handlers[0].function.instructions[0].ty = ValueType::Bool;
+    rejects(&program, "operand, type or forward reference");
+}
+
+#[test]
+fn rejects_out_of_bounds_arguments_and_argument_type_mismatches() {
+    for (ty, index) in [
+        (ValueType::Int, 1),
+        (ValueType::Int, usize::MAX),
+        (ValueType::Bool, 0),
+    ] {
+        let mut program = valid_program();
+        program.handlers[0].function.instructions[1] = instruction(ty, Operation::Argument(index));
+        rejects(&program, "operand, type or forward reference");
+    }
+}
+
+#[test]
+fn rejects_invalid_boolean_and_unit_constant_encodings() {
+    for (ty, values) in [
+        (ValueType::Bool, &[i64::MIN, -1, 2, i64::MAX][..]),
+        (ValueType::Unit, &[-1, 1][..]),
+    ] {
+        for &value in values {
+            let mut p = valid_program();
+            p.initializer
+                .instructions
+                .push(instruction(ty, Operation::Constant(value)));
+            rejects(&p, "operand, type or forward reference");
+        }
+    }
+}
+
+#[test]
+fn accepts_integer_extremes_and_both_boolean_encodings() {
+    let mut p = valid_program();
+    for (ty, value) in [
+        (ValueType::Int, i64::MIN),
+        (ValueType::Int, i64::MAX),
+        (ValueType::Bool, 0),
+        (ValueType::Bool, 1),
+    ] {
+        p.initializer
+            .instructions
+            .push(instruction(ty, Operation::Constant(value)));
+    }
+    p.validate().unwrap();
+}
+
+#[test]
+fn rejects_self_forward_and_missing_register_references() {
+    for index in [2, 3, usize::MAX] {
+        for operation in [
+            Operation::Negate(index),
+            Operation::Binary(Operator::Add, index, 0),
+            Operation::Binary(Operator::Add, 0, index),
+        ] {
+            let mut program = valid_program();
+            program.handlers[0].function.instructions[2].operation = operation;
+            rejects(&program, "operand, type or forward reference");
+        }
+    }
+}
+
+#[test]
+fn rejects_noninteger_arithmetic_operands_and_results() {
+    for operation in [
+        Operation::Negate(1),
+        Operation::Binary(Operator::Multiply, 0, 1),
+        Operation::Binary(Operator::Divide, 1, 0),
+    ] {
+        let mut program = valid_program();
+        program.handlers[0].parameters[0].1 = ValueType::Bool;
+        program.handlers[0].function.instructions[1].ty = ValueType::Bool;
+        program.handlers[0].function.instructions[2].operation = operation;
+        rejects(&program, "operand, type or forward reference");
+    }
+    let mut program = valid_program();
+    program.handlers[0].function.instructions[2].ty = ValueType::Bool;
+    rejects(&program, "operand, type or forward reference");
+}
+
+#[test]
+fn rejects_empty_functions_and_missing_output_registers() {
+    for init in [true, false] {
+        for out in [0, 1] {
+            let mut p = valid_program();
+            let f = pick_fn(&mut p, init);
+            *(if out == 0 { &mut f.state } else { &mut f.reply }) = usize::MAX;
+            rejects(&p, "state or reply register");
+        }
+        let mut p = valid_program();
+        pick_fn(&mut p, init).instructions.clear();
+        rejects(&p, "state or reply register");
+    }
+}
+
+#[test]
+fn rejects_output_registers_of_the_wrong_type() {
+    for mutate in [
+        |p: &mut Program| p.initializer.state = 1,
+        |p: &mut Program| p.initializer.reply = 0,
+        |p: &mut Program| p.handlers[0].reply = Some(ValueType::Bool),
+    ] {
+        let mut p = valid_program();
+        mutate(&mut p);
+        rejects(&p, "state or reply register");
+    }
+}
+
+#[test]
+fn one_way_and_explicit_unit_handlers_require_unit_reply_registers() {
+    for (kind, reply) in [
+        (wings_abi::HandlerKind::Message, None),
+        (wings_abi::HandlerKind::Request, Some(ValueType::Unit)),
+    ] {
+        let mut p = valid_program();
+        p.handlers[0].kind = kind;
+        p.handlers[0].reply = reply;
+        rejects(&p, "state or reply register");
+        let f = &mut p.handlers[0].function;
+        f.instructions
+            .push(instruction(ValueType::Unit, Operation::Constant(0)));
+        f.reply = 3;
+        p.validate().unwrap();
+    }
+}
+
+#[test]
+fn arithmetic_faults_are_runtime_errors_not_ir_validation_errors() {
+    let mut p = valid_program();
+    p.handlers[0].function = Function {
+        instructions: vec![
+            instruction(ValueType::Int, Operation::Constant(i64::MIN)),
+            instruction(ValueType::Int, Operation::Constant(0)),
+            instruction(ValueType::Int, Operation::Negate(0)),
+            instruction(ValueType::Int, Operation::Binary(Operator::Divide, 0, 1)),
+        ],
+        state: 0,
+        reply: 3,
+    };
+    p.validate().unwrap();
+}
+
+#[test]
+fn procedure_reference_argument_after_gc_point_is_rejected() {
+    let mut program = valid_program();
+    let mut procedure = identity_procedure(ValueType::RecordRef(0));
+    procedure.function = Function {
+        instructions: vec![
+            instruction(ValueType::Unit, Operation::Constant(0)),
+            instruction(ValueType::Unit, Operation::Collect),
+            instruction(ValueType::RecordRef(0), Operation::Argument(0)),
+        ],
+        state: 0,
+        reply: 2,
+    };
+    program.functions.push(procedure);
+    rejects(&program, "invalid scalar IR operand");
+}

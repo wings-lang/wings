@@ -56,9 +56,6 @@ fn main() {
         },
         handlers: Vec::new(),
     };
-    // This procedure is intentionally too large for bounded leaf inlining.
-    // Passing records through its ABI keeps all three Full allocations live
-    // across GC instead of letting SRA forward and eliminate them.
     let mut consume_instructions = Vec::new();
     push(
         &mut consume_instructions,
@@ -83,18 +80,14 @@ fn main() {
             Operation::Binary(Operator::Add, consume_reply, value),
         );
     }
-    for _ in 0..16 {
-        let one = push(
-            &mut consume_instructions,
-            ValueType::Int,
-            Operation::Constant(1),
-        );
-        consume_reply = push(
-            &mut consume_instructions,
-            ValueType::Int,
-            Operation::Binary(Operator::Add, consume_reply, one),
-        );
-    }
+    push(
+        &mut consume_instructions,
+        ValueType::Unit,
+        Operation::Return {
+            state: 0,
+            reply: consume_reply,
+        },
+    );
     program.functions.push(Procedure {
         name: "consume_boxes".into(),
         parameters: vec![
@@ -107,6 +100,28 @@ fn main() {
             instructions: consume_instructions,
             state: 0,
             reply: consume_reply,
+        },
+    });
+    let mut factory = Vec::new();
+    push(&mut factory, ValueType::Unit, Operation::Constant(0));
+    let value = push(&mut factory, ValueType::Int, Operation::Argument(0));
+    let boxed = new_box(&mut factory, value);
+    push(
+        &mut factory,
+        ValueType::Unit,
+        Operation::Return {
+            state: 0,
+            reply: boxed,
+        },
+    );
+    program.functions.push(Procedure {
+        name: "make_box".into(),
+        parameters: vec![("value".into(), ValueType::Int)],
+        result: ValueType::RecordRef(0),
+        function: Function {
+            instructions: factory,
+            state: 0,
+            reply: boxed,
         },
     });
     for name in ["Live", "Full", "Fail", "Reuse", "Many", "Integer", "Get"] {
@@ -125,14 +140,30 @@ fn main() {
             );
             push(&mut instructions, ValueType::Unit, Operation::Collect);
         } else if matches!(name, "Live" | "Full" | "Many") {
-            let first = new_box(&mut instructions, seed);
-            let mut references = vec![first];
-            if name == "Live" {
+            let mut references = Vec::new();
+            if name == "Full" {
+                for number in 11..=13 {
+                    let value = push(
+                        &mut instructions,
+                        ValueType::Int,
+                        Operation::Constant(number),
+                    );
+                    references.push(push(
+                        &mut instructions,
+                        ValueType::RecordRef(0),
+                        Operation::Call {
+                            function: 1,
+                            arguments: vec![value],
+                        },
+                    ));
+                }
+            } else if name == "Live" {
+                references.push(new_box(&mut instructions, seed));
                 for _ in 0..6 {
                     new_box(&mut instructions, seed);
                 }
             } else {
-                for _ in 1..if name == "Full" { 3 } else { 64 } {
+                for _ in 0..64 {
                     references.push(new_box(&mut instructions, seed));
                 }
             }
