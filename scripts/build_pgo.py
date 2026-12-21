@@ -44,18 +44,17 @@ STUB_SOURCE = (
 
 
 def llvm_profdata():
-    verbose = subprocess.run(
-        ["rustc", "-vV"], capture_output=True, text=True, check=True
+    sysroot, host = subprocess.run(
+        ["rustc", "--print", "sysroot", "--print", "host-tuple"],
+        capture_output=True, text=True, check=True,
     ).stdout.splitlines()
-    host = next(line.split()[-1] for line in verbose if line.startswith("host:"))
-    release = next(line.split(None, 1)[1].split()[0] for line in verbose if line.startswith("release:"))
     # The profdata format version tracks the toolchain's LLVM, so the reader
     # must come from the exact toolchain that produced the profiles.
-    exact = Path.home() / ".rustup/toolchains" / f"{release}-{host}" / "lib/rustlib" / host / "bin/llvm-profdata"
+    exact = Path(sysroot) / "lib/rustlib" / host / "bin/llvm-profdata"
     if exact.is_file():
         return exact
     raise ValueError(
-        f"llvm-profdata missing for the active toolchain {release}-{host}; "
+        f"llvm-profdata missing at {exact}; "
         "run: rustup component add llvm-tools"
     )
 
