@@ -14,17 +14,17 @@ struct ReferencePlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PlanDivergence {
-    LengthMismatch {
+    Length {
         expected: usize,
         actual: usize,
     },
-    CheckpointMismatch {
+    Checkpoint {
         point: usize,
         missing: Vec<Register>,
         extra: Vec<Register>,
         duplicates: Vec<Register>,
     },
-    CapacityMismatch {
+    Capacity {
         expected: usize,
         actual: usize,
     },
@@ -458,7 +458,7 @@ fn reference_root_plan(function: &Function) -> ReferencePlan {
 
 fn check_root_plan(expected: &ReferencePlan, actual: &RootPlan) -> Result<(), PlanDivergence> {
     if expected.at.len() != actual.at.len() {
-        return Err(PlanDivergence::LengthMismatch {
+        return Err(PlanDivergence::Length {
             expected: expected.at.len(),
             actual: actual.at.len(),
         });
@@ -476,7 +476,7 @@ fn check_root_plan(expected: &ReferencePlan, actual: &RootPlan) -> Result<(), Pl
         let missing: Vec<Register> = exp_set.difference(&act_set).copied().collect();
         let extra: Vec<Register> = act_set.difference(exp_set).copied().collect();
         if !missing.is_empty() || !extra.is_empty() || !duplicates.is_empty() {
-            return Err(PlanDivergence::CheckpointMismatch {
+            return Err(PlanDivergence::Checkpoint {
                 point,
                 missing,
                 extra,
@@ -485,7 +485,7 @@ fn check_root_plan(expected: &ReferencePlan, actual: &RootPlan) -> Result<(), Pl
         }
     }
     if expected.capacity != actual.capacity {
-        return Err(PlanDivergence::CapacityMismatch {
+        return Err(PlanDivergence::Capacity {
             expected: expected.capacity,
             actual: actual.capacity,
         });
@@ -703,7 +703,7 @@ fn checker_detects_dropped_swapped_stale_and_duplicate_roots() {
     dropped.at[8].retain(|&r| r != 7);
     assert_eq!(
         check_root_plan(&expected, &dropped),
-        Err(PlanDivergence::CheckpointMismatch {
+        Err(PlanDivergence::Checkpoint {
             point: 8,
             missing: vec![7],
             extra: vec![],
@@ -716,7 +716,7 @@ fn checker_detects_dropped_swapped_stale_and_duplicate_roots() {
     swapped.at[5] = vec![1, 6];
     assert_eq!(
         check_root_plan(&expected, &swapped),
-        Err(PlanDivergence::CheckpointMismatch {
+        Err(PlanDivergence::Checkpoint {
             point: 5,
             missing: vec![4],
             extra: vec![6],
@@ -729,7 +729,7 @@ fn checker_detects_dropped_swapped_stale_and_duplicate_roots() {
     stale.at[7].push(4);
     assert_eq!(
         check_root_plan(&expected, &stale),
-        Err(PlanDivergence::CheckpointMismatch {
+        Err(PlanDivergence::Checkpoint {
             point: 7,
             missing: vec![],
             extra: vec![4],
@@ -742,7 +742,7 @@ fn checker_detects_dropped_swapped_stale_and_duplicate_roots() {
     dup.at[8].push(1);
     assert_eq!(
         check_root_plan(&expected, &dup),
-        Err(PlanDivergence::CheckpointMismatch {
+        Err(PlanDivergence::Checkpoint {
             point: 8,
             missing: vec![],
             extra: vec![],
@@ -755,7 +755,7 @@ fn checker_detects_dropped_swapped_stale_and_duplicate_roots() {
     bad_cap.capacity += 1;
     assert_eq!(
         check_root_plan(&expected, &bad_cap),
-        Err(PlanDivergence::CapacityMismatch {
+        Err(PlanDivergence::Capacity {
             expected: 2,
             actual: 3,
         })
