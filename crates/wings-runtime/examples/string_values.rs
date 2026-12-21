@@ -24,7 +24,11 @@ fn direct(module: &ScalarModule, tenant: &ResourceAccount) {
         .unwrap()
         .for_process(&account)
         .unwrap();
-    assert!(module.instantiate_in_pool(&pool).is_err());
+    let before = tenant.used();
+    let mut automatic = module.instantiate_in_pool(&pool).unwrap();
+    assert_eq!(automatic.invoke("unicode", &[]).unwrap(), Some(207));
+    drop(automatic);
+    assert_eq!(tenant.used(), before);
     let mut process = module.instantiate_with_heap(&pool, &account, 16).unwrap();
     assert_eq!(process.invoke("unicode", &[]).unwrap(), Some(207));
     assert_eq!(process.invoke("literal", &[]).unwrap(), Some(813));

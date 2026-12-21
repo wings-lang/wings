@@ -2,9 +2,13 @@ actor Records {
   struct Boxed { value: int }
   state count = 0
 
+  fn make_box(value: int) -> Boxed {
+    return Boxed(value)
+  }
+
   fn full_value(first: Boxed, second: Boxed, third: Boxed) -> int {
-    while first.value < 0 { gc() }
-    first.value + second.value + third.value
+    gc()
+    return first.value + second.value + third.value
   }
 
   on work(value: int) -> int {
@@ -25,9 +29,9 @@ actor Records {
   }
 
   on full -> int {
-    let first = Boxed(1)
-    let second = Boxed(2)
-    let third = Boxed(3)
+    let first = make_box(1)
+    let second = make_box(2)
+    let third = make_box(3)
     full_value(first, second, third)
   }
 }

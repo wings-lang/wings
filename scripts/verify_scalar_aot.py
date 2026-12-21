@@ -1540,7 +1540,8 @@ def main():
             assert result.stdout == '{"reply":7}\n' and expected in result.stderr
         result = command([RUNTIME, "run", "--trusted", language_records, "--max-steps", 128, "--heap-records", 2], json.dumps(message("work", 5)) + "\n")
         assert result.stdout == '{"reply":5}\n'
-        assert "callback" in invoke(language_records, [message("work", 5)], expected=1).stderr
+        result = invoke(language_records, [message("work", 5), message("full")])
+        assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [5, 6]
         for invalid in ["0", "1025", "-1", "1.5", "not-a-number", "18446744073709551616"]:
             assert "1..=1024" in command([RUNTIME, "run", "--trusted", language_records, "--heap-records", invalid], expected=2).stderr
         for options in [["--heap-records", 2, "--heap-records", 2], ["--max-steps", 4, "--max-steps", 8], ["--unknown", 1]]:
@@ -1558,7 +1559,7 @@ def main():
 """)
         initializer_artifact = parent / "record-initializer"
         command([COMPILER, "build", initializer_source, "-o", initializer_artifact])
-        assert "callback" in invoke(initializer_artifact, [], expected=1).stderr
+        assert json.loads(invoke(initializer_artifact, [message("get")]).stdout) == {"reply": 7}
         assert command([RUNTIME, "run", "--trusted", initializer_artifact, "--heap-records", 1], json.dumps(message("get")) + "\n").stdout == '{"reply":7}\n'
         example("language_records", language_records)
         record_state = parent / "record-state"
@@ -1569,7 +1570,7 @@ def main():
         assert [json.loads(line) for line in result.stdout.splitlines()] == [{"reply": 7}, {"accepted": True}, {"reply": 17}, {"reply": 23}, {"reply": 23}]
         result = command(state_run, json.dumps(message("conditional", True)) + "\n" + json.dumps(message("conditional", False)) + "\n")
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [18, 14]
-        assert "accounted heap" in invoke(record_state, [], expected=1).stderr
+        assert json.loads(invoke(record_state, [message("get")]).stdout) == {"reply": 7}
         result = command(state_run, json.dumps(message("fail")) + "\n", expected=1)
         assert not result.stdout and "division by zero" in result.stderr
         result = command([RUNTIME, "run", "--trusted", record_state, "--heap-records", 1], json.dumps(message("set", 1)) + "\n", expected=1)
@@ -1582,7 +1583,8 @@ def main():
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [9, 9, 17, 9, None, True, 9]
         result = invoke(branches, [message("nested", first, second) for first in [True, False] for second in [True, False]])
         assert [json.loads(line)["reply"] for line in result.stdout.splitlines()] == [11, 22, 33, 44]
-        for request, reason in [(message("guard", False), "division by zero"), (message("optional_heap", False), "callback"), (message("overflow", True), "overflow")]:
+        assert json.loads(invoke(branches, [message("optional_heap", False)]).stdout) == {"reply": 4}
+        for request, reason in [(message("guard", False), "division by zero"), (message("overflow", True), "overflow")]:
             result = invoke(branches, [request], expected=1)
             assert not result.stdout and reason in result.stderr
         for flag, budget in [(True, 7), (False, 6)]:
@@ -1766,8 +1768,8 @@ def main():
         for request in [message("echo", 0), message("done", 1, 0, 0)]:
             result = command(list_run, json.dumps(request) + "\n", expected=1)
             assert not result.stdout and "not JSON arguments" in result.stderr
-        result = invoke(list_replies, [message("make", 17, 1)], expected=1)
-        assert not result.stdout and "heap" in result.stderr
+        result = invoke(list_replies, [message("make", 17, 1)])
+        assert json.loads(result.stdout) == {"reply": {"int_list": [17]}}
         request_roots = parent / "request-roots"
         bytes_replies = parent / "bytes-replies"
         command([COMPILER, "build", ROOT / "examples/bytes-replies.wings", "-o", bytes_replies])
@@ -1832,8 +1834,8 @@ def main():
         command([sys.executable, Path(__file__), "--check-request-roots", request_roots])
         command([sys.executable, Path(__file__), "--check-loop-roots", loops])
         command([sys.executable, Path(__file__), "--check-nested-loop-roots", loops])
-        # Exact entry/exit cost for count(limit) is 5 + 6 * limit steps.
-        for limit, budget in [(0, 5), (1, 11), (10, 65)]:
+        for limit in [0, 1, 10]:
+            budget = 5 + 7 * limit
             for exact in [True, False]:
                 result = command([RUNTIME, "run", "--trusted", loops, "--max-steps", budget if exact else budget - 1], json.dumps(message("count", limit)) + "\n", expected=0 if exact else 1)
                 assert (json.loads(result.stdout)["reply"] == limit) if exact else (not result.stdout and "step budget exhausted" in result.stderr)

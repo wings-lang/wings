@@ -24,6 +24,7 @@ fn main() {
     let baseline = runtime.used();
     let mut process = module.instantiate_with_heap(&bound, &account, 2).unwrap();
     for (flag, expected) in [(1, 18), (0, 29), (1, 18), (0, 29)] {
+        let before = process.heap_stats().unwrap().collections;
         let mut execution = process
             .start_controlled(
                 "heap",
@@ -57,7 +58,9 @@ fn main() {
         }
         assert!(completed);
         drop(execution);
-        assert_eq!(process.heap_stats().unwrap().allocated, 1);
+        let stats = process.heap_stats().unwrap();
+        assert!(stats.collections > before);
+        assert_eq!(stats.allocated, 0);
     }
     let cancellation = CancellationToken::default();
     let mut execution = process

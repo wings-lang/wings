@@ -124,9 +124,9 @@ fn main() {
     .unwrap();
     let handle = scheduler.handle();
     let baseline = runtime.used();
-    assert!(handle.spawn(&module, limits()).is_err());
+    assert!(handle.spawn_with_heap(&module, limits(), 0).is_err());
     assert_eq!(runtime.used(), baseline);
-    let first = handle.spawn_with_heap(&module, limits(), 2).unwrap();
+    let first = handle.spawn(&module, limits()).unwrap();
     let second = handle.spawn_with_heap(&module, limits(), 2).unwrap();
     assert_eq!(handle.snapshot(first).unwrap().committed_state, None);
     let set = module.handler("set").unwrap();

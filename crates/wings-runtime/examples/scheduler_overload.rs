@@ -55,7 +55,6 @@ fn main() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    let owner = handle.snapshot(busy).unwrap().owner;
     let mut pending = Vec::with_capacity(100);
     for _ in 0..100 {
         pending.push(
@@ -83,7 +82,11 @@ fn main() {
         Some(RequestOutcome::Reply(7))
     );
     drop(heartbeat);
-    assert_eq!(handle.snapshot(busy).unwrap().owner, owner);
+    let snapshot = handle.snapshot(busy).unwrap();
+    assert_eq!(snapshot.queued, pending.len());
+    let execution = snapshot.execution.expect("hold remains active");
+    assert_eq!(execution.max_steps, u64::MAX);
+    assert_eq!(execution.fault, None);
     handle.stop(busy).unwrap();
     for mut request in pending {
         assert_eq!(

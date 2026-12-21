@@ -22,7 +22,11 @@ fn main() {
     let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
     let bound = pool.for_process(&account).unwrap();
     let baseline = runtime.used();
-    assert!(module.instantiate_in_pool(&bound).is_err());
+    assert!(module.instantiate_in_pool(&pool).is_err());
+    let mut automatic = module.instantiate_in_pool(&bound).unwrap();
+    assert_eq!(automatic.invoke("empty", &[]).unwrap(), Some(1));
+    drop(automatic);
+    assert_eq!(runtime.used(), baseline);
     let mut process = module.instantiate_with_heap(&bound, &account, 16).unwrap();
     assert_eq!(process.invoke("empty", &[]).unwrap(), Some(1));
     for value in [7, 11, 19] {
@@ -58,8 +62,8 @@ fn main() {
     drop(process);
     assert_eq!(runtime.used(), baseline);
     for (name, arguments, capacity, budget, fault) in [
-        ("head", vec![], 4, 128, ExecutionFault::EmptyList),
-        ("pop", vec![], 4, 128, ExecutionFault::EmptyList),
+        ("head", vec![], 4, 128, ExecutionFault::Failed),
+        ("pop", vec![], 4, 128, ExecutionFault::Failed),
         ("build", vec![30], 4, 4096, ExecutionFault::HeapExhausted),
         ("build", vec![30], 64, 16, ExecutionFault::BudgetExhausted),
         ("fail", vec![], 4, 128, ExecutionFault::DivisionByZero),
@@ -133,10 +137,7 @@ fn main() {
     assert!(handle.drain(Duration::from_secs(5)).drained);
     let exit = handle.last_exit().unwrap();
     assert_eq!(exit.committed_state, None);
-    assert_eq!(
-        exit.execution.unwrap().fault,
-        Some(ExecutionFault::EmptyList)
-    );
+    assert_eq!(exit.execution.unwrap().fault, Some(ExecutionFault::Failed));
     drop(handle);
     drop(scheduler);
     assert_eq!(runtime.used(), Resources::default());
