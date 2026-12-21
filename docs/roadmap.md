@@ -45,6 +45,14 @@ Deferred beyond MVP: hot code swapping, transparent hibernation compaction, mult
 2. **Dynamic Loader Metadata Outside Global Allocator**: Managed heaps, stack pools, mailboxes, Mach-O/ELF image spans, and global Rust heap allocations/fragmentation (`WingsAllocator`) are tracked explicitly, while OS dynamic-loader (`dyld`/`ld.so`) internal metadata is audited alongside OS process-tree RSS / physical footprint / PSS (`native_memory_ledger`).
 3. **Domain Language Adoption Cost**: Wings does not transparently embed arbitrary Rust crates. We mitigate adoption friction with expressive v2 syntax, zero-compiler-bloat `wings-lsp` tooling, and turnkey `--http` / `--tcp` JSON-RPC serving.
 
+## Reliability and Language Contracts
+
+Rust tests cover GC roots before and after optimization, three-level quota accounting, and cleanup on cancellation or actor exit. The TLA+ models in `specs/tla/` cover sharded quotas, scheduler wakeups, and the `monitor` and `ask` lifecycles. Manual TLC checks apply only to the modeled steps and parameters, not to the Rust implementation itself.
+
+- **TODO: Reproducing failures.** Automatically shrink failing quota operation sequences. Extend concurrent test traces through the hold and cross-thread release phases, recording thread and shard IDs and event order. A seed reproduces inputs, not thread scheduling.
+- **TODO: Quota liveness.** Define who retries, when capacity remains sufficient, and what scheduling fairness to assume. Then check whether a waiting request eventually succeeds. The current models check recovery after contention stops, with no bound on wait time.
+- **TODO: Language contracts (P3, deferred, no target release).** Start with actor state invariants, then consider function preconditions, postconditions, and purity. Decide which checks require static proofs and how runtime checks would consume budget and interact with [state commits and side effects](actors/errors.md). An optional offline AnTT experiment would cover only whether a rejected reservation restores all three account balances in a sequential model.
+
 ## Other Engineering Milestones
 
 - **M1–M2**: Modules, functions, enums, patterns, loops, supervision and persistent collections are available. The language also supports [tuples and record destructuring](language/records.md), [byte frames](language/collections.md), raw strings, JSON literals and optional access.
