@@ -1,4 +1,5 @@
 use super::*;
+use wings_syntax::ast::{ByteIntWidth, BytePatternKind, BytePatternLength};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PatternCase<'pattern> {
@@ -37,7 +38,8 @@ pub(super) fn pattern_case<'pattern>(
     match pattern {
         MatchPattern::Wildcard(_) => Some(PatternCase::Fallback),
         MatchPattern::Bytes(parts, _) => {
-            (parts.len() == 1 && parts[0].width == 0).then_some(PatternCase::Fallback)
+            let rest = matches!(parts.as_slice(), [p] if matches!(p.kind, BytePatternKind::RestBytes { .. }));
+            rest.then_some(PatternCase::Fallback)
         }
         MatchPattern::Binding(_) => {
             if matches!(scrutinee_ty, Type::Optional(_)) {
@@ -69,11 +71,21 @@ pub(super) fn pattern_case<'pattern>(
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(super) enum BytePatternKey<'pattern> {
+    Int(ByteIntWidth),
+    IntLiteral(ByteIntWidth, i64),
+    BytesLiteral(&'pattern [u8]),
+    SizedConst(i64),
+    SizedName(&'pattern str),
+    Rest,
+}
+
 /// Span- and binding-name-insensitive pattern shape used to detect repeated
 /// nested arms that do not have a shallow `PatternCase`.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum PatternKey<'pattern> {
-    Bytes(Vec<(usize, Option<u8>)>),
+    Bytes(Vec<BytePatternKey<'pattern>>),
     Wildcard,
     Null,
     Integer(i64),
@@ -98,7 +110,18 @@ pub(super) fn pattern_key(pattern: &MatchPattern) -> PatternKey<'_> {
         MatchPattern::Bytes(parts, _) => PatternKey::Bytes(
             parts
                 .iter()
-                .map(|part| (part.width, part.literal))
+                .map(|part| match &part.kind {
+                    BytePatternKind::Int { width, .. } => BytePatternKey::Int(*width),
+                    BytePatternKind::IntLiteral { width, value } => {
+                        BytePatternKey::IntLiteral(*width, *value)
+                    }
+                    BytePatternKind::BytesLiteral(bytes) => BytePatternKey::BytesLiteral(bytes),
+                    BytePatternKind::SizedBytes { length, .. } => match length {
+                        BytePatternLength::Const(v, _) => BytePatternKey::SizedConst(*v),
+                        BytePatternLength::Name(n) => BytePatternKey::SizedName(&n.text),
+                    },
+                    BytePatternKind::RestBytes { .. } => BytePatternKey::Rest,
+                })
                 .collect(),
         ),
         MatchPattern::Null(_) => PatternKey::Null,

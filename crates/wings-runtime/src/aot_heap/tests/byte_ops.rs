@@ -288,3 +288,172 @@ fn byte_quota_retry_reclaims_only_unreachable_data_and_rejects_live_overflow() {
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn pack_bytes_encodes_explicit_integer_widths_and_rejects_out_of_range_values() {
+    use wings_abi::{
+        HEAP_PACK_BYTES, PACK_BYTES, PACK_I64_BE, PACK_U8, PACK_U16_BE, PACK_U16_LE, PACK_U32_BE,
+        PACK_U32_LE, STATUS_INVALID_BYTES,
+    };
+    let (runtime, mut heap) = fixture(8);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+
+    let prefix = raw_bytes(&mut heap, b"WG");
+    let body = raw_bytes(&mut heap, b"AB");
+    let slots = [prefix, body];
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: slots.as_ptr(),
+        count: 2,
+    };
+    context.roots = &frame;
+
+    let mut scratch = [0u64; 1 + 8 * 2];
+    scratch[0] = 8;
+    let pairs: [(u64, u64); 8] = [
+        (PACK_BYTES, prefix),
+        (PACK_U8, 0x7f),
+        (PACK_U16_BE, 0x1234),
+        (PACK_U16_LE, 0x1234),
+        (PACK_U32_BE, 0x0102_0304),
+        (PACK_U32_LE, 0x0102_0304),
+        (PACK_I64_BE, (-2i64) as u64),
+        (PACK_BYTES, body),
+    ];
+    for (idx, (tag, val)) in pairs.iter().enumerate() {
+        scratch[1 + idx * 2] = *tag;
+        scratch[1 + idx * 2 + 1] = *val;
+    }
+    let mut out = 0u64;
+    let status = unsafe {
+        heap_call(
+            &mut context,
+            HEAP_PACK_BYTES,
+            scratch.as_ptr() as usize as u64,
+            &mut out,
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let packed_ref = heap.heap.import_reference(out).unwrap();
+    let expected: &[u8] = &[
+        b'W', b'G', 0x7f, 0x12, 0x34, 0x34, 0x12, 0x01, 0x02, 0x03, 0x04, 0x04, 0x03, 0x02, 0x01,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, b'A', b'B',
+    ];
+    assert_eq!(heap.heap.bytes(packed_ref).unwrap(), expected);
+
+    let baseline = runtime.used();
+    for (tag, bad_val) in [
+        (PACK_U8, (-1i64) as u64),
+        (PACK_U8, 256),
+        (PACK_U16_BE, (-1i64) as u64),
+        (PACK_U16_BE, 65536),
+        (PACK_U16_LE, 65536),
+        (PACK_U32_BE, (-1i64) as u64),
+        (PACK_U32_BE, 1u64 << 32),
+        (PACK_U32_LE, 1u64 << 32),
+    ] {
+        let bad_scratch = [1u64, tag, bad_val];
+        let mut bad_out = 79u64;
+        let st = unsafe {
+            heap_call(
+                &mut context,
+                HEAP_PACK_BYTES,
+                bad_scratch.as_ptr() as usize as u64,
+                &mut bad_out,
+            )
+        };
+        assert_eq!(st, STATUS_INVALID_BYTES, "tag={tag} val={bad_val}");
+        assert_eq!(bad_out, 79);
+        assert_eq!(runtime.used(), baseline);
+    }
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn continuous_deframing_shares_views_keeps_quota_bounded_and_refunds_cleanly() {
+    use wings_abi::HEAP_BYTES_SLICE;
+    let limits = Resources {
+        bytes: 256 * 1024,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let mut heap = AotHeap::new_with_records(&account, 64, &[]).unwrap();
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+    context.remaining_steps = 5_000_000;
+
+    let frame_size = 16usize;
+    let body_size = 11usize;
+    let mut prev_copied = 0usize;
+    for count in [64usize, 128, 256, 512, 1024, 2048, 4096] {
+        let total_len = count * frame_size;
+        let mut input = Vec::with_capacity(total_len);
+        for i in 0..count {
+            input.extend_from_slice(&(body_size as u32).to_be_bytes());
+            input.push((i & 0xff) as u8);
+            input.extend((0..body_size).map(|j| ((i + j) & 0xff) as u8));
+        }
+        let mut cur = raw_bytes(&mut heap, &input);
+        let mut copied_bytes = 0usize;
+        for i in 0..count {
+            let slots = [cur];
+            let frame = ShadowFrame {
+                previous: std::ptr::null(),
+                slots: slots.as_ptr(),
+                count: 1,
+            };
+            context.roots = &frame;
+
+            let cur_ref = heap.heap.import_reference(cur).unwrap();
+            let cur_len = heap.heap.bytes(cur_ref).unwrap().len();
+            assert_eq!(cur_len, (count - i) * frame_size);
+
+            let (st_body, body_val) = unsafe {
+                bytes(
+                    &mut context,
+                    HEAP_BYTES_SLICE,
+                    [cur as i64, 5, body_size as i64],
+                )
+            };
+            assert_eq!(st_body, STATUS_OK);
+            let body_ref = heap.heap.import_reference(body_val).unwrap();
+            assert_eq!(heap.heap.bytes(body_ref).unwrap()[0], (i & 0xff) as u8);
+            copied_bytes += body_size;
+
+            let rem_len = cur_len - frame_size;
+            let prev_ptr = heap.heap.bytes(cur_ref).unwrap().as_ptr();
+            let (st_rest, rest_val) = unsafe {
+                bytes(
+                    &mut context,
+                    HEAP_BYTES_SLICE,
+                    [cur as i64, frame_size as i64, rem_len as i64],
+                )
+            };
+            assert_eq!(st_rest, STATUS_OK);
+            let rest_ref = heap.heap.import_reference(rest_val).unwrap();
+            let rest_slice = heap.heap.bytes(rest_ref).unwrap();
+            assert_eq!(rest_slice.len(), rem_len);
+            let expected_view_ptr = unsafe { prev_ptr.add(frame_size) };
+            if rest_slice.as_ptr() != expected_view_ptr {
+                copied_bytes += rem_len;
+            }
+            cur = rest_val;
+        }
+        assert!(
+            copied_bytes <= total_len * 3 + 8192,
+            "count={count} total_len={total_len} copied_bytes={copied_bytes}"
+        );
+        assert!(copied_bytes >= prev_copied || count == 64);
+        prev_copied = copied_bytes;
+    }
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

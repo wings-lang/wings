@@ -1,5 +1,4 @@
 use super::*;
-use wings_syntax::ast::BytePattern;
 
 impl Lowerer<'_> {
     pub(super) fn lower_tuple(&mut self, elements: &[Expr]) -> Result<Register, String> {
@@ -16,83 +15,6 @@ impl Lowerer<'_> {
             ValueType::RecordRef(schema),
             Operation::RecordNew { schema, arguments },
         )
-    }
-
-    pub(super) fn test_bytes(
-        &mut self,
-        source: Register,
-        parts: &[BytePattern],
-    ) -> Result<Register, String> {
-        let length = self.push(ValueType::Int, Operation::BytesLen(source))?;
-        let minimum = self.push(
-            ValueType::Int,
-            Operation::Constant(parts.iter().map(|part| part.width as i64).sum()),
-        )?;
-        let check = if parts.last().is_some_and(|part| part.width == 0) {
-            Comparison::GreaterEqual
-        } else {
-            Comparison::Equal
-        };
-        let mut condition =
-            self.push(ValueType::Bool, Operation::Compare(check, length, minimum))?;
-        let mut offset = 0;
-        for part in parts {
-            if let Some(byte) = part.literal {
-                condition = self.lower_branch_with(
-                    condition,
-                    &[],
-                    |this| {
-                        let index = this.push(ValueType::Int, Operation::Constant(offset))?;
-                        let actual = this.push(ValueType::Int, Operation::ByteAt(source, index))?;
-                        let expected =
-                            this.push(ValueType::Int, Operation::Constant(i64::from(byte)))?;
-                        this.push(
-                            ValueType::Bool,
-                            Operation::Compare(Comparison::Equal, actual, expected),
-                        )
-                    },
-                    |this| this.push(ValueType::Bool, Operation::Constant(0)),
-                )?;
-            }
-            offset += part.width as i64;
-        }
-        Ok(condition)
-    }
-
-    pub(super) fn bind_bytes(
-        &mut self,
-        source: Register,
-        parts: &[BytePattern],
-        saved: &mut Vec<(String, Option<Register>)>,
-    ) -> Result<(), String> {
-        let mut offset = 0;
-        for part in parts {
-            if let Some(name) = &part.binding {
-                let index = self.push(ValueType::Int, Operation::Constant(offset))?;
-                let value = match part.width {
-                    1 => self.push(ValueType::Int, Operation::ByteAt(source, index))?,
-                    8 => self.push(ValueType::Int, Operation::ReadI64Be(source, index))?,
-                    0 => {
-                        let length = self.push(ValueType::Int, Operation::BytesLen(source))?;
-                        let size = self.push(
-                            ValueType::Int,
-                            Operation::Binary(Operator::Subtract, length, index),
-                        )?;
-                        self.push(
-                            ValueType::BytesRef,
-                            Operation::BytesSlice([source, index, size]),
-                        )?
-                    }
-                    _ => return Err("invalid byte pattern".into()),
-                };
-                saved.push((
-                    name.text.clone(),
-                    self.bindings.insert(name.text.clone(), value),
-                ));
-            }
-            offset += part.width as i64;
-        }
-        Ok(())
     }
 
     pub(super) fn lower_packet(
@@ -118,6 +40,10 @@ impl Lowerer<'_> {
         for (width, value) in fields {
             widths.push(match width.text.as_str() {
                 "u8" => wings_abi::PACK_U8,
+                "u16be" => wings_abi::PACK_U16_BE,
+                "u16le" => wings_abi::PACK_U16_LE,
+                "u32be" => wings_abi::PACK_U32_BE,
+                "u32le" => wings_abi::PACK_U32_LE,
                 "i64be" => wings_abi::PACK_I64_BE,
                 "bytes" => wings_abi::PACK_BYTES,
                 _ => return Err("invalid segment".into()),

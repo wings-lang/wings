@@ -60,9 +60,12 @@ pub(super) fn pure_operation_valid(
                     .iter()
                     .zip(arguments)
                     .all(|(&width, reg)| match width {
-                        wings_abi::PACK_U8 | wings_abi::PACK_I64_BE => {
-                            types.get(reg) == Some(&ValueType::Int)
-                        }
+                        wings_abi::PACK_U8
+                        | wings_abi::PACK_U16_BE
+                        | wings_abi::PACK_U16_LE
+                        | wings_abi::PACK_U32_BE
+                        | wings_abi::PACK_U32_LE
+                        | wings_abi::PACK_I64_BE => types.get(reg) == Some(&ValueType::Int),
                         wings_abi::PACK_BYTES => types.get(reg) == Some(&ValueType::BytesRef),
                         _ => false,
                     })

@@ -298,11 +298,100 @@ pub enum EnumPatternArgs {
     Named(Vec<(Name, MatchPattern)>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ByteIntWidth {
+    U8,
+    U16Be,
+    U16Le,
+    U32Be,
+    U32Le,
+    I64Be,
+}
+
+impl ByteIntWidth {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "u8" => Some(Self::U8),
+            "u16be" => Some(Self::U16Be),
+            "u16le" => Some(Self::U16Le),
+            "u32be" => Some(Self::U32Be),
+            "u32le" => Some(Self::U32Le),
+            "i64be" => Some(Self::I64Be),
+            _ => None,
+        }
+    }
+
+    pub fn byte_len(self) -> usize {
+        match self {
+            Self::U8 => 1,
+            Self::U16Be | Self::U16Le => 2,
+            Self::U32Be | Self::U32Le => 4,
+            Self::I64Be => 8,
+        }
+    }
+
+    pub fn contains_i64(self, value: i64) -> bool {
+        match self {
+            Self::U8 => (0..=i64::from(u8::MAX)).contains(&value),
+            Self::U16Be | Self::U16Le => (0..=i64::from(u16::MAX)).contains(&value),
+            Self::U32Be | Self::U32Le => (0..=i64::from(u32::MAX)).contains(&value),
+            Self::I64Be => true,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::U16Be => "u16be",
+            Self::U16Le => "u16le",
+            Self::U32Be => "u32be",
+            Self::U32Le => "u32le",
+            Self::I64Be => "i64be",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BytePatternLength {
+    Const(i64, Span),
+    Name(Name),
+}
+
+#[derive(Clone, Debug)]
+pub enum BytePatternKind {
+    Int {
+        width: ByteIntWidth,
+        binding: Option<Name>,
+    },
+    IntLiteral {
+        width: ByteIntWidth,
+        value: i64,
+    },
+    BytesLiteral(Vec<u8>),
+    SizedBytes {
+        length: BytePatternLength,
+        binding: Option<Name>,
+    },
+    RestBytes {
+        binding: Option<Name>,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub struct BytePattern {
-    pub width: usize,
-    pub binding: Option<Name>,
-    pub literal: Option<u8>,
+    pub kind: BytePatternKind,
+    pub span: Span,
+}
+
+impl BytePattern {
+    pub fn binding(&self) -> Option<&Name> {
+        match &self.kind {
+            BytePatternKind::Int { binding, .. }
+            | BytePatternKind::SizedBytes { binding, .. }
+            | BytePatternKind::RestBytes { binding } => binding.as_ref(),
+            BytePatternKind::IntLiteral { .. } | BytePatternKind::BytesLiteral(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -101,7 +101,7 @@ pub(super) fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BT
         MatchPattern::Bytes(parts, _) => shadowed.extend(
             parts
                 .iter()
-                .filter_map(|part| part.binding.as_ref().map(|name| name.text.clone())),
+                .filter_map(|part| part.binding().map(|name| name.text.clone())),
         ),
         MatchPattern::Binding(name) => {
             if name.text != "_" && !name.text.is_empty() {
