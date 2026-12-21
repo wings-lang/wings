@@ -35,10 +35,20 @@ fn main() {
     push(&mut initializer, ValueType::Int, Operation::Constant(0));
     push(&mut initializer, ValueType::Unit, Operation::Constant(0));
     let mut program = Program {
-        records: vec![RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
+        records: vec![
+            RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            },
+            RecordSchema {
+                name: "RefTriple".into(),
+                fields: vec![
+                    ("first".into(), ValueType::StringRef),
+                    ("second".into(), ValueType::StringRef),
+                    ("third".into(), ValueType::StringRef),
+                ],
+            },
+        ],
         list_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Records".into(),
@@ -124,7 +134,7 @@ fn main() {
             reply: boxed,
         },
     });
-    for name in ["Live", "Full", "Fail", "Reuse", "Many", "Integer", "Get"] {
+    for name in ["Live", "Full", "Fail", "Reuse", "Many", "Integer", "Get", "SraRefGc"] {
         let mut instructions = Vec::new();
         let seed = push(&mut instructions, ValueType::Int, Operation::Constant(11));
         let mut reply = seed;
@@ -200,6 +210,114 @@ fn main() {
                 Operation::Binary(Operator::Divide, seed, zero),
             );
             reply = read_box(&mut instructions, reference);
+        } else if name == "SraRefGc" {
+            let p1 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::StringLiteral("hel".into()),
+            );
+            let p2 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::StringLiteral("lo".into()),
+            );
+            let p3 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::StringLiteral("wo".into()),
+            );
+            let p4 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::StringLiteral("rld!".into()),
+            );
+            let shared = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::ConcatStrings(p1, p2),
+            );
+            let distinct = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::ConcatStrings(p3, p4),
+            );
+            let triple = push(
+                &mut instructions,
+                ValueType::RecordRef(1),
+                Operation::RecordNew {
+                    schema: 1,
+                    arguments: vec![shared, shared, distinct],
+                },
+            );
+            // Trigger GC between record construction and field reads.
+            push(&mut instructions, ValueType::Unit, Operation::Collect);
+            let f0 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::RecordField {
+                    value: triple,
+                    field: 0,
+                },
+            );
+            let f1 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::RecordField {
+                    value: triple,
+                    field: 1,
+                },
+            );
+            let f2 = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::RecordField {
+                    value: triple,
+                    field: 2,
+                },
+            );
+            let combined = push(
+                &mut instructions,
+                ValueType::StringRef,
+                Operation::ConcatStrings(f0, f2),
+            );
+            let same = push(
+                &mut instructions,
+                ValueType::Bool,
+                Operation::EqualStrings(f0, f1),
+            );
+            let combined_len = push(
+                &mut instructions,
+                ValueType::Int,
+                Operation::StringLen(combined),
+            );
+            let f1_len = push(
+                &mut instructions,
+                ValueType::Int,
+                Operation::StringLen(f1),
+            );
+            let hundred = push(&mut instructions, ValueType::Int, Operation::Constant(100));
+            let scaled = push(
+                &mut instructions,
+                ValueType::Int,
+                Operation::Binary(Operator::Multiply, combined_len, hundred),
+            );
+            let ok_val = push(
+                &mut instructions,
+                ValueType::Int,
+                Operation::Binary(Operator::Add, scaled, f1_len),
+            );
+            let bad_val = push(&mut instructions, ValueType::Int, Operation::Constant(-1));
+            push(&mut instructions, ValueType::Unit, Operation::If(same));
+            push(
+                &mut instructions,
+                ValueType::Unit,
+                Operation::Else(vec![ok_val]),
+            );
+            reply = push(
+                &mut instructions,
+                ValueType::Int,
+                Operation::EndIf(vec![bad_val]),
+            );
         } else {
             for _ in 0..128 {
                 let reference = new_box(&mut instructions, seed);
