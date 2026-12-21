@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use wings_abi::{HandlerKind, MAX_SHADOW_ROOTS, RecordSchema, ValueType};
-use wings_ir::{
-    Function, Handler, Instruction, Operation, Operator, Program, Register, RootPlan,
-};
+use wings_ir::{Function, Handler, Instruction, Operation, Operator, Program, Register, RootPlan};
 
 #[path = "root_plan_model/generator.rs"]
 mod generator;
@@ -124,10 +122,14 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
         | Operation::StringAt(a, b)
         | Operation::ConcatStrings(a, b)
         | Operation::EqualStrings(a, b)
-        | Operation::JsonAt { value: a, index: b, .. }
+        | Operation::JsonAt {
+            value: a, index: b, ..
+        }
         | Operation::JsonItem(a, b)
         | Operation::JsonPush(a, b)
-        | Operation::JsonGet { value: a, key: b, .. }
+        | Operation::JsonGet {
+            value: a, key: b, ..
+        }
         | Operation::Return { state: a, reply: b } => vec![*a, *b],
         Operation::ReplaceByte(args)
         | Operation::ReplaceI64Be(args)
@@ -158,32 +160,72 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
             out.extend_from_slice(exits);
             out
         }
-        Operation::SendAfterSelf { delay, arguments, .. }
-        | Operation::Hostcall { timeout: delay, arguments }
-        | Operation::Send { target: delay, arguments, .. }
-        | Operation::SendActor { target: delay, arguments, .. } => {
+        Operation::SendAfterSelf {
+            delay, arguments, ..
+        }
+        | Operation::Hostcall {
+            timeout: delay,
+            arguments,
+        }
+        | Operation::Send {
+            target: delay,
+            arguments,
+            ..
+        }
+        | Operation::SendActor {
+            target: delay,
+            arguments,
+            ..
+        } => {
             let mut out = Vec::with_capacity(1 + arguments.len());
             out.push(*delay);
             out.extend_from_slice(arguments);
             out
         }
-        Operation::SendAfter { target, delay, arguments, .. }
-        | Operation::SendAfterActor { target, delay, arguments, .. } => {
+        Operation::SendAfter {
+            target,
+            delay,
+            arguments,
+            ..
+        }
+        | Operation::SendAfterActor {
+            target,
+            delay,
+            arguments,
+            ..
+        } => {
             let mut out = Vec::with_capacity(2 + arguments.len());
             out.push(*target);
             out.push(*delay);
             out.extend_from_slice(arguments);
             out
         }
-        Operation::AsyncHostcall { timeout, arguments, context, .. } => {
+        Operation::AsyncHostcall {
+            timeout,
+            arguments,
+            context,
+            ..
+        } => {
             let mut out = Vec::with_capacity(1 + arguments.len() + context.len());
             out.push(*timeout);
             out.extend_from_slice(arguments);
             out.extend_from_slice(context);
             out
         }
-        Operation::Request { target, timeout, arguments, context, .. }
-        | Operation::RequestActor { target, timeout, arguments, context, .. } => {
+        Operation::Request {
+            target,
+            timeout,
+            arguments,
+            context,
+            ..
+        }
+        | Operation::RequestActor {
+            target,
+            timeout,
+            arguments,
+            context,
+            ..
+        } => {
             let mut out = Vec::with_capacity(2 + arguments.len() + context.len());
             out.push(*target);
             out.push(*timeout);
@@ -585,7 +627,10 @@ fn boundary_63_64_65_live_roots_and_cross_word_bitset() {
         assert_eq!(program.validate().is_ok(), should_admit);
         if !should_admit {
             let err = program.validate().unwrap_err();
-            assert!(err.contains("64 simultaneously live"), "unexpected error: {err}");
+            assert!(
+                err.contains("64 simultaneously live"),
+                "unexpected error: {err}"
+            );
         }
     }
 
@@ -772,7 +817,11 @@ fn shrinker_reduces_counterexample_without_filtering_by_validate() {
         state: 0,
         reply: acc,
     };
-    assert!(wrap_handler(big.clone(), ValueType::Int, ValueType::Int).validate().is_err());
+    assert!(
+        wrap_handler(big.clone(), ValueType::Int, ValueType::Int)
+            .validate()
+            .is_err()
+    );
     let shrunk = generator::shrink_without_validate(&big, |candidate| {
         reference_root_plan(candidate).capacity >= 65
     });

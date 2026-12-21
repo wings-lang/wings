@@ -258,7 +258,9 @@ impl Builder {
             .collect();
         self.emit(ValueType::Unit, Operation::While(cond, exit_vals));
 
-        self.loop_stack.push(LoopCtx { phi_types: phi_types.clone() });
+        self.loop_stack.push(LoopCtx {
+            phi_types: phi_types.clone(),
+        });
         self.emit_block(&mut body_scope, depth, true);
         self.loop_stack.pop();
 
@@ -392,9 +394,8 @@ fn try_remove_instruction(function: &Function, remove_idx: usize) -> Option<Func
             Some(reg)
         }
     };
-    let remap_vec = |regs: &[Register]| -> Option<Vec<Register>> {
-        regs.iter().map(|&r| remap(r)).collect()
-    };
+    let remap_vec =
+        |regs: &[Register]| -> Option<Vec<Register>> { regs.iter().map(|&r| remap(r)).collect() };
     let new_state = remap(function.state)?;
     let new_reply = remap(function.reply)?;
     let mut new_insts = Vec::with_capacity(function.instructions.len() - 1);

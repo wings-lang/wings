@@ -134,7 +134,9 @@ fn main() {
             reply: boxed,
         },
     });
-    for name in ["Live", "Full", "Fail", "Reuse", "Many", "Integer", "Get", "SraRefGc"] {
+    for name in [
+        "Live", "Full", "Fail", "Reuse", "Many", "Integer", "Get", "SraRefGc",
+    ] {
         let mut instructions = Vec::new();
         let seed = push(&mut instructions, ValueType::Int, Operation::Constant(11));
         let mut reply = seed;
@@ -290,11 +292,7 @@ fn main() {
                 ValueType::Int,
                 Operation::StringLen(combined),
             );
-            let f1_len = push(
-                &mut instructions,
-                ValueType::Int,
-                Operation::StringLen(f1),
-            );
+            let f1_len = push(&mut instructions, ValueType::Int, Operation::StringLen(f1));
             let hundred = push(&mut instructions, ValueType::Int, Operation::Constant(100));
             let scaled = push(
                 &mut instructions,

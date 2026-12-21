@@ -1,5 +1,93 @@
 use super::*;
 
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_add(0x9e37_79b9_7f4a_7c15))
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn range(&mut self, upper: usize) -> usize {
+        (self.next_u64() as usize) % upper
+    }
+}
+
+fn generate_ops(seed: u64, count: usize) -> Vec<Op> {
+    let mut rng = Rng::new(seed);
+    let mut ops = Vec::with_capacity(count);
+    let acct_count = 10; // rt0, t0, t1, p00, p01, p10, p11, rt1, ot0, op0
+    for _ in 0..count {
+        let op = match rng.range(12) {
+            0 => {
+                let acct = rng.range(acct_count);
+                let bytes = [0, 64, 4096, 32 * 1024, 70 * 1024][rng.range(5)];
+                let processes = [0, 0, 1][rng.range(3)];
+                let messages = [0, 1, 2][rng.range(3)];
+                let requests = [0, 1, 2][rng.range(3)];
+                Op::Reserve {
+                    acct,
+                    amount: Resources {
+                        bytes,
+                        processes,
+                        messages,
+                        requests,
+                    },
+                }
+            }
+            1 => Op::ReserveBytes {
+                acct: rng.range(acct_count),
+                bytes: [0, 128, 8192, 48 * 1024][rng.range(4)],
+            },
+            2 => Op::MergeSameAccount {
+                dst_idx: rng.range(32),
+                src_idx: rng.range(32),
+            },
+            3 => Op::ResizeBytes {
+                ticket_idx: rng.range(32),
+                target_bytes: [0, 64, 2048, 40 * 1024, 80 * 1024][rng.range(5)],
+            },
+            4 => Op::Transfer {
+                ticket_idx: rng.range(32),
+                target: rng.range(acct_count),
+            },
+            5 => Op::ReserveRequestEnvelope {
+                acct: 3 + rng.range(4), // processes under rt0
+                bytes: [64, 512, 16 * 1024][rng.range(3)],
+            },
+            6 => Op::ForwardRequest {
+                req_idx: rng.range(32),
+                target: 3 + rng.range(4),
+                publish_ok: rng.range(2) == 0,
+            },
+            7 => Op::ConvertEnvelopeRoundtrip {
+                env_idx: rng.range(32),
+                release_raw: rng.range(2) == 0,
+            },
+            8 => Op::ReserveActor {
+                acct: 3 + rng.range(4),
+                bytes: [128, 4096, 70 * 1024][rng.range(3)],
+            },
+            9 => Op::ReleaseReservation {
+                ticket_idx: rng.range(32),
+            },
+            10 => Op::ReleaseRawEnvelope {
+                env_idx: rng.range(32),
+            },
+            _ => Op::ReleaseActor {
+                actor_idx: rng.range(32),
+            },
+        };
+        ops.push(op);
+    }
+    ops
+}
+
 #[test]
 fn calibration_runtime_request_exhaustion_rolls_back_all_three_levels() {
     let rt_limit = Resources {
@@ -41,8 +129,16 @@ fn calibration_runtime_request_exhaustion_rolls_back_all_three_levels() {
             ..Resources::default()
         })
         .err();
-    assert_eq!(err, Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Runtime)));
-    assert_eq!([&process, &tenant, &runtime].map(ResourceAccount::used), before);
+    assert_eq!(
+        err,
+        Some(crate::RuntimeError::ResourceExhausted(
+            ResourceLevel::Runtime
+        ))
+    );
+    assert_eq!(
+        [&process, &tenant, &runtime].map(ResourceAccount::used),
+        before
+    );
 
     // Retrying without the request succeeds immediately, and releasing returns to `before`.
     let ok = process
@@ -53,7 +149,10 @@ fn calibration_runtime_request_exhaustion_rolls_back_all_three_levels() {
         })
         .unwrap();
     drop(ok);
-    assert_eq!([&process, &tenant, &runtime].map(ResourceAccount::used), before);
+    assert_eq!(
+        [&process, &tenant, &runtime].map(ResourceAccount::used),
+        before
+    );
     drop(held_reqs);
 }
 
@@ -92,7 +191,9 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Runtime))
+        Some(crate::RuntimeError::ResourceExhausted(
+            ResourceLevel::Runtime
+        ))
     );
     assert_eq!(runtime.used().messages, 0);
 
@@ -112,7 +213,9 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Runtime))
+        Some(crate::RuntimeError::ResourceExhausted(
+            ResourceLevel::Runtime
+        ))
     );
     assert_eq!(runtime.used().bytes, BYTES_FIELD_MAX);
     drop((b_full, m_full));
@@ -140,7 +243,9 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Runtime))
+        Some(crate::RuntimeError::ResourceExhausted(
+            ResourceLevel::Runtime
+        ))
     );
     assert_eq!(
         runtime
@@ -149,7 +254,9 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Runtime))
+        Some(crate::RuntimeError::ResourceExhausted(
+            ResourceLevel::Runtime
+        ))
     );
     assert_eq!(runtime.used().processes, COUNT_FIELD_MAX);
     assert_eq!(runtime.used().requests, COUNT_FIELD_MAX);
@@ -177,7 +284,9 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
     ] {
         assert_eq!(
             runtime.reserve_checked(bad).err(),
-            Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Runtime))
+            Some(crate::RuntimeError::ResourceExhausted(
+                ResourceLevel::Runtime
+            ))
         );
         assert_eq!(runtime.used(), Resources::default());
     }
@@ -234,7 +343,12 @@ fn request_envelope_raw_release_order_and_actor_rollback_conserve_quotas() {
 
     // `reserve_actor` failing on bytes must refund the process slot.
     let err = process.reserve_actor(limit.bytes + 1).err();
-    assert_eq!(err, Some(crate::RuntimeError::ResourceExhausted(ResourceLevel::Process)));
+    assert_eq!(
+        err,
+        Some(crate::RuntimeError::ResourceExhausted(
+            ResourceLevel::Process
+        ))
+    );
     assert_eq!(process.used(), Resources::default());
     assert_eq!(runtime.used(), Resources::default());
 
@@ -273,12 +387,18 @@ fn last_owner_drop_refunds_accounted_child_metadata_along_parent_path() {
     let tenant = runtime.tenant_accounted(big).unwrap();
     let process = tenant.process_accounted(big).unwrap();
     let ticket = process.reserve_bytes(256).unwrap();
-    assert_eq!(runtime.used().bytes, bootstrap + tenant_meta + process_meta + 256);
+    assert_eq!(
+        runtime.used().bytes,
+        bootstrap + tenant_meta + process_meta + 256
+    );
     assert_eq!(tenant.used().bytes, process_meta + 256);
 
     drop(process);
     // Process account stays alive via `ticket`.
-    assert_eq!(runtime.used().bytes, bootstrap + tenant_meta + process_meta + 256);
+    assert_eq!(
+        runtime.used().bytes,
+        bootstrap + tenant_meta + process_meta + 256
+    );
     drop(ticket);
     // Dropping the last holder releases both the business bytes and process metadata.
     assert_eq!(tenant.used().bytes, 0);

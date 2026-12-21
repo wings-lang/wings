@@ -216,12 +216,20 @@ impl ReferenceModel {
         id
     }
 
-    pub(super) fn reserve(&mut self, account_id: usize, amount: Resources) -> Result<usize, ModelError> {
+    pub(super) fn reserve(
+        &mut self,
+        account_id: usize,
+        amount: Resources,
+    ) -> Result<usize, ModelError> {
         self.check_add(account_id, amount)?;
         Ok(self.insert_ticket(account_id, Dim4::from_resources(amount)))
     }
 
-    pub(super) fn reserve_actor(&mut self, account_id: usize, bytes: u64) -> Result<usize, ModelError> {
+    pub(super) fn reserve_actor(
+        &mut self,
+        account_id: usize,
+        bytes: u64,
+    ) -> Result<usize, ModelError> {
         let proc_one = Resources {
             processes: 1,
             ..Resources::default()
@@ -354,4 +362,3 @@ impl ReferenceModel {
         self.tickets.remove(&id).unwrap();
     }
 }
-

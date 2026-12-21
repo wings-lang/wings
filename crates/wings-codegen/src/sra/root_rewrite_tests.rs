@@ -121,15 +121,21 @@ fn shared_and_distinct_ref_fields_across_gc_deduplicate_roots() {
     // `Collect` must root `[a, b]` without duplicating `a`.
     let function = Function {
         instructions: vec![
-            inst(ValueType::StringRef, Operation::StringLiteral("alpha".into())), // 0: a
-            inst(ValueType::StringRef, Operation::StringLiteral("beta".into())),  // 1: b
-            inst(ValueType::RecordRef(0), ref_record(0, vec![0, 0, 1])),          // 2: r(a, a, b)
-            inst(ValueType::Unit, Operation::Collect),                            // 3: GC
-            inst(ValueType::StringRef, read_field(2, 0)),                         // 4 -> a
-            inst(ValueType::StringRef, read_field(2, 1)),                         // 5 -> a
-            inst(ValueType::StringRef, read_field(2, 2)),                         // 6 -> b
-            inst(ValueType::StringRef, Operation::ConcatStrings(4, 5)),           // 7
-            inst(ValueType::StringRef, Operation::ConcatStrings(7, 6)),           // 8
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("alpha".into()),
+            ), // 0: a
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("beta".into()),
+            ), // 1: b
+            inst(ValueType::RecordRef(0), ref_record(0, vec![0, 0, 1])), // 2: r(a, a, b)
+            inst(ValueType::Unit, Operation::Collect),                   // 3: GC
+            inst(ValueType::StringRef, read_field(2, 0)),                // 4 -> a
+            inst(ValueType::StringRef, read_field(2, 1)),                // 5 -> a
+            inst(ValueType::StringRef, read_field(2, 2)),                // 6 -> b
+            inst(ValueType::StringRef, Operation::ConcatStrings(4, 5)),  // 7
+            inst(ValueType::StringRef, Operation::ConcatStrings(7, 6)),  // 8
         ],
         state: 8,
         reply: 8,
@@ -157,17 +163,23 @@ fn shared_and_distinct_ref_fields_across_gc_deduplicate_roots() {
     // Nested elided records sharing `a`: inner = (a, a), outer = (inner, b).
     let nested = Function {
         instructions: vec![
-            inst(ValueType::StringRef, Operation::StringLiteral("alpha".into())), // 0: a
-            inst(ValueType::StringRef, Operation::StringLiteral("beta".into())),  // 1: b
-            inst(ValueType::RecordRef(0), ref_record(0, vec![0, 0])),             // 2: inner(a, a)
-            inst(ValueType::RecordRef(1), ref_record(1, vec![2, 1])),             // 3: outer(inner, b)
-            inst(ValueType::Unit, Operation::Collect),                            // 4: GC
-            inst(ValueType::RecordRef(0), read_field(3, 0)),                      // 5 -> inner
-            inst(ValueType::StringRef, read_field(5, 0)),                         // 6 -> a
-            inst(ValueType::StringRef, read_field(5, 1)),                         // 7 -> a
-            inst(ValueType::StringRef, read_field(3, 1)),                         // 8 -> b
-            inst(ValueType::StringRef, Operation::ConcatStrings(6, 7)),           // 9
-            inst(ValueType::StringRef, Operation::ConcatStrings(9, 8)),           // 10
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("alpha".into()),
+            ), // 0: a
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("beta".into()),
+            ), // 1: b
+            inst(ValueType::RecordRef(0), ref_record(0, vec![0, 0])), // 2: inner(a, a)
+            inst(ValueType::RecordRef(1), ref_record(1, vec![2, 1])), // 3: outer(inner, b)
+            inst(ValueType::Unit, Operation::Collect),                // 4: GC
+            inst(ValueType::RecordRef(0), read_field(3, 0)),          // 5 -> inner
+            inst(ValueType::StringRef, read_field(5, 0)),             // 6 -> a
+            inst(ValueType::StringRef, read_field(5, 1)),             // 7 -> a
+            inst(ValueType::StringRef, read_field(3, 1)),             // 8 -> b
+            inst(ValueType::StringRef, Operation::ConcatStrings(6, 7)), // 9
+            inst(ValueType::StringRef, Operation::ConcatStrings(9, 8)), // 10
         ],
         state: 10,
         reply: 10,

@@ -14,36 +14,52 @@ enum Mode {
 
 #[derive(Clone, Debug)]
 enum Op {
-    Reserve { acct: usize, amount: Resources },
-    ReserveBytes { acct: usize, bytes: u64 },
-    MergeSameAccount { dst_idx: usize, src_idx: usize },
-    ResizeBytes { ticket_idx: usize, target_bytes: u64 },
-    Transfer { ticket_idx: usize, target: usize },
-    ReserveRequestEnvelope { acct: usize, bytes: u64 },
-    ForwardRequest { req_idx: usize, target: usize, publish_ok: bool },
-    ConvertEnvelopeRoundtrip { env_idx: usize, release_raw: bool },
-    ReserveActor { acct: usize, bytes: u64 },
-    ReleaseReservation { ticket_idx: usize },
-    ReleaseRawEnvelope { env_idx: usize },
-    ReleaseActor { actor_idx: usize },
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(seed.wrapping_add(0x9e37_79b9_7f4a_7c15))
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-    fn range(&mut self, upper: usize) -> usize {
-        (self.next_u64() as usize) % upper
-    }
+    Reserve {
+        acct: usize,
+        amount: Resources,
+    },
+    ReserveBytes {
+        acct: usize,
+        bytes: u64,
+    },
+    MergeSameAccount {
+        dst_idx: usize,
+        src_idx: usize,
+    },
+    ResizeBytes {
+        ticket_idx: usize,
+        target_bytes: u64,
+    },
+    Transfer {
+        ticket_idx: usize,
+        target: usize,
+    },
+    ReserveRequestEnvelope {
+        acct: usize,
+        bytes: u64,
+    },
+    ForwardRequest {
+        req_idx: usize,
+        target: usize,
+        publish_ok: bool,
+    },
+    ConvertEnvelopeRoundtrip {
+        env_idx: usize,
+        release_raw: bool,
+    },
+    ReserveActor {
+        acct: usize,
+        bytes: u64,
+    },
+    ReleaseReservation {
+        ticket_idx: usize,
+    },
+    ReleaseRawEnvelope {
+        env_idx: usize,
+    },
+    ReleaseActor {
+        actor_idx: usize,
+    },
 }
 
 fn map_runtime_error(err: crate::RuntimeError) -> ModelError {
@@ -61,7 +77,8 @@ fn assert_reconciled(model: &ReferenceModel, accounts: &[ResourceAccount], mode:
             Mode::StepDrain => {
                 let actual = Dim4::from_resources(account.used());
                 assert_eq!(
-                    actual, expected,
+                    actual,
+                    expected,
                     "{ctx}: step-drain mismatch on account {idx} ({:?})",
                     account.level()
                 );
@@ -88,14 +105,20 @@ fn assert_final_drained(model: &ReferenceModel, accounts: &[ResourceAccount], ct
     for (idx, account) in accounts.iter().enumerate() {
         let expected = model.expected_usage(idx);
         let used = Dim4::from_resources(account.used());
-        assert_eq!(used, expected, "{ctx}: final used mismatch on account {idx}");
+        assert_eq!(
+            used, expected,
+            "{ctx}: final used mismatch on account {idx}"
+        );
         let (central, credits) = inspect_without_drain(account);
         assert_eq!(
             credits,
             Dim4::default(),
             "{ctx}: non-zero credits after drain on account {idx}"
         );
-        assert_eq!(central, expected, "{ctx}: central != expected after drain on account {idx}");
+        assert_eq!(
+            central, expected,
+            "{ctx}: central != expected after drain on account {idx}"
+        );
     }
 }
 
@@ -252,7 +275,10 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
                     }
                 }
             }
-            Op::ResizeBytes { ticket_idx, target_bytes } => {
+            Op::ResizeBytes {
+                ticket_idx,
+                target_bytes,
+            } => {
                 let bytes_only: Vec<usize> = reservations
                     .iter()
                     .enumerate()
@@ -290,13 +316,19 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
                     match (exp, act) {
                         (Ok(()), Ok(())) => {
                             reservations[idx].owner = target;
-                            assert!(reservations[idx].res.account().same(&accounts[target]), "{ctx}");
+                            assert!(
+                                reservations[idx].res.account().same(&accounts[target]),
+                                "{ctx}"
+                            );
                             assert_eq!(reservations[idx].res.amount(), before_amount, "{ctx}");
                         }
                         (Err(e), Err(a)) => {
                             assert_eq!(map_runtime_error(a), e, "{ctx}");
                             assert!(
-                                reservations[idx].res.account().same(&accounts[before_owner]),
+                                reservations[idx]
+                                    .res
+                                    .account()
+                                    .same(&accounts[before_owner]),
                                 "{ctx}"
                             );
                             assert_eq!(reservations[idx].res.amount(), before_amount, "{ctx}");
@@ -329,7 +361,11 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
                     (e, a) => panic!("{ctx}: req_env mismatch exp={e:?} act={:?}", a.err()),
                 }
             }
-            Op::ForwardRequest { req_idx, target, publish_ok } => {
+            Op::ForwardRequest {
+                req_idx,
+                target,
+                publish_ok,
+            } => {
                 let req_candidates: Vec<usize> = reservations
                     .iter()
                     .enumerate()
@@ -341,22 +377,31 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
                     let id = reservations[idx].id;
                     let before_owner = reservations[idx].owner;
                     let exp_ok = model.forward_request(id, target, publish_ok);
-                    let act = reservations[idx].res.forward_request(&accounts[target], || {
-                        publish_ok.then_some(42usize)
-                    });
+                    let act = reservations[idx]
+                        .res
+                        .forward_request(&accounts[target], || publish_ok.then_some(42usize));
                     assert_eq!(act.is_some(), exp_ok, "{ctx}");
                     if exp_ok {
                         reservations[idx].owner = target;
-                        assert!(reservations[idx].res.account().same(&accounts[target]), "{ctx}");
+                        assert!(
+                            reservations[idx].res.account().same(&accounts[target]),
+                            "{ctx}"
+                        );
                     } else {
                         assert!(
-                            reservations[idx].res.account().same(&accounts[before_owner]),
+                            reservations[idx]
+                                .res
+                                .account()
+                                .same(&accounts[before_owner]),
                             "{ctx}"
                         );
                     }
                 }
             }
-            Op::ConvertEnvelopeRoundtrip { env_idx, release_raw } => {
+            Op::ConvertEnvelopeRoundtrip {
+                env_idx,
+                release_raw,
+            } => {
                 if !raw_envs.is_empty() {
                     let idx = env_idx % raw_envs.len();
                     let item = raw_envs.remove(idx);
@@ -373,7 +418,12 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
                     assert_reconciled(&model, &accounts, mode, &format!("{ctx} after from_res"));
                     if release_raw {
                         let (b, hm, g) = charge2.into_raw();
-                        assert_reconciled(&model, &accounts, mode, &format!("{ctx} after into_raw"));
+                        assert_reconciled(
+                            &model,
+                            &accounts,
+                            mode,
+                            &format!("{ctx} after into_raw"),
+                        );
                         accounts[item.owner].release_envelope_raw(u64::from(b), u64::from(hm), g);
                     } else {
                         drop(charge2);
@@ -448,7 +498,12 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
         model.release(item.id);
     }
 
-    assert_reconciled(&model, &accounts, mode, &format!("seed={seed} after cleanup"));
+    assert_reconciled(
+        &model,
+        &accounts,
+        mode,
+        &format!("seed={seed} after cleanup"),
+    );
     assert_final_drained(&model, &accounts, &format!("seed={seed} final drain"));
     for (idx, account) in accounts.iter().enumerate() {
         assert_eq!(
@@ -458,74 +513,3 @@ fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) {
         );
     }
 }
-
-fn generate_ops(seed: u64, count: usize) -> Vec<Op> {
-    let mut rng = Rng::new(seed);
-    let mut ops = Vec::with_capacity(count);
-    let acct_count = 10; // rt0, t0, t1, p00, p01, p10, p11, rt1, ot0, op0
-    for _ in 0..count {
-        let op = match rng.range(12) {
-            0 => {
-                let acct = rng.range(acct_count);
-                let bytes = [0, 64, 4096, 32 * 1024, 70 * 1024][rng.range(5)];
-                let processes = [0, 0, 1][rng.range(3)];
-                let messages = [0, 1, 2][rng.range(3)];
-                let requests = [0, 1, 2][rng.range(3)];
-                Op::Reserve {
-                    acct,
-                    amount: Resources {
-                        bytes,
-                        processes,
-                        messages,
-                        requests,
-                    },
-                }
-            }
-            1 => Op::ReserveBytes {
-                acct: rng.range(acct_count),
-                bytes: [0, 128, 8192, 48 * 1024][rng.range(4)],
-            },
-            2 => Op::MergeSameAccount {
-                dst_idx: rng.range(32),
-                src_idx: rng.range(32),
-            },
-            3 => Op::ResizeBytes {
-                ticket_idx: rng.range(32),
-                target_bytes: [0, 64, 2048, 40 * 1024, 80 * 1024][rng.range(5)],
-            },
-            4 => Op::Transfer {
-                ticket_idx: rng.range(32),
-                target: rng.range(acct_count),
-            },
-            5 => Op::ReserveRequestEnvelope {
-                acct: 3 + rng.range(4), // processes under rt0
-                bytes: [64, 512, 16 * 1024][rng.range(3)],
-            },
-            6 => Op::ForwardRequest {
-                req_idx: rng.range(32),
-                target: 3 + rng.range(4),
-                publish_ok: rng.range(2) == 0,
-            },
-            7 => Op::ConvertEnvelopeRoundtrip {
-                env_idx: rng.range(32),
-                release_raw: rng.range(2) == 0,
-            },
-            8 => Op::ReserveActor {
-                acct: 3 + rng.range(4),
-                bytes: [128, 4096, 70 * 1024][rng.range(3)],
-            },
-            9 => Op::ReleaseReservation {
-                ticket_idx: rng.range(32),
-            },
-            10 => Op::ReleaseRawEnvelope {
-                env_idx: rng.range(32),
-            },
-            _ => Op::ReleaseActor {
-                actor_idx: rng.range(32),
-            },
-        };
-        ops.push(op);
-    }
-    ops
-}
-
