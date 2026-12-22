@@ -344,7 +344,6 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
         "len",
         "is_empty",
         "at",
-        "slice",
         "bytes",
         "set",
         "i64_at",

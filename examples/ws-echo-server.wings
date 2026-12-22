@@ -228,7 +228,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         if offset + 4 > buf.len() {
           break
         }
-        let <<ext_len:u16be>> = buf.slice(offset + 2, 2) else { break }
+        let <<ext_len:u16be>> = buf[offset + 2..offset + 4] else { break }
         plen = ext_len
         hdr_len = 4
       } else if plen_code == 127 {
@@ -279,7 +279,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     if closed || offset == buf.len() {
       recv_bufs = recv_bufs.remove(conn)
     } else {
-      recv_bufs[conn] = buf.slice(offset, buf.len() - offset)
+      recv_bufs[conn] = buf[offset..]
     }
   }
 

@@ -219,6 +219,33 @@ impl Checker {
                 }
                 Type::Unknown
             }
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                let recv_ty = self.expression(receiver, scope);
+                if let Some(start) = start {
+                    let start_ty = self.expression(start, scope);
+                    self.require(&start_ty, &Type::Int, start.span);
+                }
+                if let Some(end) = end {
+                    let end_ty = self.expression(end, scope);
+                    self.require(&end_ty, &Type::Int, end.span);
+                }
+                match recv_ty {
+                    Type::Bytes | Type::String => recv_ty,
+                    Type::Unknown => Type::Unknown,
+                    _ => {
+                        self.error(
+                            "T005",
+                            "range slice requires 'bytes' or 'str'",
+                            expression.span,
+                        );
+                        Type::Unknown
+                    }
+                }
+            }
             ExprKind::Path { namespace, member } => {
                 self.check_path_expr(namespace, member, expression.span)
             }

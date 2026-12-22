@@ -32,7 +32,7 @@ fn structs_share_state_and_local_hover_and_type_errors() {
 #[test]
 fn string_and_list_values_share_hover_completion_and_diagnostics() {
     let mut server = server();
-    let text = r#"actor P { state text = "Aé😀"; state xs: [int] = [1, 2]; on read -> int => text.slice(1, 2).len() + match xs { [h, .._] => h, [] => 0 } }"#;
+    let text = r#"actor P { state text = "Aé😀"; state xs: [int] = [1, 2]; on read -> int => text[1..3].len() + match xs { [h, .._] => h, [] => 0 } }"#;
     assert_eq!(
         open(&mut server, URI, 1, text)[0]["params"]["diagnostics"],
         json!([])
@@ -82,7 +82,6 @@ fn string_and_list_values_share_hover_completion_and_diagnostics() {
         "str",
         "[int]",
         "bytes::fill",
-        "slice",
         "ask",
         "cancel",
         "gc",

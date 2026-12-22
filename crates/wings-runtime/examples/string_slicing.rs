@@ -51,18 +51,18 @@ fn main() -> Result<(), String> {
     for (index, expected) in [65, 233, 20013, 128512, 90].into_iter().enumerate() {
         assert_eq!(process.invoke("at", &[index as i64])?, Some(expected));
     }
-    for (start, length, expected) in [
+    for (start, end, expected) in [
         (0, 5, "Aé中😀Z"),
-        (1, 3, "é中😀"),
-        (2, 2, "中😀"),
-        (5, 0, ""),
+        (1, 4, "é中😀"),
+        (2, 4, "中😀"),
+        (5, 5, ""),
         (0, 0, ""),
     ] {
         assert_eq!(
             process
                 .invoke_string(
                     "slice",
-                    &[start, length],
+                    &[start, end],
                     1_000_000,
                     &CancellationToken::default()
                 )?

@@ -186,6 +186,20 @@ impl Pass<'_, '_> {
                     .find(|field| field.name.text == name.text)?;
                 field.ty.clone()
             }
+            Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                let ty = self.expr(receiver, scope, None);
+                if let Some(start) = start {
+                    self.expr(start, scope, Some(&named("int", start.span)));
+                }
+                if let Some(end) = end {
+                    self.expr(end, scope, Some(&named("int", end.span)));
+                }
+                return ty;
+            }
             MethodCall {
                 receiver,
                 method,

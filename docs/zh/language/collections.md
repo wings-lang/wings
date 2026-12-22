@@ -64,7 +64,7 @@ fn sum_positive(items: [int]) -> int {
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
-| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、`.slice(start, len)`、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、左闭右开范围切片 `buf[start..end]` / `buf[..end]` / `buf[start..]`（要求 `0 <= start <= end <= len`）、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
 

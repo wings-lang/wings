@@ -331,7 +331,88 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             if self.at(TokenKind::LeftBracket) {
                 let open = self.bump();
-                let key = self.expression(0, true, true);
+                if self.at(TokenKind::DotDot) {
+                    self.bump();
+                    if self.at(TokenKind::RightBracket) {
+                        let close = self.bump();
+                        self.error_at(
+                            "unbounded slice '[..]' is not supported",
+                            Span::new(open.start, close.end),
+                        );
+                        left = Expr {
+                            span: Span::new(left.span.start, close.end),
+                            kind: ExprKind::Error,
+                        };
+                    } else {
+                        let end = self.expression(0, true, true);
+                        let close =
+                            self.expect(TokenKind::RightBracket, "expected ']' after slice");
+                        left = Expr {
+                            span: Span::new(left.span.start, close.end),
+                            kind: ExprKind::Slice {
+                                receiver: Box::new(left),
+                                start: None,
+                                end: Some(Box::new(end)),
+                            },
+                        };
+                    }
+                    self.expression_nodes += 1;
+                    continue;
+                }
+                if self.at(TokenKind::DotDotEqual) {
+                    let dots = self.bump();
+                    if !self.at(TokenKind::RightBracket) && !self.boundary() {
+                        let _ = self.expression(0, true, true);
+                    }
+                    let close = self.expect(TokenKind::RightBracket, "expected ']' after slice");
+                    self.error_at(
+                        "inclusive range slice '..=' is not supported; use half-open '..'",
+                        Span::new(dots.start, close.end),
+                    );
+                    left = Expr {
+                        span: Span::new(left.span.start, close.end),
+                        kind: ExprKind::Error,
+                    };
+                    self.expression_nodes += 1;
+                    continue;
+                }
+                let first = self.expression(0, true, true);
+                if self.at(TokenKind::DotDot) {
+                    self.bump();
+                    let end = if self.at(TokenKind::RightBracket) {
+                        None
+                    } else {
+                        Some(Box::new(self.expression(0, true, true)))
+                    };
+                    let close = self.expect(TokenKind::RightBracket, "expected ']' after slice");
+                    left = Expr {
+                        span: Span::new(left.span.start, close.end),
+                        kind: ExprKind::Slice {
+                            receiver: Box::new(left),
+                            start: Some(Box::new(first)),
+                            end,
+                        },
+                    };
+                    self.expression_nodes += 1;
+                    continue;
+                }
+                if self.at(TokenKind::DotDotEqual) {
+                    let dots = self.bump();
+                    if !self.at(TokenKind::RightBracket) && !self.boundary() {
+                        let _ = self.expression(0, true, true);
+                    }
+                    let close = self.expect(TokenKind::RightBracket, "expected ']' after slice");
+                    self.error_at(
+                        "inclusive range slice '..=' is not supported; use half-open '..'",
+                        Span::new(dots.start, close.end),
+                    );
+                    left = Expr {
+                        span: Span::new(left.span.start, close.end),
+                        kind: ExprKind::Error,
+                    };
+                    self.expression_nodes += 1;
+                    continue;
+                }
                 let close = self.expect(TokenKind::RightBracket, "expected ']' after subscript");
                 left = Expr {
                     span: Span::new(left.span.start, close.end),
@@ -341,7 +422,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                             text: "$index".into(),
                             span: open,
                         },
-                        arguments: vec![key],
+                        arguments: vec![first],
                     },
                 };
                 self.expression_nodes += 1;

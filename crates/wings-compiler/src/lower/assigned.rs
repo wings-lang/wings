@@ -175,6 +175,19 @@ pub(super) fn collect_assigned_expr(
         | ExprKind::Not(value) => {
             collect_assigned_expr(value, shadowed, out);
         }
+        ExprKind::Slice {
+            receiver,
+            start,
+            end,
+        } => {
+            collect_assigned_expr(receiver, shadowed, out);
+            if let Some(start) = start {
+                collect_assigned_expr(start, shadowed, out);
+            }
+            if let Some(end) = end {
+                collect_assigned_expr(end, shadowed, out);
+            }
+        }
         ExprKind::MethodCall {
             receiver,
             arguments,

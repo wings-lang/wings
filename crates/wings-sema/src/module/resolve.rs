@@ -353,6 +353,19 @@ impl Resolver<'_> {
                 }
             }
             ExprKind::Path { namespace, .. } => self.name(namespace),
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                self.expr(receiver);
+                if let Some(start) = start {
+                    self.expr(start);
+                }
+                if let Some(end) = end {
+                    self.expr(end);
+                }
+            }
             ExprKind::MethodCall {
                 receiver: target,
                 arguments,

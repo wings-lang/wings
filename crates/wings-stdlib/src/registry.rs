@@ -155,7 +155,6 @@ builtins! {
         StringLen, Str, "len", [], Int, "Count Unicode scalar values.";
         StringEmpty, Str, "is_empty", [], Bool, "Check whether the string is empty.";
         StringAt, Str, "at", [Int], Int, "Read the Unicode scalar at a zero-based index.";
-        StringSlice, Str, "slice", [Int, Int], Str, "Copy a range given its scalar offset and count.";
         StringBytes, Str, "bytes", [], Bytes, "Copy the UTF-8 encoding.";
         BytesLen, Bytes, "len", [], Int, "Count bytes.";
         BytesEmpty, Bytes, "is_empty", [], Bool, "Check whether the buffer is empty.";
@@ -163,7 +162,6 @@ builtins! {
         BytesSet, Bytes, "set", [Int, Int], Bytes, "Return a copy with one byte replaced.";
         BytesI64At, Bytes, "i64_at", [Int], Int, "Read a signed big-endian integer at a byte offset.";
         BytesSetI64, Bytes, "set_i64", [Int, Int], Bytes, "Write a big-endian integer into a new buffer.";
-        BytesSlice, Bytes, "slice", [Int, Int], Bytes, "Copy a range given its byte offset and count.";
         BytesStr, Bytes, "to_str", [], Str, "Decode UTF-8, failing on invalid input.";
         IntStr, Int, "to_str", [], Str, "Format a signed decimal integer.";
         IntFloat, Int, "to_float", [], Float, "Convert an integer to a floating-point number.";

@@ -321,7 +321,7 @@ actor Frames {
         var i = 0
         var seen_need_more = 0
         while i < full.len() {
-            acc = acc + full.slice(i, 1)
+            acc = acc + full[i..i + 1]
             match decode_one(acc) {
                 Decode::NeedMore => { seen_need_more += 1 }
                 Decode::TooLarge => { return "too_large" }

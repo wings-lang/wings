@@ -64,7 +64,7 @@ For `fused`, `staged` and a direct loop over the same 16 positive integers in `e
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, `.slice(start, len)`, `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, half-open range slicing `buf[start..end]` / `buf[..end]` / `buf[start..]` (`0 <= start <= end <= len`), `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` yields `42`.
 
