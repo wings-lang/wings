@@ -117,3 +117,29 @@ fn map_missing_key_assign_parses_struct_path_and_rejects_plain_variable() {
         "expected plain variable ??= to be rejected"
     );
 }
+
+#[test]
+fn const_pattern_and_protocol_enum_parse_correctly() {
+    let parsed = parse(
+        r#"
+const VERSION = 1
+enum Opcode: u8 {
+    Text = 1,
+    Close = 8,
+    Ping = 9,
+}
+fn decode(frame: bytes, tag: int) -> int {
+    let <<b"WG", VERSION:u8, op:Opcode, len:u16be, _:bytes(len)>> = frame else { return 0 }
+    match tag {
+        VERSION => 1
+        _ => 2
+    }
+}
+"#,
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.program.enums[0].repr.as_ref().unwrap().text, "u8");
+    assert_eq!(parsed.program.enums[0].variants[0].value.unwrap().0, 1);
+    assert_eq!(parsed.program.enums[0].variants[1].value.unwrap().0, 8);
+    assert_eq!(parsed.program.enums[0].variants[2].value.unwrap().0, 9);
+}

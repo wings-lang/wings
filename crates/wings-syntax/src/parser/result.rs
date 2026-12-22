@@ -10,12 +10,14 @@ pub(super) fn declaration(text: String, span: Span, args: Vec<TypeExpr>) -> Enum
                 span,
             },
             fields: EnumVariantFields::Tuple(vec![ty]),
+            value: None,
             span,
         })
         .collect();
     EnumDecl {
         name: Name { text, span },
         is_pub: false,
+        repr: None,
         variants,
         span,
     }

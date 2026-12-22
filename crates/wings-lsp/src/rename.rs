@@ -52,6 +52,16 @@ pub(super) fn edits(
     {
         return Err("actor, struct, enum and type alias names must use PascalCase");
     }
+    if symbol.kind == SymbolKind::Const && !wings_sema::is_upper_snake_case(new_name) {
+        return Err("const names must use UPPER_SNAKE_CASE");
+    }
+    if matches!(
+        symbol.kind,
+        SymbolKind::Local | SymbolKind::Parameter | SymbolKind::State | SymbolKind::Function
+    ) && !wings_sema::is_snake_case(new_name)
+    {
+        return Err("variable, parameter, state and function names must use snake_case");
+    }
     let unqualified = symbol.name.rsplit("::").next().unwrap_or(&symbol.name);
     if unqualified == new_name {
         return Ok(json!({(document.uri.clone()): []}));

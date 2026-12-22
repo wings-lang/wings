@@ -176,6 +176,7 @@ fn matrix_coverage<'p>(
     rows: &[Vec<PatCell<'p>>],
     types: &[(Type, bool)],
     enums: &EnumMap,
+    const_values: &HashMap<String, ConstValue>,
     depth: usize,
     budget: &mut usize,
 ) -> PatternCoverage {
@@ -196,7 +197,7 @@ fn matrix_coverage<'p>(
     let rest_types = &types[1..];
     if rows.iter().all(|r| is_wild_for(r[0], ty, is_top_level)) {
         let sub: Vec<_> = rows.iter().map(|r| r[1..].to_vec()).collect();
-        return matrix_coverage(&sub, rest_types, enums, depth, budget);
+        return matrix_coverage(&sub, rest_types, enums, const_values, depth, budget);
     }
     match ty {
         Type::Bool => {
@@ -207,12 +208,17 @@ fn matrix_coverage<'p>(
                     .filter(|r| {
                         is_wild_for(r[0], ty, is_top_level)
                             || matches!(r[0], PatCell::Pat(MatchPattern::Boolean(v, _)) if *v == b)
+                            || matches!(
+                                r[0],
+                                PatCell::Pat(MatchPattern::Const(name))
+                                    if matches!(const_values.get(&name.text), Some(ConstValue::Bool(v)) if *v == b)
+                            )
                     })
                     .map(|r| r[1..].to_vec())
                     .collect();
                 coverage = combine_coverage(
                     coverage,
-                    matrix_coverage(&sub, rest_types, enums, depth + 1, budget),
+                    matrix_coverage(&sub, rest_types, enums, const_values, depth + 1, budget),
                 );
                 if coverage == NonExhaustive {
                     break;
@@ -254,8 +260,22 @@ fn matrix_coverage<'p>(
             cons_types.push((ty.clone(), false));
             cons_types.extend_from_slice(rest_types);
             combine_coverage(
-                matrix_coverage(&empty_sub, rest_types, enums, depth + 1, budget),
-                matrix_coverage(&cons_sub, &cons_types, enums, depth + 1, budget),
+                matrix_coverage(
+                    &empty_sub,
+                    rest_types,
+                    enums,
+                    const_values,
+                    depth + 1,
+                    budget,
+                ),
+                matrix_coverage(
+                    &cons_sub,
+                    &cons_types,
+                    enums,
+                    const_values,
+                    depth + 1,
+                    budget,
+                ),
             )
         }
         Type::EmptyList => {
@@ -267,7 +287,14 @@ fn matrix_coverage<'p>(
                 })
                 .map(|r| r[1..].to_vec())
                 .collect();
-            matrix_coverage(&empty_sub, rest_types, enums, depth + 1, budget)
+            matrix_coverage(
+                &empty_sub,
+                rest_types,
+                enums,
+                const_values,
+                depth + 1,
+                budget,
+            )
         }
         Type::Optional(_) => {
             let null_sub: Vec<_> = rows
@@ -287,8 +314,22 @@ fn matrix_coverage<'p>(
                 .map(|r| r[1..].to_vec())
                 .collect();
             combine_coverage(
-                matrix_coverage(&null_sub, rest_types, enums, depth + 1, budget),
-                matrix_coverage(&non_null_sub, rest_types, enums, depth + 1, budget),
+                matrix_coverage(
+                    &null_sub,
+                    rest_types,
+                    enums,
+                    const_values,
+                    depth + 1,
+                    budget,
+                ),
+                matrix_coverage(
+                    &non_null_sub,
+                    rest_types,
+                    enums,
+                    const_values,
+                    depth + 1,
+                    budget,
+                ),
             )
         }
         Type::Enum(_) | Type::Reply(_) | Type::ExitReason => {
@@ -315,7 +356,7 @@ fn matrix_coverage<'p>(
                 sub_types.extend_from_slice(rest_types);
                 coverage = combine_coverage(
                     coverage,
-                    matrix_coverage(&sub, &sub_types, enums, depth + 1, budget),
+                    matrix_coverage(&sub, &sub_types, enums, const_values, depth + 1, budget),
                 );
                 if coverage == NonExhaustive {
                     break;
@@ -332,7 +373,7 @@ fn matrix_coverage<'p>(
                 })
                 .map(|r| r[1..].to_vec())
                 .collect();
-            matrix_coverage(&sub, rest_types, enums, depth + 1, budget)
+            matrix_coverage(&sub, rest_types, enums, const_values, depth + 1, budget)
         }
         _ => {
             let sub: Vec<_> = rows
@@ -340,7 +381,7 @@ fn matrix_coverage<'p>(
                 .filter(|r| is_wild_for(r[0], ty, is_top_level))
                 .map(|r| r[1..].to_vec())
                 .collect();
-            matrix_coverage(&sub, rest_types, enums, depth + 1, budget)
+            matrix_coverage(&sub, rest_types, enums, const_values, depth + 1, budget)
         }
     }
 }
@@ -349,6 +390,7 @@ pub(super) fn patterns_coverage(
     patterns: &[&MatchPattern],
     scrutinee_ty: &Type,
     enums: &EnumMap,
+    const_values: &HashMap<String, ConstValue>,
 ) -> PatternCoverage {
     let rows: Vec<Vec<PatCell<'_>>> = patterns.iter().map(|&p| vec![PatCell::Pat(p)]).collect();
     let mut budget = MAX_EXPANSION_BUDGET;
@@ -356,6 +398,7 @@ pub(super) fn patterns_coverage(
         &rows,
         &[(scrutinee_ty.clone(), true)],
         enums,
+        const_values,
         0,
         &mut budget,
     )
@@ -368,12 +411,13 @@ pub(super) fn unreachable_after_prefix(
     patterns: &[&MatchPattern],
     scrutinee_ty: &Type,
     enums: &EnumMap,
+    const_values: &HashMap<String, ConstValue>,
 ) -> Option<usize> {
     let mut low = 0;
     let mut high = patterns.len();
     while low < high {
         let middle = low + (high - low) / 2;
-        if patterns_coverage(&patterns[..middle], scrutinee_ty, enums) == Exhaustive {
+        if patterns_coverage(&patterns[..middle], scrutinee_ty, enums, const_values) == Exhaustive {
             high = middle;
         } else {
             low = middle + 1;

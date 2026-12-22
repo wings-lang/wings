@@ -153,6 +153,7 @@ pub struct StructDecl {
 pub struct EnumDecl {
     pub is_pub: bool,
     pub name: Name,
+    pub repr: Option<Name>,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }
@@ -161,6 +162,7 @@ pub struct EnumDecl {
 pub struct EnumVariant {
     pub name: Name,
     pub fields: EnumVariantFields,
+    pub value: Option<(i64, Span)>,
     pub span: Span,
 }
 

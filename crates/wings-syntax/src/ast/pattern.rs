@@ -78,6 +78,14 @@ pub enum BytePatternKind {
         width: ByteIntWidth,
         value: i64,
     },
+    IntConst {
+        width: ByteIntWidth,
+        name: Name,
+    },
+    Enum {
+        enum_name: Name,
+        binding: Option<Name>,
+    },
     BytesLiteral(Vec<u8>),
     SizedBytes {
         length: BytePatternLength,
@@ -98,9 +106,12 @@ impl BytePattern {
     pub fn binding(&self) -> Option<&Name> {
         match &self.kind {
             BytePatternKind::Int { binding, .. }
+            | BytePatternKind::Enum { binding, .. }
             | BytePatternKind::SizedBytes { binding, .. }
             | BytePatternKind::RestBytes { binding } => binding.as_ref(),
-            BytePatternKind::IntLiteral { .. } | BytePatternKind::BytesLiteral(_) => None,
+            BytePatternKind::IntLiteral { .. }
+            | BytePatternKind::IntConst { .. }
+            | BytePatternKind::BytesLiteral(_) => None,
         }
     }
 }
@@ -110,6 +121,7 @@ pub enum MatchPattern {
     Bytes(Vec<BytePattern>, Span),
     Wildcard(Span),
     Binding(Name),
+    Const(Name),
     Null(Span),
     Integer(i64, Span),
     Boolean(bool, Span),
@@ -145,7 +157,7 @@ impl MatchPattern {
             | Self::ConsList { span: s, .. }
             | Self::Or { span: s, .. }
             | Self::EnumVariant { span: s, .. } => *s,
-            Self::Binding(name) => name.span,
+            Self::Binding(name) | Self::Const(name) => name.span,
         }
     }
 }

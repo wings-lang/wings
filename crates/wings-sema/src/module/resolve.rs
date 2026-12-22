@@ -155,17 +155,26 @@ impl Resolver<'_> {
     fn pattern(&mut self, pattern: &mut MatchPattern) {
         match pattern {
             MatchPattern::Binding(name) => self.locals.push(name.text.clone()),
+            MatchPattern::Const(name) => self.name(name),
             MatchPattern::Bytes(parts, _) => {
                 let mut bound_in_pattern = Vec::new();
                 for part in parts {
-                    if let wings_syntax::ast::BytePatternKind::SizedBytes {
-                        length: wings_syntax::ast::BytePatternLength::Name(len_name),
-                        ..
-                    } = &mut part.kind
-                    {
-                        if !bound_in_pattern.iter().any(|b| b == &len_name.text) {
-                            self.name(len_name);
+                    match &mut part.kind {
+                        wings_syntax::ast::BytePatternKind::IntConst { name, .. } => {
+                            self.name(name);
                         }
+                        wings_syntax::ast::BytePatternKind::Enum { enum_name, .. } => {
+                            self.name(enum_name);
+                        }
+                        wings_syntax::ast::BytePatternKind::SizedBytes {
+                            length: wings_syntax::ast::BytePatternLength::Name(len_name),
+                            ..
+                        } => {
+                            if !bound_in_pattern.iter().any(|b| b == &len_name.text) {
+                                self.name(len_name);
+                            }
+                        }
+                        _ => {}
                     }
                     if let Some(name) = part.binding() {
                         bound_in_pattern.push(name.text.clone());
@@ -367,10 +376,19 @@ impl Resolver<'_> {
                 }
             }
             ExprKind::NamedStaticCall {
-                namespace, fields, ..
+                namespace,
+                method,
+                fields,
             } => {
                 self.name(namespace);
-                for (_, value) in fields {
+                let is_pack = method.text == "$pack";
+                for (field_name, value) in fields {
+                    if is_pack
+                        && field_name.text != "bytes"
+                        && wings_syntax::ast::ByteIntWidth::from_name(&field_name.text).is_none()
+                    {
+                        self.name(field_name);
+                    }
                     self.expr(value);
                 }
             }

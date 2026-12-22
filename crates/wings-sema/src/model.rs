@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::Parse;
-pub use wings_syntax::ast::HandlerKind;
+pub use wings_syntax::ast::{ByteIntWidth, HandlerKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -197,11 +197,13 @@ pub enum EnumVariantFieldsSchema {
 pub struct EnumVariantSchema {
     pub name: String,
     pub fields: EnumVariantFieldsSchema,
+    pub value: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumSchema {
     pub name: String,
+    pub repr: Option<ByteIntWidth>,
     pub variants: Vec<EnumVariantSchema>,
 }
 

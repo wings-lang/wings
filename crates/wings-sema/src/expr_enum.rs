@@ -270,10 +270,32 @@ impl Checker {
                         }
                     }
                     Type::Int
+                } else if let Some(entry) = self
+                    .enums
+                    .get(&name.text)
+                    .cloned()
+                    .filter(|_| self.type_name_visible(&name.text))
+                {
+                    self.references.push(Reference {
+                        source: self.source_id(),
+                        span: name.span,
+                        symbol: entry.symbol,
+                    });
+                    if entry.repr.is_none() {
+                        self.error(
+                            "T005",
+                            format!(
+                                "enum '{}' is not a protocol enum; add a wire representation such as ': u8'",
+                                name.text
+                            ),
+                            name.span,
+                        );
+                    }
+                    Type::Enum(name.text.clone())
                 } else {
                     self.error(
                         "T005",
-                        "expected u8, u16be, u16le, u32be, u32le, i64be or bytes",
+                        "expected u8, u16be, u16le, u32be, u32le, i64be, bytes or a protocol enum type",
                         name.span,
                     );
                     Type::Unknown

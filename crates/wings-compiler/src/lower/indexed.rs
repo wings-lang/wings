@@ -38,17 +38,42 @@ impl Lowerer<'_> {
         }
         let mut widths = Vec::new();
         for (width, value) in fields {
-            widths.push(match width.text.as_str() {
-                "u8" => wings_abi::PACK_U8,
-                "u16be" => wings_abi::PACK_U16_BE,
-                "u16le" => wings_abi::PACK_U16_LE,
-                "u32be" => wings_abi::PACK_U32_BE,
-                "u32le" => wings_abi::PACK_U32_LE,
-                "i64be" => wings_abi::PACK_I64_BE,
-                "bytes" => wings_abi::PACK_BYTES,
-                _ => return Err("invalid segment".into()),
-            });
-            arguments.push(self.expression(value)?);
+            if let Some(pack_width) = match width.text.as_str() {
+                "u8" => Some(wings_abi::PACK_U8),
+                "u16be" => Some(wings_abi::PACK_U16_BE),
+                "u16le" => Some(wings_abi::PACK_U16_LE),
+                "u32be" => Some(wings_abi::PACK_U32_BE),
+                "u32le" => Some(wings_abi::PACK_U32_LE),
+                "i64be" => Some(wings_abi::PACK_I64_BE),
+                "bytes" => Some(wings_abi::PACK_BYTES),
+                _ => None,
+            } {
+                widths.push(pack_width);
+                arguments.push(self.expression(value)?);
+            } else {
+                let repr = self
+                    .enum_layout(&width.text)?
+                    .repr
+                    .ok_or("enum is not a protocol enum")?;
+                let pack_width = match repr {
+                    wings_syntax::ast::ByteIntWidth::U8 => wings_abi::PACK_U8,
+                    wings_syntax::ast::ByteIntWidth::U16Be => wings_abi::PACK_U16_BE,
+                    wings_syntax::ast::ByteIntWidth::U16Le => wings_abi::PACK_U16_LE,
+                    wings_syntax::ast::ByteIntWidth::U32Be => wings_abi::PACK_U32_BE,
+                    wings_syntax::ast::ByteIntWidth::U32Le => wings_abi::PACK_U32_LE,
+                    wings_syntax::ast::ByteIntWidth::I64Be => wings_abi::PACK_I64_BE,
+                };
+                let enum_reg = self.expression(value)?;
+                let tag_reg = self.push(
+                    ValueType::Int,
+                    Operation::RecordField {
+                        value: enum_reg,
+                        field: 0,
+                    },
+                )?;
+                widths.push(pack_width);
+                arguments.push(tag_reg);
+            }
         }
         self.push(
             ValueType::BytesRef,

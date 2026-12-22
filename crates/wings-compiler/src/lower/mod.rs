@@ -15,6 +15,7 @@ use wings_syntax::ast::{
 mod assigned;
 mod builtin_enums;
 mod byte_frame;
+mod byte_frame_ops;
 mod coalesce;
 mod collections;
 mod conditions;
@@ -27,6 +28,7 @@ mod fusion;
 mod indexed;
 mod list;
 mod map;
+mod match_expand;
 mod match_ops;
 mod method;
 mod propagate;

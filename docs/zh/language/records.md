@@ -42,3 +42,15 @@ enum WorkerState {
 ```
 
 GC 按变体追踪引用字段。使用[模式匹配](patterns.md)处理不同状态。
+
+## 协议枚举
+
+```wings
+enum Opcode: u8 {
+  Text = 1,
+  Close = 8,
+  Ping = 9,
+}
+```
+
+协议枚举在声明处指定显式线缆表示（`u8`、`u16be`、`u16le`、`u32be`、`u32le` 或 `i64be`）。所有变体必须为无载荷单元变体，且各自显式指定范围内的唯一整数值。协议枚举不提供与 `int` 的隐式互转，直接通过字节帧（`<<b"WG", op:Opcode>>` / `let <<b"WG", op:Opcode>> = frame else { ... }`）编解码，或在 `match` 中按变体穷尽匹配。

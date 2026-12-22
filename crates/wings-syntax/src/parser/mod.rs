@@ -1,5 +1,6 @@
 mod closures;
 mod comprehension;
+mod enum_decl;
 mod expr;
 pub(crate) mod generics;
 mod item;
@@ -22,6 +23,18 @@ use crate::ast::{
 use crate::string::RawSegment;
 use crate::{Token, TokenKind};
 use wings_source::{Diagnostic, MAX_DIAGNOSTICS, Span};
+
+pub(super) fn is_upper_snake_case(text: &str) -> bool {
+    let mut has_upper = false;
+    for byte in text.bytes() {
+        if byte.is_ascii_uppercase() {
+            has_upper = true;
+        } else if !(byte.is_ascii_digit() || byte == b'_') {
+            return false;
+        }
+    }
+    has_upper
+}
 
 fn new_parser<'source, 'tokens>(
     text: &'source str,

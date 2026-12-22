@@ -184,13 +184,36 @@ impl Parser<'_, '_> {
                             break;
                         }
                     } else if let Some(width) = ByteIntWidth::from_name(&ty.text) {
+                        if is_upper_snake_case(&name.text) {
+                            parts.push(BytePattern {
+                                kind: BytePatternKind::IntConst {
+                                    width,
+                                    name: name.clone(),
+                                },
+                                span: Span::new(name.span.start, ty.span.end),
+                            });
+                        } else {
+                            parts.push(BytePattern {
+                                kind: BytePatternKind::Int { width, binding },
+                                span: Span::new(name.span.start, ty.span.end),
+                            });
+                        }
+                    } else if ty
+                        .text
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_uppercase)
+                    {
                         parts.push(BytePattern {
-                            kind: BytePatternKind::Int { width, binding },
+                            kind: BytePatternKind::Enum {
+                                enum_name: ty.clone(),
+                                binding,
+                            },
                             span: Span::new(name.span.start, ty.span.end),
                         });
                     } else {
                         self.error_at(
-                            "expected u8, u16be, u16le, u32be, u32le, i64be or bytes",
+                            "expected u8, u16be, u16le, u32be, u32le, i64be, bytes or a protocol enum type",
                             ty.span,
                         );
                         parts.push(BytePattern {

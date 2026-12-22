@@ -11,6 +11,7 @@ mod builtins;
 mod collections;
 mod const_eval;
 mod decl;
+mod decl_enum;
 mod exhaustiveness;
 mod expr;
 mod expr_binary;
@@ -27,6 +28,8 @@ mod module_support;
 mod names;
 mod native;
 mod pattern;
+mod pattern_bytes;
+mod pattern_key;
 pub mod project;
 mod source_map;
 mod stmt;
@@ -34,7 +37,7 @@ mod supervisor;
 mod types;
 
 pub use module::{ModuleAnalysis, ModuleDiagnostic, analyze_file, analyze_file_with};
-pub use names::{is_pascal_case, is_snake_case};
+pub use names::{is_pascal_case, is_snake_case, is_upper_snake_case};
 pub use source_map::ProgramSources;
 use source_map::SourceContext;
 pub use types::BUILTIN_TYPES;
@@ -345,13 +348,13 @@ fn analyze_parsed_with_context(
             .enums
             .iter()
             .chain(actor.enums.iter())
-            .map(|decl| EnumSchema {
-                name: decl.name.text.clone(),
-                variants: checker
-                    .enums
-                    .get(&decl.name.text)
-                    .map(|entry| entry.variants.clone())
-                    .unwrap_or_default(),
+            .map(|decl| {
+                let entry = checker.enums.get(&decl.name.text);
+                EnumSchema {
+                    name: decl.name.text.clone(),
+                    repr: entry.and_then(|e| e.repr),
+                    variants: entry.map(|e| e.variants.clone()).unwrap_or_default(),
+                }
             })
             .collect();
         let mut type_order = Vec::with_capacity(top_order.len() + local_order.len());
@@ -501,6 +504,7 @@ type StructMap = HashMap<String, (usize, Vec<(String, Type)>)>;
 #[derive(Clone)]
 struct EnumEntry {
     symbol: usize,
+    repr: Option<wings_syntax::ast::ByteIntWidth>,
     variant_symbols: HashMap<String, usize>,
     variants: Vec<EnumVariantSchema>,
 }

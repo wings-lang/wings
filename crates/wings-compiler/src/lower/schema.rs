@@ -10,6 +10,7 @@ pub(super) struct EnumVariantLayout {
 #[derive(Clone, Debug)]
 pub(super) struct EnumLayout {
     pub(super) schema: u16,
+    pub(super) repr: Option<wings_syntax::ast::ByteIntWidth>,
     pub(super) variants: Vec<EnumVariantLayout>,
 }
 
@@ -210,7 +211,7 @@ pub(super) fn collect_type_tables(
                     }
                     variants.push(EnumVariantLayout {
                         name: variant.name.clone(),
-                        tag: v_idx as i64,
+                        tag: variant.value.unwrap_or(v_idx as i64),
                         fields: mapped_fields,
                     });
                 }
@@ -220,7 +221,14 @@ pub(super) fn collect_type_tables(
                     name: decl.name.clone(),
                     fields: record_fields,
                 });
-                enums.insert(decl.name.clone(), EnumLayout { schema, variants });
+                enums.insert(
+                    decl.name.clone(),
+                    EnumLayout {
+                        schema,
+                        repr: decl.repr,
+                        variants,
+                    },
+                );
             }
         }
     }

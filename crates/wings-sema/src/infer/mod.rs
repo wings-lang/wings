@@ -74,6 +74,7 @@ impl Catalog {
                 span,
             },
             fields: EnumVariantFields::Tuple(vec![named(param, span)]),
+            value: None,
             span,
         });
         catalog.templates.insert(

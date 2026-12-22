@@ -270,6 +270,13 @@ def verify_byte_frames(compiler, runtime, parent):
     source = parent / "byte-frames.wings"
     source.write_text('''
 const HEADER_LEN = 4
+const VERSION = 1
+
+enum Opcode: u8 {
+    Text = 1,
+    Close = 8,
+    Ping = 9,
+}
 
 enum Decode {
     TooLarge,
@@ -383,6 +390,22 @@ actor Frames {
         let frame = <<body.len():u32be, kind:u8, body:bytes>>
         frame.to_hex()
     }
+
+    pub on encode_proto(hex_body: str) -> str {
+        let body = bytes::from_hex(hex_body) else { return "bad_hex" }
+        let frame = <<b"WG", VERSION:u8, Opcode::Text:Opcode, body.len():u16be, body:bytes>>
+        frame.to_hex()
+    }
+
+    pub on decode_proto(hex: str) -> str {
+        let frame = bytes::from_hex(hex) else { return "bad_hex" }
+        let <<b"WG", VERSION:u8, op:Opcode, len:u16be, _:bytes(len)>> = frame else { return "none" }
+        match op {
+            Opcode::Text => "text"
+            Opcode::Close => "close"
+            Opcode::Ping => "ping"
+        }
+    }
 }
 ''')
     artifact = parent / "byte-frames"
@@ -426,6 +449,15 @@ actor Frames {
         # Top-level const length:
         ("const_len", ["0102030405"], {"string": "01020304:05"}),
         ("const_len", ["010203"], {"string": "no_match"}),
+        # Protocol enum & const pattern:
+        ("encode_proto", ["41"], {"string": "57470101000141"}),
+        ("decode_proto", ["57470101000141"], {"string": "text"}),
+        ("decode_proto", ["574701080000"], {"string": "close"}),
+        ("decode_proto", ["574701090000"], {"string": "ping"}),
+        # Bad version, unknown opcode, and length mismatch all take else without faulting:
+        ("decode_proto", ["57470201000141"], {"string": "none"}),
+        ("decode_proto", ["574701ff000141"], {"string": "none"}),
+        ("decode_proto", ["57470101000241"], {"string": "none"}),
     ]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
     rpc_names = ",".join(dict.fromkeys(name for name, _, _ in cases))
