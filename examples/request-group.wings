@@ -1,0 +1,186 @@
+import "./standard/request_group" {
+  GroupLimits, GroupPhase, RequestGroup, SubmitResult, NextSlot, GroupEvent,
+  group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group
+}
+
+actor Worker {
+  pub on compute(slot: int, fail_all: bool) -> int {
+    if fail_all { fail("worker failed") }
+    slot + 10
+  }
+}
+
+pub actor RequestGroupCoordinator {
+  state worker: pid<Worker>? = null
+  state group: RequestGroup = new_group(group_limits(2, 4, 500ms))
+  state sum = 0
+  state stale_replies = 0
+  state rejected_submissions = 0
+
+  pub on submit(count: int, fail_all: bool) -> int {
+    match begin_all(group, count) {
+      SubmitResult::Admitted(next) => {
+        group = next
+        sum = 0
+        let target = worker ?? spawn Worker()
+        worker = target
+        self.send_after(group.limits.deadline, on_deadline(group.group_id))
+        while true {
+          let NextSlot::Ready(dispatched, slot) = next_slot(group) else { break }
+          group = dispatched
+          let _ = target.ask(
+            compute(slot, fail_all),
+            timeout: group.limits.deadline,
+            then: on_part(group.group_id, fail_all)
+          )
+        }
+        group.group_id
+      }
+      SubmitResult::RejectedBusy => {
+        rejected_submissions += 1
+        -1
+      }
+      SubmitResult::RejectedFull => {
+        rejected_submissions += 1
+        -2
+      }
+      SubmitResult::RejectedInvalid => {
+        rejected_submissions += 1
+        -3
+      }
+    }
+  }
+
+  on reply on_part(id: req, gid: int, fail_all: bool, response: Reply<int>) {
+    let ok = match response {
+      Reply::Ok(v) => {
+        if is_running(group) && gid == group.group_id {
+          sum += v
+        }
+        true
+      }
+      _ => false,
+    }
+    match on_reply(group, gid, ok) {
+      GroupEvent::Pending(next) => {
+        group = next
+        if let target = worker {
+          while true {
+            let NextSlot::Ready(dispatched, slot) = next_slot(group) else { break }
+            group = dispatched
+            let _ = target.ask(
+              compute(slot, fail_all),
+              timeout: group.limits.deadline,
+              then: on_part(group.group_id, fail_all)
+            )
+          }
+        }
+      }
+      GroupEvent::Completed(next) => {
+        group = next
+      }
+      GroupEvent::Failed(next) => {
+        group = next
+        worker = null
+      }
+      GroupEvent::Cancelled(next) => {
+        group = next
+      }
+      GroupEvent::Stale(next) => {
+        group = next
+        stale_replies += 1
+      }
+    }
+  }
+
+  on on_deadline(gid: int) {
+    match expire_group(group, gid) {
+      GroupEvent::Failed(next) => { group = next }
+      _ => {}
+    }
+  }
+
+  pub on cancel -> bool {
+    match cancel_group(group) {
+      GroupEvent::Cancelled(next) => {
+        group = next
+        true
+      }
+      _ => false,
+    }
+  }
+
+  pub on status -> [int] {
+    let phase = match group.phase {
+      GroupPhase::Idle => 0,
+      GroupPhase::Running => 1,
+      GroupPhase::Succeeded => 2,
+      GroupPhase::Failed => 3,
+      GroupPhase::Cancelled => 4,
+    }
+    [phase, group.group_id, sum, group.succeeded, group.failed, stale_replies, rejected_submissions]
+  }
+}
+
+test "bounded all enforces concurrency, pending cap, second submission rejection, all-fail, cancel race and stale replies" {
+  let limits = group_limits(2, 4, 500ms)
+  let g0 = new_group(limits)
+
+  // Pending cap rejects over-limit submission without entering Running.
+  let over = match begin_all(g0, 5) {
+    SubmitResult::RejectedFull => true,
+    _ => false,
+  }
+  if !over { return false }
+
+  // Admit 3 items with max_concurrency = 2.
+  let SubmitResult::Admitted(g1) = begin_all(g0, 3) else { return false }
+  // Second submission while running is rejected as busy.
+  let busy = match begin_all(g1, 1) {
+    SubmitResult::RejectedBusy => true,
+    _ => false,
+  }
+  if !busy { return false }
+
+  let NextSlot::Ready(g2, s0) = next_slot(g1) else { return false }
+  let NextSlot::Ready(g3, s1) = next_slot(g2) else { return false }
+  let cap_hit = match next_slot(g3) {
+    NextSlot::Empty => true,
+    _ => false,
+  }
+  if s0 != 0 || s1 != 1 || !cap_hit { return false }
+
+  let GroupEvent::Pending(g4) = on_reply(g3, g1.group_id, true) else { return false }
+  let NextSlot::Ready(g5, s2) = next_slot(g4) else { return false }
+  if s2 != 2 { return false }
+  let GroupEvent::Pending(g6) = on_reply(g5, g1.group_id, true) else { return false }
+  let GroupEvent::Completed(g7) = on_reply(g6, g1.group_id, true) else { return false }
+
+  // Cancel after completion loses the race (Stale) and preserves Succeeded.
+  let cancel_after_done = match cancel_group(g7) {
+    GroupEvent::Stale(_) => true,
+    _ => false,
+  }
+  if !cancel_after_done { return false }
+
+  // All-fail transitions to Failed and ignores remaining stale replies.
+  let SubmitResult::Admitted(f1) = begin_all(g7, 2) else { return false }
+  let NextSlot::Ready(f2, _) = next_slot(f1) else { return false }
+  let NextSlot::Ready(f3, _) = next_slot(f2) else { return false }
+  let GroupEvent::Failed(f4) = on_reply(f3, f1.group_id, false) else { return false }
+  let second_fail_stale = match on_reply(f4, f1.group_id, false) {
+    GroupEvent::Stale(_) => true,
+    _ => false,
+  }
+  if !second_fail_stale { return false }
+
+  // Cancel while running wins; late reply from cancelled group is Stale.
+  let SubmitResult::Admitted(c1) = begin_all(f4, 2) else { return false }
+  let NextSlot::Ready(c2, _) = next_slot(c1) else { return false }
+  let GroupEvent::Cancelled(c3) = cancel_group(c2) else { return false }
+  let late_stale = match on_reply(c3, c1.group_id, true) {
+    GroupEvent::Stale(_) => true,
+    _ => false,
+  }
+  late_stale
+}

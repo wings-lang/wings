@@ -12,6 +12,8 @@ order: 5
 
 `examples/request-scope.wings` 用两个 `req?` 跟踪一组子请求。`begin` 拒绝重叠的组，两个请求分别使用相同的超时间隔。任一失败就取消另一个；取消或结束后清空句柄，忽略 ID 不匹配的迟到回复。工作 Actor 独立存活。请求仍按调用点逐个准入：第二次提交被拒绝不会撤回第一次投递。该示例不提供原子批量提交或全局截止时间。
 
+需要可复用的有界 `all` 请求组（约束并发数、待处理上限与全组截止时间）时，可参见 `examples/standard/request_group.wings` 与 `examples/request-group.wings`。该库通过递增 `group_id` 区分提交被拒绝（`RejectedBusy` / `RejectedFull` / `RejectedInvalid`）与收到失败回复、处理取消与完成竞争，并将迟到回复标记为 `Stale`，全程不阻塞 Actor。由于 `req` 句柄不能存入列表或 Map，动态多路请求组在提前失败时无法主动逐个取消全部在途句柄，目前通过 `group_id` 过滤与 `send_after` 全组截止时间收敛；重试、退避与业务去重继续留在包内。
+
 ## 取消在途请求
 
 ```wings

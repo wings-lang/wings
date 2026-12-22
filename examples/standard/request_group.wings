@@ -1,0 +1,165 @@
+pub struct GroupLimits {
+  max_concurrency: int,
+  max_pending: int,
+  deadline: duration,
+}
+
+pub enum GroupPhase {
+  Idle,
+  Running,
+  Succeeded,
+  Failed,
+  Cancelled,
+}
+
+pub struct RequestGroup {
+  limits: GroupLimits,
+  group_id: int,
+  phase: GroupPhase,
+  total: int,
+  dispatched: int,
+  inflight: int,
+  succeeded: int,
+  failed: int,
+}
+
+pub enum SubmitResult {
+  Admitted(RequestGroup),
+  RejectedBusy,
+  RejectedFull,
+  RejectedInvalid,
+}
+
+pub enum NextSlot {
+  Ready(RequestGroup, int),
+  Empty,
+}
+
+pub enum GroupEvent {
+  Pending(RequestGroup),
+  Completed(RequestGroup),
+  Failed(RequestGroup),
+  Cancelled(RequestGroup),
+  Stale(RequestGroup),
+}
+
+pub fn group_limits(max_concurrency: int, max_pending: int, deadline: duration) -> GroupLimits {
+  if max_concurrency < 1 || max_pending < max_concurrency || deadline <= 0ms {
+    fail("invalid request group limits")
+  }
+  GroupLimits {
+    max_concurrency: max_concurrency,
+    max_pending: max_pending,
+    deadline: deadline,
+  }
+}
+
+pub fn new_group(limits: GroupLimits) -> RequestGroup {
+  RequestGroup {
+    limits: limits,
+    group_id: 0,
+    phase: GroupPhase::Idle,
+    total: 0,
+    dispatched: 0,
+    inflight: 0,
+    succeeded: 0,
+    failed: 0,
+  }
+}
+
+pub fn is_running(group: RequestGroup) -> bool {
+  match group.phase {
+    GroupPhase::Running => true,
+    _ => false,
+  }
+}
+
+pub fn begin_all(group: RequestGroup, count: int) -> SubmitResult {
+  if is_running(group) {
+    return SubmitResult::RejectedBusy
+  }
+  if count <= 0 {
+    return SubmitResult::RejectedInvalid
+  }
+  if count > group.limits.max_pending {
+    return SubmitResult::RejectedFull
+  }
+  SubmitResult::Admitted(RequestGroup {
+    limits: group.limits,
+    group_id: group.group_id + 1,
+    phase: GroupPhase::Running,
+    total: count,
+    dispatched: 0,
+    inflight: 0,
+    succeeded: 0,
+    failed: 0,
+  })
+}
+
+pub fn next_slot(group: RequestGroup) -> NextSlot {
+  if !is_running(group) {
+    return NextSlot::Empty
+  }
+  if group.inflight >= group.limits.max_concurrency || group.dispatched >= group.total {
+    return NextSlot::Empty
+  }
+  let slot = group.dispatched
+  let next = RequestGroup {
+    dispatched: group.dispatched + 1,
+    inflight: group.inflight + 1,
+    ..group
+  }
+  NextSlot::Ready(next, slot)
+}
+
+pub fn on_reply(group: RequestGroup, reply_group_id: int, ok: bool) -> GroupEvent {
+  if !is_running(group) || reply_group_id != group.group_id || group.inflight <= 0 {
+    return GroupEvent::Stale(group)
+  }
+  let remaining_inflight = group.inflight - 1
+  if !ok {
+    let next = RequestGroup {
+      phase: GroupPhase::Failed,
+      inflight: remaining_inflight,
+      failed: group.failed + 1,
+      ..group
+    }
+    return GroupEvent::Failed(next)
+  }
+  let next_ok = group.succeeded + 1
+  if next_ok >= group.total {
+    let next = RequestGroup {
+      phase: GroupPhase::Succeeded,
+      inflight: remaining_inflight,
+      succeeded: next_ok,
+      ..group
+    }
+    return GroupEvent::Completed(next)
+  }
+  let next = RequestGroup {
+    inflight: remaining_inflight,
+    succeeded: next_ok,
+    ..group
+  }
+  GroupEvent::Pending(next)
+}
+
+pub fn cancel_group(group: RequestGroup) -> GroupEvent {
+  if !is_running(group) {
+    return GroupEvent::Stale(group)
+  }
+  GroupEvent::Cancelled(RequestGroup {
+    phase: GroupPhase::Cancelled,
+    ..group
+  })
+}
+
+pub fn expire_group(group: RequestGroup, reply_group_id: int) -> GroupEvent {
+  if !is_running(group) || reply_group_id != group.group_id {
+    return GroupEvent::Stale(group)
+  }
+  GroupEvent::Failed(RequestGroup {
+    phase: GroupPhase::Failed,
+    ..group
+  })
+}
