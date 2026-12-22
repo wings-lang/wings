@@ -68,8 +68,8 @@ jobs:
   notify:
     needs: scalar-aot
     if: >-
-      !cancelled() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      (needs.scalar-aot.result == 'failure' || needs.scalar-aot.result == 'success')
+      always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.scalar-aot.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -86,7 +86,7 @@ jobs:
               ...repo, state: 'open', creator: 'github-actions[bot]', per_page: 100
             });
             const issue = issues.find(item => !item.pull_request && item.title === title);
-            const failed = process.env.RESULT === 'failure';
+            const failed = process.env.RESULT !== 'success';
             const url = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}/attempts/${process.env.GITHUB_RUN_ATTEMPT}`;
             const body = `${failed ? 'Failed' : 'Recovered'} at ${context.sha}. [Linux and macOS job logs](${url})`;
             if (issue) {

@@ -1794,8 +1794,8 @@ def main():
         print(result.stdout.strip())
         slicing_run = [RUNTIME, "run", "--trusted", slicing, "--heap-records", 16]
         requests = [message("at", index) for index in range(5)] + [
-            message("slice", 0, 5), message("slice", 1, 3), message("slice", 2, 2),
-            message("slice", 5, 0), message("boundary"), message("fill"), message("last"),
+            message("slice", 0, 5), message("slice", 1, 4), message("slice", 2, 4),
+            message("slice", 5, 5), message("boundary"), message("fill"), message("last"),
         ]
         result = command(slicing_run, "".join(json.dumps(request) + "\n" for request in requests))
         replies = [json.loads(line)["reply"] for line in result.stdout.splitlines()]
