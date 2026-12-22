@@ -151,7 +151,7 @@ impl State {
         slot.generation = next_gen;
         slot.creating = false;
         self.slot_pool.retire_slot(pid.slot as usize, next_gen);
-        let now = Instant::now();
+        let now = self.clock.now();
         self.requests.retire_actor(pid, now);
         let retired_timers = Vec::new();
         let retired_monitors = self
@@ -182,7 +182,7 @@ impl State {
     }
 
     pub(super) fn maintain(&mut self, identity: u64) -> WakeSignal {
-        let now = Instant::now();
+        let now = self.clock.now();
         if !self.requests.has_maintain_work(now) && !self.monitors.has_pending() {
             return WakeSignal::NONE;
         }

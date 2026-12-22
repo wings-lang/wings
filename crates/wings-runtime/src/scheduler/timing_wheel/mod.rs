@@ -31,7 +31,12 @@ pub(super) struct TimerHub {
 }
 
 impl TimerHub {
+    #[cfg(test)]
     pub(super) fn new(shard_count: usize) -> Result<Self, String> {
+        Self::with_epoch(shard_count, Instant::now())
+    }
+
+    pub(super) fn with_epoch(shard_count: usize, epoch: Instant) -> Result<Self, String> {
         let count = shard_count.max(1);
         let mut shards = Vec::new();
         shards
@@ -39,7 +44,7 @@ impl TimerHub {
             .map_err(|_| "scheduler timer shard allocation failed")?;
         for _ in 0..count {
             shards.push(TimerShard {
-                wheel: Mutex::new(TimerWheel::new()),
+                wheel: Mutex::new(TimerWheel::with_epoch(epoch)),
                 earliest_ns: AtomicU64::new(u64::MAX),
                 len: AtomicUsize::new(0),
             });
@@ -48,7 +53,7 @@ impl TimerHub {
             shards: shards.into_boxed_slice(),
             pending: AtomicUsize::new(0),
             next_seq: AtomicU64::new(0),
-            epoch: Instant::now(),
+            epoch,
         })
     }
 

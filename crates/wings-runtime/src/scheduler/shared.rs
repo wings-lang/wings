@@ -245,7 +245,9 @@ impl Shared {
                                 "invalid send_after parameters or timer capacity",
                             ));
                         }
-                        let Some(deadline) = Instant::now()
+                        let Some(deadline) = self
+                            .clock
+                            .now()
                             .checked_add(Duration::from_millis(effect.timeout_ms as u64))
                         else {
                             self.timers.release_slot();
@@ -328,7 +330,7 @@ impl Shared {
         drop(state);
         wake.fire(&self.run_queues.changed);
         if drain_timers_after {
-            self.drain_due_timers(Instant::now());
+            self.drain_due_timers(self.clock.now());
         }
         match result {
             Ok(value) => (wings_abi::STATUS_OK, value),
@@ -410,8 +412,10 @@ impl Shared {
         {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         }
-        let Some(deadline) =
-            Instant::now().checked_add(Duration::from_millis(effect.timeout_ms as u64))
+        let Some(deadline) = self
+            .clock
+            .now()
+            .checked_add(Duration::from_millis(effect.timeout_ms as u64))
         else {
             return (wings_abi::STATUS_SEND_REJECTED, 0);
         };
@@ -502,7 +506,7 @@ impl Shared {
         };
         let inserted_at_head = self.run_queues.publish_earlier_timer(deadline);
         if effect.timeout_ms == 0 {
-            self.drain_due_timers(Instant::now());
+            self.drain_due_timers(self.clock.now());
         } else if inserted_at_head && effect.timeout_ms < 50 {
             WakeSignal::ALL.fire(&self.run_queues.changed);
         }

@@ -17,6 +17,13 @@ The AOT smoke check requires Node.js 22 or later for the [Rooms and Agent gatewa
 - Successful local task evidence is keyed by relevant file contents, deletions, file modes, dependencies, runner scripts, lockfiles, tool versions, platform, Cargo configuration, and an environment digest. Failed/interrupted tasks are not cached; edits during execution make the run inconclusive. Cache files and reports live under ignored `target/incremental-validation/` and are local convenience evidence, not trusted release attestations.
 - Routine pull requests and pushes to `main` run the same scheduler on Linux with `--no-cache`. The `incremental` check replaces daily full native/MSRV/site jobs. Pages publishing remains separate. Full dual-platform, MSRV, doctest, and AOT verification is manual through `.github/workflows/release.yml` before publishing; BEAM comparisons are manual through `benchmark.yml`. Incremental success never means release or performance acceptance.
 
+## Virtual Time & Deterministic Testing
+
+`wings-runtime` supports test-mode logical clocks and bounded deterministic trace recording through `SchedulerConfig`:
+
+- Set `SchedulerConfig { virtual_time: true, .. }` to freeze timers (`send_after`), request deadlines (`ask` / `hostcall_async`), supervision restart windows, and `clock.monotonic_ms` at logical `0ms`. Advance logical time explicitly with `SchedulerHandle::advance_time(delta)` and synchronize idle actors with `SchedulerHandle::wait_quiescent(timeout)`. Calling `advance_time` outside `virtual_time` mode returns an error.
+- Set `SchedulerConfig { trace_capacity: N, .. }` (bounded up to `MAX_TRACE_EVENTS`) to record scheduling choices, timer firings, request timeouts, host inputs, and logical time steps. Compare runs via `DeterministicTrace::verify_replay(&other)`: incomplete (truncated) or divergent traces fail with `TraceReplayError` instead of passing silently.
+
 ## Pre-Release Verification Commands
 
 ```sh

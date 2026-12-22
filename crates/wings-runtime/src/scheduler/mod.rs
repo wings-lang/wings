@@ -1,5 +1,6 @@
 mod actor_slot;
 mod async_io;
+mod clock;
 mod effect_target;
 mod handle;
 mod handle_ops;
@@ -42,6 +43,8 @@ mod sup_tree;
 mod supervisor;
 mod timing_wheel;
 use timing_wheel::{ScheduledTimer, TimerEntry};
+mod trace;
+mod virtual_time;
 mod yields;
 
 #[cfg(test)]
@@ -64,6 +67,7 @@ pub use supervisor::{
     SchedulerChildId, SchedulerRestartStatus, SchedulerSupervisor, SchedulerSupervisorEvent,
     SchedulerTermination,
 };
+pub use trace::{DeterministicTrace, MAX_TRACE_EVENTS, TraceEvent, TraceReplayError};
 pub use yields::{SchedulerYieldSample, SchedulerYieldStatistics};
 #[cfg(test)]
 mod tests;
@@ -121,6 +125,11 @@ pub struct SchedulerConfig {
     /// Opt-in diagnostic tracing for selected external requests. Disabled by
     /// default and never used by the normal benchmark measurement path.
     pub request_trace: Option<crate::RequestTraceConfig>,
+    /// Test-mode virtual clock: timers, request deadlines, and supervision
+    /// windows advance only through `SchedulerHandle::advance_time`.
+    pub virtual_time: bool,
+    /// Bounded deterministic trace capacity (`0` disables recording).
+    pub trace_capacity: usize,
 }
 
 impl Default for SchedulerConfig {
@@ -148,6 +157,8 @@ impl SchedulerConfig {
             max_monitors: 1024,
             inbound_max_sockets: crate::async_driver::DEFAULT_INBOUND_MAX_SOCKETS,
             request_trace: None,
+            virtual_time: false,
+            trace_capacity: 0,
         }
     }
 }
@@ -163,6 +174,11 @@ pub struct SchedulerPid {
 impl SchedulerPid {
     pub(crate) fn slot_index(&self) -> usize {
         self.slot as usize
+    }
+
+    pub(crate) fn encode_capability(&self) -> i64 {
+        wings_abi::encode_capability(self.scheduler, self.slot, self.generation)
+            .expect("valid test pid capability")
     }
 }
 
@@ -214,6 +230,8 @@ pub struct Scheduler {
 
 pub(crate) struct Shared {
     state: Mutex<State>,
+    pub(crate) clock: Arc<clock::SchedulerClock>,
+    pub(crate) trace: Option<trace::TraceLog>,
     slot_pool: Arc<slot_pool::SlotPool>,
     run_queues: Arc<ready::RunQueues>,
     timers: timing_wheel::TimerHub,
@@ -259,6 +277,7 @@ pub(crate) struct State {
     recent_exits: [(i64, i64); 32],
     recent_exit_cursor: usize,
     run_queues: Arc<ready::RunQueues>,
+    clock: Arc<clock::SchedulerClock>,
 }
 
 impl Scheduler {
@@ -361,9 +380,11 @@ impl Scheduler {
                 )?);
             }
         }
-        let run_queues = ready::RunQueues::new(config.workers)?;
-        let timers = timing_wheel::TimerHub::new(config.workers)?;
-        let requests = requests::RequestHub::new(tenant, config.requests, config.workers)?;
+        let clock = Arc::new(clock::SchedulerClock::new(config.virtual_time));
+        let trace = (config.trace_capacity != 0).then(|| trace::TraceLog::new(config.trace_capacity));
+        let run_queues = ready::RunQueues::with_clock(config.workers, clock.clone())?;
+        let timers = timing_wheel::TimerHub::with_epoch(config.workers, clock.epoch())?;
+        let requests = requests::RequestHub::with_clock(tenant, config.requests, config.workers, clock.clone())?;
         let slot_pool = Arc::new(slot_pool::SlotPool::new(tenant, config.capacity)?);
         let replies = ReplyTable::new_with_trace(tenant, config.requests, config.request_trace)?;
         let queue_gauge = queue_gauge::QueueGauge::new();
@@ -373,6 +394,16 @@ impl Scheduler {
             gauge: queue_gauge.clone(),
             contention_observation: contention_observation.clone(),
         });
+        let host_capabilities = config
+            .drivers
+            .clock
+            .map_or_else(crate::HostCapabilityRegistry::new, |create| create());
+        if config.virtual_time && host_capabilities.contains("clock.monotonic_ms") {
+            let virtual_clock = clock.clone();
+            host_capabilities.register(Arc::new(crate::hostcall::VirtualMonotonicClock::new(
+                move || virtual_clock.elapsed_ms().min(i64::MAX as u64) as i64,
+            )));
+        }
         let shared = Arc::new(Shared {
             state: crate::native_sync::mutex(State {
                 closed: false,
@@ -392,7 +423,10 @@ impl Scheduler {
                 recent_exits: [(0, 0); 32],
                 recent_exit_cursor: 0,
                 run_queues: run_queues.clone(),
+                clock: clock.clone(),
             }),
+            clock,
+            trace,
             slot_pool,
             run_queues,
             timers,
@@ -424,10 +458,7 @@ impl Scheduler {
             mailbox_shared,
             latency: crate::latency::SchedulerLatency::default(),
             handler_latency: handler_latency::HandlerLatency::new(config.workers),
-            host_capabilities: config
-                .drivers
-                .clock
-                .map_or_else(crate::HostCapabilityRegistry::new, |create| create()),
+            host_capabilities,
             async_driver: crate::async_driver::AsyncDriver::configured(
                 crate::AsyncDriverConfig {
                     io_workers: config.io_workers,

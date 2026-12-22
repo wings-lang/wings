@@ -231,7 +231,7 @@ pub(super) struct RequestHub {
     ask_latency: crate::latency::Histogram,
     /// How long past its deadline a request was when the sweep timed it out.
     timeout_lag: crate::latency::Histogram,
-    epoch: Instant,
+    clock: Arc<super::clock::SchedulerClock>,
 }
 
 impl RequestHub {
@@ -251,10 +251,25 @@ impl RequestHub {
             + word_total * 3 * std::mem::size_of::<u64>()
     }
 
+    #[cfg(test)]
     pub(super) fn new(
         account: &ResourceAccount,
         capacity: usize,
         workers: usize,
+    ) -> Result<Arc<Self>, String> {
+        Self::with_clock(
+            account,
+            capacity,
+            workers,
+            Arc::new(super::clock::SchedulerClock::new(false)),
+        )
+    }
+
+    pub(super) fn with_clock(
+        account: &ResourceAccount,
+        capacity: usize,
+        workers: usize,
+        clock: Arc<super::clock::SchedulerClock>,
     ) -> Result<Arc<Self>, String> {
         let shard_count = workers.next_power_of_two().clamp(1, 16);
         let shard_mask = shard_count - 1;
@@ -283,7 +298,7 @@ impl RequestHub {
             delivered: std::array::from_fn(|_| AtomicU64::new(0)),
             ask_latency: crate::latency::Histogram::default(),
             timeout_lag: crate::latency::Histogram::default(),
-            epoch: Instant::now(),
+            clock,
         }))
     }
 
@@ -303,9 +318,14 @@ impl RequestHub {
     #[inline]
     pub(super) fn deadline_ns(&self, deadline: Instant) -> u64 {
         deadline
-            .saturating_duration_since(self.epoch)
+            .saturating_duration_since(self.clock.epoch())
             .as_nanos()
             .min(u64::MAX as u128 - 1) as u64
+    }
+
+    #[inline]
+    pub(super) fn now(&self) -> Instant {
+        self.clock.now()
     }
 
     #[inline]
@@ -364,7 +384,7 @@ impl RequestHub {
             min_ns = min_ns.min(shard.earliest_ns.load(Ordering::Acquire));
         }
         (min_ns != u64::MAX)
-            .then(|| self.epoch.checked_add(Duration::from_nanos(min_ns)))
+            .then(|| self.clock.epoch().checked_add(Duration::from_nanos(min_ns)))
             .flatten()
     }
 

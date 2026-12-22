@@ -116,6 +116,14 @@ pub(super) fn run_fast_claim(
             false
         };
 
+        if let Some(trace) = &shared.trace {
+            trace.record(super::TraceEvent::Schedule {
+                worker: index,
+                slot: pid.slot,
+                generation: pid.generation,
+                handler: message.handler_index() as u16,
+            });
+        }
         let step = if let Some(direct) = run_direct.then_some(cached_direct.as_ref()).flatten() {
             let handler = message.handler_index();
             let max_steps = message.max_steps;

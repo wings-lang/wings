@@ -1,5 +1,5 @@
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::super::*;
 use super::thread_request_hint;
@@ -310,7 +310,7 @@ impl Shared {
         {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         }
-        let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout_ms as u64))
+        let Some(deadline) = self.clock.now().checked_add(Duration::from_millis(timeout_ms as u64))
         else {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         };
@@ -464,7 +464,7 @@ impl Shared {
                     self.deliver_ready_completion(worker_index, item);
                     self.publish_next_deadline();
                 } else if timeout_ms == 0 {
-                    self.drain_due_requests(Instant::now());
+                    self.drain_due_requests(self.clock.now());
                     self.publish_next_deadline();
                 } else if self.run_queues.publish_earlier_timer(deadline) && timeout_ms < 50 {
                     self.run_queues.changed.wake_one_other(0);

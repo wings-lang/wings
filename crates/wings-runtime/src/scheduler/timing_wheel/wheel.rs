@@ -172,8 +172,12 @@ impl Default for TimerWheel {
 
 impl TimerWheel {
     pub(in crate::scheduler) fn new() -> Self {
+        Self::with_epoch(Instant::now())
+    }
+
+    pub(in crate::scheduler) fn with_epoch(epoch: Instant) -> Self {
         Self {
-            epoch: Instant::now(),
+            epoch,
             current_tick: 0,
             occupied: 0,
             nodes: Vec::new(),

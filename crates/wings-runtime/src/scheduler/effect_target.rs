@@ -43,7 +43,7 @@ impl Shared {
             )
         };
         let timeout = Duration::from_millis(effect.timeout_ms as u64);
-        match self.host_capabilities.call(
+        let response = match self.host_capabilities.call(
             &grant,
             &account,
             &cancellation,
@@ -57,7 +57,19 @@ impl Shared {
                 Err(wings_abi::STATUS_HEAP_EXHAUSTED)
             }
             Err(_) => Err(wings_abi::STATUS_HOSTCALL_REJECTED),
+        };
+        if let Some(trace) = &self.trace {
+            trace.record(TraceEvent::HostInput {
+                capability: capability.to_string(),
+                payload_len: payload.len(),
+                status: match &response {
+                    Ok(_) => wings_abi::STATUS_OK,
+                    Err(code) => *code,
+                },
+                at_ms: self.clock.elapsed_ms(),
+            });
         }
+        response
     }
 
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -107,9 +119,12 @@ impl Shared {
     }
 
     pub(super) fn next_park_timeout(&self, default: Duration) -> Duration {
+        if self.clock.is_virtual() {
+            return default;
+        }
         match self.earliest_deadline() {
             Some(deadline) => deadline
-                .saturating_duration_since(Instant::now())
+                .saturating_duration_since(self.clock.now())
                 .min(default),
             None => default,
         }
@@ -138,6 +153,7 @@ impl Shared {
                 continue;
             }
             let mut envelope = entry.0.envelope.take();
+            let handler_index = envelope.as_ref().map_or(0, Envelope::handler_index) as u16;
             let outcome = self.fast_slots.get(target.slot as usize).and_then(|slot| {
                 slot.with_mailbox(target.generation, self.fast_slot_contention(), |mailbox| {
                     let msg = envelope.take().expect("timer envelope");
@@ -154,9 +170,27 @@ impl Shared {
             });
             match outcome {
                 Some(Ok(Some(mailbox))) => {
+                    if let Some(trace) = &self.trace {
+                        trace.record(TraceEvent::TimerFired {
+                            slot: target.slot,
+                            generation: target.generation,
+                            handler: handler_index,
+                            at_ms: self.clock.elapsed_ms(),
+                        });
+                    }
                     self.run_queues.enqueue_fast_pushed(mailbox);
                 }
-                Some(Ok(None)) | Some(Err(None)) => {}
+                Some(Ok(None)) => {
+                    if let Some(trace) = &self.trace {
+                        trace.record(TraceEvent::TimerFired {
+                            slot: target.slot,
+                            generation: target.generation,
+                            handler: handler_index,
+                            at_ms: self.clock.elapsed_ms(),
+                        });
+                    }
+                }
+                Some(Err(None)) => {}
                 Some(Err(Some(returned))) => {
                     entry.0.envelope = Some(returned);
                     deferred.push(entry);

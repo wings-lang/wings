@@ -131,7 +131,7 @@ impl RequestHub {
         let mut item = None;
         if let Some(pending) = &mut slot.pending {
             if pending.outcome.is_none() {
-                pending.outcome = Some(if Instant::now() >= pending.deadline {
+                pending.outcome = Some(if self.now() >= pending.deadline {
                     pending.cancel_io();
                     RequestOutcome::TimedOut
                 } else {
@@ -260,7 +260,7 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok(None);
             }
-            pending.cancel();
+            pending.cancel(self.now());
             let item = if !pending.owner_retired {
                 pending.completion.take().map(|completion| {
                     pending.delivering = true;
@@ -311,7 +311,7 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok(());
             }
-            pending.cancel();
+            pending.cancel(self.now());
             inner.refresh_slot_bits_indexed(self, local_idx);
             self.sync_shard_counts(shard, &inner);
             return Ok(());
@@ -336,7 +336,7 @@ impl RequestHub {
         };
         if let Some(pending) = &mut slot.pending {
             if pending.outcome.is_none() {
-                pending.outcome = Some(if Instant::now() >= pending.deadline {
+                pending.outcome = Some(if self.now() >= pending.deadline {
                     RequestOutcome::TimedOut
                 } else {
                     outcome

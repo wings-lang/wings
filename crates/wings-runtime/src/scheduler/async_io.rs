@@ -116,7 +116,7 @@ impl Shared {
                 capability.to_string(),
             )));
         };
-        let Some(deadline) = Instant::now().checked_add(timeout) else {
+        let Some(deadline) = self.clock.now().checked_add(timeout) else {
             return Err(io_denied(crate::HostcallError::Timeout));
         };
         let io_cancel = if capability == crate::TCP_IO_CAPABILITY {

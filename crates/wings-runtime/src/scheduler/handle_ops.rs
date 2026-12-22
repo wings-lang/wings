@@ -413,7 +413,7 @@ impl SchedulerHandle {
 
     /// Exact backlog by walking every live mailbox. O(live actors): used only
     /// where a wrong answer would end a `drain()` early.
-    fn queued_count(&self) -> usize {
+    pub(super) fn queued_count(&self) -> usize {
         let live_actors = self.shared.slot_pool.live_count();
         if live_actors == 0 || self.shared.tenant.used().messages == 0 {
             0
