@@ -92,6 +92,8 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
                 "2",
                 "--http",
                 "127.0.0.1:0",
+                "--rpc",
+                "boot,status,dispatch",
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -173,6 +175,8 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
                 bundle_dir.to_str().unwrap(),
                 "--tcp",
                 "127.0.0.1:0",
+                "--rpc",
+                "boot,status,dispatch",
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -14,6 +14,6 @@ actor LocalProcesses {
     (if flag { me } else { child }).tell(add(7));
     count
   }
-  on add(value: int) { count = count + value }
+  pub on add(value: int) { count = count + value }
   on read -> int { count }
 }

@@ -8,7 +8,7 @@ actor Native {
 
   state result = 0
 
-  on start {
+  pub on start {
     native_async(numbers::power(2.0, 3.0), 5s, then: powered);
   }
 
@@ -25,5 +25,5 @@ actor Native {
     }
   }
 
-  on status -> int => result
+  pub on status -> int => result
 }

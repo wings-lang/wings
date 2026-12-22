@@ -65,12 +65,12 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     }
   }
 
-  on start(addr: str) {
+  pub on start(addr: str) {
     let raw = addr.bytes()
     let _ = hostcall_async("io.tcp.listen", command(1, raw.len()) + raw, 5s, then: bound)
   }
 
-  on start_with_timeout(addr: str, read_timeout_ms: int) {
+  pub on start_with_timeout(addr: str, read_timeout_ms: int) {
     cfg = ShardConfig { first_read_timeout_ms: read_timeout_ms, ..cfg }
     let raw = addr.bytes()
     let _ = hostcall_async("io.tcp.listen", command(1, raw.len()) + raw, 5s, then: bound)
@@ -246,7 +246,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     }
   }
 
-  on publish(data: bytes) {
+  pub on publish(data: bytes) {
     let chunk_len = data.len()
     if chunk_len != 0 && subscribers.len() != 0 {
       let seq = cfg.next_seq
@@ -372,13 +372,13 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     }
   }
 
-  on report {
+  pub on report {
     cfg.owner.tell(update(cfg.shard, subscribers.len(), cfg.pending_bytes, totals))
   }
 
   on reply closed(id: req, result: Reply<bytes>) {}
 
-  on stop_server {
+  pub on stop_server {
     if cfg.listener != 0 {
       let _ = hostcall_async("io.tcp.listen", command(8, cfg.listener), 5s, then: closed)
       cfg = ShardConfig { listener: 0, ..cfg }
@@ -392,7 +392,7 @@ actor HttpSseServer {
   state summaries: map<int, ShardStats> = #{}
   state seq = 0
 
-  on start_shards(count: int, addr: str) -> int {
+  pub on start_shards(count: int, addr: str) -> int {
     var index = 0
     while index < count {
       if !shards.contains(index) {
@@ -405,7 +405,7 @@ actor HttpSseServer {
     shards.len()
   }
 
-  on start_shards_with_timeout(count: int, addr: str, read_timeout_ms: int) -> int {
+  pub on start_shards_with_timeout(count: int, addr: str, read_timeout_ms: int) -> int {
     var index = 0
     while index < count {
       if !shards.contains(index) {
@@ -418,10 +418,10 @@ actor HttpSseServer {
     shards.len()
   }
 
-  on register_port(index: int, port: int) { ports[index] = port }
-  on shard_port(index: int) -> int { ports.get(index) ?? 0 }
+  pub on register_port(index: int, port: int) { ports[index] = port }
+  pub on shard_port(index: int) -> int { ports.get(index) ?? 0 }
 
-  on broadcast(msg: str) -> int {
+  pub on broadcast(msg: str) -> int {
     if shards.len() == 0 { return 0 }
     seq += 1
     let frame = f"id: {seq}\ndata: {msg}\n\n".bytes()
@@ -431,7 +431,7 @@ actor HttpSseServer {
     seq
   }
 
-  on update(index: int, subs: int, pending: int, totals: ShardStats) {
+  pub on update(index: int, subs: int, pending: int, totals: ShardStats) {
     summaries[index] = ShardStats {
       subs: subs,
       writes: totals.writes,
@@ -442,9 +442,9 @@ actor HttpSseServer {
     }
   }
 
-  on sync_shards { for (_, child) in shards { child.tell(report()) } }
+  pub on sync_shards { for (_, child) in shards { child.tell(report()) } }
 
-  on stats -> [int] {
+  pub on stats -> [int] {
     var subs = 0
     var writes = 0
     var disc = 0
@@ -462,5 +462,5 @@ actor HttpSseServer {
     [ports.len(), subs, writes, disc, bp, errors, pending, summaries.len(), seq]
   }
 
-  on stop_server { for (_, child) in shards { child.tell(stop_server()) } }
+  pub on stop_server { for (_, child) in shards { child.tell(stop_server()) } }
 }

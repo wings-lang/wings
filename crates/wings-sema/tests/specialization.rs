@@ -36,7 +36,7 @@ fn arguments_bind_once_to_concrete_function_parameters() {
 #[test]
 fn trailing_reply_patterns_are_exhaustive_and_use_the_target_signature() {
     let source = r#"
-actor Worker { on compute -> int => 42 }
+actor Worker { pub on compute -> int => 42 }
 actor Client {
   state result = 0
   on start(delta: int) {

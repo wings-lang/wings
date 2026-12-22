@@ -125,7 +125,18 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 TokenKind::Struct => structs.push(self.struct_decl()),
                 TokenKind::Enum => enums.push(self.enum_decl()),
                 TokenKind::State => states.push(self.state()),
-                TokenKind::On => handlers.push(self.handler()),
+                TokenKind::Pub => {
+                    let pub_span = self.bump();
+                    if self.at(TokenKind::On) {
+                        handlers.push(self.handler(true, Some(pub_span)));
+                    } else {
+                        self.error_at(
+                            "'pub' inside an actor is only allowed on 'on' handlers",
+                            pub_span,
+                        );
+                    }
+                }
+                TokenKind::On => handlers.push(self.handler(false, None)),
                 TokenKind::Fn => {
                     let function = self.function();
                     if functions.len() == 64 {
@@ -507,8 +518,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    fn handler(&mut self) -> Handler {
-        let start = self.bump().start;
+    fn handler(&mut self, is_pub: bool, pub_span: Option<Span>) -> Handler {
+        let on_span = self.bump();
+        let start = pub_span.map_or(on_span.start, |span| span.start);
         let modifier = if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Identifier) {
             match &self.text[self.current().span.start..self.current().span.end] {
                 crate::REPLY_MODIFIER => {
@@ -524,6 +536,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         } else {
             None
         };
+        if is_pub && matches!(modifier, Some(HandlerKind::Reply | HandlerKind::Down)) {
+            self.error_at(
+                "'pub' is not allowed on 'on reply' or 'on down' handlers",
+                pub_span.unwrap_or(on_span),
+            );
+        }
         let name = self.name();
         let parameters = self.parameter_list();
         let reply_type = if self.at(TokenKind::Arrow) {
@@ -540,32 +558,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let body = self.typed_body(reply_type.as_ref());
         let span = Span::new(start, body.span.end);
         Handler {
+            is_pub: is_pub && !matches!(kind, HandlerKind::Reply | HandlerKind::Down),
             kind,
             name,
             parameters,
             reply_type,
             body,
             span,
-        }
-    }
-
-    pub(super) fn test_case(&mut self) -> crate::ast::TestCase {
-        self.bump();
-        let span = self.expect(TokenKind::String, "expected a quoted test name");
-        let text = crate::string::decode(&self.text[span.start..span.end]).unwrap_or_default();
-        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
-            self.error_at(
-                "expected a nonempty single-line test name of up to 256 bytes",
-                span,
-            );
-        }
-        let outer = std::mem::take(&mut self.lifted);
-        let body = self.block();
-        let functions = std::mem::replace(&mut self.lifted, outer).functions;
-        crate::ast::TestCase {
-            name: Name { text, span },
-            body,
-            functions,
         }
     }
 

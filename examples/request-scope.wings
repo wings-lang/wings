@@ -1,5 +1,5 @@
 actor Part {
-  on compute(value: int, reject: bool) -> int {
+  pub on compute(value: int, reject: bool) -> int {
     if reject { fail("part failed") }
     value
   }
@@ -11,7 +11,7 @@ pub actor RequestScope {
   state right: req? = null
   state result = 0
 
-  on probe(reject: bool, stop: bool) -> bool {
+  pub on probe(reject: bool, stop: bool) -> bool {
     if left != null || right != null || result == -3 { return false }
     let target = worker ?? spawn Part()
     worker = target
@@ -28,7 +28,7 @@ pub actor RequestScope {
     true
   }
 
-  on begin(timeout: int, reject: bool, stop: bool) -> bool {
+  pub on begin(timeout: int, reject: bool, stop: bool) -> bool {
     if left != null || right != null || result == -3 || timeout <= 0 { return false }
     result = 0
     let target = worker ?? spawn Part()
@@ -67,7 +67,7 @@ pub actor RequestScope {
     }
   }
 
-  on cancel -> bool {
+  pub on cancel -> bool {
     if left == null && right == null { return false }
     if let first = left { first.cancel() }
     if let second = right { second.cancel() }
@@ -77,7 +77,7 @@ pub actor RequestScope {
     true
   }
 
-  on read -> int {
+  pub on read -> int {
     if left != null || right != null { return -3 }
     result
   }

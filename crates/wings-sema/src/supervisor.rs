@@ -252,6 +252,7 @@ impl Checker {
                     parameters: Vec::new(),
                     reply: Some(Box::new(reply_ty)),
                     kind: HandlerKind::Request,
+                    is_pub: true,
                 },
                 sup.span,
                 &mut child_names,

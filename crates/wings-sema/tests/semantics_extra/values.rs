@@ -305,7 +305,7 @@ fn structs_can_be_shared_at_top_level_or_local_to_actors() {
         r#"
         struct Shared { x: int }
         actor A {
-          on take(v: Shared) {}
+          pub on take(v: Shared) {}
         }
         actor B {
           struct Local { y: int }

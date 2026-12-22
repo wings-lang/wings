@@ -319,6 +319,7 @@ pub struct Function {
 #[derive(Clone, Debug)]
 pub struct Handler {
     pub name: String,
+    pub public: bool,
     pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub source_parameters: Option<Vec<ValueType>>,

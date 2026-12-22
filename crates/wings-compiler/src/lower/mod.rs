@@ -439,6 +439,7 @@ fn lower_actor(
 
         handlers.push(Handler {
             name: handler.name.text.clone(),
+            public: signature.is_pub,
             kind: schema::abi_handler_kind(signature.kind),
             parameters,
             source_parameters: (expanded && signature.kind != wings_sema::HandlerKind::Reply)

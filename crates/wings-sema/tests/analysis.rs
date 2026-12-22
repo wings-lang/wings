@@ -201,11 +201,11 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
         struct PeerInfo { id: int, peer: pid<Worker>? }
         actor Worker {
           state parent: pid? = null
-          on bind(p: pid) -> pid {
+          pub on bind(p: pid) -> pid {
             parent = p
             self
           }
-          on ping(n: int) {
+          pub on ping(n: int) {
             if parent != null {
               self.send_after(5, ping(n))
             }
@@ -375,6 +375,7 @@ fn naming_conventions_and_type_display_are_consistent() {
                 parameters: vec![],
                 reply: None,
                 kind: wings_sema::HandlerKind::Message,
+                is_pub: false,
             },
             "() (one-way)",
         ),
@@ -383,6 +384,7 @@ fn naming_conventions_and_type_display_are_consistent() {
                 parameters: vec![],
                 reply: Some(Box::new(Type::Unit)),
                 kind: wings_sema::HandlerKind::Request,
+                is_pub: false,
             },
             "() -> ()",
         ),
@@ -391,6 +393,7 @@ fn naming_conventions_and_type_display_are_consistent() {
                 parameters: vec![("by".into(), Type::Int), ("enabled".into(), Type::Bool)],
                 reply: Some(Box::new(Type::Int)),
                 kind: wings_sema::HandlerKind::Request,
+                is_pub: false,
             },
             "(by: int, enabled: bool) -> int",
         ),
@@ -403,6 +406,7 @@ fn naming_conventions_and_type_display_are_consistent() {
                 ],
                 reply: None,
                 kind: wings_sema::HandlerKind::Reply,
+                is_pub: false,
             },
             "(id: req, status: int, value: int) (reply)",
         ),
@@ -493,8 +497,8 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
           fn is_odd(n: int) -> bool => if n == 0 { false } else { is_even(n - 1) }
           fn fact(n: int) -> int => if n <= 1 { 1 } else { n * fact(n - 1) }
 
-          on fire(delta: int) {}
-          on evaluate(task: Task) -> Outcome => Outcome {
+          pub on fire(delta: int) {}
+          pub on evaluate(task: Task) -> Outcome => Outcome {
             id: task.id,
             score: if is_even(task.id) { fact(4) } else { task.label.len() },
           }
@@ -535,7 +539,7 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
         r#"
         actor W {
           struct Local { x: int }
-          on take(v: Local) {}
+          pub on take(v: Local) {}
         }
         actor M {
           struct Local { x: int, y: int }
@@ -547,5 +551,86 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
         "#,
         "T019",
         "shared top-level struct",
+    );
+}
+
+#[test]
+fn handler_visibility_enforces_private_by_default_and_pub_on() {
+    // Private handlers are callable on `self` via tell, ask, and send_after.
+    checked(
+        r#"
+        actor SelfOnly {
+          state n = 0
+          on bump(v: int) { n += v }
+          on read -> int => n
+          on reply done(id: req, res: Reply<int>) {}
+          pub on run {
+            self.tell(bump(1))
+            self.send_after(10ms, bump(2))
+            let _ = self.ask(read, timeout: 100ms, then: done)
+          }
+        }
+        "#,
+    );
+
+    // Calling private handlers on another pid (or non-`self` expression) is rejected.
+    assert_error(
+        r#"
+        actor W { on secret(x: int) {} }
+        actor M { on go { let w = spawn W(); w.tell(secret(1)) } }
+        "#,
+        "T018",
+        "is private; mark it 'pub on'",
+    );
+    assert_error(
+        r#"
+        actor W { on secret -> int => 1 }
+        actor M {
+          on reply done(id: req, r: Reply<int>) {}
+          on go { let w = spawn W(); let _ = w.ask(secret, timeout: 100ms, then: done) }
+        }
+        "#,
+        "T018",
+        "is private; mark it 'pub on'",
+    );
+    assert_error(
+        r#"
+        actor W { on secret {} }
+        actor M { on go { let w = spawn W(); w.send_after(10ms, secret) } }
+        "#,
+        "T018",
+        "is private; mark it 'pub on'",
+    );
+    // Even same-actor non-`self` receiver (or `let me = self`) is treated as external.
+    assert_error(
+        r#"
+        actor P {
+          on secret {}
+          on go { let c = spawn P(); c.tell(secret) }
+        }
+        "#,
+        "T018",
+        "is private; mark it 'pub on'",
+    );
+    assert_error(
+        r#"
+        actor P {
+          on secret {}
+          on go { let me = self; me.tell(secret) }
+        }
+        "#,
+        "T018",
+        "is private; mark it 'pub on'",
+    );
+    // `pub on reply` and `pub on down` are rejected at parse time.
+    assert_error(
+        "actor P { pub on reply done(id: req, r: Reply<int>) {} }",
+        "S003",
+        "'pub' is not allowed",
+    );
+    assert_error(
+        "actor P { pub on down gone(p: pid, r: ExitReason) {} }",
+        "S003",
+        "'pub' is not allowed",
     );
 }

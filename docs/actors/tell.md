@@ -18,4 +18,8 @@ actor Inbox {
 
 `on msg(args...) { ... }` (without `->`) accepts one-way messages.
 
+## Message visibility
+
+Handlers declared with `on` are private by default: only literal `self.tell(...)`, `self.ask(...)`, or `self.send_after(...)` may target them (even assigning `self` to a local variable or messaging another instance of the same actor requires `pub on`). Mark a handler `pub on` to allow other actors to message it. System handlers (`on reply`, `on down`) cannot be marked `pub`. Declaring `pub on` does not expose a handler over external RPC; see [HTTP and TCP](../applications/serve.md).
+
 Delivery follows FIFO order from one sender to one receiver. Enqueueing does not confirm execution. Use [ask](ask.md) if you need the result.

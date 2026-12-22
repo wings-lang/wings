@@ -18,6 +18,7 @@ macro_rules! serve_usage {
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
+            " [--rpc <handler,...>]",
             " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
@@ -28,7 +29,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 41;
+const MAX_ARGUMENTS: usize = 43;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -76,6 +77,7 @@ pub enum Command {
         messages: usize,
         requests: usize,
         entry_instances: usize,
+        rpc: Option<Box<str>>,
         http_route: Option<Box<str>>,
         route_messages: Option<usize>,
         listen: Option<Network>,
@@ -140,6 +142,7 @@ impl Startup {
             let mut messages = None;
             let mut requests = None;
             let mut entry_instances = None;
+            let mut rpc = None;
             let mut http_route = None;
             let mut http_local = None;
             let mut keyed = false;
@@ -237,6 +240,11 @@ impl Startup {
                             return Err("--http-partition must be first-int".into());
                         }
                         keyed = true;
+                    }
+                    b"--rpc" if is_serve && rpc.is_none() => {
+                        let spec = std::str::from_utf8(option[1])
+                            .map_err(|_| "--rpc requires a UTF-8 handler list")?;
+                        rpc = Some(Box::from(spec));
                     }
                     b"--http-route" if is_serve && http_route.is_none() => {
                         let spec = std::str::from_utf8(option[1])
@@ -367,6 +375,7 @@ impl Startup {
                     messages: messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
                     requests: requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
                     entry_instances,
+                    rpc,
                     http_route,
                     route_messages,
                     listen: listen.map(|endpoint| Network {

@@ -89,6 +89,7 @@ fn worker_module(name: &str) -> ScalarModule {
         init_source_parameters: None,
         handlers: vec![
             Handler {
+                public: true,
                 name: "read".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![],
@@ -98,6 +99,7 @@ fn worker_module(name: &str) -> ScalarModule {
                 completion: None,
             },
             Handler {
+                public: true,
                 name: "crash".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![],
@@ -247,6 +249,7 @@ fn make_supervisor(
     let mut specs = Vec::with_capacity(n);
     for (cname, _, _, query_entry, _) in &children {
         handlers.push(Handler {
+            public: true,
             name: (*cname).into(),
             kind: HandlerKind::Request,
             parameters: vec![],
@@ -260,6 +263,7 @@ fn make_supervisor(
     for (i, (cname, actor, restart, _, start_entry)) in children.into_iter().enumerate() {
         let start_handler = handlers.len() as u16;
         handlers.push(Handler {
+            public: false,
             name: format!("$sup_start_{i}"),
             kind: HandlerKind::Supervisor,
             parameters: vec![],
@@ -768,6 +772,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
         init_source_parameters: None,
         handlers: vec![
             Handler {
+                public: false,
                 name: "watch".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![("target".into(), ValueType::Pid)],
@@ -777,6 +782,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
                 completion: None,
             },
             Handler {
+                public: false,
                 name: "down".into(),
                 kind: HandlerKind::Down,
                 parameters: vec![
@@ -789,6 +795,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
                 completion: None,
             },
             Handler {
+                public: true,
                 name: "read".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![],

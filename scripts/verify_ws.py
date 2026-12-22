@@ -189,6 +189,7 @@ def verify_first_read_timeout_recovery(runtime_bin, artifact, rounds=3, read_tim
             "--requests", "512",
             "--inbound-max-sockets", "2",  # 1 listener + 1 connection
             "--host-io", "io.tcp.listen",
+            "--rpc", "start,start_shards,start_shards_with_timeout,shard_port,sync_shards,stats,stop_server",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -564,6 +565,7 @@ def main():
                 "--inbound-max-sockets", str(inbound_limit),
                 "--io-workers", str(args.io_workers),
                 "--host-io", "io.tcp.listen",
+                "--rpc", "start,start_shards,start_shards_with_timeout,shard_port,sync_shards,stats,stop_server",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

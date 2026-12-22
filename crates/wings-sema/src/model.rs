@@ -36,6 +36,7 @@ pub enum Type {
         parameters: Vec<(String, Type)>,
         reply: Option<Box<Type>>,
         kind: HandlerKind,
+        is_pub: bool,
     },
     Unknown,
 }
@@ -100,6 +101,7 @@ impl std::fmt::Display for Type {
                 parameters,
                 reply,
                 kind,
+                ..
             } => {
                 formatter.write_str("(")?;
                 for (index, (name, ty)) in parameters.iter().enumerate() {
@@ -216,6 +218,7 @@ pub struct HandlerSignature {
     pub parameters: Vec<(String, Type)>,
     pub reply: Option<Type>,
     pub kind: HandlerKind,
+    pub is_pub: bool,
 }
 
 /// A managed function's resolved signature.
@@ -299,6 +302,7 @@ pub struct Analysis {
     pub builtin_calls: HashMap<(SourceId, Span), &'static wings_stdlib::Builtin>,
     pub instance_types: HashMap<String, InstanceTypes>,
     pub http_route: Option<String>,
+    pub rpc: Option<Vec<String>>,
     pub sources: crate::ProgramSources,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,

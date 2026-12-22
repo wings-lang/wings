@@ -109,6 +109,7 @@ def start_wings(artifact_dir, port, workers, http_mode, cpu_actors, server_cpus=
         "--workers", str(workers),
         "--actors", str(max(256, cpu_actors + 32)),
         "--http-route", "workers:CpuWorker:cpu",
+        "--rpc", "init,inc,get",
         "--route-messages", "256",
         "--messages", "4096",
         "--requests", "4096",

@@ -3,7 +3,7 @@ actor NamedRecordReplyState {
   struct Payload { text: str, saved: Boxed }
   state data: Payload = Payload("saved", Boxed(7))
 
-  on current -> Payload { gc(); data }
+  pub on current -> Payload { gc(); data }
   on read -> int { data.text.len() + data.saved.value }
   on start -> int {
     let target = spawn NamedRecordReplyState()

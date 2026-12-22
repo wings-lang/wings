@@ -13,6 +13,72 @@ impl Checker {
         self.error("T019", "host capability must be a literal name (1..128 ASCII letters, digits, '.', '-' or '_')", capability.span);
     }
 
+    fn resolve_effect_target(
+        &mut self,
+        target: &Expr,
+        scope: &HashMap<String, usize>,
+        bare_msg: &str,
+    ) -> Option<String> {
+        match self.expression(target, scope) {
+            Type::Pid => {
+                self.error("T018", bare_msg, target.span);
+                None
+            }
+            Type::ActorPid(name) => Some(name),
+            Type::Unknown => None,
+            other => {
+                self.error("T005", format!("expected pid, found {other}"), target.span);
+                None
+            }
+        }
+    }
+
+    fn lookup_target_handler(
+        &mut self,
+        target_actor: &str,
+        name: &str,
+        span: Span,
+    ) -> Option<usize> {
+        self.actor_targets.insert(target_actor.to_owned());
+        self.target_actors
+            .insert((self.source_id(), span), target_actor.to_owned());
+        if target_actor == self.current_actor {
+            self.handlers.get(name).copied()
+        } else {
+            self.actor_handlers
+                .get(target_actor)
+                .and_then(|m| m.get(name))
+                .copied()
+        }
+    }
+
+    fn check_message_args(
+        &mut self,
+        target_actor: &str,
+        message: &Name,
+        parameters: &[(String, Type)],
+        arguments: &[Expr],
+        arg_types: &[Type],
+        expr_span: Span,
+    ) {
+        if arguments.len() != parameters.len() {
+            self.error(
+                "T013",
+                format!(
+                    "message '{}' expects {} argument(s), found {}",
+                    message.text,
+                    parameters.len(),
+                    arguments.len()
+                ),
+                expr_span,
+            );
+        }
+        for ((actual, (_, expected)), arg) in arg_types.iter().zip(parameters).zip(arguments) {
+            self.require(actual, expected, arg.span);
+            self.check_cross_actor_struct(target_actor, expected, arg.span);
+        }
+    }
+
     pub(super) fn check_effect_expr(
         &mut self,
         expression: &Expr,
@@ -31,42 +97,18 @@ impl Checker {
                         expression.span,
                     );
                 }
-                let target_ty = self.expression(target, scope);
-                let resolved_target = match &target_ty {
-                    Type::Pid => {
-                        // Bare `pid` carries no actor evidence: resolving the
-                        // handler against the current actor would silently
-                        // deliver the message with the wrong handler table.
-                        self.error(
-                            "T018",
-                            "cannot send to a bare 'pid'; annotate the target as 'pid<Actor>'",
-                            target.span,
-                        );
-                        None
-                    }
-                    Type::ActorPid(name) => Some(name.clone()),
-                    Type::Unknown => None,
-                    other => {
-                        self.error("T005", format!("expected pid, found {other}"), target.span);
-                        None
-                    }
-                };
+                let resolved_target = self.resolve_effect_target(
+                    target,
+                    scope,
+                    "cannot send to a bare 'pid'; annotate the target as 'pid<Actor>'",
+                );
                 let arg_types: Vec<Type> = arguments
                     .iter()
                     .map(|arg| self.expression(arg, scope))
                     .collect();
                 if let Some(target_actor) = resolved_target {
-                    self.actor_targets.insert(target_actor.clone());
-                    self.target_actors
-                        .insert((self.source_id(), expression.span), target_actor.clone());
-                    let msg_sym = if target_actor == self.current_actor {
-                        self.handlers.get(&message.text).copied()
-                    } else {
-                        self.actor_handlers
-                            .get(&target_actor)
-                            .and_then(|m| m.get(&message.text))
-                            .copied()
-                    };
+                    let msg_sym =
+                        self.lookup_target_handler(&target_actor, &message.text, expression.span);
                     if let Some(sym) = msg_sym {
                         self.references.push(Reference {
                             source: self.source_id(),
@@ -74,7 +116,10 @@ impl Checker {
                             symbol: sym,
                         });
                         if let Type::Message {
-                            parameters, kind, ..
+                            parameters,
+                            kind,
+                            is_pub,
+                            ..
                         } = self.symbols[sym].ty.clone()
                         {
                             match kind {
@@ -99,26 +144,27 @@ impl Checker {
                                         message.span,
                                     );
                                 }
-                                HandlerKind::Message => {}
+                                HandlerKind::Message => {
+                                    if !is_pub && !matches!(target.kind, ExprKind::SelfPid) {
+                                        self.error(
+                                            "T018",
+                                            format!(
+                                                "message handler '{}' is private; mark it 'pub on' to allow sending from outside 'self'",
+                                                message.text
+                                            ),
+                                            message.span,
+                                        );
+                                    }
+                                }
                             }
-                            if arguments.len() != parameters.len() {
-                                self.error(
-                                    "T013",
-                                    format!(
-                                        "message '{}' expects {} argument(s), found {}",
-                                        message.text,
-                                        parameters.len(),
-                                        arguments.len()
-                                    ),
-                                    expression.span,
-                                );
-                            }
-                            for ((actual, (_, expected)), arg) in
-                                arg_types.iter().zip(&parameters).zip(arguments)
-                            {
-                                self.require(actual, expected, arg.span);
-                                self.check_cross_actor_struct(&target_actor, expected, arg.span);
-                            }
+                            self.check_message_args(
+                                &target_actor,
+                                message,
+                                &parameters,
+                                arguments,
+                                &arg_types,
+                                expression.span,
+                            );
                         }
                     } else if !message.text.is_empty() {
                         self.error(
@@ -143,23 +189,11 @@ impl Checker {
                         expression.span,
                     );
                 }
-                let target_ty = self.expression(target, scope);
-                let resolved_target = match &target_ty {
-                    Type::Pid => {
-                        self.error(
-                            "T018",
-                            "cannot schedule a message to a bare 'pid'; annotate the target as 'pid<Actor>'",
-                            target.span,
-                        );
-                        None
-                    }
-                    Type::ActorPid(name) => Some(name.clone()),
-                    Type::Unknown => None,
-                    other => {
-                        self.error("T005", format!("expected pid, found {other}"), target.span);
-                        None
-                    }
-                };
+                let resolved_target = self.resolve_effect_target(
+                    target,
+                    scope,
+                    "cannot schedule a message to a bare 'pid'; annotate the target as 'pid<Actor>'",
+                );
                 let delay_ty = self.expression(delay, scope);
                 self.require(&delay_ty, &Type::Int, delay.span);
                 let arg_types: Vec<Type> = arguments
@@ -167,17 +201,8 @@ impl Checker {
                     .map(|arg| self.expression(arg, scope))
                     .collect();
                 if let Some(target_actor) = resolved_target {
-                    self.actor_targets.insert(target_actor.clone());
-                    self.target_actors
-                        .insert((self.source_id(), expression.span), target_actor.clone());
-                    let msg_sym = if target_actor == self.current_actor {
-                        self.handlers.get(&message.text).copied()
-                    } else {
-                        self.actor_handlers
-                            .get(&target_actor)
-                            .and_then(|m| m.get(&message.text))
-                            .copied()
-                    };
+                    let msg_sym =
+                        self.lookup_target_handler(&target_actor, &message.text, expression.span);
                     if let Some(sym) = msg_sym {
                         self.references.push(Reference {
                             source: self.source_id(),
@@ -185,7 +210,10 @@ impl Checker {
                             symbol: sym,
                         });
                         if let Type::Message {
-                            parameters, kind, ..
+                            parameters,
+                            kind,
+                            is_pub,
+                            ..
                         } = self.symbols[sym].ty.clone()
                         {
                             match kind {
@@ -210,26 +238,27 @@ impl Checker {
                                         message.span,
                                     );
                                 }
-                                HandlerKind::Message => {}
+                                HandlerKind::Message => {
+                                    if !is_pub && !matches!(target.kind, ExprKind::SelfPid) {
+                                        self.error(
+                                            "T018",
+                                            format!(
+                                                "message handler '{}' is private; mark it 'pub on' to allow scheduling from outside 'self'",
+                                                message.text
+                                            ),
+                                            message.span,
+                                        );
+                                    }
+                                }
                             }
-                            if arguments.len() != parameters.len() {
-                                self.error(
-                                    "T013",
-                                    format!(
-                                        "message '{}' expects {} argument(s), found {}",
-                                        message.text,
-                                        parameters.len(),
-                                        arguments.len()
-                                    ),
-                                    expression.span,
-                                );
-                            }
-                            for ((actual, (_, expected)), arg) in
-                                arg_types.iter().zip(&parameters).zip(arguments)
-                            {
-                                self.require(actual, expected, arg.span);
-                                self.check_cross_actor_struct(&target_actor, expected, arg.span);
-                            }
+                            self.check_message_args(
+                                &target_actor,
+                                message,
+                                &parameters,
+                                arguments,
+                                &arg_types,
+                                expression.span,
+                            );
                         }
                     } else if !message.text.is_empty() {
                         self.error(
@@ -304,23 +333,11 @@ impl Checker {
                         expression.span,
                     );
                 }
-                let target_ty = self.expression(target, scope);
-                let resolved_target = match &target_ty {
-                    Type::Pid => {
-                        self.error(
-                            "T018",
-                            "cannot send a request to a bare 'pid'; annotate the target as 'pid<Actor>'",
-                            target.span,
-                        );
-                        None
-                    }
-                    Type::ActorPid(name) => Some(name.clone()),
-                    Type::Unknown => None,
-                    other => {
-                        self.error("T005", format!("expected pid, found {other}"), target.span);
-                        None
-                    }
-                };
+                let resolved_target = self.resolve_effect_target(
+                    target,
+                    scope,
+                    "cannot send a request to a bare 'pid'; annotate the target as 'pid<Actor>'",
+                );
                 let timeout_ty = self.expression(timeout, scope);
                 self.require(&timeout_ty, &Type::Int, timeout.span);
                 let arg_types: Vec<Type> = arguments
@@ -334,17 +351,8 @@ impl Checker {
 
                 let mut target_reply: Option<Type> = None;
                 if let Some(target_actor) = resolved_target {
-                    self.actor_targets.insert(target_actor.clone());
-                    self.target_actors
-                        .insert((self.source_id(), expression.span), target_actor.clone());
-                    let msg_sym = if target_actor == self.current_actor {
-                        self.handlers.get(&message.text).copied()
-                    } else {
-                        self.actor_handlers
-                            .get(&target_actor)
-                            .and_then(|m| m.get(&message.text))
-                            .copied()
-                    };
+                    let msg_sym =
+                        self.lookup_target_handler(&target_actor, &message.text, expression.span);
                     if let Some(msg_sym) = msg_sym {
                         self.references.push(Reference {
                             source: self.source_id(),
@@ -355,6 +363,7 @@ impl Checker {
                             parameters,
                             reply,
                             kind,
+                            is_pub,
                         } = self.symbols[msg_sym].ty.clone()
                         {
                             if kind != HandlerKind::Request || reply.is_none() {
@@ -364,6 +373,16 @@ impl Checker {
                                     message.span,
                                 );
                             } else {
+                                if !is_pub && !matches!(target.kind, ExprKind::SelfPid) {
+                                    self.error(
+                                        "T018",
+                                        format!(
+                                            "request handler '{}' is private; mark it 'pub on' to allow calling from outside 'self'",
+                                            message.text
+                                        ),
+                                        message.span,
+                                    );
+                                }
                                 if let Some(ref rep_ty) = reply {
                                     self.check_cross_actor_struct(
                                         &target_actor,
@@ -373,24 +392,14 @@ impl Checker {
                                 }
                                 target_reply = reply.map(|b| *b);
                             }
-                            if arguments.len() != parameters.len() {
-                                self.error(
-                                    "T013",
-                                    format!(
-                                        "message '{}' expects {} argument(s), found {}",
-                                        message.text,
-                                        parameters.len(),
-                                        arguments.len()
-                                    ),
-                                    expression.span,
-                                );
-                            }
-                            for ((actual, (_, expected)), arg) in
-                                arg_types.iter().zip(&parameters).zip(arguments)
-                            {
-                                self.require(actual, expected, arg.span);
-                                self.check_cross_actor_struct(&target_actor, expected, arg.span);
-                            }
+                            self.check_message_args(
+                                &target_actor,
+                                message,
+                                &parameters,
+                                arguments,
+                                &arg_types,
+                                expression.span,
+                            );
                         }
                     } else if !message.text.is_empty() {
                         self.error(

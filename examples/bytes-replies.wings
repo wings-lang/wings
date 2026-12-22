@@ -1,7 +1,7 @@
 actor BytesReplies {
   state data = bytes::fill(0, 0)
 
-  on make(length: int) -> bytes {
+  pub on make(length: int) -> bytes {
     data = bytes::fill(length, 255)
     gc()
     data
@@ -9,7 +9,7 @@ actor BytesReplies {
   on echo(input: bytes) -> bytes { gc(); data = input; gc(); input }
   on current -> bytes { gc(); data }
   on candidate -> bytes { let old = data; data = bytes::fill(1, 77); gc(); old }
-  on fail -> bytes { data = bytes::fill(1, 99); let failed = 1 / 0; data }
+  pub on fail -> bytes { data = bytes::fill(1, 99); let failed = 1 / 0; data }
   on clear { data = bytes::fill(0, 0); gc() }
   on marker -> int { if data.len() == 0 { -1 } else { data.at(0) } }
 
@@ -47,7 +47,7 @@ actor BytesReplies {
   on completed_edges -> int { data.i64_at(16) }
   on completed -> int { if data.len() == 24 { data.i64_at(0) } else { 9 } }
 
-  on initial -> bytes { data }
+  pub on initial -> bytes { data }
   on start_import_fail -> int {
     let target = spawn BytesReplies()
     let pending = target.ask(initial, timeout: 60000, then: done)

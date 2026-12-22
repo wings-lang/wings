@@ -24,14 +24,14 @@ wings add math ../arithmetic
 
 ```wings
 import "@math" { twice }
-actor Main { on calculate(value: int) -> int => twice(value) }
+actor Main { pub on calculate(value: int) -> int => twice(value) }
 ```
 
 在 `service/` 中检查应用并发送消息：
 
 ```sh
 wings check
-echo '{"message":"calculate","args":[21]}' | wings run
+echo '{"message":"calculate","args":[21]}' | wings run -- --rpc calculate
 ```
 
 预期回复 `{"reply":42}`。库可单独检查，运行时需要应用入口。依赖规则见[模块与导入](../language/modules.md)。

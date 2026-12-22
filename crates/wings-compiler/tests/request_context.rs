@@ -35,7 +35,7 @@ fn compiles_on_down_req_state_and_reply_context() {
     let directory = TempArtifactDir::new();
     let source = r#"
     actor Worker {
-      on fetch(key: str) -> str => f"val:{key}"
+      pub on fetch(key: str) -> str => f"val:{key}"
     }
 
     actor Main {

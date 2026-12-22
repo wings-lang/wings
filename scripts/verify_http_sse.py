@@ -146,6 +146,7 @@ def verify_first_read_timeout_recovery(runtime_bin, artifact, rounds=3, read_tim
             "--requests", "512",
             "--inbound-max-sockets", "2",  # 1 listener + 1 connection
             "--host-io", "io.tcp.listen",
+            "--rpc", "start_shards,start_shards_with_timeout,shard_port,broadcast,sync_shards,stats,stop_server",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -207,6 +208,7 @@ def verify_slow_subscriber_isolation(runtime_bin, artifact, same_shard: bool):
             "--requests", "4096",
             "--inbound-max-sockets", "64",
             "--host-io", "io.tcp.listen",
+            "--rpc", "start_shards,start_shards_with_timeout,shard_port,broadcast,sync_shards,stats,stop_server",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -662,6 +664,7 @@ def main():
                 "--inbound-max-sockets", str(args.inbound_max_sockets),
                 "--io-workers", str(args.io_workers),
                 "--host-io", "io.tcp.listen",
+                "--rpc", "start_shards,start_shards_with_timeout,shard_port,broadcast,sync_shards,stats,stop_server",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -671,6 +674,10 @@ def main():
         try:
             ports = start_shards(proc, args.shards)
             port = ports[0]
+
+            # 0. Unexposed pub-on shard callback (`update`) must be rejected over external RPC.
+            denied = rpc(proc, "update", [0, 999, 0, {"subs": 0, "writes": 0, "disconnects": 0, "backpressure": 0, "errors": 0, "pending_bytes": 0}])
+            assert "error" in denied, f"expected unexposed pub on 'update' to be rejected, got {denied}"
 
             # 1. Real HTTP 200 + JSON header/body
             health = http_oneshot(port, "GET /health")

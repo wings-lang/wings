@@ -254,7 +254,7 @@ fn build_compiles_if_let_with_else_and_nullable_matches() {
       state v: int? = null
       state peer: pid<Opts>? = null
 
-      on ping {}
+      pub on ping {}
 
       on run -> int {
         let first = if let x = v {

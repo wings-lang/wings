@@ -1,7 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::cli::{args::Network, serve::HttpRoute};
+use crate::cli::{
+    args::Network,
+    serve::{HttpRoute, RpcAllowlist},
+};
 use crate::{
     AsyncHostCapability, HostCapabilityRegistry, LocalWorker, ResourceAccount, Resources,
     ScalarModule, SchedulerSupervisor,
@@ -17,6 +20,7 @@ type Listener = fn(
     usize,
     Resources,
     Option<usize>,
+    RpcAllowlist,
     Option<HttpRoute<'_>>,
     &mut SchedulerSupervisor,
     Option<&mut LocalWorker>,

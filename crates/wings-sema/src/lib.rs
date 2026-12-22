@@ -306,6 +306,7 @@ fn analyze_parsed_with_context(
                     .collect(),
                 reply: reply.as_ref().map(|(ty, _)| Box::new(ty.clone())),
                 kind: handler.kind,
+                is_pub: handler.is_pub,
             };
             let before = checker.symbols.len();
             checker.bind(
@@ -367,6 +368,7 @@ fn analyze_parsed_with_context(
                     .collect(),
                 reply: reply.clone(),
                 kind: handler.kind,
+                is_pub: handler.is_pub,
             })
             .collect();
         actor_tables.push(ActorTables {
@@ -473,6 +475,7 @@ fn analyze_parsed_with_context(
             .unwrap_or_else(|| ProgramSources::local(&parsed.program, SourceId(0))),
         target: None,
         http_route: None,
+        rpc: None,
         parsed,
         diagnostics: checker.diagnostics,
         symbols: checker.symbols,

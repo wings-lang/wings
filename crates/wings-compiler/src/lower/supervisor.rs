@@ -218,6 +218,7 @@ pub(super) fn lower_supervisor(
         opt_schemas = lowerer.opt_schemas;
         handlers.push(Handler {
             name: child.name.text.clone(),
+            public: true,
             kind: HandlerKind::Request,
             parameters: Vec::new(),
             source_parameters: None,
@@ -323,6 +324,7 @@ pub(super) fn lower_supervisor(
         let start_handler = handlers.len() as u16;
         handlers.push(Handler {
             name: format!("$sup_start_{child_idx}"),
+            public: false,
             kind: HandlerKind::Supervisor,
             parameters: Vec::new(),
             source_parameters: None,

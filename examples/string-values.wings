@@ -17,7 +17,7 @@ actor Text {
 
   on byte_length -> int { text.bytes().len() }
 
-  on store(value: str) { gc(); text = value; gc(); }
+  pub on store(value: str) { gc(); text = value; gc(); }
 
   on echo(value: str) -> bytes { gc(); text = value; value.bytes() }
 
@@ -46,7 +46,7 @@ actor Text {
     value.len()
   }
 
-  on count_text(value: str) -> int { gc(); text = value; value.len() }
+  pub on count_text(value: str) -> int { gc(); text = value; value.len() }
   on reply text_done(id: req, res: Reply<int>) {
     let n = match res {
       Reply::Ok(value) => value,

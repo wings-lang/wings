@@ -61,7 +61,7 @@ wings-runtime run --trusted target/counter-native < examples/counter.messages.js
 
 ```sh
 wings build-app examples/session-service.wings -o target/session-bundle
-wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080 --rpc boot,dispatch,status
 ```
 
 Keep the generated manifest and object files together. Rebuild from source after changing the compiler, runtime or target.

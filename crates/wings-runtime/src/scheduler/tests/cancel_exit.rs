@@ -110,6 +110,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
     }
 
     let h = |name: &str, kind, params: &[(&str, ValueType)], reply| Handler {
+        public: true,
         name: name.into(),
         kind,
         parameters: params.iter().map(|(n, t)| ((*n).into(), *t)).collect(),

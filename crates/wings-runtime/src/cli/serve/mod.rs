@@ -36,6 +36,7 @@ mod slab;
 use cli::args::ConnectionLimits;
 use http::write_http_response;
 use pool::{SHUTDOWN_REQUESTED, ShutdownSignalGuard};
+pub use rpc::RpcAllowlist;
 use rpc::{ErrorResponse, RouteError, RpcError, execute_rpc};
 
 const MAX_LINE_BYTES: usize = 64 << 10;
@@ -51,6 +52,7 @@ pub fn serve_stdio(
     cli_account: &ResourceAccount,
     entry_module: &ScalarModule,
     entry_pid: SchedulerPid,
+    allowlist: RpcAllowlist,
     handle: &SchedulerHandle,
     max_steps: u64,
 ) -> Result<(), String> {
@@ -58,7 +60,7 @@ pub fn serve_stdio(
     let (reader, writer) = stdio.streams();
     serve_stdio_stream(
         cli_account,
-        Some((entry_module, entry_pid)),
+        Some((entry_module, entry_pid, allowlist)),
         handle,
         max_steps,
         reader,
@@ -69,7 +71,7 @@ pub fn serve_stdio(
 #[allow(clippy::too_many_arguments)]
 fn serve_stdio_stream(
     cli_account: &ResourceAccount,
-    entry: Option<(&ScalarModule, SchedulerPid)>,
+    entry: Option<(&ScalarModule, SchedulerPid, RpcAllowlist)>,
     handle: &SchedulerHandle,
     max_steps: u64,
     reader: &mut impl BufRead,
@@ -105,11 +107,12 @@ fn serve_stdio_stream(
             .map_err(RpcError::BadRequest)
             .and_then(|(view, msg_name, args)| match entry {
                 None => Err(RpcError::UnknownHandler(msg_name.to_string())),
-                Some((entry_module, entry_pid)) => execute_rpc(
+                Some((entry_module, entry_pid, allowlist)) => execute_rpc(
                     cli_account,
                     &adapter,
                     entry_module,
                     entry_pid,
+                    allowlist,
                     handle,
                     max_steps,
                     view,

@@ -28,11 +28,11 @@ actor Worker {
     if n == 0 { false } else { is_even(n - 1) }
   }
 
-  on add_bonus(delta: int) {
+  pub on add_bonus(delta: int) {
     extra += delta
   }
 
-  on compute(job: Job) -> JobResult {
+  pub on compute(job: Job) -> JobResult {
     let val = fib(job.input) + extra
     JobResult {
       id: job.id,
@@ -47,7 +47,7 @@ actor Main {
   state total = 0
   state all_even = true
 
-  on dispatch(a: int, b: int) -> int {
+  pub on dispatch(a: int, b: int) -> int {
     let w1: pid<Worker> = spawn Worker()
     let w2 = spawn Worker()
     w1.tell(add_bonus(5))
@@ -67,6 +67,6 @@ actor Main {
     }
   }
 
-  on completed_count -> int => completed
-  on summary -> str => f"done={completed},sum={total},even={all_even}"
+  pub on completed_count -> int => completed
+  pub on summary -> str => f"done={completed},sum={total},even={all_even}"
 }

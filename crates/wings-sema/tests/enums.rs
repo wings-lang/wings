@@ -559,7 +559,7 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         r#"
         enum Shared { A(int), B }
         actor W {
-          on take(v: Shared) {}
+          pub on take(v: Shared) {}
         }
         actor P {
           on start {
@@ -574,7 +574,7 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         r#"
         actor W {
           enum Local { A(int) }
-          on take(v: Local) {}
+          pub on take(v: Local) {}
         }
         actor P {
           enum Local { A(int) }
@@ -590,7 +590,7 @@ fn cross_actor_message_enums_must_be_shared_or_shape_identical() {
         r#"
         actor W {
           enum Local { A(int) }
-          on take(v: Local) {}
+          pub on take(v: Local) {}
         }
         actor P {
           enum Local { A(int, int) }

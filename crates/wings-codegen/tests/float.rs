@@ -77,6 +77,7 @@ fn float_program() -> Program {
 fn handler(name: &str, reply: Option<ValueType>, function: Function) -> Handler {
     Handler {
         name: name.into(),
+        public: true,
         kind: if reply.is_some() {
             HandlerKind::Request
         } else {

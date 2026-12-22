@@ -59,6 +59,7 @@ pub fn build(program: &Program, directory: &Path) -> Result<(), String> {
 #[derive(Default)]
 pub struct BundleOptions<'app> {
     pub http_route: Option<&'app str>,
+    pub rpc: Option<&'app [String]>,
     pub start: Option<&'app str>,
     pub exports: &'app [(String, String)],
     pub pid_replies: Vec<(&'app str, &'app str, &'app str)>,
@@ -101,6 +102,7 @@ fn compile_app(
         .collect();
     let mut bundle = BundleManifest {
         http_route: None,
+        rpc: None,
         format: BUNDLE_FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
@@ -109,6 +111,9 @@ fn compile_app(
         pid_targets,
         actors: manifests,
     };
+    if let Some(rpc) = options.rpc {
+        bundle.rpc = Some(bundle.compile_rpc(rpc)?);
+    }
     if let Some(route) = options.http_route {
         bundle.http_route = Some(bundle.compile_route(route)?);
     }
@@ -614,6 +619,7 @@ mod frame_feedback_tests {
             },
             handlers: vec![Handler {
                 name: "Add".into(),
+                public: true,
                 kind: wings_abi::HandlerKind::Request,
                 parameters: vec![("delta".into(), ValueType::Int)],
                 reply: Some(ValueType::Int),

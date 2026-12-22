@@ -99,5 +99,5 @@ fn const_float_expressions_evaluate_at_compile_time() {
 #[test]
 fn float_messages_and_replies_are_supported() {
     checked("actor P { on set(x: float) {} on read -> float => 0.0 }");
-    checked("actor P { on f(pid: pid<P>) { pid.tell(set(1.5)) } on set(x: float) {} }");
+    checked("actor P { on f(pid: pid<P>) { pid.tell(set(1.5)) } pub on set(x: float) {} }");
 }

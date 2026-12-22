@@ -50,7 +50,7 @@ fn compiles_parameterized_spawn_and_cross_actor_generic_lists() {
       state items = initial_items
       state tag_list = tags
 
-      on summarize(extra: [str], maybe_nums: [int?], nested: [[str]]) -> [str] {
+      pub on summarize(extra: [str], maybe_nums: [int?], nested: [[str]]) -> [str] {
         var out: [str] = []
         for s in extra {
           out = [f"{label}:{s}", ..out]
@@ -77,7 +77,7 @@ fn compiles_parameterized_spawn_and_cross_actor_generic_lists() {
         out
       }
 
-      on ping_owner {
+      pub on ping_owner {
         parent.tell(child_ready(label))
       }
     }
@@ -100,7 +100,7 @@ fn compiles_parameterized_spawn_and_cross_actor_generic_lists() {
         )
       }
 
-      on child_ready(name: str) {
+      pub on child_ready(name: str) {
         ready_label = name
       }
 
@@ -220,11 +220,11 @@ fn compiles_cross_actor_float_messages_records_and_lists() {
 
     actor Sink {
       state total: float = 0.0
-      on push(p: Point) { total = total + p.x + p.y }
-      on weights(ws: [float]) {
+      pub on push(p: Point) { total = total + p.x + p.y }
+      pub on weights(ws: [float]) {
         for w in ws { total = total + w }
       }
-      on read -> float => total
+      pub on read -> float => total
     }
 
     actor Main {

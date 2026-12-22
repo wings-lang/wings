@@ -38,6 +38,8 @@ pub struct Manifest {
     pub start: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -90,6 +92,7 @@ impl Manifest {
             exports: BTreeMap::new(),
             start,
             http_route: None,
+            rpc: None,
             dependencies: BTreeMap::new(),
             requires: Vec::new(),
         }
@@ -164,6 +167,17 @@ impl Manifest {
                 || route.split([':', ',']).any(str::is_empty)
             {
                 return Err("http_route requires an app and lookup:Actor:handler,...".into());
+            }
+        }
+        if let Some(rpc) = &self.rpc {
+            if self.kind != PackageKind::App {
+                return Err("rpc requires an app package".into());
+            }
+            let mut seen_rpc = std::collections::BTreeSet::new();
+            for name in rpc {
+                if !wings_syntax::is_valid_identifier(name) || !seen_rpc.insert(name) {
+                    return Err(format!("invalid or duplicate rpc handler '{name}'"));
+                }
             }
         }
         for (alias, path) in &self.exports {

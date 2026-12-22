@@ -9,6 +9,6 @@ actor LocalProcessRoots {
     gc();
     (old.value + count.value) / if fail { 0 } else { 1 }
   }
-  on add(value: int) { count = Boxed(count.value + value) }
+  pub on add(value: int) { count = Boxed(count.value + value) }
   on read -> int { count.value }
 }

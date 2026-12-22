@@ -195,6 +195,7 @@ pub enum HandlerKind {
 
 #[derive(Clone, Debug)]
 pub struct Handler {
+    pub is_pub: bool,
     pub kind: HandlerKind,
     pub name: Name,
     pub parameters: Vec<Parameter>,

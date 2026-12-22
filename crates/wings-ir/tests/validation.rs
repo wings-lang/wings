@@ -54,6 +54,7 @@ fn valid_program() -> Program {
             reply: 1,
         },
         handlers: vec![Handler {
+            public: true,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],

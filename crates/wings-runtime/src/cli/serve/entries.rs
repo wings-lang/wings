@@ -21,6 +21,7 @@ impl EntrySlot {
 #[derive(Clone, Copy)]
 pub(super) struct ShardEntry<'app> {
     pub(super) module: &'app ScalarModule,
+    pub(super) allowlist: RpcAllowlist,
     pub(super) route: Option<&'app HttpRoute<'app>>,
     pub(super) keyed: bool,
     slots: &'app [EntrySlot],
@@ -78,6 +79,7 @@ pub fn serve_network<const HTTP: bool>(
     instances: usize,
     limits: Resources,
     heap: Option<usize>,
+    allowlist: RpcAllowlist,
     route: Option<HttpRoute<'_>>,
     supervisor: &mut SchedulerSupervisor,
     local: Option<&mut wings_runtime::LocalWorker>,
@@ -94,6 +96,7 @@ pub fn serve_network<const HTTP: bool>(
     }
     let entry = ShardEntry {
         module,
+        allowlist,
         route: route.as_ref(),
         keyed: network.keyed,
         slots,

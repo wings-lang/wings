@@ -18,10 +18,10 @@ actor AskLoad {
     child.tell(fence(self))
     sent
   }
-  on fence(owner: pid<AskLoad>) { owner.tell(drained) }
-  on drained { finished += 1 }
+  pub on fence(owner: pid<AskLoad>) { owner.tell(drained) }
+  pub on drained { finished += 1 }
   on fences -> int { finished }
-  on slow(work: int) -> int {
+  pub on slow(work: int) -> int {
     spun = 0;
     while spun < work { spun = spun + 1 };
     spun

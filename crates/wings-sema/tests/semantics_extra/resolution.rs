@@ -10,7 +10,7 @@ fn identically_shaped_local_structs_can_cross_actors() {
         r#"
         actor W {
           struct Local { x: int }
-          on take(v: Local) {}
+          pub on take(v: Local) {}
         }
         actor P {
           struct Local { x: int }
@@ -27,7 +27,7 @@ fn identically_shaped_local_structs_can_cross_actors() {
         actor W {
           struct Inner { x: int }
           struct Local { inner: Inner }
-          on take(v: Local) {}
+          pub on take(v: Local) {}
         }
         actor P {
           struct Inner { x: int, y: int }
@@ -219,7 +219,7 @@ fn actor_states_record_resolved_types_in_order() {
 #[test]
 fn target_actors_record_message_destinations() {
     let text = r#"
-        actor W { on ping {} }
+        actor W { pub on ping {} }
         actor P {
           on start {
             let w = spawn W()

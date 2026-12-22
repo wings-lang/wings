@@ -69,10 +69,10 @@ cargo run -p wings-runtime -- run --trusted target/counter-native < examples/cou
 cargo run -p wings-compiler -- build-app examples/session-service.wings -o target/session-bundle
 
 # 启动多 worker HTTP 服务（支持 POST /<handler> 与 GET /healthz）
-cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080 --rpc boot,dispatch,status
 
 # 或启动 TCP JSON Lines 服务
-cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000 --rpc boot,dispatch,status
 ```
 
 HTTP 和 TCP 监听器默认使用 `--max-connections 65536 --idle-timeout-secs 300`。所有网络分片共用[连接上限](docs/zh/applications/limits.md)，与在途请求表分开计数。
@@ -90,12 +90,12 @@ Wings 应用自行监听 TCP 时，需显式授予 `--host-io io.tcp.listen`。�
 ```sh
 cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example wings_runtime
 target/release/wings build-exe examples/counter.wings -o target/counter
-./target/counter < examples/counter.messages.jsonl
+./target/counter --rpc inc,get,add,reset < examples/counter.messages.jsonl
 ```
 
 部署到兼容主机时只需 `target/counter`。程序已内置运行时，默认读取 JSON Lines，也支持 `--tcp` 和 `--http`。多 Actor 工程示例和平台要求见[单文件构建](docs/zh/applications/build.md)。
 
-对于执行时间短的 HTTP 处理器，可试用 `target/counter --http 127.0.0.1:8080 --http-mode local`。每个 worker 同时轮询自己的套接字并调度 Actor，此模式默认启动一个 worker，可用 `--workers` 调整。默认仍采用[分离执行](docs/zh/applications/serve.md)。
+对于执行时间短的 HTTP 处理器，可试用 `target/counter --http 127.0.0.1:8080 --http-mode local --rpc inc,get`。每个 worker 同时轮询自己的套接字并调度 Actor，此模式默认启动一个 worker，可用 `--workers` 调整。默认仍采用[分离执行](docs/zh/applications/serve.md)。
 
 ### 4. 开发与验证命令
 

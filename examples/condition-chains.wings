@@ -1,7 +1,7 @@
 struct User { active: bool, score: int? }
 
 actor Conditions {
-  on lookup(id: int) -> int {
+  pub on lookup(id: int) -> int {
     let users = #{ 1: User { active: true, score: 8 }, 2: User { active: false, score: 0 }, 3: User { active: true, score: null } }
     let score = -1
     if let user = users[id] && user.active && let score = user.score && 16 / score > 1 {
@@ -11,7 +11,7 @@ actor Conditions {
     }
   }
 
-  on collect(items: [int]) -> int {
+  pub on collect(items: [int]) -> int {
     var rest = items
     var total = 0
     while let [head, ..tail] = rest && head >= 0 {
@@ -23,7 +23,7 @@ actor Conditions {
     total
   }
 
-  on repeat(items: [int]) -> int {
+  pub on repeat(items: [int]) -> int {
     var index = 0
     while let item = items[index] && item > 0 { index += 1 }
     index

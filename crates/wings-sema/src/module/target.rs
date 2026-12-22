@@ -60,6 +60,7 @@ impl LoaderState<'_> {
         analysis.actor_exports.sort();
         if matches!(target, Some(Target::App(_))) {
             analysis.http_route.clone_from(&self.project.http_route);
+            analysis.rpc.clone_from(&self.project.rpc);
         }
         Some(analysis)
     }

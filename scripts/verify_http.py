@@ -11,11 +11,13 @@ PROBE = aot.ROOT / "examples/ingress-probe.wings"
 
 
 @contextmanager
-def serve(runtime, bundle, slots, *options, route=None, workers=2):
+def serve(runtime, bundle, slots, *options, route=None, rpc=None, workers=2):
     command = [runtime] if bundle is None else [runtime, "serve", "--trusted", bundle]
     command.extend(["--http", "127.0.0.1:0", "--workers", str(workers), "--requests", str(slots), *options])
     if route:
         command.extend(["--http-route", route])
+    if rpc:
+        command.extend(["--rpc", rpc])
     with subprocess.Popen(command, cwd=aot.ROOT, start_new_session=True, preexec_fn=aot.limit_child,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
@@ -65,7 +67,7 @@ def wait_for(description, condition, timeout=4):
 
 
 def check_message_quota(runtime, artifact, option):
-    with serve(runtime, artifact, 8, option, "1", route="lookup:Probe:next") as address, \
+    with serve(runtime, artifact, 8, option, "1", route="lookup:Probe:next", rpc="occupy") as address, \
             closing(HTTPConnection(address, timeout=3)) as client:
         post(client, "/occupy", [])
         error = post(client, "/lookup/1/next", [], 503)
@@ -89,7 +91,7 @@ def check_reliability(compiler, runtime, parent):
     artifact = parent / "probe"
     aot.command([compiler, "build", PROBE, "-o", artifact])
     with serve(runtime, artifact, 8, "--entry-instances", "3", "--http-partition", "first-int", "--http-mode", "local",
-               workers=3) as address, closing(HTTPConnection(address, timeout=3)) as client, \
+               rpc="next,bump,reset", workers=3) as address, closing(HTTPConnection(address, timeout=3)) as client, \
             closing(HTTPConnection(address, timeout=3)) as peer:
         post(client, "/next", [], 400)
         for connection, key, expected in [(client, -1, 1), (peer, 2, 2), (client, -(2**63), 1),
@@ -102,12 +104,12 @@ def check_reliability(compiler, runtime, parent):
             raise AssertionError("restart affected the wrong partition")
     for option in ("--messages", "--route-messages"):
         check_message_quota(runtime, artifact, option)
-    with serve(runtime, artifact, 8, "--messages", "1", "--route-messages", "2", route="lookup:Probe:next") as address, \
+    with serve(runtime, artifact, 8, "--messages", "1", "--route-messages", "2", route="lookup:Probe:next", rpc="occupy") as address, \
             closing(HTTPConnection(address, timeout=3)) as client:
         post(client, "/occupy", [])
         if post(client, "/lookup/1/next", []) != 1:
             raise AssertionError("target quota should admit a call alongside the timer")
-    with serve(runtime, artifact, 8, "--entry-instances", "2", "--reactors", "2", workers=3) as address, \
+    with serve(runtime, artifact, 8, "--entry-instances", "2", "--reactors", "2", rpc="next,crash", workers=3) as address, \
             closing(HTTPConnection(address, timeout=3)) as client, \
             closing(HTTPConnection(address, timeout=3)) as peer:
         if get(client, "/readyz") != {"ready": True} or post(peer, "/next", []) != 1:

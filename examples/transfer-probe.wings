@@ -40,7 +40,7 @@ actor TransferProbe {
     targets.len()
   }
 
-  on link(sink: pid<TransferProbe>) { forward = sink }
+  pub on link(sink: pid<TransferProbe>) { forward = sink }
 
   on burst(kind: int) -> int {
     if kind == 6 {
@@ -81,22 +81,22 @@ actor TransferProbe {
     targets.len()
   }
 
-  on take_scalar(owner: pid<TransferProbe>, count: int) {
+  pub on take_scalar(owner: pid<TransferProbe>, count: int) {
     if let sink = forward { sink.tell(take_scalar(owner, count)) }
     else { owner.tell(ack(count)) }
   }
 
-  on take_bytes(owner: pid<TransferProbe>, data: bytes) {
+  pub on take_bytes(owner: pid<TransferProbe>, data: bytes) {
     if let sink = forward { sink.tell(take_bytes(owner, data)) }
     else { owner.tell(ack(data.len())) }
   }
 
-  on take_text(owner: pid<TransferProbe>, data: str) {
+  pub on take_text(owner: pid<TransferProbe>, data: str) {
     if let sink = forward { sink.tell(take_text(owner, data)) }
     else { owner.tell(ack(data.len())) }
   }
 
-  on take_list(owner: pid<TransferProbe>, data: [int]) {
+  pub on take_list(owner: pid<TransferProbe>, data: [int]) {
     if let sink = forward { sink.tell(take_list(owner, data)) }
     else {
       var count = 0
@@ -105,12 +105,12 @@ actor TransferProbe {
     }
   }
 
-  on take_json(owner: pid<TransferProbe>, data: json) {
+  pub on take_json(owner: pid<TransferProbe>, data: json) {
     if let sink = forward { sink.tell(take_json(owner, data)) }
     else { owner.tell(ack(data.render().len())) }
   }
 
-  on ack(size: int) { received += size }
+  pub on ack(size: int) { received += size }
   on total -> int { received }
 
   on clear -> int {

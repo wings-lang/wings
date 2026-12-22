@@ -61,7 +61,7 @@ wings-runtime run --trusted target/counter-native < examples/counter.messages.js
 
 ```sh
 wings build-app examples/session-service.wings -o target/session-bundle
-wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080 --rpc boot,dispatch,status
 ```
 
 清单和目标文件需一同部署。更换编译器、运行时或目标平台后，请从源码重新构建。
