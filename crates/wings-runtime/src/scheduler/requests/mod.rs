@@ -116,10 +116,10 @@ impl RequestShardInner {
         if should_index {
             if let Some(pending) = self.slots[local_idx].pending.as_ref() {
                 let desired_ns = hub.deadline_ns(pending.deadline);
-                if let Some((existing_ns, _)) = self.slots[local_idx].deadline_key {
-                    if existing_ns == desired_ns {
-                        return;
-                    }
+                if let Some((existing_ns, _)) = self.slots[local_idx].deadline_key
+                    && existing_ns == desired_ns
+                {
+                    return;
                 }
             }
             self.remove_deadline_entry(local_idx);
@@ -463,19 +463,20 @@ impl RequestHub {
         let mut ready = None;
         if let Some(pending) = &mut inner.slots[local_idx].pending {
             pending.delivering = false;
-            if pending.outcome.is_some() && !pending.owner_retired {
-                if let Some(completion) = pending.completion.take() {
-                    pending.delivering = true;
-                    ready = Some(ReadyDelivery {
-                        global_index,
-                        generation: slot_generation,
-                        owner: pending.owner,
-                        capability: pending.capability,
-                        created_ns: pending.created_ns,
-                        outcome: pending.outcome.clone().expect("completed staged outcome"),
-                        completion,
-                    });
-                }
+            if pending.outcome.is_some()
+                && !pending.owner_retired
+                && let Some(completion) = pending.completion.take()
+            {
+                pending.delivering = true;
+                ready = Some(ReadyDelivery {
+                    global_index,
+                    generation: slot_generation,
+                    owner: pending.owner,
+                    capability: pending.capability,
+                    created_ns: pending.created_ns,
+                    outcome: pending.outcome.clone().expect("completed staged outcome"),
+                    completion,
+                });
             }
         }
         inner.retire_local(self, local_idx);
@@ -488,10 +489,10 @@ impl RequestHub {
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
         let taken = inner.slots[local_idx].pending.take();
-        if let Some(ref p) = taken {
-            if p.completion.is_some() {
-                self.completions_pending.fetch_sub(1, Ordering::AcqRel);
-            }
+        if let Some(ref p) = taken
+            && p.completion.is_some()
+        {
+            self.completions_pending.fetch_sub(1, Ordering::AcqRel);
         }
         inner.refresh_slot_bits_indexed(self, local_idx);
         self.sync_shard_counts(shard, &inner);

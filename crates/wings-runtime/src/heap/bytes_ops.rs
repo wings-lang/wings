@@ -194,10 +194,10 @@ impl RecordHeap {
         let Some(buffer) = self.buffers.get_mut(buf_idx) else {
             return;
         };
-        if let ByteStorage::Owned(vec) = &mut buffer.storage {
-            if let Some(target) = vec.get_mut(offset..offset + width) {
-                target.copy_from_slice(&saved[..width]);
-            }
+        if let ByteStorage::Owned(vec) = &mut buffer.storage
+            && let Some(target) = vec.get_mut(offset..offset + width)
+        {
+            target.copy_from_slice(&saved[..width]);
         }
     }
 

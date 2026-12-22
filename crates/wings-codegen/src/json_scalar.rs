@@ -86,44 +86,41 @@ impl JsonScalars {
                 value: parent,
                 field: 1,
             } = instructions[source].operation
+                && let Operation::JsonGet { value, key, .. } = instructions[parent].operation
+                && local(source)
+                && uses[source] == [index]
+                && projected(parent, ValueType::JsonRef)
+                && uses[parent].iter().all(|&user| {
+                    user == source
+                        || matches!(
+                            instructions[user].operation,
+                            Operation::RecordField { field: 0, .. }
+                        )
+                })
             {
-                if let Operation::JsonGet { value, key, .. } = instructions[parent].operation {
-                    if local(source)
-                        && uses[source] == [index]
-                        && projected(parent, ValueType::JsonRef)
-                        && uses[parent].iter().all(|&user| {
-                            user == source
-                                || matches!(
-                                    instructions[user].operation,
-                                    Operation::RecordField { field: 0, .. }
-                                )
-                        })
-                    {
-                        result.actions.insert(
-                            parent,
-                            Action::Read {
-                                conversion,
-                                value,
-                                key: Some(key),
-                            },
-                        );
-                        action = Action::Converted(parent);
-                    }
-                }
+                result.actions.insert(
+                    parent,
+                    Action::Read {
+                        conversion,
+                        value,
+                        key: Some(key),
+                    },
+                );
+                action = Action::Converted(parent);
             }
             result.actions.insert(index, action);
         }
         for (index, item) in instructions.iter().enumerate() {
-            if let Operation::RecordField { value, field } = item.operation {
-                if result.actions.contains_key(&value) {
-                    result.actions.insert(
-                        index,
-                        Action::Field {
-                            record: value,
-                            field,
-                        },
-                    );
-                }
+            if let Operation::RecordField { value, field } = item.operation
+                && result.actions.contains_key(&value)
+            {
+                result.actions.insert(
+                    index,
+                    Action::Field {
+                        record: value,
+                        field,
+                    },
+                );
             }
         }
         result

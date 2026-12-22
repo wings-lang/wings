@@ -164,10 +164,11 @@ impl Parser<'_, '_> {
         if self.at(TokenKind::ColonColon) && self.next_is(TokenKind::Less) {
             self.bump();
             self.apply(&mut name, 0);
-        } else if name.text == "Result" && self.at(TokenKind::ColonColon) {
-            if let Some(result) = &self.result {
-                name.text.clone_from(&result.text);
-            }
+        } else if name.text == "Result"
+            && self.at(TokenKind::ColonColon)
+            && let Some(result) = &self.result
+        {
+            name.text.clone_from(&result.text);
         }
         name
     }
@@ -189,10 +190,11 @@ impl Parser<'_, '_> {
         };
         namespace.text = "Result".into();
         method.text = "$decode".into();
-        if !self.generic.collecting && self.diagnostics.is_empty() {
-            if let Err(error) = self.generic.register(namespace, vec![target, error]) {
-                self.diagnostics.push(error);
-            }
+        if !self.generic.collecting
+            && self.diagnostics.is_empty()
+            && let Err(error) = self.generic.register(namespace, vec![target, error])
+        {
+            self.diagnostics.push(error);
         }
     }
 
@@ -335,14 +337,14 @@ impl Generics {
             };
             budget = remaining;
             for ((_, bound), arg) in template.parameters.iter().zip(&args) {
-                if let Some(bound) = bound {
-                    if !self.satisfies(program, arg, bound) {
-                        diagnostics.push(Diagnostic::error(
-                            "S001",
-                            format!("type does not satisfy protocol '{}'", bound.text),
-                            arg.span,
-                        ));
-                    }
+                if let Some(bound) = bound
+                    && !self.satisfies(program, arg, bound)
+                {
+                    diagnostics.push(Diagnostic::error(
+                        "S001",
+                        format!("type does not satisfy protocol '{}'", bound.text),
+                        arg.span,
+                    ));
                 }
             }
             let start = program.functions.len();

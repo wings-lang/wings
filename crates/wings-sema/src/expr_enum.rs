@@ -257,17 +257,17 @@ impl Checker {
                 } else if name.text == "bytes" {
                     Type::Bytes
                 } else if let Some(width) = wings_syntax::ast::ByteIntWidth::from_name(&name.text) {
-                    if let Some(const_val) = self.eval_pack_int_const(value_expr, scope) {
-                        if !width.contains_i64(const_val) {
-                            self.error(
-                                "T023",
-                                format!(
-                                    "integer value {const_val} is out of range for {}",
-                                    width.name()
-                                ),
-                                location,
-                            );
-                        }
+                    if let Some(const_val) = self.eval_pack_int_const(value_expr, scope)
+                        && !width.contains_i64(const_val)
+                    {
+                        self.error(
+                            "T023",
+                            format!(
+                                "integer value {const_val} is out of range for {}",
+                                width.name()
+                            ),
+                            location,
+                        );
                     }
                     Type::Int
                 } else if let Some(entry) = self

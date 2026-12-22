@@ -320,12 +320,11 @@ impl StackPool {
             };
             if status != 0 {
                 let error = std::io::Error::last_os_error();
-                if let Some(mut ticket) = charge.take() {
-                    if let Some(accounting) = self.inner.accounting.as_ref() {
-                        if ticket.transfer(&accounting.tenant).is_ok() {
-                            state.charges[index] = Some(ticket);
-                        }
-                    }
+                if let Some(mut ticket) = charge.take()
+                    && let Some(accounting) = self.inner.accounting.as_ref()
+                    && ticket.transfer(&accounting.tenant).is_ok()
+                {
+                    state.charges[index] = Some(ticket);
                 }
                 state.free.push(index);
                 return Err(format!("activate stack slot: {error}"));
@@ -410,13 +409,12 @@ impl Drop for PooledStack {
         }
         let mut state = lock_unpoisoned(&self.pool.state);
         let mut slot_reusable = self.pool.accounting.is_none();
-        if let Some(mut charge) = self.charge.take() {
-            if let Some(accounting) = self.pool.accounting.as_ref() {
-                if charge.transfer(&accounting.tenant).is_ok() {
-                    state.charges[self.index] = Some(charge);
-                    slot_reusable = true;
-                }
-            }
+        if let Some(mut charge) = self.charge.take()
+            && let Some(accounting) = self.pool.accounting.as_ref()
+            && charge.transfer(&accounting.tenant).is_ok()
+        {
+            state.charges[self.index] = Some(charge);
+            slot_reusable = true;
         }
         state.active = state.active.saturating_sub(1);
         if !slot_reusable {

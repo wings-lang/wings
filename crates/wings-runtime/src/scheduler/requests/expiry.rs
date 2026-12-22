@@ -47,30 +47,29 @@ impl RequestHub {
                     break;
                 };
                 let slot_generation = inner.slots[local_idx].generation;
-                if let Some(pending) = &mut inner.slots[local_idx].pending {
-                    if pending.outcome.is_none()
-                        && pending.completion.is_some()
-                        && !pending.delivering
-                        && !pending.owner_retired
-                        && now >= pending.deadline
-                    {
-                        pending.cancel_io();
-                        pending.outcome = Some(RequestOutcome::TimedOut);
-                        self.record_timeout_lag(now.saturating_duration_since(pending.deadline));
-                        let completion = pending.completion.take().expect("armed completion");
-                        pending.delivering = true;
-                        out[count] = Some(ReadyDelivery {
-                            global_index: self.join_index(shard_idx, local_idx),
-                            generation: slot_generation,
-                            owner: pending.owner,
-                            capability: pending.capability,
-                            created_ns: pending.created_ns,
-                            outcome: RequestOutcome::TimedOut,
-                            completion,
-                        });
-                        count += 1;
-                        inner.refresh_slot_bits_indexed(self, local_idx);
-                    }
+                if let Some(pending) = &mut inner.slots[local_idx].pending
+                    && pending.outcome.is_none()
+                    && pending.completion.is_some()
+                    && !pending.delivering
+                    && !pending.owner_retired
+                    && now >= pending.deadline
+                {
+                    pending.cancel_io();
+                    pending.outcome = Some(RequestOutcome::TimedOut);
+                    self.record_timeout_lag(now.saturating_duration_since(pending.deadline));
+                    let completion = pending.completion.take().expect("armed completion");
+                    pending.delivering = true;
+                    out[count] = Some(ReadyDelivery {
+                        global_index: self.join_index(shard_idx, local_idx),
+                        generation: slot_generation,
+                        owner: pending.owner,
+                        capability: pending.capability,
+                        created_ns: pending.created_ns,
+                        outcome: RequestOutcome::TimedOut,
+                        completion,
+                    });
+                    count += 1;
+                    inner.refresh_slot_bits_indexed(self, local_idx);
                 }
             }
             // Stale entries may have been lazily dropped even when nothing

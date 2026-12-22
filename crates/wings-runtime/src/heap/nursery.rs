@@ -157,17 +157,17 @@ impl RecordHeap {
             }
         }
         let before = usize::from(self.allocated);
-        if recycled.is_none() && recycle_len != 0 {
-            if let Some(spares) = self.spare_buffers.as_deref_mut() {
-                if let Some(pos) = spares.iter().position(|spare| {
-                    spare.is_owned_with_capacity(recycle_len)
-                        && u64::from(spare.charged_bytes) == recycle_len as u64
-                }) {
-                    let mut spare = spares.swap_remove(pos);
-                    spare.clear_if_owned();
-                    *recycled = Some(spare.into_byte_buffer(self.identity, &self.account));
-                }
-            }
+        if recycled.is_none()
+            && recycle_len != 0
+            && let Some(spares) = self.spare_buffers.as_deref_mut()
+            && let Some(pos) = spares.iter().position(|spare| {
+                spare.is_owned_with_capacity(recycle_len)
+                    && u64::from(spare.charged_bytes) == recycle_len as u64
+            })
+        {
+            let mut spare = spares.swap_remove(pos);
+            spare.clear_if_owned();
+            *recycled = Some(spare.into_byte_buffer(self.identity, &self.account));
         }
         // Secure the worklist before draining spare buffers, for the same
         // reason as the major collection: the worklist is a native allocation
@@ -312,12 +312,12 @@ impl RecordHeap {
                             reclaimed_bytes += buf_bytes;
                         }
                     }
-                } else if let Some(map_idx) = extra.map_index() {
-                    if let Some(stored) = self.maps.remove(map_idx) {
-                        let freed = release_map_nodes(stored.root);
-                        self.map_bytes -= freed as u32;
-                        reclaimed_bytes += freed;
-                    }
+                } else if let Some(map_idx) = extra.map_index()
+                    && let Some(stored) = self.maps.remove(map_idx)
+                {
+                    let freed = release_map_nodes(stored.root);
+                    self.map_bytes -= freed as u32;
+                    reclaimed_bytes += freed;
                 }
                 slot.occupied = false;
                 slot.unique = 0;

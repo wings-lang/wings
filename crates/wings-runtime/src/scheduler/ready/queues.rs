@@ -407,12 +407,11 @@ impl RunQueues {
         while mask != 0 {
             let other = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if let Some(queue) = self.queues.get(other) {
-                if queue.is_urgent()
-                    || queue.ordinary_len(Ordering::Relaxed) >= queue.steal_threshold
-                {
-                    return true;
-                }
+            if let Some(queue) = self.queues.get(other)
+                && (queue.is_urgent()
+                    || queue.ordinary_len(Ordering::Relaxed) >= queue.steal_threshold)
+            {
+                return true;
             }
         }
         false

@@ -380,34 +380,33 @@ impl OverflowStorage {
         }
         if live == 1 && max_spare == 0 {
             for slot in slots.iter_mut() {
-                if slot.occupied {
-                    if let Some(old_idx) = slot.extra.overflow_index() {
-                        let overflow_fields = schemas[usize::from(slot.layout)]
-                            .count
-                            .saturating_sub(INLINE_RECORD_FIELDS);
-                        let data = *pool.get(old_idx);
-                        if overflow_fields <= SMALL_OVERFLOW_COUNT {
-                            if let Ok(entry) = try_box([data[0], data[1]]) {
-                                let refund =
-                                    pool.charged_bytes().saturating_sub(SMALL_OVERFLOW_BYTES);
-                                slot.extra = SlotExtraHandle::overflow(0);
-                                self.set_one_small(entry);
-                                if refund > 0 {
-                                    account.refund_bytes(refund);
-                                }
-                                return;
-                            }
-                        } else if let Ok(entry) = try_box(data) {
-                            let refund = pool.charged_bytes().saturating_sub(OVERFLOW_FIELD_BYTES);
+                if slot.occupied
+                    && let Some(old_idx) = slot.extra.overflow_index()
+                {
+                    let overflow_fields = schemas[usize::from(slot.layout)]
+                        .count
+                        .saturating_sub(INLINE_RECORD_FIELDS);
+                    let data = *pool.get(old_idx);
+                    if overflow_fields <= SMALL_OVERFLOW_COUNT {
+                        if let Ok(entry) = try_box([data[0], data[1]]) {
+                            let refund = pool.charged_bytes().saturating_sub(SMALL_OVERFLOW_BYTES);
                             slot.extra = SlotExtraHandle::overflow(0);
-                            self.set_one_full(entry);
+                            self.set_one_small(entry);
                             if refund > 0 {
                                 account.refund_bytes(refund);
                             }
                             return;
                         }
-                        break;
+                    } else if let Ok(entry) = try_box(data) {
+                        let refund = pool.charged_bytes().saturating_sub(OVERFLOW_FIELD_BYTES);
+                        slot.extra = SlotExtraHandle::overflow(0);
+                        self.set_one_full(entry);
+                        if refund > 0 {
+                            account.refund_bytes(refund);
+                        }
+                        return;
                     }
+                    break;
                 }
             }
         }
@@ -526,12 +525,12 @@ impl OverflowPool {
         };
         let mut next_idx = 0u32;
         for slot in slots.iter_mut() {
-            if slot.occupied {
-                if let Some(old_idx) = slot.extra.overflow_index() {
-                    new_entries[next_idx as usize] = self.entries[old_idx as usize];
-                    slot.extra = SlotExtraHandle::overflow(next_idx);
-                    next_idx += 1;
-                }
+            if slot.occupied
+                && let Some(old_idx) = slot.extra.overflow_index()
+            {
+                new_entries[next_idx as usize] = self.entries[old_idx as usize];
+                slot.extra = SlotExtraHandle::overflow(next_idx);
+                next_idx += 1;
             }
         }
         debug_assert_eq!(next_idx as usize, live);

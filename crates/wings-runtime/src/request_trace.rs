@@ -189,7 +189,7 @@ impl RequestTrace {
         if self.config.target_count != 0 {
             return self.config.targets().contains(&label);
         }
-        self.config.sample_stride > 0 && label % self.config.sample_stride == 0
+        self.config.sample_stride > 0 && label.is_multiple_of(self.config.sample_stride)
     }
 
     pub(crate) fn select(&self, label: u64, slot: usize, generation: u32) {

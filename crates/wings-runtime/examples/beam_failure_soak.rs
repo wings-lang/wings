@@ -99,12 +99,14 @@ fn quiescent(
                 "{error}: quiescent used={used:?} tenant={tenant_used:?} cold={cold:?} tenant_cold={tenant_cold:?} slot_bytes={slot_bytes}"
             ));
         }
-        if used.processes == 0 && used.messages == 0 && used.requests == 0 {
-            if let Some(retained) = used.bytes.checked_sub(cold.bytes) {
-                let cached_stack_bytes = slot_bytes + wings_runtime::INVOCATION_OVERHEAD;
-                if retained % cached_stack_bytes == 0 && retained / cached_stack_bytes <= 4 {
-                    return Ok((used, retained / cached_stack_bytes));
-                }
+        if used.processes == 0
+            && used.messages == 0
+            && used.requests == 0
+            && let Some(retained) = used.bytes.checked_sub(cold.bytes)
+        {
+            let cached_stack_bytes = slot_bytes + wings_runtime::INVOCATION_OVERHEAD;
+            if retained % cached_stack_bytes == 0 && retained / cached_stack_bytes <= 4 {
+                return Ok((used, retained / cached_stack_bytes));
             }
         }
         std::thread::yield_now();

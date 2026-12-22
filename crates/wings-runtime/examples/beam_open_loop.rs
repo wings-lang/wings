@@ -682,14 +682,14 @@ fn execute(directory: &Path, workload: Workload, trace: Option<&Path>) -> Result
         if next_planned.is_none_or(|planned| now_ns < planned) {
             #[cfg(target_os = "macos")]
             {
-                if pending.is_empty() {
-                    if let Some(planned) = next_planned {
-                        let gap = planned.saturating_sub(now_ns);
-                        if gap > 2_500_000 {
-                            driver_statistics.pacing_sleeps += 1;
-                            std::thread::sleep(Duration::from_nanos(gap - 1_800_000));
-                            continue;
-                        }
+                if pending.is_empty()
+                    && let Some(planned) = next_planned
+                {
+                    let gap = planned.saturating_sub(now_ns);
+                    if gap > 2_500_000 {
+                        driver_statistics.pacing_sleeps += 1;
+                        std::thread::sleep(Duration::from_nanos(gap - 1_800_000));
+                        continue;
                     }
                 }
                 driver_statistics.pacing_spins += 1;

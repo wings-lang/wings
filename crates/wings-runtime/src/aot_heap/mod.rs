@@ -156,12 +156,12 @@ impl AotHeap {
 
 impl Drop for AotHeap {
     fn drop(&mut self) {
-        if let Some(cold) = self.cold.as_deref_mut() {
-            if cold.incoming.take().is_some() {
-                self.heap
-                    .account
-                    .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
-            }
+        if let Some(cold) = self.cold.as_deref_mut()
+            && cold.incoming.take().is_some()
+        {
+            self.heap
+                .account
+                .refund_bytes(std::mem::size_of::<[u64; 64]>() as u64);
         }
         if !self.heap.is_parked() {
             self.heap.account.refund_bytes(Self::METADATA_BYTES);
@@ -454,10 +454,10 @@ impl AotHeap {
 
     #[inline]
     pub(crate) unsafe fn sync_from_context_ptr(context: &mut ScalarContext) {
-        if context.heap_inline_allocs != 0 {
-            if let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
-                heap.sync_from_context(context);
-            }
+        if context.heap_inline_allocs != 0
+            && let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() }
+        {
+            heap.sync_from_context(context);
         }
     }
 
@@ -497,13 +497,13 @@ impl AotHeap {
                 .map_err(|_| "invalid named record state")?;
             self.heap.pin_shared(reference);
             let previous = self.set_committed_ref(Some(reference));
-            if let Some(old_ref) = previous {
-                if old_ref != reference {
-                    self.heap.mark_hibernate_needed();
-                    if self.incoming_mask == 0 && self.roots.is_empty() {
-                        self.heap.try_recycle_sole_leaf(old_ref, reference);
-                        self.refresh_cached_handles();
-                    }
+            if let Some(old_ref) = previous
+                && old_ref != reference
+            {
+                self.heap.mark_hibernate_needed();
+                if self.incoming_mask == 0 && self.roots.is_empty() {
+                    self.heap.try_recycle_sole_leaf(old_ref, reference);
+                    self.refresh_cached_handles();
                 }
             }
             Ok(())
@@ -516,13 +516,13 @@ impl AotHeap {
             self.heap.shrink_string_slack(reference);
             self.heap.pin_shared(reference);
             let previous = self.set_committed_ref(Some(reference));
-            if let Some(old_ref) = previous {
-                if old_ref != reference {
-                    self.heap.mark_hibernate_needed();
-                    if self.incoming_mask == 0 && self.roots.is_empty() {
-                        self.heap.try_recycle_sole_leaf(old_ref, reference);
-                        self.refresh_cached_handles();
-                    }
+            if let Some(old_ref) = previous
+                && old_ref != reference
+            {
+                self.heap.mark_hibernate_needed();
+                if self.incoming_mask == 0 && self.roots.is_empty() {
+                    self.heap.try_recycle_sole_leaf(old_ref, reference);
+                    self.refresh_cached_handles();
                 }
             }
             Ok(())
@@ -530,13 +530,13 @@ impl AotHeap {
             let reference = self.heap.import_reference(encoded as u64)?;
             self.heap.bytes(reference)?;
             let previous = self.set_committed_ref(Some(reference));
-            if let Some(old_ref) = previous {
-                if old_ref != reference {
-                    self.heap.mark_hibernate_needed();
-                    if self.incoming_mask == 0 && self.roots.is_empty() {
-                        self.heap.try_recycle_sole_leaf(old_ref, reference);
-                        self.refresh_cached_handles();
-                    }
+            if let Some(old_ref) = previous
+                && old_ref != reference
+            {
+                self.heap.mark_hibernate_needed();
+                if self.incoming_mask == 0 && self.roots.is_empty() {
+                    self.heap.try_recycle_sole_leaf(old_ref, reference);
+                    self.refresh_cached_handles();
                 }
             }
             Ok(())

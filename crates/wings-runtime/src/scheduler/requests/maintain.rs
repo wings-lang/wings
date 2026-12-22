@@ -54,14 +54,14 @@ impl State {
                 candidates.push(index);
             }
             for &local_idx in &candidates[ready..] {
-                if let Some(pending) = inner.slots[local_idx].pending.as_mut() {
-                    if RequestShardInner::is_armed(pending) && now >= pending.deadline {
-                        pending.cancel_io();
-                        pending.outcome = Some(RequestOutcome::TimedOut);
-                        requests
-                            .record_timeout_lag(now.saturating_duration_since(pending.deadline));
-                        inner.refresh_slot_bits_indexed(&requests, local_idx);
-                    }
+                if let Some(pending) = inner.slots[local_idx].pending.as_mut()
+                    && RequestShardInner::is_armed(pending)
+                    && now >= pending.deadline
+                {
+                    pending.cancel_io();
+                    pending.outcome = Some(RequestOutcome::TimedOut);
+                    requests.record_timeout_lag(now.saturating_duration_since(pending.deadline));
+                    inner.refresh_slot_bits_indexed(&requests, local_idx);
                 }
             }
             let mut to_enqueue = Vec::new();

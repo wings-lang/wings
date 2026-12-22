@@ -106,10 +106,10 @@ impl Pass<'_, '_> {
                     for (index, param) in parameters.iter().enumerate() {
                         constrain(index, &param.ty);
                     }
-                    if let (Some(formal), Some(ty)) = (result, expected) {
-                        if args.len() < params.len() {
-                            valid &= collect(formal, ty, params, &mut args);
-                        }
+                    if let (Some(formal), Some(ty)) = (result, expected)
+                        && args.len() < params.len()
+                    {
+                        valid &= collect(formal, ty, params, &mut args);
                     }
                 }
                 TemplateShape::Enum(variants) => {
@@ -134,10 +134,10 @@ impl Pass<'_, '_> {
                         }
                         EnumVariantFields::Unit => {}
                     }
-                    if let Some((context, types)) = expected.and_then(|ty| self.instance(ty)) {
-                        if context == base {
-                            args.extend(params.iter().cloned().zip(types.iter().cloned()));
-                        }
+                    if let Some((context, types)) = expected.and_then(|ty| self.instance(ty))
+                        && context == base
+                    {
+                        args.extend(params.iter().cloned().zip(types.iter().cloned()));
                     }
                 }
             }

@@ -349,13 +349,11 @@ impl<'a, 'ctx> Parser<'a, 'ctx> {
             }
         }
         let lexeme = std::str::from_utf8(&self.input[start..self.pos]).map_err(|_| ())?;
-        if !is_float {
-            if let Ok(value) = lexeme.parse::<i64>() {
-                let mut buf = [0u8; 24];
-                self.out
-                    .extend_from_slice(super::strings::format_i64_decimal(value, &mut buf));
-                return Ok(());
-            }
+        if !is_float && let Ok(value) = lexeme.parse::<i64>() {
+            let mut buf = [0u8; 24];
+            self.out
+                .extend_from_slice(super::strings::format_i64_decimal(value, &mut buf));
+            return Ok(());
         }
         let value: f64 = lexeme.parse().map_err(|_| ())?;
         if !value.is_finite() {

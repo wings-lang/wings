@@ -66,17 +66,17 @@ impl RunQueues {
                     break;
                 }
                 for idx in 0..count {
-                    if let Some(mailbox) = stolen[idx].take() {
-                        if let Some(acquired) = self.try_acquire_mailbox(worker, mailbox) {
-                            if idx + 1 < count {
-                                self.queues[worker].push_batch(
-                                    &mut stolen[idx + 1..count],
-                                    &self.ready_mask,
-                                    worker_bit,
-                                );
-                            }
-                            return Some(acquired);
+                    if let Some(mailbox) = stolen[idx].take()
+                        && let Some(acquired) = self.try_acquire_mailbox(worker, mailbox)
+                    {
+                        if idx + 1 < count {
+                            self.queues[worker].push_batch(
+                                &mut stolen[idx + 1..count],
+                                &self.ready_mask,
+                                worker_bit,
+                            );
                         }
+                        return Some(acquired);
                     }
                 }
             }

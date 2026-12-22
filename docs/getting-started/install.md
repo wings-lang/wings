@@ -8,7 +8,7 @@ Build on macOS AArch64 or Linux x86-64. Only the compiler needs LLVM.
 
 ## Prerequisites
 
-Install Rust 1.85 or later, LLVM 23.1 development files and a C++17 compiler. Set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix if `llvm-config` is not on `PATH`. Use `CXX` to select a compiler.
+Install Rust 1.100 or later, LLVM 23.1 development files and a C++17 compiler. Set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix if `llvm-config` is not on `PATH`. Use `CXX` to select a compiler.
 
 ```sh
 rustc --version

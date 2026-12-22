@@ -28,16 +28,15 @@ impl<'app> HttpRoute<'app> {
         let table = entry.http_table();
         if let Some(spec) = spec {
             let route = Self::resolve(spec, entry, modules, account)?;
-            if let Some(table) = table {
-                if table.lookup != route.lookup.index
+            if let Some(table) = table
+                && (table.lookup != route.lookup.index
                     || !std::ptr::eq(route.target, &modules[table.target])
                     || route
                         .actions
                         .iter()
-                        .any(|action| !table.actions.contains(&action.index))
-                {
-                    return Err("--http-route exceeds the application's http_route".into());
-                }
+                        .any(|action| !table.actions.contains(&action.index)))
+            {
+                return Err("--http-route exceeds the application's http_route".into());
             }
             return Ok(Some(route));
         }

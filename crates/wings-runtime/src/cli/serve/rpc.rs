@@ -36,12 +36,12 @@ impl RpcAllowlist {
             if schema.is_system() || !schema.public {
                 return Err(format!("--rpc handler '{name}' must be declared 'pub on'"));
             }
-            if let Some(base_mask) = base {
-                if (base_mask & (1u128 << index)) == 0 {
-                    return Err(format!(
-                        "--rpc handler '{name}' exceeds the application's rpc allowlist"
-                    ));
-                }
+            if let Some(base_mask) = base
+                && (base_mask & (1u128 << index)) == 0
+            {
+                return Err(format!(
+                    "--rpc handler '{name}' exceeds the application's rpc allowlist"
+                ));
             }
             mask |= 1u128 << index;
         }

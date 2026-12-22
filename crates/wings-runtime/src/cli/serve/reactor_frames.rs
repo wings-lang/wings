@@ -209,28 +209,28 @@ pub(super) fn dispatch_http_frame(
         return true;
     }
 
-    if let Some(entry) = entry {
-        if let Some(route) = entry.route {
-            match route.start(
-                entry,
-                path,
-                &unconsumed[header_end..total_len],
-                handle,
-                max_steps,
-                close_conn,
-            ) {
-                Ok(Some(pending)) => {
-                    conn.advance_read(header_end);
-                    conn.pending = Some(pending);
-                    return true;
-                }
-                Err(err) => {
-                    conn.advance_read(total_len);
-                    conn.queue_rpc_error(ServeProtocol::HTTP, &err, close_conn, &mut bufs.out);
-                    return true;
-                }
-                Ok(None) => {}
+    if let Some(entry) = entry
+        && let Some(route) = entry.route
+    {
+        match route.start(
+            entry,
+            path,
+            &unconsumed[header_end..total_len],
+            handle,
+            max_steps,
+            close_conn,
+        ) {
+            Ok(Some(pending)) => {
+                conn.advance_read(header_end);
+                conn.pending = Some(pending);
+                return true;
             }
+            Err(err) => {
+                conn.advance_read(total_len);
+                conn.queue_rpc_error(ServeProtocol::HTTP, &err, close_conn, &mut bufs.out);
+                return true;
+            }
+            Ok(None) => {}
         }
     }
     let body = &unconsumed[header_end..total_len];

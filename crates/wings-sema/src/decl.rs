@@ -217,18 +217,17 @@ impl Checker {
                     self.require(&actual, ty, value.span);
                 }
             }
-            if let Some((name, ty)) = parameters.first() {
-                if name == "this"
-                    && crate::builtins::receiver_kind(ty)
-                        .and_then(|kind| stdlib::method(kind, &function.name.text))
-                        .is_some()
-                {
-                    self.error(
-                        "T004",
-                        "extension conflicts with a built-in method",
-                        function.name.span,
-                    );
-                }
+            if let Some((name, ty)) = parameters.first()
+                && name == "this"
+                && crate::builtins::receiver_kind(ty)
+                    .and_then(|kind| stdlib::method(kind, &function.name.text))
+                    .is_some()
+            {
+                self.error(
+                    "T004",
+                    "extension conflicts with a built-in method",
+                    function.name.span,
+                );
             }
             self.function_scopes.insert(symbol, scope);
             if idx >= local_count {
@@ -362,10 +361,10 @@ impl Checker {
                         span,
                     );
                 }
-            } else if let Type::Enum(name) = ty {
-                if !self.expandable_enum(name) {
-                    self.error("T011", "enum reply expansion exceeds 64 total nodes", span);
-                }
+            } else if let Type::Enum(name) = ty
+                && !self.expandable_enum(name)
+            {
+                self.error("T011", "enum reply expansion exceeds 64 total nodes", span);
             }
         }
     }

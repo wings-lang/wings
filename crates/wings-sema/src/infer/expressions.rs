@@ -87,32 +87,30 @@ impl Pass<'_, '_> {
             method,
             arguments,
         } = &mut expr.kind
-        {
-            if self
+            && self
                 .local_functions
                 .get(&method.text)
                 .or_else(|| self.catalog.functions.get(&method.text))
                 .and_then(|(params, _)| params.first())
                 .is_some_and(|param| param.name.text == "this")
+        {
+            let ty = self.expr(receiver, scope, None);
+            if ty
+                .as_ref()
+                .and_then(receiver_kind)
+                .and_then(|kind| wings_stdlib::method(kind, &method.text))
+                .is_none()
             {
-                let ty = self.expr(receiver, scope, None);
-                if ty
-                    .as_ref()
-                    .and_then(receiver_kind)
-                    .and_then(|kind| wings_stdlib::method(kind, &method.text))
-                    .is_none()
-                {
-                    arguments.insert(
-                        0,
-                        std::mem::replace(receiver.as_mut(), Expr { kind: Error, span }),
-                    );
-                    expr.kind = Call {
-                        callee: method.clone(),
-                        arguments: std::mem::take(arguments),
-                    };
-                }
-                receiver_type = Some(ty);
+                arguments.insert(
+                    0,
+                    std::mem::replace(receiver.as_mut(), Expr { kind: Error, span }),
+                );
+                expr.kind = Call {
+                    callee: method.clone(),
+                    arguments: std::mem::take(arguments),
+                };
             }
+            receiver_type = Some(ty);
         }
         let inferred = match &mut expr.kind {
             Integer(_) => named("int", span),
@@ -310,13 +308,12 @@ impl Pass<'_, '_> {
                     .get(&callee.text)
                     .or_else(|| self.catalog.functions.get(&callee.text))
                     .cloned();
-                if let Some((params, _)) = &signature {
-                    if let Err(diagnostic) =
+                if let Some((params, _)) = &signature
+                    && let Err(diagnostic) =
                         super::arguments::assign(params, arguments, callee.span)
-                    {
-                        self.diagnostics.push(diagnostic);
-                        return None;
-                    }
+                {
+                    self.diagnostics.push(diagnostic);
+                    return None;
                 }
                 let actual: Vec<_> = arguments
                     .iter_mut()

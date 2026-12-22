@@ -111,24 +111,24 @@ impl Checker {
                         res_span,
                     );
                 }
-            } else if let Type::Enum(name) = inner {
-                if !self.expandable_enum(name) {
-                    self.error(
-                        "T011",
-                        "enum completion expansion exceeds 64 total nodes",
-                        res_span,
-                    );
-                }
+            } else if let Type::Enum(name) = inner
+                && !self.expandable_enum(name)
+            {
+                self.error(
+                    "T011",
+                    "enum completion expansion exceeds 64 total nodes",
+                    res_span,
+                );
             }
             let ctx_len = parameters.len().saturating_sub(2);
-            if let Some(nodes) = self.message_nodes(inner) {
-                if nodes + 2 + ctx_len > 64 {
-                    self.error(
-                        "T016",
-                        "completion handler parameters exceed 64 total nodes",
-                        handler_span,
-                    );
-                }
+            if let Some(nodes) = self.message_nodes(inner)
+                && nodes + 2 + ctx_len > 64
+            {
+                self.error(
+                    "T016",
+                    "completion handler parameters exceed 64 total nodes",
+                    handler_span,
+                );
             }
         }
     }

@@ -72,10 +72,9 @@ fn procedure_chain_roots(procedures: &[Procedure]) -> (Vec<usize>, Vec<usize>) {
                     function: callee_idx,
                     ..
                 } = inst.operation
+                    && callee_idx < procedures.len()
                 {
-                    if callee_idx < procedures.len() {
-                        edges.push(callee_idx);
-                    }
+                    edges.push(callee_idx);
                 }
             }
             edges
@@ -119,29 +118,28 @@ fn inline_small_leaf_calls_with_budget(
             function: callee_idx,
             ref arguments,
         } = instruction.operation
+            && let Some(&Some(expansion)) = expansions.get(callee_idx)
         {
-            if let Some(&Some(expansion)) = expansions.get(callee_idx) {
-                let callee = &procedures[callee_idx].function;
-                let suffix = caller.instructions.len() - index - 1;
-                if out.len() + expansion + suffix <= MAX_INLINED_FUNCTION_LEN {
-                    let mut callee_map = vec![0usize; callee.instructions.len()];
-                    for (c_idx, c_inst) in callee.instructions.iter().enumerate() {
-                        if let Operation::Argument(arg_idx) = c_inst.operation {
-                            callee_map[c_idx] = caller_map[arguments[arg_idx]];
-                        } else {
-                            let remapped = remap_operation(&c_inst.operation, &callee_map);
-                            let new_idx = out.len();
-                            out.push(Instruction {
-                                ty: c_inst.ty,
-                                operation: remapped,
-                            });
-                            callee_map[c_idx] = new_idx;
-                        }
+            let callee = &procedures[callee_idx].function;
+            let suffix = caller.instructions.len() - index - 1;
+            if out.len() + expansion + suffix <= MAX_INLINED_FUNCTION_LEN {
+                let mut callee_map = vec![0usize; callee.instructions.len()];
+                for (c_idx, c_inst) in callee.instructions.iter().enumerate() {
+                    if let Operation::Argument(arg_idx) = c_inst.operation {
+                        callee_map[c_idx] = caller_map[arguments[arg_idx]];
+                    } else {
+                        let remapped = remap_operation(&c_inst.operation, &callee_map);
+                        let new_idx = out.len();
+                        out.push(Instruction {
+                            ty: c_inst.ty,
+                            operation: remapped,
+                        });
+                        callee_map[c_idx] = new_idx;
                     }
-                    caller_map[index] = callee_map[callee.reply];
-                    inlined_any = true;
-                    continue;
                 }
+                caller_map[index] = callee_map[callee.reply];
+                inlined_any = true;
+                continue;
             }
         }
         let remapped = remap_operation(&instruction.operation, &caller_map);

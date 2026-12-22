@@ -198,16 +198,15 @@ unsafe fn export_ref_value(
             return Err(overflow_status);
         }
         let is_string = chars.is_some();
-        if len >= crate::heap::SHARED_BYTES_THRESHOLD {
-            if let Some(shared) =
+        if len >= crate::heap::SHARED_BYTES_THRESHOLD
+            && let Some(shared) =
                 unsafe { &mut *pointer }.share_bytes_for_transfer(reference, is_string)?
-            {
-                let mut chunks = len.div_ceil(256);
-                while chunks > 0 {
-                    chunks -= crate::execution::runtime_checkpoint_batch(context, chunks)?;
-                }
-                return Ok(TypedValue::Buffer(TypedBuffer::Shared(shared, chars)));
+        {
+            let mut chunks = len.div_ceil(256);
+            while chunks > 0 {
+                chunks -= crate::execution::runtime_checkpoint_batch(context, chunks)?;
             }
+            return Ok(TypedValue::Buffer(TypedBuffer::Shared(shared, chars)));
         }
         let mut owned = Vec::new();
         owned

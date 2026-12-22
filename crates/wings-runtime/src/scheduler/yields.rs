@@ -93,15 +93,15 @@ impl WorkerObservation {
             return;
         };
         let mut queue = self.lock();
-        if state.counters.confirmed != queue.published {
-            if let Some(observation) = state.last_yield {
-                queue.record(SchedulerYieldSample {
-                    pid,
-                    worker,
-                    sequence: state.counters.confirmed,
-                    observation,
-                });
-            }
+        if state.counters.confirmed != queue.published
+            && let Some(observation) = state.last_yield
+        {
+            queue.record(SchedulerYieldSample {
+                pid,
+                worker,
+                sequence: state.counters.confirmed,
+                observation,
+            });
         }
         queue.overflowed |= state.counters.overflowed;
     }

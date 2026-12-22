@@ -240,39 +240,39 @@ impl Lowerer<'_> {
         }
         if let (ValueType::RecordRef(actual_schema), ValueType::RecordRef(target_schema)) =
             (actual_ty, target_ty)
+            && self.is_reply_schema(actual_schema)
+            && self.is_reply_schema(target_schema)
         {
-            if self.is_reply_schema(actual_schema) && self.is_reply_schema(target_schema) {
-                // The two `$Reply$` layouts only differ in the payload slot,
-                // which is semantically dead whenever the schemas legitimately
-                // differ: sema never accepts a live `Ok` payload whose type
-                // mismatches the target. The tag and reason are copied
-                // faithfully while the payload is rebuilt as a well-typed
-                // default so reference-typed slots never hold immediate bits.
-                let tag = self.push(
-                    ValueType::Int,
-                    Operation::RecordField {
-                        value: reg,
-                        field: 0,
-                    },
-                )?;
-                let reason_ty = self.records[usize::from(target_schema)].fields[2].1;
-                let reason = self.push(
-                    reason_ty,
-                    Operation::RecordField {
-                        value: reg,
-                        field: 2,
-                    },
-                )?;
-                let payload_ty = self.records[usize::from(target_schema)].fields[1].1;
-                let payload = self.default_value_for(payload_ty)?;
-                return self.push(
-                    target_ty,
-                    Operation::RecordNew {
-                        schema: target_schema,
-                        arguments: vec![tag, payload, reason],
-                    },
-                );
-            }
+            // The two `$Reply$` layouts only differ in the payload slot,
+            // which is semantically dead whenever the schemas legitimately
+            // differ: sema never accepts a live `Ok` payload whose type
+            // mismatches the target. The tag and reason are copied
+            // faithfully while the payload is rebuilt as a well-typed
+            // default so reference-typed slots never hold immediate bits.
+            let tag = self.push(
+                ValueType::Int,
+                Operation::RecordField {
+                    value: reg,
+                    field: 0,
+                },
+            )?;
+            let reason_ty = self.records[usize::from(target_schema)].fields[2].1;
+            let reason = self.push(
+                reason_ty,
+                Operation::RecordField {
+                    value: reg,
+                    field: 2,
+                },
+            )?;
+            let payload_ty = self.records[usize::from(target_schema)].fields[1].1;
+            let payload = self.default_value_for(payload_ty)?;
+            return self.push(
+                target_ty,
+                Operation::RecordNew {
+                    schema: target_schema,
+                    arguments: vec![tag, payload, reason],
+                },
+            );
         }
         if self.null_regs.contains(&reg) {
             if target_ty == ValueType::Pid {
@@ -296,20 +296,20 @@ impl Lowerer<'_> {
                 );
             }
         }
-        if let Some(inner_vty) = self.opt_inner_type(target_ty) {
-            if actual_ty == inner_vty {
-                let ValueType::RecordRef(schema) = target_ty else {
-                    unreachable!();
-                };
-                let true_reg = self.push(ValueType::Bool, Operation::Constant(1))?;
-                return self.push(
-                    target_ty,
-                    Operation::RecordNew {
-                        schema,
-                        arguments: vec![true_reg, reg],
-                    },
-                );
-            }
+        if let Some(inner_vty) = self.opt_inner_type(target_ty)
+            && actual_ty == inner_vty
+        {
+            let ValueType::RecordRef(schema) = target_ty else {
+                unreachable!();
+            };
+            let true_reg = self.push(ValueType::Bool, Operation::Constant(1))?;
+            return self.push(
+                target_ty,
+                Operation::RecordNew {
+                    schema,
+                    arguments: vec![true_reg, reg],
+                },
+            );
         }
         Ok(reg)
     }

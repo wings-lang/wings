@@ -144,62 +144,62 @@ impl SupTree {
             cleanup.dropped_nodes.push(node);
         }
 
-        if let Some((parent_pid, child_idx)) = self.child_to_parent.remove(&pid) {
-            if let Some(parent) = self.supervisors.get_mut(&parent_pid) {
-                if parent
-                    .children
-                    .get(child_idx)
-                    .is_some_and(|slot| slot.is_some_and(|(p, _)| p == pid))
-                {
-                    parent.children[child_idx] = None;
-                }
-                if closed {
-                    return cleanup;
-                }
-                let should_restart = match parent.spec.children[child_idx].restart {
-                    ChildRestart::Temporary => false,
-                    ChildRestart::Transient => exit_reason != 0,
-                    ChildRestart::Permanent => true,
-                };
-                if !should_restart {
-                    return cleanup;
-                }
-                if parent.history.admit(now) {
-                    parent.history.record(now);
-                    match parent.spec.strategy {
-                        SupervisorStrategy::OneForOne => {
-                            let start_handler = parent.spec.children[child_idx].start_handler;
-                            cleanup.restarts.push(SupervisorRestart {
-                                supervisor: parent_pid,
-                                siblings_to_stop: Vec::new(),
-                                start_handlers: vec![start_handler],
-                            });
-                        }
-                        SupervisorStrategy::OneForAll => {
-                            let mut siblings_to_stop = Vec::new();
-                            for slot in &mut parent.children {
-                                if let Some((sib_pid, _)) = slot.take() {
-                                    self.child_to_parent.remove(&sib_pid);
-                                    siblings_to_stop.push(sib_pid);
-                                }
-                            }
-                            let start_handlers = parent
-                                .spec
-                                .children
-                                .iter()
-                                .filter(|c| c.restart != ChildRestart::Temporary)
-                                .map(|c| c.start_handler)
-                                .collect();
-                            cleanup.restarts.push(SupervisorRestart {
-                                supervisor: parent_pid,
-                                siblings_to_stop,
-                                start_handlers,
-                            });
-                        }
+        if let Some((parent_pid, child_idx)) = self.child_to_parent.remove(&pid)
+            && let Some(parent) = self.supervisors.get_mut(&parent_pid)
+        {
+            if parent
+                .children
+                .get(child_idx)
+                .is_some_and(|slot| slot.is_some_and(|(p, _)| p == pid))
+            {
+                parent.children[child_idx] = None;
+            }
+            if closed {
+                return cleanup;
+            }
+            let should_restart = match parent.spec.children[child_idx].restart {
+                ChildRestart::Temporary => false,
+                ChildRestart::Transient => exit_reason != 0,
+                ChildRestart::Permanent => true,
+            };
+            if !should_restart {
+                return cleanup;
+            }
+            if parent.history.admit(now) {
+                parent.history.record(now);
+                match parent.spec.strategy {
+                    SupervisorStrategy::OneForOne => {
+                        let start_handler = parent.spec.children[child_idx].start_handler;
+                        cleanup.restarts.push(SupervisorRestart {
+                            supervisor: parent_pid,
+                            siblings_to_stop: Vec::new(),
+                            start_handlers: vec![start_handler],
+                        });
                     }
-                } else {
-                    cleanup.escalate_supervisors.push(parent_pid);
+                    SupervisorStrategy::OneForAll => {
+                        let mut siblings_to_stop = Vec::new();
+                        for slot in &mut parent.children {
+                            if let Some((sib_pid, _)) = slot.take() {
+                                self.child_to_parent.remove(&sib_pid);
+                                siblings_to_stop.push(sib_pid);
+                            }
+                        }
+                        let start_handlers = parent
+                            .spec
+                            .children
+                            .iter()
+                            .filter(|c| c.restart != ChildRestart::Temporary)
+                            .map(|c| c.start_handler)
+                            .collect();
+                        cleanup.restarts.push(SupervisorRestart {
+                            supervisor: parent_pid,
+                            siblings_to_stop,
+                            start_handlers,
+                        });
+                    }
                 }
+            } else {
+                cleanup.escalate_supervisors.push(parent_pid);
             }
         }
 
@@ -421,10 +421,10 @@ impl Shared {
         };
         match attach_res {
             Ok(displaced) => {
-                if let Some(old_pid) = displaced {
-                    if let Some(cleanup) = self.stop_actor_internal(old_pid, 0, false) {
-                        self.process_supervisor_cleanup(cleanup);
-                    }
+                if let Some(old_pid) = displaced
+                    && let Some(cleanup) = self.stop_actor_internal(old_pid, 0, false)
+                {
+                    self.process_supervisor_cleanup(cleanup);
                 }
                 Ok(())
             }

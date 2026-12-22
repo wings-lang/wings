@@ -214,12 +214,12 @@ impl ResourceAccount {
                 self.sub_node(amount);
                 return Err(parent.level());
             }
-            if let Some(root) = parent.node.parent.as_ref() {
-                if !root.try_add_node(amount) {
-                    parent.sub_node(amount);
-                    self.sub_node(amount);
-                    return Err(root.level());
-                }
+            if let Some(root) = parent.node.parent.as_ref()
+                && !root.try_add_node(amount)
+            {
+                parent.sub_node(amount);
+                self.sub_node(amount);
+                return Err(root.level());
             }
         }
         Ok(Reservation {

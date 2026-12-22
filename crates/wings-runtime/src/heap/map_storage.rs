@@ -267,14 +267,13 @@ impl MapStorage {
         }
         if live == 1 && (force_demote || pool.entries.capacity() > 4) {
             for slot in slots.iter_mut() {
-                if slot.occupied {
-                    if let Some(old_idx) = slot.extra.map_index() {
-                        if let Some(map) = pool.entries[old_idx as usize].take() {
-                            slot.extra = SlotExtraHandle::map(0);
-                            *self = Self::One(map);
-                            return true;
-                        }
-                    }
+                if slot.occupied
+                    && let Some(old_idx) = slot.extra.map_index()
+                    && let Some(map) = pool.entries[old_idx as usize].take()
+                {
+                    slot.extra = SlotExtraHandle::map(0);
+                    *self = Self::One(map);
+                    return true;
                 }
             }
             *self = Self::Empty;
@@ -290,14 +289,13 @@ impl MapStorage {
             return false;
         }
         for slot in slots.iter_mut() {
-            if slot.occupied {
-                if let Some(old_idx) = slot.extra.map_index() {
-                    if let Some(map) = pool.entries[old_idx as usize].take() {
-                        let next_idx = new_entries.len() as u32;
-                        new_entries.push(Some(map));
-                        slot.extra = SlotExtraHandle::map(next_idx);
-                    }
-                }
+            if slot.occupied
+                && let Some(old_idx) = slot.extra.map_index()
+                && let Some(map) = pool.entries[old_idx as usize].take()
+            {
+                let next_idx = new_entries.len() as u32;
+                new_entries.push(Some(map));
+                slot.extra = SlotExtraHandle::map(next_idx);
             }
         }
         pool.entries = new_entries;

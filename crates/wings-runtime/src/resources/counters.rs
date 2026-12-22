@@ -132,11 +132,11 @@ impl ResourceAccount {
 
     #[inline]
     pub(super) fn sub_requests(&self, delta: u64) {
-        if let Some(shards) = self.credits() {
-            if delta <= CREDIT_MAX_REQUESTS {
-                self.deposit_requests_credit(&shards[thread_credit_shard()].1, delta);
-                return;
-            }
+        if let Some(shards) = self.credits()
+            && delta <= CREDIT_MAX_REQUESTS
+        {
+            self.deposit_requests_credit(&shards[thread_credit_shard()].1, delta);
+            return;
         }
         self.sub_requests_central(delta);
     }
@@ -298,12 +298,13 @@ impl ResourceAccount {
 
     #[inline]
     pub(super) fn sub_packed(&self, bytes: u64, messages: u64) {
-        if let Some(shards) = self.credits() {
-            if bytes <= CREDIT_MAX_BYTES && messages <= CREDIT_MAX_MESSAGES {
-                let shard = &shards[thread_credit_shard()];
-                self.deposit_shard_credit(shard, bytes, messages);
-                return;
-            }
+        if let Some(shards) = self.credits()
+            && bytes <= CREDIT_MAX_BYTES
+            && messages <= CREDIT_MAX_MESSAGES
+        {
+            let shard = &shards[thread_credit_shard()];
+            self.deposit_shard_credit(shard, bytes, messages);
+            return;
         }
         self.node.used[0].fetch_sub(packed(bytes, messages), Ordering::Relaxed);
     }

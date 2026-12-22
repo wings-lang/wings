@@ -460,10 +460,10 @@ pub(crate) fn finish_invocation_parts(
         if let Some(heap) = heap.as_deref_mut() {
             heap.rollback_byte_undos();
             if status == wings_abi::STATUS_FAILED {
-                if let Some(msg) = heap.take_fault_message() {
-                    if !msg.is_empty() {
-                        error = format!("managed failure: {msg}");
-                    }
+                if let Some(msg) = heap.take_fault_message()
+                    && !msg.is_empty()
+                {
+                    error = format!("managed failure: {msg}");
                 }
             } else {
                 heap.clear_fault_message();

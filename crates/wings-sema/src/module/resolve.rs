@@ -329,12 +329,11 @@ impl Resolver<'_> {
                 self.locals.truncate(outer);
             }
             ExprKind::Name(name) => {
-                if let Some(binding) = self.bindings.get(&name.text) {
-                    if matches!(binding.id.kind, ExportKind::Const(_))
-                        && !self.locals.contains(&name.text)
-                    {
-                        name.text.clone_from(&binding.internal);
-                    }
+                if let Some(binding) = self.bindings.get(&name.text)
+                    && matches!(binding.id.kind, ExportKind::Const(_))
+                    && !self.locals.contains(&name.text)
+                {
+                    name.text.clone_from(&binding.internal);
                 }
             }
             ExprKind::InterpolatedString(parts) => {

@@ -186,32 +186,32 @@ pub(super) fn new_coroutine(
             }
             context.roots = std::ptr::null();
         }
-        if status == STATUS_OK {
-            if let wings_abi::ValueType::RecordRef(schema) = output_types[1] {
-                let roots = [output.reply as u64, output.state as u64];
-                let frame = wings_abi::ShadowFrame {
-                    previous: std::ptr::null(),
-                    slots: roots.as_ptr(),
-                    count: 1 + usize::from(output_types[0].is_reference()),
-                };
-                context.roots = &frame;
-                let exported = module
-                    .as_ref()
-                    .ok_or(wings_abi::STATUS_INVALID_ROOT)
-                    .and_then(|module| unsafe {
-                        crate::aot_heap::export_record_reply(
-                            &mut context,
-                            output.reply,
-                            schema,
-                            module.shared_record_schemas(),
-                        )
-                    });
-                match exported {
-                    Ok(value) => record = Some(value),
-                    Err(error) => status = error,
-                }
-                context.roots = std::ptr::null();
+        if status == STATUS_OK
+            && let wings_abi::ValueType::RecordRef(schema) = output_types[1]
+        {
+            let roots = [output.reply as u64, output.state as u64];
+            let frame = wings_abi::ShadowFrame {
+                previous: std::ptr::null(),
+                slots: roots.as_ptr(),
+                count: 1 + usize::from(output_types[0].is_reference()),
+            };
+            context.roots = &frame;
+            let exported = module
+                .as_ref()
+                .ok_or(wings_abi::STATUS_INVALID_ROOT)
+                .and_then(|module| unsafe {
+                    crate::aot_heap::export_record_reply(
+                        &mut context,
+                        output.reply,
+                        schema,
+                        module.shared_record_schemas(),
+                    )
+                });
+            match exported {
+                Ok(value) => record = Some(value),
+                Err(error) => status = error,
             }
+            context.roots = std::ptr::null();
         }
         if status == STATUS_OK
             && matches!(

@@ -156,13 +156,13 @@ impl IntIntervalSet {
         self.ranges.sort_unstable_by_key(|&(start, _)| start);
         let mut merged: Vec<(i64, i64)> = Vec::with_capacity(self.ranges.len());
         for (start, end) in self.ranges.drain(..) {
-            if let Some(last) = merged.last_mut() {
-                if start <= last.1.saturating_add(1) {
-                    if end > last.1 {
-                        last.1 = end;
-                    }
-                    continue;
+            if let Some(last) = merged.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                if end > last.1 {
+                    last.1 = end;
                 }
+                continue;
             }
             merged.push((start, end));
         }

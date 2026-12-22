@@ -202,15 +202,15 @@ impl Lowerer<'_> {
         if matches!(receiver.kind, ExprKind::SelfPid) && method.text == "stop" {
             return self.push(ValueType::Unit, Operation::StopSelf);
         }
-        if method.text == "push" {
-            if let Some(reg) = self.fuse_push(expression)? {
-                return Ok(reg);
-            }
+        if method.text == "push"
+            && let Some(reg) = self.fuse_push(expression)?
+        {
+            return Ok(reg);
         }
-        if method.text == "sum" {
-            if let Some(reg) = self.fuse_sum(receiver)? {
-                return Ok(reg);
-            }
+        if method.text == "sum"
+            && let Some(reg) = self.fuse_sum(receiver)?
+        {
+            return Ok(reg);
         }
         let recv = self.expression(receiver)?;
         let recv_ty = self.instructions[recv].ty;

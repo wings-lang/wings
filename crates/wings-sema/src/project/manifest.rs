@@ -161,13 +161,12 @@ impl Manifest {
             (PackageKind::App, _) => return Err("app requires a start actor".into()),
             (PackageKind::Lib, _) => return Err("lib cannot declare a start actor".into()),
         }
-        if let Some(route) = &self.http_route {
-            if self.kind != PackageKind::App
+        if let Some(route) = &self.http_route
+            && (self.kind != PackageKind::App
                 || route.split(':').count() != 3
-                || route.split([':', ',']).any(str::is_empty)
-            {
-                return Err("http_route requires an app and lookup:Actor:handler,...".into());
-            }
+                || route.split([':', ',']).any(str::is_empty))
+        {
+            return Err("http_route requires an app and lookup:Actor:handler,...".into());
         }
         if let Some(rpc) = &self.rpc {
             if self.kind != PackageKind::App {

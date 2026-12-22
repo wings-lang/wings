@@ -166,14 +166,11 @@ fn split(context: &mut ScalarContext, source: Input, pattern: Input) -> Result<u
             .extend_from_slice(&(offset as u32).to_ne_bytes());
     }
     let mut end = source.len;
-    let mut positions = offsets.as_slice().rchunks_exact(4);
+    let mut positions = offsets.as_slice().as_chunks::<4>().0.iter().rev();
     super::json_ops::build_string_list(context, count + 1, |context| {
-        let offset = match positions.next() {
-            Some(&[first, second, third, fourth]) => {
-                Some(u32::from_ne_bytes([first, second, third, fourth]) as usize)
-            }
-            _ => None,
-        };
+        let offset = positions
+            .next()
+            .map(|&bytes| u32::from_ne_bytes(bytes) as usize);
         let start = offset.map_or(0, |position| position + pattern.len);
         let mut buffer = unsafe { acquire_managed_buffer(context, end - start) }?;
         let scalars = append(context, &mut buffer, source, start..end)?;

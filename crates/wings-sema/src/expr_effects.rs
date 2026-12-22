@@ -2,13 +2,13 @@ use super::*;
 
 impl Checker {
     pub(crate) fn host_requirement(&mut self, capability: &Expr, asynchronous: bool) {
-        if let ExprKind::String(name) = &capability.kind {
-            if crate::project::valid_capability(name) {
-                self.capabilities
-                    .entry((name.clone(), asynchronous))
-                    .or_insert(capability.span);
-                return;
-            }
+        if let ExprKind::String(name) = &capability.kind
+            && crate::project::valid_capability(name)
+        {
+            self.capabilities
+                .entry((name.clone(), asynchronous))
+                .or_insert(capability.span);
+            return;
         }
         self.error("T019", "host capability must be a literal name (1..128 ASCII letters, digits, '.', '-' or '_')", capability.span);
     }

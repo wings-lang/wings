@@ -54,10 +54,10 @@ fn wait_idle_state(handle: &SchedulerHandle, pid: SchedulerPid) -> i64 {
 fn wait_exit(handle: &SchedulerHandle, pid: SchedulerPid) -> wings_runtime::SchedulerExitSnapshot {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(exit) = handle.last_exit() {
-            if exit.pid == pid {
-                return exit;
-            }
+        if let Some(exit) = handle.last_exit()
+            && exit.pid == pid
+        {
+            return exit;
         }
         assert!(Instant::now() < deadline);
         std::thread::yield_now();

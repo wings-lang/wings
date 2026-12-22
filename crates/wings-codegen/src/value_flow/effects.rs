@@ -146,10 +146,10 @@ fn borrowed_parameters(procedure: &Procedure, callees: &[u64], effects: Effects)
         }
     }
     for (index, inst) in body.instructions.iter().enumerate() {
-        if let Operation::Argument(position) = inst.operation {
-            if escaped[aliases[index]] {
-                borrowed &= !(1 << position);
-            }
+        if let Operation::Argument(position) = inst.operation
+            && escaped[aliases[index]]
+        {
+            borrowed &= !(1 << position);
         }
     }
     borrowed

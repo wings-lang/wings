@@ -32,7 +32,7 @@ strip = true
 [workspace.package]
 version = "0.0.6"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 repository = "https://github.com/wings-lang/wings"
 readme = "README.md"
 license = "Apache-2.0"

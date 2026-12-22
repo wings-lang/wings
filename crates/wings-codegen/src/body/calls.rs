@@ -234,13 +234,13 @@ pub(super) fn emit_call_op(
                 }
             }
         }
-        if let Some((self_idx, header)) = self_loop_header {
-            if callee_idx == self_idx {
-                let args: Vec<Value> = arguments.iter().map(|&reg| registers[reg]).collect();
-                builder.ins().jump(header, &args);
-                *block_terminated = true;
-                return context_ptr;
-            }
+        if let Some((self_idx, header)) = self_loop_header
+            && callee_idx == self_idx
+        {
+            let args: Vec<Value> = arguments.iter().map(|&reg| registers[reg]).collect();
+            builder.ins().jump(header, &args);
+            *block_terminated = true;
+            return context_ptr;
         }
         emit_tail_call(
             builder,
