@@ -68,6 +68,7 @@ fn builds_self_send_and_monitor_effect_handlers() {
         unit_function(),
     );
     down.kind = wings_abi::HandlerKind::Down;
+    down.public = false;
     program.handlers.push(down);
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);

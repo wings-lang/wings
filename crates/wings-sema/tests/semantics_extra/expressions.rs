@@ -242,11 +242,15 @@ fn match_scrutinee_types_are_restricted() {
         "T005",
         "match supports",
     );
-    // structs are not supported scrutinees
+    // maps are not supported scrutinees
     assert_error(
-        "actor P { struct A { x: int } state a = A { x: 1 }; on f -> int => match a { _ => 0 } }",
+        "actor P { state m: map<int, int> = #{}; on f -> int => match m { _ => 0 } }",
         "T005",
         "match supports",
+    );
+    // structs are supported scrutinees (P1a-4)
+    checked(
+        "actor P { struct A { x: int } state a = A { x: 1 }; on f -> int => match a { A { x } => x } }",
     );
     // unit is not supported
     assert_error(
