@@ -12,6 +12,7 @@ mod collections;
 mod const_eval;
 mod decl;
 mod decl_enum;
+mod effect_diagnostics;
 mod exhaustiveness;
 mod exhaustiveness_int;
 mod expr;

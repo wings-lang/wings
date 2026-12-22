@@ -75,7 +75,10 @@ pub(super) fn edits(
         .values()
         .filter(|graph| graph.documents.contains_key(target))
         .collect();
-    if affected.iter().any(|graph| !graph.diagnostics.is_empty()) {
+    if affected
+        .iter()
+        .any(|graph| graph.diagnostics.iter().any(|d| d.diagnostic.is_error()))
+    {
         return Err("cannot verify rename while the document has errors");
     }
     let mut files = BTreeMap::new();

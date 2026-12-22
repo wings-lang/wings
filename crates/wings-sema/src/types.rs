@@ -55,6 +55,14 @@ impl Checker {
         }
     }
 
+    pub(super) fn warn(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
+        if self.diagnostics.len() < MAX_DIAGNOSTICS {
+            let mut diagnostic = Diagnostic::warning(code, message, span);
+            diagnostic.source = self.current_source;
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
     pub(super) fn register_struct_decl(
         &mut self,
         decl: &wings_syntax::ast::StructDecl,

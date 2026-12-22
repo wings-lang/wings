@@ -184,9 +184,14 @@ impl Workspace {
                         .buffers
                         .get(&graph.entry)
                         .map_or_else(|| uri::file_uri(&graph.entry), |buffer| buffer.uri.clone());
+                    let severity = if problem.diagnostic.is_warning() {
+                        2
+                    } else {
+                        1
+                    };
                     next.entry(uri).or_default().push(json!({
                         "range": range(&SourceFile::new(wings_source::SourceId(0), ""), Span::default()),
-                        "severity": 1, "code": problem.diagnostic.code, "source": "wings", "message": problem.diagnostic.message
+                        "severity": severity, "code": problem.diagnostic.code, "source": "wings", "message": problem.diagnostic.message
                     }));
                 }
             }
@@ -250,10 +255,20 @@ fn add_diagnostic(
     diagnostic: &Diagnostic,
 ) {
     let diagnostics = messages.entry(document.uri.clone()).or_default();
-    let value = json!({
-        "range": range(&document.source, diagnostic.span), "severity": 1,
+    let severity = if diagnostic.is_warning() { 2 } else { 1 };
+    let mut value = json!({
+        "range": range(&document.source, diagnostic.span), "severity": severity,
         "code": diagnostic.code, "source": "wings", "message": diagnostic.message
     });
+    if let Some(related) = diagnostic.related_span {
+        value["relatedInformation"] = json!([{
+            "location": {
+                "uri": document.uri,
+                "range": range(&document.source, related),
+            },
+            "message": "side effect occurs here"
+        }]);
+    }
     if !diagnostics.contains(&value) {
         diagnostics.push(value);
     }

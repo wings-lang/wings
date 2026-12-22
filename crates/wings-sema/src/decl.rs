@@ -419,6 +419,7 @@ impl Checker {
                 .as_ref()
                 .map_or(handler.body.span, |tail| tail.span);
             self.require(&actual, &expected_reply, span);
+            self.check_handler_effect_faults(&handler.body);
         }
     }
 }

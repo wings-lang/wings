@@ -21,11 +21,20 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Severity {
+    #[default]
+    Error,
+    Warning,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: &'static str,
+    pub severity: Severity,
     pub message: String,
     pub span: Span,
+    pub related_span: Option<Span>,
     pub source: Option<SourceId>,
 }
 
@@ -33,10 +42,36 @@ impl Diagnostic {
     pub fn error(code: &'static str, message: impl Into<String>, span: Span) -> Self {
         Self {
             code,
+            severity: Severity::Error,
             message: message.into(),
             span,
+            related_span: None,
             source: None,
         }
+    }
+
+    pub fn warning(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            code,
+            severity: Severity::Warning,
+            message: message.into(),
+            span,
+            related_span: None,
+            source: None,
+        }
+    }
+
+    pub fn with_related(mut self, span: Span) -> Self {
+        self.related_span = Some(span);
+        self
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+
+    pub fn is_warning(&self) -> bool {
+        self.severity == Severity::Warning
     }
 }
 

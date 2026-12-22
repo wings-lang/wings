@@ -8,7 +8,7 @@ use crate::project::Target;
 
 impl LoaderState<'_> {
     pub(super) fn analyze_target(&mut self, entry: &Path) -> Option<Analysis> {
-        if !self.diagnostics.is_empty() {
+        if self.diagnostics.iter().any(|d| d.diagnostic.is_error()) {
             return None;
         }
         let target = self

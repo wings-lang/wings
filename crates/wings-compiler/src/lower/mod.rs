@@ -54,7 +54,7 @@ use assigned::{collect_assigned_arm, collect_assigned_block, collect_assigned_ex
 use schema::{EnumLayout, build_external_actors, collect_actor_types, sema_type_to_value_type_mut};
 
 pub fn lower(analysis: &Analysis) -> Result<Program, String> {
-    if !analysis.diagnostics.is_empty() {
+    if analysis.diagnostics.iter().any(|d| d.is_error()) {
         return Err("lowering requires a diagnostic-free analysis".into());
     }
     if analysis.parsed.program.actors.len() != 1 || !analysis.parsed.program.supervisors.is_empty()

@@ -544,6 +544,13 @@ impl Checker {
                 }
                 Statement::Expr(value) => {
                     let ty = self.expression(value, scope);
+                    if self.result_parts(&ty).is_some() {
+                        self.warn(
+                            "W002",
+                            "unused Result value; handle the error, propagate with '?', or ignore explicitly with 'let _ = ...'",
+                            value.span,
+                        );
+                    }
                     if ty == Type::Never {
                         diverged = true;
                     }

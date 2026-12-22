@@ -43,8 +43,12 @@ pub struct ModuleAnalysis {
 }
 
 impl ModuleAnalysis {
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(|d| d.diagnostic.is_error())
+    }
+
     pub fn is_ok(&self) -> bool {
-        self.diagnostics.is_empty() && self.analysis.is_some()
+        !self.has_errors() && self.analysis.is_some()
     }
 }
 
@@ -211,7 +215,7 @@ fn analyze_project(
         append_analysis_diagnostics(&mut state.diagnostics, analysis, path, &state.source_paths);
     }
 
-    if state.diagnostics.is_empty() {
+    if !state.diagnostics.iter().any(|d| d.diagnostic.is_error()) {
         state.check_library_interfaces(&definitions);
     }
     let analysis = state.analyze_target(&entry_path);

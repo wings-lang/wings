@@ -2,7 +2,7 @@ use super::*;
 use wings_sema::project::Target;
 
 pub(crate) fn lower_app(analysis: &Analysis) -> Result<Vec<Program>, String> {
-    if !analysis.diagnostics.is_empty() {
+    if analysis.diagnostics.iter().any(|d| d.is_error()) {
         return Err("lowering requires a diagnostic-free analysis".into());
     }
     let live = retained(analysis);

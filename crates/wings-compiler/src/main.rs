@@ -176,11 +176,10 @@ fn compile(
         }
         return Ok(ExitCode::from(2));
     }
-    if let Some(analysis) = result
-        .analysis
-        .as_ref()
-        .filter(|_| result.diagnostics.is_empty())
-    {
+    if let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) {
+        if !result.diagnostics.is_empty() {
+            eprint!("{}", wings_compiler::render_module_diagnostics(&result));
+        }
         if action == "check" {
             println!("{}: check passed", path.display());
             return Ok(ExitCode::SUCCESS);
