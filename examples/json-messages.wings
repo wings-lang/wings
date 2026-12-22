@@ -22,7 +22,7 @@ actor Main {
     let tags = json::array([json::str("vm"), json::str("json")])
     let document = json::object().set("tags", tags).set("count", json::int(2))
     catalog.tell(ingest(document))
-    catalog.ask(report, timeout: 1000, then: report_done)
+    catalog.ask(report, timeout: 1s, then: report_done)
     1
   }
 

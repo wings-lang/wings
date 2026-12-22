@@ -41,7 +41,7 @@ actor Text {
 
   on ask_text(value: str, timeout: int) -> int {
     let child = spawn Text();
-    let pending = child.ask(count_text(value), timeout: timeout, then: text_done);
+    let pending = child.ask(count_text(value), timeout: duration::from_ms(timeout), then: text_done);
     gc();
     value.len()
   }

@@ -17,6 +17,13 @@ AOT 冒烟中的 [Rooms 和 Agent 网关测试](../applications/gateway.md)需�
 - 本地成功证据按相关文件内容、删除、权限、依赖、执行脚本、锁文件、工具版本、平台、Cargo 配置和环境摘要生成指纹；失败/中断不缓存，执行中输入变化则本轮不可采信。缓存与报告放在已忽略的 `target/incremental-validation/`，仅供本地提速，不是可信发布凭证。
 - 日常 PR 和 `main` 推送在 Linux 上以 `--no-cache` 运行同一调度器，`incremental` 检查替代日常全量 native/MSRV/site 任务，Pages 部署保持独立。发布前手动运行 `.github/workflows/release.yml` 的双平台、MSRV、doctest 与完整 AOT 检查，BEAM 配对另由 `benchmark.yml` 手动触发；增量通过不代表发布或性能验收通过。
 
+## 虚拟时间与确定性测试
+
+`wings-runtime` 通过 `SchedulerConfig` 提供仅限测试模式的虚拟时钟与有界确定性轨迹记录：
+
+- 启用 `SchedulerConfig { virtual_time: true, .. }` 后，`send_after` 定时器、`ask` / `hostcall_async` 超时、监督重启窗口以及 `clock.monotonic_ms` 均冻结在逻辑 `0ms`，只能通过 `SchedulerHandle::advance_time(delta)` 显式推进，并可用 `SchedulerHandle::wait_quiescent(timeout)` 等待就绪消息处理完毕。未开启 `virtual_time` 时调用 `advance_time` 会直接报错。
+- 配置 `SchedulerConfig { trace_capacity: N, .. }`（上限 `MAX_TRACE_EVENTS`）可在有界缓冲区内记录调度选择、定时器触发、请求超时、宿主输入与虚拟时间推进；通过 `DeterministicTrace::verify_replay(&other)` 校验重放结果，轨迹截断或发生分歧时返回明确的 `TraceReplayError`。
+
 ## 发布前验证命令
 
 ```sh

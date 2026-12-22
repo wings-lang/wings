@@ -81,7 +81,7 @@ fn builtin_and_contextual_names_only_apply_in_their_own_positions() {
             gc();
             if bool(int) { fail + gc } else { fail("test"); 0 }
           }
-          on request(timeout: int, then: int) {
+          on request(timeout: duration, then: duration) {
             self.ask(reply, timeout: timeout + then, then: done);
           }
           on reply done(_: req, _: Reply<int>) {}

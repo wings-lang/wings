@@ -19,7 +19,7 @@ impl Lowerer<'_> {
     fn builtin_result(&mut self, kind: Kind, span: Span) -> Result<ValueType, String> {
         Ok(match kind {
             Kind::Str => ValueType::StringRef,
-            Kind::Int => ValueType::Int,
+            Kind::Int | Kind::Duration | Kind::Size => ValueType::Int,
             Kind::Float => ValueType::Float,
             Kind::Bool => ValueType::Bool,
             Kind::Bytes => ValueType::BytesRef,
@@ -108,6 +108,11 @@ impl Lowerer<'_> {
                 Operation::JsonArray(self.coerce_value(args[0], typed)?)
             }
             Static::JsonObject => Operation::JsonObject,
+            Static::DurationFromMs | Static::SizeFromBytes => return Ok(args[0]),
+            Static::DurationFromSecs => {
+                let scale = self.push(ValueType::Int, Operation::Constant(1_000))?;
+                Operation::Binary(Operator::Multiply, args[0], scale)
+            }
         };
         self.push(result, operation)
     }
@@ -219,6 +224,9 @@ impl Lowerer<'_> {
         if method.text == "raw" && matches!(recv_ty, ValueType::Int | ValueType::StringRef) {
             return Ok(recv);
         }
+        if matches!(method.text.as_str(), "as_ms" | "as_bytes") && recv_ty == ValueType::Int {
+            return Ok(recv);
+        }
         let entry = receiver_kind(recv_ty)
             .and_then(|kind| stdlib::method(kind, &method.text))
             .ok_or_else(|| format!("unsupported method '{}'", method.text))?;
@@ -245,6 +253,7 @@ impl Lowerer<'_> {
         let operation = match method {
             Method::IntStr => Operation::IntToString(recv),
             Method::IntFloat => Operation::IntToFloat(recv),
+            Method::DurationAsMs | Method::SizeAsBytes => return Ok(recv),
             Method::FloatStr => Operation::FloatToString(recv),
             Method::FloatInt => Operation::FloatToInt(recv),
             Method::BoolStr => Operation::BoolToString(recv),

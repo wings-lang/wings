@@ -258,7 +258,7 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
             }
             on boot {
                 let worker = spawn Worker()
-                let _pending = worker.ask(compute(21), timeout: 1000, then: finished)
+                let _pending = worker.ask(compute(21), timeout: 1s, then: finished)
             }
         }
     "#;
@@ -305,7 +305,7 @@ fn lower_app_cross_actor_sends_use_send_actor_and_send_after_actor() {
             on boot {
                 let target = spawn Target()
                 target.tell(add(1))
-                target.send_after(100, add(2))
+                target.send_after(100ms, add(2))
             }
         }
     "#;

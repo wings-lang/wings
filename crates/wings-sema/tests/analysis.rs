@@ -46,7 +46,7 @@ fn struct_messages_and_replies_preserve_nominal_completion_types() {
           on start { self.tell(store(A { text: "中" })) }
           on read(value: A) -> int => value.text.len()
           on reply done(id: req, result: Reply<int>) {}
-          on ask_it { let _ = self.ask(read(A("😀")), timeout: 1_000, then: done) }
+          on ask_it { let _ = self.ask(read(A("😀")), timeout: 1s, then: done) }
         }
         "#,
     );
@@ -57,14 +57,14 @@ fn struct_messages_and_replies_preserve_nominal_completion_types() {
           state n = 0
           on read -> A => A {}
           on reply done(id: req, result: Reply<A>) {}
-          on ask_it { let _ = self.ask(read, timeout: 1_000, then: done) }
+          on ask_it { let _ = self.ask(read, timeout: 1s, then: done) }
         }
         "#,
     );
     for source in [
         "actor P { struct A {} struct B {} state n = 0; on store(value: A) {} on start { self.tell(store(B {})) } }",
         "actor P { struct A {} struct B {} state n = 0; on read -> A => B {} }",
-        "actor P { struct A {} struct B {} state n = 0; on read -> A => A {} on reply done(id: req, result: Reply<B>) {} on ask_it { let _ = self.ask(read, timeout: 1_000, then: done) } }",
+        "actor P { struct A {} struct B {} state n = 0; on read -> A => A {} on reply done(id: req, result: Reply<B>) {} on ask_it { let _ = self.ask(read, timeout: 1s, then: done) } }",
     ] {
         assert!(!analyze(source).diagnostics.is_empty(), "{source}");
     }
@@ -155,20 +155,24 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
         ("self.tell(add)", "T013", "expects 1 argument"),
         ("self.tell(add(false))", "T005", "expected int"),
         (
-            "1.ask(read, timeout: 10, then: done)",
+            "1.ask(read, timeout: 10ms, then: done)",
             "T005",
             "expected pid",
         ),
         (
-            "self.ask(add(1), timeout: 10, then: done)",
+            "self.ask(add(1), timeout: 10ms, then: done)",
             "T018",
             "returns '-> type'",
         ),
-        ("self.ask(read, timeout: 10, then: add)", "T018", "on reply"),
+        (
+            "self.ask(read, timeout: 10ms, then: add)",
+            "T018",
+            "on reply",
+        ),
         (
             "self.ask(read, timeout: false, then: done)",
             "T005",
-            "expected int",
+            "expected duration",
         ),
     ] {
         let src = format!(
@@ -183,7 +187,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
         "actor P { state me: pid = self; on add {} }",
         "actor P { fn create() -> pid => spawn P() }",
         "actor P { fn cancel_it(id: req) => id.cancel() }",
-        "actor P { fn delay_it() { self.send_after(10, add) } on add {} }",
+        "actor P { fn delay_it() { self.send_after(10ms, add) } on add {} }",
         "actor P { fn watch_it(p: pid) { p.monitor(on_down) } on down on_down(p: pid, r: ExitReason) {} }",
     ] {
         assert_error(src, "T018", "handlers");
@@ -191,7 +195,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
 
     for src in [
         "actor P { on test_it(value: req) {} }",
-        "actor P { on test_it -> req { self.ask(read, timeout: 10, then: done) } on read -> int => 1; on reply done(id: req, val: Reply<int>) {} }",
+        "actor P { on test_it -> req { self.ask(read, timeout: 10ms, then: done) } on read -> int => 1; on reply done(id: req, val: Reply<int>) {} }",
     ] {
         assert_error(src, "T011", "not supported");
     }
@@ -207,7 +211,7 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
           }
           pub on ping(n: int) {
             if parent != null {
-              self.send_after(5, ping(n))
+              self.send_after(5ms, ping(n))
             }
           }
         }
@@ -218,8 +222,8 @@ fn send_ask_and_process_capabilities_enforce_handler_protocols_and_scopes() {
             let w = spawn Worker()
             worker = w
             w.monitor(on_down)
-            w.send_after(10, ping(1))
-            let _ = w.ask(bind(self), timeout: 100, then: on_bound)
+            w.send_after(10ms, ping(1))
+            let _ = w.ask(bind(self), timeout: 100ms, then: on_bound)
           }
           on down on_down(dead: pid<Worker>, reason: ExitReason) {
             if let w = worker {
@@ -511,7 +515,7 @@ fn recursion_forward_functions_and_multi_actor_protocols_typecheck() {
           on run -> int {
             let h = helper_passthrough(spawn Helper())
             h.tell(fire(1))
-            h.ask(evaluate(Task { id: 2, label: "ok" }), timeout: 100, then: on_eval)
+            h.ask(evaluate(Task { id: 2, label: "ok" }), timeout: 100ms, then: on_eval)
             acc
           }
 

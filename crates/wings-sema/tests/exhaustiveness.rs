@@ -481,7 +481,7 @@ fn req_values_cannot_enter_list_literals_with_or_without_a_tail() {
           on read -> int => 1
           on reply done(id: req, res: Reply<int>) {}
           on go {
-            let xs = [self.ask(read, timeout: 10, then: done)]
+            let xs = [self.ask(read, timeout: 10ms, then: done)]
           }
         }
         "#,
@@ -494,7 +494,7 @@ fn req_values_cannot_enter_list_literals_with_or_without_a_tail() {
           on read -> int => 1
           on reply done(id: req, res: Reply<int>) {}
           on go {
-            let xs = [self.ask(read, timeout: 10, then: done), ..[]]
+            let xs = [self.ask(read, timeout: 10ms, then: done), ..[]]
           }
         }
         "#,

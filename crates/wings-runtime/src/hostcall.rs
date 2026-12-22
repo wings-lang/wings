@@ -312,6 +312,37 @@ pub struct ClockCapability;
 
 struct MonotonicClock(Instant);
 
+pub(crate) struct VirtualMonotonicClock {
+    read_ms: Box<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl VirtualMonotonicClock {
+    pub(crate) fn new(read_ms: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        Self {
+            read_ms: Box::new(read_ms),
+        }
+    }
+}
+
+impl HostCapability for VirtualMonotonicClock {
+    fn name(&self) -> &str {
+        "clock.monotonic_ms"
+    }
+
+    fn invoke(
+        &self,
+        context: &HostcallContext<'_>,
+        payload: &[u8],
+    ) -> Result<HostcallResponse, HostcallError> {
+        if !payload.is_empty() {
+            return Err(HostcallError::ExecutionFailed(
+                "expected an empty clock payload".into(),
+            ));
+        }
+        context.respond(&(self.read_ms)().to_be_bytes())
+    }
+}
+
 impl HostCapability for MonotonicClock {
     fn name(&self) -> &str {
         "clock.monotonic_ms"

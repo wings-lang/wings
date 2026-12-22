@@ -208,7 +208,7 @@ fn pins_and_capability_contracts_are_checked_before_build() {
     app(
         root,
         json!({}),
-        "actor Main { on run -> bytes => hostcall(\"clock.now_ms\", b\"\", 100) }",
+        "actor Main { on run -> bytes => hostcall(\"clock.now_ms\", b\"\", 100ms) }",
     );
     assert!(cli(root, &["check"], false).contains("M013"));
     let mut manifest = Manifest::read(&path).unwrap();
@@ -230,7 +230,7 @@ fn pins_and_capability_contracts_are_checked_before_build() {
     }
     fs::write(
         root.join("main.wings"),
-        "actor Main { on run(name: str) -> bytes => hostcall(name, b\"\", 100) }",
+        "actor Main { on run(name: str) -> bytes => hostcall(name, b\"\", 100ms) }",
     )
     .unwrap();
     assert!(cli(root, &["check"], false).contains("literal"));

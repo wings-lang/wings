@@ -75,7 +75,7 @@ fn hostcall_lowers_to_hostcall_operation_with_timeout() {
         actor P {
             state n = 0
             on t -> bytes {
-                hostcall("clock.now_ms", b"", 1000)
+                hostcall("clock.now_ms", b"", 1s)
             }
         }
         "#,
@@ -108,7 +108,7 @@ fn hostcall_async_lowers_to_async_hostcall_operation_with_callback() {
         actor P {
             state n = 0
             on fire {
-                let id = hostcall_async("io.echo", b"data", 500, then: io_done)
+                let id = hostcall_async("io.echo", b"data", 500ms, then: io_done)
             }
             on reply io_done(id: req, res: Reply<bytes>) {}
         }

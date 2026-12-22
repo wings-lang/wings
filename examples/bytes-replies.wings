@@ -16,9 +16,9 @@ actor BytesReplies {
   on start(length: int, timeout: int, cancel: bool, fail: bool, same: bool) -> int {
     let target = if same { self } else { spawn BytesReplies() }
     let pending = if fail {
-      target.ask(fail, timeout: timeout, then: done)
+      target.ask(fail, timeout: duration::from_ms(timeout), then: done)
     } else {
-      target.ask(make(length), timeout: timeout, then: done)
+      target.ask(make(length), timeout: duration::from_ms(timeout), then: done)
     }
     if cancel { pending.cancel() }
     data = bytes::fill(1, 9)
@@ -50,7 +50,7 @@ actor BytesReplies {
   pub on initial -> bytes { data }
   on start_import_fail -> int {
     let target = spawn BytesReplies()
-    let pending = target.ask(initial, timeout: 60000, then: done)
+    let pending = target.ask(initial, timeout: 60s, then: done)
     9
   }
 }

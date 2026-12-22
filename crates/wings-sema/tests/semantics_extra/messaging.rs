@@ -162,7 +162,7 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
         "only supported in handlers",
     );
     assert_error(
-        "actor P { state x: () = self.send_after(10, ping); on ping {} }",
+        "actor P { state x: () = self.send_after(10ms, ping); on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -173,7 +173,7 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
         "only supported in handlers",
     );
     assert_error(
-        "actor P { fn f() { let id = self.ask(read, timeout: 1, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} on ping {} }",
+        "actor P { fn f() { let id = self.ask(read, timeout: 1ms, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -189,9 +189,9 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
           on start {
             let child = spawn P()
             child.tell(ping)
-            self.send_after(10, ping)
+            self.send_after(10ms, ping)
             child.monitor(on_down)
-            let id = self.ask(read, timeout: 100, then: done)
+            let id = self.ask(read, timeout: 100ms, then: done)
           }
           pub on ping {}
           on read -> int => 1
@@ -211,7 +211,7 @@ fn send_after_validates_delay_and_handler_shape() {
     checked(
         r#"
         actor P {
-          on start { self.send_after(10, tick(1)) }
+          on start { self.send_after(10ms, tick(1)) }
           on tick(n: int) {}
         }
         "#,
@@ -219,29 +219,29 @@ fn send_after_validates_delay_and_handler_shape() {
     assert_error(
         "actor P { on start { self.send_after(\"x\", tick) } on tick {} }",
         "T005",
-        "expected int",
+        "expected duration",
     );
     // send_after cannot target a request/reply handler
     assert_error(
-        "actor P { on start { self.send_after(10, read) } on read -> int => 1 }",
+        "actor P { on start { self.send_after(10ms, read) } on read -> int => 1 }",
         "T018",
         "one-way",
     );
     // send_after cannot target reply completion handlers
     assert_error(
-        "actor P { on start { self.send_after(10, done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
+        "actor P { on start { self.send_after(10ms, done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
         "T018",
         "cannot be scheduled",
     );
     // arity mismatch
     assert_error(
-        "actor P { on start { self.send_after(10, tick(1, 2)) } on tick(n: int) {} }",
+        "actor P { on start { self.send_after(10ms, tick(1, 2)) } on tick(n: int) {} }",
         "T013",
         "expects 1 argument(s), found 2",
     );
     // unknown handler
     assert_error(
-        "actor P { on start { self.send_after(10, missing) } }",
+        "actor P { on start { self.send_after(10ms, missing) } }",
         "T018",
         "unknown message handler 'missing'",
     );
@@ -252,7 +252,7 @@ fn send_after_validates_delay_and_handler_shape() {
         actor P {
           on start {
             let w = spawn W()
-            w.send_after(5, tick(2))
+            w.send_after(5ms, tick(2))
           }
         }
         "#,
@@ -346,19 +346,19 @@ fn monitor_typed_targets_match_handler_first_parameter() {
 fn ask_validates_message_and_completion_shapes() {
     // unknown request message
     assert_error(
-        "actor P { on start { let id = self.ask(missing, timeout: 10, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
+        "actor P { on start { let id = self.ask(missing, timeout: 10ms, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
         "T018",
         "unknown request message 'missing'",
     );
     // ask argument count and types are checked
     assert_error(
-        "actor P { on start { let id = self.ask(read(1), timeout: 10, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
+        "actor P { on start { let id = self.ask(read(1), timeout: 10ms, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<int>) {} }",
         "T013",
         "expects 0 argument(s), found 1",
     );
     // completion payload type must match the request reply type
     assert_error(
-        "actor P { on start { let id = self.ask(read, timeout: 10, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<str>) {} }",
+        "actor P { on start { let id = self.ask(read, timeout: 10ms, then: done) } on read -> int => 1 on reply done(id: req, res: Reply<str>) {} }",
         "T005",
         "expected str, found int",
     );
@@ -366,7 +366,7 @@ fn ask_validates_message_and_completion_shapes() {
         r#"
         actor P {
           on start {
-            let id = self.ask(read, timeout: 10, then: done)
+            let id = self.ask(read, timeout: 10ms, then: done)
           }
           on read -> int => 1
           on reply done(id: req, res: Reply<int>) {}
@@ -379,19 +379,19 @@ fn ask_validates_message_and_completion_shapes() {
 fn ask_requires_reply_handlers_and_reply_completions() {
     // asking a one-way handler is rejected
     assert_error(
-        "actor P { on start { let id = self.ask(cast_it, timeout: 10, then: done) } on cast_it {} on reply done(id: req, res: Reply<int>) {} }",
+        "actor P { on start { let id = self.ask(cast_it, timeout: 10ms, then: done) } on cast_it {} on reply done(id: req, res: Reply<int>) {} }",
         "T018",
         "requires a handler that returns",
     );
     // the completion must itself be an 'on reply' handler
     assert_error(
-        "actor P { on start { let id = self.ask(read, timeout: 10, then: read) } on read -> int => 1 }",
+        "actor P { on start { let id = self.ask(read, timeout: 10ms, then: read) } on read -> int => 1 }",
         "T018",
         "must be declared with 'on reply'",
     );
     // unknown completion handler
     assert_error(
-        "actor P { on start { let id = self.ask(read, timeout: 10, then: missing) } on read -> int => 1 }",
+        "actor P { on start { let id = self.ask(read, timeout: 10ms, then: missing) } on read -> int => 1 }",
         "T018",
         "unknown completion handler 'missing'",
     );
@@ -401,7 +401,7 @@ fn ask_requires_reply_handlers_and_reply_completions() {
         actor P {
           state n = 0
           on start {
-            let id = self.ask(read, timeout: 10, then: done)
+            let id = self.ask(read, timeout: 10ms, then: done)
             id.cancel()
           }
           on read -> int => 1

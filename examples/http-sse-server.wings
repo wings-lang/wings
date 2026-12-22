@@ -1,15 +1,15 @@
-const MAX_CONN_PENDING_BYTES = 32768
-const MAX_SHARD_PENDING_BYTES = 262144
+const MAX_CONN_PENDING_BYTES: size = 32KiB
+const MAX_SHARD_PENDING_BYTES: size = 256KiB
 const MAX_INFLIGHT_WRITES = 8
-const MAX_WRITE_CHUNK_BYTES = 32768
-const MAX_REQUEST_LINE_BYTES = 4096
+const MAX_WRITE_CHUNK_BYTES: size = 32KiB
+const MAX_REQUEST_LINE_BYTES: size = 4KiB
 
 struct ShardConfig {
   owner: pid<HttpSseServer>,
   shard: int,
   listener: int,
-  first_read_timeout_ms: int,
-  pending_bytes: int,
+  first_read_timeout: duration,
+  pending_bytes: size,
   inflight: int,
   next_seq: int,
   oldest_seq: int
@@ -17,7 +17,7 @@ struct ShardConfig {
 
 struct ConnQueue {
   cursor: int,
-  pending_bytes: int
+  pending_bytes: size
 }
 
 struct ShardStats {
@@ -34,8 +34,8 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     owner: parent,
     shard: index,
     listener: 0,
-    first_read_timeout_ms: 5000,
-    pending_bytes: 0,
+    first_read_timeout: 5s,
+    pending_bytes: size::from_bytes(0),
     inflight: 0,
     next_seq: 0,
     oldest_seq: 0
@@ -71,7 +71,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   pub on start_with_timeout(addr: str, read_timeout_ms: int) {
-    cfg = ShardConfig { first_read_timeout_ms: read_timeout_ms, ..cfg }
+    cfg = ShardConfig { first_read_timeout: duration::from_ms(read_timeout_ms), ..cfg }
     let raw = addr.bytes()
     let _ = hostcall_async("io.tcp.listen", command(1, raw.len()) + raw, 5s, then: bound)
   }
@@ -92,7 +92,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     match result {
       Reply::Ok(body) => {
         let conn = body.i64_at(0)
-        let _ = hostcall_async("io.tcp.listen", command(3, conn), cfg.first_read_timeout_ms, then: request_read(conn))
+        let _ = hostcall_async("io.tcp.listen", command(3, conn), cfg.first_read_timeout, then: request_read(conn))
       },
       Reply::Timeout => {},
       _ => { totals = add(totals, 0, 0, 0, 1) }
@@ -116,7 +116,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
           return
         }
         let prev = req_bufs.get(conn) ?? b""
-        if prev.len() + chunk.len() > MAX_REQUEST_LINE_BYTES {
+        if size::from_bytes(prev.len() + chunk.len()) > MAX_REQUEST_LINE_BYTES {
           req_bufs = req_bufs.remove(conn)
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
           return
@@ -124,7 +124,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
         let raw = prev + chunk
         if !raw.contains(b"\n") {
           req_bufs[conn] = raw
-          let _ = hostcall_async("io.tcp.listen", command(3, conn), cfg.first_read_timeout_ms, then: request_read(conn))
+          let _ = hostcall_async("io.tcp.listen", command(3, conn), cfg.first_read_timeout, then: request_read(conn))
           return
         }
         req_bufs = req_bufs.remove(conn)
@@ -163,7 +163,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     match result {
       Reply::Ok(body) => {
         if body.len() >= 9 && body.at(0) == 0 {
-          subscribers[conn] = ConnQueue { cursor: cfg.next_seq, pending_bytes: 0 }
+          subscribers[conn] = ConnQueue { cursor: cfg.next_seq, pending_bytes: size::from_bytes(0) }
           let _ = hostcall_async("io.tcp.listen", command(9, conn) + b"tcp_event", 5s, then: subscribed(conn))
         } else {
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
@@ -195,7 +195,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
       let conn = body.i64_at(1)
       if let q = subscribers.get(conn) {
         subscribers = subscribers.remove(conn)
-        if q.pending_bytes != 0 {
+        if q.pending_bytes != size::from_bytes(0) {
           cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.pending_bytes, ..cfg }
         }
         ready = ready.remove(conn)
@@ -210,7 +210,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   on remove(conn: int) {
     if let q = subscribers.get(conn) {
       subscribers = subscribers.remove(conn)
-      if q.pending_bytes != 0 {
+      if q.pending_bytes != size::from_bytes(0) {
         cfg = ShardConfig { pending_bytes: cfg.pending_bytes - q.pending_bytes, ..cfg }
       }
       ready = ready.remove(conn)
@@ -247,18 +247,18 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   pub on publish(data: bytes) {
-    let chunk_len = data.len()
-    if chunk_len != 0 && subscribers.len() != 0 {
+    let chunk_size = size::from_bytes(data.len())
+    if chunk_size != size::from_bytes(0) && subscribers.len() != 0 {
       let seq = cfg.next_seq
       frames[seq] = data
       let next_seq = seq + 1
       var next_pending = cfg.pending_bytes
       for (conn, q) in subscribers {
-        let next_len = q.pending_bytes + chunk_len
-        if next_len > MAX_CONN_PENDING_BYTES || next_pending + chunk_len > MAX_SHARD_PENDING_BYTES {
+        let next_len = q.pending_bytes + chunk_size
+        if next_len > MAX_CONN_PENDING_BYTES || next_pending + chunk_size > MAX_SHARD_PENDING_BYTES {
           // Bounded slow-consumer eviction: never drop already-accepted events silently.
           subscribers = subscribers.remove(conn)
-          if q.pending_bytes != 0 {
+          if q.pending_bytes != size::from_bytes(0) {
             next_pending = next_pending - q.pending_bytes
           }
           ready = ready.remove(conn)
@@ -268,7 +268,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
         } else {
           subscribers[conn] = ConnQueue { cursor: q.cursor, pending_bytes: next_len }
-          next_pending = next_pending + chunk_len
+          next_pending = next_pending + chunk_size
           if !sending.contains(conn) && !blocked.contains(conn) {
             ready[conn] = 1
           }
@@ -320,7 +320,8 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
         if st == 0 {
           if let q = subscribers.get(conn) {
             let next_cursor = q.cursor + 1
-            let rem = if q.pending_bytes > attempted { q.pending_bytes - attempted } else { 0 }
+            let attempted_size = size::from_bytes(attempted)
+            let rem = if q.pending_bytes > attempted_size { q.pending_bytes - attempted_size } else { size::from_bytes(0) }
             cfg = ShardConfig { pending_bytes: cfg.pending_bytes - (q.pending_bytes - rem), ..cfg }
             subscribers[conn] = ConnQueue { cursor: next_cursor, pending_bytes: rem }
             if next_cursor < cfg.next_seq && !blocked.contains(conn) {
@@ -373,7 +374,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   pub on report {
-    cfg.owner.tell(update(cfg.shard, subscribers.len(), cfg.pending_bytes, totals))
+    cfg.owner.tell(update(cfg.shard, subscribers.len(), cfg.pending_bytes.as_bytes(), totals))
   }
 
   on reply closed(id: req, result: Reply<bytes>) {}

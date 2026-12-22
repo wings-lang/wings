@@ -139,7 +139,7 @@ fn supervisor_strategy_restart_and_child_checks_report_t022_t020_t004_t002() {
 #[test]
 fn supervisor_const_and_list_arguments_evaluate_cleanly() {
     assert_clean(
-        "const RESTARTS = 2\nconst WINDOW = 1000\nactor W { on ping {} }\nsupervisor S {\n  strategy: one_for_one\n  max_restarts: RESTARTS\n  within: WINDOW\n  child w: W()\n}",
+        "const RESTARTS = 2\nconst WINDOW = 1s\nactor W { on ping {} }\nsupervisor S {\n  strategy: one_for_one\n  max_restarts: RESTARTS\n  within: WINDOW\n  child w: W()\n}",
     );
     assert_clean(
         "actor W(items: [int]) { on ping {} }\nsupervisor S {\n  strategy: one_for_one\n  max_restarts: 1\n  within: 1s\n  child w: W([1, 2])\n}",

@@ -198,11 +198,13 @@ impl Checker {
             let resolved = self.resolve_type(t);
             if !matches!(
                 resolved,
-                Type::Int | Type::Float | Type::Bool | Type::Unknown
+                Type::Int | Type::Duration | Type::Size | Type::Float | Type::Bool | Type::Unknown
             ) {
                 self.error(
                     "T023",
-                    format!("const type must be int, float or bool, found {resolved}"),
+                    format!(
+                        "const type must be int, duration, size, float or bool, found {resolved}"
+                    ),
                     t.span,
                 );
             }
@@ -243,6 +245,8 @@ impl Checker {
         }
         match &expr.kind {
             ExprKind::Integer(v) => Some(ConstValue::Int(*v)),
+            ExprKind::Duration(v) => Some(ConstValue::Duration(*v)),
+            ExprKind::Size(v) => Some(ConstValue::Size(*v)),
             ExprKind::Float(v) => Some(ConstValue::Float(*v)),
             ExprKind::Boolean(b) => Some(ConstValue::Bool(*b)),
             ExprKind::Name(name) => {
@@ -376,6 +380,12 @@ impl Checker {
                 (ConstValue::Int(a), ConstValue::Int(b)) => Some(ConstValue::Bool(
                     (a == b) == (operator == BinaryOperator::Equal),
                 )),
+                (ConstValue::Duration(a), ConstValue::Duration(b)) => Some(ConstValue::Bool(
+                    (a == b) == (operator == BinaryOperator::Equal),
+                )),
+                (ConstValue::Size(a), ConstValue::Size(b)) => Some(ConstValue::Bool(
+                    (a == b) == (operator == BinaryOperator::Equal),
+                )),
                 (ConstValue::Float(a), ConstValue::Float(b)) => Some(ConstValue::Bool(
                     (a == b) == (operator == BinaryOperator::Equal),
                 )),
@@ -408,6 +418,12 @@ impl Checker {
                 if matches!(lv, ConstValue::Float(_)) || matches!(rv, ConstValue::Float(_)) {
                     return self
                         .eval_const_float_binary(operator, lv, rv, left.span, right.span, span);
+                }
+                if matches!(lv, ConstValue::Duration(_) | ConstValue::Size(_))
+                    || matches!(rv, ConstValue::Duration(_) | ConstValue::Size(_))
+                {
+                    return self
+                        .eval_const_unit_binary(operator, lv, rv, left.span, right.span, span);
                 }
                 let ConstValue::Int(a) = lv else {
                     self.error(
@@ -500,52 +516,6 @@ impl Checker {
             }
             BinaryOperator::Coalesce | BinaryOperator::And | BinaryOperator::Or => {
                 self.error("T023", "unsupported operator in const expression", span);
-                None
-            }
-        }
-    }
-
-    fn eval_const_float_binary(
-        &mut self,
-        operator: BinaryOperator,
-        lv: ConstValue,
-        rv: ConstValue,
-        left_span: Span,
-        right_span: Span,
-        span: Span,
-    ) -> Option<ConstValue> {
-        let ConstValue::Float(a) = lv else {
-            self.error(
-                "T005",
-                format!("expected float, found {}", lv.ty()),
-                left_span,
-            );
-            return None;
-        };
-        let ConstValue::Float(b) = rv else {
-            self.error(
-                "T005",
-                format!("expected float, found {}", rv.ty()),
-                right_span,
-            );
-            return None;
-        };
-        match operator {
-            BinaryOperator::Add => Some(ConstValue::Float(a + b)),
-            BinaryOperator::Subtract => Some(ConstValue::Float(a - b)),
-            BinaryOperator::Multiply => Some(ConstValue::Float(a * b)),
-            BinaryOperator::Divide => Some(ConstValue::Float(a / b)),
-            BinaryOperator::Less => Some(ConstValue::Bool(a < b)),
-            BinaryOperator::LessEqual => Some(ConstValue::Bool(a <= b)),
-            BinaryOperator::Greater => Some(ConstValue::Bool(a > b)),
-            BinaryOperator::GreaterEqual => Some(ConstValue::Bool(a >= b)),
-            BinaryOperator::Equal | BinaryOperator::NotEqual => unreachable!(),
-            _ => {
-                self.error(
-                    "T005",
-                    "remainder and bitwise operators require int operands",
-                    span,
-                );
                 None
             }
         }

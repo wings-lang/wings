@@ -92,6 +92,13 @@ impl Shared {
         self.requests
             .pop_expired_for_fast_delivery(now, &mut expired);
         for item in expired.into_iter().flatten() {
+            if let Some(trace) = &self.trace {
+                trace.record(crate::scheduler::TraceEvent::RequestTimedOut {
+                    slot: item.owner.slot,
+                    generation: item.owner.generation,
+                    at_ms: self.clock.elapsed_ms(),
+                });
+            }
             self.deliver_ready_completion(None, item);
         }
     }

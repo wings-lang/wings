@@ -404,9 +404,9 @@ impl Pending {
         }
     }
 
-    pub(super) fn cancel(&mut self) {
+    pub(super) fn cancel(&mut self, now: Instant) {
         self.cancel_io();
-        self.outcome = Some(if Instant::now() >= self.deadline {
+        self.outcome = Some(if now >= self.deadline {
             crate::RequestOutcome::TimedOut
         } else {
             crate::RequestOutcome::Cancelled

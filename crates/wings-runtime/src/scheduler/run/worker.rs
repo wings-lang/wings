@@ -81,7 +81,7 @@ impl Worker {
         let yield_observed = !shared.observations.is_empty();
         let timer_due = shared.run_queues.timer_due();
         if timer_due {
-            shared.drain_due_timers(Instant::now());
+            shared.drain_due_timers(shared.clock.now());
         }
         let had_local = !local.is_empty();
         if !had_local {

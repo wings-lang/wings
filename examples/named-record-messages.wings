@@ -30,12 +30,12 @@ actor NamedMessages {
     let target = spawn NamedMessages();
     let value = make(length);
     target.tell(store(value));
-    target.ask(query(value), timeout: 1000, then: done);
+    target.ask(query(value), timeout: 1s, then: done);
     count
   }
   on ask(length: int) -> int {
     let value = make(length);
-    self.ask(query(value), timeout: 1000, then: done);
+    self.ask(query(value), timeout: 1s, then: done);
     count
   }
   on reply done(id: req, res: Reply<int>) {

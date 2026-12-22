@@ -31,6 +31,8 @@ impl Parser<'_, '_> {
                 if !matches!(
                     value.kind,
                     ExprKind::Integer(_)
+                        | ExprKind::Duration(_)
+                        | ExprKind::Size(_)
                         | ExprKind::Float(_)
                         | ExprKind::Boolean(_)
                         | ExprKind::String(_)

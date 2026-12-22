@@ -30,9 +30,10 @@ impl Drop for TempDir {
 fn const_evaluation_and_error_diagnostics() {
     let ok = check(
         r#"
-        const BASE = 100ms
+        const BASE = 100
+        const TOTAL: duration = 100ms + 50ms
         const DOUBLE: int = BASE * 2 + (1 << 3)
-        const ENABLED: bool = DOUBLE > 200 && !false
+        const ENABLED: bool = DOUBLE > 200 && TOTAL == 150ms && !false
         actor A {
             on read -> int {
                 if ENABLED { DOUBLE } else { 0 }
@@ -220,7 +221,7 @@ fn cross_file_pub_const_and_pub_type_imports_work_and_private_items_fail() {
         r#"
         import "./shared.wings" { TIMEOUT, SessionId }
         actor App {
-            on info(id: SessionId) -> int => id + TIMEOUT
+            on info(id: SessionId) -> int => id + TIMEOUT.as_ms()
         }
         "#,
     )

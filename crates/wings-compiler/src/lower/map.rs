@@ -75,7 +75,11 @@ impl Lowerer<'_> {
             Ok(reg)
         } else if let Some(&val) = self.const_values.and_then(|m| m.get(&name.text)) {
             match val {
-                wings_sema::ConstValue::Int(v) => self.push(ValueType::Int, Operation::Constant(v)),
+                wings_sema::ConstValue::Int(v)
+                | wings_sema::ConstValue::Duration(v)
+                | wings_sema::ConstValue::Size(v) => {
+                    self.push(ValueType::Int, Operation::Constant(v))
+                }
                 wings_sema::ConstValue::Float(v) => {
                     self.push(ValueType::Float, Operation::Constant(v.to_bits() as i64))
                 }

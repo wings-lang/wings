@@ -48,7 +48,7 @@ mod duration_tests {
     use super::*;
 
     #[test]
-    fn parses_duration_literals_to_milliseconds_and_rejects_overflow() {
+    fn parses_duration_and_size_literals_and_rejects_overflow() {
         let src = r#"
 actor Clock {
   state x = 0
@@ -58,13 +58,15 @@ actor Clock {
     let c = 1m
     let d = 1h
     let e = 1_500ms
-    a + b + c + d + e
+    let f = 64KiB
+    let g = 16MiB
+    0
   }
 }
 "#;
         let parsed = parse(src);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let values: Vec<i64> = parsed.program.actors[0].handlers[0]
+        let values: Vec<(u8, i64)> = parsed.program.actors[0].handlers[0]
             .body
             .statements
             .iter()
@@ -72,17 +74,38 @@ actor Clock {
                 Statement::Let {
                     value:
                         Expr {
-                            kind: ExprKind::Integer(v),
+                            kind: ExprKind::Duration(v),
                             ..
                         },
                     ..
-                } => *v,
+                } => (0, *v),
+                Statement::Let {
+                    value:
+                        Expr {
+                            kind: ExprKind::Size(v),
+                            ..
+                        },
+                    ..
+                } => (1, *v),
                 other => panic!("unexpected stmt: {other:?}"),
             })
             .collect();
-        assert_eq!(values, vec![10, 2_000, 60_000, 3_600_000, 1_500]);
+        assert_eq!(
+            values,
+            vec![
+                (0, 10),
+                (0, 2_000),
+                (0, 60_000),
+                (0, 3_600_000),
+                (0, 1_500),
+                (1, 65_536),
+                (1, 16_777_216),
+            ]
+        );
 
-        let overflow = parse("actor A { state x = 0\n on go -> int => 9999999999999h }");
+        let overflow = parse("actor A { state x = 0\n on go -> duration => 9999999999999h }");
         assert!(overflow.diagnostics.iter().any(|d| d.code == "S004"));
+        let size_overflow = parse("actor A { state x = 0\n on go -> size => 9999999999999MiB }");
+        assert!(size_overflow.diagnostics.iter().any(|d| d.code == "S004"));
     }
 }

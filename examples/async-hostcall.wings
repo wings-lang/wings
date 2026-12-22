@@ -8,16 +8,16 @@ actor AsyncIo {
   state failed = 0
 
   on pair {
-    first = hostcall_async("io.echo", b"\x32\x00", 5000, then: io_done)
-    second = hostcall_async("io.echo", b"\x05\x01", 5000, then: io_done)
+    first = hostcall_async("io.echo", b"\x32\x00", 5s, then: io_done)
+    second = hostcall_async("io.echo", b"\x05\x01", 5s, then: io_done)
   }
 
   on timeout_case {
-    first = hostcall_async("io.echo", b"\xc8\x02", 20, then: io_done)
+    first = hostcall_async("io.echo", b"\xc8\x02", 20ms, then: io_done)
   }
 
   on cancel_case {
-    let id = hostcall_async("io.echo", b"\x64\x03", 5000, then: io_done)
+    let id = hostcall_async("io.echo", b"\x64\x03", 5s, then: io_done)
     id.cancel()
   }
 

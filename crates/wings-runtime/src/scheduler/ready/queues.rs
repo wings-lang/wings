@@ -10,7 +10,7 @@ pub(in crate::scheduler) struct RunQueues {
     pub(super) queues: Box<[WorkerRunQueue]>,
     pub(in crate::scheduler) ready_mask: CachePadded<AtomicU32>,
     request_hints: AtomicU32,
-    epoch: Instant,
+    clock: Arc<clock::SchedulerClock>,
     pub(in crate::scheduler) next_timer_ns: AtomicU64,
     timer_epoch: AtomicU64,
     pub(in crate::scheduler) draining: AtomicBool,
@@ -21,7 +21,15 @@ pub(in crate::scheduler) struct RunQueues {
 }
 
 impl RunQueues {
+    #[cfg(test)]
     pub(in crate::scheduler) fn new(workers: usize) -> Result<Arc<Self>, String> {
+        Self::with_clock(workers, Arc::new(clock::SchedulerClock::new(false)))
+    }
+
+    pub(in crate::scheduler) fn with_clock(
+        workers: usize,
+        clock: Arc<clock::SchedulerClock>,
+    ) -> Result<Arc<Self>, String> {
         let mut queues = Vec::new();
         queues
             .try_reserve_exact(workers)
@@ -38,7 +46,7 @@ impl RunQueues {
             queues: queues.into_boxed_slice(),
             ready_mask: CachePadded(AtomicU32::new(0)),
             request_hints: AtomicU32::new(0),
-            epoch: Instant::now(),
+            clock,
             next_timer_ns: AtomicU64::new(u64::MAX),
             timer_epoch: AtomicU64::new(0),
             draining: AtomicBool::new(false),
@@ -116,7 +124,7 @@ impl RunQueues {
 
     #[inline]
     pub(in crate::scheduler) fn elapsed_ms(&self) -> u64 {
-        self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
+        self.clock.elapsed_ms()
     }
 
     #[inline]
@@ -131,7 +139,7 @@ impl RunQueues {
     fn encode_deadline(&self, deadline: Option<Instant>) -> u64 {
         match deadline {
             Some(deadline) => deadline
-                .saturating_duration_since(self.epoch)
+                .saturating_duration_since(self.clock.epoch())
                 .as_nanos()
                 .min((u64::MAX - 1) as u128) as u64,
             None => u64::MAX,
@@ -206,6 +214,8 @@ impl RunQueues {
         let now = self.elapsed_ns();
         if now >= next {
             None
+        } else if self.clock.is_virtual() {
+            Some(default)
         } else {
             Some(Duration::from_nanos(next - now).min(default))
         }
@@ -213,7 +223,7 @@ impl RunQueues {
 
     #[inline]
     fn elapsed_ns(&self) -> u64 {
-        self.epoch.elapsed().as_nanos().min((u64::MAX - 1) as u128) as u64
+        self.clock.elapsed_ns()
     }
 
     #[inline]

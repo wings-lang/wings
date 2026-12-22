@@ -549,17 +549,22 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
     }
 
     pub(super) fn integer(&mut self, text: &str, span: Span) -> ExprKind {
-        let (digits, multiplier): (&str, i64) = if let Some(prefix) = text.strip_suffix("ms") {
-            (prefix, 1)
-        } else if let Some(prefix) = text.strip_suffix('s') {
-            (prefix, 1_000)
-        } else if let Some(prefix) = text.strip_suffix('m') {
-            (prefix, 60_000)
-        } else if let Some(prefix) = text.strip_suffix('h') {
-            (prefix, 3_600_000)
-        } else {
-            (text, 1)
-        };
+        let (digits, multiplier, kind): (&str, i64, u8) =
+            if let Some(prefix) = text.strip_suffix("KiB") {
+                (prefix, 1_024, 2)
+            } else if let Some(prefix) = text.strip_suffix("MiB") {
+                (prefix, 1_048_576, 2)
+            } else if let Some(prefix) = text.strip_suffix("ms") {
+                (prefix, 1, 1)
+            } else if let Some(prefix) = text.strip_suffix('s') {
+                (prefix, 1_000, 1)
+            } else if let Some(prefix) = text.strip_suffix('m') {
+                (prefix, 60_000, 1)
+            } else if let Some(prefix) = text.strip_suffix('h') {
+                (prefix, 3_600_000, 1)
+            } else {
+                (text, 1, 0)
+            };
         let parsed = if digits.contains('_') {
             let cleaned: String = digits.chars().filter(|&ch| ch != '_').collect();
             cleaned.parse::<i64>()
@@ -567,14 +572,18 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             digits.parse::<i64>()
         };
         match parsed.ok().and_then(|v| v.checked_mul(multiplier)) {
+            Some(value) if kind == 1 => ExprKind::Duration(value),
+            Some(value) if kind == 2 => ExprKind::Size(value),
             Some(value) => ExprKind::Integer(value),
             None => {
                 if self.diagnostics.len() < MAX_DIAGNOSTICS {
-                    self.diagnostics.push(Diagnostic::error(
-                        "S004",
-                        "integer literal is outside the signed 64-bit range",
-                        span,
-                    ));
+                    let message = match kind {
+                        1 => "duration literal is outside the signed 64-bit millisecond range",
+                        2 => "size literal is outside the signed 64-bit byte range",
+                        _ => "integer literal is outside the signed 64-bit range",
+                    };
+                    self.diagnostics
+                        .push(Diagnostic::error("S004", message, span));
                 }
                 ExprKind::Error
             }

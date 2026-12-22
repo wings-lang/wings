@@ -20,9 +20,12 @@ fn stage<'expr>(expr: &'expr Expr, name: &str) -> Option<(&'expr Expr, &'expr Ex
 
 fn projection(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Name(_) | ExprKind::Boolean(_) | ExprKind::Integer(_) | ExprKind::Float(_) => {
-            true
-        }
+        ExprKind::Name(_)
+        | ExprKind::Boolean(_)
+        | ExprKind::Integer(_)
+        | ExprKind::Duration(_)
+        | ExprKind::Size(_)
+        | ExprKind::Float(_) => true,
         ExprKind::Field { value, .. } => projection(value),
         _ => false,
     }

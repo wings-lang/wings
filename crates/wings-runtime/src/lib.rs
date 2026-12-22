@@ -106,12 +106,13 @@ pub use request_trace::{
 };
 pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
 pub use scheduler::{
-    ActorSpawnPolicy, Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
-    SchedulerContentionStatistics, SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle,
-    SchedulerLockMetrics, SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus,
-    SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot,
-    SchedulerSupervisor, SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu,
-    SchedulerYieldSample, SchedulerYieldStatistics,
+    ActorSpawnPolicy, DeterministicTrace, MAX_TRACE_EVENTS, Scheduler, SchedulerChildId,
+    SchedulerConfig, SchedulerContentionMetrics, SchedulerContentionStatistics,
+    SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle, SchedulerLockMetrics,
+    SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus, SchedulerSliceOutcome,
+    SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot, SchedulerSupervisor,
+    SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu, SchedulerYieldSample,
+    SchedulerYieldStatistics, TraceEvent, TraceReplayError,
 };
 pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
 pub use stack_pool::{StackPool, StackPoolStats};

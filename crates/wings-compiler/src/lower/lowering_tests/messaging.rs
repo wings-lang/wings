@@ -86,8 +86,8 @@ fn send_after_to_self_lowers_to_send_after_self_with_delay() {
             state n = 0
             on tick(v: int) { n += v }
             on t {
-                self.send_after(250, tick(3))
-                let _t = self.send_after(1, tick(1))
+                self.send_after(250ms, tick(3))
+                let _t = self.send_after(1ms, tick(1))
             }
         }
         "#,
@@ -110,7 +110,7 @@ fn send_after_to_spawned_pid_lowers_to_send_after() {
             pub on tick(v: int) { n += v }
             on t {
                 let child = spawn P()
-                child.send_after(50, tick(9))
+                child.send_after(50ms, tick(9))
             }
         }
         "#,
@@ -141,7 +141,7 @@ fn ask_lowers_to_request_with_linked_completion_callback() {
             }
             on t {
                 let child = spawn P()
-                let pending = child.ask(compute(21), timeout: 1000, then: done)
+                let pending = child.ask(compute(21), timeout: 1s, then: done)
                 pending.cancel()
             }
         }
@@ -192,7 +192,7 @@ fn record_typed_completion_is_recorded_in_handler_metadata() {
                 }
             }
             on t {
-                let _p = self.ask(compute(1), timeout: 1000, then: done)
+                let _p = self.ask(compute(1), timeout: 1s, then: done)
             }
         }
         "#,

@@ -15,7 +15,7 @@ pub actor Dispatcher {
     let next = try_admit(window, remaining, service) else { return false }
     let destination = if to_left { left } else { right }
     let target = destination ?? spawn Worker()
-    target.ask(run(value), timeout: remaining, then: completed(to_left))
+    target.ask(run(value), timeout: duration::from_ms(remaining), then: completed(to_left))
     if to_left {
       left = target
       first = next

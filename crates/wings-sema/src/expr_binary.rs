@@ -129,6 +129,12 @@ impl Checker {
                     } else if left_type == Type::Float {
                         self.require(&right_type, &Type::Float, right.span);
                         Type::Float
+                    } else if left_type == Type::Duration {
+                        self.require(&right_type, &Type::Duration, right.span);
+                        Type::Duration
+                    } else if left_type == Type::Size {
+                        self.require(&right_type, &Type::Size, right.span);
+                        Type::Size
                     } else {
                         self.require(&left_type, &Type::Int, left_span);
                         self.require(&right_type, &Type::Int, right.span);
@@ -141,13 +147,33 @@ impl Checker {
                 | BinaryOperator::GreaterEqual => {
                     if left_type == Type::Float {
                         self.require(&right_type, &Type::Float, right.span);
+                    } else if left_type == Type::Duration {
+                        self.require(&right_type, &Type::Duration, right.span);
+                    } else if left_type == Type::Size {
+                        self.require(&right_type, &Type::Size, right.span);
                     } else {
                         self.require(&left_type, &Type::Int, left_span);
                         self.require(&right_type, &Type::Int, right.span);
                     }
                     Type::Bool
                 }
-                BinaryOperator::Subtract | BinaryOperator::Multiply | BinaryOperator::Divide => {
+                BinaryOperator::Subtract => {
+                    if left_type == Type::Float {
+                        self.require(&right_type, &Type::Float, right.span);
+                        Type::Float
+                    } else if left_type == Type::Duration {
+                        self.require(&right_type, &Type::Duration, right.span);
+                        Type::Duration
+                    } else if left_type == Type::Size {
+                        self.require(&right_type, &Type::Size, right.span);
+                        Type::Size
+                    } else {
+                        self.require(&left_type, &Type::Int, left_span);
+                        self.require(&right_type, &Type::Int, right.span);
+                        Type::Int
+                    }
+                }
+                BinaryOperator::Multiply | BinaryOperator::Divide => {
                     if left_type == Type::Float {
                         self.require(&right_type, &Type::Float, right.span);
                         Type::Float

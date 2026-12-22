@@ -326,13 +326,14 @@ impl SchedulerSupervisor {
             };
             let identity = child.identity;
             let pid = child.pid;
+            let now = self.scheduler.handle.shared.clock.now();
             let restart = match termination {
                 SchedulerTermination::Stopped => SchedulerRestartStatus::Stopped,
                 SchedulerTermination::Closed => SchedulerRestartStatus::Closed,
                 SchedulerTermination::Failed(_) if !child.history.enabled() => {
                     SchedulerRestartStatus::Disabled
                 }
-                SchedulerTermination::Failed(_) if !child.history.admit(Instant::now()) => {
+                SchedulerTermination::Failed(_) if !child.history.admit(now) => {
                     SchedulerRestartStatus::IntensityExceeded
                 }
                 SchedulerTermination::Failed(_) => {
@@ -356,7 +357,7 @@ impl SchedulerSupervisor {
                         Ok((pid, ticket)) => {
                             child.pid = pid;
                             child.ticket = ticket;
-                            child.history.record(Instant::now());
+                            child.history.record(now);
                             self.children[index].child = Some(child);
                             SchedulerRestartStatus::Restarted(pid)
                         }

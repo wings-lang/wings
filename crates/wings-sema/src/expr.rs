@@ -67,6 +67,8 @@ impl Checker {
     fn expression_inner(&mut self, expression: &Expr, scope: &HashMap<String, usize>) -> Type {
         match &expression.kind {
             ExprKind::Integer(_) => Type::Int,
+            ExprKind::Duration(_) => Type::Duration,
+            ExprKind::Size(_) => Type::Size,
             ExprKind::Float(_) => Type::Float,
             ExprKind::String(_) => Type::String,
             ExprKind::InterpolatedString(parts) => {
@@ -538,7 +540,7 @@ impl Checker {
                             self.require(&arg_types[0], &Type::String, arguments[0].span);
                             self.host_requirement(&arguments[0], false);
                             self.require(&arg_types[1], &Type::Bytes, arguments[1].span);
-                            self.require(&arg_types[2], &Type::Int, arguments[2].span);
+                            self.require(&arg_types[2], &Type::Duration, arguments[2].span);
                         }
                         Type::Bytes
                     }

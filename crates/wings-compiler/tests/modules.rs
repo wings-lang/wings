@@ -445,7 +445,7 @@ actor Coordinator {
 
     on submit(id: int, weight: int) {
         if let w = worker {
-            let _ = w.ask(run(Job { id: id, weight: weight }), timeout: 1000, then: on_done)
+            let _ = w.ask(run(Job { id: id, weight: weight }), timeout: 1s, then: on_done)
         }
     }
 

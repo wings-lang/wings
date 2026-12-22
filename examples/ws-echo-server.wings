@@ -82,12 +82,12 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   }
 
   pub on start(addr: str) {
-    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5000, then: on_bound)
+    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5s, then: on_bound)
   }
 
   pub on start_with_timeout(addr: str, read_timeout_ms: int) {
     first_read_timeout_ms = read_timeout_ms
-    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5000, then: on_bound)
+    let _ = hostcall_async("io.tcp.listen", bind_payload(addr), 5s, then: on_bound)
   }
 
   on drop_conn(conn: int) {
@@ -97,7 +97,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     }
     recv_bufs = recv_bufs.remove(conn)
     writes = writes.remove(conn)
-    let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5000, then: on_closed)
+    let _ = hostcall_async("io.tcp.listen", handle_payload(7, conn), 5s, then: on_closed)
   }
 
   on reply on_bound(id: req, res: Reply<bytes>) {
@@ -107,7 +107,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
           listener = body.i64_at(0)
           let port = body.at(8) * 256 + body.at(9)
           owner.tell(register_port(shard, port))
-          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+          let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30s, then: on_accept)
         }
       },
       _ => { totals = add(totals, 0, 0, 0, 1) }
@@ -119,14 +119,14 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       Reply::Ok(body) => {
         if body.len() >= 8 {
           let conn = body.i64_at(0)
-          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), first_read_timeout_ms, then: on_handshake_read(conn))
+          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), duration::from_ms(first_read_timeout_ms), then: on_handshake_read(conn))
         }
       },
       Reply::Timeout => {},
       _ => { totals = add(totals, 0, 0, 0, 1) }
     }
     if listener != 0 {
-      let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30000, then: on_accept)
+      let _ = hostcall_async("io.tcp.listen", handle_payload(2, listener), 30s, then: on_accept)
     }
   }
 
@@ -149,18 +149,18 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         let raw = prev + chunk
         if !raw.contains(b"\n") {
           recv_bufs[conn] = raw
-          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), first_read_timeout_ms, then: on_handshake_read(conn))
+          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), duration::from_ms(first_read_timeout_ms), then: on_handshake_read(conn))
           return
         }
         recv_bufs = recv_bufs.remove(conn)
         match raw {
           <<b"GET /ws ", _:bytes>> => {
             let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_handshake_written(conn))
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5s, then: on_handshake_written(conn))
           }
           _ => {
             let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
-            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close(conn))
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5s, then: on_write_close(conn))
           }
         }
       },
@@ -176,7 +176,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       Reply::Ok(body) => {
         if body.len() >= 9 && body.at(0) == 0 {
           handshaked[conn] = 1
-          let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_ws_data"), 5000, then: on_subscribed(conn))
+          let _ = hostcall_async("io.tcp.listen", subscribe_payload(conn, "on_ws_data"), 5s, then: on_subscribed(conn))
         } else {
           self.tell(drop_conn(conn))
         }
@@ -273,7 +273,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         writes[conn] = PendingWrite { tail: pending.tail + replies, closing: closed, ..pending }
       } else {
         writes[conn] = PendingWrite { head: replies, tail: b"", closing: closed }
-        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5000, then: on_write(conn))
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, replies), 5s, then: on_write(conn))
       }
     }
     if closed || offset == buf.len() {
@@ -305,7 +305,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
           let st = body.at(0)
           if st == 2 {
             totals = add(totals, 0, 0, 1, 0)
-            let _ = hostcall_async("io.tcp.listen", handle_payload(5, conn), 5000, then: on_writable(conn))
+            let _ = hostcall_async("io.tcp.listen", handle_payload(5, conn), 5s, then: on_writable(conn))
             return
           }
           if st == 0 {
@@ -314,7 +314,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
               if pending.closing { self.tell(drop_conn(conn)) }
             } else {
               writes[conn] = PendingWrite { head: pending.tail, tail: b"", ..pending }
-              let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.tail), 5000, then: on_write(conn))
+              let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.tail), 5s, then: on_write(conn))
             }
             return
           }
@@ -332,7 +332,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
     let pending = writes.get(conn) else { return }
     if let Reply::Ok(body) = res {
       if body.len() >= 9 && body.at(0) == 0 {
-        let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.head), 5000, then: on_write(conn))
+        let _ = hostcall_async("io.tcp.listen", write_payload(conn, pending.head), 5s, then: on_write(conn))
         return
       }
     }
@@ -351,7 +351,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
 
   pub on stop_server {
     if listener != 0 {
-      let _ = hostcall_async("io.tcp.listen", handle_payload(8, listener), 5000, then: on_closed)
+      let _ = hostcall_async("io.tcp.listen", handle_payload(8, listener), 5s, then: on_closed)
       listener = 0
     }
   }
