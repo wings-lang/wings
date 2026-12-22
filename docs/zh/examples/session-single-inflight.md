@@ -34,7 +34,7 @@ pub actor SessionWorker(owner: pid<SessionManager>) {
   state parent = owner
   state turns = 0
 
-  on step(cmd: SessionCommand) -> str {
+  pub on step(cmd: SessionCommand) -> str {
     if cmd.prompt == "boom" { fail("boom requested") }
     turns += 1
     f"s{cmd.session_id}#{turns}:{cmd.prompt}"
@@ -73,8 +73,7 @@ pub actor SessionManager {
   }
 
   on reply step_done(id: req, session_id: int, res: Reply<str>) {
-    let current = inflight else { return }
-    if id != current { return }
+    let current = inflight && current == id else { return }
     inflight = null
     last_reply = match res {
       Reply::Ok(text) => f"[{session_id}] {text}"
@@ -86,8 +85,7 @@ pub actor SessionManager {
   }
 
   on down worker_down(dead: pid<SessionWorker>, reason: ExitReason) {
-    let current = worker else { return }
-    if dead != current { return }
+    let current = worker && current == dead else { return }
     worker = null
     inflight = null
     if let ExitReason::Normal = reason { return }

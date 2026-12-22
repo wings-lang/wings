@@ -32,12 +32,12 @@ actor SessionWorker {
   state turns = 0
   state parent: pid? = null
 
-  on attach(owner: pid) -> pid {
+  pub on attach(owner: pid) -> pid {
     parent = owner
     self
   }
 
-  on step(cmd: SessionCommand) -> str {
+  pub on step(cmd: SessionCommand) -> str {
     if cmd.prompt == "boom" {
       fail("boom")
     }
@@ -45,7 +45,7 @@ actor SessionWorker {
     f"s{cmd.session_id}#{turns}:{cmd.prompt}"
   }
 
-  on ping_parent {
+  pub on ping_parent {
     if parent != null {
       self.send_after(5ms, noop)
     }
@@ -62,7 +62,7 @@ actor SessionManager {
   state ticks = 0
   state last_reply = "idle"
 
-  on boot -> bool {
+  pub on boot -> bool {
     if worker == null {
       let w = spawn SessionWorker()
       worker = w
@@ -108,7 +108,7 @@ actor SessionManager {
     }
   }
 
-  on dispatch(cmd: SessionCommand) -> bool {
+  pub on dispatch(cmd: SessionCommand) -> bool {
     if let w = worker {
       w.ask(step(cmd), timeout: 500ms) then {
         Reply::Ok(text) => {
@@ -126,7 +126,7 @@ actor SessionManager {
     }
   }
 
-  on status -> SessionStatus => SessionStatus {
+  pub on status -> SessionStatus => SessionStatus {
     alive: worker != null && bound_ok,
     turns,
     restarts,
