@@ -143,3 +143,20 @@ fn decode(frame: bytes, tag: int) -> int {
     assert_eq!(parsed.program.enums[0].variants[1].value.unwrap().0, 8);
     assert_eq!(parsed.program.enums[0].variants[2].value.unwrap().0, 9);
 }
+
+#[test]
+fn opaque_type_parses_contextually_without_reserving_identifier() {
+    let parsed = parse(
+        r#"
+pub opaque type ConnId = int
+opaque type Tag = str
+fn f(opaque: int) -> int => opaque
+"#,
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.program.type_aliases.len(), 2);
+    assert!(parsed.program.type_aliases[0].is_pub);
+    assert!(parsed.program.type_aliases[0].is_opaque);
+    assert!(!parsed.program.type_aliases[1].is_pub);
+    assert!(parsed.program.type_aliases[1].is_opaque);
+}

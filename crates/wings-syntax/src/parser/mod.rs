@@ -121,8 +121,17 @@ pub fn parse(
                 decl.is_pub = true;
                 decl.span = Span::new(pub_start, decl.span.end);
                 program.consts.push(decl);
+            } else if parser.at(TokenKind::Identifier)
+                && parser.current_text() == "opaque"
+                && parser.next_is(TokenKind::Type)
+            {
+                let opaque_start = parser.bump().start;
+                let mut decl = parser.type_alias_decl(Some(opaque_start));
+                decl.is_pub = true;
+                decl.span = Span::new(pub_start, decl.span.end);
+                program.type_aliases.push(decl);
             } else if parser.at(TokenKind::Type) {
-                let mut decl = parser.type_alias_decl();
+                let mut decl = parser.type_alias_decl(None);
                 decl.is_pub = true;
                 decl.span = Span::new(pub_start, decl.span.end);
                 program.type_aliases.push(decl);
@@ -142,8 +151,16 @@ pub fn parse(
             program.supervisors.push(parser.supervisor());
         } else if parser.at(TokenKind::Const) {
             program.consts.push(parser.const_decl());
+        } else if parser.at(TokenKind::Identifier)
+            && parser.current_text() == "opaque"
+            && parser.next_is(TokenKind::Type)
+        {
+            let opaque_start = parser.bump().start;
+            program
+                .type_aliases
+                .push(parser.type_alias_decl(Some(opaque_start)));
         } else if parser.at(TokenKind::Type) {
-            program.type_aliases.push(parser.type_alias_decl());
+            program.type_aliases.push(parser.type_alias_decl(None));
         } else if parser.at(TokenKind::Struct) {
             program.structs.push(parser.struct_decl());
         } else if parser.at(TokenKind::Enum) {

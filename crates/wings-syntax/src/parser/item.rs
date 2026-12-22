@@ -29,8 +29,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    pub(super) fn type_alias_decl(&mut self) -> TypeAliasDecl {
-        let start = self.bump().start; // 'type'
+    pub(super) fn type_alias_decl(&mut self, opaque_start: Option<usize>) -> TypeAliasDecl {
+        let type_start = self.bump().start; // 'type'
+        let start = opaque_start.unwrap_or(type_start);
         let name = self.name();
         self.expect(TokenKind::Equal, "expected '=' in type alias declaration");
         let target = self.parse_type();
@@ -38,6 +39,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         self.separator();
         TypeAliasDecl {
             is_pub: false,
+            is_opaque: opaque_start.is_some(),
             name,
             target,
             span: Span::new(start, end),

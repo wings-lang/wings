@@ -43,6 +43,7 @@ impl Checker {
                 | Type::Float
                 | Type::Bool
                 | Type::String
+                | Type::Opaque(_, _)
                 | Type::Bytes
                 | Type::List(_)
                 | Type::EmptyList

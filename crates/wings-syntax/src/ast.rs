@@ -78,6 +78,7 @@ pub struct ConstDecl {
 #[derive(Clone, Debug)]
 pub struct TypeAliasDecl {
     pub is_pub: bool,
+    pub is_opaque: bool,
     pub name: Name,
     pub target: TypeExpr,
     pub span: Span,

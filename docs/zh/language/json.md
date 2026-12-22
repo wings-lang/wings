@@ -27,7 +27,7 @@ let payload = json { name: "wings", tags: ["vm"], extra: null }
 
 ## 类型化字段
 
-`json::decode::<T>(text)` 返回 `Result<T, str>`，`json::encode(value)` 返回 `json` 文档。编译器为 `int`、`float`、`bool`、`str`、结构体、可空值和列表生成读写代码，不依赖运行时反射。单个类型最多展开 64 个节点，列表最多嵌套七层。
+`json::decode::<T>(text)` 返回 `Result<T, str>`，`json::encode(value)` 返回 `json` 文档。编译器为 `int`、`float`、`bool`、`str`、结构体、可空值和列表生成读写代码（直接或嵌套包含不透明类型时会被拒绝，防止解码绕过模块边界），不依赖运行时反射。单个类型最多展开 64 个节点，列表最多嵌套七层。
 
 ```wings
 struct User { id: int, label: str? }

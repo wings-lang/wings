@@ -26,12 +26,15 @@ Wings 在生成原生代码前检查消息签名和值类型。
 
 `value.abs()`、`value.min(other)`、`value.max(other)` 和 `value.clamp(low, high)` 要求操作数为相同数值类型。`clamp` 包含上下界，允许上下界相等。上下界反向、操作数非有限或对最小整数取绝对值会使处理器失败。`min`、`max` 遇到相等值时保留接收者，包括正负零。
 
-## 常量与别名
+## 常量、别名与不透明类型
 
-顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`float`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开；两者均遵守 `pub` / `import` 可见性规则。
+顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`float`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开。
+
+顶层 `[pub] opaque type ConnId = int`（或 `= str`）定义零额外分配的名义不透明类型（`opaque` 为上下文关键字，仅在 `opaque type` 位置生效）。不透明类型在定义模块内外均不能与底层类型或其他不透明类型隐式互换；仅定义模块内可用 `ConnId(raw)` 构造或 `.raw()` 拆箱，模块外须通过导出函数操作。支持同类型 `==` / `!=`、作为 `map` 键、放入 `struct` / `enum` 及跨 Actor 传递，禁止直接做算术运算、字符串拼接，也不能通过 `json::decode` / `json::encode` 绕过模块边界。不同模块的同名不透明类型互不相同，`import ... as` 别名不创建新类型。
 
 ```wings
-pub type SessionId = int
+pub type Timeout = int
+pub opaque type ConnId = int
 pub const TIMEOUT = 500ms
 ```
 

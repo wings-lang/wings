@@ -216,6 +216,9 @@ impl Lowerer<'_> {
         if recv_ty == ValueType::RequestId && method.text == "cancel" {
             return self.push(ValueType::Unit, Operation::CancelRequest(recv));
         }
+        if method.text == "raw" && matches!(recv_ty, ValueType::Int | ValueType::StringRef) {
+            return Ok(recv);
+        }
         let entry = receiver_kind(recv_ty)
             .and_then(|kind| stdlib::method(kind, &method.text))
             .ok_or_else(|| format!("unsupported method '{}'", method.text))?;

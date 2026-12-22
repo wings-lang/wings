@@ -323,6 +323,17 @@ impl Checker {
                         expression.span,
                     );
                 }
+                if let Type::Opaque(ref name, repr) = recv_ty {
+                    if method.text == "raw" {
+                        return self.check_opaque_raw_method(
+                            name,
+                            repr,
+                            method.span,
+                            arguments.len(),
+                            expression.span,
+                        );
+                    }
+                }
                 let signature: Option<(&[Type], Type)> = match (&recv_ty, method.text.as_str()) {
                     (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
                         if !self.effects_allowed || !self.in_one_way_handler {
@@ -412,6 +423,12 @@ impl Checker {
                         self.expression(arg, scope)
                     })
                     .collect();
+
+                if let Some(ty) =
+                    self.check_opaque_constructor(callee, arguments, &arg_types, expression.span)
+                {
+                    return ty;
+                }
 
                 if let Some((sym, schema)) = self
                     .structs

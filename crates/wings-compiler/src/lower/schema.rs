@@ -499,7 +499,7 @@ pub(super) fn sema_type_to_value_type_mut(
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<ValueType, String> {
     match ty {
-        Type::Int => Ok(ValueType::Int),
+        Type::Int | Type::Opaque(_, wings_sema::OpaqueRepr::Int) => Ok(ValueType::Int),
         Type::Float => Ok(ValueType::Float),
         Type::Bool => Ok(ValueType::Bool),
         Type::Unit => Ok(ValueType::Unit),
@@ -522,7 +522,7 @@ pub(super) fn sema_type_to_value_type_mut(
             }
         }
         Type::Bytes => Ok(ValueType::BytesRef),
-        Type::String => Ok(ValueType::StringRef),
+        Type::String | Type::Opaque(_, wings_sema::OpaqueRepr::String) => Ok(ValueType::StringRef),
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
         Type::RequestId => Ok(ValueType::RequestId),

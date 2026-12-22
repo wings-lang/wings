@@ -276,6 +276,12 @@ impl Lowerer<'_> {
             | ExprKind::Ask { .. }
             | ExprKind::HostcallAsync { .. } => self.lower_effect_expr(expression),
             ExprKind::Call { callee, arguments } => {
+                if self
+                    .opaque_types
+                    .is_some_and(|set| set.contains(&callee.text))
+                {
+                    return self.expression(&arguments[0]);
+                }
                 if let Some(schema) = self
                     .records
                     .iter()

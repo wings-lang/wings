@@ -4,6 +4,12 @@ use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::Parse;
 pub use wings_syntax::ast::{ByteIntWidth, HandlerKind};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpaqueRepr {
+    Int,
+    String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Tuple(Vec<Type>),
@@ -18,6 +24,7 @@ pub enum Type {
     Bytes,
     String,
     Json,
+    Opaque(String, OpaqueRepr),
     Struct(String),
     Enum(String),
     Pid,
@@ -78,7 +85,9 @@ impl std::fmt::Display for Type {
             Self::Bytes => formatter.write_str("bytes"),
             Self::String => formatter.write_str("str"),
             Self::Json => formatter.write_str("json"),
-            Self::Struct(name) | Self::Enum(name) => formatter.write_str(name),
+            Self::Struct(name) | Self::Enum(name) | Self::Opaque(name, _) => {
+                formatter.write_str(name)
+            }
             Self::Pid => formatter.write_str("pid"),
             Self::ActorPid(name) => write!(formatter, "pid<{name}>"),
             Self::Optional(inner) => write!(formatter, "{inner}?"),
@@ -322,6 +331,7 @@ pub struct Analysis {
     pub list_elem_types: HashMap<(SourceId, Span), Type>,
     pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
     pub const_values: HashMap<String, ConstValue>,
+    pub opaque_types: std::collections::HashSet<String>,
     /// Resolved `Reply<T>` inner types for constructor expressions whose own
     /// arguments cannot determine the payload type (`Reply::Failed` and the
     /// unit variants), keyed by the constructor expression span.

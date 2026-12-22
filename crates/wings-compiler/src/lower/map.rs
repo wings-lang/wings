@@ -3,6 +3,39 @@ use wings_syntax::ast::AssignTarget;
 use super::*;
 
 impl Lowerer<'_> {
+    pub(super) fn message_parameter(
+        &mut self,
+        ty: ValueType,
+        name: &str,
+        expanded: bool,
+        parameters: &mut Vec<(String, ValueType)>,
+        nodes: &mut usize,
+    ) -> Result<Register, String> {
+        *nodes += 1;
+        if *nodes > 64 {
+            return Err("message struct expansion exceeds 64 total nodes".into());
+        }
+        if let ValueType::RecordRef(schema) = ty {
+            let fields = self.records[usize::from(schema)].fields.clone();
+            let mut arguments = Vec::new();
+            for (field, ty) in fields {
+                arguments.push(self.message_parameter(ty, &field, expanded, parameters, nodes)?);
+            }
+            self.push(ty, Operation::RecordNew { schema, arguments })
+        } else {
+            let index = parameters.len();
+            parameters.push((
+                if expanded {
+                    format!("field_{index}")
+                } else {
+                    name.into()
+                },
+                ty,
+            ));
+            self.push(ty, Operation::Argument(index))
+        }
+    }
+
     pub(super) fn message_arguments(
         &mut self,
         arguments: Vec<Register>,

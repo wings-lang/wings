@@ -141,6 +141,8 @@ def verify_packed_values(compiler, runtime, parent):
     source.write_text(r'''
 struct Point { x: int, y: int }
 struct Cfg { counts: map<int, int> }
+opaque type ConnId = int
+opaque type Tag = str
 protocol HasX { x: int }
 enum Boxed<T> { Value(T), Empty }
 fn get_x<T: HasX>(p: T) -> int => p.x
@@ -222,6 +224,24 @@ actor Packed {
         key_evals += (snap[7] ?? 0) + (snap[8] ?? 0) + (cfg.counts[7] ?? 0) + (cfg.counts[8] ?? 0)
         key_evals
     }
+    pub on opaque_ids() -> int {
+        var table: map<ConnId, Tag> = #{}
+        let c1 = ConnId(10)
+        let c2 = ConnId(20)
+        table[c1] = Tag("alpha")
+        table[c2] ??= Tag("beta")
+        let same = c1 == ConnId(10) && c1 != c2
+        let s = table[c1]
+        if same {
+            if let tag = s {
+                c1.raw() + c2.raw() + tag.raw().len()
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    }
     pub on tuple -> int {
         let (point, label) = pair(39)
         gc()
@@ -254,7 +274,7 @@ actor Packed {
 ''')
     artifact = parent / "packed"
     aot.command([compiler, "build", source, "-o", artifact])
-    cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45),
+    cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45), ("opaque_ids", [], 35),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
              ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 347090),
              ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),

@@ -45,9 +45,9 @@ pub use wings_stdlib as stdlib;
 
 pub use model::{
     ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
-    EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema,
-    SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind, Type,
-    TypeDeclKind,
+    EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature, OpaqueRepr, Reference,
+    StructSchema, SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind,
+    Type, TypeDeclKind,
 };
 type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 
@@ -155,6 +155,7 @@ fn analyze_parsed_with_context(
         pending_type_aliases: HashMap::new(),
         resolving_type_aliases: HashSet::new(),
         type_aliases: HashMap::new(),
+        opaque_types: HashMap::new(),
         reply_inner_types: HashMap::new(),
         reply_expr_types: HashMap::new(),
         current_actor: String::new(),
@@ -494,6 +495,7 @@ fn analyze_parsed_with_context(
         list_elem_types: checker.list_elem_types,
         map_types: checker.map_types,
         const_values: checker.const_values,
+        opaque_types: checker.opaque_types.keys().cloned().collect(),
         reply_inner_types: checker.reply_inner_types,
         reply_expr_types: checker.reply_expr_types,
     }
@@ -532,6 +534,7 @@ struct Checker {
     pending_type_aliases: HashMap<String, (usize, usize, wings_syntax::ast::TypeAliasDecl)>,
     resolving_type_aliases: HashSet<String>,
     type_aliases: HashMap<String, (usize, Type)>,
+    opaque_types: HashMap<String, (usize, SourceId, OpaqueRepr)>,
     reply_inner_types: HashMap<(SourceId, Span), Type>,
     reply_expr_types: HashMap<(SourceId, Span), Type>,
     current_actor: String,
