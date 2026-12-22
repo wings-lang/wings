@@ -19,7 +19,7 @@ impl BindingChain {
 }
 
 impl Parser<'_, '_> {
-    fn condition_pattern(&mut self) -> MatchPattern {
+    pub(super) fn condition_pattern(&mut self) -> MatchPattern {
         self.bump();
         let pattern = self.match_pattern();
         self.expect(

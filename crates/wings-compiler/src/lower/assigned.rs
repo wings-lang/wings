@@ -155,6 +155,25 @@ pub(super) fn collect_assigned_expr(
                 collect_assigned_expr(t, shadowed, out);
             }
         }
+        ExprKind::ListComprehension {
+            binding,
+            list,
+            conditions,
+            body,
+        } => {
+            collect_assigned_expr(list, shadowed, out);
+            let mut inner_shadow = shadowed.clone();
+            if binding.text != "_" && !binding.text.is_empty() {
+                inner_shadow.insert(binding.text.clone());
+            }
+            for (pattern, guard) in conditions {
+                collect_assigned_expr(guard, &inner_shadow, out);
+                if let Some(pattern) = pattern {
+                    collect_pattern_bindings(pattern, &mut inner_shadow);
+                }
+            }
+            collect_assigned_expr(body, &inner_shadow, out);
+        }
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 collect_assigned_expr(k, shadowed, out);

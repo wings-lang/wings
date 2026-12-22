@@ -329,6 +329,24 @@ impl Resolver<'_> {
                     self.expr(tail);
                 }
             }
+            ExprKind::ListComprehension {
+                binding,
+                list,
+                conditions,
+                body,
+            } => {
+                self.expr(list);
+                let outer = self.locals.len();
+                self.locals.push(binding.text.clone());
+                for (pattern, guard) in conditions {
+                    self.expr(guard);
+                    if let Some(pattern) = pattern {
+                        self.pattern(pattern);
+                    }
+                }
+                self.expr(body);
+                self.locals.truncate(outer);
+            }
             ExprKind::Map(entries) => {
                 for (key, value) in entries {
                     self.expr(key);

@@ -197,10 +197,12 @@ actor Packed {
         var delta = 1
         let plus = |value: int| capture(delta: int) -> int { value + delta }
         delta = 50
-        let values = [for value in [1, 2, 3] if value > 1 => plus(value): int]
+        let values = [for value in [1, 2, 3] if value > 1 => plus(value)]
+        let parsed = [for text in ["bad", "50", "70", "0", "90"] if let score = int::parse(text) && score >= 60 && 120 / score > 0 => score]
         gc()
         var total = 0
         for value in values { total = total * 10 + value }
+        for score in parsed { total = total * 100 + score }
         total
     }
     pub on lookup(key: int) -> int {
@@ -241,7 +243,7 @@ actor Packed {
     aot.command([compiler, "build", source, "-o", artifact])
     cases = [("lookup", [1], 42), ("lookup", [3], 42),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
-             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 34),
+             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 347090),
              ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)

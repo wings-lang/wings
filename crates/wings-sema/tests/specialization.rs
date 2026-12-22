@@ -268,7 +268,7 @@ fn inline_context_is_explicit_and_type_checked() {
         on double(value: int) -> int => value * 2
         on run(delta: int) {
             let plus = |value: int| capture(delta: int) -> int { value + delta }
-            let values = [for value in [1, 2, 3] if value > 1 => plus(value): int]
+            let values = [for value in [1, 2, 3] if value > 1 => plus(value)]
             for value in values { count += value }
             let request = self.ask(double(count), timeout: 1s, then: |id: req, delta: int, res: Reply<int>| {
                 count += delta
@@ -401,6 +401,36 @@ fn invalid_specializations_are_rejected() {
                 .any(|diag| diag.message.contains(message)),
             "{:?}",
             analysis.diagnostics
+        );
+    }
+}
+
+#[test]
+fn list_comprehension_infers_element_type_and_supports_binding_chains() {
+    let valid = analyze(
+        r#"
+struct User { name: str, score: int? }
+actor Comp {
+    on scores(users: [User]) -> [int] {
+        let passing = [for user in users if let score = user.score && score >= 60 => score]
+        let empty: [int] = [for x in [] => x]
+        let doubled = [for x in [1, 2, 3] if x > 1 => x * 2]
+        if !passing.is_empty() { passing } else if !empty.is_empty() { empty } else { doubled }
+    }
+}
+"#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+
+    for invalid in [
+        "actor P { on f(xs: [int]) -> [int] => [for x in xs => x: int] }",
+        "actor P { on f(xs: [int]) -> [int] => [for x in xs if x => x] }",
+        "actor P { on f(xs: [int]) -> [int] => [for x in xs if let y = x => y] }",
+        "actor P { on f -> [int] { let bad = [for x in [] => x]; bad } }",
+    ] {
+        assert!(
+            !analyze(invalid).diagnostics.is_empty(),
+            "expected error for `{invalid}`"
         );
     }
 }

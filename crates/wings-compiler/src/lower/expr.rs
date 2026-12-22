@@ -106,6 +106,12 @@ impl Lowerer<'_> {
                 }
                 Ok(acc)
             }
+            ExprKind::ListComprehension {
+                binding,
+                list,
+                conditions,
+                body,
+            } => self.lower_list_comprehension(binding, list, conditions, body, expression.span),
             ExprKind::StructInit { name, base, fields } => {
                 let schema = self
                     .records

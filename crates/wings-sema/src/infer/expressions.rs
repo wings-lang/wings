@@ -149,6 +149,43 @@ impl Pass<'_, '_> {
                     .or(rest)
                     .or_else(|| expected.cloned());
             }
+            ListComprehension {
+                binding,
+                list,
+                conditions,
+                body,
+            } => {
+                let list_ty = self.expr(list, scope, None);
+                let item_ty = match list_ty.as_ref().map(|ty| &ty.kind) {
+                    Some(TypeKind::List(inner)) => Some(*inner.clone()),
+                    Some(TypeKind::Named(name)) if name.text == "bytes" => {
+                        Some(named("int", binding.span))
+                    }
+                    Some(TypeKind::Named(name)) if name.text == "json" => {
+                        Some(named("json", binding.span))
+                    }
+                    _ => None,
+                };
+                let mut inner = scope.clone();
+                bind(&mut inner, binding, item_ty);
+                for (pattern, guard) in conditions {
+                    let actual = self.expr(guard, &inner, None);
+                    if let Some(pattern) = pattern {
+                        self.pattern(pattern, actual.as_ref(), &mut inner);
+                    }
+                }
+                let hint = expected.and_then(|ty| match &ty.kind {
+                    TypeKind::List(inner) => Some(inner.as_ref()),
+                    _ => None,
+                });
+                let elem = self.expr(body, &inner, hint);
+                return elem
+                    .map(|ty| TypeExpr {
+                        kind: TypeKind::List(Box::new(ty)),
+                        span,
+                    })
+                    .or_else(|| expected.cloned());
+            }
             Map(entries) => {
                 let mut output = expected.cloned();
                 for (key, value) in entries {

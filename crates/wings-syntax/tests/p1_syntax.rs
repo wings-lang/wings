@@ -50,3 +50,38 @@ fn range_slice_parses_half_open_and_rejects_inclusive_or_unbounded() {
         );
     }
 }
+
+#[test]
+fn list_comprehension_omits_tail_type_and_supports_if_let_chain() {
+    let ExprKind::ListComprehension {
+        binding,
+        conditions,
+        ..
+    } = expression("[for x in xs if x > 0 => x * 2]").kind
+    else {
+        panic!("expected list comprehension");
+    };
+    assert_eq!(binding.text, "x");
+    assert_eq!(conditions.len(), 1);
+    assert!(conditions[0].0.is_none());
+
+    let ExprKind::ListComprehension {
+        binding,
+        conditions,
+        ..
+    } = expression("[for user in users if let score = user.score && score >= 60 => score]").kind
+    else {
+        panic!("expected list comprehension with if let chain");
+    };
+    assert_eq!(binding.text, "user");
+    assert_eq!(conditions.len(), 2);
+    assert!(conditions[0].0.is_some());
+    assert!(conditions[1].0.is_none());
+
+    let legacy =
+        parse("actor A { on f(xs: [int]) -> [int] => [for x in xs if x > 0 => x * 2: int] }");
+    assert!(
+        !legacy.diagnostics.is_empty(),
+        "expected legacy ': T' comprehension syntax to be rejected"
+    );
+}

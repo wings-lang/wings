@@ -127,4 +127,60 @@ impl Lowerer<'_> {
         self.bindings.remove(&cursor);
         Ok(())
     }
+
+    pub(super) fn walk_indexed(
+        &mut self,
+        source: Register,
+        mut carried: Vec<String>,
+        mut visit: impl FnMut(&mut Self, Register) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let json = self.instructions[source].ty == ValueType::JsonRef;
+        let length = if json {
+            let kind = self.push(ValueType::Int, Operation::JsonKind(source))?;
+            let array = self.push(ValueType::Int, Operation::Constant(5))?;
+            let condition = self.push(
+                ValueType::Bool,
+                Operation::Compare(Comparison::Equal, kind, array),
+            )?;
+            self.lower_branch_with(
+                condition,
+                &[],
+                |this| this.push(ValueType::Int, Operation::JsonLen(source)),
+                |this| this.push(ValueType::Int, Operation::Constant(0)),
+            )?
+        } else {
+            self.push(ValueType::Int, Operation::BytesLen(source))?
+        };
+        let cursor = self.fresh_temp("for_offset");
+        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        self.bindings.insert(cursor.clone(), zero);
+        carried.push(cursor.clone());
+        carried.sort();
+        self.lower_loop_with(
+            &carried,
+            |this| {
+                this.push(
+                    ValueType::Bool,
+                    Operation::Compare(Comparison::Less, this.bindings[&cursor], length),
+                )
+            },
+            |this| {
+                let offset = this.bindings[&cursor];
+                let one = this.push(ValueType::Int, Operation::Constant(1))?;
+                let next = this.push(
+                    ValueType::Int,
+                    Operation::Binary(Operator::Add, offset, one),
+                )?;
+                this.bindings.insert(cursor.clone(), next);
+                let item = if json {
+                    this.push(ValueType::JsonRef, Operation::JsonItem(source, offset))?
+                } else {
+                    this.push(ValueType::Int, Operation::ByteAt(source, offset))?
+                };
+                visit(this, item)
+            },
+        )?;
+        self.bindings.remove(&cursor);
+        Ok(())
+    }
 }

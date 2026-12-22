@@ -184,4 +184,109 @@ impl Lowerer<'_> {
         }
         Ok(())
     }
+
+    pub(super) fn lower_list_comprehension(
+        &mut self,
+        binding: &Name,
+        list: &Expr,
+        conditions: &[(Option<MatchPattern>, Expr)],
+        body: &Expr,
+        span: Span,
+    ) -> Result<Register, String> {
+        let list_reg = self.expression(list)?;
+        let out_elem_vty = self.resolve_list_elem_span(span)?;
+        let out_list_ty = schema::ensure_list_schema(out_elem_vty, &mut self.list_schemas)?;
+        let rev_key = self.fresh_temp("comp_rev");
+        let empty_rev = self.push(out_list_ty, Operation::EmptyInts)?;
+        self.bindings.insert(rev_key.clone(), empty_rev);
+
+        let mut mutated = BTreeSet::new();
+        let mut shadowed = BTreeSet::new();
+        if binding.text != "_" && !binding.text.is_empty() {
+            shadowed.insert(binding.text.clone());
+        }
+        for (pattern, guard) in conditions {
+            collect_assigned_expr(guard, &shadowed, &mut mutated);
+            if let Some(pattern) = pattern {
+                super::assigned::collect_pattern_bindings(pattern, &mut shadowed);
+            }
+        }
+        collect_assigned_expr(body, &shadowed, &mut mutated);
+        let mut carried: Vec<String> = mutated
+            .into_iter()
+            .filter(|k| self.bindings.contains_key(k))
+            .collect();
+        carried.push(rev_key.clone());
+        carried.sort();
+        let branch_mutated = carried.clone();
+
+        let prepend_body = |this: &mut Self| -> Result<(), String> {
+            let val = this.expression(body)?;
+            let val = this.coerce_value(val, out_elem_vty)?;
+            let cur_rev = this.bindings[&rev_key];
+            let op = if out_elem_vty.is_reference() {
+                Operation::PrependRef(val, cur_rev)
+            } else {
+                Operation::PrependInt(val, cur_rev)
+            };
+            let next_rev = this.push(out_list_ty, op)?;
+            this.bindings.insert(rev_key.clone(), next_rev);
+            Ok(())
+        };
+
+        let step_item = |this: &mut Self, head: Register| -> Result<(), String> {
+            let saved_outer = this.bindings.get(&binding.text).copied();
+            if binding.text != "_" && !binding.text.is_empty() {
+                this.bindings.insert(binding.text.clone(), head);
+            }
+            let res = if conditions.is_empty() {
+                prepend_body(this)
+            } else {
+                this.lower_conditions_unit(conditions, &branch_mutated, &prepend_body)
+            };
+            if let Some(prev) = saved_outer {
+                this.bindings.insert(binding.text.clone(), prev);
+            } else {
+                this.bindings.remove(&binding.text);
+            }
+            res
+        };
+
+        if matches!(
+            self.instructions[list_reg].ty,
+            ValueType::BytesRef | ValueType::JsonRef
+        ) {
+            self.walk_indexed(list_reg, carried, step_item)?;
+        } else {
+            let in_elem_vty = self.resolve_list_elem_span(list.span)?;
+            self.walk_list(list_reg, in_elem_vty, carried, step_item)?;
+        }
+
+        let rev_reg = self
+            .bindings
+            .remove(&rev_key)
+            .ok_or("missing comprehension accumulator")?;
+        let out_key = self.fresh_temp("comp_out");
+        let empty_out = self.push(out_list_ty, Operation::EmptyInts)?;
+        self.bindings.insert(out_key.clone(), empty_out);
+        self.walk_list(
+            rev_reg,
+            out_elem_vty,
+            vec![out_key.clone()],
+            |this, item| {
+                let cur_out = this.bindings[&out_key];
+                let op = if out_elem_vty.is_reference() {
+                    Operation::PrependRef(item, cur_out)
+                } else {
+                    Operation::PrependInt(item, cur_out)
+                };
+                let next_out = this.push(out_list_ty, op)?;
+                this.bindings.insert(out_key.clone(), next_out);
+                Ok(())
+            },
+        )?;
+        self.bindings
+            .remove(&out_key)
+            .ok_or_else(|| "missing comprehension output".into())
+    }
 }

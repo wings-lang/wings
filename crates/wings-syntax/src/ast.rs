@@ -321,6 +321,12 @@ pub enum ExprKind {
         elements: Vec<Expr>,
         tail: Option<Box<Expr>>,
     },
+    ListComprehension {
+        binding: Name,
+        list: Box<Expr>,
+        conditions: Vec<(Option<MatchPattern>, Expr)>,
+        body: Box<Expr>,
+    },
     Map(Vec<(Expr, Expr)>),
     StructInit {
         name: Name,
