@@ -95,10 +95,9 @@ impl Lowerer<'_> {
                 length: BytePatternLength::Name(len_name),
                 ..
             } = &part.kind
+                && bound_earlier.contains(&len_name.text)
             {
-                if bound_earlier.contains(&len_name.text) {
-                    needed_names.insert(len_name.text.clone());
-                }
+                needed_names.insert(len_name.text.clone());
             }
             if let BytePatternKind::Int {
                 binding: Some(name),

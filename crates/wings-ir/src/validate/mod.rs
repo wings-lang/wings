@@ -14,10 +14,10 @@ impl Program {
             library.validate()?;
         }
         for (name, asynchronous) in &self.capabilities {
-            if let Some(alias) = name.strip_prefix("native.") {
-                if !asynchronous || !self.native.iter().any(|library| library.name == alias) {
-                    return Err("native capability requires an async binding".into());
-                }
+            if let Some(alias) = name.strip_prefix("native.")
+                && (!asynchronous || !self.native.iter().any(|library| library.name == alias))
+            {
+                return Err("native capability requires an async binding".into());
             }
         }
         wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
@@ -337,16 +337,16 @@ impl Program {
                 if handler.reply.is_some() && matches!(instruction.operation, Operation::StopSelf) {
                     return Err("self.stop() requires a handler without a reply".into());
                 }
-                if let Operation::SpawnSelf { arguments } = &instruction.operation {
-                    if !args_match(
+                if let Operation::SpawnSelf { arguments } = &instruction.operation
+                    && !args_match(
                         handler,
                         arguments,
                         &self.init_parameters,
                         &self.records,
                         &self.list_schemas,
-                    ) {
-                        return Err("self-spawn requires matching initializer parameters".into());
-                    }
+                    )
+                {
+                    return Err("self-spawn requires matching initializer parameters".into());
                 }
                 if matches!(
                     instruction.operation,

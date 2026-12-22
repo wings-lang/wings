@@ -45,10 +45,10 @@ This document applies to the entire repository. / 本文件适用于整个仓库
 - **Bilingual Sync**: Keep `README.md`, `README.zh-CN.md`, and the parallel English (`docs/`) and Simplified Chinese (`docs/zh/`) trees synchronized. The site builds directly from Markdown. Match page paths, order, and TODO status across languages. Keep prose concrete and restrained.
 - **Documentation scope**: Organize pages by topic and reader task. Keep each page focused, link related pages, and explicitly mark planned content as TODO. Do not add ad-hoc verification logs, one-off proposals, duplicate instructions, or fragmented ADR files.
 - **Daily Checks**: Run `python3 scripts/verify_incremental.py` for working-tree changes, adding `--base main` for committed branch changes. Inspect with `--plan`; `--all` expands incremental scope only. Daily PR/`main` CI uses `incremental`; do not run full release CI or paired benchmarks for every edit/commit. Failed/interrupted checks must never become cached success.
-- **Pre-Release Checks** (manual `.github/workflows/release.yml`: dual native, MSRV `1.85.0`, and site jobs; branch protection must separately require `incremental`):
+- **Pre-Release Checks** (manual `.github/workflows/release.yml`: dual native, MSRV `1.100.1`, and site jobs; branch protection must separately require `incremental`):
   - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  - `cargo +1.85.0 check --workspace --all-targets --locked`
+  - `cargo +1.100.1 check --workspace --all-targets --locked`
   - `cargo test --workspace --tests --locked && cargo test --workspace --doc --locked`
   - Run the full scalar suite and bounded smoke after building the CLI, runtime and examples. Daily incremental checks include `verify_scalar_aot.py --check-regressions` for allocation failures, record pressure and list message roots. Investigate the default-branch nightly issue until both platforms pass. Build `site/` for documentation/website changes through the incremental scheduler.
 

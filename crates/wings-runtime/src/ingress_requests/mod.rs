@@ -327,31 +327,30 @@ impl ReplyTable {
     #[cfg(unix)]
     #[inline]
     pub(crate) fn notify_reactor_shard(&self, shard: usize) {
-        if let Some(wake) = self.reactor_wakes.get(shard) {
-            if wake.fd.load(Ordering::Acquire) >= 0
-                && wake.state.swap(REACTOR_NOTIFIED, Ordering::AcqRel) == REACTOR_WAITING
-            {
-                // Register as a writer and revalidate: teardown stores -1
-                // before waiting for this counter to drain, so a writer that
-                // still observes a live descriptor after the revalidation
-                // provably finishes its write before the owner may close it.
-                wake.writers.fetch_add(1, Ordering::SeqCst);
-                let fd = wake.fd.load(Ordering::SeqCst);
-                if fd >= 0 {
-                    let byte: u8 = 1;
-                    // SAFETY: the write end stays open until this counter drains; EAGAIN is ignored.
-                    loop {
-                        if unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) } == 1 {
-                            wake.writes.fetch_add(1, Ordering::Relaxed);
-                            break;
-                        }
-                        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                            break;
-                        }
+        if let Some(wake) = self.reactor_wakes.get(shard)
+            && wake.fd.load(Ordering::Acquire) >= 0
+            && wake.state.swap(REACTOR_NOTIFIED, Ordering::AcqRel) == REACTOR_WAITING
+        {
+            // Register as a writer and revalidate: teardown stores -1
+            // before waiting for this counter to drain, so a writer that
+            // still observes a live descriptor after the revalidation
+            // provably finishes its write before the owner may close it.
+            wake.writers.fetch_add(1, Ordering::SeqCst);
+            let fd = wake.fd.load(Ordering::SeqCst);
+            if fd >= 0 {
+                let byte: u8 = 1;
+                // SAFETY: the write end stays open until this counter drains; EAGAIN is ignored.
+                loop {
+                    if unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) } == 1 {
+                        wake.writes.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                    if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                        break;
                     }
                 }
-                wake.writers.fetch_sub(1, Ordering::SeqCst);
             }
+            wake.writers.fetch_sub(1, Ordering::SeqCst);
         }
     }
 

@@ -60,10 +60,10 @@ impl Checker {
             }
             flow = self.walk_effect_stmt(stmt, flow);
         }
-        if !flow.diverged {
-            if let Some(tail) = &block.tail {
-                flow = self.walk_effect_expr(tail, flow);
-            }
+        if !flow.diverged
+            && let Some(tail) = &block.tail
+        {
+            flow = self.walk_effect_expr(tail, flow);
         }
         flow
     }

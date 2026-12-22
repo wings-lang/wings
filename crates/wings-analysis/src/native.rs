@@ -106,17 +106,16 @@ impl Library {
                     _ => (),
                 }
             }
-            if let Return::Bytes(length) = &function.result {
-                if !identifier(length)
+            if let Return::Bytes(length) = &function.result
+                && (!identifier(length)
                     || function.parameters.iter().any(|param| {
                         matches!(
                             param,
                             Parameter::Out(_) | Parameter::Take(_) | Parameter::Tail
                         )
-                    })
-                {
-                    return Err("bytes requires a length symbol and non-consuming parameters");
-                }
+                    }))
+            {
+                return Err("bytes requires a length symbol and non-consuming parameters");
             }
         }
         Ok(())

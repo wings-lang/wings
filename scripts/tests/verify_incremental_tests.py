@@ -66,7 +66,7 @@ class IncrementalPlanning(unittest.TestCase):
             ["-s", "scripts/tests", "-t", "scripts", "-p", "*_tests.py"],
         )
         commands = json.dumps(plan["tasks"])
-        for forbidden in ("measure_open_loop", "measure_fairness", "+1.85.0"):
+        for forbidden in ("measure_open_loop", "measure_fairness", "+1.100.1"):
             self.assertNotIn(forbidden, commands)
         for task in plan["tasks"]:
             for command in task.get("commands", []):

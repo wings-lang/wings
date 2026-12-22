@@ -112,22 +112,18 @@ unsafe fn byte_call(
         };
         (bytes.len(), Some(reference), index, value)
     };
-    if inplace {
-        if let Some(reference) = source {
-            let heap = unsafe { heap_mut(pointer) };
-            if heap.committed_ref() == Some(reference)
-                && heap.incoming_mask == 0
-                && heap.heap.stats().allocated == 1
-                && heap.byte_undo_len() < super::MAX_BYTE_UNDOS
-            {
-                if let Some(saved) = heap
-                    .heap
-                    .try_replace_bytes_in_place(reference, index, width, value)
-                {
-                    heap.record_byte_undo(reference, index, width as u8, saved);
-                    return Ok(reference.encoded());
-                }
-            }
+    if inplace && let Some(reference) = source {
+        let heap = unsafe { heap_mut(pointer) };
+        if heap.committed_ref() == Some(reference)
+            && heap.incoming_mask == 0
+            && heap.heap.stats().allocated == 1
+            && heap.byte_undo_len() < super::MAX_BYTE_UNDOS
+            && let Some(saved) = heap
+                .heap
+                .try_replace_bytes_in_place(reference, index, width, value)
+        {
+            heap.record_byte_undo(reference, index, width as u8, saved);
+            return Ok(reference.encoded());
         }
     }
     let mut buffer = unsafe { acquire_managed_buffer(context, length) }?;

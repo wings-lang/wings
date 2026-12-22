@@ -110,10 +110,10 @@ impl JournalCapability {
         data: &[u8],
     ) -> Result<(), HostcallError> {
         let temp = self.root.join(TEMP_FILE);
-        if let Err(error) = fs::remove_file(&temp) {
-            if error.kind() != io::ErrorKind::NotFound {
-                return Err(failure(error));
-            }
+        if let Err(error) = fs::remove_file(&temp)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(failure(error));
         }
         let mut file = OpenOptions::new()
             .write(true)

@@ -368,12 +368,12 @@ pub fn shrink_without_validate(
             if !removable {
                 continue;
             }
-            if let Some(candidate) = try_remove_instruction(&best, idx) {
-                if fails(&candidate) {
-                    best = candidate;
-                    improved = true;
-                    break;
-                }
+            if let Some(candidate) = try_remove_instruction(&best, idx)
+                && fails(&candidate)
+            {
+                best = candidate;
+                improved = true;
+                break;
             }
         }
         if !improved {

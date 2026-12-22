@@ -261,12 +261,12 @@ pub(super) unsafe fn map_call(
             .import_reference(map_encoded)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let stored = heap.heap.map(reference).map_err(|_| STATUS_INVALID_ROOT)?;
-        if operation == HEAP_MAP_GET {
-            if let Some((map, key, value)) = heap.cold.as_ref().and_then(|cold| cold.lookup) {
-                if map == map_encoded && key == arguments[1] as u64 {
-                    return Ok(value);
-                }
-            }
+        if operation == HEAP_MAP_GET
+            && let Some((map, key, value)) = heap.cold.as_ref().and_then(|cold| cold.lookup)
+            && map == map_encoded
+            && key == arguments[1] as u64
+        {
+            return Ok(value);
         }
         if matches!(operation, HEAP_MAP_CONTAINS | HEAP_MAP_GET) && !stored.key_is_str() {
             let key = arguments[1] as u64;

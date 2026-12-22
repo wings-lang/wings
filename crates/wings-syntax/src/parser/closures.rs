@@ -106,10 +106,9 @@ impl Parser<'_, '_> {
             kind: TypeKind::Named(name),
             ..
         }) = result
+            && (name.text.starts_with("Result$g") || (self.in_template() && name.text == "Result"))
         {
-            if name.text.starts_with("Result$g") || (self.in_template() && name.text == "Result") {
-                self.result = Some(name.clone());
-            }
+            self.result = Some(name.clone());
         }
         let body = self.callable_body();
         self.result = previous;

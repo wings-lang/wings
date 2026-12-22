@@ -82,12 +82,11 @@ impl RecordAnalysis {
                     let src = resolve(&forwarded, value);
                     if let Operation::RecordNew { ref arguments, .. } =
                         function.instructions[src].operation
+                        && let Some(&arg) = arguments.get(field)
                     {
-                        if let Some(&arg) = arguments.get(field) {
-                            forwarded[index] = Some(resolve(&forwarded, arg));
-                            forwarded_use[src] = true;
-                            continue;
-                        }
+                        forwarded[index] = Some(resolve(&forwarded, arg));
+                        forwarded_use[src] = true;
+                        continue;
                     }
                     let key = HeapReadKey::RecordField(src, field);
                     if let Some(&prev) = seen_reads.get(&key) {
@@ -198,14 +197,12 @@ impl RecordAnalysis {
                             let key = register(key);
                             if let Operation::MapSet([_, written, value]) =
                                 function.instructions[source].operation
+                                && register(written) == key
+                                && !instruction.ty.is_reference()
+                                && function.instructions[value].ty == instruction.ty
                             {
-                                if register(written) == key
-                                    && !instruction.ty.is_reference()
-                                    && function.instructions[value].ty == instruction.ty
-                                {
-                                    forwarded[index] = Some(register(value));
-                                    continue;
-                                }
+                                forwarded[index] = Some(register(value));
+                                continue;
                             }
                             HeapReadKey::MapGet(source, key)
                         }

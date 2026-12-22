@@ -151,7 +151,7 @@ impl Startup {
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
             let mut journal_dir = None;
-            for option in options.chunks_exact(2) {
+            for option in options.as_chunks::<2>().0 {
                 match option[0] {
                     b"--max-steps" if steps.is_none() => {
                         steps = Some(
@@ -352,10 +352,10 @@ impl Startup {
                 if entry_instances > actors {
                     return Err("--entry-instances must not exceed --actors".into());
                 }
-                if let Some(count) = reactors {
-                    if listen.is_none() || !(entry_instances..=workers).contains(&count) {
-                        return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
-                    }
+                if let Some(count) = reactors
+                    && (listen.is_none() || !(entry_instances..=workers).contains(&count))
+                {
+                    return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
                 }
                 Command::Serve {
                     application: match embedded {

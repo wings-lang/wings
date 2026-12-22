@@ -29,14 +29,14 @@ impl RecordHeap {
         // Skip relocation if any live map holds heap references inside shared
         // `Arc<HamtNode>` trees.
         for slot in self.slots.iter() {
-            if slot.occupied && slot.layout == MAP_LAYOUT {
-                if let Some(map_idx) = slot.extra.map_index() {
-                    if let Some(stored) = self.maps.get(map_idx) {
-                        if stored.len() > 0 && (stored.key_is_str() || stored.val_is_ref()) {
-                            return false;
-                        }
-                    }
-                }
+            if slot.occupied
+                && slot.layout == MAP_LAYOUT
+                && let Some(map_idx) = slot.extra.map_index()
+                && let Some(stored) = self.maps.get(map_idx)
+                && stored.len() > 0
+                && (stored.key_is_str() || stored.val_is_ref())
+            {
+                return false;
             }
         }
 

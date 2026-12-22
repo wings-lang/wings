@@ -48,14 +48,13 @@ impl Server {
             if let Some(encodings) = params
                 .pointer("/capabilities/general/positionEncodings")
                 .and_then(Value::as_array)
+                && !encodings.iter().any(|encoding| encoding == "utf-16")
             {
-                if !encodings.iter().any(|encoding| encoding == "utf-16") {
-                    return vec![error(
-                        id,
-                        -32602,
-                        "this prototype requires UTF-16 positions",
-                    )];
-                }
+                return vec![error(
+                    id,
+                    -32602,
+                    "this prototype requires UTF-16 positions",
+                )];
             }
             self.initialized = true;
             return vec![response(

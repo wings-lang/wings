@@ -292,10 +292,10 @@ impl Reply {
         worker: Option<usize>,
         detail: u64,
     ) {
-        if replies.request_trace_enabled() {
-            if let Some((slot, generation)) = self.external_parts() {
-                replies.record_trace(slot, generation, phase, worker, detail);
-            }
+        if replies.request_trace_enabled()
+            && let Some((slot, generation)) = self.external_parts()
+        {
+            replies.record_trace(slot, generation, phase, worker, detail);
         }
     }
 
@@ -324,13 +324,12 @@ impl Reply {
         outcome: RequestOutcome,
     ) {
         if self.0 & (REPLY_EXTERNAL_BIT | REPLY_LOOKUP_BIT) == REPLY_EXTERNAL_BIT | REPLY_LOOKUP_BIT
+            && let RequestOutcome::Reply(cap) = outcome
         {
-            if let RequestOutcome::Reply(cap) = outcome {
-                let target_reply = Self(self.0 & !REPLY_LOOKUP_BIT);
-                if shared.try_forward_lookup(source, cap, target_reply) {
-                    *self = Self::NONE;
-                    return;
-                }
+            let target_reply = Self(self.0 & !REPLY_LOOKUP_BIT);
+            if shared.try_forward_lookup(source, cap, target_reply) {
+                *self = Self::NONE;
+                return;
             }
         }
         if let Some((slot, generation)) = self.take_external_parts() {

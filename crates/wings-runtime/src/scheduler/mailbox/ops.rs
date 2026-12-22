@@ -466,15 +466,15 @@ impl SharedMailbox {
         if self.inner.stopping.load(Ordering::Relaxed) {
             return None;
         }
-        if let Some(stash) = unsafe { (*self.inner.queue().stash.get()).as_deref_mut() } {
-            if let Some(front) = stash.messages.front() {
-                if !front.fast_eligible()
-                    || (stash.messages.len() < threshold && self.queued() < threshold)
-                {
-                    return None;
-                }
-                return Some(self.finish_pop(stash.messages.pop_front()?));
+        if let Some(stash) = unsafe { (*self.inner.queue().stash.get()).as_deref_mut() }
+            && let Some(front) = stash.messages.front()
+        {
+            if !front.fast_eligible()
+                || (stash.messages.len() < threshold && self.queued() < threshold)
+            {
+                return None;
             }
+            return Some(self.finish_pop(stash.messages.pop_front()?));
         }
         if self.queued() < threshold || !self.front_message()?.fast_eligible() {
             return None;

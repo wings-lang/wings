@@ -519,10 +519,11 @@ impl RecordHeap {
         if reference.heap != self.identity {
             return;
         }
-        if let Some(slot) = self.slots.get_mut(reference.slot as usize) {
-            if slot.occupied && slot.generation == reference.generation {
-                slot.unique = 0;
-            }
+        if let Some(slot) = self.slots.get_mut(reference.slot as usize)
+            && slot.occupied
+            && slot.generation == reference.generation
+        {
+            slot.unique = 0;
         }
     }
 

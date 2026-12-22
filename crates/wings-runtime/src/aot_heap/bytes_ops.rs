@@ -185,10 +185,10 @@ pub(super) unsafe fn bytes_slice_or_concat(
             (source, start, len)
         };
         let heap = unsafe { heap_mut(pointer) };
-        if !heap.has_byte_undos_for(source) {
-            if let Some(view) = heap.heap.try_byte_view(source, start, len) {
-                return unsafe { commit_buffer(context, pointer, view) };
-            }
+        if !heap.has_byte_undos_for(source)
+            && let Some(view) = heap.heap.try_byte_view(source, start, len)
+        {
+            return unsafe { commit_buffer(context, pointer, view) };
         }
         let mut buffer = unsafe { acquire_managed_buffer(context, len) }?;
         unsafe { copy_bytes_range(context, pointer, source, start, len, &mut buffer) }?;
@@ -223,10 +223,10 @@ pub(super) unsafe fn bytes_slice_or_concat(
     if left_len == 0 || right_len == 0 {
         let source = if left_len == 0 { right } else { left };
         let heap = unsafe { heap_mut(pointer) };
-        if !heap.has_byte_undos_for(source) {
-            if let Some(view) = heap.heap.try_byte_view(source, 0, total_len) {
-                return unsafe { commit_buffer(context, pointer, view) };
-            }
+        if !heap.has_byte_undos_for(source)
+            && let Some(view) = heap.heap.try_byte_view(source, 0, total_len)
+        {
+            return unsafe { commit_buffer(context, pointer, view) };
         }
     }
     let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;

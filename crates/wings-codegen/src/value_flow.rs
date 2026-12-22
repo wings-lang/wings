@@ -135,10 +135,10 @@ fn rewrite(body: &mut Function, params: &[Option<Input>], calls: &[Vec<Option<In
                 _ => {}
             },
             Operation::RecordField { value, .. } if !params.is_empty() => {
-                if let Operation::Argument(arg) = prefix[*value].operation {
-                    if matches!(params[arg], Some(Input::Field(..))) {
-                        inst.operation = Operation::Argument(arg);
-                    }
+                if let Operation::Argument(arg) = prefix[*value].operation
+                    && matches!(params[arg], Some(Input::Field(..)))
+                {
+                    inst.operation = Operation::Argument(arg);
                 }
             }
             Operation::Call {
@@ -146,11 +146,11 @@ fn rewrite(body: &mut Function, params: &[Option<Input>], calls: &[Vec<Option<In
                 arguments,
             } => {
                 for (source, input) in arguments.iter_mut().zip(&calls[*function]) {
-                    if let Some(Input::Field(field, _)) = input {
-                        if let Operation::RecordNew { arguments, .. } = &prefix[*source].operation {
-                            removed.push(*source);
-                            *source = arguments[*field];
-                        }
+                    if let Some(Input::Field(field, _)) = input
+                        && let Operation::RecordNew { arguments, .. } = &prefix[*source].operation
+                    {
+                        removed.push(*source);
+                        *source = arguments[*field];
                     }
                 }
             }
@@ -228,12 +228,12 @@ fn project_branches(body: &mut Function, removed: &mut Vec<usize>) {
     if projected.contains(&true) {
         let mut mapping: Vec<_> = (0..body.instructions.len()).collect();
         for (index, inst) in body.instructions.iter_mut().enumerate() {
-            if let Operation::RecordField { value, .. } = inst.operation {
-                if projected[value] {
-                    mapping[index] = value;
-                    *inst = placeholder();
-                    continue;
-                }
+            if let Operation::RecordField { value, .. } = inst.operation
+                && projected[value]
+            {
+                mapping[index] = value;
+                *inst = placeholder();
+                continue;
             }
             inst.operation = crate::inline::remap_operation(&inst.operation, &mapping);
         }

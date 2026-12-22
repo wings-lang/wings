@@ -210,10 +210,9 @@ impl Checker {
                         .text
                         .strip_prefix(&format!("${}_", items.len()))
                         .and_then(|suffix| suffix.parse::<usize>().ok())
+                        && let Some(item) = items.get(index)
                     {
-                        if let Some(item) = items.get(index) {
-                            return item.clone();
-                        }
+                        return item.clone();
                     }
                     self.error(
                         "T019",
@@ -222,12 +221,11 @@ impl Checker {
                     );
                     return Type::Unknown;
                 }
-                if let Type::Struct(ref struct_name) = ty {
-                    if let Some((_, fields)) = self.structs.get(struct_name) {
-                        if let Some((_, field_ty)) = fields.iter().find(|(f, _)| f == &name.text) {
-                            return field_ty.clone();
-                        }
-                    }
+                if let Type::Struct(ref struct_name) = ty
+                    && let Some((_, fields)) = self.structs.get(struct_name)
+                    && let Some((_, field_ty)) = fields.iter().find(|(f, _)| f == &name.text)
+                {
+                    return field_ty.clone();
                 }
                 if !matches!(ty, Type::Unknown) {
                     self.error("T019", "unknown field or non-struct value", name.span);
@@ -325,16 +323,16 @@ impl Checker {
                         expression.span,
                     );
                 }
-                if let Type::Opaque(ref name, repr) = recv_ty {
-                    if method.text == "raw" {
-                        return self.check_opaque_raw_method(
-                            name,
-                            repr,
-                            method.span,
-                            arguments.len(),
-                            expression.span,
-                        );
-                    }
+                if let Type::Opaque(ref name, repr) = recv_ty
+                    && method.text == "raw"
+                {
+                    return self.check_opaque_raw_method(
+                        name,
+                        repr,
+                        method.span,
+                        arguments.len(),
+                        expression.span,
+                    );
                 }
                 let signature: Option<(&[Type], Type)> = match (&recv_ty, method.text.as_str()) {
                     (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
@@ -406,21 +404,18 @@ impl Checker {
                     .map(|arg| {
                         if let (Some((symbol, _)), ExprKind::Argument { label, slot, value }) =
                             (function, &arg.kind)
+                            && *slot != usize::MAX
                         {
-                            if *slot != usize::MAX {
-                                if let Some(name) = label {
-                                    if let Some(&symbol) =
-                                        self.function_scopes[&symbol].get(&name.text)
-                                    {
-                                        self.references.push(Reference {
-                                            source: self.source_id(),
-                                            span: name.span,
-                                            symbol,
-                                        });
-                                    }
-                                }
-                                return self.expression(value, scope);
+                            if let Some(name) = label
+                                && let Some(&symbol) = self.function_scopes[&symbol].get(&name.text)
+                            {
+                                self.references.push(Reference {
+                                    source: self.source_id(),
+                                    span: name.span,
+                                    symbol,
+                                });
                             }
+                            return self.expression(value, scope);
                         }
                         self.expression(arg, scope)
                     })

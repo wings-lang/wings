@@ -31,10 +31,10 @@ impl ModuleSymbols {
         let end = self
             .references
             .partition_point(|reference| reference.span.start <= offset);
-        if let Some(reference) = self.references[..end].last() {
-            if reference.span.contains(offset) {
-                return self.symbols.get(reference.symbol);
-            }
+        if let Some(reference) = self.references[..end].last()
+            && reference.span.contains(offset)
+        {
+            return self.symbols.get(reference.symbol);
         }
         self.symbols
             .iter()
@@ -162,24 +162,20 @@ impl EditorIndex {
             }
         }
         for reference in &mut references {
-            if symbols[reference.symbol].name.contains("$gx") {
-                if let Some(text) = module.text.get(reference.span.start..reference.span.end) {
-                    if let Some(end) = text.find(['<', ':']) {
-                        reference.span.end = reference.span.start + end;
-                    }
-                }
+            if symbols[reference.symbol].name.contains("$gx")
+                && let Some(text) = module.text.get(reference.span.start..reference.span.end)
+                && let Some(end) = text.find(['<', ':'])
+            {
+                reference.span.end = reference.span.start + end;
             }
             if let Some(text) = module.text.get(reference.span.start..reference.span.end) {
-                if let Some(binding) = module.bindings.get(text) {
-                    if matches!(binding.id.kind, ExportKind::Template(_))
-                        && symbols[reference.symbol].name.contains("$gx")
-                    {
-                        if let Some(original) =
-                            declarations.get(&(binding.id.source, binding.internal.clone()))
-                        {
-                            reference.symbol = *original;
-                        }
-                    }
+                if let Some(binding) = module.bindings.get(text)
+                    && matches!(binding.id.kind, ExportKind::Template(_))
+                    && symbols[reference.symbol].name.contains("$gx")
+                    && let Some(original) =
+                        declarations.get(&(binding.id.source, binding.internal.clone()))
+                {
+                    reference.symbol = *original;
                 }
                 if let Some(&index) = aliases.get(&(reference.symbol, text)) {
                     reference.symbol = index;
@@ -258,10 +254,11 @@ impl DisplayNames {
     }
 
     fn spelling<'name>(&'name self, token: &'name str) -> &'name str {
-        if let Some((name, suffix)) = token.split_once('$') {
-            if suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return self.0.get(token).map_or(name, String::as_str);
-            }
+        if let Some((name, suffix)) = token.split_once('$')
+            && suffix.len() == 16
+            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return self.0.get(token).map_or(name, String::as_str);
         }
         token
     }

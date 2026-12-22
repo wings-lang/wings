@@ -462,8 +462,7 @@ fn compile_function(
     if is_leaf_handler
         && max_frame_bytes >= inline_frame_bytes
         && prepared.function.instructions.len() <= 256
-    {
-        if let Some((identifier, frame_bytes)) = body::try_compile_inline_body(
+        && let Some((identifier, frame_bytes)) = body::try_compile_inline_body(
             module,
             name,
             prepared,
@@ -473,9 +472,9 @@ fn compile_function(
             },
             inline_frame_bytes,
             &mut body_ctx,
-        )? {
-            return Ok((identifier, frame_bytes + ENTRY_STACK_MARGIN));
-        }
+        )?
+    {
+        return Ok((identifier, frame_bytes + ENTRY_STACK_MARGIN));
     }
     let (body, frame_bytes) = compile_body(
         module,

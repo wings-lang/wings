@@ -340,25 +340,23 @@ impl LoadedCodeImage {
                             sym.kind(),
                             SymbolKind::Text | SymbolKind::Data | SymbolKind::Unknown
                         )
+                        && let Ok(raw_name) = sym.name()
                     {
-                        if let Ok(raw_name) = sym.name() {
-                            let name = strip_symbol_prefix(raw_name);
-                            if !name.is_empty() {
-                                if image.symbols.contains_key(name) {
-                                    return Err(format!("duplicate global module symbol: {name}"));
-                                }
-                                image.symbols.insert(name.to_string(), addr);
-                                image.symbol_available.insert(name.to_string(), available);
+                        let name = strip_symbol_prefix(raw_name);
+                        if !name.is_empty() {
+                            if image.symbols.contains_key(name) {
+                                return Err(format!("duplicate global module symbol: {name}"));
                             }
+                            image.symbols.insert(name.to_string(), addr);
+                            image.symbol_available.insert(name.to_string(), available);
                         }
                     }
                 }
-            } else if sym.is_undefined() {
-                if let Ok(raw_name) = sym.name() {
-                    if let Some(&addr) = external_addrs.get(raw_name) {
-                        sym_addrs.insert(sym.index().0, addr);
-                    }
-                }
+            } else if sym.is_undefined()
+                && let Ok(raw_name) = sym.name()
+                && let Some(&addr) = external_addrs.get(raw_name)
+            {
+                sym_addrs.insert(sym.index().0, addr);
             }
         }
 

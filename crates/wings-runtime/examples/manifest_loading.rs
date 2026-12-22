@@ -16,7 +16,7 @@ fn main() {
     let baseline = runtime.used();
     let mut accepted = 0;
     let mut rejected = 0;
-    for pair in arguments[1..].chunks_exact(2) {
+    for pair in arguments[1..].as_chunks::<2>().0 {
         let path = Path::new(&pair[0]);
         let expected = pair[1].as_str();
         let fill = runtime

@@ -159,13 +159,13 @@ impl SchedulerHandle {
         policy: ActorSpawnPolicy,
     ) -> Result<(), String> {
         module.validate_runtime(&self.shared.tenant)?;
-        if let Some(records) = policy.heap_records {
-            if !(1..=crate::heap::MAX_RECORDS).contains(&records) {
-                return Err(format!(
-                    "actor policy heap_records requires 1..={}",
-                    crate::heap::MAX_RECORDS
-                ));
-            }
+        if let Some(records) = policy.heap_records
+            && !(1..=crate::heap::MAX_RECORDS).contains(&records)
+        {
+            return Err(format!(
+                "actor policy heap_records requires 1..={}",
+                crate::heap::MAX_RECORDS
+            ));
         }
         let mut policies = self
             .shared

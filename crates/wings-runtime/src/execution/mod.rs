@@ -574,15 +574,14 @@ impl Drop for Invocation {
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
-        if let InvocationBackend::OneShot(coroutine) = backend {
-            if coroutine.started()
-                && !matches!(
-                    coroutine.resume(ResumeCommand::Cancel),
-                    CoroutineResult::Return(_)
-                )
-            {
-                std::process::abort();
-            }
+        if let InvocationBackend::OneShot(coroutine) = backend
+            && coroutine.started()
+            && !matches!(
+                coroutine.resume(ResumeCommand::Cancel),
+                CoroutineResult::Return(_)
+            )
+        {
+            std::process::abort();
         }
     }
 }

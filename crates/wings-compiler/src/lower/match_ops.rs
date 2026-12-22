@@ -99,16 +99,16 @@ impl Lowerer<'_> {
                 return Err("expected builtin enum record".into());
             };
             let mut out = Vec::new();
-            if let wings_syntax::ast::EnumPatternArgs::Tuple(subpats) = args {
-                if let Some(subpat) = subpats.first() {
-                    let field_idx = match (enum_name, variant) {
-                        ("ExitReason", "Fault") | ("Reply", "Ok") => 1,
-                        ("Reply", "Failed") => 2,
-                        _ => return Err("unexpected binding on unit builtin variant".into()),
-                    };
-                    let field_ty = self.records[usize::from(schema_idx)].fields[field_idx].1;
-                    out.push((field_idx, field_ty, subpat));
-                }
+            if let wings_syntax::ast::EnumPatternArgs::Tuple(subpats) = args
+                && let Some(subpat) = subpats.first()
+            {
+                let field_idx = match (enum_name, variant) {
+                    ("ExitReason", "Fault") | ("Reply", "Ok") => 1,
+                    ("Reply", "Failed") => 2,
+                    _ => return Err("unexpected binding on unit builtin variant".into()),
+                };
+                let field_ty = self.records[usize::from(schema_idx)].fields[field_idx].1;
+                out.push((field_idx, field_ty, subpat));
             }
             return Ok(out);
         }

@@ -293,64 +293,62 @@ pub(super) unsafe fn format_string(
         resolved[idx] = item;
     }
 
-    if inplace {
-        if let ResolvedPiece::String {
+    if inplace
+        && let ResolvedPiece::String {
             reference: lhs_ref,
             byte_len: lhs_bytes,
             char_len: lhs_chars,
         } = resolved[0]
-        {
-            let aliased = resolved[1..piece_count].iter().any(
-                |p| matches!(p, ResolvedPiece::String { reference, .. } if *reference == lhs_ref),
-            );
-            let is_committed = unsafe { heap_ref(pointer) }.committed_ref() == Some(lhs_ref);
-            if !aliased && !is_committed {
-                let append_len = total_bytes - lhs_bytes;
-                let append_chars = total_chars - lhs_chars;
-                if append_len == 0 {
-                    crate::execution::runtime_checkpoint(context, true)?;
-                    return Ok(lhs_ref.encoded());
+    {
+        let aliased = resolved[1..piece_count]
+            .iter()
+            .any(|p| matches!(p, ResolvedPiece::String { reference, .. } if *reference == lhs_ref));
+        let is_committed = unsafe { heap_ref(pointer) }.committed_ref() == Some(lhs_ref);
+        if !aliased && !is_committed {
+            let append_len = total_bytes - lhs_bytes;
+            let append_chars = total_chars - lhs_chars;
+            if append_len == 0 {
+                crate::execution::runtime_checkpoint(context, true)?;
+                return Ok(lhs_ref.encoded());
+            }
+            if append_len <= 1024 {
+                let mut rem_chunks = append_len.div_ceil(256);
+                while rem_chunks > 0 {
+                    let granted = crate::execution::runtime_checkpoint_batch(context, rem_chunks)?;
+                    rem_chunks = rem_chunks.saturating_sub(granted);
                 }
-                if append_len <= 1024 {
-                    let mut rem_chunks = append_len.div_ceil(256);
-                    while rem_chunks > 0 {
-                        let granted =
-                            crate::execution::runtime_checkpoint_batch(context, rem_chunks)?;
-                        rem_chunks = rem_chunks.saturating_sub(granted);
-                    }
-                    let mut tail_buf = [0u8; 1024];
-                    let mut cursor = 0usize;
-                    let heap_ro = unsafe { heap_ref(pointer) };
-                    for item in &resolved[1..piece_count] {
-                        match *item {
-                            ResolvedPiece::Empty => {}
-                            ResolvedPiece::Literal { offset, byte_len } => {
-                                tail_buf[cursor..cursor + byte_len]
-                                    .copy_from_slice(&blob[offset..offset + byte_len]);
-                                cursor += byte_len;
-                            }
-                            ResolvedPiece::String { reference, .. } => {
-                                let src = heap_ro
-                                    .heap
-                                    .string_bytes(reference)
-                                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                                tail_buf[cursor..cursor + src.len()].copy_from_slice(src);
-                                cursor += src.len();
-                            }
-                            ResolvedPiece::Scalar { slot_idx, byte_len } => {
-                                let len = usize::from(byte_len);
-                                tail_buf[cursor..cursor + len]
-                                    .copy_from_slice(&scalar_bufs[usize::from(slot_idx)][..len]);
-                                cursor += len;
-                            }
+                let mut tail_buf = [0u8; 1024];
+                let mut cursor = 0usize;
+                let heap_ro = unsafe { heap_ref(pointer) };
+                for item in &resolved[1..piece_count] {
+                    match *item {
+                        ResolvedPiece::Empty => {}
+                        ResolvedPiece::Literal { offset, byte_len } => {
+                            tail_buf[cursor..cursor + byte_len]
+                                .copy_from_slice(&blob[offset..offset + byte_len]);
+                            cursor += byte_len;
+                        }
+                        ResolvedPiece::String { reference, .. } => {
+                            let src = heap_ro
+                                .heap
+                                .string_bytes(reference)
+                                .map_err(|_| STATUS_INVALID_ROOT)?;
+                            tail_buf[cursor..cursor + src.len()].copy_from_slice(src);
+                            cursor += src.len();
+                        }
+                        ResolvedPiece::Scalar { slot_idx, byte_len } => {
+                            let len = usize::from(byte_len);
+                            tail_buf[cursor..cursor + len]
+                                .copy_from_slice(&scalar_bufs[usize::from(slot_idx)][..len]);
+                            cursor += len;
                         }
                     }
-                    if let Ok(Some(new_ref)) = unsafe { heap_mut(pointer) }
-                        .heap
-                        .try_append_string_in_place(lhs_ref, &tail_buf[..cursor], append_chars)
-                    {
-                        return Ok(new_ref.encoded());
-                    }
+                }
+                if let Ok(Some(new_ref)) = unsafe { heap_mut(pointer) }
+                    .heap
+                    .try_append_string_in_place(lhs_ref, &tail_buf[..cursor], append_chars)
+                {
+                    return Ok(new_ref.encoded());
                 }
             }
         }

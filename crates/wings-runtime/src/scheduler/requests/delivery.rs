@@ -145,19 +145,20 @@ impl RequestHub {
                 });
             }
             pending.publisher = false;
-            if !pending.delivering && !pending.owner_retired {
-                if let Some(completion) = pending.completion.take() {
-                    pending.delivering = true;
-                    item = Some(ReadyDelivery {
-                        global_index,
-                        generation: key.generation,
-                        owner: pending.owner,
-                        capability: pending.capability,
-                        created_ns: pending.created_ns,
-                        outcome: pending.outcome.clone().expect("request outcome"),
-                        completion,
-                    });
-                }
+            if !pending.delivering
+                && !pending.owner_retired
+                && let Some(completion) = pending.completion.take()
+            {
+                pending.delivering = true;
+                item = Some(ReadyDelivery {
+                    global_index,
+                    generation: key.generation,
+                    owner: pending.owner,
+                    capability: pending.capability,
+                    created_ns: pending.created_ns,
+                    outcome: pending.outcome.clone().expect("request outcome"),
+                    completion,
+                });
             }
         }
         inner.retire_local(self, local_idx);

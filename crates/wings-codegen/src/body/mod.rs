@@ -133,8 +133,9 @@ pub(super) fn try_compile_inline_body(
         &mut index,
     );
     while index < function.instructions.len() {
-        if !block_terminated && index >= prepaid_until {
-            if let Some(sb) = superblock::try_emit_superblock(
+        if !block_terminated
+            && index >= prepaid_until
+            && let Some(sb) = superblock::try_emit_superblock(
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -154,14 +155,14 @@ pub(super) fn try_compile_inline_body(
                 &mut published_roots,
                 &mut deferred_steps,
                 index,
-            ) {
-                index = sb.next_index;
-                prepaid_until = prepaid_until.max(sb.prepaid_until);
-                if sb.tail_polled {
-                    tail_polled = true;
-                }
-                continue;
+            )
+        {
+            index = sb.next_index;
+            prepaid_until = prepaid_until.max(sb.prepaid_until);
+            if sb.tail_polled {
+                tail_polled = true;
             }
+            continue;
         }
         macro_rules! emit_poll {
             ($live:expr, $steps:expr) => {

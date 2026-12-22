@@ -451,14 +451,14 @@ impl Checker {
         // expression resolution is recorded as well: when the value is itself
         // a branch join of unconstrained constructors, lowering coerces every
         // arm into this annotated layout.
-        if let (Type::Reply(inner), Type::Reply(inner2)) = (actual, expected) {
-            if matches!(inner.as_ref(), Type::Unknown) && !matches!(inner2.as_ref(), Type::Unknown)
-            {
-                self.reply_inner_types
-                    .insert((self.source_id(), span), inner2.as_ref().clone());
-                self.reply_expr_types
-                    .insert((self.source_id(), span), expected.clone());
-            }
+        if let (Type::Reply(inner), Type::Reply(inner2)) = (actual, expected)
+            && matches!(inner.as_ref(), Type::Unknown)
+            && !matches!(inner2.as_ref(), Type::Unknown)
+        {
+            self.reply_inner_types
+                .insert((self.source_id(), span), inner2.as_ref().clone());
+            self.reply_expr_types
+                .insert((self.source_id(), span), expected.clone());
         }
         if let Type::Map(k, v) = expected {
             self.map_types.insert(
@@ -525,16 +525,16 @@ impl Checker {
         arg_count: usize,
         call_span: Span,
     ) -> Type {
-        if let Some(&(_, decl_source, _)) = self.opaque_types.get(name) {
-            if decl_source != self.source_id() {
-                self.error(
+        if let Some(&(_, decl_source, _)) = self.opaque_types.get(name)
+            && decl_source != self.source_id()
+        {
+            self.error(
                     "T008",
                     format!(
                         "opaque type '{name}' can only be unwrapped with '.raw()' inside its defining module"
                     ),
                     method_span,
                 );
-            }
         }
         if arg_count != 0 {
             self.error(

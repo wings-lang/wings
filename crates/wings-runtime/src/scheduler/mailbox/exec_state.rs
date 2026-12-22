@@ -192,10 +192,8 @@ impl ClaimedImage {
     pub(in crate::scheduler) fn hibernate_if_expanded(&mut self, is_reference_state: bool) -> bool {
         if let Some(heap) = self.heap.as_deref_mut() {
             let reclaimed = heap.hibernate_if_expanded();
-            if is_reference_state {
-                if let Some(encoded) = heap.committed_encoded() {
-                    self.state = encoded;
-                }
+            if is_reference_state && let Some(encoded) = heap.committed_encoded() {
+                self.state = encoded;
             }
             return reclaimed;
         }

@@ -298,12 +298,11 @@ pub(super) unsafe extern "C" fn send_self_reusable(
             let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
             (control.inline, control.budget)
         };
-        if let Some(inline) = inline {
-            if let Some(status) =
+        if let Some(inline) = inline
+            && let Some(status) =
                 unsafe { inline.try_effect(context, request, output, budget, false) }
-            {
-                return status;
-            }
+        {
+            return status;
         }
     }
     let checkpoint = match unsafe { prepare_effect_checkpoint(context, request, output) } {

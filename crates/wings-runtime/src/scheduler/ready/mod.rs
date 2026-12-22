@@ -261,20 +261,22 @@ impl WorkerRunQueue {
             let has_lifo = !self.lifo_slot.load(Ordering::Relaxed).is_null();
             let streak = unsafe { *self.priority_streak.get() };
             let allow_priority = !has_fifo || streak < MAX_PRIORITY_STREAK;
-            if allow_priority && (streak == 0 || !has_lifo) {
-                if let Some(mailbox) = self.take_request() {
-                    unsafe {
-                        *self.priority_streak.get() =
-                            if has_fifo || has_lifo { streak + 1 } else { 0 }
-                    };
-                    return Some(mailbox);
-                }
+            if allow_priority
+                && (streak == 0 || !has_lifo)
+                && let Some(mailbox) = self.take_request()
+            {
+                unsafe {
+                    *self.priority_streak.get() = if has_fifo || has_lifo { streak + 1 } else { 0 }
+                };
+                return Some(mailbox);
             }
-            if has_fifo && streak == 0 && !has_lifo {
-                if let Some(request) = queues.help_request(bit) {
-                    unsafe { *self.priority_streak.get() = 1 };
-                    return Some(request);
-                }
+            if has_fifo
+                && streak == 0
+                && !has_lifo
+                && let Some(request) = queues.help_request(bit)
+            {
+                unsafe { *self.priority_streak.get() = 1 };
+                return Some(request);
             }
             if allow_priority && has_lifo {
                 let raw = self.lifo_slot.swap(std::ptr::null_mut(), Ordering::Acquire);
@@ -331,40 +333,40 @@ impl WorkerRunQueue {
         if iter.peek().is_none() {
             return;
         }
-        if self.queue_len.load(Ordering::Relaxed) == 0 {
-            if let Some(first) = iter.next() {
-                let raw = Arc::into_raw(first.inner) as *mut SharedMailboxInner;
-                if self
-                    .fast_slot
-                    .compare_exchange(
-                        std::ptr::null_mut(),
-                        raw,
-                        Ordering::SeqCst,
-                        Ordering::Relaxed,
-                    )
-                    .is_ok()
-                {
-                    if iter.peek().is_none() {
-                        return;
-                    }
-                } else {
-                    let first = SharedMailbox {
-                        inner: unsafe { Arc::from_raw(raw) },
-                    };
-                    locks::spin_lock(&self.lock, None);
-                    let queue = unsafe { &mut *self.queue.get() };
-                    queue.push_back(first);
-                    for mailbox in iter {
-                        queue.push_back(mailbox);
-                    }
-                    let qlen = queue.len();
-                    self.queue_len.store(qlen, Ordering::SeqCst);
-                    if qlen + 1 >= self.steal_threshold {
-                        Self::publish_ready(ready_mask, bit);
-                    }
-                    self.lock.store(false, Ordering::Release);
+        if self.queue_len.load(Ordering::Relaxed) == 0
+            && let Some(first) = iter.next()
+        {
+            let raw = Arc::into_raw(first.inner) as *mut SharedMailboxInner;
+            if self
+                .fast_slot
+                .compare_exchange(
+                    std::ptr::null_mut(),
+                    raw,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                if iter.peek().is_none() {
                     return;
                 }
+            } else {
+                let first = SharedMailbox {
+                    inner: unsafe { Arc::from_raw(raw) },
+                };
+                locks::spin_lock(&self.lock, None);
+                let queue = unsafe { &mut *self.queue.get() };
+                queue.push_back(first);
+                for mailbox in iter {
+                    queue.push_back(mailbox);
+                }
+                let qlen = queue.len();
+                self.queue_len.store(qlen, Ordering::SeqCst);
+                if qlen + 1 >= self.steal_threshold {
+                    Self::publish_ready(ready_mask, bit);
+                }
+                self.lock.store(false, Ordering::Release);
+                return;
             }
         }
         locks::spin_lock(&self.lock, None);

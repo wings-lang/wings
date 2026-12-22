@@ -135,10 +135,11 @@ pub(crate) fn fold_constants(function: &mut Function) {
                     for (offset, (&t_reg, &e_reg)) in
                         then_values.iter().zip(else_values.iter()).enumerate()
                     {
-                        if let (Some(tv), Some(ev)) = (known[t_reg], known[e_reg]) {
-                            if tv == ev && index + offset < known.len() {
-                                known[index + offset] = Some(tv);
-                            }
+                        if let (Some(tv), Some(ev)) = (known[t_reg], known[e_reg])
+                            && tv == ev
+                            && index + offset < known.len()
+                        {
+                            known[index + offset] = Some(tv);
                         }
                     }
                 }
@@ -161,15 +162,14 @@ pub(crate) fn prune_constant_branches(function: &mut Function) -> bool {
     let bounds = compute_branch_bounds(function);
     let mut has_candidate = false;
     for (index, &branch_bounds) in bounds.iter().enumerate() {
-        if let Operation::If(cond) = function.instructions[index].operation {
-            if matches!(
+        if let Operation::If(cond) = function.instructions[index].operation
+            && (matches!(
                 function.instructions[cond].operation,
                 Operation::Constant(_)
-            ) || is_trivial_identical_branch(function, index, branch_bounds)
-            {
-                has_candidate = true;
-                break;
-            }
+            ) || is_trivial_identical_branch(function, index, branch_bounds))
+        {
+            has_candidate = true;
+            break;
         }
     }
     if !has_candidate {
@@ -188,50 +188,48 @@ pub(crate) fn prune_constant_branches(function: &mut Function) -> bool {
                 _ if is_trivial_identical_branch(function, index, bounds[index]) => Some(true),
                 _ => None,
             };
-            if let Some(take_then) = taken {
-                if let Some((else_idx, endif_idx)) = bounds[index] {
-                    let Operation::Else(ref then_values) =
-                        function.instructions[else_idx].operation
-                    else {
-                        unreachable!();
-                    };
-                    let Operation::EndIf(ref else_values) =
-                        function.instructions[endif_idx].operation
-                    else {
-                        unreachable!();
-                    };
-                    let arity = else_values.len();
-                    if take_then {
-                        for cur in (index + 1)..else_idx {
-                            let inst = &function.instructions[cur];
-                            let remapped = crate::inline::remap_operation(&inst.operation, &map);
-                            map[cur] = out.len();
-                            out.push(Instruction {
-                                ty: inst.ty,
-                                operation: remapped,
-                            });
-                        }
-                        for (offset, &src) in then_values.iter().enumerate() {
-                            map[endif_idx + offset] = map[src];
-                        }
-                    } else {
-                        for cur in (else_idx + 1)..endif_idx {
-                            let inst = &function.instructions[cur];
-                            let remapped = crate::inline::remap_operation(&inst.operation, &map);
-                            map[cur] = out.len();
-                            out.push(Instruction {
-                                ty: inst.ty,
-                                operation: remapped,
-                            });
-                        }
-                        for (offset, &src) in else_values.iter().enumerate() {
-                            map[endif_idx + offset] = map[src];
-                        }
+            if let Some(take_then) = taken
+                && let Some((else_idx, endif_idx)) = bounds[index]
+            {
+                let Operation::Else(ref then_values) = function.instructions[else_idx].operation
+                else {
+                    unreachable!();
+                };
+                let Operation::EndIf(ref else_values) = function.instructions[endif_idx].operation
+                else {
+                    unreachable!();
+                };
+                let arity = else_values.len();
+                if take_then {
+                    for cur in (index + 1)..else_idx {
+                        let inst = &function.instructions[cur];
+                        let remapped = crate::inline::remap_operation(&inst.operation, &map);
+                        map[cur] = out.len();
+                        out.push(Instruction {
+                            ty: inst.ty,
+                            operation: remapped,
+                        });
                     }
-                    pruned = true;
-                    index = endif_idx + arity;
-                    continue;
+                    for (offset, &src) in then_values.iter().enumerate() {
+                        map[endif_idx + offset] = map[src];
+                    }
+                } else {
+                    for cur in (else_idx + 1)..endif_idx {
+                        let inst = &function.instructions[cur];
+                        let remapped = crate::inline::remap_operation(&inst.operation, &map);
+                        map[cur] = out.len();
+                        out.push(Instruction {
+                            ty: inst.ty,
+                            operation: remapped,
+                        });
+                    }
+                    for (offset, &src) in else_values.iter().enumerate() {
+                        map[endif_idx + offset] = map[src];
+                    }
                 }
+                pruned = true;
+                index = endif_idx + arity;
+                continue;
             }
         }
         let inst = &function.instructions[index];
@@ -259,10 +257,10 @@ fn compute_branch_bounds(function: &Function) -> Vec<Option<(usize, usize)>> {
         match inst.operation {
             Operation::If(_) => stack.push((idx, None)),
             Operation::Else(_) => {
-                if let Some((_, else_slot)) = stack.last_mut() {
-                    if else_slot.is_none() {
-                        *else_slot = Some(idx);
-                    }
+                if let Some((_, else_slot)) = stack.last_mut()
+                    && else_slot.is_none()
+                {
+                    *else_slot = Some(idx);
                 }
             }
             Operation::EndIf(_) => {

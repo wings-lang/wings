@@ -436,14 +436,16 @@ fn run(
                 );
             }
             let used = runtime.used();
-            if used.processes == 0 && used.messages == 0 && used.requests == 0 {
-                if let Some(extra) = used.bytes.checked_sub(cold.bytes) {
-                    let cached_stack_bytes = slot_bytes + wings_runtime::INVOCATION_OVERHEAD;
-                    if extra % cached_stack_bytes == 0
-                        && extra / cached_stack_bytes <= workers as u64 * 2
-                    {
-                        break (used, extra / cached_stack_bytes);
-                    }
+            if used.processes == 0
+                && used.messages == 0
+                && used.requests == 0
+                && let Some(extra) = used.bytes.checked_sub(cold.bytes)
+            {
+                let cached_stack_bytes = slot_bytes + wings_runtime::INVOCATION_OVERHEAD;
+                if extra % cached_stack_bytes == 0
+                    && extra / cached_stack_bytes <= workers as u64 * 2
+                {
+                    break (used, extra / cached_stack_bytes);
                 }
             }
             std::thread::yield_now();

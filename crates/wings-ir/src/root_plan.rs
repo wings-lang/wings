@@ -176,10 +176,10 @@ impl<'a> Graph<'a> {
     fn references(&self, registers: impl IntoIterator<Item = Register>) -> BitSet {
         let mut set = BitSet::default();
         for register in registers {
-            if let Some(&ordinal) = self.ordinals.get(register) {
-                if ordinal != usize::MAX {
-                    set.insert(ordinal);
-                }
+            if let Some(&ordinal) = self.ordinals.get(register)
+                && ordinal != usize::MAX
+            {
+                set.insert(ordinal);
             }
         }
         set

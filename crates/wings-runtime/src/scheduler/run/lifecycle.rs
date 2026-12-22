@@ -229,10 +229,11 @@ pub(super) fn finish_claimed_process(
     let committed_state = (!is_ref_state).then_some(image.state);
     let mut image = Some(image);
     let mut hibernated = false;
-    if matches!(result, Ok(Some(_)) | Ok(None)) && mailbox.owner_is_empty() {
-        if let Some(ref mut detached) = image {
-            hibernated = detached.hibernate_if_expanded(is_ref_state);
-        }
+    if matches!(result, Ok(Some(_)) | Ok(None))
+        && mailbox.owner_is_empty()
+        && let Some(ref mut detached) = image
+    {
+        hibernated = detached.hibernate_if_expanded(is_ref_state);
     }
 
     // Fast path: healthy completion without actor stop / scheduler close.
@@ -250,30 +251,29 @@ pub(super) fn finish_claimed_process(
                 && shared.run_queues.is_empty(index)
                 && !mailbox.owner_is_empty()
                 && mailbox.front_is_fast()
+                && let Some(claim_image) = image.take()
             {
-                if let Some(claim_image) = image.take() {
-                    let next_msg = mailbox.pop_for_claim();
-                    exec.set_execution(snapshot);
-                    drop(exec);
-                    shared.run_queues.add_completed(index, 1);
-                    mailbox.inner.account.release_envelope_raw(
-                        u64::from(raw_charge.0),
-                        raw_charge.1,
-                        raw_charge.2,
-                    );
-                    if reply.is_some() {
-                        let outcome = match result {
-                            Ok(Some(value)) => value,
-                            _ => RequestOutcome::Failed,
-                        };
-                        reply.complete_fast(shared, &mailbox, Some(index), outcome);
-                    }
-                    return Some(Claim {
-                        image: claim_image,
-                        message: next_msg,
-                        mailbox,
-                    });
+                let next_msg = mailbox.pop_for_claim();
+                exec.set_execution(snapshot);
+                drop(exec);
+                shared.run_queues.add_completed(index, 1);
+                mailbox.inner.account.release_envelope_raw(
+                    u64::from(raw_charge.0),
+                    raw_charge.1,
+                    raw_charge.2,
+                );
+                if reply.is_some() {
+                    let outcome = match result {
+                        Ok(Some(value)) => value,
+                        _ => RequestOutcome::Failed,
+                    };
+                    reply.complete_fast(shared, &mailbox, Some(index), outcome);
                 }
+                return Some(Claim {
+                    image: claim_image,
+                    message: next_msg,
+                    mailbox,
+                });
             }
             exec.set_owner(None);
             exec.set_claimed_image(image.take());

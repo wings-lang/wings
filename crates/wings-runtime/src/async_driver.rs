@@ -210,11 +210,11 @@ impl AsyncDriver {
             grant.tcp_listen = self.inner.inbound.as_ref().map(|driver| driver.bind());
             return grant.tcp_listen.is_some();
         }
-        if let Ok(ports) = self.inner.ports.read() {
-            if let Some(config) = ports.get(name) {
-                grant.ports.insert(name.into(), config.bind());
-                return true;
-            }
+        if let Ok(ports) = self.inner.ports.read()
+            && let Some(config) = ports.get(name)
+        {
+            grant.ports.insert(name.into(), config.bind());
+            return true;
         }
         self.contains(name)
     }

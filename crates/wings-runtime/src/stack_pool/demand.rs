@@ -39,11 +39,11 @@ fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
 fn reclaim_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
 
 fn push_cached_stack(state: &mut DemandState, stack: CachedStack, page_bytes: usize) {
-    if let Some(prev) = state.cached.last_mut() {
-        if !prev.reclaimed {
-            reclaim_stack_pages(&prev.mapping, page_bytes);
-            prev.reclaimed = true;
-        }
+    if let Some(prev) = state.cached.last_mut()
+        && !prev.reclaimed
+    {
+        reclaim_stack_pages(&prev.mapping, page_bytes);
+        prev.reclaimed = true;
     }
     state.cached.push(stack);
 }
@@ -225,13 +225,12 @@ impl StackPool {
         };
         let mut state = lock_unpoisoned(demand);
         state.active = state.active.saturating_sub(1);
-        if state.cached.len() + state.parked < self.inner.max_cached {
-            if let Some(accounting) = self.inner.accounting.as_ref() {
-                if charge.transfer(&accounting.tenant).is_ok() {
-                    state.parked += 1;
-                    return true;
-                }
-            }
+        if state.cached.len() + state.parked < self.inner.max_cached
+            && let Some(accounting) = self.inner.accounting.as_ref()
+            && charge.transfer(&accounting.tenant).is_ok()
+        {
+            state.parked += 1;
+            return true;
         }
         false
     }
@@ -281,15 +280,14 @@ impl StackPool {
             .direct_parked
             .as_ref()
             .is_some_and(|charge| charge.amount().bytes == required)
+            && let Some(mut charge) = state.direct_parked.take()
         {
-            if let Some(mut charge) = state.direct_parked.take() {
-                if let Err(err) = charge.transfer(process) {
-                    state.direct_parked = Some(charge);
-                    return Err(err);
-                }
-                state.active += 1;
-                return Ok(DirectStackLease::Cold(charge));
+            if let Err(err) = charge.transfer(process) {
+                state.direct_parked = Some(charge);
+                return Err(err);
             }
+            state.active += 1;
+            return Ok(DirectStackLease::Cold(charge));
         }
         if let Some(mut cached) = state.cached.pop() {
             let control = match process.reserve_bytes(overhead) {
@@ -341,12 +339,11 @@ impl StackPool {
                 _control,
             } => {
                 drop(_control);
-                if state.cached.len() + state.parked < self.inner.max_cached {
-                    if let Some(accounting) = self.inner.accounting.as_ref() {
-                        if cached.charge.transfer(&accounting.tenant).is_ok() {
-                            push_cached_stack(&mut state, cached, self.inner.page_bytes);
-                        }
-                    }
+                if state.cached.len() + state.parked < self.inner.max_cached
+                    && let Some(accounting) = self.inner.accounting.as_ref()
+                    && cached.charge.transfer(&accounting.tenant).is_ok()
+                {
+                    push_cached_stack(&mut state, cached, self.inner.page_bytes);
                 }
             }
             DirectStackLease::Borrowed {
@@ -367,10 +364,10 @@ impl StackPool {
                 if state.direct_parked.is_none()
                     && state.cached.len() + state.parked < self.inner.max_cached
                 {
-                    if let Some(accounting) = self.inner.accounting.as_ref() {
-                        if charge.transfer(&accounting.tenant).is_ok() {
-                            state.direct_parked = Some(charge);
-                        }
+                    if let Some(accounting) = self.inner.accounting.as_ref()
+                        && charge.transfer(&accounting.tenant).is_ok()
+                    {
+                        state.direct_parked = Some(charge);
                     }
                 } else {
                     drop(charge);
@@ -465,22 +462,21 @@ impl PooledStack {
         let (Some(mapping), Some(mut charge)) = (self.mapping.take(), self.charge.take()) else {
             return;
         };
-        if state.cached.len() + state.parked < self.pool.max_cached {
-            if let Some(accounting) = self.pool.accounting.as_ref() {
-                if charge.transfer(&accounting.tenant).is_ok() {
-                    push_cached_stack(
-                        &mut state,
-                        CachedStack {
-                            mapping,
-                            charge,
-                            reclaimed: false,
-                        },
-                        self.pool.page_bytes,
-                    );
-                    state.active = state.active.saturating_sub(1);
-                    return;
-                }
-            }
+        if state.cached.len() + state.parked < self.pool.max_cached
+            && let Some(accounting) = self.pool.accounting.as_ref()
+            && charge.transfer(&accounting.tenant).is_ok()
+        {
+            push_cached_stack(
+                &mut state,
+                CachedStack {
+                    mapping,
+                    charge,
+                    reclaimed: false,
+                },
+                self.pool.page_bytes,
+            );
+            state.active = state.active.saturating_sub(1);
+            return;
         }
         drop(mapping);
         drop(charge);

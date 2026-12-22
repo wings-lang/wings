@@ -110,14 +110,13 @@ impl BufferStorage {
         }
         if live == 1 && (force_demote || pool.entries.capacity() > 4) {
             for slot in slots.iter_mut() {
-                if slot.occupied {
-                    if let Some(old_idx) = slot.extra.buffer_index() {
-                        if let Some(buf) = pool.entries[old_idx as usize].take() {
-                            slot.extra = SlotExtraHandle::buffer(0);
-                            *self = Self::One(buf);
-                            return true;
-                        }
-                    }
+                if slot.occupied
+                    && let Some(old_idx) = slot.extra.buffer_index()
+                    && let Some(buf) = pool.entries[old_idx as usize].take()
+                {
+                    slot.extra = SlotExtraHandle::buffer(0);
+                    *self = Self::One(buf);
+                    return true;
                 }
             }
             *self = Self::Empty;
@@ -185,14 +184,13 @@ impl BufferPool {
             return false;
         }
         for slot in slots.iter_mut() {
-            if slot.occupied {
-                if let Some(old_idx) = slot.extra.buffer_index() {
-                    if let Some(buffer) = self.entries[old_idx as usize].take() {
-                        let next_idx = new_entries.len() as u32;
-                        new_entries.push(Some(buffer));
-                        slot.extra = SlotExtraHandle::buffer(next_idx);
-                    }
-                }
+            if slot.occupied
+                && let Some(old_idx) = slot.extra.buffer_index()
+                && let Some(buffer) = self.entries[old_idx as usize].take()
+            {
+                let next_idx = new_entries.len() as u32;
+                new_entries.push(Some(buffer));
+                slot.extra = SlotExtraHandle::buffer(next_idx);
             }
         }
         self.entries = new_entries;

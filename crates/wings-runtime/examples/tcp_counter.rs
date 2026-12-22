@@ -164,10 +164,9 @@ fn serve(
         report.connections += 1;
         if let Err(error) =
             handle_connection(stream, &handle, pid, &handler, frames, stopped, &mut report)
+            && error.kind() != std::io::ErrorKind::UnexpectedEof
         {
-            if error.kind() != std::io::ErrorKind::UnexpectedEof {
-                report.io_errors += 1;
-            }
+            report.io_errors += 1;
         }
     }
     Ok(report)

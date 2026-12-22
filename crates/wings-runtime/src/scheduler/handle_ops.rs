@@ -421,14 +421,14 @@ impl SchedulerHandle {
             let mut queued = 0usize;
             self.shared.slot_pool.for_each_live_slot(|slot| {
                 let generation = self.shared.slot_pool.generation(slot);
-                if let Some(entry) = self.shared.fast_slots.get(slot) {
-                    if let Some(count) = entry.with_mailbox(
+                if let Some(entry) = self.shared.fast_slots.get(slot)
+                    && let Some(count) = entry.with_mailbox(
                         generation,
                         self.shared.fast_slot_contention(),
                         |mailbox| mailbox.queued(),
-                    ) {
-                        queued = queued.saturating_add(count);
-                    }
+                    )
+                {
+                    queued = queued.saturating_add(count);
                 }
             });
             queued

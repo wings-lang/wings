@@ -241,10 +241,10 @@ const _: () = assert!(arc_inner_bytes::<AccountNode>() == 80);
 impl Drop for AccountNode {
     fn drop(&mut self) {
         let charged = self.parent_charged_bytes();
-        if charged != 0 {
-            if let Some(parent) = &self.parent {
-                parent.refund_bytes(u64::from(charged));
-            }
+        if charged != 0
+            && let Some(parent) = &self.parent
+        {
+            parent.refund_bytes(u64::from(charged));
         }
     }
 }
@@ -402,12 +402,12 @@ impl ResourceAccount {
                 self.sub_dim(index, delta);
                 return Err(parent.level());
             }
-            if let Some(root) = parent.node.parent.as_ref() {
-                if !root.try_add_dim(index, delta) {
-                    parent.sub_dim(index, delta);
-                    self.sub_dim(index, delta);
-                    return Err(root.level());
-                }
+            if let Some(root) = parent.node.parent.as_ref()
+                && !root.try_add_dim(index, delta)
+            {
+                parent.sub_dim(index, delta);
+                self.sub_dim(index, delta);
+                return Err(root.level());
             }
         }
         Ok(())
@@ -475,12 +475,12 @@ impl ResourceAccount {
                 self.sub_level(bytes, messages, requests);
                 return Err(parent.level());
             }
-            if let Some(root) = parent.node.parent.as_ref() {
-                if !root.try_add_level(delta, requests, shard) {
-                    parent.sub_level(bytes, messages, requests);
-                    self.sub_level(bytes, messages, requests);
-                    return Err(root.level());
-                }
+            if let Some(root) = parent.node.parent.as_ref()
+                && !root.try_add_level(delta, requests, shard)
+            {
+                parent.sub_level(bytes, messages, requests);
+                self.sub_level(bytes, messages, requests);
+                return Err(root.level());
             }
         }
         Ok(())

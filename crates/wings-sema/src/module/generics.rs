@@ -233,14 +233,14 @@ impl LoaderState<'_> {
                 return Err(error("wrong number of generic arguments"));
             }
             for ((_, bound), arg) in params.iter().zip(&args) {
-                if let Some(bound) = bound {
-                    if !self.satisfies(owner, bound, arg, definitions) {
-                        return Err(Diagnostic::error(
-                            "M014",
-                            format!("type does not satisfy protocol '{}'", bound.text),
-                            arg.span,
-                        ));
-                    }
+                if let Some(bound) = bound
+                    && !self.satisfies(owner, bound, arg, definitions)
+                {
+                    return Err(Diagnostic::error(
+                        "M014",
+                        format!("type does not satisfy protocol '{}'", bound.text),
+                        arg.span,
+                    ));
                 }
             }
             (Some(binding.id), cost)

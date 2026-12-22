@@ -81,7 +81,7 @@ pub(super) fn pure_operation_valid(
             result_ty == ValueType::JsonRef
                 && arguments.len() % 2 == 0
                 && arguments.len() <= 2 * wings_abi::MAX_FORMAT_PIECES
-                && arguments.chunks_exact(2).all(|pair| {
+                && arguments.as_chunks::<2>().0.iter().all(|pair| {
                     types.get(pair[0]) == Some(&ValueType::StringRef)
                         && types.get(pair[1]) == Some(&ValueType::JsonRef)
                 })
