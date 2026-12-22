@@ -155,11 +155,24 @@ impl Resolver<'_> {
     fn pattern(&mut self, pattern: &mut MatchPattern) {
         match pattern {
             MatchPattern::Binding(name) => self.locals.push(name.text.clone()),
-            MatchPattern::Bytes(parts, _) => self.locals.extend(
-                parts
-                    .iter()
-                    .filter_map(|part| part.binding.as_ref().map(|name| name.text.clone())),
-            ),
+            MatchPattern::Bytes(parts, _) => {
+                let mut bound_in_pattern = Vec::new();
+                for part in parts {
+                    if let wings_syntax::ast::BytePatternKind::SizedBytes {
+                        length: wings_syntax::ast::BytePatternLength::Name(len_name),
+                        ..
+                    } = &mut part.kind
+                    {
+                        if !bound_in_pattern.iter().any(|b| b == &len_name.text) {
+                            self.name(len_name);
+                        }
+                    }
+                    if let Some(name) = part.binding() {
+                        bound_in_pattern.push(name.text.clone());
+                        self.locals.push(name.text.clone());
+                    }
+                }
+            }
             MatchPattern::ConsList { head, tail, .. } => {
                 self.pattern(head);
                 self.pattern(tail);

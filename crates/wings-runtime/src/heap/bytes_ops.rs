@@ -417,7 +417,11 @@ impl RecordHeap {
         if data.heap != self.identity {
             return Err("byte buffer belongs to a different heap".into());
         }
-        if data.storage.backing_len() as u64 != data._charge.amount().bytes {
+        let expected_charge = match data.storage {
+            ByteStorage::View(..) => 0,
+            _ => data.storage.backing_len() as u64,
+        };
+        if expected_charge != data._charge.amount().bytes {
             return Err("incomplete byte buffer".into());
         }
         let is_owned = matches!(data.storage, ByteStorage::Owned(_));

@@ -72,4 +72,4 @@ fn sum_positive(items: [int]) -> int {
 
 编码 URL 组件时，`data.url_encode()` 仅保留 ASCII 字母、数字和 `-._~`。`bytes::url_decode(text)` 解码 `%HH`，保留 `+`。三种解码器都返回 `bytes?`：格式错误返回 `null`，空输入得到空字节序列，结果无需满足 UTF-8。输出超过 65,536 字节时在分配前失败。参见[编解码示例](../../../examples/stdlib.wings)。
 
-`let frame = <<4, id:i64be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。默认段类型 `u8` 接受 `0..=255` 的 `int`；`i64be` 用 8 字节大端序写入有符号整数，`bytes` 复制字节序列。整帧不能超过 64 KiB。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。
+`let frame = <<b"WG", 4:u8, id:i64be, payload.len():u16be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。固定字节字面量 `b"..."` 按原字节写入，不加 `:bytes`；整数段必须显式标注宽度（`u8`、`u16be`、`u16le`、`u32be`、`u32le` 或 `i64be`），字面量或常量越界在编译期报错，运行时动态值越界触发受管故障，均不截断；`bytes` 复制字节序列（构造端不支持 `:bytes(n)`）。整帧不能超过 64 KiB。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。

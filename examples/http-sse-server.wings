@@ -2,8 +2,10 @@ const MAX_CONN_PENDING_BYTES = 32768
 const MAX_SHARD_PENDING_BYTES = 262144
 const MAX_INFLIGHT_WRITES = 8
 const MAX_WRITE_CHUNK_BYTES = 32768
+const MAX_REQUEST_LINE_BYTES = 4096
 
 struct ShardConfig {
+  owner: pid<HttpSseServer>,
   shard: int,
   listener: int,
   first_read_timeout_ms: int,
@@ -28,8 +30,8 @@ struct ShardStats {
 }
 
 pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
-  state owner = parent
   state cfg = ShardConfig {
+    owner: parent,
     shard: index,
     listener: 0,
     first_read_timeout_ms: 5000,
@@ -38,6 +40,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
     next_seq: 0,
     oldest_seq: 0
   }
+  state req_bufs: map<int, bytes> = #{}
   state subscribers: map<int, ConnQueue> = #{}
   state frames: map<int, bytes> = #{}
   state ready: map<int, int> = #{}
@@ -48,17 +51,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   fn command(op: int, handle: int) -> bytes {
-    <<op, handle:i64be>>
-  }
-
-  fn starts_with(buf: bytes, prefix: bytes) -> bool {
-    if buf.len() < prefix.len() { return false }
-    var offset = 0
-    while offset < prefix.len() {
-      if buf.at(offset) != prefix.at(offset) { return false }
-      offset += 1
-    }
-    true
+    <<op:u8, handle:i64be>>
   }
 
   fn add(prev: ShardStats, writes: int, closed: int, bp: int, errors: int) -> ShardStats {
@@ -88,7 +81,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
       Reply::Ok(body) => {
         let listener = body.i64_at(0)
         cfg = ShardConfig { listener: listener, ..cfg }
-        owner.tell(register_port(cfg.shard, body.at(8) * 256 + body.at(9)))
+        cfg.owner.tell(register_port(cfg.shard, body.at(8) * 256 + body.at(9)))
         let _ = hostcall_async("io.tcp.listen", command(2, listener), 30s, then: accepted)
       },
       _ => { totals = add(totals, 0, 0, 0, 1) }
@@ -112,24 +105,46 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   on reply request_read(id: req, conn: int, result: Reply<bytes>) {
     match result {
       Reply::Ok(body) => {
-        if body.len() < 9 || body.at(0) != 0 {
+        let <<0:u8, _:i64be, chunk:bytes>> = body else {
+          req_bufs = req_bufs.remove(conn)
           let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
           return
         }
-        let raw = body.slice(9, body.len() - 9)
-        if starts_with(raw, b"GET /events ") {
-          let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
-          let _ = hostcall_async("io.tcp.listen", command(4, conn) + header, 5s, then: opened(conn))
-        } else {
-          let response = if starts_with(raw, b"GET /health ") {
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
-          } else {
-            b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+        if chunk.len() == 0 {
+          req_bufs = req_bufs.remove(conn)
+          let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
+          return
+        }
+        let prev = req_bufs.get(conn) ?? b""
+        if prev.len() + chunk.len() > MAX_REQUEST_LINE_BYTES {
+          req_bufs = req_bufs.remove(conn)
+          let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
+          return
+        }
+        let raw = prev + chunk
+        if !raw.contains(b"\n") {
+          req_bufs[conn] = raw
+          let _ = hostcall_async("io.tcp.listen", command(3, conn), cfg.first_read_timeout_ms, then: request_read(conn))
+          return
+        }
+        req_bufs = req_bufs.remove(conn)
+        match raw {
+          <<b"GET /events ", _:bytes>> => {
+            let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
+            let _ = hostcall_async("io.tcp.listen", command(4, conn) + header, 5s, then: opened(conn))
           }
-          let _ = hostcall_async("io.tcp.listen", command(4, conn) + response, 5s, then: responded(conn))
+          <<b"GET /health ", _:bytes>> => {
+            let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+            let _ = hostcall_async("io.tcp.listen", command(4, conn) + response, 5s, then: responded(conn))
+          }
+          _ => {
+            let response = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+            let _ = hostcall_async("io.tcp.listen", command(4, conn) + response, 5s, then: responded(conn))
+          }
         }
       },
       _ => {
+        req_bufs = req_bufs.remove(conn)
         totals = add(totals, 0, 0, 0, 1)
         let _ = hostcall_async("io.tcp.listen", command(7, conn), 5s, then: closed)
       }
@@ -284,7 +299,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
             let take = frame.len()
             sending[conn] = take
             next_inflight += 1
-            let _ = hostcall_async("io.tcp.listen", <<4, conn:i64be, frame:bytes>>, 5s, then: written(conn, take))
+            let _ = hostcall_async("io.tcp.listen", <<4:u8, conn:i64be, frame:bytes>>, 5s, then: written(conn, take))
           }
         }
       }
@@ -358,7 +373,7 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   on report {
-    owner.tell(update(cfg.shard, subscribers.len(), cfg.pending_bytes, totals))
+    cfg.owner.tell(update(cfg.shard, subscribers.len(), cfg.pending_bytes, totals))
   }
 
   on reply closed(id: req, result: Reply<bytes>) {}

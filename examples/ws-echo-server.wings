@@ -24,19 +24,19 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
 
   fn bind_payload(addr: str) -> bytes {
     let raw = addr.bytes()
-    <<1, raw.len():i64be, raw:bytes>>
+    <<1:u8, raw.len():i64be, raw:bytes>>
   }
 
   fn handle_payload(op: int, h: int) -> bytes {
-    <<op, h:i64be>>
+    <<op:u8, h:i64be>>
   }
 
   fn write_payload(h: int, data: bytes) -> bytes {
-    <<4, h:i64be, data:bytes>>
+    <<4:u8, h:i64be, data:bytes>>
   }
 
   fn subscribe_payload(h: int, handler: str) -> bytes {
-    <<9, h:i64be, handler.bytes():bytes>>
+    <<9:u8, h:i64be, handler.bytes():bytes>>
   }
 
   fn add(prev: WsShardStats, echoed: int, closed: int, bp: int, errors: int) -> WsShardStats {
@@ -47,20 +47,6 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
       backpressure: prev.backpressure + bp,
       errors: prev.errors + errors
     }
-  }
-
-  fn bytes_starts_with(buf: bytes, prefix: bytes) -> bool {
-    if buf.len() < prefix.len() {
-      return false
-    }
-    var i = 0
-    while i < prefix.len() {
-      if buf.at(i) != prefix.at(i) {
-        return false
-      }
-      i = i + 1
-    }
-    true
   }
 
   fn unmask_payload(frame: bytes, mask_off: int, plen: int) -> bytes {
@@ -89,9 +75,9 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   fn encode_text_frame(payload: bytes) -> bytes {
     let n = payload.len()
     if n < 126 {
-      <<129, n, payload:bytes>>
+      <<129:u8, n:u8, payload:bytes>>
     } else {
-      <<129, 126, ((n >> 8) & 255), (n & 255), payload:bytes>>
+      <<129:u8, 126:u8, n:u16be, payload:bytes>>
     }
   }
 
@@ -147,17 +133,35 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   on reply on_handshake_read(id: req, conn: int, res: Reply<bytes>) {
     match res {
       Reply::Ok(body) => {
-        if body.len() < 9 || body.at(0) != 0 {
+        let <<0:u8, _:i64be, chunk:bytes>> = body else {
           self.tell(drop_conn(conn))
           return
         }
-        let raw = body.slice(9, body.len() - 9)
-        if bytes_starts_with(raw, b"GET /ws ") {
-          let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
-          let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_handshake_written(conn))
-        } else {
-          let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
-          let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close(conn))
+        if chunk.len() == 0 {
+          self.tell(drop_conn(conn))
+          return
+        }
+        let prev = recv_bufs.get(conn) ?? b""
+        if prev.len() + chunk.len() > 4096 {
+          self.tell(drop_conn(conn))
+          return
+        }
+        let raw = prev + chunk
+        if !raw.contains(b"\n") {
+          recv_bufs[conn] = raw
+          let _ = hostcall_async("io.tcp.listen", handle_payload(3, conn), first_read_timeout_ms, then: on_handshake_read(conn))
+          return
+        }
+        recv_bufs = recv_bufs.remove(conn)
+        match raw {
+          <<b"GET /ws ", _:bytes>> => {
+            let accept = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wings-demo-accept\r\n\r\n"
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, accept), 5000, then: on_handshake_written(conn))
+          }
+          _ => {
+            let resp = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad upgrade"
+            let _ = hostcall_async("io.tcp.listen", write_payload(conn, resp), 5000, then: on_write_close(conn))
+          }
         }
       },
       _ => {
@@ -185,7 +189,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
   }
 
   on on_ws_data(frame: bytes) {
-    let <<status, conn:i64be, chunk:bytes>> = frame else { return }
+    let <<status:u8, conn:i64be, chunk:bytes>> = frame else { return }
     if status != 0 {
       if handshaked.contains(conn) {
         handshaked = handshaked.remove(conn)
@@ -224,7 +228,8 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         if offset + 4 > buf.len() {
           break
         }
-        plen = (buf.at(offset + 2) << 8) | buf.at(offset + 3)
+        let <<ext_len:u16be>> = buf.slice(offset + 2, 2) else { break }
+        plen = ext_len
         hdr_len = 4
       } else if plen_code == 127 {
         self.tell(drop_conn(conn))
@@ -240,7 +245,7 @@ pub actor WsShard(parent: pid<WsEchoServer>, index: int) {
         break
       }
       if opcode == 8 {
-        replies = replies + <<136, 0>>
+        replies = replies + <<136:u8, 0:u8>>
         closed = true
         offset = offset + frame_len
         break

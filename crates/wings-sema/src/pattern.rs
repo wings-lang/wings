@@ -164,15 +164,99 @@ impl Checker {
         match pattern {
             MatchPattern::Wildcard(_) => {}
             MatchPattern::Bytes(parts, span) => {
+                use wings_syntax::ast::{BytePatternKind, BytePatternLength};
                 self.require(&Type::Bytes, scrutinee_ty, *span);
+                let mut left_int_bindings: HashSet<String> = HashSet::new();
                 for part in parts {
-                    if let Some(name) = &part.binding {
-                        let ty = if part.width == 0 {
-                            Type::Bytes
-                        } else {
-                            Type::Int
-                        };
-                        self.bind_pattern_name(name, ty, body_span, seen_bindings, arm_scope);
+                    match &part.kind {
+                        BytePatternKind::Int { binding, .. } => {
+                            if let Some(name) = binding {
+                                self.bind_pattern_name(
+                                    name,
+                                    Type::Int,
+                                    body_span,
+                                    seen_bindings,
+                                    arm_scope,
+                                );
+                                left_int_bindings.insert(name.text.clone());
+                            }
+                        }
+                        BytePatternKind::IntLiteral { .. } | BytePatternKind::BytesLiteral(_) => {}
+                        BytePatternKind::SizedBytes { length, binding } => {
+                            match length {
+                                BytePatternLength::Const(val, len_span) => {
+                                    if *val < 0 {
+                                        self.error(
+                                            "T023",
+                                            "byte segment length must be non-negative",
+                                            *len_span,
+                                        );
+                                    }
+                                }
+                                BytePatternLength::Name(len_name) => {
+                                    if left_int_bindings.contains(&len_name.text) {
+                                        if let Some(&sym) = arm_scope.get(&len_name.text) {
+                                            self.references.push(Reference {
+                                                source: self.source_id(),
+                                                span: len_name.span,
+                                                symbol: sym,
+                                            });
+                                        }
+                                    } else if let Some(&sym) =
+                                        self.const_symbols.get(&len_name.text)
+                                    {
+                                        self.references.push(Reference {
+                                            source: self.source_id(),
+                                            span: len_name.span,
+                                            symbol: sym,
+                                        });
+                                        match self.const_values.get(&len_name.text) {
+                                            Some(ConstValue::Int(val)) if *val >= 0 => {}
+                                            Some(ConstValue::Int(_)) => {
+                                                self.error(
+                                                    "T023",
+                                                    "byte segment length constant must be non-negative",
+                                                    len_name.span,
+                                                );
+                                            }
+                                            _ => {
+                                                self.error(
+                                                    "T005",
+                                                    "byte segment length must be a non-negative int constant or an integer bound earlier in the same byte pattern",
+                                                    len_name.span,
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        self.error(
+                                            "T005",
+                                            "byte segment length must be a non-negative int constant or an integer bound earlier in the same byte pattern",
+                                            len_name.span,
+                                        );
+                                    }
+                                }
+                            }
+                            if let Some(name) = binding {
+                                self.bind_pattern_name(
+                                    name,
+                                    Type::Bytes,
+                                    body_span,
+                                    seen_bindings,
+                                    arm_scope,
+                                );
+                            }
+                        }
+                        BytePatternKind::RestBytes { binding } => {
+                            if let Some(name) = binding {
+                                self.bind_pattern_name(
+                                    name,
+                                    Type::Bytes,
+                                    body_span,
+                                    seen_bindings,
+                                    arm_scope,
+                                );
+                            }
+                        }
                     }
                 }
             }

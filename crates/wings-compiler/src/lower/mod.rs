@@ -14,6 +14,7 @@ use wings_syntax::ast::{
 
 mod assigned;
 mod builtin_enums;
+mod byte_frame;
 mod coalesce;
 mod collections;
 mod conditions;

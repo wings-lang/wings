@@ -58,6 +58,8 @@ unsafe fn copy_bytes_range(
         let end = copied.saturating_add(batch.saturating_mul(256)).min(len);
         let heap = unsafe { heap_ref(pointer) };
         let bytes = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+        #[cfg(feature = "transfer-probe")]
+        crate::allocator::record_payload_copy(end - copied);
         buffer
             .as_mut_vec()
             .extend_from_slice(&bytes[src_start + copied..src_start + end]);
@@ -96,13 +98,17 @@ pub(super) unsafe fn pack_bytes(
     context: &mut ScalarContext,
     parts: &[[u64; 2]],
 ) -> Result<u64, u32> {
-    use wings_abi::{PACK_BYTES, PACK_I64_BE, PACK_U8};
+    use wings_abi::{
+        PACK_BYTES, PACK_I64_BE, PACK_U8, PACK_U16_BE, PACK_U16_LE, PACK_U32_BE, PACK_U32_LE,
+    };
     let pointer = context.heap_data.cast::<AotHeap>();
     let mut total = 0usize;
     let heap = unsafe { heap_ref(pointer) };
     for &[tag, value] in parts {
         total += match tag {
-            PACK_U8 if value <= 255 => 1,
+            PACK_U8 if value <= u64::from(u8::MAX) => 1,
+            PACK_U16_BE | PACK_U16_LE if value <= u64::from(u16::MAX) => 2,
+            PACK_U32_BE | PACK_U32_LE if value <= u64::from(u32::MAX) => 4,
             PACK_I64_BE => 8,
             PACK_BYTES => {
                 let reference = heap
@@ -124,6 +130,18 @@ pub(super) unsafe fn pack_bytes(
     for &[tag, value] in parts {
         match tag {
             PACK_U8 => buffer.as_mut_vec().push(value as u8),
+            PACK_U16_BE => buffer
+                .as_mut_vec()
+                .extend_from_slice(&(value as u16).to_be_bytes()),
+            PACK_U16_LE => buffer
+                .as_mut_vec()
+                .extend_from_slice(&(value as u16).to_le_bytes()),
+            PACK_U32_BE => buffer
+                .as_mut_vec()
+                .extend_from_slice(&(value as u32).to_be_bytes()),
+            PACK_U32_LE => buffer
+                .as_mut_vec()
+                .extend_from_slice(&(value as u32).to_le_bytes()),
             PACK_I64_BE => buffer.as_mut_vec().extend_from_slice(&value.to_be_bytes()),
             PACK_BYTES => {
                 let heap = unsafe { heap_ref(pointer) };

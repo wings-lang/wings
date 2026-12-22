@@ -209,6 +209,22 @@ impl Checker {
         Type::Unknown
     }
 
+    fn eval_pack_int_const(&self, expr: &Expr, scope: &HashMap<String, usize>) -> Option<i64> {
+        match &expr.kind {
+            ExprKind::Integer(value) => Some(*value),
+            ExprKind::Negate(inner) => self
+                .eval_pack_int_const(inner, scope)
+                .and_then(i64::checked_neg),
+            ExprKind::Name(name) if !scope.contains_key(&name.text) => {
+                match self.const_values.get(&name.text) {
+                    Some(ConstValue::Int(value)) => Some(*value),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn check_named_static_call_expr(
         &mut self,
         namespace: &Name,
@@ -231,21 +247,36 @@ impl Checker {
             }
             let object = method.text == "$object";
             let mut seen = HashSet::new();
-            for (name, location, ty) in evaluated {
+            for ((name, location, ty), (_, value_expr)) in evaluated.into_iter().zip(fields.iter())
+            {
                 let expected = if object {
                     if !seen.insert(&name.text) {
                         self.error("T004", "duplicate JSON field", name.span);
                     }
                     Type::Json
-                } else {
-                    match name.text.as_str() {
-                        "u8" | "i64be" => Type::Int,
-                        "bytes" => Type::Bytes,
-                        _ => {
-                            self.error("T005", "expected u8, i64be or bytes", name.span);
-                            Type::Unknown
+                } else if name.text == "bytes" {
+                    Type::Bytes
+                } else if let Some(width) = wings_syntax::ast::ByteIntWidth::from_name(&name.text) {
+                    if let Some(const_val) = self.eval_pack_int_const(value_expr, scope) {
+                        if !width.contains_i64(const_val) {
+                            self.error(
+                                "T023",
+                                format!(
+                                    "integer value {const_val} is out of range for {}",
+                                    width.name()
+                                ),
+                                location,
+                            );
                         }
                     }
+                    Type::Int
+                } else {
+                    self.error(
+                        "T005",
+                        "expected u8, u16be, u16le, u32be, u32le, i64be or bytes",
+                        name.span,
+                    );
+                    Type::Unknown
                 };
                 self.require(&ty, &expected, location);
             }

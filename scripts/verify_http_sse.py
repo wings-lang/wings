@@ -678,10 +678,23 @@ def main():
             assert "Content-Type: application/json" in health, health
             assert health.endswith('{"ok":true}'), health
 
-            # 2. Real HTTP 404
+            # 2. Real HTTP 404 (including prefix lookalike GET /events2)
             missing = http_oneshot(port, "GET /missing")
             assert missing.startswith("HTTP/1.1 404 Not Found\r\n"), missing
             assert missing.endswith("not found"), missing
+            lookalike = http_oneshot(port, "GET /events2")
+            assert lookalike.startswith("HTTP/1.1 404 Not Found\r\n"), lookalike
+            assert lookalike.endswith("not found"), lookalike
+
+            # 2b. Split request line: "GET /eve" then "nts " must buffer instead of 404
+            with socket.create_connection(("127.0.0.1", port), timeout=3.0) as split_s:
+                split_s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                split_s.sendall(b"GET /eve")
+                time.sleep(0.03)
+                split_s.sendall(b"nts HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                split_init = recv_until(split_s, b": connected\n\n")
+                assert b"Content-Type: text/event-stream" in split_init, split_init
+            wait_stats(proc, args.shards, 0)
 
             # 3. SSE subscribe + sequenced broadcast + first-event latency
             s1 = socket.create_connection(("127.0.0.1", port), timeout=3.0)

@@ -208,8 +208,8 @@ actor Packed {
         x + offset + label.len()
     }
     on read(code: int) -> int {
-        let packet = <<4, code:i64be, b"abc":bytes>>
-        let <<4, id:i64be, data:bytes>> = packet else { return -1 }
+        let packet = <<4:u8, code:i64be, b"abc">>
+        let <<4:u8, id:i64be, data:bytes>> = packet else { return -1 }
         var total = id
         for byte in data {
             if byte == 98 { continue }
@@ -221,8 +221,8 @@ actor Packed {
         gc()
         total + (doc.get("key")?.as_int() ?? -3)
     }
-    on short -> int => match <<1>> { <<1, id:i64be>> => id, _ => 7 }
-    on empty -> int => match <<1>> { <<1, tail:bytes>> => tail.len(), _ => 7 }
+    on short -> int => match <<1:u8>> { <<1:u8, id:i64be>> => id, _ => 7 }
+    on empty -> int => match <<1:u8>> { <<1:u8, tail:bytes>> => tail.len(), _ => 7 }
     on raw -> str => r#"{"hello":"world"}"#
     on absent -> int => json::parse("bad")?.get("key")?.as_int() ?? 42
     on unicode -> int {
@@ -242,6 +242,182 @@ actor Packed {
     result = aot.command([runtime, "serve", "--trusted", artifact], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
         raise ValueError(f"packed values differ: {result.stdout}")
+
+
+def verify_byte_frames(compiler, runtime, parent):
+    source = parent / "byte-frames.wings"
+    source.write_text('''
+const HEADER_LEN = 4
+
+enum Decode {
+    TooLarge,
+    Frame(int, bytes, bytes),
+    NeedMore,
+}
+
+actor Frames {
+    fn decode_one(buf: bytes) -> Decode {
+        match buf {
+            <<len:u32be, _:bytes>> if len > 4096 => Decode::TooLarge
+            <<len:u32be, kind:u8, body:bytes(len), rest:bytes>> => Decode::Frame(kind, body, rest)
+            _ => Decode::NeedMore
+        }
+    }
+
+    fn format_decode(dec: Decode) -> str {
+        match dec {
+            Decode::TooLarge => "too_large"
+            Decode::NeedMore => "need_more"
+            Decode::Frame(kind, body, rest) => f"ok:{kind}:{body.to_hex()}:{rest.to_hex()}"
+        }
+    }
+
+    on encode_widths -> str {
+        let frame = <<b"WG", 127:u8, 4660:u16be, 4660:u16le, 16909060:u32be, 16909060:u32le, -2:i64be, b"AB">>
+        frame.to_hex()
+    }
+
+    on decode_widths(hex: str) -> str {
+        let raw = bytes::from_hex(hex) else { return "bad_hex" }
+        let <<b"WG", a:u8, b:u16be, c:u16le, d:u32be, e:u32le, f:i64be, tail:bytes>> = raw else { return "mismatch" }
+        f"{a},{b},{c},{d},{e},{f},{tail.to_hex()}"
+    }
+
+    on prefix_route(raw: str) -> str {
+        match raw.bytes() {
+            <<b"GET /events ", rest:bytes>> => f"events:{rest.len()}"
+            <<b"GET /health ", _:bytes>> => "health"
+            <<b"WG">> => "exact_wg"
+            _ => "not_found"
+        }
+    }
+
+    on decode_match(hex: str) -> str {
+        let buf = bytes::from_hex(hex) else { return "bad_hex" }
+        format_decode(decode_one(buf))
+    }
+
+    on decode_if_let(hex: str) -> str {
+        let buf = bytes::from_hex(hex) else { return "bad_hex" }
+        if let <<len:u32be, _:bytes>> = buf && len > 4096 {
+            "too_large"
+        } else if let <<len:u32be, kind:u8, body:bytes(len), rest:bytes>> = buf {
+            f"ok:{kind}:{body.to_hex()}:{rest.to_hex()}"
+        } else {
+            "need_more"
+        }
+    }
+
+    on decode_let_else(hex: str) -> str {
+        let buf = bytes::from_hex(hex) else { return "bad_hex" }
+        let <<len:u32be, kind:u8, body:bytes(len), rest:bytes>> = buf else { return "need_more" }
+        if len > 4096 { return "too_large" }
+        f"ok:{kind}:{body.to_hex()}:{rest.to_hex()}"
+    }
+
+    on byte_by_byte(hex: str) -> str {
+        let full = bytes::from_hex(hex) else { return "bad_hex" }
+        var acc = b""
+        var i = 0
+        var seen_need_more = 0
+        while i < full.len() {
+            acc = acc + full.slice(i, 1)
+            match decode_one(acc) {
+                Decode::NeedMore => { seen_need_more += 1 }
+                Decode::TooLarge => { return "too_large" }
+                Decode::Frame(kind, body, rest) => {
+                    return f"after:{seen_need_more}:{kind}:{body.to_hex()}:{rest.to_hex()}"
+                }
+            }
+            i += 1
+        }
+        f"incomplete:{seen_need_more}"
+    }
+
+    on signed_len(hex: str) -> str {
+        let buf = bytes::from_hex(hex) else { return "bad_hex" }
+        match buf {
+            <<len:i64be, body:bytes(len), rest:bytes>> => f"ok:{body.to_hex()}:{rest.to_hex()}"
+            _ => "no_match"
+        }
+    }
+
+    on const_len(hex: str) -> str {
+        let buf = bytes::from_hex(hex) else { return "bad_hex" }
+        let <<hdr:bytes(HEADER_LEN), rest:bytes>> = buf else { return "no_match" }
+        f"{hdr.to_hex()}:{rest.to_hex()}"
+    }
+
+    on dynamic_pack_oob(val: int, kind: int) -> bytes {
+        if kind == 0 { <<val:u8>> }
+        else if kind == 1 { <<val:u16be>> }
+        else if kind == 2 { <<val:u16le>> }
+        else if kind == 3 { <<val:u32be>> }
+        else { <<val:u32le>> }
+    }
+
+    on encode_frame(kind: int, hex_body: str) -> str {
+        let body = bytes::from_hex(hex_body) else { return "bad_hex" }
+        let frame = <<body.len():u32be, kind:u8, body:bytes>>
+        frame.to_hex()
+    }
+}
+''')
+    artifact = parent / "byte-frames"
+    aot.command([compiler, "build", source, "-o", artifact])
+    expected_wire = "57477f123434120102030404030201fffffffffffffffe4142"
+    cases = [
+        ("encode_widths", [], {"string": expected_wire}),
+        ("decode_widths", [expected_wire], {"string": "127,4660,4660,16909060,16909060,-2,4142"}),
+        ("decode_widths", ["5748"], {"string": "mismatch"}),
+        ("prefix_route", ["GET /events HTTP/1.1"], {"string": "events:8"}),
+        ("prefix_route", ["GET /events2 HTTP/1.1"], {"string": "not_found"}),
+        ("prefix_route", ["GET /health HTTP/1.1"], {"string": "health"}),
+        ("prefix_route", ["WG"], {"string": "exact_wg"}),
+        ("prefix_route", ["WG!"], {"string": "not_found"}),
+        ("encode_frame", [1, "4142"], {"string": "00000002014142"}),
+        # P0 acceptance table:
+        ("decode_match", ["00001001"], {"string": "too_large"}),
+        ("decode_match", ["0000000002"], {"string": "ok:2::"}),
+        ("decode_match", ["000000020141"], {"string": "need_more"}),
+        ("decode_match", ["00000002014142"], {"string": "ok:1:4142:"}),
+        ("decode_match", ["0000000101410000000002"], {"string": "ok:1:41:0000000002"}),
+        ("decode_match", ["0000000101410000"], {"string": "ok:1:41:0000"}),
+        # Same table through if let:
+        ("decode_if_let", ["00001001"], {"string": "too_large"}),
+        ("decode_if_let", ["0000000002"], {"string": "ok:2::"}),
+        ("decode_if_let", ["000000020141"], {"string": "need_more"}),
+        ("decode_if_let", ["0000000101410000000002"], {"string": "ok:1:41:0000000002"}),
+        ("decode_if_let", ["0000000101410000"], {"string": "ok:1:41:0000"}),
+        # Same table through let ... else:
+        ("decode_let_else", ["0000000002"], {"string": "ok:2::"}),
+        ("decode_let_else", ["000000020141"], {"string": "need_more"}),
+        ("decode_let_else", ["0000000101410000000002"], {"string": "ok:1:41:0000000002"}),
+        ("decode_let_else", ["0000000101410000"], {"string": "ok:1:41:0000"}),
+        # Byte-by-byte fragmentation:
+        ("byte_by_byte", ["00000002014142"], {"string": "after:6:1:4142:"}),
+        ("byte_by_byte", ["000000020141"], {"string": "incomplete:6"}),
+        # Signed i64be length edge cases: -1 and i64::MAX must not overflow or fault:
+        ("signed_len", ["ffffffffffffffff4142"], {"string": "no_match"}),
+        ("signed_len", ["7fffffffffffffff4142"], {"string": "no_match"}),
+        ("signed_len", ["0000000000000002414243"], {"string": "ok:4142:43"}),
+        # Top-level const length:
+        ("const_len", ["0102030405"], {"string": "01020304:05"}),
+        ("const_len", ["010203"], {"string": "no_match"}),
+    ]
+    requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
+    result = aot.command([runtime, "serve", "--trusted", artifact], requests)
+    if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
+        raise ValueError(f"byte frame replies differ: {result.stdout}")
+    # Dynamic out-of-range pack values must trigger managed fault without truncation.
+    for val, kind in [(-1, 0), (256, 0), (-1, 1), (65536, 1), (65536, 2), (-1, 3), (1 << 32, 3), (1 << 32, 4)]:
+        failure = aot.command(
+            [runtime, "run", "--trusted", artifact],
+            json.dumps({"message": "dynamic_pack_oob", "args": [val, kind]}) + "\n",
+            1,
+        )
+        if failure.stdout or "invalid byte buffer" not in failure.stderr:
+            raise ValueError(f"dynamic pack oob ({val}, {kind}) did not fail cleanly: {failure}")
 
 
 def verify_module_identities(compiler, runtime, parent):
@@ -643,6 +819,7 @@ def main():
         verify_standard(compiler, runtime, parent)
         verify_list_cursor(compiler, runtime, parent)
         verify_packed_values(compiler, runtime, parent)
+        verify_byte_frames(compiler, runtime, parent)
         verify_native(compiler, runtime, parent)
         verify_module_identities(compiler, runtime, parent)
         verify_packages(compiler, parent)

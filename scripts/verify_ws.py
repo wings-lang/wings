@@ -241,9 +241,40 @@ def wait_open_sessions(proc, shards, expected, timeout=10.0):
 
 
 def run_protocol_checks(proc, port, shards):
-    # 1. Normal frames + extended-length frame + fragmented frame + coalesced frames
+    # 0. Split handshake request line ("GET /w" then "s HTTP/1.1...") and rejected prefix ("GET /ws2 ")
+    with connect_shard(port) as bad_s:
+        bad_s.sendall(b"GET /ws2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        resp = b""
+        while True:
+            chunk = bad_s.recv(4096)
+            if not chunk:
+                break
+            resp += chunk
+        assert resp.startswith(b"HTTP/1.1 400 Bad Request\r\n"), resp
+
+    with connect_shard(port) as split_ws:
+        split_ws.sendall(b"GET /w")
+        time.sleep(0.03)
+        split_ws.sendall(
+            b"s HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+            b"Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            b"Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        hdr = b""
+        while b"\r\n\r\n" not in hdr:
+            chunk = split_ws.recv(4096)
+            if not chunk:
+                raise EOFError(f"EOF during split WS handshake: {hdr!r}")
+            hdr += chunk
+        assert hdr.startswith(b"HTTP/1.1 101 Switching Protocols\r\n"), hdr
+        split_ws.sendall(encode_client_close_frame())
+        close_hdr = recv_exact(split_ws, 2)
+        assert close_hdr[0] == 0x88, close_hdr
+    wait_open_sessions(proc, shards, 0)
+
+    # 1. Normal frames + 125/126 boundary + extended-length + fragmented + coalesced
     with ws_connect(port) as s:
-        for msg in [b"hello-ws", b"bidirectional-frame-2", b"x" * 180]:
+        for msg in [b"hello-ws", b"bidirectional-frame-2", b"a" * 125, b"b" * 126, b"x" * 180]:
             s.sendall(encode_client_text_frame(msg))
             assert recv_server_text_frame(s) == msg
 
@@ -268,7 +299,7 @@ def run_protocol_checks(proc, port, shards):
         assert close_hdr[0] == 0x88, close_hdr
 
     stats = wait_open_sessions(proc, shards, 0)
-    assert stats[2] == 8, f"expected 8 echoed frames, got {stats}"
+    assert stats[2] == 10, f"expected 10 echoed frames, got {stats}"
     assert stats[3] >= 1, f"expected >=1 disconnects, got {stats}"
 
     # 2. Abrupt disconnect without close frame + reconnect recovery.
@@ -287,7 +318,7 @@ def run_protocol_checks(proc, port, shards):
         assert close_hdr[0] == 0x88, close_hdr
 
     stats = wait_open_sessions(proc, shards, 0)
-    assert stats[2] == 10, f"expected 10 total echoed frames, got {stats}"
+    assert stats[2] == 12, f"expected 12 total echoed frames, got {stats}"
     assert stats[3] >= 3, f"expected >=3 total disconnects, got {stats}"
     return stats
 

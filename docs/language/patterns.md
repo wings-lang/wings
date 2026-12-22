@@ -10,12 +10,24 @@ order: 6
 
 ```wings
 fn read_id(frame: bytes) -> int {
-  let <<4, id:i64be, _:bytes>> = frame else { return -1 }
+  let <<4:u8, id:i64be, _:bytes>> = frame else { return -1 }
   id
+}
+
+fn route(raw: bytes) -> bytes? {
+  match raw {
+    <<b"GET /events ", rest:bytes>> => rest
+    _ => null
+  }
+}
+
+fn decode_body(buf: bytes) -> bytes? {
+  let <<len:u32be, _:u8, body:bytes(len), _:bytes>> = buf else { return null }
+  body
 }
 ```
 
-The first byte must be `4`. A short frame or a different tag takes the `else` branch. Without a final `:bytes` segment, the length must match exactly. A trailing `:bytes` captures the remaining bytes, including an empty buffer. In `match`, include a fallback arm.
+Every integer segment requires an explicit width: `u8`, `u16be`, `u16le`, `u32be`, `u32le`, or `i64be`. A fixed byte literal `b"..."` matches exact bytes without a `:bytes` suffix. `:bytes(n)` reads `n` bytes where `n` is a non-negative integer constant or an integer bound earlier in the same pattern; negative or out-of-range lengths fail to match without pre-allocating. An unsized `:bytes` segment may only appear at the end to capture the remaining bytes (including an empty tail); without it, the frame length must match exactly. In `match`, include a fallback arm.
 
 ## Match a list
 
