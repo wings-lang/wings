@@ -114,6 +114,7 @@ impl Checker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_struct_pattern(
         &mut self,
         name: &Name,

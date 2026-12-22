@@ -60,6 +60,7 @@ pub enum Application {
     Embedded(Embedded),
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Help,
     Run {

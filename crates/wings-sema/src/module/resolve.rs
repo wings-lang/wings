@@ -169,10 +169,8 @@ impl Resolver<'_> {
                         wings_syntax::ast::BytePatternKind::SizedBytes {
                             length: wings_syntax::ast::BytePatternLength::Name(len_name),
                             ..
-                        } => {
-                            if !bound_in_pattern.iter().any(|b| b == &len_name.text) {
-                                self.name(len_name);
-                            }
+                        } if !bound_in_pattern.iter().any(|b| b == &len_name.text) => {
+                            self.name(len_name);
                         }
                         _ => {}
                     }
