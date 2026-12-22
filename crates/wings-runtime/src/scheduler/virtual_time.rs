@@ -55,9 +55,15 @@ impl SchedulerHandle {
             let timer_due = queues.timer_due();
             if active == 0 && pending_monitors == 0 && !global_needed && !timer_due {
                 let queued = self.queued_count();
+                let active_after = self.shared.active_for_drain();
                 let after = (queues.total_completed(), queues.total_failed());
                 let global_after = self.shared.lock().global_signal_needed();
-                if queued == 0 && before == after && !global_after && !queues.timer_due() {
+                if queued == 0
+                    && active_after == 0
+                    && before == after
+                    && !global_after
+                    && !queues.timer_due()
+                {
                     return true;
                 }
             }
