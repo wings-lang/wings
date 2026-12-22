@@ -1,0 +1,179 @@
+{
+  "name": "wings",
+  "scopeName": "source.wings",
+  "fileTypes": ["wings"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#frame-specifiers" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.wings",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.wings",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.bytes.wings",
+          "begin": "b\"",
+          "end": "\"",
+          "patterns": [
+            { "include": "#string-escapes" },
+            { "include": "#interpolation" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.wings",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "include": "#string-escapes" },
+            { "include": "#interpolation" }
+          ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "name": "constant.character.escape.wings",
+      "match": "\\\\([nrt0\\\"$\\\\]|x[0-9a-fA-F]{2})"
+    },
+    "interpolation": {
+      "name": "meta.embedded.expression.wings",
+      "begin": "\\$\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.begin.wings" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.end.wings" }
+      },
+      "patterns": [
+        { "include": "$self" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.unit.duration.wings",
+          "match": "\\b[0-9][0-9_]*(ms|s|m|h)\\b"
+        },
+        {
+          "name": "constant.numeric.unit.size.wings",
+          "match": "\\b[0-9][0-9_]*(KiB|MiB)\\b"
+        },
+        {
+          "name": "constant.numeric.hex.wings",
+          "match": "\\b0x[0-9a-fA-F][0-9a-fA-F_]*\\b"
+        },
+        {
+          "name": "constant.numeric.binary.wings",
+          "match": "\\b0b[01][01_]*\\b"
+        },
+        {
+          "name": "constant.numeric.float.wings",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.wings",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.wings",
+          "match": "\\b(if|else|match|for|in|while|return|break|continue|fail)\\b"
+        },
+        {
+          "name": "keyword.declaration.wings",
+          "match": "\\b(actor|supervisor|struct|enum|fn|on|reply|down|state|let|var|const|type|opaque|import|pub|test)\\b"
+        },
+        {
+          "name": "keyword.other.wings",
+          "match": "\\b(spawn|strategy|restarts|within|child|timeout|then)\\b"
+        },
+        {
+          "name": "variable.language.self.wings",
+          "match": "\\b(self|this)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.wings",
+          "match": "\\b(int|float|bool|str|bytes|json|duration|size|pid|req|map)\\b"
+        },
+        {
+          "name": "support.type.builtin.wings",
+          "match": "\\b(Reply|ExitReason|Result)\\b"
+        },
+        {
+          "name": "entity.name.type.wings",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.wings",
+          "match": "\\b(true|false|null)\\b"
+        },
+        {
+          "name": "constant.other.caps.wings",
+          "match": "\\b[A-Z][A-Z0-9_]{1,}\\b"
+        }
+      ]
+    },
+    "frame-specifiers": {
+      "patterns": [
+        {
+          "name": "storage.type.frame.wings",
+          "match": ":(u8|u16be|u16le|u32be|u32le|i64be|bytes)\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.wings",
+          "match": "\\b(tell|ask|send_after|monitor|cancel|hostcall|hostcall_async)\\b"
+        },
+        {
+          "name": "entity.name.function.wings",
+          "match": "\\b([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.wings",
+          "match": "(<<|>>|\\|>|=>|->|\\?\\?=|\\?\\?|\\?\\.|\\.\\.=|\\.\\.|::|==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\*=|/=|%=|[+\\-*/%<>=!&|^~?])"
+        },
+        {
+          "name": "punctuation.section.map.wings",
+          "match": "#\\{"
+        }
+      ]
+    }
+  }
+}

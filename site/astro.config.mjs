@@ -1,7 +1,14 @@
 import { defineConfig } from 'astro/config';
 import { unified } from '@astrojs/markdown-remark';
+import { readFileSync } from 'node:fs';
 import { remarkWingsDocs } from './src/plugins/remark-wings-docs.mjs';
 
+const wingsGrammar = JSON.parse(
+  readFileSync(new URL('./src/grammars/wings.tmLanguage.json', import.meta.url), 'utf8'),
+);
+const cargoToml = readFileSync(new URL('../Cargo.toml', import.meta.url), 'utf8');
+const workspaceVersion = cargoToml.match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1];
+if (!workspaceVersion) throw new Error('Unable to read workspace.package.version from Cargo.toml');
 const rawBase = process.env.ASTRO_BASE || '/';
 const normalizedBase = rawBase === '/' ? '/' : `/${rawBase.replace(/^\/+|\/+$/g, '')}/`;
 const moved = {
@@ -23,13 +30,19 @@ export default defineConfig({
       prefixDefaultLocale: false,
     },
   },
+  vite: {
+    define: {
+      __WINGS_VERSION__: JSON.stringify(workspaceVersion),
+    },
+  },
   markdown: {
     processor: unified({ remarkPlugins: [[remarkWingsDocs, { base: normalizedBase }]] }),
     shikiConfig: {
-      theme: 'github-dark-default',
-      langAlias: {
-        wings: 'rust',
+      themes: {
+        light: 'github-light-default',
+        dark: 'github-dark-default',
       },
+      langs: [wingsGrammar],
     },
   },
 });

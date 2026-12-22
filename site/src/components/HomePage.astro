@@ -7,7 +7,8 @@ import CodeXml from '@lucide/astro/icons/code-xml';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import BenchmarkResults from './BenchmarkResults.astro';
 import MessagePaths from './MessagePaths.astro';
-import { type Locale, localePath } from '../lib/docs';
+import wingsGrammar from '../grammars/wings.tmLanguage.json';
+import { type Locale, localePath, toolchainVersion } from '../lib/docs';
 import '../styles/home.css';
 
 interface Props { locale: Locale }
@@ -51,7 +52,7 @@ const guides = zh ? [
       </div>
       <div class="install">
         <a href={doc('getting-started/install')}>{zh ? '安装工具链' : 'Install Wings'}</a>
-        <pre data-copy><code>cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp</code></pre>
+        <pre data-copy><code>cargo install --locked --version {toolchainVersion} wings-compiler wings-runtime wings-lsp</code></pre>
       </div>
     </div>
   </section>
@@ -63,7 +64,7 @@ const guides = zh ? [
     </div>
     {demos.map(({ name, code, command, slug, output }, index) => (
       <section role="tabpanel" aria-labelledby={`tab-${name}`} id={name} hidden={index !== 0}>
-        <div class="sample" data-copy><Code code={code} lang="rust" theme="github-dark-default" /></div>
+        <div class="sample" data-copy><Code code={code} lang={wingsGrammar as any} theme="github-dark-default" /></div>
         <div class="run"><Terminal size={16} />{zh ? '本地运行' : 'Run locally'}
           <a href={doc(slug)}>{zh ? '阅读教程' : 'Read guide'} <ArrowRight size={15} /></a>
         </div>

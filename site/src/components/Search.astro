@@ -5,11 +5,11 @@ import { type Locale, withBase } from '../lib/docs';
 interface Props { locale: Locale }
 const { locale } = Astro.props;
 const zh = locale === 'zh';
-const search = zh ? '搜索文档' : 'Search docs';
+const search = zh ? '搜索文档与博客' : 'Search docs & blog';
 const close = zh ? '关闭' : 'Close';
 ---
 <button class="icon search" title={search} aria-label={search} aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k">
-  <SearchIcon size={17} /><span>{search}</span>
+  <SearchIcon size={17} /><span>{zh ? '搜索' : 'Search'}</span><kbd class="shortcut" aria-hidden="true">⌘K</kbd>
 </button>
 <dialog id="search" aria-label={search} data-index={withBase(`/search/${locale}.json`)}
   data-empty={zh ? '没有找到匹配的内容' : 'No matches'} data-error={zh ? '索引加载失败，请重新打开搜索。' : 'Index unavailable. Reopen to retry.'}>
@@ -28,8 +28,35 @@ const close = zh ? '关闭' : 'Close';
   const dialog = document.querySelector<HTMLDialogElement>('#search')!;
   const input = dialog.querySelector('input')!;
   const results = dialog.querySelector('section')!;
+  const shortcut = document.querySelector<HTMLElement>('.search .shortcut');
+  if (shortcut && !/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    shortcut.textContent = 'Ctrl K';
+  }
   let records: RecordItem[] | undefined;
   let selected = 0;
+
+  function escapeRegex(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function appendHighlighted(target: HTMLElement, text: string, terms: string[]) {
+    const active = terms.filter(Boolean);
+    if (!active.length) {
+      target.textContent = text;
+      return;
+    }
+    const pattern = new RegExp(`(${active.map(escapeRegex).join('|')})`, 'gi');
+    let lastIndex = 0;
+    for (const match of text.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      if (index > lastIndex) target.append(text.slice(lastIndex, index));
+      const mark = document.createElement('mark');
+      mark.textContent = match[0];
+      target.append(mark);
+      lastIndex = index + match[0].length;
+    }
+    if (lastIndex < text.length) target.append(text.slice(lastIndex));
+  }
 
   function select(index: number) {
     const links = results.querySelectorAll('a');
@@ -43,7 +70,7 @@ const close = zh ? '关闭' : 'Close';
   function render() {
     if (!records) return;
     const query = input.value.trim().toLowerCase();
-    const terms = query.split(/\s+/);
+    const terms = query ? query.split(/\s+/).filter(Boolean) : [];
     const matches = records.map(record => {
       const title = record.title.toLowerCase();
       const section = record.section.toLowerCase();
@@ -58,10 +85,14 @@ const close = zh ? '关闭' : 'Close';
       link.href = record.href;
       link.onclick = () => dialog.close();
       const name = document.createElement('strong');
-      name.textContent = [record.group, record.title, record.section].filter(Boolean).join(' / ') + (record.todo ? ' · TODO' : '');
+      const headingText = [record.group, record.title, record.section].filter(Boolean).join(' / ') + (record.todo ? ' · TODO' : '');
+      appendHighlighted(name, headingText, terms);
       const excerpt = document.createElement('span');
-      const start = Math.max(0, record.body.toLowerCase().indexOf(terms[0]) - 24);
-      excerpt.textContent = (start ? '…' : '') + record.body.slice(start, start + 140);
+      const lowerBody = record.body.toLowerCase();
+      const firstHit = terms.length ? lowerBody.indexOf(terms[0]) : -1;
+      const start = firstHit > 0 ? Math.max(0, firstHit - 24) : 0;
+      const snippet = (start ? '…' : '') + record.body.slice(start, start + 140);
+      appendHighlighted(excerpt, snippet, terms);
       link.append(name, excerpt);
       results.append(link);
     }
@@ -108,7 +139,8 @@ const close = zh ? '关闭' : 'Close';
 </script>
 
 <style>
-  .icon.search { background: var(--soft); width: auto; padding: 0 14px; gap: 9px; font-size: 14px; color: var(--text-muted); }
+  .icon.search { background: var(--soft); width: auto; padding: 0 10px 0 12px; gap: 8px; font-size: 14px; color: var(--text-muted); }
+  .shortcut { font: 500 11px var(--mono); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text-dim); }
   dialog { width: min(630px, 94%); padding: 0; color: var(--text); background: var(--bg); margin: 12vh auto auto; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 18px 80px #06160f33; }
   dialog::backdrop { background: #07181066; }
   .row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
@@ -117,5 +149,6 @@ const close = zh ? '关闭' : 'Close';
   section :global(a) { display: grid; gap: 3px; padding: 11px; border-radius: 5px; font-size: 14px; }
   section :global(a[aria-current]), section :global(a:hover) { background: var(--tint); color: var(--accent); }
   section :global(span) { color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  @media (max-width: 1000px) { .search span { display: none; } .icon.search { width: 36px; padding: 0; background: none; } }
+  section :global(mark) { background: var(--tint); color: var(--accent); border-radius: 2px; padding: 0 2px; font-weight: 600; }
+  @media (max-width: 1000px) { .search span, .search .shortcut { display: none; } .icon.search { width: 36px; padding: 0; background: none; } }
 </style>
