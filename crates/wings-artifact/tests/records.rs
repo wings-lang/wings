@@ -58,6 +58,7 @@ fn manifest() -> Manifest {
         init_parameters: Vec::new(),
         init_source_parameters: None,
         handlers: vec![Handler {
+            public: true,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("amount".into(), ValueType::Int)],
@@ -200,6 +201,7 @@ fn explicit_completion_metadata_is_rejected_for_non_record_types() {
         ValueType::RequestId,
     ] {
         let mut manifest = manifest();
+        manifest.handlers[0].public = false;
         manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
         manifest.handlers[0].reply = None;
         manifest.handlers[0].completion = Some(ty);
@@ -212,6 +214,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
     let base = |parameters: Vec<(String, ValueType)>| {
         let mut manifest = manifest();
         manifest.records = vec![record("Done", vec![("value".into(), ValueType::Int)])];
+        manifest.handlers[0].public = false;
         manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
         manifest.handlers[0].reply = None;
         manifest.handlers[0].parameters = parameters;
@@ -260,6 +263,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 fn source_parameters_reject_completion_handlers_and_record_free_shapes() {
     let mut on_completion = manifest();
     on_completion.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
+    on_completion.handlers[0].public = false;
     on_completion.handlers[0].kind = wings_abi::HandlerKind::Reply;
     on_completion.handlers[0].reply = None;
     on_completion.handlers[0].parameters = vec![

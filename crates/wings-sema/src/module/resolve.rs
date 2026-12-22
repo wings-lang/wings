@@ -155,17 +155,24 @@ impl Resolver<'_> {
     fn pattern(&mut self, pattern: &mut MatchPattern) {
         match pattern {
             MatchPattern::Binding(name) => self.locals.push(name.text.clone()),
+            MatchPattern::Const(name) => self.name(name),
             MatchPattern::Bytes(parts, _) => {
                 let mut bound_in_pattern = Vec::new();
                 for part in parts {
-                    if let wings_syntax::ast::BytePatternKind::SizedBytes {
-                        length: wings_syntax::ast::BytePatternLength::Name(len_name),
-                        ..
-                    } = &mut part.kind
-                    {
-                        if !bound_in_pattern.iter().any(|b| b == &len_name.text) {
+                    match &mut part.kind {
+                        wings_syntax::ast::BytePatternKind::IntConst { name, .. } => {
+                            self.name(name);
+                        }
+                        wings_syntax::ast::BytePatternKind::Enum { enum_name, .. } => {
+                            self.name(enum_name);
+                        }
+                        wings_syntax::ast::BytePatternKind::SizedBytes {
+                            length: wings_syntax::ast::BytePatternLength::Name(len_name),
+                            ..
+                        } if !bound_in_pattern.iter().any(|b| b == &len_name.text) => {
                             self.name(len_name);
                         }
+                        _ => {}
                     }
                     if let Some(name) = part.binding() {
                         bound_in_pattern.push(name.text.clone());
@@ -176,6 +183,25 @@ impl Resolver<'_> {
             MatchPattern::ConsList { head, tail, .. } => {
                 self.pattern(head);
                 self.pattern(tail);
+            }
+            MatchPattern::Tuple { elements, .. } => {
+                for item in elements {
+                    self.pattern(item);
+                }
+            }
+            MatchPattern::Struct { name, fields, .. } => {
+                self.name(name);
+                for (_, item) in fields {
+                    self.pattern(item);
+                }
+            }
+            MatchPattern::IntRange { start, end, .. } => {
+                if let Some(wings_syntax::ast::IntPatternBound::Const(name)) = start {
+                    self.name(name);
+                }
+                if let Some(wings_syntax::ast::IntPatternBound::Const(name)) = end {
+                    self.name(name);
+                }
             }
             MatchPattern::Or { patterns, .. } => {
                 for item in patterns {
@@ -218,14 +244,25 @@ impl Resolver<'_> {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
                     self.expr(value);
                     self.block(else_branch);
                     self.pattern(pattern);
+                    for (guard_pat, guard_expr) in guards {
+                        self.expr(guard_expr);
+                        if let Some(guard_pat) = guard_pat {
+                            self.pattern(guard_pat);
+                        }
+                    }
                 }
                 Statement::Assign { value, .. } | Statement::Expr(value) => self.expr(value),
+                Statement::MapAssign { key, value, .. } => {
+                    self.expr(key);
+                    self.expr(value);
+                }
                 Statement::While { condition, body } => {
                     self.expr(condition);
                     self.block(body);
@@ -329,6 +366,24 @@ impl Resolver<'_> {
                     self.expr(tail);
                 }
             }
+            ExprKind::ListComprehension {
+                binding,
+                list,
+                conditions,
+                body,
+            } => {
+                self.expr(list);
+                let outer = self.locals.len();
+                self.locals.push(binding.text.clone());
+                for (pattern, guard) in conditions {
+                    self.expr(guard);
+                    if let Some(pattern) = pattern {
+                        self.pattern(pattern);
+                    }
+                }
+                self.expr(body);
+                self.locals.truncate(outer);
+            }
             ExprKind::Map(entries) => {
                 for (key, value) in entries {
                     self.expr(key);
@@ -345,14 +400,36 @@ impl Resolver<'_> {
                 }
             }
             ExprKind::NamedStaticCall {
-                namespace, fields, ..
+                namespace,
+                method,
+                fields,
             } => {
                 self.name(namespace);
-                for (_, value) in fields {
+                let is_pack = method.text == "$pack";
+                for (field_name, value) in fields {
+                    if is_pack
+                        && field_name.text != "bytes"
+                        && wings_syntax::ast::ByteIntWidth::from_name(&field_name.text).is_none()
+                    {
+                        self.name(field_name);
+                    }
                     self.expr(value);
                 }
             }
             ExprKind::Path { namespace, .. } => self.name(namespace),
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => {
+                self.expr(receiver);
+                if let Some(start) = start {
+                    self.expr(start);
+                }
+                if let Some(end) = end {
+                    self.expr(end);
+                }
+            }
             ExprKind::MethodCall {
                 receiver: target,
                 arguments,

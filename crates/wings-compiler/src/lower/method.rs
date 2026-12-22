@@ -126,6 +126,67 @@ impl Lowerer<'_> {
             .collect()
     }
 
+    pub(super) fn lower_slice(
+        &mut self,
+        receiver: &Expr,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+    ) -> Result<Register, String> {
+        let recv = self.expression(receiver)?;
+        let recv_ty = self.instructions[recv].ty;
+        if !matches!(recv_ty, ValueType::BytesRef | ValueType::StringRef) {
+            return Err("invalid slice receiver".into());
+        }
+        let start_reg = match start {
+            Some(expr) => self.expression(expr)?,
+            None => self.push(ValueType::Int, Operation::Constant(0))?,
+        };
+        let end_reg = match end {
+            Some(expr) => self.expression(expr)?,
+            None => {
+                let len_op = if recv_ty == ValueType::BytesRef {
+                    Operation::BytesLen(recv)
+                } else {
+                    Operation::StringLen(recv)
+                };
+                self.push(ValueType::Int, len_op)?
+            }
+        };
+        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        let start_ok = self.push(
+            ValueType::Bool,
+            Operation::Compare(Comparison::GreaterEqual, start_reg, zero),
+        )?;
+        let len_reg = self.lower_branch_with(
+            start_ok,
+            &[],
+            |lower| {
+                let order_ok = lower.push(
+                    ValueType::Bool,
+                    Operation::Compare(Comparison::GreaterEqual, end_reg, start_reg),
+                )?;
+                lower.lower_branch_with(
+                    order_ok,
+                    &[],
+                    |lower| {
+                        lower.push(
+                            ValueType::Int,
+                            Operation::Binary(Operator::Subtract, end_reg, start_reg),
+                        )
+                    },
+                    |lower| lower.push(ValueType::Int, Operation::Constant(-1)),
+                )
+            },
+            |lower| lower.push(ValueType::Int, Operation::Constant(-1)),
+        )?;
+        let op = if recv_ty == ValueType::BytesRef {
+            Operation::BytesSlice([recv, start_reg, len_reg])
+        } else {
+            Operation::StringSlice([recv, start_reg, len_reg])
+        };
+        self.push(recv_ty, op)
+    }
+
     pub(super) fn lower_method(
         &mut self,
         expression: &Expr,
@@ -155,13 +216,11 @@ impl Lowerer<'_> {
         if recv_ty == ValueType::RequestId && method.text == "cancel" {
             return self.push(ValueType::Unit, Operation::CancelRequest(recv));
         }
-        let lookup = if method.text == "$index_set" {
-            "set"
-        } else {
-            &method.text
-        };
+        if method.text == "raw" && matches!(recv_ty, ValueType::Int | ValueType::StringRef) {
+            return Ok(recv);
+        }
         let entry = receiver_kind(recv_ty)
-            .and_then(|kind| stdlib::method(kind, lookup))
+            .and_then(|kind| stdlib::method(kind, &method.text))
             .ok_or_else(|| format!("unsupported method '{}'", method.text))?;
         let method = match entry.lowering {
             Lowering::Collection(operation) => {
@@ -206,10 +265,8 @@ impl Lowerer<'_> {
             Method::BytesSet => Operation::ReplaceByte([recv, args[0], args[1]]),
             Method::BytesI64At => Operation::ReadI64Be(recv, args[0]),
             Method::BytesSetI64 => Operation::ReplaceI64Be([recv, args[0], args[1]]),
-            Method::BytesSlice => Operation::BytesSlice([recv, args[0], args[1]]),
             Method::BytesStr => Operation::StringFromBytes(recv),
             Method::StringAt => Operation::StringAt(recv, args[0]),
-            Method::StringSlice => Operation::StringSlice([recv, args[0], args[1]]),
             Method::StringBytes => Operation::StringBytes(recv),
             Method::MapLen => Operation::MapLen(recv),
             Method::MapContains => Operation::MapContains(recv, args[0]),

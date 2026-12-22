@@ -87,6 +87,34 @@ impl Checker {
             .is_some_and(|v| idx < v.local_type_alias_count);
         self.set_type_context(local);
         let resolved = self.resolve_type_at(&decl.target, depth + 1);
+        let decl_source = self.source_id();
+        let resolved = if decl.is_opaque {
+            match resolved {
+                Type::Int => {
+                    self.opaque_types
+                        .insert(name.to_owned(), (sym, decl_source, crate::OpaqueRepr::Int));
+                    Type::Opaque(name.to_owned(), crate::OpaqueRepr::Int)
+                }
+                Type::String => {
+                    self.opaque_types.insert(
+                        name.to_owned(),
+                        (sym, decl_source, crate::OpaqueRepr::String),
+                    );
+                    Type::Opaque(name.to_owned(), crate::OpaqueRepr::String)
+                }
+                Type::Unknown => Type::Unknown,
+                other => {
+                    self.error(
+                        "T002",
+                        format!("opaque type '{name}' only supports 'int' or 'str', found {other}"),
+                        decl.target.span,
+                    );
+                    Type::Unknown
+                }
+            }
+        } else {
+            resolved
+        };
         self.current_source = prev_source;
         self.enforce_type_names = prev_enforce;
         self.resolving_type_aliases.remove(name);

@@ -109,7 +109,107 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     span: Span::new(start, end),
                 }
             }
-            TokenKind::Identifier => MatchPattern::Binding(self.name()),
+            TokenKind::LeftParen => {
+                self.bump();
+                if self.at(TokenKind::RightParen) {
+                    let end = self.bump().end;
+                    self.error_at(
+                        "empty tuple pattern is not supported",
+                        Span::new(start, end),
+                    );
+                    return MatchPattern::Wildcard(Span::new(start, end));
+                }
+                let first = self.match_pattern();
+                if !self.at(TokenKind::Comma) {
+                    self.expect(TokenKind::RightParen, "expected ')' after pattern");
+                    return first;
+                }
+                let mut elements = vec![first];
+                while self.at(TokenKind::Comma) {
+                    self.bump();
+                    if self.at(TokenKind::RightParen) {
+                        break;
+                    }
+                    elements.push(self.match_pattern());
+                }
+                let end = self
+                    .expect(TokenKind::RightParen, "expected ')' after tuple pattern")
+                    .end;
+                let span = Span::new(start, end);
+                if !(2..=8).contains(&elements.len()) {
+                    self.error_at("tuples require 2 to 8 elements", span);
+                }
+                MatchPattern::Tuple { elements, span }
+            }
+            TokenKind::Identifier if self.next_is(TokenKind::LeftBrace) => {
+                let name = self.applied_name();
+                self.bump();
+                let mut fields = Vec::new();
+                while !self.at(TokenKind::RightBrace) && !self.boundary() {
+                    let prev = self.cursor;
+                    if self.at(TokenKind::DotDot) {
+                        self.bump();
+                        if self.at(TokenKind::Comma) {
+                            self.bump();
+                        }
+                        break;
+                    }
+                    let field = self.name();
+                    let binding = if self.at(TokenKind::Colon) {
+                        self.bump();
+                        self.match_pattern()
+                    } else {
+                        MatchPattern::Binding(field.clone())
+                    };
+                    fields.push((field, binding));
+                    if self.at(TokenKind::Comma)
+                        || (!self.at(TokenKind::RightBrace) && self.cursor == prev)
+                    {
+                        self.bump();
+                    } else if !self.at(TokenKind::RightBrace) {
+                        self.error("expected ',' or '}' after struct pattern field");
+                        break;
+                    }
+                }
+                let end = self
+                    .expect(TokenKind::RightBrace, "expected '}' after struct pattern")
+                    .end;
+                MatchPattern::Struct {
+                    name,
+                    fields,
+                    span: Span::new(start, end),
+                }
+            }
+            TokenKind::DotDot | TokenKind::DotDotEqual => {
+                let inclusive = self.at(TokenKind::DotDotEqual);
+                let op_span = self.bump();
+                if let Some(end_bound) = self.int_pattern_bound() {
+                    let span = Span::new(op_span.start, end_bound.span().end);
+                    MatchPattern::IntRange {
+                        start: None,
+                        end: Some(end_bound),
+                        inclusive,
+                        span,
+                    }
+                } else {
+                    self.error_at(
+                        "range pattern requires at least one integer or constant bound",
+                        op_span,
+                    );
+                    MatchPattern::Wildcard(op_span)
+                }
+            }
+            TokenKind::Identifier => {
+                let name = self.name();
+                if is_upper_snake_case(&name.text) {
+                    self.maybe_int_range(
+                        IntPatternBound::Const(name.clone()),
+                        MatchPattern::Const(name),
+                    )
+                } else {
+                    MatchPattern::Binding(name)
+                }
+            }
             TokenKind::True | TokenKind::False => {
                 let val = self.at(TokenKind::True);
                 MatchPattern::Boolean(val, self.bump())
@@ -118,7 +218,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             TokenKind::Integer => {
                 let span = self.bump();
                 match self.integer(&self.text[span.start..span.end], span) {
-                    ExprKind::Integer(v) => MatchPattern::Integer(v, span),
+                    ExprKind::Integer(v) => self.maybe_int_range(
+                        IntPatternBound::Literal(v, span),
+                        MatchPattern::Integer(v, span),
+                    ),
                     _ => MatchPattern::Wildcard(span),
                 }
             }
@@ -138,7 +241,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 let num = self.bump();
                 let span = Span::new(minus.start, num.end);
                 match self.integer(&format!("-{}", &self.text[num.start..num.end]), span) {
-                    ExprKind::Integer(v) => MatchPattern::Integer(v, span),
+                    ExprKind::Integer(v) => self.maybe_int_range(
+                        IntPatternBound::Literal(v, span),
+                        MatchPattern::Integer(v, span),
+                    ),
                     _ => MatchPattern::Wildcard(span),
                 }
             }
@@ -218,6 +324,66 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn int_pattern_bound(&mut self) -> Option<IntPatternBound> {
+        match self.current().kind {
+            TokenKind::Integer => {
+                let span = self.bump();
+                match self.integer(&self.text[span.start..span.end], span) {
+                    ExprKind::Integer(v) => Some(IntPatternBound::Literal(v, span)),
+                    _ => None,
+                }
+            }
+            TokenKind::Minus if self.next_is(TokenKind::Integer) => {
+                let minus = self.bump();
+                let num = self.bump();
+                let span = Span::new(minus.start, num.end);
+                match self.integer(&format!("-{}", &self.text[num.start..num.end]), span) {
+                    ExprKind::Integer(v) => Some(IntPatternBound::Literal(v, span)),
+                    _ => None,
+                }
+            }
+            TokenKind::Identifier if is_upper_snake_case(self.current_text()) => {
+                Some(IntPatternBound::Const(self.name()))
+            }
+            _ => None,
+        }
+    }
+
+    fn maybe_int_range(
+        &mut self,
+        start_bound: IntPatternBound,
+        fallback: MatchPattern,
+    ) -> MatchPattern {
+        if !self.at(TokenKind::DotDot) && !self.at(TokenKind::DotDotEqual) {
+            return fallback;
+        }
+        let inclusive = self.at(TokenKind::DotDotEqual);
+        let op_span = self.bump();
+        if let Some(end_bound) = self.int_pattern_bound() {
+            let span = Span::new(start_bound.span().start, end_bound.span().end);
+            MatchPattern::IntRange {
+                start: Some(start_bound),
+                end: Some(end_bound),
+                inclusive,
+                span,
+            }
+        } else if inclusive {
+            self.error_at(
+                "inclusive range pattern '..=' requires an upper bound",
+                op_span,
+            );
+            MatchPattern::Wildcard(Span::new(start_bound.span().start, op_span.end))
+        } else {
+            let span = Span::new(start_bound.span().start, op_span.end);
+            MatchPattern::IntRange {
+                start: Some(start_bound),
+                end: None,
+                inclusive: false,
+                span,
+            }
+        }
+    }
+
     pub(super) fn match_expr(&mut self, start: usize) -> Expr {
         self.bump(); // 'match'
         let scrutinee = self.expression(0, true, false);
@@ -251,13 +417,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.block()
             } else {
                 let value = self.expression(0, false, true);
-                if !self.line_break()
-                    && (self.at(TokenKind::Equal)
-                        || Self::compound_assign_op(self.current().kind).is_some())
-                {
+                if !self.line_break() && Self::is_assign_op(self.current().kind) {
                     let stmt = self.finish_assign(value);
                     let end = match &stmt {
-                        Statement::Assign { value, .. } => value.span.end.max(arrow.end),
+                        Statement::Assign { value, .. } | Statement::MapAssign { value, .. } => {
+                            value.span.end.max(arrow.end)
+                        }
                         _ => arrow.end,
                     };
                     Block {

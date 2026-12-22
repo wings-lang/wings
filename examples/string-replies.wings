@@ -1,7 +1,7 @@
 actor StringReplies {
   state data = bytes::fill(0, 0)
 
-  on make(length: int) -> str {
+  pub on make(length: int) -> str {
     data = bytes::fill(length, 97)
     gc()
     data.to_str()
@@ -9,7 +9,7 @@ actor StringReplies {
   on echo(input: str) -> str { gc(); data = input.bytes(); gc(); input }
   on current -> str { gc(); data.to_str() }
   on candidate -> str { let old = data.to_str(); data = bytes::fill(1, 77); gc(); old }
-  on fail -> str { data = bytes::fill(1, 99); let failed = 1 / 0; data.to_str() }
+  pub on fail -> str { data = bytes::fill(1, 99); let failed = 1 / 0; data.to_str() }
   on clear { data = bytes::fill(0, 0); gc() }
   on marker -> int { if data.len() == 0 { -1 } else { data.at(0) } }
   on unicode -> str { "中😀\0\n\r\t\\\"" }
@@ -49,7 +49,7 @@ actor StringReplies {
   on completed_edges -> int { data.i64_at(16) }
   on completed -> int { if data.len() == 24 { data.i64_at(0) } else { 9 } }
 
-  on initial -> str { data.to_str() }
+  pub on initial -> str { data.to_str() }
   on start_import_fail -> int {
     let target = spawn StringReplies()
     let pending = target.ask(initial, timeout: 60000, then: done)

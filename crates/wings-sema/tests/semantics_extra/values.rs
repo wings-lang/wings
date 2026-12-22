@@ -27,9 +27,11 @@ fn str_methods_are_strictly_typed() {
             let n = text.len()
             let empty = text.is_empty()
             let ch = text.at(0)
-            let sub = text.slice(1, 2)
+            let sub = text[1..3]
+            let head = text[..2]
+            let tail = text[2..]
             let bytes = text.bytes()
-            n + ch + sub.len() + bytes.len()
+            n + ch + sub.len() + head.len() + tail.len() + bytes.len()
           }
         }"#,
     );
@@ -39,14 +41,29 @@ fn str_methods_are_strictly_typed() {
         "expected int",
     );
     assert_error(
-        r#"actor P { state t = ""; on f -> str => t.slice(0) }"#,
-        "T013",
-        "expects 2 argument",
+        r#"actor P { state t = ""; on f -> str => t.slice(0, 1) }"#,
+        "T012",
+        "unknown method 'slice'",
     );
     assert_error(
-        r#"actor P { state t = ""; on f -> str => t.slice(0, true) }"#,
+        r#"actor P { state t = ""; on f -> str => t[0..true] }"#,
         "T005",
         "expected int",
+    );
+    assert_error(
+        r#"actor P { state t = ""; on f -> int => t[0] }"#,
+        "T005",
+        "subscript requires",
+    );
+    assert_error(
+        r#"actor P { state b = b"hi"; on f -> bytes => b.slice(0, 1) }"#,
+        "T012",
+        "unknown method 'slice'",
+    );
+    assert_error(
+        r#"actor P { state b = b"hi"; on f -> int => b[0] }"#,
+        "T005",
+        "subscript requires",
     );
     assert_error(
         r#"actor P { state t = ""; on f -> int => t.len(1) }"#,
@@ -288,7 +305,7 @@ fn structs_can_be_shared_at_top_level_or_local_to_actors() {
         r#"
         struct Shared { x: int }
         actor A {
-          on take(v: Shared) {}
+          pub on take(v: Shared) {}
         }
         actor B {
           struct Local { y: int }

@@ -53,7 +53,10 @@ pub fn init(directory: &Path, template: &str) -> Result<(), String> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("expected a UTF-8 project name")?;
-    let manifest = Manifest::new(name.to_owned(), kind);
+    let mut manifest = Manifest::new(name.to_owned(), kind);
+    if template == "app" {
+        manifest.rpc = Some(vec!["inc".into(), "get".into()]);
+    }
     let bytes = manifest.encode()?;
     let files = [
         (root.join(&manifest.entry), source),

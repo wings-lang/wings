@@ -2,7 +2,13 @@ use std::collections::HashMap;
 
 use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::Parse;
-pub use wings_syntax::ast::HandlerKind;
+pub use wings_syntax::ast::{ByteIntWidth, HandlerKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpaqueRepr {
+    Int,
+    String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -18,6 +24,7 @@ pub enum Type {
     Bytes,
     String,
     Json,
+    Opaque(String, OpaqueRepr),
     Struct(String),
     Enum(String),
     Pid,
@@ -36,6 +43,7 @@ pub enum Type {
         parameters: Vec<(String, Type)>,
         reply: Option<Box<Type>>,
         kind: HandlerKind,
+        is_pub: bool,
     },
     Unknown,
 }
@@ -77,7 +85,9 @@ impl std::fmt::Display for Type {
             Self::Bytes => formatter.write_str("bytes"),
             Self::String => formatter.write_str("str"),
             Self::Json => formatter.write_str("json"),
-            Self::Struct(name) | Self::Enum(name) => formatter.write_str(name),
+            Self::Struct(name) | Self::Enum(name) | Self::Opaque(name, _) => {
+                formatter.write_str(name)
+            }
             Self::Pid => formatter.write_str("pid"),
             Self::ActorPid(name) => write!(formatter, "pid<{name}>"),
             Self::Optional(inner) => write!(formatter, "{inner}?"),
@@ -100,6 +110,7 @@ impl std::fmt::Display for Type {
                 parameters,
                 reply,
                 kind,
+                ..
             } => {
                 formatter.write_str("(")?;
                 for (index, (name, ty)) in parameters.iter().enumerate() {
@@ -195,11 +206,13 @@ pub enum EnumVariantFieldsSchema {
 pub struct EnumVariantSchema {
     pub name: String,
     pub fields: EnumVariantFieldsSchema,
+    pub value: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumSchema {
     pub name: String,
+    pub repr: Option<ByteIntWidth>,
     pub variants: Vec<EnumVariantSchema>,
 }
 
@@ -216,6 +229,7 @@ pub struct HandlerSignature {
     pub parameters: Vec<(String, Type)>,
     pub reply: Option<Type>,
     pub kind: HandlerKind,
+    pub is_pub: bool,
 }
 
 /// A managed function's resolved signature.
@@ -299,6 +313,7 @@ pub struct Analysis {
     pub builtin_calls: HashMap<(SourceId, Span), &'static wings_stdlib::Builtin>,
     pub instance_types: HashMap<String, InstanceTypes>,
     pub http_route: Option<String>,
+    pub rpc: Option<Vec<String>>,
     pub sources: crate::ProgramSources,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,
@@ -316,6 +331,7 @@ pub struct Analysis {
     pub list_elem_types: HashMap<(SourceId, Span), Type>,
     pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
     pub const_values: HashMap<String, ConstValue>,
+    pub opaque_types: std::collections::HashSet<String>,
     /// Resolved `Reply<T>` inner types for constructor expressions whose own
     /// arguments cannot determine the payload type (`Reply::Failed` and the
     /// unit variants), keyed by the constructor expression span.

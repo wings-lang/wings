@@ -253,3 +253,20 @@ fn inbound_max_sockets_is_bounded_and_serve_only() {
         assert!(parse(&account, &invalid).is_err());
     }
 }
+
+#[test]
+fn rpc_flag_is_serve_only_and_single_occurrence() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
+    let opt: &[&[u8]] = &[b"--rpc", b"stats,broadcast"];
+
+    let startup = parse(&account, &[base, opt].concat()).unwrap();
+    assert!(matches!(
+        startup.command(),
+        Command::Serve { rpc: Some(spec), .. } if spec.as_ref() == "stats,broadcast"
+    ));
+
+    assert!(parse(&account, &[run, opt].concat()).is_err());
+    assert!(parse(&account, &[base, opt, opt].concat()).is_err());
+}

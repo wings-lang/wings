@@ -24,24 +24,24 @@ The first three replies contain `0`, `3`, then `7`. `reset` and `set` are one-wa
 actor Counter {
   state count = 0
 
-  on inc(by: int) -> int {
+  pub on inc(by: int) -> int {
     let next = count + by
     count = next
     next
   }
 
-  on reset {
+  pub on reset {
     count = 0
   }
 
-  on set(value: int) {
+  pub on set(value: int) {
     count = value
   }
 
-  on get -> int {
+  pub on get -> int {
     count
   }
 
-  on confirm -> () {}
+  pub on confirm -> () {}
 }
 ```

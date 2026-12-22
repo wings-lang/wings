@@ -39,6 +39,7 @@ fn space(left: TokenKind, right: TokenKind, separated: bool) -> bool {
                 | OrOr
                 | PipeGreater
                 | QuestionQuestion
+                | QuestionQuestionEqual
         )
     };
     spaced(left)

@@ -1978,7 +1978,7 @@ def main():
         multi_bundle = parent / "multi-app"
         command([COMPILER, "build-app", ROOT / "examples/multi-actor-app.wings", "-o", multi_bundle])
         serve_proc = subprocess.Popen(
-            [str(RUNTIME), "serve", "--trusted", str(multi_bundle), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(multi_bundle), "--rpc", "dispatch,completed_count,summary", "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2013,7 +2013,7 @@ def main():
         float_bundle = parent / "float-messages-app"
         command([COMPILER, "build-app", ROOT / "examples/float-messages.wings", "-o", float_bundle])
         float_serve = subprocess.Popen(
-            [str(RUNTIME), "serve", "--trusted", str(float_bundle), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(float_bundle), "--rpc", "dispatch,total", "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2066,7 +2066,7 @@ def main():
             (message("store", "[" * 33 + "1" + "]" * 33), {"string": "invalid"}),
         ]
         json_serve = subprocess.Popen(
-            [str(RUNTIME), "serve", "--trusted", str(json_single), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(json_single), "--rpc", "store,field,number,set_field,append,describe,probing,same,build", "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2089,7 +2089,7 @@ def main():
         json_bundle = parent / "json-messages-app"
         command([COMPILER, "build-app", ROOT / "examples/json-messages.wings", "-o", json_bundle])
         json_msg_serve = subprocess.Popen(
-            [str(RUNTIME), "serve", "--trusted", str(json_bundle), "--workers", "2", "--heap-records", "64"],
+            [str(RUNTIME), "serve", "--trusted", str(json_bundle), "--rpc", "dispatch,is_ready,result", "--workers", "2", "--heap-records", "64"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

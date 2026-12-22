@@ -69,22 +69,22 @@ actor ListMessages {
 
   on copy -> int { let child = spawn ListMessages(); child.tell(store(saved)); first(saved) }
 
-  on store(value: [int]) { gc(); saved = value; gc() }
+  pub on store(value: [int]) { gc(); saved = value; gc() }
 
-  on store_both(first_list: [int], second: [int]) {
+  pub on store_both(first_list: [int], second: [int]) {
     gc()
     saved = if first(first_list) == first(second) { second } else { [] }
     gc()
   }
 
-  on store_mixed(first_list: [int], flag: bool, record: Boxed, second: [int], empty: [int]) {
+  pub on store_mixed(first_list: [int], flag: bool, record: Boxed, second: [int], empty: [int]) {
     gc()
     saved = [first(first_list) + first(second) + record.value
       + if flag { 1 } else { 0 } + if empty.is_empty() { 0 } else { 100 }, ..empty]
     gc()
   }
 
-  on compute(value: [int]) -> int {
+  pub on compute(value: [int]) -> int {
     gc()
     match value {
       [a, b, .._] => a + b,

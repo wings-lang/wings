@@ -1,6 +1,59 @@
 use super::json_arena::{JNode, JsonView};
 use super::*;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RpcAllowlist(u128);
+
+impl RpcAllowlist {
+    pub fn select(spec: Option<&str>, entry: &ScalarModule) -> Result<Self, String> {
+        let handlers = &entry.manifest().handlers;
+        let base = entry.rpc_allowlist().map(|indices| {
+            let mut mask = 0u128;
+            for &index in indices {
+                if index < 128 {
+                    mask |= 1u128 << index;
+                }
+            }
+            mask
+        });
+        let Some(spec) = spec else {
+            return Ok(Self(base.unwrap_or(0)));
+        };
+        if spec.is_empty() {
+            return Ok(Self(0));
+        }
+        let mut mask = 0u128;
+        for name in spec.split(',') {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("--rpc requires a comma-separated list of handler names".into());
+            }
+            let index = handlers
+                .iter()
+                .position(|handler| handler.name == name)
+                .ok_or_else(|| format!("unknown --rpc handler '{name}'"))?;
+            let schema = &handlers[index];
+            if schema.is_system() || !schema.public {
+                return Err(format!("--rpc handler '{name}' must be declared 'pub on'"));
+            }
+            if let Some(base_mask) = base {
+                if (base_mask & (1u128 << index)) == 0 {
+                    return Err(format!(
+                        "--rpc handler '{name}' exceeds the application's rpc allowlist"
+                    ));
+                }
+            }
+            mask |= 1u128 << index;
+        }
+        Ok(Self(mask))
+    }
+
+    #[inline]
+    pub fn allows(self, index: usize) -> bool {
+        index < 128 && (self.0 & (1u128 << index)) != 0
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct ErrorResponse<'msg> {
     pub(super) error: &'msg str,
@@ -110,6 +163,7 @@ pub(super) fn execute_rpc(
     adapter: &cli::Adapter,
     entry_module: &ScalarModule,
     entry_pid: SchedulerPid,
+    allowlist: RpcAllowlist,
     handle: &SchedulerHandle,
     max_steps: u64,
     view: JsonView<'_>,
@@ -123,6 +177,7 @@ pub(super) fn execute_rpc(
         adapter,
         entry_module,
         RpcTarget::Fixed(entry_pid),
+        allowlist,
         handle,
         max_steps,
         RpcMethod::Named(message_name),
@@ -148,6 +203,7 @@ pub(super) fn submit_rpc(
     adapter: &cli::Adapter,
     entry_module: &ScalarModule,
     target: RpcTarget<'_>,
+    allowlist: RpcAllowlist,
     handle: &SchedulerHandle,
     max_steps: u64,
     method: RpcMethod<'_>,
@@ -165,6 +221,9 @@ pub(super) fn submit_rpc(
             resolved = entry_module
                 .handler(name)
                 .map_err(|_| RpcError::UnknownHandler(name.to_string()))?;
+            if !allowlist.allows(resolved.index) {
+                return Err(RpcError::UnknownHandler(name.to_string()));
+            }
             (&resolved, None)
         }
         RpcMethod::Routed(handler, deadline) => (handler, Some(deadline)),

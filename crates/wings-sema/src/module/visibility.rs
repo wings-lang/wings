@@ -107,7 +107,7 @@ pub(super) fn merge_and_analyze(
         sources,
         modules[entry].source,
     );
-    if !analysis.diagnostics.is_empty() {
+    if analysis.diagnostics.iter().any(Diagnostic::is_error) {
         append_analysis_diagnostics(diagnostics, analysis, entry, source_paths);
         return None;
     }

@@ -88,6 +88,7 @@ fn handler(
         .collect();
     Handler {
         name: name.into(),
+        public: !kind.is_system(),
         kind,
         parameters,
         reply,
@@ -182,6 +183,7 @@ fn builds_async_hostcall_effect_handler() {
         },
     ));
     program.handlers.push(Handler {
+        public: false,
         name: "IoDone".into(),
         kind: HandlerKind::Reply,
         parameters: vec![

@@ -55,6 +55,14 @@ impl Checker {
         }
     }
 
+    pub(super) fn warn(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
+        if self.diagnostics.len() < MAX_DIAGNOSTICS {
+            let mut diagnostic = Diagnostic::warning(code, message, span);
+            diagnostic.source = self.current_source;
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
     pub(super) fn register_struct_decl(
         &mut self,
         decl: &wings_syntax::ast::StructDecl,
@@ -505,5 +513,85 @@ impl Checker {
                 first.clone()
             }
         }
+    }
+
+    pub(super) fn check_opaque_raw_method(
+        &mut self,
+        name: &str,
+        repr: OpaqueRepr,
+        method_span: Span,
+        arg_count: usize,
+        call_span: Span,
+    ) -> Type {
+        if let Some(&(_, decl_source, _)) = self.opaque_types.get(name) {
+            if decl_source != self.source_id() {
+                self.error(
+                    "T008",
+                    format!(
+                        "opaque type '{name}' can only be unwrapped with '.raw()' inside its defining module"
+                    ),
+                    method_span,
+                );
+            }
+        }
+        if arg_count != 0 {
+            self.error(
+                "T013",
+                format!("method 'raw' expects 0 argument(s), found {arg_count}"),
+                call_span,
+            );
+        }
+        match repr {
+            OpaqueRepr::Int => Type::Int,
+            OpaqueRepr::String => Type::String,
+        }
+    }
+
+    pub(super) fn check_opaque_constructor(
+        &mut self,
+        callee: &Name,
+        arguments: &[Expr],
+        arg_types: &[Type],
+        call_span: Span,
+    ) -> Option<Type> {
+        let (sym, decl_source, repr) = self
+            .opaque_types
+            .get(&callee.text)
+            .copied()
+            .filter(|_| self.type_name_visible(&callee.text))?;
+        self.references.push(Reference {
+            source: self.source_id(),
+            span: callee.span,
+            symbol: sym,
+        });
+        if decl_source != self.source_id() {
+            self.error(
+                "T008",
+                format!(
+                    "opaque type '{}' can only be constructed inside its defining module",
+                    callee.text
+                ),
+                callee.span,
+            );
+        }
+        if arguments.len() != 1 {
+            self.error(
+                "T013",
+                format!(
+                    "opaque type '{}' constructor expects 1 argument, found {}",
+                    callee.text,
+                    arguments.len()
+                ),
+                call_span,
+            );
+        }
+        let expected = match repr {
+            OpaqueRepr::Int => Type::Int,
+            OpaqueRepr::String => Type::String,
+        };
+        if let (Some(actual), Some(arg)) = (arg_types.first(), arguments.first()) {
+            self.require(actual, &expected, arg.span);
+        }
+        Some(Type::Opaque(callee.text.clone(), repr))
     }
 }

@@ -11,7 +11,10 @@ mod builtins;
 mod collections;
 mod const_eval;
 mod decl;
+mod decl_enum;
+mod effect_diagnostics;
 mod exhaustiveness;
+mod exhaustiveness_int;
 mod expr;
 mod expr_binary;
 mod expr_effects;
@@ -27,6 +30,9 @@ mod module_support;
 mod names;
 mod native;
 mod pattern;
+mod pattern_bytes;
+mod pattern_compound;
+mod pattern_key;
 pub mod project;
 mod source_map;
 mod stmt;
@@ -34,7 +40,7 @@ mod supervisor;
 mod types;
 
 pub use module::{ModuleAnalysis, ModuleDiagnostic, analyze_file, analyze_file_with};
-pub use names::{is_pascal_case, is_snake_case};
+pub use names::{is_pascal_case, is_snake_case, is_upper_snake_case};
 pub use source_map::ProgramSources;
 use source_map::SourceContext;
 pub use types::BUILTIN_TYPES;
@@ -42,9 +48,9 @@ pub use wings_stdlib as stdlib;
 
 pub use model::{
     ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
-    EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature, Reference, StructSchema,
-    SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind, Type,
-    TypeDeclKind,
+    EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature, OpaqueRepr, Reference,
+    StructSchema, SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind,
+    Type, TypeDeclKind,
 };
 type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 
@@ -152,6 +158,7 @@ fn analyze_parsed_with_context(
         pending_type_aliases: HashMap::new(),
         resolving_type_aliases: HashSet::new(),
         type_aliases: HashMap::new(),
+        opaque_types: HashMap::new(),
         reply_inner_types: HashMap::new(),
         reply_expr_types: HashMap::new(),
         current_actor: String::new(),
@@ -306,6 +313,7 @@ fn analyze_parsed_with_context(
                     .collect(),
                 reply: reply.as_ref().map(|(ty, _)| Box::new(ty.clone())),
                 kind: handler.kind,
+                is_pub: handler.is_pub,
             };
             let before = checker.symbols.len();
             checker.bind(
@@ -344,13 +352,13 @@ fn analyze_parsed_with_context(
             .enums
             .iter()
             .chain(actor.enums.iter())
-            .map(|decl| EnumSchema {
-                name: decl.name.text.clone(),
-                variants: checker
-                    .enums
-                    .get(&decl.name.text)
-                    .map(|entry| entry.variants.clone())
-                    .unwrap_or_default(),
+            .map(|decl| {
+                let entry = checker.enums.get(&decl.name.text);
+                EnumSchema {
+                    name: decl.name.text.clone(),
+                    repr: entry.and_then(|e| e.repr),
+                    variants: entry.map(|e| e.variants.clone()).unwrap_or_default(),
+                }
             })
             .collect();
         let mut type_order = Vec::with_capacity(top_order.len() + local_order.len());
@@ -367,6 +375,7 @@ fn analyze_parsed_with_context(
                     .collect(),
                 reply: reply.clone(),
                 kind: handler.kind,
+                is_pub: handler.is_pub,
             })
             .collect();
         actor_tables.push(ActorTables {
@@ -473,6 +482,7 @@ fn analyze_parsed_with_context(
             .unwrap_or_else(|| ProgramSources::local(&parsed.program, SourceId(0))),
         target: None,
         http_route: None,
+        rpc: None,
         parsed,
         diagnostics: checker.diagnostics,
         symbols: checker.symbols,
@@ -488,6 +498,7 @@ fn analyze_parsed_with_context(
         list_elem_types: checker.list_elem_types,
         map_types: checker.map_types,
         const_values: checker.const_values,
+        opaque_types: checker.opaque_types.keys().cloned().collect(),
         reply_inner_types: checker.reply_inner_types,
         reply_expr_types: checker.reply_expr_types,
     }
@@ -498,6 +509,7 @@ type StructMap = HashMap<String, (usize, Vec<(String, Type)>)>;
 #[derive(Clone)]
 struct EnumEntry {
     symbol: usize,
+    repr: Option<wings_syntax::ast::ByteIntWidth>,
     variant_symbols: HashMap<String, usize>,
     variants: Vec<EnumVariantSchema>,
 }
@@ -525,6 +537,7 @@ struct Checker {
     pending_type_aliases: HashMap<String, (usize, usize, wings_syntax::ast::TypeAliasDecl)>,
     resolving_type_aliases: HashSet<String>,
     type_aliases: HashMap<String, (usize, Type)>,
+    opaque_types: HashMap<String, (usize, SourceId, OpaqueRepr)>,
     reply_inner_types: HashMap<(SourceId, Span), Type>,
     reply_expr_types: HashMap<(SourceId, Span), Type>,
     current_actor: String,

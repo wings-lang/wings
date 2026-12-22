@@ -8,7 +8,7 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 
 ## Lists and maps
 
-`[for value in [1, 2, 3] if value > 1 => value * 2: int]` produces `[4, 6]`. The filter is optional. Specify the output element type after `:`. The input is evaluated once. Mapping runs in order and uses a temporary reversed list before restoring the output order.
+`[for value in [1, 2, 3] if value > 1 => value * 2]` produces `[4, 6]`. The filter is optional and also supports conditional binding chains such as `[for user in users if let score = user.score && score >= 60 => score]`. The output element type is inferred from the result expression or the surrounding binding annotation (`let result: [int] = ...`). The input is evaluated once. Mapping runs in order and uses a temporary reversed list before restoring the output order.
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
@@ -30,7 +30,7 @@ actor Visits {
 
 `entries[key]` is `entries.get(key)` and returns `V?`. For JSON, `doc["key"]` and `doc[index]` select `get` and `at`; a missing entry yields `null`, while an explicit JSON null remains a document. `items[index]` on a typed list uses a zero-based `int` index. A negative or out-of-range index yields `null`. Nullable elements stay nullable. The receiver and index are evaluated once, in that order. List access walks to the position in O(n) time; use `for` instead of repeatedly indexing a list.
 
-For a `var` or `state` map, `counts[id] = next` rebinds `counts` to `counts.set(id, next)`. The receiver, key and value are evaluated once in that order. Prior snapshots are unchanged. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
+For a `var` or `state` map—or a struct field path rooted at one, such as `cfg.counts[id]`—`counts[id] = next` rebinds the root to the updated map, and `cfg.counts[id] ??= 0` initializes the entry only when the key is missing (evaluating to `()`). In both forms the receiver path and key are evaluated once; for `??=`, the right-hand side is evaluated and written back only when the key is absent, leaving prior snapshots untouched. `??=` is restricted to map subscripts and does not apply to plain nullable variables; incrementing a counter still uses `counts[id] = (counts[id] ?? 0) + 1`. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
 
 ## Synchronous callbacks
 
@@ -64,7 +64,7 @@ For `fused`, `staged` and a direct loop over the same 16 positive integers in `e
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, `.slice(start, len)`, `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | Immutable byte buffer | `0..=64 KiB` per value; supports `b"..."`, `bytes::fill(len, byte)`, `.len()`, `.at(i)`, `.set(i, byte)`, half-open range slicing `buf[start..end]` / `buf[..end]` / `buf[start..]` (`0 <= start <= end <= len`), `bytes + bytes`, and big-endian `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` yields `42`.
 

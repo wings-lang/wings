@@ -10,6 +10,7 @@ pub(super) struct EnumVariantLayout {
 #[derive(Clone, Debug)]
 pub(super) struct EnumLayout {
     pub(super) schema: u16,
+    pub(super) repr: Option<wings_syntax::ast::ByteIntWidth>,
     pub(super) variants: Vec<EnumVariantLayout>,
 }
 
@@ -210,7 +211,7 @@ pub(super) fn collect_type_tables(
                     }
                     variants.push(EnumVariantLayout {
                         name: variant.name.clone(),
-                        tag: v_idx as i64,
+                        tag: variant.value.unwrap_or(v_idx as i64),
                         fields: mapped_fields,
                     });
                 }
@@ -220,7 +221,14 @@ pub(super) fn collect_type_tables(
                     name: decl.name.clone(),
                     fields: record_fields,
                 });
-                enums.insert(decl.name.clone(), EnumLayout { schema, variants });
+                enums.insert(
+                    decl.name.clone(),
+                    EnumLayout {
+                        schema,
+                        repr: decl.repr,
+                        variants,
+                    },
+                );
             }
         }
     }
@@ -491,7 +499,7 @@ pub(super) fn sema_type_to_value_type_mut(
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<ValueType, String> {
     match ty {
-        Type::Int => Ok(ValueType::Int),
+        Type::Int | Type::Opaque(_, wings_sema::OpaqueRepr::Int) => Ok(ValueType::Int),
         Type::Float => Ok(ValueType::Float),
         Type::Bool => Ok(ValueType::Bool),
         Type::Unit => Ok(ValueType::Unit),
@@ -514,7 +522,7 @@ pub(super) fn sema_type_to_value_type_mut(
             }
         }
         Type::Bytes => Ok(ValueType::BytesRef),
-        Type::String => Ok(ValueType::StringRef),
+        Type::String | Type::Opaque(_, wings_sema::OpaqueRepr::String) => Ok(ValueType::StringRef),
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
         Type::RequestId => Ok(ValueType::RequestId),

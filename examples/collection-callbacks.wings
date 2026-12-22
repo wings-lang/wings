@@ -6,7 +6,7 @@ fn format_order(this: Order, prefix: str = "#", suffix: str = "!") -> str {
 }
 
 actor Collections {
-  on named -> str {
+  pub on named -> str {
     var count = 0
     let order = Order { paid: true, price: 7 }
     let text = order.format_order(
@@ -16,30 +16,30 @@ actor Collections {
     text + order.format_order()
   }
 
-  on paid -> int {
+  pub on paid -> int {
     let orders = [Order { paid: true, price: 3 }, Order { paid: false, price: 9 }, Order { paid: true, price: 2 }]
     orders.filter(|order| order.paid).map(|order| order.price).sum()
   }
 
-  on fused(items: [int]) -> int {
+  pub on fused(items: [int]) -> int {
     items.filter(|value| value > 0).map(|value| value).sum()
   }
 
-  on staged(items: [int]) -> int {
+  pub on staged(items: [int]) -> int {
     let selected = items.filter(|value| value > 0)
     selected.map(|value| value).sum()
   }
 
-  on sorted(items: [int]) -> [int] {
+  pub on sorted(items: [int]) -> [int] {
     items.sort()
   }
 
-  on stable -> str {
+  pub on stable -> str {
     let numbers = [1.0, -0.0, 0.0, -1.0, 0.0].sort()
     numbers.fold("", |text, item| text + item.to_str() + ",")
   }
 
-  on bounded(count: int) -> int {
+  pub on bounded(count: int) -> int {
     var items: [int] = []
     for index in 0..count { items = [index, ..items] }
     let result = items.sort()
@@ -47,27 +47,27 @@ actor Collections {
     (items[0] ?? 0) + (result[0] ?? 0)
   }
 
-  on search(items: [int]) -> int {
+  pub on search(items: [int]) -> int {
     let first = items.find(|value| 8 / value > 1) ?? -1
     let some = items.any(|value| 8 / value > 1)
     let every = items.all(|value| 8 / value <= 1)
     if some && !every { first } else { -1 }
   }
 
-  on stats(items: [int]) -> int {
+  pub on stats(items: [int]) -> int {
     items.sum() + (items.min() ?? 10) * 10 + (items.max() ?? 20) * 100
   }
 
-  on empty(items: [int]) -> bool {
+  pub on empty(items: [int]) -> bool {
     items.all(|value| false) && !items.any(|value| true) && items.find(|value| true) == null
   }
 
-  on decimal -> float {
+  pub on decimal -> float {
     let prices = [-1.5, 2.0, 1.5]
     prices.sum() + (prices.min() ?? 0.0) + (prices.max() ?? 0.0)
   }
 
-  on snapshot -> str {
+  pub on snapshot -> str {
     var table = #{ 1: "alpha", 2: "beta", 3: "beta" }
     let names = table.values()
     table[1] = "gone"
@@ -76,11 +76,11 @@ actor Collections {
     original + names.map(|name| name.len()).sum().to_str()
   }
 
-  on inline(items: [int], delta: int) -> int {
+  pub on inline(items: [int], delta: int) -> int {
     items.filter(|value| value > 0).map(|value| value + delta).fold(0, |total, value| total + value)
   }
 
-  on captured -> str {
+  pub on captured -> str {
     var prefix = "#"
     let words = [1, 2, 3].map(|value| prefix + value.to_str())
     prefix = "!"
@@ -88,19 +88,19 @@ actor Collections {
     words.fold(prefix, |text, word| text + word)
   }
 
-  on weights -> int {
+  pub on weights -> int {
     let table = #{ 1: 10, 2: 20 }
     table.fold(0, |acc, key, value| acc + key * value)
   }
 
-  on pipeline(items: [int], delta: int) -> int {
+  pub on pipeline(items: [int], delta: int) -> int {
     let positive = |value: int| -> bool { value > 0 }
     let add = |value: int| capture(delta: int) -> int { value + delta }
     let total = |acc: int, value: int| -> int { acc + value }
     items.filter(positive).map(add).fold(0, total)
   }
 
-  on direct(items: [int], delta: int) -> int {
+  pub on direct(items: [int], delta: int) -> int {
     var total = 0
     for value in items {
       if value > 0 { total += value + delta }
@@ -108,12 +108,12 @@ actor Collections {
     total
   }
 
-  on digits(items: [int]) -> int {
+  pub on digits(items: [int]) -> int {
     let append = |acc: int, value: int| -> int { acc * 10 + value }
     items.fold(0, append)
   }
 
-  on entries -> int {
+  pub on entries -> int {
     var values: map<int, int> = #{ 1: 10, 2: 20 }
     let snapshot = values
     values = values.set(1, 30)

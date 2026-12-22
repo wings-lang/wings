@@ -1,7 +1,7 @@
 actor Catalog {
   state merged = json::object()
 
-  on ingest(document: json) {
+  pub on ingest(document: json) {
     if let tags = document.get("tags") {
       merged = merged.set("tags", tags)
     }
@@ -10,14 +10,14 @@ actor Catalog {
     }
   }
 
-  on report -> json => merged
+  pub on report -> json => merged
 }
 
 actor Main {
   state rendered: str = ""
   state ready = false
 
-  on dispatch -> int {
+  pub on dispatch -> int {
     let catalog: pid<Catalog> = spawn Catalog()
     let tags = json::array([json::str("vm"), json::str("json")])
     let document = json::object().set("tags", tags).set("count", json::int(2))
@@ -36,6 +36,6 @@ actor Main {
     }
   }
 
-  on result -> str => rendered
-  on is_ready -> bool => ready
+  pub on result -> str => rendered
+  pub on is_ready -> bool => ready
 }

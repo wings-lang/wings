@@ -230,7 +230,7 @@ struct PrivateHelper { secret: int }
 import "./types" { Item, Status }
 
 pub actor Worker {
-    on lookup(id: int) -> Status {
+    pub on lookup(id: int) -> Status {
         if id > 0 {
             Status::Ready(Item { id: id, name: "ok" })
         } else {

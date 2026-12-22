@@ -107,6 +107,7 @@ fn named_record_reply_and_flattened_completion_metadata_round_trip() {
     }];
     value.handlers[0].reply = Some(ValueType::RecordRef(0));
     value.handlers.push(Handler {
+        public: false,
         name: "Done".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
@@ -177,6 +178,7 @@ fn manifest() -> Manifest {
         init_parameters: Vec::new(),
         init_source_parameters: None,
         handlers: vec![Handler {
+            public: true,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("amount".into(), ValueType::Int)],
@@ -214,6 +216,7 @@ fn string_state_parameters_replies_and_completions_round_trip() {
             1 => invalid.handlers[0].reply = Some(ValueType::StringRef),
             _ => {
                 invalid.handlers[0].kind = HandlerKind::Reply;
+                invalid.handlers[0].public = false;
                 invalid.handlers[0].reply = None;
                 invalid.handlers[0].parameters = vec![
                     ("id".into(), ValueType::RequestId),
@@ -279,6 +282,7 @@ fn round_trip_preserves_all_value_types_and_one_way_vs_unit_reply() {
     manifest.state = ValueType::Bool;
     manifest.handlers = vec![
         Handler {
+            public: true,
             name: "Notify".into(),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
@@ -288,6 +292,7 @@ fn round_trip_preserves_all_value_types_and_one_way_vs_unit_reply() {
             completion: None,
         },
         Handler {
+            public: true,
             name: "Ack".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![
@@ -370,6 +375,7 @@ fn request_capabilities_are_not_artifact_state_or_external_replies_while_pid_is_
 fn request_ids_only_enter_exact_one_way_completion_signatures() {
     let mut manifest = manifest();
     manifest.handlers[0].kind = HandlerKind::Reply;
+    manifest.handlers[0].public = false;
     manifest.handlers[0].parameters = vec![
         ("id".into(), ValueType::RequestId),
         ("status".into(), ValueType::Int),
@@ -398,6 +404,7 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
     ] {
         let mut manifest = manifest();
         manifest.handlers[0].kind = HandlerKind::Reply;
+        manifest.handlers[0].public = false;
         manifest.handlers[0].parameters = vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -456,6 +463,7 @@ fn accepts_empty_handler_list_and_exact_handler_limit() {
     manifest.validate().unwrap();
     manifest.handlers = (0..128)
         .map(|index| Handler {
+            public: true,
             name: format!("H{index}"),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
@@ -467,6 +475,7 @@ fn accepts_empty_handler_list_and_exact_handler_limit() {
         .collect();
     manifest.validate().unwrap();
     manifest.handlers.push(Handler {
+        public: true,
         name: "extra".into(),
         kind: wings_abi::HandlerKind::Message,
         parameters: vec![],
@@ -676,6 +685,7 @@ fn encoding_rejects_structurally_valid_but_oversized_metadata() {
     let mut manifest = manifest();
     manifest.handlers = (0..128)
         .map(|index| Handler {
+            public: true,
             name: format!("handler{index}"),
             kind: wings_abi::HandlerKind::Message,
             parameters: (0..64)
@@ -821,8 +831,8 @@ fn reader_preserves_utf8_name_boundaries_and_bounds_short_type_errors() {
 #[test]
 fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
     let directory = Directory::new();
-    let value = json!([[["clock.now_ms", false]], FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
-                       [["Add", "Request", [["amount", {"Int": null}]], {"Int": null}]]]);
+    let value = json!([[[ "clock.now_ms", false]], FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
+                       [["Add", true, "Request", [["amount", {"Int": null}]], {"Int": null}]]]);
     let expected: Manifest = serde_json::from_value(value.clone()).unwrap();
     let decoded = directory.read_json(&value).unwrap();
     assert_eq!(decoded.encode().unwrap(), expected.encode().unwrap());

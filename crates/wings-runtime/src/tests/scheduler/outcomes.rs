@@ -7,6 +7,7 @@ fn scheduler_language_request_deadlines_and_cancellation_keep_terminal_outcome()
     let mut module = request_events_fixture();
     let data = Arc::get_mut(&mut module.inner).unwrap();
     data.manifest.handlers.push(Handler {
+        public: true,
         name: "Spin".into(),
         kind: wings_abi::HandlerKind::Message,
         parameters: vec![],

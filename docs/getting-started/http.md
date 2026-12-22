@@ -8,7 +8,7 @@ Use the [session example](../examples/session-service.md) in the source tree. Bu
 
 ```sh
 wings build-app examples/session-service.wings -o target/session-bundle
-wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+wings-runtime serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080 --rpc boot,dispatch,status
 ```
 
 ## Send a request from another terminal

@@ -115,6 +115,19 @@ impl Checker {
             ExprKind::List { elements, tail } => {
                 self.check_list_literal(elements, tail.as_deref(), expression.span, scope)
             }
+            ExprKind::ListComprehension {
+                binding,
+                list,
+                conditions,
+                body,
+            } => self.check_list_comprehension(
+                binding,
+                list,
+                conditions,
+                body,
+                expression.span,
+                scope,
+            ),
             ExprKind::Map(entries) => self.check_map_literal(entries, expression.span, scope),
             ExprKind::StructInit { name, base, fields } => {
                 let Some((sym, schema)) = self
@@ -219,6 +232,17 @@ impl Checker {
                 }
                 Type::Unknown
             }
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => self.check_slice(
+                receiver,
+                start.as_deref(),
+                end.as_deref(),
+                expression.span,
+                scope,
+            ),
             ExprKind::Path { namespace, member } => {
                 self.check_path_expr(namespace, member, expression.span)
             }
@@ -264,17 +288,7 @@ impl Checker {
                 if matches!(recv_ty, Type::Unknown) {
                     return Type::Unknown;
                 }
-                let lookup = if method.text == "$index_set" {
-                    if !matches!(recv_ty, Type::Map(..)) {
-                        self.error(
-                            "T005",
-                            "subscript assignment requires a Map variable or state",
-                            method.span,
-                        );
-                        return Type::Unknown;
-                    }
-                    "set"
-                } else if method.text == "$index" {
+                let lookup = if method.text == "$index" {
                     match (&recv_ty, arg_types.as_slice()) {
                         (Type::Map(..), [_]) | (Type::Json, [Type::String]) => "get",
                         (Type::Json, [_]) => "at",
@@ -308,6 +322,17 @@ impl Checker {
                         &arg_types,
                         expression.span,
                     );
+                }
+                if let Type::Opaque(ref name, repr) = recv_ty {
+                    if method.text == "raw" {
+                        return self.check_opaque_raw_method(
+                            name,
+                            repr,
+                            method.span,
+                            arguments.len(),
+                            expression.span,
+                        );
+                    }
                 }
                 let signature: Option<(&[Type], Type)> = match (&recv_ty, method.text.as_str()) {
                     (Type::ActorPid(_), "stop") if matches!(receiver.kind, ExprKind::SelfPid) => {
@@ -398,6 +423,12 @@ impl Checker {
                         self.expression(arg, scope)
                     })
                     .collect();
+
+                if let Some(ty) =
+                    self.check_opaque_constructor(callee, arguments, &arg_types, expression.span)
+                {
+                    return ty;
+                }
 
                 if let Some((sym, schema)) = self
                     .structs

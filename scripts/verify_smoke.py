@@ -19,13 +19,16 @@ def verify_scalar_gc(compiler, runtime, parent):
     source.write_text(
         "actor ScalarGc {\n"
         "  state count = 0\n"
-        "  on tick -> int { gc(); count += 1; count }\n"
+        "  pub on tick -> int { gc(); count += 1; count }\n"
         "}\n"
     )
     artifact = parent / "scalar-gc"
     aot.command([compiler, "build", source, "-o", artifact])
     for mode in ("run", "serve"):
-        result = aot.command([runtime, mode, "--trusted", artifact], '{"message":"tick","args":[]}\n' * 2)
+        args = [runtime, mode, "--trusted", artifact]
+        if mode == "serve":
+            args.extend(["--rpc", "tick"])
+        result = aot.command(args, '{"message":"tick","args":[]}\n' * 2)
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 1}, {"reply": 2}]:
             raise ValueError(f"scalar gc() replies differ in {mode}: {result.stdout}")
 
@@ -46,7 +49,7 @@ actor Flow {
         while cursor < offset { cursor += 1 }
         data.at(offset) + cursor
     }
-    on check(flag: bool, divisor: int) -> int {
+    pub on check(flag: bool, divisor: int) -> int {
         let pair = if flag { Pair(10, 1 / divisor) } else { Pair(20, 0) }
         let value = read(Pair(pair.value, 42), 1)
         let data = bytes::fill(16, 7)
@@ -55,7 +58,7 @@ actor Flow {
         gc()
         data.at(0) + original + next.i64_at(0)
     }
-    on frame(size: int) -> int {
+    pub on frame(size: int) -> int {
         let data = bytes::fill(size, 1)
         if data.len() >= 9 { data.at(0) + data.i64_at(1) } else { -1 }
     }
@@ -71,7 +74,10 @@ actor Flow {
     messages = '{"message":"check","args":[true,1]}\n{"message":"check","args":[false,0]}\n'
     messages += '{"message":"frame","args":[8]}\n{"message":"frame","args":[9]}\n'
     for mode in ("run", "serve"):
-        result = aot.command([runtime, mode, "--trusted", artifact], messages)
+        args = [runtime, mode, "--trusted", artifact]
+        if mode == "serve":
+            args.extend(["--rpc", "check,frame"])
+        result = aot.command(args, messages)
         expected = [25, 35, -1, 1 + int.from_bytes(b'\x01' * 8, 'big')]
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for value in expected]:
             raise ValueError(f"value flow replies differ in {mode}: {result.stdout}")
@@ -108,7 +114,7 @@ def verify_list_cursor(compiler, runtime, parent):
     source = parent / "list-cursor.wings"
     source.write_text('''
 actor ListCursor {
-    on sum(items: [int]) -> int {
+    pub on sum(items: [int]) -> int {
         let rest = match items { [] => items, [_, ..tail] => tail }
         var total = 0
         for value in [7, ..rest] {
@@ -125,7 +131,7 @@ actor ListCursor {
     aot.command([compiler, "build", source, "-o", artifact])
     cases = [([], 7), ([9, 2, 1], 10), ([9, 2, 0, 3, -1, 8], 12), (list(range(32)), 503)]
     requests = ''.join(json.dumps({"message": "sum", "args": [items]}) + '\n' for items, _ in cases)
-    result = aot.command([runtime, "serve", "--trusted", artifact], requests)
+    result = aot.command([runtime, "serve", "--trusted", artifact, "--rpc", "sum"], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": total} for _, total in cases]:
         raise ValueError(f"list iteration replies differ: {result.stdout}")
 
@@ -134,6 +140,9 @@ def verify_packed_values(compiler, runtime, parent):
     source = parent / "packed.wings"
     source.write_text(r'''
 struct Point { x: int, y: int }
+struct Cfg { counts: map<int, int> }
+opaque type ConnId = int
+opaque type Tag = str
 protocol HasX { x: int }
 enum Boxed<T> { Value(T), Empty }
 fn get_x<T: HasX>(p: T) -> int => p.x
@@ -156,7 +165,7 @@ actor Packed {
         completed
     }
     on status -> int => completed
-    on extend -> str {
+    pub on extend -> str {
         let item = json::str("城市")
         let nested = json { id: 1 }
         let base = json::array([json::int(7)])
@@ -164,17 +173,17 @@ actor Packed {
         gc()
         extended.render()
     }
-    on join -> int {
+    pub on join -> int {
         let part = b"ab"
         let data = part + part + b"cd" + part
         gc()
         data.len() + data.at(4)
     }
-    on propagate(value: int) -> int => match plus_one(value) {
+    pub on propagate(value: int) -> int => match plus_one(value) {
         Result::<int, str>::Ok(number) => number,
         Result::<int, str>::Err(error) => error.len()
     }
-    on generic -> int {
+    pub on generic -> int {
         let point = Point { x: 40, y: 1 }
         let item = Boxed::Value(get_x(point))
         let nums = single(1)
@@ -187,27 +196,70 @@ actor Packed {
             Boxed::Empty => 0
         }
     }
-    on closure -> int {
+    pub on closure -> int {
         var delta = 1
         let plus = |value: int| capture(delta: int) -> int { value + delta }
         delta = 50
-        let values = [for value in [1, 2, 3] if value > 1 => plus(value): int]
+        let values = [for value in [1, 2, 3] if value > 1 => plus(value)]
+        let parsed = [for text in ["bad", "50", "70", "0", "90"] if let score = int::parse(text) && score >= 60 && 120 / score > 0 => score]
         gc()
         var total = 0
         for value in values { total = total * 10 + value }
+        for score in parsed { total = total * 100 + score }
         total
     }
-    on lookup(key: int) -> int {
+    pub on lookup(key: int) -> int {
         let data = #{ 1: 42 }
         data.get(key) ?? (84 / (key - 1))
     }
-    on tuple -> int {
+    fn next_key(n: int) -> int => n
+    pub on map_init() -> int {
+        var cfg = Cfg { counts: #{} }
+        var key_evals = 0
+        cfg.counts[next_key(7)] ??= 10
+        let snap = cfg.counts
+        cfg.counts[7] ??= fail("must short-circuit when key exists")
+        cfg.counts[8] ??= 20
+        cfg.counts[8] = 25
+        key_evals += (snap[7] ?? 0) + (snap[8] ?? 0) + (cfg.counts[7] ?? 0) + (cfg.counts[8] ?? 0)
+        key_evals
+    }
+    pub on opaque_ids() -> int {
+        var table: map<ConnId, Tag> = #{}
+        let c1 = ConnId(10)
+        let c2 = ConnId(20)
+        table[c1] = Tag("alpha")
+        table[c2] ??= Tag("beta")
+        let same = c1 == ConnId(10) && c1 != c2
+        let s = table[c1]
+        if same {
+            if let tag = s {
+                c1.raw() + c2.raw() + tag.raw().len()
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    }
+    pub on tuple -> int {
         let (point, label) = pair(39)
         gc()
         let Point { x, y: offset } = point
         x + offset + label.len()
     }
-    on read(code: int) -> int {
+    pub on match_p1(x: int) -> int {
+        let opt: int? = if x >= 0 { x } else { null }
+        let cur = opt && cur < 200 else { return -99 }
+        let p = (Point { x: cur, y: 2 }, cur)
+        match p {
+            (Point { x: ..10, y }, _) => y * 10 + cur
+            (Point { x: 10..=50, .. }, 10..=50) => cur + 100
+            (Point { x: 51.., .. }, _) => cur + 1000
+            _ => -1
+        }
+    }
+    pub on read(code: int) -> int {
         let packet = <<4:u8, code:i64be, b"abc">>
         let <<4:u8, id:i64be, data:bytes>> = packet else { return -1 }
         var total = id
@@ -221,11 +273,11 @@ actor Packed {
         gc()
         total + (doc.get("key")?.as_int() ?? -3)
     }
-    on short -> int => match <<1:u8>> { <<1:u8, id:i64be>> => id, _ => 7 }
-    on empty -> int => match <<1:u8>> { <<1:u8, tail:bytes>> => tail.len(), _ => 7 }
-    on raw -> str => r#"{"hello":"world"}"#
-    on absent -> int => json::parse("bad")?.get("key")?.as_int() ?? 42
-    on unicode -> int {
+    pub on short -> int => match <<1:u8>> { <<1:u8, id:i64be>> => id, _ => 7 }
+    pub on empty -> int => match <<1:u8>> { <<1:u8, tail:bytes>> => tail.len(), _ => 7 }
+    pub on raw -> str => r#"{"hello":"world"}"#
+    pub on absent -> int => json::parse("bad")?.get("key")?.as_int() ?? 42
+    pub on unicode -> int {
         let doc = json { 城市: "杭州" }
         doc.render().len() + (doc.get("城市")?.as_str()?.len() ?? 0)
     }
@@ -233,13 +285,14 @@ actor Packed {
 ''')
     artifact = parent / "packed"
     aot.command([compiler, "build", source, "-o", artifact])
-    cases = [("lookup", [1], 42), ("lookup", [3], 42),
+    cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45), ("opaque_ids", [], 35),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
-             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 34),
-             ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
+             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 347090),
+             ("tuple", [], 42), ("match_p1", [-1], -99), ("match_p1", [5], 25), ("match_p1", [25], 125), ("match_p1", [60], 1060), ("match_p1", [250], -99), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
-    result = aot.command([runtime, "serve", "--trusted", artifact], requests)
+    rpc_names = ",".join(dict.fromkeys(name for name, _, _ in cases))
+    result = aot.command([runtime, "serve", "--trusted", artifact, "--rpc", rpc_names], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
         raise ValueError(f"packed values differ: {result.stdout}")
 
@@ -248,6 +301,13 @@ def verify_byte_frames(compiler, runtime, parent):
     source = parent / "byte-frames.wings"
     source.write_text('''
 const HEADER_LEN = 4
+const VERSION = 1
+
+enum Opcode: u8 {
+    Text = 1,
+    Close = 8,
+    Ping = 9,
+}
 
 enum Decode {
     TooLarge,
@@ -272,18 +332,18 @@ actor Frames {
         }
     }
 
-    on encode_widths -> str {
+    pub on encode_widths -> str {
         let frame = <<b"WG", 127:u8, 4660:u16be, 4660:u16le, 16909060:u32be, 16909060:u32le, -2:i64be, b"AB">>
         frame.to_hex()
     }
 
-    on decode_widths(hex: str) -> str {
+    pub on decode_widths(hex: str) -> str {
         let raw = bytes::from_hex(hex) else { return "bad_hex" }
         let <<b"WG", a:u8, b:u16be, c:u16le, d:u32be, e:u32le, f:i64be, tail:bytes>> = raw else { return "mismatch" }
         f"{a},{b},{c},{d},{e},{f},{tail.to_hex()}"
     }
 
-    on prefix_route(raw: str) -> str {
+    pub on prefix_route(raw: str) -> str {
         match raw.bytes() {
             <<b"GET /events ", rest:bytes>> => f"events:{rest.len()}"
             <<b"GET /health ", _:bytes>> => "health"
@@ -292,12 +352,12 @@ actor Frames {
         }
     }
 
-    on decode_match(hex: str) -> str {
+    pub on decode_match(hex: str) -> str {
         let buf = bytes::from_hex(hex) else { return "bad_hex" }
         format_decode(decode_one(buf))
     }
 
-    on decode_if_let(hex: str) -> str {
+    pub on decode_if_let(hex: str) -> str {
         let buf = bytes::from_hex(hex) else { return "bad_hex" }
         if let <<len:u32be, _:bytes>> = buf && len > 4096 {
             "too_large"
@@ -308,20 +368,20 @@ actor Frames {
         }
     }
 
-    on decode_let_else(hex: str) -> str {
+    pub on decode_let_else(hex: str) -> str {
         let buf = bytes::from_hex(hex) else { return "bad_hex" }
         let <<len:u32be, kind:u8, body:bytes(len), rest:bytes>> = buf else { return "need_more" }
         if len > 4096 { return "too_large" }
         f"ok:{kind}:{body.to_hex()}:{rest.to_hex()}"
     }
 
-    on byte_by_byte(hex: str) -> str {
+    pub on byte_by_byte(hex: str) -> str {
         let full = bytes::from_hex(hex) else { return "bad_hex" }
         var acc = b""
         var i = 0
         var seen_need_more = 0
         while i < full.len() {
-            acc = acc + full.slice(i, 1)
+            acc = acc + full[i..i + 1]
             match decode_one(acc) {
                 Decode::NeedMore => { seen_need_more += 1 }
                 Decode::TooLarge => { return "too_large" }
@@ -334,7 +394,7 @@ actor Frames {
         f"incomplete:{seen_need_more}"
     }
 
-    on signed_len(hex: str) -> str {
+    pub on signed_len(hex: str) -> str {
         let buf = bytes::from_hex(hex) else { return "bad_hex" }
         match buf {
             <<len:i64be, body:bytes(len), rest:bytes>> => f"ok:{body.to_hex()}:{rest.to_hex()}"
@@ -342,7 +402,7 @@ actor Frames {
         }
     }
 
-    on const_len(hex: str) -> str {
+    pub on const_len(hex: str) -> str {
         let buf = bytes::from_hex(hex) else { return "bad_hex" }
         let <<hdr:bytes(HEADER_LEN), rest:bytes>> = buf else { return "no_match" }
         f"{hdr.to_hex()}:{rest.to_hex()}"
@@ -356,10 +416,26 @@ actor Frames {
         else { <<val:u32le>> }
     }
 
-    on encode_frame(kind: int, hex_body: str) -> str {
+    pub on encode_frame(kind: int, hex_body: str) -> str {
         let body = bytes::from_hex(hex_body) else { return "bad_hex" }
         let frame = <<body.len():u32be, kind:u8, body:bytes>>
         frame.to_hex()
+    }
+
+    pub on encode_proto(hex_body: str) -> str {
+        let body = bytes::from_hex(hex_body) else { return "bad_hex" }
+        let frame = <<b"WG", VERSION:u8, Opcode::Text:Opcode, body.len():u16be, body:bytes>>
+        frame.to_hex()
+    }
+
+    pub on decode_proto(hex: str) -> str {
+        let frame = bytes::from_hex(hex) else { return "bad_hex" }
+        let <<b"WG", VERSION:u8, op:Opcode, len:u16be, _:bytes(len)>> = frame else { return "none" }
+        match op {
+            Opcode::Text => "text"
+            Opcode::Close => "close"
+            Opcode::Ping => "ping"
+        }
     }
 }
 ''')
@@ -404,9 +480,19 @@ actor Frames {
         # Top-level const length:
         ("const_len", ["0102030405"], {"string": "01020304:05"}),
         ("const_len", ["010203"], {"string": "no_match"}),
+        # Protocol enum & const pattern:
+        ("encode_proto", ["41"], {"string": "57470101000141"}),
+        ("decode_proto", ["57470101000141"], {"string": "text"}),
+        ("decode_proto", ["574701080000"], {"string": "close"}),
+        ("decode_proto", ["574701090000"], {"string": "ping"}),
+        # Bad version, unknown opcode, and length mismatch all take else without faulting:
+        ("decode_proto", ["57470201000141"], {"string": "none"}),
+        ("decode_proto", ["574701ff000141"], {"string": "none"}),
+        ("decode_proto", ["57470101000241"], {"string": "none"}),
     ]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
-    result = aot.command([runtime, "serve", "--trusted", artifact], requests)
+    rpc_names = ",".join(dict.fromkeys(name for name, _, _ in cases))
+    result = aot.command([runtime, "serve", "--trusted", artifact, "--rpc", rpc_names], requests)
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
         raise ValueError(f"byte frame replies differ: {result.stdout}")
     # Dynamic out-of-range pack values must trigger managed fault without truncation.
@@ -434,8 +520,8 @@ fn read() -> int {
     helper.value
 }
 pub actor Client {
-    on get -> int => read()
-    on notify { self.send_after(1ms, received) }
+    pub on get -> int => read()
+    pub on notify { self.send_after(1ms, received) }
     on received {}
 }
 '''.replace("VALUE", str(value)))
@@ -447,19 +533,25 @@ import "@cache" { Client as Hidden }
 actor Main {
     state cache: pid<CacheClient>? = null
     state search: pid<SearchClient>? = null
-    on start -> int {
+    pub on start -> int {
         cache = spawn CacheClient()
         search = spawn SearchClient()
         1
     }
-    on caches(key: int) -> pid<CacheClient>? => cache
-    on searches(key: int) -> pid<SearchClient>? => search
+    pub on hidden_pub -> int => 99
+    on private_only -> int => 100
+    pub on caches(key: int) -> pid<CacheClient>? => cache
+    pub on searches(key: int) -> pid<SearchClient>? => search
 }
 ''')
+    path = project / "wings.json"
+    manifest = json.loads(path.read_text())
+    manifest.pop("rpc", None)
+    path.write_text(json.dumps(manifest))
     bundle = parent / "client-bundle"
     aot.command([compiler, "build-app", project, "-o", bundle])
     for lookup, name, expected in [("caches", "CacheClient", 17), ("searches", "SearchClient", 25)]:
-        with verify_http.serve(runtime, bundle, 8, route=f"{lookup}:{name}:get") as address, \
+        with verify_http.serve(runtime, bundle, 8, route=f"{lookup}:{name}:get", rpc="start") as address, \
                 closing(HTTPConnection(address, timeout=3)) as client:
             verify_http.post(client, "/start", [])
             reply = verify_http.post(client, f"/{lookup}/1/get", [])
@@ -471,14 +563,25 @@ actor Main {
     path = project / "wings.json"
     manifest = json.loads(path.read_text())
     manifest["http_route"] = "caches:CacheClient:get"
+    manifest["rpc"] = ["start"]
     path.write_text(json.dumps(manifest))
     restricted = parent / "restricted-bundle"
     aot.command([compiler, "build-app", project, "-o", restricted])
     with verify_http.serve(runtime, restricted, 8) as address, closing(HTTPConnection(address, timeout=3)) as client:
         verify_http.post(client, "/start", [])
+        verify_http.post(client, "/hidden_pub", [], 404)
+        verify_http.post(client, "/private_only", [], 404)
         if verify_http.post(client, "/caches/1/get", []) != 17:
             raise ValueError("compiled route did not select CacheClient")
         verify_http.post(client, "/searches/1/get", [], 404)
+    denied_rpc = aot.command([runtime, "serve", "--trusted", restricted, "--http", "127.0.0.1:0",
+                              "--rpc", "hidden_pub"], expected=1)
+    if "exceeds" not in denied_rpc.stderr:
+        raise ValueError(denied_rpc.stderr)
+    denied_private = aot.command([runtime, "serve", "--trusted", bundle, "--http", "127.0.0.1:0",
+                                  "--rpc", "private_only"], expected=1)
+    if "pub on" not in denied_private.stderr:
+        raise ValueError(denied_private.stderr)
     denied = aot.command([runtime, "serve", "--trusted", restricted, "--http", "127.0.0.1:0",
                           "--http-route", "searches:SearchClient:get"], expected=1)
     if "exceeds" not in denied.stderr:
@@ -521,7 +624,8 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
         artifact = parent / name
         aot.command([compiler, "build", source or examples / f"{name}.wings", "-o", artifact])
         requests = "".join(json.dumps({"message": msg, "args": args}) + "\n" for msg, args, _ in cases)
-        result = aot.command([runtime, "serve", "--trusted", artifact, "--heap-records", "1024",
+        rpc_names = ",".join(dict.fromkeys(msg for msg, _, _ in cases))
+        result = aot.command([runtime, "serve", "--trusted", artifact, "--rpc", rpc_names, "--heap-records", "1024",
                               "--max-steps", "50000000"], requests)
         if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": value} for _, _, value in cases]:
             raise ValueError(f"{name}: {result.stdout}")
@@ -619,12 +723,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     policy.write_text('''import "./admission" { AskWindow, ask_window, try_admit, finish_ask }
 actor WindowPolicy {
   state window: AskWindow = ask_window(2, 2)
-  on issue(remaining: int, service: int) -> bool {
+  pub on issue(remaining: int, service: int) -> bool {
     let next = try_admit(window, remaining, service) else { return false }
     window = next
     true
   }
-  on complete(success: bool) -> int {
+  pub on complete(success: bool) -> int {
     window = finish_ask(window, success)
     window.limit
   }
@@ -641,7 +745,8 @@ actor WindowPolicy {
 
 
 def verify_callbacks(runtime, bundle):
-    with subprocess.Popen([runtime, "serve", "--trusted", bundle, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    rpc_names = "dispatch,pending,limit" if bundle.name == "ask-window" else "begin,probe,read,cancel"
+    with subprocess.Popen([runtime, "serve", "--trusted", bundle, "--rpc", rpc_names, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, start_new_session=True, preexec_fn=aot.limit_child) as child:
         try:
             deadline = time.monotonic() + 15
@@ -693,7 +798,7 @@ def verify_native(compiler, runtime, parent):
         aot.command([compiler, action, source, "-o", output])
         command = [output] if action == "build-exe" else [runtime, "serve", "--trusted", output]
         aot.command(command, expected=1)
-        with subprocess.Popen([*command, "--native", "numbers", "--native", "strings"],
+        with subprocess.Popen([*command, "--rpc", "start,status", "--native", "numbers", "--native", "strings"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                               start_new_session=True, preexec_fn=aot.limit_child) as child:
             try:
@@ -733,8 +838,9 @@ def verify_packages(compiler, parent):
     manifest = project / "wings.json"
     data = json.loads(manifest.read_text())
     data["dependencies"] = {"math": {"vendor": f"sha256:{digest}"}}
+    data["rpc"] = ["get"]
     manifest.write_text(json.dumps(data))
-    (project / data["entry"]).write_text('import "@math" { twice }\nactor Main { on get -> int => twice(21) }\n')
+    (project / data["entry"]).write_text('import "@math" { twice }\nactor Main { pub on get -> int => twice(21) }\n')
     result = aot.command([compiler, "run", project, "--frozen"], '{"message":"get","args":[]}\n')
     if json.loads(result.stdout) != {"reply": 42}:
         raise ValueError(f"unexpected frozen package reply: {result.stdout}")
@@ -744,10 +850,10 @@ def verify_executable(compiler, parent):
     project = parent / "sample api"
     template = parent / "local template"
     template.mkdir()
-    (template / "main.wings").write_text("actor Main { on add(left: int, right: int) -> int => left + right }\n")
+    (template / "main.wings").write_text("actor Main { pub on add(left: int, right: int) -> int => left + right }\n")
     (template / "README.md").write_text("Local template\n")
     aot.command([compiler, "init", project, "--template", template])
-    result = aot.command([compiler, "run", project, "--", "--workers", "1"], '{"message":"add","args":[20,22]}\n')
+    result = aot.command([compiler, "run", project, "--", "--rpc", "add", "--workers", "1"], '{"message":"add","args":[20,22]}\n')
     if json.loads(result.stdout) != {"reply": 42}:
         raise ValueError(f"unexpected API template reply: {result.stdout}")
 
@@ -774,7 +880,7 @@ def verify_executable(compiler, parent):
         error = aot.command([binary, *arguments], expected=1)
         if "not linked" not in error.stderr:
             raise ValueError(f"unexpected driver error: {error.stderr}")
-    result = aot.command([binary], '{"message":"inc","args":[3]}\n{"message":"get","args":[]}\n')
+    result = aot.command([binary, "--rpc", "inc,get"], '{"message":"inc","args":[3]}\n{"message":"get","args":[]}\n')
     if [json.loads(line) for line in result.stdout.splitlines()] != [{"reply": 3}, {"reply": 3}]:
         raise ValueError(f"standalone counter replies differ: {result.stdout}")
     if list(deployed.iterdir()) != [binary]:
@@ -785,7 +891,7 @@ def verify_executable(compiler, parent):
     aot.command([server, "--help"], timeout=150)
     aot.command([server, "--tcp", "127.0.0.1:0"], expected=1)
     aot.command([server, "--host-io", "io.tcp"], expected=1)
-    with verify_http.serve(server, None, 16, route="lookup:Probe:next,bump") as address, \
+    with verify_http.serve(server, None, 16, route="lookup:Probe:next,bump", rpc="occupy") as address, \
             closing(HTTPConnection(address, timeout=3)) as client:
         verify_http.post(client, "/lookup/1/next", [], 404)
         verify_http.post(client, "/occupy", [])
@@ -828,13 +934,13 @@ def main():
             "struct Pair { left: int; right: int }\n"
             "struct Reversed { right: int; left: int }\n"
             "actor PairReader {\n"
-            "  on read(pair: Pair) -> int { pair.left * 10 + pair.right }\n"
+            "  pub on read(pair: Pair) -> int { pair.left * 10 + pair.right }\n"
             "}\n"
         )
         schema_artifact = parent / "message-schema"
         aot.command([compiler, "build", schema_source, "-o", schema_artifact])
         schema_reply = aot.command(
-            [runtime, "serve", "--trusted", schema_artifact],
+            [runtime, "serve", "--trusted", schema_artifact, "--rpc", "read"],
             '{"message":"read","args":[{"right":7,"left":2}]}\n',
         )
         if json.loads(schema_reply.stdout) != {"reply": 27}:

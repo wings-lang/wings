@@ -18,8 +18,8 @@ actor NamedMessages {
     } else { 0 }
   }
 
-  on store(value: Payload) { count = score(value) }
-  on query(value: Payload) -> int { count = score(value); count }
+  pub on store(value: Payload) { count = score(value) }
+  pub on query(value: Payload) -> int { count = score(value); count }
   on start(length: int) -> int {
     let value = make(length);
     gc();

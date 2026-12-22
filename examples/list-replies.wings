@@ -15,7 +15,7 @@ actor ListReplies {
     }
   }
 
-  on make(seed: int, length: int) -> [int] {
+  pub on make(seed: int, length: int) -> [int] {
     values = [length]
     while head_or_fail(values) > 0 {
       let next = head_or_fail(values) - 1
@@ -50,7 +50,7 @@ actor ListReplies {
     result
   }
 
-  on fail -> [int] {
+  pub on fail -> [int] {
     values = [999]
     gc()
     let failed = 1 / 0
@@ -95,5 +95,5 @@ actor ListReplies {
     values = [9]
     9
   }
-  on initial -> [int] { [5] }
+  pub on initial -> [int] { [5] }
 }

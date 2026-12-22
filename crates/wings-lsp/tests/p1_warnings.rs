@@ -1,0 +1,58 @@
+mod support;
+
+use support::{URI, open, query_at, server};
+
+#[test]
+fn publishes_effect_fault_and_unused_result_warnings_with_severity_two() {
+    let mut srv = server();
+    let text = r#"
+actor Peer {
+    pub on ping {}
+}
+fn fallible(x: int) -> Result<int, str> {
+    if x < 0 { Result::Err("neg") } else { Result::Ok(x) }
+}
+actor Caller {
+    pub on run(p: pid<Peer>, x: int) {
+        fallible(x)
+        let _ = fallible(x)
+        p.tell(ping)
+        fail("boom")
+    }
+}
+"#;
+    let responses = open(&mut srv, URI, 1, text);
+    let diags = responses[0]["params"]["diagnostics"].as_array().unwrap();
+    let w001 = diags.iter().find(|d| d["code"] == "W001").unwrap();
+    assert_eq!(w001["severity"], 2);
+    assert!(w001["relatedInformation"].as_array().unwrap().len() == 1);
+
+    let w002 = diags.iter().find(|d| d["code"] == "W002").unwrap();
+    assert_eq!(w002["severity"], 2);
+}
+
+#[test]
+fn hover_explains_propagate_vs_fail_semantics() {
+    let mut srv = server();
+    let text = concat!(
+        "fn check(x: int) -> Result<int, str> { Result::Ok(x) }\n",
+        "fn run(x: int) -> Result<int, str> {\n",
+        "    let v = check(x)?\n",
+        "    if v < 0 { fail(\"bad\") }\n",
+        "    Result::Ok(v)\n",
+        "}\n",
+    );
+    open(&mut srv, URI, 1, text);
+    let q_offset = text.find('?').unwrap();
+    let q_hover = query_at(&mut srv, "textDocument/hover", text, q_offset);
+    let q_val = q_hover["result"]["contents"]["value"].as_str().unwrap();
+    assert!(q_val.contains("commits candidate actor state"), "{q_val}");
+
+    let f_offset = text.find("fail(").unwrap();
+    let f_hover = query_at(&mut srv, "textDocument/hover", text, f_offset);
+    let f_val = f_hover["result"]["contents"]["value"].as_str().unwrap();
+    assert!(
+        f_val.contains("rolls back uncommitted candidate state"),
+        "{f_val}"
+    );
+}

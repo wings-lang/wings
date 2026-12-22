@@ -12,7 +12,7 @@ actor RequestEvents {
     count = 9;
     count
   }
-  on compute(value: int, fail: bool) -> int {
+  pub on compute(value: int, fail: bool) -> int {
     count = count + value;
     count / if fail { 0 } else { 1 }
   }

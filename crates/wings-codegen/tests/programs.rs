@@ -86,6 +86,7 @@ fn handler(
         .collect();
     Handler {
         name: name.into(),
+        public: !kind.is_system(),
         kind,
         parameters,
         reply,

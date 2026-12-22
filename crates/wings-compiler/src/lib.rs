@@ -81,6 +81,7 @@ fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_
     }
     Ok(wings_codegen::BundleOptions {
         http_route: analysis.http_route.as_deref(),
+        rpc: analysis.rpc.as_deref(),
         start: app_start(analysis)?,
         exports: &analysis.actor_exports,
         pid_replies,
@@ -119,14 +120,28 @@ pub fn render_diagnostics(path: &str, text: &str, analysis: &Analysis) -> String
     let mut output = String::new();
     for diagnostic in &analysis.diagnostics {
         let position = source.position(diagnostic.span.start).unwrap_or_default();
+        let level = if diagnostic.is_warning() {
+            "warning"
+        } else {
+            "error"
+        };
         output.push_str(&format!(
-            "{}:{}:{}: error[{}]: {}\n",
+            "{}:{}:{}: {level}[{}]: {}\n",
             path,
             position.line + 1,
             position.character + 1,
             diagnostic.code,
             diagnostic.message,
         ));
+        if let Some(related) = diagnostic.related_span {
+            let rel_pos = source.position(related.start).unwrap_or_default();
+            output.push_str(&format!(
+                "{}:{}:{}: note: side effect occurs here\n",
+                path,
+                rel_pos.line + 1,
+                rel_pos.character + 1,
+            ));
+        }
     }
     output
 }
@@ -143,14 +158,28 @@ pub fn render_module_diagnostics(result: &ModuleAnalysis) -> String {
         let position = source
             .position(entry.diagnostic.span.start)
             .unwrap_or_default();
+        let level = if entry.diagnostic.is_warning() {
+            "warning"
+        } else {
+            "error"
+        };
         output.push_str(&format!(
-            "{}:{}:{}: error[{}]: {}\n",
+            "{}:{}:{}: {level}[{}]: {}\n",
             entry.path.display(),
             position.line + 1,
             position.character + 1,
             entry.diagnostic.code,
             entry.diagnostic.message,
         ));
+        if let Some(related) = entry.diagnostic.related_span {
+            let rel_pos = source.position(related.start).unwrap_or_default();
+            output.push_str(&format!(
+                "{}:{}:{}: note: side effect occurs here\n",
+                entry.path.display(),
+                rel_pos.line + 1,
+                rel_pos.character + 1,
+            ));
+        }
     }
     output
 }

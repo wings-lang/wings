@@ -161,6 +161,10 @@ fn local_packages_scope_aliases_and_validate_changes_before_writing() {
 fn package_exports_and_actor_reachability_are_independent_of_grants() {
     let dir = TempDir::new();
     dir.success(".", &["init", "service"]);
+    let service_manifest_path = dir.0.join("service/wings.json");
+    let mut service_manifest = Manifest::read(&service_manifest_path).unwrap();
+    service_manifest.rpc = None;
+    fs::write(&service_manifest_path, service_manifest.encode().unwrap()).unwrap();
     dir.success(".", &["init", "net", "--lib"]);
     dir.success("service", &["add", "net", "../net"]);
     let path = dir.0.join("net/wings.json");
@@ -414,7 +418,7 @@ pub enum Outcome { Done(int), Skipped }
 import "./types" { Job, Outcome }
 
 pub actor Worker {
-    on run(job: Job) -> Outcome {
+    pub on run(job: Job) -> Outcome {
         if job.weight > 0 {
             Outcome::Done(job.id + job.weight)
         } else {

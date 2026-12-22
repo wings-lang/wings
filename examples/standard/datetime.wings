@@ -22,7 +22,7 @@ pub fn utc_midnight(year: int, month: int, day: int) -> int? {
 
 fn pad(number: int, width: int = 2) -> str {
   let text = number.to_str()
-  "0000".slice(0, width - text.len()) + text
+  "0000"[..width - text.len()] + text
 }
 
 pub fn utc_text(epoch_ms: int) -> str? {

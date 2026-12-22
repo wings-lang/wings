@@ -14,7 +14,7 @@ Wings checks message signatures and value types before generating native code.
 | `float` | 64-bit IEEE-754 float (`f64`) | `+`, `-`, `*`, `/` and comparisons follow IEEE semantics (division by zero yields an infinity, never a fault); `%` and bitwise operators are unsupported; literals like `1.5`, `2e3` (a fraction needs digits after the dot, an exponent needs digits); mixing with `int` is a type error — convert explicitly with `i.to_float()` / `f.to_int()` (the latter faults on NaN, infinities, or out-of-range values); `float` literals are not valid match patterns — use guards |
 | `bool` | Boolean `true` / `false` | Supports `!`, short-circuit `&&` / `\|\|`, and `==` / `!=` |
 | `()` | Unit value `()` | Result type of one-way handlers and unit expressions |
-| `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, and Unicode scalar `.len()` / `.at(i)` / `.slice(start, len)` |
+| `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, Unicode scalar `.len()` / `.at(i)`, and half-open range slicing `s[start..end]` / `s[..end]` / `s[start..]` (`0 <= start <= end <= len`, O(n) scalar scan) |
 | `json` | Immutable canonical JSON document | See [JSON documents](json.md) |
 
 `text.trim()` removes leading and trailing Unicode whitespace without changing internal whitespace. `"  A B\n".trim().len()` returns `3`. Empty and whitespace-only inputs yield the empty string.
@@ -25,12 +25,15 @@ Wings checks message signatures and value types before generating native code.
 
 `value.abs()`, `value.min(other)`, `value.max(other)` and `value.clamp(low, high)` require operands of the same numeric type. Clamping includes both bounds; equal bounds are valid. Reversed bounds, any non-finite operand or taking the absolute value of the minimum integer fail the handler. Min and max retain the receiver on ties, including signed zero.
 
-## Constants and aliases
+## Constants, aliases and opaque types
 
-Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `float`, `bool`, and duration expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks. Both follow `pub` / `import` module visibility rules.
+Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `float`, `bool`, and duration expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks.
+
+Top-level `[pub] opaque type ConnId = int` (or `= str`) defines a nominal wrapper with zero runtime allocation (`opaque` is a contextual keyword recognized only before `type`). Opaque types are never implicitly interchangeable with their underlying type or with each other, even inside the defining module. Only the defining module may construct values with `ConnId(raw)` or unwrap them with `id.raw()`; external modules must go through exported functions. Opaque types support `==` / `!=` on the same type, `map` keys, `struct` / `enum` fields, and cross-actor messages/replies, while disallowing direct arithmetic, string concatenation, and automatic `json::decode` / `json::encode`. Different modules' same-name opaque types are distinct, while `import ... as` aliases refer to the same type.
 
 ```wings
-pub type SessionId = int
+pub type Timeout = int
+pub opaque type ConnId = int
 pub const TIMEOUT = 500ms
 ```
 

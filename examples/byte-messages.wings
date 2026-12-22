@@ -49,7 +49,7 @@ actor ByteMessages {
     score(data)
   }
 
-  on store(value: bytes) { gc(); saved = value; gc() }
+  pub on store(value: bytes) { gc(); saved = value; gc() }
 
   on over -> int {
     let child = spawn ByteMessages()
@@ -57,13 +57,13 @@ actor ByteMessages {
     0
   }
 
-  on store_pair(first: bytes, second: bytes) {
+  pub on store_pair(first: bytes, second: bytes) {
     gc()
     saved = bytes::fill(8, 0).set_i64(0, score(first) + score(second))
     gc()
   }
 
-  on store_mixed(first: bytes, record: Boxed, values: [int], second: bytes, flag: bool, empty: bytes) {
+  pub on store_mixed(first: bytes, record: Boxed, values: [int], second: bytes, flag: bool, empty: bytes) {
     gc()
     let pair_sum = match values { [a, b, .._] => a + b, _ => fail("short list") }
     saved = bytes::fill(8, 0).set_i64(0, score(first) + score(second) + record.value
@@ -71,7 +71,7 @@ actor ByteMessages {
     gc()
   }
 
-  on compute(value: bytes) -> int { gc(); saved = value; score(value) }
+  pub on compute(value: bytes) -> int { gc(); saved = value; score(value) }
 
   on reply completed(id: req, res: Reply<int>) {
     let encoded = match res {

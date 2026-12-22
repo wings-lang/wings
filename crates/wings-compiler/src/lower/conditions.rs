@@ -48,6 +48,119 @@ impl Lowerer<'_> {
             guards,
         )
     }
+
+    pub(super) fn lower_conditions_unit<F>(
+        &mut self,
+        conditions: &Guards,
+        mutated: &[String],
+        on_match: &F,
+    ) -> Result<(), String>
+    where
+        F: Fn(&mut Self) -> Result<(), String>,
+    {
+        let depth = self.shadow_scopes.len();
+        let _ = self.lower_conditions_step(conditions, mutated, depth, on_match)?;
+        Ok(())
+    }
+
+    fn lower_conditions_step<F>(
+        &mut self,
+        conditions: &Guards,
+        mutated: &[String],
+        depth: usize,
+        on_match: &F,
+    ) -> Result<Register, String>
+    where
+        F: Fn(&mut Self) -> Result<(), String>,
+    {
+        let Some(((pattern, value), rest)) = conditions.split_first() else {
+            on_match(self)?;
+            let scopes = self.shadow_scopes.split_off(depth);
+            for scope in scopes.iter().rev() {
+                for (name, previous) in scope {
+                    if let Some(val) = previous {
+                        self.bindings.insert(name.clone(), *val);
+                    } else {
+                        self.bindings.remove(name);
+                    }
+                }
+            }
+            self.shadow_scopes.extend(scopes);
+            return self.push(ValueType::Unit, Operation::Constant(0));
+        };
+        let test = self.expression(value)?;
+        if let Some(pattern) = pattern {
+            return self.lower_conditions_patterns(
+                test,
+                &expand_or_with_bindings(pattern),
+                rest,
+                mutated,
+                depth,
+                on_match,
+            );
+        }
+        self.lower_branch_with(
+            test,
+            mutated,
+            |lower| lower.lower_conditions_step(rest, mutated, depth, on_match),
+            |lower| {
+                let scopes = lower.shadow_scopes.split_off(depth);
+                for scope in scopes.iter().rev() {
+                    for (name, previous) in scope {
+                        if let Some(val) = previous {
+                            lower.bindings.insert(name.clone(), *val);
+                        } else {
+                            lower.bindings.remove(name);
+                        }
+                    }
+                }
+                lower.shadow_scopes.extend(scopes);
+                lower.push(ValueType::Unit, Operation::Constant(0))
+            },
+        )
+    }
+
+    fn lower_conditions_patterns<F>(
+        &mut self,
+        value: Register,
+        patterns: &[MatchPattern],
+        rest: &Guards,
+        mutated: &[String],
+        depth: usize,
+        on_match: &F,
+    ) -> Result<Register, String>
+    where
+        F: Fn(&mut Self) -> Result<(), String>,
+    {
+        let Some((first, tail)) = patterns.split_first() else {
+            let scopes = self.shadow_scopes.split_off(depth);
+            for scope in scopes.iter().rev() {
+                for (name, previous) in scope {
+                    if let Some(val) = previous {
+                        self.bindings.insert(name.clone(), *val);
+                    } else {
+                        self.bindings.remove(name);
+                    }
+                }
+            }
+            self.shadow_scopes.extend(scopes);
+            return self.push(ValueType::Unit, Operation::Constant(0));
+        };
+        let matches = self.lower_pattern_test(value, first, true)?;
+        self.lower_branch_with(
+            matches,
+            mutated,
+            |lower| {
+                let mut saved = Vec::new();
+                lower.bind_pattern(value, first, true, &mut saved)?;
+                lower.shadow_scopes.push(saved.into_iter().collect());
+                let res = lower.lower_conditions_step(rest, mutated, depth, on_match);
+                lower.shadow_scopes.pop();
+                res
+            },
+            |lower| lower.lower_conditions_patterns(value, tail, rest, mutated, depth, on_match),
+        )
+    }
 }
 
 impl<'ast> Branches<'ast> {

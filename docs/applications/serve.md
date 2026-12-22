@@ -6,6 +6,8 @@ order: 3
 
 `serve` accepts a single artifact or a bundle. Choose one transport per process.
 
+Only entry handlers declared with `pub on` can be exposed over external RPC (`--http`, `--tcp`, or `stdio`), and they are closed by default. Pass `--rpc handler1,handler2` at startup or declare `"rpc": ["handler1", "handler2"]` in `wings.json` to allow specific public entry handlers. When a bundle embeds an `rpc` list, `--rpc` may only narrow it. System handlers (`on reply`, `on down`, `on stop`) and private `on` handlers can never be exposed.
+
 ## HTTP RPC
 
 [Start a local HTTP service](../getting-started/http.md)
@@ -50,7 +52,7 @@ HTTP rejects work with 503 for an unavailable actor (`actor_unavailable`), a ful
 ## TCP and standard input
 
 ```sh
-wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000
+wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000 --rpc boot,status,dispatch
 ```
 
 Send a JSON object per line, for example `{"message":"boot","args":[]}`. Omit both network flags to use standard input.

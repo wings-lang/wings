@@ -238,12 +238,14 @@ impl Lowerer<'_> {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
                     return self.lower_let_else(
                         pattern,
                         value,
+                        guards,
                         else_branch,
                         &statements[idx + 1..],
                         tail,
@@ -264,6 +266,15 @@ impl Lowerer<'_> {
                     let updated =
                         self.lower_deep_assign(current, &target.fields, *operator, rhs)?;
                     self.bindings.insert(target.base.text.clone(), updated);
+                }
+                Statement::MapAssign {
+                    target,
+                    key,
+                    value,
+                    if_missing,
+                    span,
+                } => {
+                    self.lower_map_assign(target, key, value, *if_missing, *span)?;
                 }
                 Statement::Expr(value) => {
                     let reg = self.expression(value)?;

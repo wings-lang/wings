@@ -3,13 +3,13 @@ struct User { name: str }
 actor Subscripts {
   state counts: map<int, int> = #{}
 
-  on bump(id: int) -> int {
+  pub on bump(id: int) -> int {
     let snapshot = counts
     counts[id] = (counts[id] ?? 0) + 1
     (snapshot[id] ?? 0) * 10 + (counts[id] ?? 0)
   }
 
-  on ordered -> int {
+  pub on ordered -> int {
     var values = #{ 0: 9 }
     let before = values
     var trace = 0
@@ -20,20 +20,20 @@ actor Subscripts {
     trace * 100 + (before[0] ?? 0) * 10 + (values[0] ?? 0)
   }
 
-  on lookup(id: int) -> str {
+  pub on lookup(id: int) -> str {
     let users = #{ 7: User { name: "Ada" } }
     users[id]?.name ?? "guest"
   }
 
-  on number(items: [int], index: int) -> int => items[index] ?? -1
+  pub on number(items: [int], index: int) -> int => items[index] ?? -1
 
-  on word(index: int) -> str {
+  pub on word(index: int) -> str {
     let words = "甲,乙,丙".split(",")
     gc()
     words[index] ?? "missing"
   }
 
-  on price(text: str, index: int) -> int {
+  pub on price(text: str, index: int) -> int {
     let doc = json::parse(text) else { return -3 }
     let prices = doc["prices"] else { return -2 }
     prices[index]?.as_int() ?? -1

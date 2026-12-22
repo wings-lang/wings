@@ -6,6 +6,8 @@ order: 3
 
 `serve` 接受单模块产物或应用包。每个进程选择一种接入方式。
 
+只有声明为 `pub on` 的入口处理器才能通过外部 RPC（`--http`、`--tcp` 或 `stdio`）调用，且默认全部关闭。启动时需通过 `--rpc handler1,handler2` 或在 `wings.json` 中声明 `"rpc": ["handler1", "handler2"]` 显式放行。当应用包已内嵌 `rpc` 列表时，`--rpc` 只能缩小放行范围。系统处理器（`on reply`、`on down`、`on stop`）与私有 `on` 处理器不可对外暴露。
+
 ## HTTP RPC
 
 [启动本地 HTTP 服务](../getting-started/http.md)
@@ -50,7 +52,7 @@ Actor 不可用（`actor_unavailable`）、请求表已满（`request_table_full
 ## TCP 与标准输入
 
 ```sh
-wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000
+wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000 --rpc boot,status,dispatch
 ```
 
 每行发送一个 JSON 对象，如 `{"message":"boot","args":[]}`。不传网络选项即使用标准输入。

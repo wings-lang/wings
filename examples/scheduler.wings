@@ -11,13 +11,13 @@ actor SchedulerDemo {
     value
   }
 
-  on store(items: [int], record: Boxed) {
+  pub on store(items: [int], record: Boxed) {
     gc()
     saved = [match items { [a, b, .._] => a + b, _ => fail("short list") } + record.value]
     gc()
   }
 
-  on compute(items: [int]) -> int {
+  pub on compute(items: [int]) -> int {
     gc()
     let a = match saved { [h, .._] => h, [] => fail("empty list") }
     let b = match items { [h, .._] => h, [] => fail("empty list") }

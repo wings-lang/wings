@@ -142,7 +142,7 @@ fn typed_pids_route_messages_to_their_actor() {
     // argument types are validated cross-actor
     assert_error(
         r#"
-        actor W { on take(n: int) {} }
+        actor W { pub on take(n: int) {} }
         actor P {
           on start {
             let w = spawn W()
@@ -245,7 +245,7 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
             child.tell(ping)
             self.tell(ping)
           }
-          on ping {}
+          pub on ping {}
         }
         "#,
     );

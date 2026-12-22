@@ -17,14 +17,30 @@ pub(super) fn collect_assigned_block(
             Statement::LetElse {
                 pattern,
                 value,
+                guards,
                 else_branch,
                 ..
             } => {
                 collect_assigned_expr(value, &local_shadow, out);
                 collect_assigned_block(else_branch, &mut local_shadow.clone(), out);
                 collect_pattern_bindings(pattern, &mut local_shadow);
+                for (guard_pat, guard_expr) in guards {
+                    collect_assigned_expr(guard_expr, &local_shadow, out);
+                    if let Some(guard_pat) = guard_pat {
+                        collect_pattern_bindings(guard_pat, &mut local_shadow);
+                    }
+                }
             }
             Statement::Assign { target, value, .. } => {
+                collect_assigned_expr(value, &local_shadow, out);
+                if !local_shadow.contains(&target.base.text) {
+                    out.insert(target.base.text.clone());
+                }
+            }
+            Statement::MapAssign {
+                target, key, value, ..
+            } => {
+                collect_assigned_expr(key, &local_shadow, out);
                 collect_assigned_expr(value, &local_shadow, out);
                 if !local_shadow.contains(&target.base.text) {
                     out.insert(target.base.text.clone());
@@ -112,6 +128,16 @@ pub(super) fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BT
             collect_pattern_bindings(head, shadowed);
             collect_pattern_bindings(tail, shadowed);
         }
+        MatchPattern::Tuple { elements, .. } => {
+            for p in elements {
+                collect_pattern_bindings(p, shadowed);
+            }
+        }
+        MatchPattern::Struct { fields, .. } => {
+            for (_, p) in fields {
+                collect_pattern_bindings(p, shadowed);
+            }
+        }
         MatchPattern::Or { patterns, .. } => {
             if let Some(first) = patterns.first() {
                 collect_pattern_bindings(first, shadowed);
@@ -155,6 +181,25 @@ pub(super) fn collect_assigned_expr(
                 collect_assigned_expr(t, shadowed, out);
             }
         }
+        ExprKind::ListComprehension {
+            binding,
+            list,
+            conditions,
+            body,
+        } => {
+            collect_assigned_expr(list, shadowed, out);
+            let mut inner_shadow = shadowed.clone();
+            if binding.text != "_" && !binding.text.is_empty() {
+                inner_shadow.insert(binding.text.clone());
+            }
+            for (pattern, guard) in conditions {
+                collect_assigned_expr(guard, &inner_shadow, out);
+                if let Some(pattern) = pattern {
+                    collect_pattern_bindings(pattern, &mut inner_shadow);
+                }
+            }
+            collect_assigned_expr(body, &inner_shadow, out);
+        }
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 collect_assigned_expr(k, shadowed, out);
@@ -174,6 +219,19 @@ pub(super) fn collect_assigned_expr(
         | ExprKind::Negate(value)
         | ExprKind::Not(value) => {
             collect_assigned_expr(value, shadowed, out);
+        }
+        ExprKind::Slice {
+            receiver,
+            start,
+            end,
+        } => {
+            collect_assigned_expr(receiver, shadowed, out);
+            if let Some(start) = start {
+                collect_assigned_expr(start, shadowed, out);
+            }
+            if let Some(end) = end {
+                collect_assigned_expr(end, shadowed, out);
+            }
         }
         ExprKind::MethodCall {
             receiver,

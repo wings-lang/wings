@@ -324,6 +324,7 @@ fn main() {
         }
         push(&mut instructions, ValueType::Unit, Operation::Collect);
         program.handlers.push(Handler {
+            public: true,
             name: name.into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: Vec::new(),

@@ -40,15 +40,17 @@ unsafe extern "C" fn entry(
 }
 
 pub(super) fn module() -> ScalarModule {
-    let h = |name: &str, kind, params: &[(&str, ValueType)], reply| Handler {
-        name: name.into(),
-        kind,
-        parameters: params.iter().map(|(n, t)| ((*n).into(), *t)).collect(),
-        reply,
-        source_parameters: None,
-        context: Vec::new(),
-        completion: None,
-    };
+    let h =
+        |name: &str, kind: wings_abi::HandlerKind, params: &[(&str, ValueType)], reply| Handler {
+            public: !kind.is_system(),
+            name: name.into(),
+            kind,
+            parameters: params.iter().map(|(n, t)| ((*n).into(), *t)).collect(),
+            reply,
+            source_parameters: None,
+            context: Vec::new(),
+            completion: None,
+        };
     use ValueType::{Int, ListRef, RequestId};
     use wings_abi::HandlerKind::{Message, Reply, Request};
     let done_p = [("id", RequestId), ("status", Int), ("value", Int)];

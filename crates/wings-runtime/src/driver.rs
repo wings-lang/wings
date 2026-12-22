@@ -94,6 +94,7 @@ fn start(
             messages,
             requests,
             entry_instances,
+            rpc,
             http_route,
             route_messages,
             listen,
@@ -113,6 +114,7 @@ fn start(
                 *messages,
                 *requests,
                 *entry_instances,
+                rpc.as_deref(),
                 http_route.as_deref(),
                 *route_messages,
                 *listen,
@@ -140,6 +142,7 @@ fn serve(
     messages: usize,
     requests: usize,
     entry_instances: usize,
+    rpc: Option<&str>,
     http_route: Option<&str>,
     route_messages: Option<usize>,
     listen: Option<cli_args::Network>,
@@ -213,6 +216,7 @@ fn serve(
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
+    let allowlist = cli_serve::RpcAllowlist::select(rpc, entry_module)?;
     let route = if listen
         .is_some_and(|network| matches!(network.endpoint, cli_args::ListenEndpoint::Http(_)))
     {
@@ -329,7 +333,14 @@ fn serve(
             Some(records) => handle.spawn_with_heap(entry_module, actor_limits, records)?,
             None => handle.spawn(entry_module, actor_limits)?,
         };
-        return cli_serve::serve_stdio(cli_account, entry_module, pid, &handle, max_steps);
+        return cli_serve::serve_stdio(
+            cli_account,
+            entry_module,
+            pid,
+            allowlist,
+            &handle,
+            max_steps,
+        );
     };
     let run = |supervisor: &mut SchedulerSupervisor,
                local: Option<&mut wings_runtime::LocalWorker>| {
@@ -355,6 +366,7 @@ fn serve(
             entry_instances,
             actor_limits,
             heap,
+            allowlist,
             route,
             supervisor,
             local,

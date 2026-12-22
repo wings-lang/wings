@@ -19,6 +19,11 @@ pub fn analyze_tests(path: &Path, frozen: bool) -> Result<(ModuleAnalysis, Vec<N
     if let Some(analysis) = &mut result.analysis {
         analysis.target = Some(Target::App(SUITE.into()));
         analysis.http_route = None;
+        analysis.rpc = Some(
+            (0..cases.len())
+                .map(|index| format!("case_{index}"))
+                .collect(),
+        );
         analysis.actor_exports.clear();
     }
     Ok((result, cases))
@@ -37,6 +42,7 @@ pub(super) fn install(program: &mut Program, names: &mut Vec<Name>) {
         });
         program.functions.extend(case.functions);
         handlers.push(Handler {
+            is_pub: true,
             kind: HandlerKind::Request,
             name: Name {
                 text: format!("case_{index}"),

@@ -109,7 +109,7 @@ fn string_methods_lower_to_string_operations() {
             on len(s: str) -> int { s.len() }
             on empty(s: str) -> bool { s.is_empty() }
             on at(s: str, i: int) -> int { s.at(i) }
-            on slice(s: str, start: int, len: int) -> str { s.slice(start, len) }
+            on slice(s: str, start: int, end: int) -> str { s[start..end] }
             on bytes(s: str) -> bytes { s.bytes() }
             on roundtrip(b: bytes) -> str { b.to_str() }
         }

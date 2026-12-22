@@ -42,3 +42,15 @@ enum WorkerState {
 ```
 
 Reference fields are traced by variant. Use [pattern matching](patterns.md) to handle each state.
+
+## Protocol enums
+
+```wings
+enum Opcode: u8 {
+  Text = 1,
+  Close = 8,
+  Ping = 9,
+}
+```
+
+A protocol enum declares an explicit wire representation (`u8`, `u16be`, `u16le`, `u32be`, `u32le`, or `i64be`). Every variant must be a unit variant with an explicit, unique integer value within the representation's range. Protocol enums do not implicitly convert to or from `int`; encode and decode them directly in byte frames (`<<b"WG", op:Opcode>>` / `let <<b"WG", op:Opcode>> = frame else { ... }`) or match them exhaustively with `match`.

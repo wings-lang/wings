@@ -8,7 +8,7 @@ order: 8
 
 ## 列表与映射
 
-`[for value in [1, 2, 3] if value > 1 => value * 2: int]` 生成 `[4, 6]`。过滤条件可省略，冒号后指定结果元素类型。输入只求值一次，按顺序执行映射，先构造临时逆序列表再恢复输出顺序。
+`[for value in [1, 2, 3] if value > 1 => value * 2]` 生成 `[4, 6]`。过滤条件可省略，也支持条件绑定链（如 `[for user in users if let score = user.score && score >= 60 => score]`）。结果元素类型由结果表达式或外层绑定标注（`let result: [int] = ...`）推导。输入只求值一次，按顺序执行映射，先构造临时逆序列表再恢复输出顺序。
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
@@ -30,7 +30,7 @@ actor Visits {
 
 `entries[key]` 等价于 `entries.get(key)`，返回 `V?`。JSON 的 `doc["key"]` 和 `doc[index]` 分别调用 `get` 和 `at`，缺失返回 `null`，显式 JSON null 仍是文档。已知元素类型的列表用 `items[index]` 读取，`int` 下标从 0 开始，负数或越界返回 `null`。可空元素不会再次包装。接收者和下标从左到右各求值一次。链表访问走到目标位置即停，最坏耗时 O(n)，遍历时请用 `for`，避免反复按下标扫描。
 
-对 `var` 或 `state` 声明的 Map，`counts[id] = next` 将 `counts` 重新绑定到 `counts.set(id, next)`。接收者、键、值依次各求值一次，旧快照保持不变。删除键仍用 `counts = counts.remove(id)`，不支持写入 `null` 或对下标使用复合赋值。
+对 `var` 或 `state` 声明的 Map（或以其为根的结构体字段路径，如 `cfg.counts[id]`），`counts[id] = next` 将根绑定更新为新 Map，`cfg.counts[id] ??= 0` 仅在缺键时初始化并返回 `()`。两种写法都会先对接收者路径和键各求值一次；`??=` 仅在缺键时求值右侧并写回，已有键不写回，旧快照保持不变。`??=` 不适用于普通可空变量，递增计数仍用 `counts[id] = (counts[id] ?? 0) + 1`。删除键仍用 `counts = counts.remove(id)`，不支持写入 `null` 或对下标使用复合赋值。
 
 ## 同步回调
 
@@ -64,7 +64,7 @@ fn sum_positive(items: [int]) -> int {
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
-| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、`.slice(start, len)`、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、左闭右开范围切片 `buf[start..end]` / `buf[..end]` / `buf[start..]`（要求 `0 <= start <= end <= len`）、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
 

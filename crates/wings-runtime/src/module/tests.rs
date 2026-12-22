@@ -130,6 +130,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
         init_parameters: Vec::new(),
         init_source_parameters: None,
         handlers: vec![Handler {
+            public: true,
             name: "Get".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![],
@@ -245,6 +246,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
         init_parameters: Vec::new(),
         init_source_parameters: None,
         handlers: vec![Handler {
+            public: true,
             name: "Get".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![],

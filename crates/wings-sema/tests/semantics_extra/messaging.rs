@@ -193,7 +193,7 @@ fn spawn_send_ask_monitor_and_send_after_are_handler_only() {
             child.monitor(on_down)
             let id = self.ask(read, timeout: 100, then: done)
           }
-          on ping {}
+          pub on ping {}
           on read -> int => 1
           on down on_down(dead: pid, reason: ExitReason) {}
           on reply done(id: req, res: Reply<int>) {}
@@ -248,7 +248,7 @@ fn send_after_validates_delay_and_handler_shape() {
     // method form on a typed pid works
     checked(
         r#"
-        actor W { on tick(n: int) {} }
+        actor W { pub on tick(n: int) {} }
         actor P {
           on start {
             let w = spawn W()

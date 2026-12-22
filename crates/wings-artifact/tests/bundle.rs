@@ -62,6 +62,7 @@ fn actor(name: &str) -> Manifest {
         init_parameters: Vec::new(),
         init_source_parameters: None,
         handlers: vec![Handler {
+            public: true,
             name: "Step".into(),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
@@ -79,6 +80,7 @@ fn actor(name: &str) -> Manifest {
 fn bundle() -> BundleManifest {
     BundleManifest {
         http_route: None,
+        rpc: None,
         format: BUNDLE_FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
@@ -116,6 +118,39 @@ fn route_indices_are_validated_again_when_decoding() {
         altered["http_route"][key] = value;
         assert!(BundleManifest::decode(&serde_json::to_vec(&altered).unwrap()).is_err());
     }
+}
+
+#[test]
+fn rpc_allowlist_and_http_route_reject_private_handlers() {
+    let mut sample = bundle();
+    sample.actors[0].handlers[0].public = false;
+    assert!(sample.compile_rpc(&["Step".into()]).is_err());
+    sample.rpc = Some(vec![0]);
+    rejects(&sample, "public non-system entry handlers");
+    sample.rpc = None;
+
+    sample.actors[0].handlers[0].public = true;
+    sample.rpc = Some(sample.compile_rpc(&["Step".into()]).unwrap());
+    sample.validate().unwrap();
+    assert!(sample.compile_rpc(&["Step".into(), "Step".into()]).is_err());
+    assert!(sample.compile_rpc(&["Missing".into()]).is_err());
+
+    let lookup = &mut sample.actors[0].handlers[0];
+    lookup.kind = wings_abi::HandlerKind::Request;
+    lookup.reply = Some(ValueType::Pid);
+    lookup.parameters.push(("key".into(), ValueType::Int));
+    let mut target = actor("Child");
+    target.handlers[0].kind = wings_abi::HandlerKind::Request;
+    target.handlers[0].reply = Some(ValueType::Int);
+    target.handlers[0].public = false;
+    sample.actors.push(target);
+    sample.exports.push(("Public".into(), "Child".into()));
+    sample.pid_targets.push(("Step".into(), "Child".into()));
+    assert!(sample.compile_route("Step:Public:Step").is_err());
+    sample.actors[1].handlers[0].public = true;
+    sample.http_route = Some(sample.compile_route("Step:Public:Step").unwrap());
+    sample.actors[1].handlers[0].public = false;
+    assert!(sample.validate().is_err());
 }
 
 fn rejects(bundle: &BundleManifest, message: &str) {

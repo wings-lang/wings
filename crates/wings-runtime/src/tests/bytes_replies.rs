@@ -49,6 +49,7 @@ fn fixture() -> (
     let mut module = module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
     data.manifest.handlers = vec![Handler {
+        public: true,
         name: "Get".into(),
         kind: wings_abi::HandlerKind::Request,
         parameters: vec![("length".into(), ValueType::Int)],

@@ -1,5 +1,6 @@
-use super::builtin_enums::{pattern_case, pattern_key};
 use super::exhaustiveness::{PatternCoverage, patterns_coverage, unreachable_after_prefix};
+use super::exhaustiveness_int::{IntIntervalSet, pattern_int_interval};
+use super::pattern_key::{pattern_case, pattern_key};
 use super::*;
 
 impl Checker {
@@ -13,7 +14,12 @@ impl Checker {
     ) {
         if binding.text != "_" && !binding.text.is_empty() {
             if !is_snake_case(&binding.text) {
-                self.error("T020", "pattern bindings must use snake_case", binding.span);
+                let message = if is_pascal_case(&binding.text) {
+                    "pattern bindings must use snake_case; qualify enum variants as 'Enum::Variant' or use UPPER_SNAKE_CASE for constants"
+                } else {
+                    "pattern bindings must use snake_case"
+                };
+                self.error("T020", message, binding.span);
             }
             if !seen_bindings.insert(binding.text.clone()) {
                 self.error("T004", "duplicate pattern binding", binding.span);
@@ -38,9 +44,12 @@ impl Checker {
                 | Type::Float
                 | Type::Bool
                 | Type::String
+                | Type::Opaque(_, _)
                 | Type::Bytes
                 | Type::List(_)
                 | Type::EmptyList
+                | Type::Tuple(_)
+                | Type::Struct(_)
                 | Type::Enum(_)
                 | Type::ExitReason
                 | Type::Reply(_)
@@ -53,7 +62,7 @@ impl Checker {
             self.error(
                 "T005",
                 format!(
-                    "match supports int, float, bool, str, bytes, [T], enum, optional and pid, found {scrutinee_ty}"
+                    "match supports int, float, bool, str, bytes, [T], tuple, struct, enum, optional and pid, found {scrutinee_ty}"
                 ),
                 scrutinee.span,
             );
@@ -74,28 +83,56 @@ impl Checker {
             .collect();
         let unguarded_refs: Vec<&MatchPattern> =
             unguarded_patterns.iter().map(|(_, p)| *p).collect();
-        let coverage = patterns_coverage(&unguarded_refs, &scrutinee_ty, &self.enums);
+        let coverage = patterns_coverage(
+            &unguarded_refs,
+            &scrutinee_ty,
+            &self.enums,
+            &self.structs,
+            &self.const_values,
+        );
         let exhaustive_at_arm = if coverage == PatternCoverage::Exhaustive {
-            unreachable_after_prefix(&unguarded_refs, &scrutinee_ty, &self.enums)
-                .map(|prefix_len| unguarded_patterns[prefix_len - 1].0)
+            unreachable_after_prefix(
+                &unguarded_refs,
+                &scrutinee_ty,
+                &self.enums,
+                &self.structs,
+                &self.const_values,
+            )
+            .map(|prefix_len| unguarded_patterns[prefix_len - 1].0)
         } else {
             None
         };
+        let mut int_intervals = IntIntervalSet::default();
 
         for (arm_index, arm) in arms.iter().enumerate() {
             let already_exhaustive = exhaustive_at_arm.is_some_and(|last| arm_index > last);
-            let duplicate = if arm.guard.is_none() {
-                match pattern_case(&arm.pattern, &scrutinee_ty) {
-                    Some(case) => !cases.insert(case),
-                    None => !nested_patterns.insert(pattern_key(&arm.pattern)),
+            let int_covered = if scrutinee_ty == Type::Int {
+                if let Some((lo, hi)) = pattern_int_interval(&arm.pattern, &self.const_values) {
+                    let covered = int_intervals.contains(lo, hi);
+                    if arm.guard.is_none() {
+                        int_intervals.insert(lo, hi);
+                    }
+                    covered
+                } else {
+                    false
                 }
             } else {
-                match pattern_case(&arm.pattern, &scrutinee_ty) {
+                false
+            };
+            let duplicate = if arm.guard.is_none() {
+                match pattern_case(&arm.pattern, &scrutinee_ty, &self.const_values) {
+                    Some(case) => !cases.insert(case),
+                    None => !nested_patterns.insert(pattern_key(&arm.pattern, &self.const_values)),
+                }
+            } else {
+                match pattern_case(&arm.pattern, &scrutinee_ty, &self.const_values) {
                     Some(case) => cases.contains(&case),
-                    None => nested_patterns.contains(&pattern_key(&arm.pattern)),
+                    None => {
+                        nested_patterns.contains(&pattern_key(&arm.pattern, &self.const_values))
+                    }
                 }
             };
-            if already_exhaustive || duplicate {
+            if already_exhaustive || duplicate || int_covered {
                 self.error(
                     "T005",
                     "unreachable match arm: pattern already covered",
@@ -132,12 +169,15 @@ impl Checker {
 
         if scrutinee_ty != Type::Unknown {
             match coverage {
-                PatternCoverage::NonExhaustive => {
-                    self.error(
-                        "T005",
-                        "non-exhaustive match; add missing cases or a '_' fallback arm",
-                        span,
-                    );
+                PatternCoverage::NonExhaustive(witness) => {
+                    let msg = match witness.as_deref() {
+                        Some(w) if !w.is_empty() && w != "_" => format!(
+                            "non-exhaustive match; missing case '{w}' (add missing cases or a '_' fallback arm)"
+                        ),
+                        _ => "non-exhaustive match; add missing cases or a '_' fallback arm"
+                            .to_string(),
+                    };
+                    self.error("T005", msg, span);
                 }
                 PatternCoverage::Unknown => {
                     self.error(
@@ -164,100 +204,48 @@ impl Checker {
         match pattern {
             MatchPattern::Wildcard(_) => {}
             MatchPattern::Bytes(parts, span) => {
-                use wings_syntax::ast::{BytePatternKind, BytePatternLength};
-                self.require(&Type::Bytes, scrutinee_ty, *span);
-                let mut left_int_bindings: HashSet<String> = HashSet::new();
-                for part in parts {
-                    match &part.kind {
-                        BytePatternKind::Int { binding, .. } => {
-                            if let Some(name) = binding {
-                                self.bind_pattern_name(
-                                    name,
-                                    Type::Int,
-                                    body_span,
-                                    seen_bindings,
-                                    arm_scope,
-                                );
-                                left_int_bindings.insert(name.text.clone());
-                            }
+                self.check_byte_pattern(
+                    parts,
+                    *span,
+                    scrutinee_ty,
+                    body_span,
+                    seen_bindings,
+                    arm_scope,
+                );
+            }
+            MatchPattern::Const(name) => {
+                if let Some(&sym) = self
+                    .const_symbols
+                    .get(&name.text)
+                    .filter(|_| self.type_name_visible(&name.text))
+                {
+                    self.references.push(Reference {
+                        source: self.source_id(),
+                        span: name.span,
+                        symbol: sym,
+                    });
+                    match self.const_values.get(&name.text) {
+                        Some(ConstValue::Int(_)) => {
+                            self.require(&Type::Int, scrutinee_ty, name.span);
                         }
-                        BytePatternKind::IntLiteral { .. } | BytePatternKind::BytesLiteral(_) => {}
-                        BytePatternKind::SizedBytes { length, binding } => {
-                            match length {
-                                BytePatternLength::Const(val, len_span) => {
-                                    if *val < 0 {
-                                        self.error(
-                                            "T023",
-                                            "byte segment length must be non-negative",
-                                            *len_span,
-                                        );
-                                    }
-                                }
-                                BytePatternLength::Name(len_name) => {
-                                    if left_int_bindings.contains(&len_name.text) {
-                                        if let Some(&sym) = arm_scope.get(&len_name.text) {
-                                            self.references.push(Reference {
-                                                source: self.source_id(),
-                                                span: len_name.span,
-                                                symbol: sym,
-                                            });
-                                        }
-                                    } else if let Some(&sym) =
-                                        self.const_symbols.get(&len_name.text)
-                                    {
-                                        self.references.push(Reference {
-                                            source: self.source_id(),
-                                            span: len_name.span,
-                                            symbol: sym,
-                                        });
-                                        match self.const_values.get(&len_name.text) {
-                                            Some(ConstValue::Int(val)) if *val >= 0 => {}
-                                            Some(ConstValue::Int(_)) => {
-                                                self.error(
-                                                    "T023",
-                                                    "byte segment length constant must be non-negative",
-                                                    len_name.span,
-                                                );
-                                            }
-                                            _ => {
-                                                self.error(
-                                                    "T005",
-                                                    "byte segment length must be a non-negative int constant or an integer bound earlier in the same byte pattern",
-                                                    len_name.span,
-                                                );
-                                            }
-                                        }
-                                    } else {
-                                        self.error(
-                                            "T005",
-                                            "byte segment length must be a non-negative int constant or an integer bound earlier in the same byte pattern",
-                                            len_name.span,
-                                        );
-                                    }
-                                }
-                            }
-                            if let Some(name) = binding {
-                                self.bind_pattern_name(
-                                    name,
-                                    Type::Bytes,
-                                    body_span,
-                                    seen_bindings,
-                                    arm_scope,
-                                );
-                            }
+                        Some(ConstValue::Bool(_)) => {
+                            self.require(&Type::Bool, scrutinee_ty, name.span);
                         }
-                        BytePatternKind::RestBytes { binding } => {
-                            if let Some(name) = binding {
-                                self.bind_pattern_name(
-                                    name,
-                                    Type::Bytes,
-                                    body_span,
-                                    seen_bindings,
-                                    arm_scope,
-                                );
-                            }
+                        Some(ConstValue::Float(_)) => {
+                            self.error(
+                                "T005",
+                                "float constants are not supported in match patterns; use a guard",
+                                name.span,
+                            );
                         }
+                        None => {}
                     }
+                } else {
+                    self.error(
+                        "T006",
+                        format!("unknown const '{}' in pattern", name.text),
+                        name.span,
+                    );
                 }
             }
             MatchPattern::Binding(name) => {
@@ -284,6 +272,42 @@ impl Checker {
             }
             MatchPattern::Integer(_, pat_span) => {
                 self.require(&Type::Int, scrutinee_ty, *pat_span);
+            }
+            MatchPattern::IntRange {
+                start,
+                end,
+                inclusive,
+                span: pat_span,
+            } => {
+                self.check_int_range_pattern(start, end, *inclusive, *pat_span, scrutinee_ty);
+            }
+            MatchPattern::Tuple {
+                elements,
+                span: pat_span,
+            } => {
+                self.check_tuple_pattern(
+                    elements,
+                    *pat_span,
+                    scrutinee_ty,
+                    body_span,
+                    seen_bindings,
+                    arm_scope,
+                );
+            }
+            MatchPattern::Struct {
+                name,
+                fields,
+                span: pat_span,
+            } => {
+                self.check_struct_pattern(
+                    name,
+                    fields,
+                    *pat_span,
+                    scrutinee_ty,
+                    body_span,
+                    seen_bindings,
+                    arm_scope,
+                );
             }
             MatchPattern::Boolean(_, pat_span) => {
                 self.require(&Type::Bool, scrutinee_ty, *pat_span);

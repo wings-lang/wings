@@ -13,12 +13,12 @@ actor ScalarCompletions {
     count
   }
 
-  on compute_bool(value: bool, fail: bool) -> bool {
+  pub on compute_bool(value: bool, fail: bool) -> bool {
     count = count + 1
     if fail { 1 / 0 == 0 } else { value }
   }
 
-  on compute_unit(fail: bool) -> () {
+  pub on compute_unit(fail: bool) -> () {
     count = count + 1
     let checked = 1 / if fail { 0 } else { 1 }
     ()

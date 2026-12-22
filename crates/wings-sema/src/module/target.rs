@@ -8,7 +8,7 @@ use crate::project::Target;
 
 impl LoaderState<'_> {
     pub(super) fn analyze_target(&mut self, entry: &Path) -> Option<Analysis> {
-        if !self.diagnostics.is_empty() {
+        if self.diagnostics.iter().any(|d| d.diagnostic.is_error()) {
             return None;
         }
         let target = self
@@ -60,6 +60,7 @@ impl LoaderState<'_> {
         analysis.actor_exports.sort();
         if matches!(target, Some(Target::App(_))) {
             analysis.http_route.clone_from(&self.project.http_route);
+            analysis.rpc.clone_from(&self.project.rpc);
         }
         Some(analysis)
     }

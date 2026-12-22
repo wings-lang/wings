@@ -547,6 +547,7 @@ fn wrap_handler(function: Function, state_ty: ValueType, reply_ty: ValueType) ->
             reply: init_reply,
         },
         handlers: vec![Handler {
+            public: true,
             name: "Run".into(),
             kind: HandlerKind::Request,
             parameters: vec![("arg".into(), ValueType::Int)],

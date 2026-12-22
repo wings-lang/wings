@@ -69,10 +69,10 @@ Use [wings-examples](https://github.com/wings-lang/wings-examples) to try [Wings
 cargo run -p wings-compiler -- build-app examples/session-service.wings -o target/session-bundle
 
 # Start a multi-worker HTTP server (POST /<handler> and GET /healthz)
-cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --http 127.0.0.1:8080 --rpc boot,dispatch,status
 
 # Or start a TCP JSON Lines server
-cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000
+cargo run -p wings-runtime -- serve --trusted target/session-bundle --workers 2 --tcp 127.0.0.1:9000 --rpc boot,dispatch,status
 ```
 
 HTTP and TCP listeners default to `--max-connections 65536 --idle-timeout-secs 300`. The [connection limit](docs/applications/limits.md) is shared across reactors and separate from the in-flight request table.
@@ -90,12 +90,12 @@ Build the compiler and matching runtime archive once from the source tree. Choos
 ```sh
 cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example wings_runtime
 target/release/wings build-exe examples/counter.wings -o target/counter
-./target/counter < examples/counter.messages.jsonl
+./target/counter --rpc inc,get,add,reset < examples/counter.messages.jsonl
 ```
 
 Deploy just `target/counter` to a compatible host. It includes the runtime, reads JSON Lines by default and accepts `--tcp` or `--http`. See [standalone builds](docs/applications/build.md) for multi-actor projects and platform requirements.
 
-For short HTTP handlers, try `target/counter --http 127.0.0.1:8080 --http-mode local`. Each worker polls its own sockets and runs actors. This mode starts one worker unless you set `--workers`. [Split execution](docs/applications/serve.md) remains the default.
+For short HTTP handlers, try `target/counter --http 127.0.0.1:8080 --http-mode local --rpc inc,get`. Each worker polls its own sockets and runs actors. This mode starts one worker unless you set `--workers`. [Split execution](docs/applications/serve.md) remains the default.
 
 ### 4. Development & Verification Commands
 

@@ -46,7 +46,12 @@ impl Checker {
         let mut ok = true;
         if !matches!(
             key,
-            Type::Int | Type::String | Type::Pid | Type::ActorPid(_) | Type::Unknown
+            Type::Int
+                | Type::String
+                | Type::Opaque(_, _)
+                | Type::Pid
+                | Type::ActorPid(_)
+                | Type::Unknown
         ) {
             self.error(
                 "T002",

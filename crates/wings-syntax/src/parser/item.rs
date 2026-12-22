@@ -29,8 +29,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    pub(super) fn type_alias_decl(&mut self) -> TypeAliasDecl {
-        let start = self.bump().start; // 'type'
+    pub(super) fn type_alias_decl(&mut self, opaque_start: Option<usize>) -> TypeAliasDecl {
+        let type_start = self.bump().start; // 'type'
+        let start = opaque_start.unwrap_or(type_start);
         let name = self.name();
         self.expect(TokenKind::Equal, "expected '=' in type alias declaration");
         let target = self.parse_type();
@@ -38,6 +39,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         self.separator();
         TypeAliasDecl {
             is_pub: false,
+            is_opaque: opaque_start.is_some(),
             name,
             target,
             span: Span::new(start, end),
@@ -125,7 +127,18 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 TokenKind::Struct => structs.push(self.struct_decl()),
                 TokenKind::Enum => enums.push(self.enum_decl()),
                 TokenKind::State => states.push(self.state()),
-                TokenKind::On => handlers.push(self.handler()),
+                TokenKind::Pub => {
+                    let pub_span = self.bump();
+                    if self.at(TokenKind::On) {
+                        handlers.push(self.handler(true, Some(pub_span)));
+                    } else {
+                        self.error_at(
+                            "'pub' inside an actor is only allowed on 'on' handlers",
+                            pub_span,
+                        );
+                    }
+                }
+                TokenKind::On => handlers.push(self.handler(false, None)),
                 TokenKind::Fn => {
                     let function = self.function();
                     if functions.len() == 64 {
@@ -325,97 +338,6 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         base
     }
 
-    pub(super) fn enum_decl(&mut self) -> EnumDecl {
-        let start = self.bump().start;
-        let name = self.name();
-        self.template_parameters();
-        self.expect(TokenKind::LeftBrace, "expected '{' after enum name");
-        let mut variants = Vec::new();
-        while !self.at(TokenKind::RightBrace) && !self.boundary() {
-            if self.at(TokenKind::Comma) || self.at(TokenKind::Semicolon) {
-                self.bump();
-                continue;
-            }
-            let previous = self.cursor;
-            let var_name = self.name();
-            let var_start = var_name.span.start;
-            let (fields, var_end) = if self.at(TokenKind::LeftParen) && !self.line_break() {
-                self.bump();
-                if self.at(TokenKind::RightParen) {
-                    let end = self.bump().end;
-                    (EnumVariantFields::Tuple(Vec::new()), end)
-                } else if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Colon) {
-                    let mut named = Vec::new();
-                    while !self.at(TokenKind::RightParen) && !self.boundary() {
-                        let prev_f = self.cursor;
-                        let field_name = self.name();
-                        self.expect(TokenKind::Colon, "expected ':' after variant field name");
-                        let ty = self.parse_type();
-                        named.push(Parameter {
-                            default: None,
-                            name: field_name,
-                            ty,
-                        });
-                        if self.at(TokenKind::Comma)
-                            || (!self.at(TokenKind::RightParen) && self.cursor == prev_f)
-                        {
-                            self.bump();
-                        } else if !self.at(TokenKind::RightParen) {
-                            self.error("expected ',' or ')' after variant field");
-                            break;
-                        }
-                    }
-                    let end = self
-                        .expect(TokenKind::RightParen, "expected ')' after variant fields")
-                        .end;
-                    (EnumVariantFields::Named(named), end)
-                } else {
-                    let mut tuple = Vec::new();
-                    while !self.at(TokenKind::RightParen) && !self.boundary() {
-                        let prev_f = self.cursor;
-                        tuple.push(self.parse_type());
-                        if self.at(TokenKind::Comma)
-                            || (!self.at(TokenKind::RightParen) && self.cursor == prev_f)
-                        {
-                            self.bump();
-                        } else if !self.at(TokenKind::RightParen) {
-                            self.error("expected ',' or ')' after variant type");
-                            break;
-                        }
-                    }
-                    let end = self
-                        .expect(TokenKind::RightParen, "expected ')' after variant fields")
-                        .end;
-                    (EnumVariantFields::Tuple(tuple), end)
-                }
-            } else {
-                (EnumVariantFields::Unit, var_name.span.end)
-            };
-            variants.push(EnumVariant {
-                name: var_name,
-                fields,
-                span: Span::new(var_start, var_end),
-            });
-            if self.at(TokenKind::Comma) {
-                self.bump();
-            } else if !self.at(TokenKind::RightBrace) && !self.line_break() {
-                self.error("expected ',' or newline after enum variant");
-                if self.cursor == previous {
-                    self.bump();
-                }
-            }
-        }
-        let end = self
-            .expect(TokenKind::RightBrace, "expected '}' after enum body")
-            .end;
-        EnumDecl {
-            is_pub: false,
-            name,
-            variants,
-            span: Span::new(start, end),
-        }
-    }
-
     pub(super) fn struct_decl(&mut self) -> StructDecl {
         let start = self.bump().start;
         let name = self.name();
@@ -478,13 +400,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 return self.block();
             }
             let value = self.expression(0, false, true);
-            if !self.line_break()
-                && (self.at(TokenKind::Equal)
-                    || Self::compound_assign_op(self.current().kind).is_some())
-            {
+            if !self.line_break() && Self::is_assign_op(self.current().kind) {
                 let stmt = self.finish_assign(value);
                 let end = match &stmt {
-                    Statement::Assign { value, .. } => value.span.end.max(arrow.end),
+                    Statement::Assign { value, .. } | Statement::MapAssign { value, .. } => {
+                        value.span.end.max(arrow.end)
+                    }
                     _ => arrow.end,
                 };
                 self.separator();
@@ -507,8 +428,9 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    fn handler(&mut self) -> Handler {
-        let start = self.bump().start;
+    fn handler(&mut self, is_pub: bool, pub_span: Option<Span>) -> Handler {
+        let on_span = self.bump();
+        let start = pub_span.map_or(on_span.start, |span| span.start);
         let modifier = if self.at(TokenKind::Identifier) && self.next_is(TokenKind::Identifier) {
             match &self.text[self.current().span.start..self.current().span.end] {
                 crate::REPLY_MODIFIER => {
@@ -524,6 +446,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         } else {
             None
         };
+        if is_pub && matches!(modifier, Some(HandlerKind::Reply | HandlerKind::Down)) {
+            self.error_at(
+                "'pub' is not allowed on 'on reply' or 'on down' handlers",
+                pub_span.unwrap_or(on_span),
+            );
+        }
         let name = self.name();
         let parameters = self.parameter_list();
         let reply_type = if self.at(TokenKind::Arrow) {
@@ -540,32 +468,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let body = self.typed_body(reply_type.as_ref());
         let span = Span::new(start, body.span.end);
         Handler {
+            is_pub: is_pub && !matches!(kind, HandlerKind::Reply | HandlerKind::Down),
             kind,
             name,
             parameters,
             reply_type,
             body,
             span,
-        }
-    }
-
-    pub(super) fn test_case(&mut self) -> crate::ast::TestCase {
-        self.bump();
-        let span = self.expect(TokenKind::String, "expected a quoted test name");
-        let text = crate::string::decode(&self.text[span.start..span.end]).unwrap_or_default();
-        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
-            self.error_at(
-                "expected a nonempty single-line test name of up to 256 bytes",
-                span,
-            );
-        }
-        let outer = std::mem::take(&mut self.lifted);
-        let body = self.block();
-        let functions = std::mem::replace(&mut self.lifted, outer).functions;
-        crate::ast::TestCase {
-            name: Name { text, span },
-            body,
-            functions,
         }
     }
 

@@ -15,6 +15,7 @@ use wings_syntax::ast::{
 mod assigned;
 mod builtin_enums;
 mod byte_frame;
+mod byte_frame_ops;
 mod coalesce;
 mod collections;
 mod conditions;
@@ -27,6 +28,7 @@ mod fusion;
 mod indexed;
 mod list;
 mod map;
+mod match_expand;
 mod match_ops;
 mod method;
 mod propagate;
@@ -52,7 +54,7 @@ use assigned::{collect_assigned_arm, collect_assigned_block, collect_assigned_ex
 use schema::{EnumLayout, build_external_actors, collect_actor_types, sema_type_to_value_type_mut};
 
 pub fn lower(analysis: &Analysis) -> Result<Program, String> {
-    if !analysis.diagnostics.is_empty() {
+    if analysis.diagnostics.iter().any(|d| d.is_error()) {
         return Err("lowering requires a diagnostic-free analysis".into());
     }
     if analysis.parsed.program.actors.len() != 1 || !analysis.parsed.program.supervisors.is_empty()
@@ -178,6 +180,7 @@ fn lower_actor(
             list_elem_types: Some(&analysis.list_elem_types),
             map_types: Some(&analysis.map_types),
             const_values: Some(&analysis.const_values),
+            opaque_types: Some(&analysis.opaque_types),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             enums: Some(&enums),
@@ -247,6 +250,7 @@ fn lower_actor(
         list_elem_types: Some(&analysis.list_elem_types),
         map_types: Some(&analysis.map_types),
         const_values: Some(&analysis.const_values),
+        opaque_types: Some(&analysis.opaque_types),
         reply_inner_types: Some(&analysis.reply_inner_types),
         reply_expr_types: Some(&analysis.reply_expr_types),
         enums: Some(&enums),
@@ -339,6 +343,7 @@ fn lower_actor(
             list_elem_types: Some(&analysis.list_elem_types),
             map_types: Some(&analysis.map_types),
             const_values: Some(&analysis.const_values),
+            opaque_types: Some(&analysis.opaque_types),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
             functions: functions.clone(),
@@ -439,6 +444,7 @@ fn lower_actor(
 
         handlers.push(Handler {
             name: handler.name.text.clone(),
+            public: signature.is_pub,
             kind: schema::abi_handler_kind(signature.kind),
             parameters,
             source_parameters: (expanded && signature.kind != wings_sema::HandlerKind::Reply)
@@ -505,6 +511,7 @@ struct Lowerer<'program> {
     list_elem_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     map_types: Option<&'program MapTypeTable>,
     const_values: Option<&'program HashMap<String, wings_sema::ConstValue>>,
+    opaque_types: Option<&'program std::collections::HashSet<String>>,
     reply_inner_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     reply_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     records: Vec<wings_abi::RecordSchema>,
@@ -533,39 +540,6 @@ impl Lowerer<'_> {
         let id = self.temp_counter;
         self.temp_counter += 1;
         format!("${prefix}_{id}")
-    }
-
-    fn message_parameter(
-        &mut self,
-        ty: ValueType,
-        name: &str,
-        expanded: bool,
-        parameters: &mut Vec<(String, ValueType)>,
-        nodes: &mut usize,
-    ) -> Result<Register, String> {
-        *nodes += 1;
-        if *nodes > 64 {
-            return Err("message struct expansion exceeds 64 total nodes".into());
-        }
-        if let ValueType::RecordRef(schema) = ty {
-            let fields = self.records[usize::from(schema)].fields.clone();
-            let mut arguments = Vec::new();
-            for (field, ty) in fields {
-                arguments.push(self.message_parameter(ty, &field, expanded, parameters, nodes)?);
-            }
-            self.push(ty, Operation::RecordNew { schema, arguments })
-        } else {
-            let index = parameters.len();
-            parameters.push((
-                if expanded {
-                    format!("field_{index}")
-                } else {
-                    name.into()
-                },
-                ty,
-            ));
-            self.push(ty, Operation::Argument(index))
-        }
     }
 
     fn push(&mut self, ty: ValueType, operation: Operation) -> Result<Register, String> {

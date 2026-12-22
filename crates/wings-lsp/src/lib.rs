@@ -211,7 +211,8 @@ impl Server {
                                         document.analysis.type_detail(symbol)
                                     )
                                 })
-                            });
+                            })
+                            .or_else(|| hover_error_operator(document.source.text(), offset));
                         detail.map_or(Value::Null, |value| {
                             json!({
                                 "contents": { "kind": "plaintext", "value": value }
@@ -459,6 +460,35 @@ fn response(id: &Value, result: Value) -> Value {
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+fn hover_error_operator(text: &str, offset: usize) -> Option<String> {
+    use wings_syntax::TokenKind;
+    let (tokens, _) = wings_syntax::lex(text);
+    let non_trivia: Vec<_> = tokens.iter().filter(|tok| !tok.kind.is_trivia()).collect();
+    let idx = non_trivia
+        .iter()
+        .position(|tok| tok.span.contains(offset))?;
+    let tok = non_trivia[idx];
+    match tok.kind {
+        TokenKind::Question => {
+            let next_is_dot = non_trivia
+                .get(idx + 1)
+                .is_some_and(|next| next.kind == TokenKind::Dot);
+            if next_is_dot {
+                return None;
+            }
+            Some(
+                "? (error propagation): unwraps T? or Result<T, E>; on null/Err it returns normally and commits candidate actor state (unlike fail(), which faults and rolls back state). Already-dispatched effects remain."
+                    .to_string(),
+            )
+        }
+        TokenKind::Identifier if &text[tok.span.start..tok.span.end] == "fail" => Some(
+            "fail([str]) -> !: raises a managed actor fault and rolls back uncommitted candidate state (unlike ?, which returns normally and commits state). Already-dispatched effects are not undone."
+                .to_string(),
+        ),
+        _ => None,
+    }
 }
 
 fn expects_reply_modifier(prefix: &str) -> bool {

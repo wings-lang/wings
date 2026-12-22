@@ -432,7 +432,7 @@ fn check_accepts_nullable_pid_state_and_messaging_matrix() {
       fn twice(v: int) -> int => v + v
       fn is_even(v: int) -> bool => if v == 0 { true } else { !is_even(v - 1) }
 
-      on add(v: int) { count += v }
+      pub on add(v: int) { count += v }
       on reply done(id: req, res: Reply<int>) {
         match res {
           Reply::Ok(value) => { count += value }
@@ -456,7 +456,7 @@ fn check_accepts_nullable_pid_state_and_messaging_matrix() {
         count
       }
 
-      on twice_it(v: int) -> int { twice(v) }
+      pub on twice_it(v: int) -> int { twice(v) }
       on down on_down(dead: pid, reason: ExitReason) {
         count = match reason {
           ExitReason::Normal => 0,

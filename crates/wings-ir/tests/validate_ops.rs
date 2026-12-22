@@ -37,6 +37,7 @@ fn valid_program() -> Program {
             reply: 1,
         },
         handlers: vec![Handler {
+            public: true,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],
@@ -448,6 +449,7 @@ fn hostcall_validates_timeout_argument_shape_and_result_type() {
 fn async_hostcall_validates_shape_and_returns_request_id() {
     let mut program = valid_program();
     program.handlers.push(Handler {
+        public: false,
         name: "IoDone".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![

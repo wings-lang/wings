@@ -45,7 +45,7 @@ fn send_to_self_uses_send_self_while_send_to_pid_uses_send() {
         r#"
         actor P {
             state n = 0
-            on add(v: int) { n += v }
+            pub on add(v: int) { n += v }
             on t {
                 self.tell(add(1))
                 let child = spawn P()
@@ -107,7 +107,7 @@ fn send_after_to_spawned_pid_lowers_to_send_after() {
         r#"
         actor P {
             state n = 0
-            on tick(v: int) { n += v }
+            pub on tick(v: int) { n += v }
             on t {
                 let child = spawn P()
                 child.send_after(50, tick(9))
@@ -132,7 +132,7 @@ fn ask_lowers_to_request_with_linked_completion_callback() {
         r#"
         actor P {
             state n = 0
-            on compute(v: int) -> int { v * 2 }
+            pub on compute(v: int) -> int { v * 2 }
             on reply done(id: req, res: Reply<int>) {
                 match res {
                     Reply::Ok(value) => { n = value }

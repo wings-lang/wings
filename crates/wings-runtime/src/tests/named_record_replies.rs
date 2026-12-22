@@ -208,6 +208,7 @@ fn named_reply_rejects_invalid_handles_and_other_layouts_before_state_commit() {
                 fields: vec![],
             }];
             data.manifest.handlers = vec![Handler {
+                public: true,
                 name: "Get".into(),
                 kind: wings_abi::HandlerKind::Request,
                 parameters: vec![],

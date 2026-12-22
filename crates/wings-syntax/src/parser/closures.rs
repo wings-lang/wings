@@ -224,6 +224,7 @@ impl Parser<'_, '_> {
         self.result = saved_result;
         let span = matched.span;
         self.lifted.handlers.push(Handler {
+            is_pub: false,
             kind: HandlerKind::Reply,
             name: name.clone(),
             parameters: vec![request, result],
@@ -269,6 +270,7 @@ impl Parser<'_, '_> {
         let body = self.typed_body(None);
         let span = Span::new(opening.start, body.span.end);
         self.lifted.handlers.push(Handler {
+            is_pub: false,
             kind: HandlerKind::Reply,
             name: name.clone(),
             parameters,

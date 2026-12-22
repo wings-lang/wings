@@ -1,5 +1,6 @@
 mod closures;
 mod comprehension;
+mod enum_decl;
 mod expr;
 pub(crate) mod generics;
 mod item;
@@ -15,13 +16,25 @@ mod tuple;
 
 use crate::ast::{
     Actor, AssignTarget, BinaryOperator, Block, ConstDecl, EnumDecl, EnumPatternArgs, EnumVariant,
-    EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, InterpolatedPart, MatchArm,
-    MatchPattern, Name, Parameter, Program, State, Statement, StructDecl, Supervisor,
-    SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
+    EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, IntPatternBound,
+    InterpolatedPart, MatchArm, MatchPattern, Name, Parameter, Program, State, Statement,
+    StructDecl, Supervisor, SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
 };
 use crate::string::RawSegment;
 use crate::{Token, TokenKind};
 use wings_source::{Diagnostic, MAX_DIAGNOSTICS, Span};
+
+pub(super) fn is_upper_snake_case(text: &str) -> bool {
+    let mut has_upper = false;
+    for byte in text.bytes() {
+        if byte.is_ascii_uppercase() {
+            has_upper = true;
+        } else if !(byte.is_ascii_digit() || byte == b'_') {
+            return false;
+        }
+    }
+    has_upper
+}
 
 fn new_parser<'source, 'tokens>(
     text: &'source str,
@@ -108,8 +121,17 @@ pub fn parse(
                 decl.is_pub = true;
                 decl.span = Span::new(pub_start, decl.span.end);
                 program.consts.push(decl);
+            } else if parser.at(TokenKind::Identifier)
+                && parser.current_text() == "opaque"
+                && parser.next_is(TokenKind::Type)
+            {
+                let opaque_start = parser.bump().start;
+                let mut decl = parser.type_alias_decl(Some(opaque_start));
+                decl.is_pub = true;
+                decl.span = Span::new(pub_start, decl.span.end);
+                program.type_aliases.push(decl);
             } else if parser.at(TokenKind::Type) {
-                let mut decl = parser.type_alias_decl();
+                let mut decl = parser.type_alias_decl(None);
                 decl.is_pub = true;
                 decl.span = Span::new(pub_start, decl.span.end);
                 program.type_aliases.push(decl);
@@ -129,8 +151,16 @@ pub fn parse(
             program.supervisors.push(parser.supervisor());
         } else if parser.at(TokenKind::Const) {
             program.consts.push(parser.const_decl());
+        } else if parser.at(TokenKind::Identifier)
+            && parser.current_text() == "opaque"
+            && parser.next_is(TokenKind::Type)
+        {
+            let opaque_start = parser.bump().start;
+            program
+                .type_aliases
+                .push(parser.type_alias_decl(Some(opaque_start)));
         } else if parser.at(TokenKind::Type) {
-            program.type_aliases.push(parser.type_alias_decl());
+            program.type_aliases.push(parser.type_alias_decl(None));
         } else if parser.at(TokenKind::Struct) {
             program.structs.push(parser.struct_decl());
         } else if parser.at(TokenKind::Enum) {
@@ -326,6 +356,26 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 return;
             }
             self.bump();
+        }
+    }
+
+    pub(super) fn test_case(&mut self) -> crate::ast::TestCase {
+        self.bump();
+        let span = self.expect(TokenKind::String, "expected a quoted test name");
+        let text = crate::string::decode(&self.text[span.start..span.end]).unwrap_or_default();
+        if text.trim().is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+            self.error_at(
+                "expected a nonempty single-line test name of up to 256 bytes",
+                span,
+            );
+        }
+        let outer = std::mem::take(&mut self.lifted);
+        let body = self.block();
+        let functions = std::mem::replace(&mut self.lifted, outer).functions;
+        crate::ast::TestCase {
+            name: Name { text, span },
+            body,
+            functions,
         }
     }
 }

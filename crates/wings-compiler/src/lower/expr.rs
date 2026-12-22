@@ -106,6 +106,12 @@ impl Lowerer<'_> {
                 }
                 Ok(acc)
             }
+            ExprKind::ListComprehension {
+                binding,
+                list,
+                conditions,
+                body,
+            } => self.lower_list_comprehension(binding, list, conditions, body, expression.span),
             ExprKind::StructInit { name, base, fields } => {
                 let schema = self
                     .records
@@ -254,6 +260,11 @@ impl Lowerer<'_> {
                 self.lower_enum_variant(&namespace.text, &method.text, slot_values)
             }
             ExprKind::Closure { .. } => Err("escaping inline closure".into()),
+            ExprKind::Slice {
+                receiver,
+                start,
+                end,
+            } => self.lower_slice(receiver, start.as_deref(), end.as_deref()),
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -265,6 +276,12 @@ impl Lowerer<'_> {
             | ExprKind::Ask { .. }
             | ExprKind::HostcallAsync { .. } => self.lower_effect_expr(expression),
             ExprKind::Call { callee, arguments } => {
+                if self
+                    .opaque_types
+                    .is_some_and(|set| set.contains(&callee.text))
+                {
+                    return self.expression(&arguments[0]);
+                }
                 if let Some(schema) = self
                     .records
                     .iter()

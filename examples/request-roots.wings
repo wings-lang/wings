@@ -10,7 +10,7 @@ actor RequestRoots {
     gc();
     (old.value + count.value) / if fail { 0 } else { 1 }
   }
-  on compute(value: int) -> int { count = Boxed(value); count.value }
+  pub on compute(value: int) -> int { count = Boxed(value); count.value }
   on reply completed(id: req, res: Reply<int>) {
     count = Boxed(match res {
       Reply::Ok(value) => value,

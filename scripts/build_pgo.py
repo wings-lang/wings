@@ -78,9 +78,9 @@ def write_workload_source(parent):
     source.write_text(r'''
 actor Workload {
   state pending = false
-  on echo(value: int) -> int { value }
+  pub on echo(value: int) -> int { value }
 
-  on churn(rounds: int) -> int {
+  pub on churn(rounds: int) -> int {
     var acc = 0
     var i = 0
     while i < rounds {
@@ -91,7 +91,7 @@ actor Workload {
     acc
   }
 
-  on ask_self(rounds: int) -> int {
+  pub on ask_self(rounds: int) -> int {
     var i = 0
     while i < rounds {
       self.ask(echo(i), timeout: 1000ms, then: done)
@@ -100,11 +100,11 @@ actor Workload {
     i
   }
 
-  on timer_case {
+  pub on timer_case {
     self.send_after(20ms, fired)
   }
 
-  on tcp_case(endpoint: str) -> int {
+  pub on tcp_case(endpoint: str) -> int {
     if pending { return 0 }
     pending = true
     let address = endpoint.bytes()
@@ -134,7 +134,7 @@ def train(runtime, compiler, artifact_parent, seconds):
     # timers, actor invocation scheduling.
     deadline = time.monotonic() + max(4, seconds * 2 // 3)
     proc = subprocess.Popen(
-        [runtime, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp"],
+        [runtime, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp", "--rpc", "echo,churn,timer_case,ask_self"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     counter = 0
     while time.monotonic() < deadline:
@@ -155,7 +155,7 @@ def train(runtime, compiler, artifact_parent, seconds):
                    capture_output=True)
     server = subprocess.Popen(
         [runtime, "serve", "--trusted", probe, "--workers", "2",
-         "--http", "127.0.0.1:0", "--http-route", "lookup:Probe:bump,read"],
+         "--http", "127.0.0.1:0", "--http-route", "lookup:Probe:bump,read", "--rpc", "occupy,next"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     port = None
     for line in server.stdout:
@@ -210,7 +210,7 @@ def train(runtime, compiler, artifact_parent, seconds):
         except OSError:
             time.sleep(0.1)
     io_proc = subprocess.Popen(
-        [runtime, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp"],
+        [runtime, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp", "--rpc", "tcp_case,churn"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     end = time.monotonic() + max(3, seconds // 3)
     endpoint = f"127.0.0.1:{STUB_PORT}"

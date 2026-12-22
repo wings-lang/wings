@@ -209,6 +209,7 @@ fn managed_call_paths_bound_aggregate_roots_and_total_ir_before_codegen() {
 fn self_send_validates_target_kind_arguments_and_initializer_boundary() {
     let mut program = valid_program();
     program.handlers.push(Handler {
+        public: true,
         name: "Notify".into(),
         kind: wings_abi::HandlerKind::Message,
         parameters: vec![("value".into(), ValueType::Int)],
@@ -349,6 +350,7 @@ fn cross_process_send_requires_local_pid_and_matching_static_one_way_protocol() 
 fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     let mut program = valid_program();
     program.handlers.push(Handler {
+        public: false,
         name: "Done".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![

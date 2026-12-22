@@ -94,7 +94,7 @@ def prepare(directory):
     aot.command(["erlc", "-o", directory, SOURCES / "counter.erl"])
     commands = {
         "Wings": ([RELEASE / "wings-runtime", "serve", "--trusted", artifact, "--http", "127.0.0.1:0",
-                   "--http-mode", "local", "--workers", "1"],
+                   "--http-mode", "local", "--rpc", "inc", "--workers", "1"],
                   [RELEASE / "examples/scheduler_sparse", "--trusted", artifact, "100000"]),
     }
     for name, program in {

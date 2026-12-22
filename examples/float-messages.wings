@@ -6,23 +6,23 @@ struct Reading {
 actor Accumulator {
   state total: float = 0.0
 
-  on push(r: Reading) {
+  pub on push(r: Reading) {
     total = total + r.value * r.weight
   }
 
-  on weights(ws: [float]) {
+  pub on weights(ws: [float]) {
     for w in ws {
       total = total + w
     }
   }
 
-  on read -> float => total
+  pub on read -> float => total
 }
 
 actor Main {
   state result: float = 0.0
 
-  on dispatch -> int {
+  pub on dispatch -> int {
     let acc: pid<Accumulator> = spawn Accumulator()
     acc.tell(push(Reading { value: 1.5, weight: 2.0 }))
     acc.tell(weights([0.5, 0.25]))
@@ -37,5 +37,5 @@ actor Main {
     }
   }
 
-  on total -> float => result
+  pub on total -> float => result
 }

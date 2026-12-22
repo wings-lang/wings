@@ -26,6 +26,8 @@ pub const DIRECT_META_SYMBOL: &str = "wings_scalar_direct_meta";
 pub struct BundleManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_route: Option<HttpTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc: Option<Vec<usize>>,
     pub format: u32,
     pub abi: u32,
     pub target: String,
@@ -89,6 +91,20 @@ impl BundleManifest {
         {
             return Err("bundle entry must be exported under its own name".into());
         }
+        if let Some(rpc) = &self.rpc {
+            let mut seen_rpc = HashSet::new();
+            for &index in rpc {
+                let handler = entry
+                    .handlers
+                    .get(index)
+                    .ok_or("invalid bundle rpc handler index")?;
+                if !seen_rpc.insert(index) || handler.is_system() || !handler.public {
+                    return Err(
+                        "bundle rpc list requires distinct public non-system entry handlers".into(),
+                    );
+                }
+            }
+        }
         if let Some(route) = &self.http_route {
             route.validate(self, entry)?;
         }
@@ -134,6 +150,8 @@ impl BundleManifest {
 #[serde(deny_unknown_fields)]
 pub struct Handler {
     pub name: String,
+    #[serde(default)]
+    pub public: bool,
     #[serde(default = "default_handler_kind")]
     pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
@@ -413,6 +431,9 @@ impl Manifest {
                     return Err("invalid or duplicate parameter name".into());
                 }
             }
+            if handler.is_system() && handler.public {
+                return Err("system handlers cannot be public".into());
+            }
             match handler.kind {
                 HandlerKind::Message => {
                     if handler.reply.is_some()
@@ -662,6 +683,7 @@ mod tests {
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {
             let bundle = BundleManifest {
                 http_route: None,
+                rpc: None,
                 format: BUNDLE_FORMAT_VERSION,
                 abi: wings_abi::SCALAR_ABI_VERSION,
                 target: target.clone(),
@@ -678,6 +700,7 @@ mod tests {
             .collect();
         let invalid_bundle = BundleManifest {
             http_route: None,
+            rpc: None,
             format: BUNDLE_FORMAT_VERSION,
             abi: wings_abi::SCALAR_ABI_VERSION,
             target: target.clone(),

@@ -77,6 +77,7 @@ impl<'app> HttpRoute<'app> {
         let lookup = entry.handler(lookup)?;
         let schema = lookup.schema();
         if schema.is_system()
+            || !schema.public
             || schema.reply != Some(ValueType::Pid)
             || !matches!(schema.parameters.as_slice(), [(_, ValueType::Int)])
             || schema
@@ -107,7 +108,10 @@ impl<'app> HttpRoute<'app> {
         for action in actions.split(',') {
             let handler = target.handler(action)?;
             let schema = handler.schema();
-            if schema.is_system() || matches!(schema.reply, None | Some(ValueType::Pid)) {
+            if schema.is_system()
+                || !schema.public
+                || matches!(schema.reply, None | Some(ValueType::Pid))
+            {
                 return Err(format!(
                     "--http-route requires a public RPC reply from {action}"
                 ));
@@ -216,6 +220,7 @@ impl PendingRoute {
             adapter,
             route.target,
             RpcTarget::Fixed(pid),
+            entry.allowlist,
             handle,
             max_steps,
             RpcMethod::Routed(handler, self.deadline),

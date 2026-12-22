@@ -14,6 +14,35 @@ pub struct HttpTable {
 }
 
 impl BundleManifest {
+    pub fn compile_rpc(&self, names: &[String]) -> Result<Vec<usize>, String> {
+        let entry = self
+            .actors
+            .iter()
+            .find(|actor| actor.process == self.entry)
+            .ok_or("missing rpc entry")?;
+        let mut indices = Vec::with_capacity(names.len());
+        let mut seen = HashSet::new();
+        for name in names {
+            let index = entry
+                .handlers
+                .iter()
+                .position(|handler| handler.name == *name)
+                .ok_or_else(|| format!("unknown rpc handler '{name}'"))?;
+            let handler = &entry.handlers[index];
+            if handler.is_system() || !handler.public {
+                return Err(format!(
+                    "rpc handler '{name}' must be declared 'pub on' on entry actor '{}'",
+                    entry.process
+                ));
+            }
+            if !seen.insert(index) {
+                return Err(format!("duplicate rpc handler '{name}'"));
+            }
+            indices.push(index);
+        }
+        Ok(indices)
+    }
+
     pub fn compile_route(&self, spec: &str) -> Result<HttpTable, String> {
         let mut parts = spec.split(':');
         let (Some(method), Some(alias), Some(names), None) =
@@ -31,6 +60,11 @@ impl BundleManifest {
             .iter()
             .position(|handler| handler.name == method)
             .ok_or_else(|| format!("unknown route lookup {method}"))?;
+        if entry.handlers[lookup].is_system() || !entry.handlers[lookup].public {
+            return Err(format!(
+                "http_route lookup '{method}' must be declared 'pub on'"
+            ));
+        }
         let (_, actor) = self
             .exports
             .iter()
@@ -44,11 +78,18 @@ impl BundleManifest {
         let actions = names
             .split(',')
             .map(|name| {
-                self.actors[target]
+                let index = self.actors[target]
                     .handlers
                     .iter()
                     .position(|handler| handler.name == name)
-                    .ok_or_else(|| format!("unknown route handler {name}"))
+                    .ok_or_else(|| format!("unknown route handler {name}"))?;
+                let handler = &self.actors[target].handlers[index];
+                if handler.is_system() || !handler.public {
+                    return Err(format!(
+                        "http_route handler '{name}' must be declared 'pub on'"
+                    ));
+                }
+                Ok(index)
             })
             .collect::<Result<_, _>>()?;
         Ok(HttpTable {
@@ -70,6 +111,7 @@ impl HttpTable {
             .get(self.target)
             .ok_or("invalid route target")?;
         if lookup.is_system()
+            || !lookup.public
             || lookup.reply != Some(ValueType::Pid)
             || !matches!(lookup.parameters.as_slice(), [(_, ValueType::Int)])
             || lookup
@@ -97,6 +139,7 @@ impl HttpTable {
             let handler = target.handlers.get(index).ok_or("invalid route handler")?;
             if !seen.insert(index)
                 || handler.is_system()
+                || !handler.public
                 || matches!(handler.reply, None | Some(ValueType::Pid))
             {
                 return Err("http_route requires distinct public RPC replies".into());

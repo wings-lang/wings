@@ -24,14 +24,14 @@ Replace the counter in `service/src/main.wings` with:
 
 ```wings
 import "@math" { twice }
-actor Main { on calculate(value: int) -> int => twice(value) }
+actor Main { pub on calculate(value: int) -> int => twice(value) }
 ```
 
 From `service/`, check the application and send a message:
 
 ```sh
 wings check
-echo '{"message":"calculate","args":[21]}' | wings run
+echo '{"message":"calculate","args":[21]}' | wings run -- --rpc calculate
 ```
 
 Expect `{"reply":42}`. Libraries can be checked on their own, but need an application to run. See [Modules](../language/modules.md) for dependency rules.

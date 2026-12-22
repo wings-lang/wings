@@ -252,6 +252,7 @@ impl Checker {
                     parameters: Vec::new(),
                     reply: Some(Box::new(reply_ty)),
                     kind: HandlerKind::Request,
+                    is_pub: true,
                 },
                 sup.span,
                 &mut child_names,
@@ -360,12 +361,13 @@ impl Checker {
         let top_enum_schemas: Vec<crate::EnumSchema> = program
             .enums
             .iter()
-            .map(|decl| crate::EnumSchema {
-                name: decl.name.text.clone(),
-                variants: global_enums
-                    .get(&decl.name.text)
-                    .map(|entry| entry.variants.clone())
-                    .unwrap_or_default(),
+            .map(|decl| {
+                let entry = global_enums.get(&decl.name.text);
+                crate::EnumSchema {
+                    name: decl.name.text.clone(),
+                    repr: entry.and_then(|e| e.repr),
+                    variants: entry.map(|e| e.variants.clone()).unwrap_or_default(),
+                }
             })
             .collect();
         let mut schemas = Vec::with_capacity(program.supervisors.len());

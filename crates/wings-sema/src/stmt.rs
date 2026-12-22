@@ -354,6 +354,43 @@ impl Checker {
                     self.loop_depth -= 1;
                     self.require(&result, &Type::Unit, body.span);
                 }
+                Statement::MapAssign {
+                    target,
+                    key,
+                    value,
+                    span,
+                    ..
+                } => {
+                    let target_ty = self.check_assign_target(target, scope);
+                    let key_actual = self.expression(key, scope);
+                    let val_actual = self.expression(value, scope);
+                    match target_ty {
+                        Type::Map(key_ty, val_ty) => {
+                            self.require(&key_actual, &key_ty, key.span);
+                            self.require(&val_actual, &val_ty, value.span);
+                            if let Type::List(ref elem) = *val_ty {
+                                self.list_elem_types
+                                    .insert((self.source_id(), value.span), elem.as_ref().clone());
+                            }
+                            if let Type::Map(ref k, ref v) = *val_ty {
+                                self.map_types.insert(
+                                    (self.source_id(), value.span),
+                                    (k.as_ref().clone(), v.as_ref().clone()),
+                                );
+                            }
+                            self.map_types
+                                .insert((self.source_id(), *span), (*key_ty, *val_ty));
+                        }
+                        Type::Unknown => {}
+                        _ => {
+                            self.error(
+                                "T005",
+                                "subscript assignment requires a Map variable, state, or struct field",
+                                target.span,
+                            );
+                        }
+                    }
+                }
                 Statement::Assign {
                     target,
                     operator,
@@ -451,11 +488,21 @@ impl Checker {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
+                    let else_ty = self.block(else_branch, &mut scope.clone());
+                    if !matches!(else_ty, Type::Never | Type::Unknown) {
+                        self.error(
+                            "T005",
+                            "'let ... else' branch must diverge (return, break, continue, or fail)",
+                            else_branch.span,
+                        );
+                    }
                     let val_ty = self.expression(value, scope);
-                    if matches!(pattern.as_ref(), MatchPattern::Binding(_))
+                    if guards.is_empty()
+                        && matches!(pattern.as_ref(), MatchPattern::Binding(_))
                         && !matches!(
                             val_ty,
                             Type::Optional(_) | Type::Null | Type::Unknown | Type::Never
@@ -469,26 +516,41 @@ impl Checker {
                             value.span,
                         );
                     }
-                    let else_ty = self.block(else_branch, &mut scope.clone());
-                    if !matches!(else_ty, Type::Never | Type::Unknown) {
-                        self.error(
-                            "T005",
-                            "'let ... else' branch must diverge (return, break, continue, or fail)",
-                            else_branch.span,
-                        );
-                    }
                     let mut seen_bindings = HashSet::new();
+                    let binding_span = Span::new(else_branch.span.end, block.span.end);
                     self.check_pattern(
                         pattern,
                         &val_ty,
-                        Span::new(else_branch.span.end, block.span.end),
+                        binding_span,
                         true,
                         &mut seen_bindings,
                         scope,
                     );
+                    for (guard_pat, guard_expr) in guards {
+                        let guard_ty = self.expression(guard_expr, scope);
+                        let Some(guard_pat) = guard_pat else {
+                            self.require(&guard_ty, &Type::Bool, guard_expr.span);
+                            continue;
+                        };
+                        self.check_pattern(
+                            guard_pat,
+                            &guard_ty,
+                            binding_span,
+                            true,
+                            &mut seen_bindings,
+                            scope,
+                        );
+                    }
                 }
                 Statement::Expr(value) => {
                     let ty = self.expression(value, scope);
+                    if self.result_parts(&ty).is_some() {
+                        self.warn(
+                            "W002",
+                            "unused Result value; handle the error, propagate with '?', or ignore explicitly with 'let _ = ...'",
+                            value.span,
+                        );
+                    }
                     if ty == Type::Never {
                         diverged = true;
                     }

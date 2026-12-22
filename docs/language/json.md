@@ -27,7 +27,7 @@ An object literal accepts up to 16 distinct identifier keys. Values may be `json
 
 ## Typed fields
 
-`json::decode::<T>(text)` returns `Result<T, str>`. `json::encode(value)` returns a `json` document. The compiler generates the reads and writes for `int`, `float`, `bool`, `str`, structs, nullable values and lists. Each type may expand to 64 nodes, with up to seven nested lists. No runtime type registry is needed.
+`json::decode::<T>(text)` returns `Result<T, str>`. `json::encode(value)` returns a `json` document. The compiler generates the reads and writes for `int`, `float`, `bool`, `str`, structs, nullable values and lists (opaque types are rejected directly and inside nested structs so decoding cannot bypass module boundaries). Each type may expand to 64 nodes, with up to seven nested lists. No runtime type registry is needed.
 
 ```wings
 struct User { id: int, label: str? }

@@ -1,10 +1,10 @@
 actor Main {
   state count = 0
 
-  on inc(by: int) -> int {
+  pub on inc(by: int) -> int {
     count += by
     count
   }
 
-  on get -> int => count
+  pub on get -> int => count
 }

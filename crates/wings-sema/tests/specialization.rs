@@ -36,7 +36,7 @@ fn arguments_bind_once_to_concrete_function_parameters() {
 #[test]
 fn trailing_reply_patterns_are_exhaustive_and_use_the_target_signature() {
     let source = r#"
-actor Worker { on compute -> int => 42 }
+actor Worker { pub on compute -> int => 42 }
 actor Client {
   state result = 0
   on start(delta: int) {
@@ -268,7 +268,7 @@ fn inline_context_is_explicit_and_type_checked() {
         on double(value: int) -> int => value * 2
         on run(delta: int) {
             let plus = |value: int| capture(delta: int) -> int { value + delta }
-            let values = [for value in [1, 2, 3] if value > 1 => plus(value): int]
+            let values = [for value in [1, 2, 3] if value > 1 => plus(value)]
             for value in values { count += value }
             let request = self.ask(double(count), timeout: 1s, then: |id: req, delta: int, res: Reply<int>| {
                 count += delta
@@ -401,6 +401,70 @@ fn invalid_specializations_are_rejected() {
                 .any(|diag| diag.message.contains(message)),
             "{:?}",
             analysis.diagnostics
+        );
+    }
+}
+
+#[test]
+fn list_comprehension_infers_element_type_and_supports_binding_chains() {
+    let valid = analyze(
+        r#"
+struct User { name: str, score: int? }
+actor Comp {
+    on scores(users: [User]) -> [int] {
+        let passing = [for user in users if let score = user.score && score >= 60 => score]
+        let empty: [int] = [for x in [] => x]
+        let doubled = [for x in [1, 2, 3] if x > 1 => x * 2]
+        if !passing.is_empty() { passing } else if !empty.is_empty() { empty } else { doubled }
+    }
+}
+"#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+
+    for invalid in [
+        "actor P { on f(xs: [int]) -> [int] => [for x in xs => x: int] }",
+        "actor P { on f(xs: [int]) -> [int] => [for x in xs if x => x] }",
+        "actor P { on f(xs: [int]) -> [int] => [for x in xs if let y = x => y] }",
+        "actor P { on f -> [int] { let bad = [for x in [] => x]; bad } }",
+    ] {
+        assert!(
+            !analyze(invalid).diagnostics.is_empty(),
+            "expected error for `{invalid}`"
+        );
+    }
+}
+
+#[test]
+fn map_missing_key_assign_checks_lvalue_path_and_types() {
+    let valid = analyze(
+        r#"
+struct Cfg { counts: map<int, int> }
+actor Tracker {
+    state cfg: Cfg = Cfg { counts: #{} }
+    on touch(id: int) -> int {
+        cfg.counts[id] ??= 0
+        var local: map<str, int> = #{}
+        local["k"] ??= 1
+        local["k"] = 2
+        (cfg.counts[id] ?? 0) + (local["k"] ?? 0)
+    }
+}
+"#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+
+    for invalid in [
+        "actor P { on f() { var x: int? = null; x ??= 1 } }",
+        "actor P { on f() { let m: map<int, int> = #{}; m[1] ??= 0 } }",
+        "actor P { on f() { var xs: [int] = [1]; xs[0] ??= 2 } }",
+        "struct Cfg { counts: map<int, int> }\nactor P { on f() { let cfg = Cfg { counts: #{} }; cfg.counts[1] ??= 0 } }",
+        "actor P { on f() { var m: map<int, int> = #{}; m[\"bad\"] ??= 0 } }",
+        "actor P { on f() { var m: map<int, int> = #{}; m[1] ??= \"bad\" } }",
+    ] {
+        assert!(
+            !analyze(invalid).diagnostics.is_empty(),
+            "expected error for `{invalid}`"
         );
     }
 }

@@ -225,6 +225,22 @@ impl Pass<'_, '_> {
                     self.pattern(tail, ty, scope);
                 }
             }
+            MatchPattern::Tuple { elements, .. } => {
+                if let Some(TypeExpr {
+                    kind: TypeKind::Tuple(items),
+                    ..
+                }) = ty
+                {
+                    for (pat, item_ty) in elements.iter_mut().zip(items) {
+                        self.pattern(pat, Some(item_ty), scope);
+                    }
+                }
+            }
+            MatchPattern::Struct { fields, .. } => {
+                for (_, pat) in fields {
+                    self.pattern(pat, None, scope);
+                }
+            }
             _ => {}
         }
     }

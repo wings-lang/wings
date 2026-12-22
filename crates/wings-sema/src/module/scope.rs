@@ -256,7 +256,7 @@ fn valid_alias(kind: ExportKind, name: &str, original: &str) -> bool {
     match kind {
         ExportKind::Template(_) if crate::is_snake_case(original) => crate::is_snake_case(name),
         ExportKind::Function(_) => crate::is_snake_case(name),
-        ExportKind::Const(_) => true,
+        ExportKind::Const(_) => crate::is_upper_snake_case(name),
         _ => crate::is_pascal_case(name),
     }
 }

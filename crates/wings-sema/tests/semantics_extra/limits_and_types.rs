@@ -49,7 +49,7 @@ fn self_sends_from_bare_pids_target_the_current_actor() {
             let child = spawn P()
             child.tell(ping)
           }
-          on ping {}
+          pub on ping {}
         }
         "#,
     );
@@ -391,7 +391,7 @@ fn optional_types_if_let_coalesce_and_match_binding() {
         r#"
         struct User { name: str, age: int? }
 
-        actor Worker { on ping {} }
+        actor Worker { pub on ping {} }
 
         actor OptionalDemo {
           state worker: pid<Worker>? = null
@@ -451,7 +451,7 @@ fn typed_reply_and_exit_reason_exhaustive_matching() {
     checked(
         r#"
         actor Worker {
-          on work(x: int) -> str => f"v={x}"
+          pub on work(x: int) -> str => f"v={x}"
         }
 
         actor Supervisor {

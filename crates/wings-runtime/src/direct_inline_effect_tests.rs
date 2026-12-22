@@ -174,6 +174,7 @@ unsafe extern "C" fn spawn_self_args_entry(
 fn handler(name: &str, parameters: Vec<(&str, ValueType)>, reply: Option<ValueType>) -> Handler {
     Handler {
         name: name.into(),
+        public: true,
         kind: if reply.is_some() {
             HandlerKind::Request
         } else {

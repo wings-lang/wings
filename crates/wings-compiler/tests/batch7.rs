@@ -263,8 +263,8 @@ fn bitwise_precedence_nested_generics_and_bytes_ops_compile_to_aot() {
                 b
             }
 
-            on slice_concat(start: int, len: int) -> bytes {
-                let head = buf.slice(start, len)
+            on slice_concat(start: int, end: int) -> bytes {
+                let head = buf[start..end]
                 let tail = b"!"
                 head + tail
             }

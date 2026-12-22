@@ -19,7 +19,7 @@ impl BindingChain {
 }
 
 impl Parser<'_, '_> {
-    fn condition_pattern(&mut self) -> MatchPattern {
+    pub(super) fn condition_pattern(&mut self) -> MatchPattern {
         self.bump();
         let pattern = self.match_pattern();
         self.expect(
@@ -29,9 +29,7 @@ impl Parser<'_, '_> {
         pattern
     }
 
-    pub(super) fn binding_chain(&mut self) -> BindingChain {
-        let pattern = self.condition_pattern();
-        let value = self.expression_until(0, true, false, true);
+    pub(super) fn binding_guards(&mut self) -> Vec<(Option<MatchPattern>, Expr)> {
         let mut guards = Vec::new();
         while self.at(TokenKind::AndAnd) {
             self.bump();
@@ -42,11 +40,65 @@ impl Parser<'_, '_> {
             let next = self.at(TokenKind::Let).then(|| self.condition_pattern());
             guards.push((next, self.expression_until(0, true, false, true)));
         }
+        guards
+    }
+
+    pub(super) fn binding_chain(&mut self) -> BindingChain {
+        let pattern = self.condition_pattern();
+        let value = self.expression_until(0, true, false, true);
+        let guards = self.binding_guards();
         BindingChain {
             pattern,
             value,
             guards,
         }
+    }
+
+    fn looks_like_let_else(&self) -> bool {
+        let mut i = self.cursor;
+        let mut depth: usize = 0;
+        let mut if_depth: usize = 0;
+        let mut saw_eq = false;
+        while let Some(tok) = self.tokens.get(i) {
+            match tok.kind {
+                TokenKind::Eof => return false,
+                TokenKind::Colon if depth == 0 && !saw_eq => return false,
+                TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                    depth += 1;
+                }
+                TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Equal if depth == 0 && !saw_eq => {
+                    saw_eq = true;
+                }
+                TokenKind::If if depth == 0 && saw_eq => {
+                    if_depth += 1;
+                }
+                TokenKind::Else if depth == 0 && saw_eq => {
+                    if if_depth > 0 {
+                        if_depth -= 1;
+                    } else {
+                        return true;
+                    }
+                }
+                TokenKind::Semicolon if depth == 0 => return false,
+                _ if depth == 0 && saw_eq && i > self.cursor => {
+                    let prev = self.tokens[i - 1];
+                    if self.text[prev.span.end..tok.span.start].contains('\n')
+                        && !matches!(tok.kind, TokenKind::AndAnd | TokenKind::Else)
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     fn while_statement(&mut self) -> Statement {
@@ -121,9 +173,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    pub(super) fn is_assign_op(kind: TokenKind) -> bool {
+        matches!(kind, TokenKind::Equal | TokenKind::QuestionQuestionEqual)
+            || Self::compound_assign_op(kind).is_some()
+    }
+
     pub(super) fn finish_assign(&mut self, lhs: Expr) -> Statement {
+        let if_missing = self.at(TokenKind::QuestionQuestionEqual);
         let operator = Self::compound_assign_op(self.current().kind);
-        self.bump();
+        let op_span = self.bump();
         let value = self.expression(0, false, true);
         if let ExprKind::MethodCall {
             receiver,
@@ -131,34 +189,30 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             mut arguments,
         } = lhs.kind
         {
-            if method.text == "$index" && operator.is_none() {
-                if let ExprKind::Name(base) = &receiver.kind {
-                    let span = Span::new(lhs.span.start, value.span.end);
-                    arguments.push(value);
-                    return Statement::Assign {
-                        target: AssignTarget {
-                            base: base.clone(),
-                            fields: Vec::new(),
-                            span: lhs.span,
-                        },
-                        operator: None,
-                        value: Expr {
-                            span,
-                            kind: ExprKind::MethodCall {
-                                receiver,
-                                method: Name {
-                                    text: "$index_set".into(),
-                                    span: method.span,
-                                },
-                                arguments,
-                            },
-                        },
+            if method.text == "$index" && operator.is_none() && arguments.len() == 1 {
+                let span = Span::new(lhs.span.start, value.span.end);
+                if let Some(target) = self.extract_assign_target(*receiver) {
+                    let key = arguments.pop().expect("checked length");
+                    return Statement::MapAssign {
+                        target,
+                        key,
+                        value,
+                        if_missing,
+                        span,
                     };
                 }
+                return Statement::Expr(value);
             }
             self.error_at(
-                "invalid assignment target; use map[key] = value on a variable or state",
+                "invalid assignment target; use map[key] = value or map[key] ??= value on a variable, state, or struct field path",
                 lhs.span,
+            );
+            return Statement::Expr(value);
+        }
+        if if_missing {
+            self.error_at(
+                "'??=' is only supported on map subscripts like map[key] ??= value",
+                op_span,
             );
             return Statement::Expr(value);
         }
@@ -283,6 +337,26 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             } else if self.at(TokenKind::Let) || self.at(TokenKind::Var) {
                 let mutable = self.at(TokenKind::Var);
                 let let_start = self.bump().start;
+                if !mutable && self.looks_like_let_else() {
+                    let pattern = self.match_pattern();
+                    self.expect(TokenKind::Equal, "expected '=' in let-else binding");
+                    let value = self.expression_until(0, false, true, true);
+                    let guards = self.binding_guards();
+                    self.expect(TokenKind::Else, "expected 'else' in let-else binding");
+                    let else_branch = self.block();
+                    let span = Span::new(let_start, else_branch.span.end);
+                    statements.push(Statement::LetElse {
+                        pattern: Box::new(pattern),
+                        value,
+                        guards,
+                        else_branch,
+                        span,
+                    });
+                    if self.at(TokenKind::Semicolon) {
+                        self.bump();
+                    }
+                    continue;
+                }
                 if !mutable
                     && (self.at(TokenKind::LeftParen)
                         || (self.at(TokenKind::Identifier) && self.next_is(TokenKind::LeftBrace)))
@@ -296,13 +370,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 {
                     let pattern = self.match_pattern();
                     self.expect(TokenKind::Equal, "expected '=' in let-else binding");
-                    let value = self.expression(0, false, true);
+                    let value = self.expression_until(0, false, true, true);
+                    let guards = self.binding_guards();
                     self.expect(TokenKind::Else, "expected 'else' in let-else binding");
                     let else_branch = self.block();
                     let span = Span::new(let_start, else_branch.span.end);
                     statements.push(Statement::LetElse {
                         pattern: Box::new(pattern),
                         value,
+                        guards,
                         else_branch,
                         span,
                     });
@@ -339,6 +415,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     statements.push(Statement::LetElse {
                         pattern: Box::new(MatchPattern::Binding(name)),
                         value,
+                        guards: Vec::new(),
                         else_branch,
                         span,
                     });
@@ -355,10 +432,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 });
             } else {
                 let value = self.expression(0, false, true);
-                if !self.line_break()
-                    && (self.at(TokenKind::Equal)
-                        || Self::compound_assign_op(self.current().kind).is_some())
-                {
+                if !self.line_break() && Self::is_assign_op(self.current().kind) {
                     let stmt = self.finish_assign(value);
                     statements.push(stmt);
                 } else if self.boundary() {

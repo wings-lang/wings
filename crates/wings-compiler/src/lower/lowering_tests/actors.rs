@@ -246,7 +246,7 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
     let source = r#"
         actor Worker {
             state n = 0
-            on compute(v: int) -> int { v * 2 }
+            pub on compute(v: int) -> int { v * 2 }
         }
         actor Main {
             state done = 0
@@ -298,7 +298,7 @@ fn lower_app_cross_actor_sends_use_send_actor_and_send_after_actor() {
     let source = r#"
         actor Target {
             state n = 0
-            on add(v: int) { n += v }
+            pub on add(v: int) { n += v }
         }
         actor Source {
             state n = 0

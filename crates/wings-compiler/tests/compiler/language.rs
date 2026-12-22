@@ -160,7 +160,7 @@ fn optional_types_if_let_and_coalesce_build_cleanly() {
       state memo: str? = null
       state count: int? = null
 
-      on ping {}
+      pub on ping {}
 
       on run(flag: bool) -> str {
         let v: int? = if flag { 10 } else { null }
@@ -197,7 +197,7 @@ fn optional_coercion_survives_field_assignment_and_positional_structs() {
       state outer: Outer = Outer(Inner(null), null)
       state count: int = 0
 
-      on ping {}
+      pub on ping {}
 
       on set(v: int, peer: pid<P>) {
         inner.value = v
