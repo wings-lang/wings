@@ -7,10 +7,11 @@ interface Props { locale: Locale }
 const { locale } = Astro.props;
 const zh = locale === 'zh';
 const collection = zh ? 'docsZh' : 'docsEn';
-const [comparison, profiling, memory] = await Promise.all([
+const [comparison, profiling, memory, linux] = await Promise.all([
   getEntry(collection, 'benchmarks/comparison'),
   getEntry(collection, 'benchmarks/profiling'),
   getEntry(collection, 'benchmarks/memory'),
+  getEntry(collection, 'benchmarks/linux'),
 ]);
 
 function table(entry: typeof comparison, column: string): string[][] {
@@ -19,6 +20,42 @@ function table(entry: typeof comparison, column: string): string[][] {
   if (!result || result.length < 2) throw new Error(`Missing benchmark table: ${column}`);
   return result;
 }
+
+function splitVs(cell: string): [string, string] {
+  const parts = cell.split(/\s+vs\.?\s+/i);
+  if (parts.length !== 2) throw new Error(`Unexpected benchmark comparison cell: ${cell}`);
+  return [parts[0].trim(), parts[1].replace(/\s*\([^)]*\)\s*$/, '').trim()];
+}
+
+function extractP99(cell: string): [string, string] {
+  const [wingsPair, beamPair] = splitVs(cell);
+  const p99 = (pair: string) => {
+    const parts = pair.split('/');
+    if (parts.length !== 2) throw new Error(`Unexpected p50/p99 cell: ${pair}`);
+    return parts[1].trim();
+  };
+  return [p99(wingsPair), p99(beamPair)];
+}
+
+const linuxRows = table(linux, zh ? '场景' : 'Workload').slice(1);
+function linuxRow(workload: string): string[] {
+  const row = linuxRows.find(([name]) => name.trim() === workload);
+  if (!row) throw new Error(`Missing Linux benchmark row: ${workload}`);
+  return row;
+}
+
+const hotQueue = linuxRow('hot-queue');
+const sparse256 = linuxRow('sparse-256');
+const mixed4k = linuxRow('mixed-4k');
+const fairness = linuxRow('fairness');
+const beamTable: string[][] = [
+  [zh ? '场景与指标' : 'Workload and metric', 'Wings', 'BEAM'],
+  [zh ? 'hot-queue · 服务 p99' : 'hot-queue · Service p99', ...extractP99(hotQueue[3])],
+  [zh ? 'sparse-256 · 1 万 Actor 进程树峰值 PSS' : 'sparse-256 · Peak tree PSS, 10k actors', ...splitVs(sparse256[4])],
+  [zh ? 'mixed-4k · 服务 p99' : 'mixed-4k · Service p99', ...extractP99(mixed4k[3])],
+  [zh ? 'fairness · 计算完成率' : 'fairness · CPU completions', ...splitVs(fairness[2])],
+  [zh ? 'fairness · 心跳 p99' : 'fairness · Heartbeat p99', ...extractP99(fairness[3])],
+];
 
 const views = [
   {
@@ -52,14 +89,7 @@ const views = [
     id: 'beam', label: zh ? 'BEAM 配对' : 'vs BEAM',
     setup: zh ? 'Linux x86-64 · 2 vCPU 硬配额 · Erlang/OTP 28 · 5 对短窗口测量'
       : 'Linux x86-64 · Hard 2 vCPU quota · Erlang/OTP 28 · Five short paired runs',
-    table: [
-      [zh ? '场景与指标' : 'Workload and metric', 'Wings', 'BEAM'],
-      [zh ? 'hot-queue · 服务 p99' : 'hot-queue · Service p99', '4.39 µs', '9.73 µs'],
-      [zh ? 'sparse-256 · 1 万 Actor 进程树峰值 PSS' : 'sparse-256 · Peak tree PSS, 10k actors', '41.11 MiB', '96.68 MiB'],
-      [zh ? 'mixed-4k · 服务 p99' : 'mixed-4k · Service p99', '6.40 µs', '10.27 µs'],
-      [zh ? 'fairness · 计算完成率' : 'fairness · CPU completions', '2,206.6/s', '61.2/s'],
-      [zh ? 'fairness · 心跳 p99' : 'fairness · Heartbeat p99', '250.16 µs', '640.38 µs'],
-    ],
+    table: beamTable,
     note: zh ? 'Linux 四项均通过。共享 macOS 环境下 hot-queue 未通过。短窗口不能替代裸机长稳测试。'
       : 'All four passed on Linux. On shared macOS, hot-queue missed the gate. Short runs do not replace bare-metal soaks.',
     links: [['linux', zh ? 'Linux 结果' : 'Linux results'], ['macos', zh ? 'macOS 结果' : 'macOS results'], ['method', zh ? '评测方法' : 'Methodology']],

@@ -1,8 +1,11 @@
 import { getCollection, type CollectionEntry } from 'astro:content';
 
+declare const __WINGS_VERSION__: string;
+
 export type Locale = 'en' | 'zh';
 export type Document = CollectionEntry<'docsEn'> | CollectionEntry<'docsZh'>;
 export const repo = 'https://github.com/wings-lang/wings';
+export const toolchainVersion = __WINGS_VERSION__;
 
 const topics = {
   'getting-started': { en: 'Getting started', zh: '快速开始' },

@@ -17,14 +17,20 @@ const docsZh = defineCollection({
   schema: docSchema,
 });
 
+const blogSchema = z.object({
+  title: z.string(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  summary: z.string(),
+});
+
 const blogEn = defineCollection({
   loader: glob({ pattern: '*.md', base: '../blog' }),
-  schema: z.object({}).passthrough(),
+  schema: blogSchema,
 });
 
 const blogZh = defineCollection({
   loader: glob({ pattern: '*.md', base: '../blog/zh' }),
-  schema: z.object({}).passthrough(),
+  schema: blogSchema,
 });
 
 export const collections = { docsEn, docsZh, blogEn, blogZh };

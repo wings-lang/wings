@@ -11,38 +11,91 @@ interface Props {
 
 const { locale = 'en', entry } = Astro.props;
 const isZh = locale === 'zh';
-const { Content } = await render(entry);
+const { Content, headings } = await render(entry);
+const toc = headings.filter((heading) => heading.depth < 4);
 
 const copy = isZh
-  ? { back: '← 返回博客列表', blogLabel: '博客' }
-  : { back: '← Back to all posts', blogLabel: 'Blog' };
+  ? { back: '← 返回博客列表', onPage: '本页内容', breadcrumb: '当前位置' }
+  : { back: '← Back to all posts', onPage: 'On this page', breadcrumb: 'Breadcrumb' };
 ---
 
 <BaseLayout
   locale={locale}
-  title={`${entry.data.title ?? entry.id} — Wings`}
-  description={entry.data.summary ?? ''}
+  title={`${entry.data.title} · Wings`}
+  description={entry.data.summary}
   activeNav="blog"
+  ogType="article"
+  publishedTime={entry.data.date}
 >
-  <div class="container blogpost-shell">
-    <nav class="blogpost-nav" aria-label="Breadcrumb">
-      <a href={localePath(locale, '/blog/')}>{copy.back}</a>
-    </nav>
-    <header class="blogpost-header">
-      <h1>{entry.data.title ?? entry.id}</h1>
-      {entry.data.date && <time class="blogpost-date">{entry.data.date}</time>}
-    </header>
-    <article class="prose blogpost-prose">
-      <Content />
-    </article>
+  <div class:list={['container', 'blogpost-layout', { 'has-toc': toc.length > 0 }]}>
+    <div class="blogpost-shell">
+      <nav class="blogpost-nav" aria-label={copy.breadcrumb}>
+        <a href={localePath(locale, '/blog/')}>{copy.back}</a>
+      </nav>
+      <header class="blogpost-header">
+        <h1>{entry.data.title}</h1>
+        <time class="blogpost-date" datetime={entry.data.date}>{entry.data.date}</time>
+      </header>
+      <article class="prose blogpost-prose">
+        <Content />
+      </article>
+    </div>
+    {toc.length > 0 && (
+      <nav class="toc blogpost-toc" aria-label={copy.onPage}>
+        <strong>{copy.onPage}</strong>
+        {toc.map((heading) => (
+          <a href={`#${heading.slug}`} class:list={{ nested: heading.depth === 3 }}>
+            {heading.text}
+          </a>
+        ))}
+      </nav>
+    )}
   </div>
 </BaseLayout>
 
+<script>
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.blogpost-toc a'));
+  const headings = Array.from(document.querySelectorAll<HTMLElement>('.prose :is(h2,h3)[id]'));
+  if (links.length && headings.length) {
+    let raf = 0;
+    function update() {
+      raf = 0;
+      const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+      let active = 0;
+      if (atEnd) {
+        active = headings.length - 1;
+      } else {
+        for (let i = 0; i < headings.length; i++) {
+          if (headings[i].getBoundingClientRect().top <= 120) active = i;
+          else break;
+        }
+      }
+      links.forEach((link, idx) => {
+        if (idx === active) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      });
+    }
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
+    update();
+    window.addEventListener('scroll', schedule, { passive: true });
+  }
+</script>
+
 <style>
+  .blogpost-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 760px);
+    justify-content: center;
+    gap: 4%;
+    align-items: start;
+  }
+  .blogpost-layout.has-toc {
+    grid-template-columns: minmax(0, 760px) 205px;
+  }
   .blogpost-shell {
     padding-top: 2.4rem;
     padding-bottom: 3.5rem;
-    max-width: 780px;
+    min-width: 0;
   }
   .blogpost-nav {
     margin-bottom: 1.6rem;
@@ -53,7 +106,7 @@ const copy = isZh
     text-decoration: none;
   }
   .blogpost-nav a:hover {
-    color: var(--text);
+    color: var(--accent);
   }
   .blogpost-prose {
     max-width: none;
@@ -69,5 +122,41 @@ const copy = isZh
   .blogpost-date {
     color: var(--text-dim);
     font-size: 0.86rem;
+  }
+  .blogpost-toc {
+    position: sticky;
+    top: var(--header);
+    max-height: calc(100dvh - var(--header));
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding-block: 46px;
+    font-size: 0.84rem;
+    overflow-wrap: anywhere;
+  }
+  .blogpost-toc strong {
+    display: block;
+    margin-bottom: 12px;
+  }
+  .blogpost-toc a {
+    display: block;
+    padding: 5px 0 5px 14px;
+    color: var(--text-dim);
+    border-left: 2px solid var(--border);
+  }
+  .blogpost-toc .nested {
+    padding-left: 26px;
+  }
+  .blogpost-toc a:hover,
+  .blogpost-toc a[aria-current] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  @media (max-width: 1080px) {
+    .blogpost-layout.has-toc {
+      grid-template-columns: minmax(0, 760px);
+    }
+    .blogpost-toc {
+      display: none;
+    }
   }
 </style>

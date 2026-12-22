@@ -18,14 +18,19 @@
 .prose :is(th,td):last-child { min-width: 16rem; }
 .prose table:has(th:nth-child(6)) :is(th,td) { min-width: 10rem; }
 .prose hr { border: 0; border-top: 1px solid var(--border); }
-.code-frame { position: relative; min-width: 0; border-radius: 7px; overflow: hidden; background: var(--code); color: #e6edf3; border: 1px solid #263239; }
+.code-frame { position: relative; min-width: 0; border-radius: 7px; overflow: hidden; background: var(--code-bg); color: var(--code-text); border: 1px solid var(--code-border); }
 .code-frame pre, .prose pre { overflow: auto; line-height: 1.68; padding: 18px 48px 18px 19px; font-size: .875rem; tab-size: 2; }
-.code-frame > .copy { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; color: #c0d2dc; background: #222c34; }
-.code-frame > .copy:hover { background: #38444e; color: #fff; }
+:root[data-theme='dark'] .prose .astro-code, :root[data-theme='dark'] .prose .astro-code span { color: var(--shiki-dark) !important; background-color: var(--shiki-dark-bg) !important; }
+.code-frame > .copy { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; color: var(--code-btn-text); background: var(--code-btn-bg); }
+.code-frame > .copy:hover { background: var(--code-btn-hover); color: var(--text); }
+.workbench .code-frame { background: var(--code); color: #e6edf3; }
+.workbench .code-frame > .copy { color: #c0d2dc; background: #222c34; }
+.workbench .code-frame > .copy:hover { background: #38444e; color: #fff; }
 .copy:not(.done) svg:last-child, .copy.done svg:first-child { display: none; }
-.copy.done { color: #6deabb; }
+.copy.done { color: var(--accent); }
+.workbench .copy.done { color: #6deabb; }
 .code-frame .folded { max-height: 25rem; overflow-y: hidden; }
-.expand { width: 100%; padding: 9px; color: #9beacc; background: #1c262e; font-size: .85rem; }
+.expand { width: 100%; padding: 9px; color: var(--accent); background: var(--soft); border-top: 1px solid var(--code-border); font-size: .85rem; }
 @media (max-width: 600px) {
   .prose { font-size: 1rem; }
   .prose h2 { font-size: 1.27rem; }

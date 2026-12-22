@@ -1,0 +1,43 @@
+---
+import ArrowRight from '@lucide/astro/icons/arrow-right';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { localePath } from '../lib/docs';
+---
+<BaseLayout locale="en" title="404 · Wings" description="Page not found." noindex>
+  <section class="container not-found">
+    <p class="code">404</p>
+    <h1 data-en="Page not found" data-zh="页面不存在">Page not found</h1>
+    <p class="lead" data-en="The page you requested does not exist or may have moved." data-zh="你访问的页面不存在，或已迁移到新地址。">
+      The page you requested does not exist or may have moved.
+    </p>
+    <div class="actions">
+      <a class="action primary" data-home-en={localePath('en')} data-home-zh={localePath('zh')} href={localePath('en')}>
+        <span data-en="Back to home" data-zh="返回首页">Back to home</span> <ArrowRight size={17} />
+      </a>
+      <a class="action" data-docs-en={localePath('en', '/docs/')} data-docs-zh={localePath('zh', '/docs/')} href={localePath('en', '/docs/')}>
+        <span data-en="Browse docs" data-zh="浏览文档">Browse docs</span>
+      </a>
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  if (location.pathname.includes('/zh/')) {
+    document.documentElement.lang = 'zh-CN';
+    document.title = '404 · Wings';
+    document.querySelectorAll<HTMLElement>('[data-zh]').forEach((el) => {
+      el.textContent = el.dataset.zh!;
+    });
+    const home = document.querySelector<HTMLAnchorElement>('[data-home-zh]');
+    if (home) home.href = home.dataset.homeZh!;
+    const docs = document.querySelector<HTMLAnchorElement>('[data-docs-zh]');
+    if (docs) docs.href = docs.dataset.docsZh!;
+  }
+</script>
+
+<style>
+  .not-found { text-align: center; padding: 96px 0; max-width: 560px; }
+  .code { font: 700 3.6rem var(--mono); color: var(--accent); line-height: 1; margin-bottom: 14px; }
+  .lead { color: var(--text-muted); margin: 14px auto 28px; }
+  .actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+</style>
