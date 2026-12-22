@@ -140,6 +140,7 @@ def verify_packed_values(compiler, runtime, parent):
     source = parent / "packed.wings"
     source.write_text(r'''
 struct Point { x: int, y: int }
+struct Cfg { counts: map<int, int> }
 protocol HasX { x: int }
 enum Boxed<T> { Value(T), Empty }
 fn get_x<T: HasX>(p: T) -> int => p.x
@@ -209,6 +210,18 @@ actor Packed {
         let data = #{ 1: 42 }
         data.get(key) ?? (84 / (key - 1))
     }
+    fn next_key(n: int) -> int => n
+    pub on map_init() -> int {
+        var cfg = Cfg { counts: #{} }
+        var key_evals = 0
+        cfg.counts[next_key(7)] ??= 10
+        let snap = cfg.counts
+        cfg.counts[7] ??= fail("must short-circuit when key exists")
+        cfg.counts[8] ??= 20
+        cfg.counts[8] = 25
+        key_evals += (snap[7] ?? 0) + (snap[8] ?? 0) + (cfg.counts[7] ?? 0) + (cfg.counts[8] ?? 0)
+        key_evals
+    }
     pub on tuple -> int {
         let (point, label) = pair(39)
         gc()
@@ -241,7 +254,7 @@ actor Packed {
 ''')
     artifact = parent / "packed"
     aot.command([compiler, "build", source, "-o", artifact])
-    cases = [("lookup", [1], 42), ("lookup", [3], 42),
+    cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
              ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 347090),
              ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),

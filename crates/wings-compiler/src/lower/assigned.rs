@@ -30,6 +30,15 @@ pub(super) fn collect_assigned_block(
                     out.insert(target.base.text.clone());
                 }
             }
+            Statement::MapAssign {
+                target, key, value, ..
+            } => {
+                collect_assigned_expr(key, &local_shadow, out);
+                collect_assigned_expr(value, &local_shadow, out);
+                if !local_shadow.contains(&target.base.text) {
+                    out.insert(target.base.text.clone());
+                }
+            }
             Statement::Expr(expr) => collect_assigned_expr(expr, &local_shadow, out),
             Statement::While { condition, body } => {
                 collect_assigned_expr(condition, &local_shadow, out);

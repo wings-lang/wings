@@ -258,6 +258,13 @@ pub enum Statement {
         operator: Option<BinaryOperator>,
         value: Expr,
     },
+    MapAssign {
+        target: AssignTarget,
+        key: Expr,
+        value: Expr,
+        if_missing: bool,
+        span: Span,
+    },
     While {
         condition: Expr,
         body: Block,

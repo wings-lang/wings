@@ -434,3 +434,37 @@ actor Comp {
         );
     }
 }
+
+#[test]
+fn map_missing_key_assign_checks_lvalue_path_and_types() {
+    let valid = analyze(
+        r#"
+struct Cfg { counts: map<int, int> }
+actor Tracker {
+    state cfg: Cfg = Cfg { counts: #{} }
+    on touch(id: int) -> int {
+        cfg.counts[id] ??= 0
+        var local: map<str, int> = #{}
+        local["k"] ??= 1
+        local["k"] = 2
+        (cfg.counts[id] ?? 0) + (local["k"] ?? 0)
+    }
+}
+"#,
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+
+    for invalid in [
+        "actor P { on f() { var x: int? = null; x ??= 1 } }",
+        "actor P { on f() { let m: map<int, int> = #{}; m[1] ??= 0 } }",
+        "actor P { on f() { var xs: [int] = [1]; xs[0] ??= 2 } }",
+        "struct Cfg { counts: map<int, int> }\nactor P { on f() { let cfg = Cfg { counts: #{} }; cfg.counts[1] ??= 0 } }",
+        "actor P { on f() { var m: map<int, int> = #{}; m[\"bad\"] ??= 0 } }",
+        "actor P { on f() { var m: map<int, int> = #{}; m[1] ??= \"bad\" } }",
+    ] {
+        assert!(
+            !analyze(invalid).diagnostics.is_empty(),
+            "expected error for `{invalid}`"
+        );
+    }
+}

@@ -251,13 +251,12 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.block()
             } else {
                 let value = self.expression(0, false, true);
-                if !self.line_break()
-                    && (self.at(TokenKind::Equal)
-                        || Self::compound_assign_op(self.current().kind).is_some())
-                {
+                if !self.line_break() && Self::is_assign_op(self.current().kind) {
                     let stmt = self.finish_assign(value);
                     let end = match &stmt {
-                        Statement::Assign { value, .. } => value.span.end.max(arrow.end),
+                        Statement::Assign { value, .. } | Statement::MapAssign { value, .. } => {
+                            value.span.end.max(arrow.end)
+                        }
                         _ => arrow.end,
                     };
                     Block {

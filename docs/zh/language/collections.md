@@ -30,7 +30,7 @@ actor Visits {
 
 `entries[key]` 等价于 `entries.get(key)`，返回 `V?`。JSON 的 `doc["key"]` 和 `doc[index]` 分别调用 `get` 和 `at`，缺失返回 `null`，显式 JSON null 仍是文档。已知元素类型的列表用 `items[index]` 读取，`int` 下标从 0 开始，负数或越界返回 `null`。可空元素不会再次包装。接收者和下标从左到右各求值一次。链表访问走到目标位置即停，最坏耗时 O(n)，遍历时请用 `for`，避免反复按下标扫描。
 
-对 `var` 或 `state` 声明的 Map，`counts[id] = next` 将 `counts` 重新绑定到 `counts.set(id, next)`。接收者、键、值依次各求值一次，旧快照保持不变。删除键仍用 `counts = counts.remove(id)`，不支持写入 `null` 或对下标使用复合赋值。
+对 `var` 或 `state` 声明的 Map（或以其为根的结构体字段路径，如 `cfg.counts[id]`），`counts[id] = next` 将根绑定更新为新 Map，`cfg.counts[id] ??= 0` 仅在缺键时初始化并返回 `()`。两种写法都会先对接收者路径和键各求值一次；`??=` 仅在缺键时求值右侧并写回，已有键不写回，旧快照保持不变。`??=` 不适用于普通可空变量，递增计数仍用 `counts[id] = (counts[id] ?? 0) + 1`。删除键仍用 `counts = counts.remove(id)`，不支持写入 `null` 或对下标使用复合赋值。
 
 ## 同步回调
 

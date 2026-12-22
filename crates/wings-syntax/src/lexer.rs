@@ -47,6 +47,7 @@ pub enum TokenKind {
     Bang,
     Question,
     QuestionQuestion,
+    QuestionQuestionEqual,
     AndAnd,
     Ampersand,
     OrOr,
@@ -390,6 +391,10 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     TokenKind::NotEqual
                 }
                 '!' => TokenKind::Bang,
+                '?' if bytes.get(offset) == Some(&b'?') && bytes.get(offset + 1) == Some(&b'=') => {
+                    offset += 2;
+                    TokenKind::QuestionQuestionEqual
+                }
                 '?' if bytes.get(offset) == Some(&b'?') => {
                     offset += 1;
                     TokenKind::QuestionQuestion

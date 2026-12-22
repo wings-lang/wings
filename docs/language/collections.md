@@ -30,7 +30,7 @@ actor Visits {
 
 `entries[key]` is `entries.get(key)` and returns `V?`. For JSON, `doc["key"]` and `doc[index]` select `get` and `at`; a missing entry yields `null`, while an explicit JSON null remains a document. `items[index]` on a typed list uses a zero-based `int` index. A negative or out-of-range index yields `null`. Nullable elements stay nullable. The receiver and index are evaluated once, in that order. List access walks to the position in O(n) time; use `for` instead of repeatedly indexing a list.
 
-For a `var` or `state` map, `counts[id] = next` rebinds `counts` to `counts.set(id, next)`. The receiver, key and value are evaluated once in that order. Prior snapshots are unchanged. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
+For a `var` or `state` map—or a struct field path rooted at one, such as `cfg.counts[id]`—`counts[id] = next` rebinds the root to the updated map, and `cfg.counts[id] ??= 0` initializes the entry only when the key is missing (evaluating to `()`). In both forms the receiver path and key are evaluated once; for `??=`, the right-hand side is evaluated and written back only when the key is absent, leaving prior snapshots untouched. `??=` is restricted to map subscripts and does not apply to plain nullable variables; incrementing a counter still uses `counts[id] = (counts[id] ?? 0) + 1`. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
 
 ## Synchronous callbacks
 

@@ -265,6 +265,15 @@ impl Lowerer<'_> {
                         self.lower_deep_assign(current, &target.fields, *operator, rhs)?;
                     self.bindings.insert(target.base.text.clone(), updated);
                 }
+                Statement::MapAssign {
+                    target,
+                    key,
+                    value,
+                    if_missing,
+                    span,
+                } => {
+                    self.lower_map_assign(target, key, value, *if_missing, *span)?;
+                }
                 Statement::Expr(value) => {
                     let reg = self.expression(value)?;
                     if self.is_diverging(reg) {

@@ -121,9 +121,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    pub(super) fn is_assign_op(kind: TokenKind) -> bool {
+        matches!(kind, TokenKind::Equal | TokenKind::QuestionQuestionEqual)
+            || Self::compound_assign_op(kind).is_some()
+    }
+
     pub(super) fn finish_assign(&mut self, lhs: Expr) -> Statement {
+        let if_missing = self.at(TokenKind::QuestionQuestionEqual);
         let operator = Self::compound_assign_op(self.current().kind);
-        self.bump();
+        let op_span = self.bump();
         let value = self.expression(0, false, true);
         if let ExprKind::MethodCall {
             receiver,
@@ -131,34 +137,30 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             mut arguments,
         } = lhs.kind
         {
-            if method.text == "$index" && operator.is_none() {
-                if let ExprKind::Name(base) = &receiver.kind {
-                    let span = Span::new(lhs.span.start, value.span.end);
-                    arguments.push(value);
-                    return Statement::Assign {
-                        target: AssignTarget {
-                            base: base.clone(),
-                            fields: Vec::new(),
-                            span: lhs.span,
-                        },
-                        operator: None,
-                        value: Expr {
-                            span,
-                            kind: ExprKind::MethodCall {
-                                receiver,
-                                method: Name {
-                                    text: "$index_set".into(),
-                                    span: method.span,
-                                },
-                                arguments,
-                            },
-                        },
+            if method.text == "$index" && operator.is_none() && arguments.len() == 1 {
+                let span = Span::new(lhs.span.start, value.span.end);
+                if let Some(target) = self.extract_assign_target(*receiver) {
+                    let key = arguments.pop().expect("checked length");
+                    return Statement::MapAssign {
+                        target,
+                        key,
+                        value,
+                        if_missing,
+                        span,
                     };
                 }
+                return Statement::Expr(value);
             }
             self.error_at(
-                "invalid assignment target; use map[key] = value on a variable or state",
+                "invalid assignment target; use map[key] = value or map[key] ??= value on a variable, state, or struct field path",
                 lhs.span,
+            );
+            return Statement::Expr(value);
+        }
+        if if_missing {
+            self.error_at(
+                "'??=' is only supported on map subscripts like map[key] ??= value",
+                op_span,
             );
             return Statement::Expr(value);
         }
@@ -355,10 +357,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 });
             } else {
                 let value = self.expression(0, false, true);
-                if !self.line_break()
-                    && (self.at(TokenKind::Equal)
-                        || Self::compound_assign_op(self.current().kind).is_some())
-                {
+                if !self.line_break() && Self::is_assign_op(self.current().kind) {
                     let stmt = self.finish_assign(value);
                     statements.push(stmt);
                 } else if self.boundary() {

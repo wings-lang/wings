@@ -226,6 +226,10 @@ impl Resolver<'_> {
                     self.pattern(pattern);
                 }
                 Statement::Assign { value, .. } | Statement::Expr(value) => self.expr(value),
+                Statement::MapAssign { key, value, .. } => {
+                    self.expr(key);
+                    self.expr(value);
+                }
                 Statement::While { condition, body } => {
                     self.expr(condition);
                     self.block(body);

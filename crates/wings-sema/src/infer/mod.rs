@@ -232,6 +232,10 @@ impl<'catalog, 'input> Pass<'catalog, 'input> {
                 Statement::Assign { target, value, .. } => {
                     self.expr(value, &scope, scope.get(&target.base.text));
                 }
+                Statement::MapAssign { key, value, .. } => {
+                    self.expr(key, &scope, None);
+                    self.expr(value, &scope, None);
+                }
                 Statement::LetElse {
                     pattern,
                     value,

@@ -85,3 +85,35 @@ fn list_comprehension_omits_tail_type_and_supports_if_let_chain() {
         "expected legacy ': T' comprehension syntax to be rejected"
     );
 }
+
+#[test]
+fn map_missing_key_assign_parses_struct_path_and_rejects_plain_variable() {
+    let ok = parse(
+        "struct Cfg { counts: map<int, int> }
+         actor A {
+           state cfg: Cfg = Cfg { counts: #{} }
+           on touch(id: int) {
+             cfg.counts[id] ??= 0
+             cfg.counts[id] = 1
+           }
+         }",
+    );
+    assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+    let stmts = &ok.program.actors[0].handlers[0].body.statements;
+    assert!(matches!(
+        &stmts[0],
+        wings_syntax::ast::Statement::MapAssign { target, if_missing: true, .. }
+            if target.base.text == "cfg" && target.fields.len() == 1 && target.fields[0].text == "counts"
+    ));
+    assert!(matches!(
+        &stmts[1],
+        wings_syntax::ast::Statement::MapAssign { target, if_missing: false, .. }
+            if target.base.text == "cfg" && target.fields.len() == 1 && target.fields[0].text == "counts"
+    ));
+
+    let bad = parse("actor A { on f() { var x: int? = null; x ??= 1 } }");
+    assert!(
+        !bad.diagnostics.is_empty(),
+        "expected plain variable ??= to be rejected"
+    );
+}

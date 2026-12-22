@@ -354,6 +354,43 @@ impl Checker {
                     self.loop_depth -= 1;
                     self.require(&result, &Type::Unit, body.span);
                 }
+                Statement::MapAssign {
+                    target,
+                    key,
+                    value,
+                    span,
+                    ..
+                } => {
+                    let target_ty = self.check_assign_target(target, scope);
+                    let key_actual = self.expression(key, scope);
+                    let val_actual = self.expression(value, scope);
+                    match target_ty {
+                        Type::Map(key_ty, val_ty) => {
+                            self.require(&key_actual, &key_ty, key.span);
+                            self.require(&val_actual, &val_ty, value.span);
+                            if let Type::List(ref elem) = *val_ty {
+                                self.list_elem_types
+                                    .insert((self.source_id(), value.span), elem.as_ref().clone());
+                            }
+                            if let Type::Map(ref k, ref v) = *val_ty {
+                                self.map_types.insert(
+                                    (self.source_id(), value.span),
+                                    (k.as_ref().clone(), v.as_ref().clone()),
+                                );
+                            }
+                            self.map_types
+                                .insert((self.source_id(), *span), (*key_ty, *val_ty));
+                        }
+                        Type::Unknown => {}
+                        _ => {
+                            self.error(
+                                "T005",
+                                "subscript assignment requires a Map variable, state, or struct field",
+                                target.span,
+                            );
+                        }
+                    }
+                }
                 Statement::Assign {
                     target,
                     operator,

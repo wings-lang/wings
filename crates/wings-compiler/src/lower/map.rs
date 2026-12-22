@@ -1,3 +1,5 @@
+use wings_syntax::ast::AssignTarget;
+
 use super::*;
 
 impl Lowerer<'_> {
@@ -249,6 +251,82 @@ impl Lowerer<'_> {
             },
         )?;
         self.bindings.remove(&idx_key);
+        Ok(())
+    }
+
+    fn read_assign_target(&mut self, target: &AssignTarget) -> Result<Register, String> {
+        let mut cur = self.bindings[&target.base.text];
+        for field in &target.fields {
+            let ValueType::RecordRef(schema) = self.instructions[cur].ty else {
+                return Err("expected struct value in map assignment target".into());
+            };
+            let (idx, (_, field_ty)) = self.records[usize::from(schema)]
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| name == &field.text)
+                .ok_or("unknown struct field in map assignment target")?;
+            cur = self.push(
+                *field_ty,
+                Operation::RecordField {
+                    value: cur,
+                    field: idx,
+                },
+            )?;
+        }
+        Ok(cur)
+    }
+
+    pub(super) fn lower_map_assign(
+        &mut self,
+        target: &AssignTarget,
+        key: &Expr,
+        value: &Expr,
+        if_missing: bool,
+        span: Span,
+    ) -> Result<(), String> {
+        let (key_vty, val_vty) = self.resolve_map_span(span)?;
+        let cur_map = self.read_assign_target(target)?;
+        let key_reg = self.expression(key)?;
+        let key_reg = self.coerce_value(key_reg, key_vty)?;
+        if !if_missing {
+            let val_reg = self.expression(value)?;
+            let val_reg = self.coerce_value(val_reg, val_vty)?;
+            let next_map = self.push(
+                ValueType::MapRef,
+                Operation::MapSet([cur_map, key_reg, val_reg]),
+            )?;
+            let current_base = self.bindings[&target.base.text];
+            let updated = self.lower_deep_assign(current_base, &target.fields, None, next_map)?;
+            self.bindings.insert(target.base.text.clone(), updated);
+            return Ok(());
+        }
+        let has_key = self.push(ValueType::Bool, Operation::MapContains(cur_map, key_reg))?;
+        let mut mutated = BTreeSet::new();
+        collect_assigned_expr(value, &BTreeSet::new(), &mut mutated);
+        mutated.insert(target.base.text.clone());
+        let mutated_keys: Vec<String> = mutated
+            .into_iter()
+            .filter(|name| self.bindings.contains_key(name))
+            .collect();
+        self.lower_branch_with(
+            has_key,
+            &mutated_keys,
+            |this| this.push(ValueType::Unit, Operation::Constant(0)),
+            |this| {
+                let val_reg = this.expression(value)?;
+                let val_reg = this.coerce_value(val_reg, val_vty)?;
+                let next_map = this.push(
+                    ValueType::MapRef,
+                    Operation::MapSet([cur_map, key_reg, val_reg]),
+                )?;
+                let current_base = this.bindings[&target.base.text];
+                let updated =
+                    this.lower_deep_assign(current_base, &target.fields, None, next_map)?;
+                this.bindings.insert(target.base.text.clone(), updated);
+                this.push(ValueType::Unit, Operation::Constant(0))
+            },
+        )?;
         Ok(())
     }
 }

@@ -216,13 +216,8 @@ impl Lowerer<'_> {
         if recv_ty == ValueType::RequestId && method.text == "cancel" {
             return self.push(ValueType::Unit, Operation::CancelRequest(recv));
         }
-        let lookup = if method.text == "$index_set" {
-            "set"
-        } else {
-            &method.text
-        };
         let entry = receiver_kind(recv_ty)
-            .and_then(|kind| stdlib::method(kind, lookup))
+            .and_then(|kind| stdlib::method(kind, &method.text))
             .ok_or_else(|| format!("unsupported method '{}'", method.text))?;
         let method = match entry.lowering {
             Lowering::Collection(operation) => {
