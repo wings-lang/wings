@@ -4,6 +4,8 @@ use wings_sema::stdlib::{BUILTINS, Kind};
 fn sample(kind: Kind) -> &'static str {
     match kind {
         Kind::Int | Kind::Key | Kind::Value => "number",
+        Kind::Duration => "span",
+        Kind::Size => "limit",
         Kind::Str => "text",
         Kind::Float => "decimal",
         Kind::Bool => "flag",
@@ -42,6 +44,8 @@ fn registered_calls_have_checked_lowerings() {
             r#"actor Example {{
             on run {{
                 let number = 1
+                let span = 500ms
+                let limit = 64KiB
                 let decimal = 1.0
                 let flag = true
                 let text = "ok"

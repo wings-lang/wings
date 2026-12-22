@@ -255,7 +255,7 @@ actor Main {
 
     on check(id: int) {
         if let w = worker {
-            let _ = w.ask(lookup(id), timeout: 1000, then: on_lookup)
+            let _ = w.ask(lookup(id), timeout: 1s, then: on_lookup)
         }
     }
 

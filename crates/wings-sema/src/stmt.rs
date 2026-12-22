@@ -407,12 +407,34 @@ impl Checker {
                             }
                         }
                         Some(BinaryOperator::Add) => {
-                            if matches!(target_ty, Type::Int | Type::String | Type::Bytes) {
+                            if matches!(
+                                target_ty,
+                                Type::Int
+                                    | Type::Duration
+                                    | Type::Size
+                                    | Type::String
+                                    | Type::Bytes
+                            ) {
                                 self.require(&actual, &target_ty, value.span);
                             } else if !matches!(target_ty, Type::Unknown) {
                                 self.error(
                                     "T005",
-                                    format!("'+=' requires int, str or bytes, found {target_ty}"),
+                                    format!(
+                                        "'+=' requires int, duration, size, str or bytes, found {target_ty}"
+                                    ),
+                                    target.span,
+                                );
+                            }
+                        }
+                        Some(BinaryOperator::Subtract) => {
+                            if matches!(target_ty, Type::Int | Type::Duration | Type::Size) {
+                                self.require(&actual, &target_ty, value.span);
+                            } else if !matches!(target_ty, Type::Unknown) {
+                                self.error(
+                                    "T005",
+                                    format!(
+                                        "'-=' requires int, duration or size, found {target_ty}"
+                                    ),
                                     target.span,
                                 );
                             }

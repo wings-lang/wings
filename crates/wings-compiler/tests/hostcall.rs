@@ -35,7 +35,7 @@ fn hostcall_builtin_compiles_to_aot_artifact() {
     let source = r#"
     actor ClockClient {
       on now() -> bytes {
-        hostcall("clock.now_ms", b"", 1000)
+        hostcall("clock.now_ms", b"", 1s)
       }
     }
     "#;
@@ -50,7 +50,7 @@ fn hostcall_async_builtin_compiles_to_aot_artifact() {
     actor IoClient {
       state pending: req? = null
       on fire {
-        pending = hostcall_async("io.echo", b"ping", 1000, then: io_done)
+        pending = hostcall_async("io.echo", b"ping", 1s, then: io_done)
       }
       on reply io_done(id: req, res: Reply<bytes>) {}
     }

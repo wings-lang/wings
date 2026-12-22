@@ -327,7 +327,7 @@ impl SchedulerSupervisor {
             let identity = child.identity;
             let pid = child.pid;
             let now = self.scheduler.handle.shared.clock.now();
-        let restart = match termination {
+            let restart = match termination {
                 SchedulerTermination::Stopped => SchedulerRestartStatus::Stopped,
                 SchedulerTermination::Closed => SchedulerRestartStatus::Closed,
                 SchedulerTermination::Failed(_) if !child.history.enabled() => {

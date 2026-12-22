@@ -11,7 +11,7 @@ actor AskLoad {
     let child = spawn AskLoad();
     var sent = 0;
     while sent < count && outstanding < window {
-      child.ask(slow(work), timeout: timeout, then: completed);
+      child.ask(slow(work), timeout: duration::from_ms(timeout), then: completed);
       outstanding += 1
       sent = sent + 1
     };

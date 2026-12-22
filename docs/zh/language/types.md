@@ -11,6 +11,8 @@ Wings 在生成原生代码前检查消息签名和值类型。
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
 | `int` | 64 位有符号整数（`i64`） | 加/减/乘/取负/除法溢出或除零均触发受管失败，不静默回绕；支持位运算 `&`、`\|`、`^`、`<<`、`>>`（移位量须在 `0..64`，右移保留符号位，越界触发受管失败） |
+| `duration` | 静态毫秒时长（底层 `i64`） | 字面量 `10ms`、`2s`、`1m`、`1h` 在编译期检查溢出；支持同类型 `+`、`-`、`==`、`!=`、`<`、`<=`、`>`、`>=`；显式转换使用 `duration::from_ms(ms)`、`duration::from_secs(s)` 与 `d.as_ms()`；`ask(timeout:)`、`send_after`、`hostcall`、`hostcall_async` 与监督 `within:` 均要求 `duration` |
+| `size` | 静态字节容量（底层 `i64`） | 字面量 `64KiB`（`65,536` 字节）、`16MiB`（`16,777,216` 字节）在编译期检查溢出；支持同类型 `+`、`-`、`==`、`!=`、`<`、`<=`、`>`、`>=`；显式转换使用 `size::from_bytes(n)` 与 `s.as_bytes()`；与 `duration` 或 `int` 混用直接报类型错误 |
 | `float` | 64 位 IEEE-754 浮点数（`f64`） | `+`、`-`、`*`、`/` 与比较遵循 IEEE 语义（除零得到无穷大，不触发受管失败）；不支持 `%` 与位运算；字面量形如 `1.5`、`2e3`（小数点后必须有数字，指数部分必须有数字）；与 `int` 混合运算是类型错误——用 `i.to_float()` / `f.to_int()` 显式转换（后者遇 NaN、无穷大或越界值触发受管失败）；`float` 字面量不能作为 match 模式——请用守卫 |
 
 | `bool` | 布尔值 `true` / `false` | 支持 `!`、短路 `&&` / `\|\|`、`==` / `!=` |
@@ -28,16 +30,17 @@ Wings 在生成原生代码前检查消息签名和值类型。
 
 ## 常量、别名与不透明类型
 
-顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`float`、`bool` 与时间字面量表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开。
+顶层 `[pub] const NAME [: T] = expr` 支持静态求值 `int`、`duration`、`size`、`float` 与 `bool` 表达式（拒绝循环依赖、溢出、除零与越界移位）。顶层 `[pub] type Alias = Target` 定义透明别名，在可存储性、可传输性与 Map 键类型校验时递归展开。
 
 顶层 `[pub] opaque type ConnId = int`（或 `= str`）定义零额外分配的名义不透明类型（`opaque` 为上下文关键字，仅在 `opaque type` 位置生效）。不透明类型在定义模块内外均不能与底层类型或其他不透明类型隐式互换；仅定义模块内可用 `ConnId(raw)` 构造或 `.raw()` 拆箱，模块外须通过导出函数操作。支持同类型 `==` / `!=`、作为 `map` 键、放入 `struct` / `enum` 及跨 Actor 传递，禁止直接做算术运算、字符串拼接，也不能通过 `json::decode` / `json::encode` 绕过模块边界。不同模块的同名不透明类型互不相同，`import ... as` 别名不创建新类型。
 
 ```wings
-pub type Timeout = int
+pub type Timeout = duration
 pub opaque type ConnId = int
-pub const TIMEOUT = 500ms
+pub const TIMEOUT: duration = 500ms
+pub const BUFFER_CAP: size = 64KiB
 ```
 
-`10ms`、`2s`、`1m` 和 `1h` 在编译期转换为带溢出检查的毫秒 `int` 常量，可用于定时器、请求超时及其他接受 `int` 的位置。
+`10ms`、`2s`、`1m`、`1h` 的静态类型为 `duration`，`64KiB`、`16MiB` 的静态类型为 `size`。两者在运行时均直接用 64 位整数表示、无额外包装开销，同时在编译期阻止 `500ms + 64KiB`、把 `size` 或裸 `int` 传给超时参数等单位误用。
 
 [集合与字节](collections.md)

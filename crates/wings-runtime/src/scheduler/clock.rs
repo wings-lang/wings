@@ -47,10 +47,7 @@ impl SchedulerClock {
     pub(crate) fn elapsed_ns(&self) -> u64 {
         let ns = self.virtual_ns.load(Ordering::Acquire);
         if ns == REAL_CLOCK {
-            self.epoch
-                .elapsed()
-                .as_nanos()
-                .min(MAX_VIRTUAL_NS as u128) as u64
+            self.epoch.elapsed().as_nanos().min(MAX_VIRTUAL_NS as u128) as u64
         } else {
             ns
         }

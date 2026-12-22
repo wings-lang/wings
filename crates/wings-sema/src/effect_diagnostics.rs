@@ -451,6 +451,8 @@ impl Checker {
             ExprKind::Closure { body, .. } => self.walk_effect_expr(body, flow),
             ExprKind::Path { .. }
             | ExprKind::Integer(_)
+            | ExprKind::Duration(_)
+            | ExprKind::Size(_)
             | ExprKind::Float(_)
             | ExprKind::String(_)
             | ExprKind::Bytes(_)

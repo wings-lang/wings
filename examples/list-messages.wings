@@ -33,7 +33,7 @@ actor ListMessages {
 
   on ask(value: int) -> int {
     let child = spawn ListMessages()
-    let id = child.ask(compute([value, value + 1]), timeout: 60000, then: completed)
+    let id = child.ask(compute([value, value + 1]), timeout: 60s, then: completed)
     match saved {
       [h, .._] => h,
       [] => -1,

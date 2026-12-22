@@ -69,11 +69,11 @@ fn compound_assignments_require_matching_types() {
     checked(&handler(
         "count += 1; count -= 1; count *= 2; count /= 2; count %= 2; count",
     ));
-    // -= and friends require int targets
+    // -= requires int, duration or size targets
     assert_error(
         "actor P { state s = \"\"; on f { s -= 1 } }",
         "T005",
-        "expected int",
+        "'-=' requires int, duration or size",
     );
     // += works for strings and bytes too
     checked("actor P { state s = \"a\"; on f { s += \"b\" } }");
@@ -82,12 +82,12 @@ fn compound_assignments_require_matching_types() {
     assert_error(
         "actor P { state b = true; on f { b += true } }",
         "T005",
-        "'+=' requires int, str or bytes",
+        "'+=' requires int, duration, size, str or bytes",
     );
     assert_error(
         "actor P { state xs = [1]; on f { xs += 1 } }",
         "T005",
-        "'+=' requires int, str or bytes",
+        "'+=' requires int, duration, size, str or bytes",
     );
     // compound values must be ints for arithmetic operators
     assert_error(

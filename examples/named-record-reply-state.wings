@@ -7,7 +7,7 @@ actor NamedRecordReplyState {
   on read -> int { data.text.len() + data.saved.value }
   on start -> int {
     let target = spawn NamedRecordReplyState()
-    target.ask(current, timeout: 1000, then: done)
+    target.ask(current, timeout: 1s, then: done)
     9
   }
   on reply done(id: req, res: Reply<Payload>) {

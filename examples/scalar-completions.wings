@@ -4,9 +4,9 @@ actor ScalarCompletions {
   on start(kind: bool, value: bool, timeout: int, cancel: bool, fail: bool, same: bool) -> int {
     let target = if same { self } else { spawn ScalarCompletions() }
     let pending = if kind {
-      target.ask(compute_bool(value, fail), timeout: timeout, then: completed_bool)
+      target.ask(compute_bool(value, fail), timeout: duration::from_ms(timeout), then: completed_bool)
     } else {
-      target.ask(compute_unit(fail), timeout: timeout, then: completed_unit)
+      target.ask(compute_unit(fail), timeout: duration::from_ms(timeout), then: completed_unit)
     }
     if cancel { pending.cancel() }
     count = 9

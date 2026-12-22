@@ -26,7 +26,7 @@ actor Main {
     let acc: pid<Accumulator> = spawn Accumulator()
     acc.tell(push(Reading { value: 1.5, weight: 2.0 }))
     acc.tell(weights([0.5, 0.25]))
-    acc.ask(read, timeout: 1000, then: read_done)
+    acc.ask(read, timeout: 1s, then: read_done)
     1
   }
 

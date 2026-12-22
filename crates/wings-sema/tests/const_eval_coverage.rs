@@ -61,7 +61,7 @@ fn const_declaration_types_and_expression_shapes_report_t023() {
     assert_error(
         "const X: str = 1",
         "T023",
-        "const type must be int, float or bool",
+        "const type must be int, duration, size, float or bool",
     );
     assert_error(
         "const X = \"hello\"",

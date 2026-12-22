@@ -11,6 +11,8 @@ Wings checks message signatures and value types before generating native code.
 | Type | Description | Bounds & Semantics |
 |---|---|---|
 | `int` | 64-bit signed integer (`i64`) | Checked add/sub/mul/neg/div/rem; bitwise `&`, `\|`, `^`, `<<`, `>>` (shifts require `0..64`, `>>` is arithmetic/sign-extending); overflow, division by zero, or out-of-range shift triggers a managed fault |
+| `duration` | Static millisecond duration (backed by `i64`) | Literals `10ms`, `2s`, `1m`, `1h` with compile-time overflow checks; supports `+`, `-`, `==`, `!=`, `<`, `<=`, `>`, `>=` on `duration`; convert explicitly with `duration::from_ms(ms)`, `duration::from_secs(s)`, and `d.as_ms()`; required by `ask(timeout:)`, `send_after`, `hostcall`, `hostcall_async`, and supervisor `within:` |
+| `size` | Static byte capacity (backed by `i64`) | Literals `64KiB` (`65,536` bytes), `16MiB` (`16,777,216` bytes) with compile-time overflow checks; supports `+`, `-`, `==`, `!=`, `<`, `<=`, `>`, `>=` on `size`; convert explicitly with `size::from_bytes(n)` and `s.as_bytes()`; mixing with `duration` or `int` is a compile-time type error |
 | `float` | 64-bit IEEE-754 float (`f64`) | `+`, `-`, `*`, `/` and comparisons follow IEEE semantics (division by zero yields an infinity, never a fault); `%` and bitwise operators are unsupported; literals like `1.5`, `2e3` (a fraction needs digits after the dot, an exponent needs digits); mixing with `int` is a type error — convert explicitly with `i.to_float()` / `f.to_int()` (the latter faults on NaN, infinities, or out-of-range values); `float` literals are not valid match patterns — use guards |
 | `bool` | Boolean `true` / `false` | Supports `!`, short-circuit `&&` / `\|\|`, and `==` / `!=` |
 | `()` | Unit value `()` | Result type of one-way handlers and unit expressions |
@@ -27,16 +29,17 @@ Wings checks message signatures and value types before generating native code.
 
 ## Constants, aliases and opaque types
 
-Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `float`, `bool`, and duration expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks.
+Top-level `[pub] const NAME [: T] = expr` evaluates compile-time `int`, `duration`, `size`, `float`, and `bool` expressions (rejecting cycles, overflow, division by zero, and out-of-range shifts). Top-level `[pub] type Alias = Target` defines a transparent alias that expands recursively for all storability, transferability, and map-key checks.
 
 Top-level `[pub] opaque type ConnId = int` (or `= str`) defines a nominal wrapper with zero runtime allocation (`opaque` is a contextual keyword recognized only before `type`). Opaque types are never implicitly interchangeable with their underlying type or with each other, even inside the defining module. Only the defining module may construct values with `ConnId(raw)` or unwrap them with `id.raw()`; external modules must go through exported functions. Opaque types support `==` / `!=` on the same type, `map` keys, `struct` / `enum` fields, and cross-actor messages/replies, while disallowing direct arithmetic, string concatenation, and automatic `json::decode` / `json::encode`. Different modules' same-name opaque types are distinct, while `import ... as` aliases refer to the same type.
 
 ```wings
-pub type Timeout = int
+pub type Timeout = duration
 pub opaque type ConnId = int
-pub const TIMEOUT = 500ms
+pub const TIMEOUT: duration = 500ms
+pub const BUFFER_CAP: size = 64KiB
 ```
 
-`10ms`, `2s`, `1m`, and `1h` are checked `int` constants in milliseconds. They can be used wherever an `int` is expected, including timer and request timeouts.
+`10ms`, `2s`, `1m`, and `1h` have static type `duration`; `64KiB` and `16MiB` have static type `size`. Both are represented as 64-bit integers at runtime with zero wrapper overhead, while preventing unit mix-ups such as `500ms + 64KiB` or passing a `size` or bare `int` to a timeout parameter.
 
 [Collections and bytes](collections.md)

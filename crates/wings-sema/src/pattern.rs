@@ -238,6 +238,13 @@ impl Checker {
                                 name.span,
                             );
                         }
+                        Some(ConstValue::Duration(_)) | Some(ConstValue::Size(_)) => {
+                            self.error(
+                                "T005",
+                                "duration and size constants are not supported in match patterns; use a guard",
+                                name.span,
+                            );
+                        }
                         None => {}
                     }
                 } else {

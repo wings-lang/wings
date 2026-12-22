@@ -310,7 +310,10 @@ impl Shared {
         {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         }
-        let Some(deadline) = self.clock.now().checked_add(Duration::from_millis(timeout_ms as u64))
+        let Some(deadline) = self
+            .clock
+            .now()
+            .checked_add(Duration::from_millis(timeout_ms as u64))
         else {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         };

@@ -18,7 +18,9 @@ impl Lowerer<'_> {
 
     fn expression_inner(&mut self, expression: &Expr) -> Result<Register, String> {
         match &expression.kind {
-            ExprKind::Integer(value) => self.push(ValueType::Int, Operation::Constant(*value)),
+            ExprKind::Integer(value) | ExprKind::Duration(value) | ExprKind::Size(value) => {
+                self.push(ValueType::Int, Operation::Constant(*value))
+            }
             ExprKind::Float(value) => self.push(
                 ValueType::Float,
                 Operation::Constant(value.to_bits() as i64),

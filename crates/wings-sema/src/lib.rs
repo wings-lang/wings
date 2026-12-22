@@ -10,6 +10,7 @@ mod builtin_enums;
 mod builtins;
 mod collections;
 mod const_eval;
+mod const_eval_ops;
 mod decl;
 mod decl_enum;
 mod effect_diagnostics;

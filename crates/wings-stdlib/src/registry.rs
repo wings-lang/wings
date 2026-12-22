@@ -4,6 +4,8 @@ use std::fmt::{self, Display};
 pub enum Kind {
     Str,
     Int,
+    Duration,
+    Size,
     Float,
     Bool,
     Bytes,
@@ -29,6 +31,8 @@ impl Display for Kind {
         formatter.write_str(match self {
             Self::Str => "str",
             Self::Int => "int",
+            Self::Duration => "duration",
+            Self::Size => "size",
             Self::Float => "float",
             Self::Bool => "bool",
             Self::Bytes => "bytes",
@@ -165,6 +169,8 @@ builtins! {
         BytesStr, Bytes, "to_str", [], Str, "Decode UTF-8, failing on invalid input.";
         IntStr, Int, "to_str", [], Str, "Format a signed decimal integer.";
         IntFloat, Int, "to_float", [], Float, "Convert an integer to a floating-point number.";
+        DurationAsMs, Duration, "as_ms", [], Int, "Return the duration in milliseconds.";
+        SizeAsBytes, Size, "as_bytes", [], Int, "Return the size in bytes.";
         FloatStr, Float, "to_str", [], Str, "Format a floating-point number.";
         FloatInt, Float, "to_int", [], Int, "Convert a floating-point number to an integer.";
         BoolStr, Bool, "to_str", [], Str, "Format a boolean as true or false.";
@@ -199,6 +205,9 @@ builtins! {
         JsonStr, Json, "str", [Str], Json, "Construct a JSON string.";
         JsonArray, Json, "array", [Items(&Json)], Json, "Construct a JSON array from a list.";
         JsonObject, Json, "object", [], Json, "Construct an empty JSON object.";
+        DurationFromMs, Duration, "from_ms", [Int], Duration, "Construct a duration from milliseconds.";
+        DurationFromSecs, Duration, "from_secs", [Int], Duration, "Construct a duration from seconds.";
+        SizeFromBytes, Size, "from_bytes", [Int], Size, "Construct a size from bytes.";
     }
     Runtime {
         Trim = 0, Str, "trim", [], Str, "Remove leading and trailing Unicode whitespace.";

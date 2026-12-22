@@ -332,8 +332,11 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
             if is_float {
                 TokenKind::Float
             } else {
-                // Duration literal suffixes: `ms`, `s`, `m`, `h` (when not followed by an ident char).
-                let suffix_len = if bytes.get(offset..offset + 2) == Some(b"ms") {
+                // Duration (`ms`, `s`, `m`, `h`) and capacity (`KiB`, `MiB`) literal suffixes
+                // (when not followed by an identifier character).
+                let suffix_len = if matches!(bytes.get(offset..offset + 3), Some(b"KiB" | b"MiB")) {
+                    3
+                } else if bytes.get(offset..offset + 2) == Some(b"ms") {
                     2
                 } else if matches!(bytes.get(offset), Some(b's' | b'm' | b'h')) {
                     1

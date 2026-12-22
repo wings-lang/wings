@@ -536,6 +536,8 @@ impl Resolver<'_> {
             | ExprKind::Propagate(value)
             | ExprKind::Return(Some(value)) => self.expr(value),
             ExprKind::Integer(_)
+            | ExprKind::Duration(_)
+            | ExprKind::Size(_)
             | ExprKind::Float(_)
             | ExprKind::String(_)
             | ExprKind::Bytes(_)

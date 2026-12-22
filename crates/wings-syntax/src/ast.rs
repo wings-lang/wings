@@ -315,6 +315,8 @@ pub struct Expr {
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Integer(i64),
+    Duration(i64),
+    Size(i64),
     Float(f64),
     String(String),
     InterpolatedString(Vec<InterpolatedPart>),

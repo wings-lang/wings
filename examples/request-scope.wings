@@ -33,8 +33,8 @@ pub actor RequestScope {
     result = 0
     let target = worker ?? spawn Part()
     worker = target
-    let first = target.ask(compute(10, reject), timeout: timeout, then: completed)
-    let second = target.ask(compute(20, false), timeout: timeout, then: completed)
+    let first = target.ask(compute(10, reject), timeout: duration::from_ms(timeout), then: completed)
+    let second = target.ask(compute(20, false), timeout: duration::from_ms(timeout), then: completed)
     if reject { worker = null }
     if stop {
       first.cancel()

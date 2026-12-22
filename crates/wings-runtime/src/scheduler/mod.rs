@@ -381,10 +381,16 @@ impl Scheduler {
             }
         }
         let clock = Arc::new(clock::SchedulerClock::new(config.virtual_time));
-        let trace = (config.trace_capacity != 0).then(|| trace::TraceLog::new(config.trace_capacity));
+        let trace =
+            (config.trace_capacity != 0).then(|| trace::TraceLog::new(config.trace_capacity));
         let run_queues = ready::RunQueues::with_clock(config.workers, clock.clone())?;
         let timers = timing_wheel::TimerHub::with_epoch(config.workers, clock.epoch())?;
-        let requests = requests::RequestHub::with_clock(tenant, config.requests, config.workers, clock.clone())?;
+        let requests = requests::RequestHub::with_clock(
+            tenant,
+            config.requests,
+            config.workers,
+            clock.clone(),
+        )?;
         let slot_pool = Arc::new(slot_pool::SlotPool::new(tenant, config.capacity)?);
         let replies = ReplyTable::new_with_trace(tenant, config.requests, config.request_trace)?;
         let queue_gauge = queue_gauge::QueueGauge::new();

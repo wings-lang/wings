@@ -148,8 +148,35 @@ impl Checker {
             }
         };
 
+        let eval_sup_duration =
+            |checker: &mut Checker, expr: &wings_syntax::ast::Expr| -> Option<i64> {
+                match &expr.kind {
+                    ExprKind::Duration(value) => Some(*value),
+                    ExprKind::Name(name) => {
+                        if let Some(&sym) = checker
+                            .const_symbols
+                            .get(&name.text)
+                            .filter(|_| checker.type_name_visible(&name.text))
+                        {
+                            checker.references.push(Reference {
+                                source: checker.source_id(),
+                                span: name.span,
+                                symbol: sym,
+                            });
+                            if let Some(crate::ConstValue::Duration(v)) =
+                                checker.const_values.get(&name.text)
+                            {
+                                return Some(*v);
+                            }
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            };
+
         let within_ms = match &sup.within {
-            Some((_, expr)) => match eval_sup_int(self, expr) {
+            Some((_, expr)) => match eval_sup_duration(self, expr) {
                 Some(value) if (1..=MAX_SUPERVISOR_WITHIN_MS).contains(&value) => value as u64,
                 _ => {
                     self.error(

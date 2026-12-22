@@ -195,7 +195,7 @@ impl Checker {
                     "cannot schedule a message to a bare 'pid'; annotate the target as 'pid<Actor>'",
                 );
                 let delay_ty = self.expression(delay, scope);
-                self.require(&delay_ty, &Type::Int, delay.span);
+                self.require(&delay_ty, &Type::Duration, delay.span);
                 let arg_types: Vec<Type> = arguments
                     .iter()
                     .map(|arg| self.expression(arg, scope))
@@ -339,7 +339,7 @@ impl Checker {
                     "cannot send a request to a bare 'pid'; annotate the target as 'pid<Actor>'",
                 );
                 let timeout_ty = self.expression(timeout, scope);
-                self.require(&timeout_ty, &Type::Int, timeout.span);
+                self.require(&timeout_ty, &Type::Duration, timeout.span);
                 let arg_types: Vec<Type> = arguments
                     .iter()
                     .map(|arg| self.expression(arg, scope))
@@ -508,7 +508,7 @@ impl Checker {
                     self.require(&payload_ty, &Type::Bytes, payload.span);
                 }
                 let timeout_ty = self.expression(timeout, scope);
-                self.require(&timeout_ty, &Type::Int, timeout.span);
+                self.require(&timeout_ty, &Type::Duration, timeout.span);
                 let then_arg_types: Vec<Type> = then_args
                     .iter()
                     .map(|arg| self.expression(arg, scope))

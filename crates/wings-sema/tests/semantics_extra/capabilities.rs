@@ -282,7 +282,7 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
         r#"
         actor P {
           on forward(target: pid) {
-            target.send_after(10, ping)
+            target.send_after(10ms, ping)
           }
           on ping {}
         }
@@ -294,7 +294,7 @@ fn bare_pids_cannot_be_messaged_or_narrowed() {
         r#"
         actor P {
           on forward(target: pid) {
-            let id = target.ask(read, timeout: 10, then: done)
+            let id = target.ask(read, timeout: 10ms, then: done)
           }
           on read -> int => 1
           on reply done(id: req, res: Reply<int>) {}

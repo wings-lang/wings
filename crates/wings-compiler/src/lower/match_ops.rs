@@ -189,9 +189,7 @@ impl Lowerer<'_> {
                             Operation::Compare(Comparison::Equal, scrutinee, target),
                         )
                     }
-                    wings_sema::ConstValue::Float(_) => {
-                        Err("float consts are not supported in match patterns".into())
-                    }
+                    _ => Err("unsupported const type in match pattern".into()),
                 }
             }
             MatchPattern::Null(_) => self.lower_opt_is_null(scrutinee),

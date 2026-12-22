@@ -31,7 +31,7 @@ fn cancel_and_hostcall_are_handler_only() {
         "only supported in handlers",
     );
     assert_error(
-        "actor P { fn f() -> bytes => hostcall(\"net\", b\"\", 10) on ping {} }",
+        "actor P { fn f() -> bytes => hostcall(\"net\", b\"\", 10ms) on ping {} }",
         "T018",
         "only supported in handlers",
     );
@@ -39,26 +39,26 @@ fn cancel_and_hostcall_are_handler_only() {
 
 #[test]
 fn hostcall_validates_argument_types_and_arity() {
-    checked(r#"actor P { on ping -> bytes => hostcall("cap", b"data", 100) }"#);
+    checked(r#"actor P { on ping -> bytes => hostcall("cap", b"data", 100ms) }"#);
     assert_error(
         r#"actor P { on ping { let x = hostcall("cap") } }"#,
         "T013",
         "hostcall expects 3 argument",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall(1, b"", 10) } }"#,
+        r#"actor P { on ping { let x = hostcall(1, b"", 10ms) } }"#,
         "T005",
         "expected str",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall("cap", "not-bytes", 10) } }"#,
+        r#"actor P { on ping { let x = hostcall("cap", "not-bytes", 10ms) } }"#,
         "T005",
         "expected bytes",
     );
     assert_error(
         r#"actor P { on ping { let x = hostcall("cap", b"", true) } }"#,
         "T005",
-        "expected int",
+        "expected duration",
     );
 }
 
@@ -69,44 +69,44 @@ fn hostcall_async_validates_arguments_and_completion_handler() {
         actor P {
           state pending: req? = null
           on fire {
-            pending = hostcall_async("io.echo", b"data", 1000, then: io_done)
+            pending = hostcall_async("io.echo", b"data", 1s, then: io_done)
           }
           on reply io_done(id: req, res: Reply<bytes>) {}
         }
         "#,
     );
     assert_error(
-        "actor P { fn f() -> req => hostcall_async(\"cap\", b\"\", 10, then: io_done) on ping {} on reply io_done(id: req, res: Reply<bytes>) {} }",
+        "actor P { fn f() -> req => hostcall_async(\"cap\", b\"\", 10ms, then: io_done) on ping {} on reply io_done(id: req, res: Reply<bytes>) {} }",
         "T018",
         "only supported in handlers",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async(1, b"", 10, then: io_done) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async(1, b"", 10ms, then: io_done) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
         "T005",
         "expected str",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", "not-bytes", 10, then: io_done) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", "not-bytes", 10ms, then: io_done) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
         "T005",
         "expected bytes",
     );
     assert_error(
         r#"actor P { on ping { let x = hostcall_async("cap", b"", true, then: io_done) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
         "T005",
-        "expected int",
+        "expected duration",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: missing) } }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: missing) } }"#,
         "T018",
         "unknown completion handler 'missing'",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: plain) } on plain {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: plain) } on plain {} }"#,
         "T018",
         "must be declared with 'on reply'",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done) } on reply io_done(id: req, res: Reply<int>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: io_done) } on reply io_done(id: req, res: Reply<int>) {} }"#,
         "T005",
         "expected Reply<bytes>",
     );
@@ -115,29 +115,29 @@ fn hostcall_async_validates_arguments_and_completion_handler() {
         actor P {
           state pending: req? = null
           on fire(conn: int, label: str) {
-            pending = hostcall_async("io.echo", b"data", 1000, then: io_done(conn, label))
+            pending = hostcall_async("io.echo", b"data", 1s, then: io_done(conn, label))
           }
           on reply io_done(id: req, conn: int, label: str, res: Reply<bytes>) {}
         }
         "#,
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done) } on reply io_done(id: req, tag: int, res: Reply<bytes>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: io_done) } on reply io_done(id: req, tag: int, res: Reply<bytes>) {} }"#,
         "T013",
         "expects 1 context argument",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done("wrong")) } on reply io_done(id: req, tag: int, res: Reply<bytes>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: io_done("wrong")) } on reply io_done(id: req, tag: int, res: Reply<bytes>) {} }"#,
         "T005",
         "expected int",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done(1)) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: io_done(1)) } on reply io_done(id: req, res: Reply<bytes>) {} }"#,
         "T013",
         "expects 0 context argument",
     );
     assert_error(
-        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10, then: io_done) } on reply io_done(id: int, res: Reply<bytes>) {} }"#,
+        r#"actor P { on ping { let x = hostcall_async("cap", b"", 10ms, then: io_done) } on reply io_done(id: int, res: Reply<bytes>) {} }"#,
         "T005",
         "must be 'req'",
     );

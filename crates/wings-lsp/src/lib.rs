@@ -304,8 +304,11 @@ impl Server {
                             ("monitor", "pid.monitor(handler) -> ()"),
                             ("stop", "self.stop() -> ()"),
                             ("tell", "pid.tell(msg) -> ()"),
-                            ("send_after", "pid.send_after(int, msg) -> ()"),
-                            ("ask", "pid.ask(msg, timeout: int, then: handler) -> req"),
+                            ("send_after", "pid.send_after(duration, msg) -> ()"),
+                            (
+                                "ask",
+                                "pid.ask(msg, timeout: duration, then: handler) -> req",
+                            ),
                             ("cancel", "req.cancel() -> ()"),
                         ] {
                             labels.insert(

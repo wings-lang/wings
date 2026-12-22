@@ -2,13 +2,13 @@ actor RequestEvents {
   state count = 0
   on start(timeout: int, cancel: bool, fail: bool) -> int {
     let child = spawn RequestEvents();
-    let id = child.ask(compute(7, fail), timeout: timeout, then: completed);
+    let id = child.ask(compute(7, fail), timeout: duration::from_ms(timeout), then: completed);
     if cancel { id.cancel() };
     count = 9;
     count
   }
   on self_msg -> int {
-    let id = self.ask(compute(3, false), timeout: 60000, then: completed);
+    let id = self.ask(compute(3, false), timeout: 60s, then: completed);
     count = 9;
     count
   }

@@ -4,6 +4,8 @@ use stdlib::{Builtin, Kind, Lowering, Method};
 pub(super) fn receiver_kind(ty: &Type) -> Option<Kind> {
     Some(match ty {
         Type::Int => Kind::Int,
+        Type::Duration => Kind::Duration,
+        Type::Size => Kind::Size,
         Type::String => Kind::Str,
         Type::Float => Kind::Float,
         Type::Bool => Kind::Bool,
@@ -19,6 +21,8 @@ fn instantiate(kind: Kind, receiver: &Type) -> Type {
     match kind {
         Kind::Str => Type::String,
         Kind::Int => Type::Int,
+        Kind::Duration => Type::Duration,
+        Kind::Size => Type::Size,
         Kind::Float => Type::Float,
         Kind::Bool => Type::Bool,
         Kind::Bytes => Type::Bytes,

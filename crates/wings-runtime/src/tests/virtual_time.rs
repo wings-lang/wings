@@ -54,7 +54,12 @@ unsafe extern "C" fn read_state(
     _args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
-    unsafe { (*context).output = ScalarOutput { state, reply: state } };
+    unsafe {
+        (*context).output = ScalarOutput {
+            state,
+            reply: state,
+        }
+    };
     STATUS_OK
 }
 
@@ -564,22 +569,60 @@ fn virtual_time_timer_and_request_timeout_at_499ms_vs_500ms() {
 
     handle.send(timer_pid, &arm, &[500, 42], 64).unwrap();
     handle
-        .submit_async_io(io_pid, &on_io, "test.hold", b"go", Duration::from_millis(500), 64)
+        .submit_async_io(
+            io_pid,
+            &on_io,
+            "test.hold",
+            b"go",
+            Duration::from_millis(500),
+            64,
+        )
         .unwrap();
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
 
     // Advance to 499ms: both timer and 500ms request must still be pending.
-    assert_eq!(handle.advance_time(Duration::from_millis(499)).unwrap(), 499);
+    assert_eq!(
+        handle.advance_time(Duration::from_millis(499)).unwrap(),
+        499
+    );
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
-    assert_eq!(req_reply(handle.request(timer_pid, &read_timer, &[], 64, Duration::from_secs(1)).unwrap()), 0);
-    assert_eq!(req_reply(handle.request(io_pid, &read_io, &[], 64, Duration::from_secs(1)).unwrap()), 0);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(timer_pid, &read_timer, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        0
+    );
+    assert_eq!(
+        req_reply(
+            handle
+                .request(io_pid, &read_io, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        0
+    );
 
     // Advance 1ms to 500ms: both timer and timeout fire immediately.
     assert_eq!(handle.advance_time(Duration::from_millis(1)).unwrap(), 500);
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
-    assert_eq!(req_reply(handle.request(timer_pid, &read_timer, &[], 64, Duration::from_secs(1)).unwrap()), 42);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(timer_pid, &read_timer, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        42
+    );
     // TimedOut status is 1 -> state becomes 101.
-    assert_eq!(req_reply(handle.request(io_pid, &read_io, &[], 64, Duration::from_secs(1)).unwrap()), 101);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(io_pid, &read_io, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        101
+    );
 
     // Late reply after timeout must be ignored.
     {
@@ -588,7 +631,14 @@ fn virtual_time_timer_and_request_timeout_at_499ms_vs_500ms() {
         cvar.notify_all();
     }
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
-    assert_eq!(req_reply(handle.request(io_pid, &read_io, &[], 64, Duration::from_secs(1)).unwrap()), 101);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(io_pid, &read_io, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        101
+    );
 
     handle.stop(timer_pid).unwrap();
     handle.stop(io_pid).unwrap();
@@ -627,10 +677,24 @@ fn virtual_time_reply_before_timeout_and_cancel_race() {
     );
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
     // Reply status 0 -> 0*1000 + 77 = 77; advancing past 500ms keeps 77.
-    assert_eq!(req_reply(handle.request(caller, &read, &[], 64, Duration::from_secs(1)).unwrap()), 77);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(caller, &read, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        77
+    );
     handle.advance_time(Duration::from_millis(600)).unwrap();
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
-    assert_eq!(req_reply(handle.request(caller, &read, &[], 64, Duration::from_secs(1)).unwrap()), 77);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(caller, &read, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        77
+    );
 
     // 2) Cancel before deadline delivers Cancelled (status 2 -> 102).
     let release = Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new()));
@@ -644,12 +708,26 @@ fn virtual_time_reply_before_timeout_and_cancel_race() {
     let cancel_id = io_mod.handler("cancel_id").unwrap();
     let read_io = io_mod.handler("read").unwrap();
     let req_cap = handle
-        .submit_async_io(io_pid, &on_io, "test.hold", b"go", Duration::from_millis(500), 64)
+        .submit_async_io(
+            io_pid,
+            &on_io,
+            "test.hold",
+            b"go",
+            Duration::from_millis(500),
+            64,
+        )
         .unwrap();
     handle.advance_time(Duration::from_millis(200)).unwrap();
     handle.send(io_pid, &cancel_id, &[req_cap], 64).unwrap();
     assert!(handle.wait_quiescent(Duration::from_secs(2)));
-    assert_eq!(req_reply(handle.request(io_pid, &read_io, &[], 64, Duration::from_secs(1)).unwrap()), 102);
+    assert_eq!(
+        req_reply(
+            handle
+                .request(io_pid, &read_io, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        102
+    );
 
     // Release background job so drop doesn't wait.
     {
@@ -670,7 +748,10 @@ fn wait_sup_event(supervisor: &mut SchedulerSupervisor) -> SchedulerSupervisorEv
         if let Some(ev) = supervisor.poll() {
             return ev;
         }
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for supervisor event");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for supervisor event"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -774,7 +855,10 @@ fn deterministic_trace_replays_and_detects_divergence_and_truncation() {
     assert!(t4.is_truncated());
     assert!(matches!(
         t4.verify_replay(&t2),
-        Err(TraceReplayError::IncompleteTrace { side: "expected", .. })
+        Err(TraceReplayError::IncompleteTrace {
+            side: "expected",
+            ..
+        })
     ));
     assert!(matches!(
         t1.verify_replay(&t4),

@@ -233,7 +233,7 @@ fn compiles_cross_actor_float_messages_records_and_lists() {
         let s: pid<Sink> = spawn Sink()
         s.tell(push(Point { x: 1.5, y: 2.25 }))
         s.tell(weights([0.5, 0.25]))
-        s.ask(read, timeout: 1000, then: total)
+        s.ask(read, timeout: 1s, then: total)
         1
       }
       on reply total(id: req, res: Reply<float>) {

@@ -220,14 +220,14 @@ fn unit_blocks_require_explicit_discard_of_request_results() {
             on read -> int => 1
             on reply done(id: req, res: Reply<int>) {}
             on go(a: bool, b: bool) {
-                if a { self.ask(read, timeout: 10, then: done); } else if b { () }
+                if a { self.ask(read, timeout: 10ms, then: done); } else if b { () }
             }
         }"#,
         r#"actor P {
             on read -> int => 1
             on reply done(id: req, res: Reply<int>) {}
             on go(a: bool, b: bool) {
-                if a { () } else if b { self.ask(read, timeout: 10, then: done); }
+                if a { () } else if b { self.ask(read, timeout: 10ms, then: done); }
             }
         }"#,
     ] {

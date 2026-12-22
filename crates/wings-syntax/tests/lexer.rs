@@ -428,6 +428,8 @@ fn duration_suffixes_extend_integer_tokens_when_not_followed_by_identifier_chars
         ("1m", "1m"),
         ("1h", "1h"),
         ("1_500ms", "1_500ms"),
+        ("64KiB", "64KiB"),
+        ("16MiB", "16MiB"),
     ] {
         let (tokens, diagnostics) = lex(text);
         assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
@@ -441,7 +443,7 @@ fn duration_suffixes_extend_integer_tokens_when_not_followed_by_identifier_chars
     }
     // A suffix immediately followed by an identifier character is not a
     // duration: the letters stay part of a separate identifier token.
-    for text in ["10msx", "5m2", "3h_", "1s0"] {
+    for text in ["10msx", "5m2", "3h_", "1s0", "64KiBx", "16MiB2"] {
         assert_eq!(
             kinds(text),
             vec![TokenKind::Integer, TokenKind::Identifier, TokenKind::Eof],

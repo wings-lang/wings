@@ -27,7 +27,7 @@ actor ByteMessages {
   on ask(length: int, value: int, timeout: int) -> int {
     let child = spawn ByteMessages()
     let data = bytes::fill(length, value)
-    let pending = child.ask(compute(data), timeout: timeout, then: completed)
+    let pending = child.ask(compute(data), timeout: duration::from_ms(timeout), then: completed)
     gc()
     score(data)
   }

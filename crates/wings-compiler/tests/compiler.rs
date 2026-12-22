@@ -445,8 +445,8 @@ fn check_accepts_nullable_pid_state_and_messaging_matrix() {
         peer = child
         child.monitor(on_down)
         child.tell(add(1))
-        child.send_after(100, add(2))
-        let pending = child.ask(twice_it(21), timeout: 1000, then: done)
+        child.send_after(100ms, add(2))
+        let pending = child.ask(twice_it(21), timeout: 1s, then: done)
         pending.cancel()
         let matches = match count {
           0 => 1,
