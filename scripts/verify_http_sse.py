@@ -26,7 +26,7 @@ from measure_thread_cpu import cpu_delta_ms, thread_times
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def rpc(proc, message, args):
+def rpc(proc, message, args, allow_error=False):
     line = json.dumps({"message": message, "args": args}) + "\n"
     proc.stdin.write(line)
     proc.stdin.flush()
@@ -35,7 +35,7 @@ def rpc(proc, message, args):
         err = proc.stderr.read()
         raise RuntimeError(f"wings-runtime exited unexpectedly: {err}")
     parsed = json.loads(out)
-    if "error" in parsed:
+    if "error" in parsed and not allow_error:
         raise RuntimeError(f"RPC {message}({args}) failed: {parsed['error']}")
     return parsed
 
@@ -676,7 +676,7 @@ def main():
             port = ports[0]
 
             # 0. Unexposed pub-on shard callback (`update`) must be rejected over external RPC.
-            denied = rpc(proc, "update", [0, 999, 0, {"subs": 0, "writes": 0, "disconnects": 0, "backpressure": 0, "errors": 0, "pending_bytes": 0}])
+            denied = rpc(proc, "update", [0, 999, 0, {"subs": 0, "writes": 0, "disconnects": 0, "backpressure": 0, "errors": 0, "pending_bytes": 0}], allow_error=True)
             assert "error" in denied, f"expected unexposed pub on 'update' to be rejected, got {denied}"
 
             # 1. Real HTTP 200 + JSON header/body
