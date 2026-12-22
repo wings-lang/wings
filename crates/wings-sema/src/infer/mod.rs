@@ -240,12 +240,19 @@ impl<'catalog, 'input> Pass<'catalog, 'input> {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
                     let actual = self.expr(value, &scope, None);
                     self.block(else_branch, scope.clone(), None);
                     self.pattern(pattern, actual.as_ref(), &mut scope);
+                    for (guard_pat, guard_expr) in guards {
+                        let guard_ty = self.expr(guard_expr, &scope, None);
+                        if let Some(guard_pat) = guard_pat {
+                            self.pattern(guard_pat, guard_ty.as_ref(), &mut scope);
+                        }
+                    }
                 }
                 Statement::While { condition, body } => {
                     self.expr(condition, &scope, None);

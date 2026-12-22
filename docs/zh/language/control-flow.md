@@ -37,4 +37,4 @@ while let [head, ..tail] = rest && head >= 0 {
 
 ## 提前退出
 
-`return expr` 通过正常提交路径退出当前 `fn` 或 handler（裸 `return` 后换行表示返回 `()`，跨行返回值写成 `return ( ... )`）。循环内支持 `break` 跳出最内层循环、`continue` 进入下一轮（区间与列表游标均安全推进并经过 safepoint）。`let <pattern> = expr else { ... }` 将匹配成功后的绑定引入后续作用域，且 `else` 块必须在所有路径上发散（`return`、`break`、`continue` 或 `fail`）。
+`return expr` 通过正常提交路径退出当前 `fn` 或 handler（裸 `return` 后换行表示返回 `()`，跨行返回值写成 `return ( ... )`）。循环内支持 `break` 跳出最内层循环、`continue` 进入下一轮（区间与列表游标均安全推进并经过 safepoint）。`let <pattern> = expr else { ... }` 同样复用 `&&` 条件绑定链（如 `let current = inflight && current == id else { return }`），从左到右短路求值；即使首个绑定总能成功，后续条件失败也会进入 `else`，且 `else` 块必须在所有路径上发散（`return`、`break`、`continue` 或 `fail`）。

@@ -83,6 +83,7 @@ impl Lowerer<'_> {
         &mut self,
         pattern: &MatchPattern,
         value: &Expr,
+        guards: &[(Option<MatchPattern>, Expr)],
         else_branch: &Block,
         rest_statements: &[Statement],
         tail: Option<&Expr>,
@@ -91,6 +92,12 @@ impl Lowerer<'_> {
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
         collect_pattern_bindings(pattern, &mut shadowed);
+        for (guard_pat, guard_expr) in guards {
+            collect_assigned_expr(guard_expr, &shadowed, &mut mutated);
+            if let Some(guard_pat) = guard_pat {
+                collect_pattern_bindings(guard_pat, &mut shadowed);
+            }
+        }
         let rest_block = Block {
             statements: rest_statements.to_vec(),
             tail: tail.cloned().map(Box::new),
@@ -104,7 +111,7 @@ impl Lowerer<'_> {
             .collect();
         let expanded = expand_or_with_bindings(pattern);
         super::conditions::Branches::new(self, &rest_block, Some(else_branch), &mutated_keys, None)
-            .patterns(self, val_reg, &expanded, &[])
+            .patterns(self, val_reg, &expanded, guards)
     }
 
     pub(super) fn lower_loop_with<FCond, FBody>(

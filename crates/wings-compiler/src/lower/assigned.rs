@@ -17,12 +17,19 @@ pub(super) fn collect_assigned_block(
             Statement::LetElse {
                 pattern,
                 value,
+                guards,
                 else_branch,
                 ..
             } => {
                 collect_assigned_expr(value, &local_shadow, out);
                 collect_assigned_block(else_branch, &mut local_shadow.clone(), out);
                 collect_pattern_bindings(pattern, &mut local_shadow);
+                for (guard_pat, guard_expr) in guards {
+                    collect_assigned_expr(guard_expr, &local_shadow, out);
+                    if let Some(guard_pat) = guard_pat {
+                        collect_pattern_bindings(guard_pat, &mut local_shadow);
+                    }
+                }
             }
             Statement::Assign { target, value, .. } => {
                 collect_assigned_expr(value, &local_shadow, out);
@@ -120,6 +127,16 @@ pub(super) fn collect_pattern_bindings(pattern: &MatchPattern, shadowed: &mut BT
         MatchPattern::ConsList { head, tail, .. } => {
             collect_pattern_bindings(head, shadowed);
             collect_pattern_bindings(tail, shadowed);
+        }
+        MatchPattern::Tuple { elements, .. } => {
+            for p in elements {
+                collect_pattern_bindings(p, shadowed);
+            }
+        }
+        MatchPattern::Struct { fields, .. } => {
+            for (_, p) in fields {
+                collect_pattern_bindings(p, shadowed);
+            }
         }
         MatchPattern::Or { patterns, .. } => {
             if let Some(first) = patterns.first() {

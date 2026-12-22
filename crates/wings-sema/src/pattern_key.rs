@@ -1,3 +1,4 @@
+use super::exhaustiveness_int::{ResolvedIntRange, resolve_int_range};
 use super::*;
 use wings_syntax::ast::{ByteIntWidth, BytePatternKind, BytePatternLength};
 
@@ -56,6 +57,9 @@ pub(super) fn pattern_case<'pattern>(
         },
         MatchPattern::Null(_) => Some(PatternCase::Null),
         MatchPattern::Integer(value, _) => Some(PatternCase::Integer(*value)),
+        MatchPattern::IntRange { .. }
+        | MatchPattern::Tuple { .. }
+        | MatchPattern::Struct { .. } => None,
         MatchPattern::Boolean(value, _) => Some(PatternCase::Boolean(*value)),
         MatchPattern::String(value, _) => Some(PatternCase::String(value)),
         MatchPattern::EmptyList(_) => Some(PatternCase::EmptyList),
@@ -97,10 +101,13 @@ pub(super) enum PatternKey<'pattern> {
     Wildcard,
     Null,
     Integer(i64),
+    IntRange(i64, i64),
     Boolean(bool),
     String(&'pattern str),
     EmptyList,
     ConsList(Box<PatternKey<'pattern>>, Box<PatternKey<'pattern>>),
+    Tuple(Vec<PatternKey<'pattern>>),
+    Struct(&'pattern str, Vec<(&'pattern str, PatternKey<'pattern>)>),
     Or(Vec<PatternKey<'pattern>>),
     EnumVariant(&'pattern str, &'pattern str, EnumArgsKey<'pattern>),
 }
@@ -152,6 +159,16 @@ pub(super) fn pattern_key<'pattern>(
         ),
         MatchPattern::Null(_) => PatternKey::Null,
         MatchPattern::Integer(value, _) => PatternKey::Integer(*value),
+        MatchPattern::IntRange {
+            start,
+            end,
+            inclusive,
+            ..
+        } => match resolve_int_range(start, end, *inclusive, const_values) {
+            ResolvedIntRange::Valid(lo, hi) if lo == hi => PatternKey::Integer(lo),
+            ResolvedIntRange::Valid(lo, hi) => PatternKey::IntRange(lo, hi),
+            _ => PatternKey::Wildcard,
+        },
         MatchPattern::Boolean(value, _) => PatternKey::Boolean(*value),
         MatchPattern::String(value, _) => PatternKey::String(value),
         MatchPattern::EmptyList(_) => PatternKey::EmptyList,
@@ -159,6 +176,20 @@ pub(super) fn pattern_key<'pattern>(
             Box::new(pattern_key(head, const_values)),
             Box::new(pattern_key(tail, const_values)),
         ),
+        MatchPattern::Tuple { elements, .. } => PatternKey::Tuple(
+            elements
+                .iter()
+                .map(|p| pattern_key(p, const_values))
+                .collect(),
+        ),
+        MatchPattern::Struct { name, fields, .. } => {
+            let mut fields: Vec<_> = fields
+                .iter()
+                .map(|(fname, pat)| (fname.text.as_str(), pattern_key(pat, const_values)))
+                .collect();
+            fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
+            PatternKey::Struct(&name.text, fields)
+        }
         MatchPattern::Or { patterns, .. } => PatternKey::Or(
             patterns
                 .iter()

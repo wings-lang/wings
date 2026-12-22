@@ -1,4 +1,5 @@
 use super::exhaustiveness::{PatternCoverage, patterns_coverage, unreachable_after_prefix};
+use super::exhaustiveness_int::{IntIntervalSet, pattern_int_interval};
 use super::pattern_key::{pattern_case, pattern_key};
 use super::*;
 
@@ -47,6 +48,8 @@ impl Checker {
                 | Type::Bytes
                 | Type::List(_)
                 | Type::EmptyList
+                | Type::Tuple(_)
+                | Type::Struct(_)
                 | Type::Enum(_)
                 | Type::ExitReason
                 | Type::Reply(_)
@@ -59,7 +62,7 @@ impl Checker {
             self.error(
                 "T005",
                 format!(
-                    "match supports int, float, bool, str, bytes, [T], enum, optional and pid, found {scrutinee_ty}"
+                    "match supports int, float, bool, str, bytes, [T], tuple, struct, enum, optional and pid, found {scrutinee_ty}"
                 ),
                 scrutinee.span,
             );
@@ -84,6 +87,7 @@ impl Checker {
             &unguarded_refs,
             &scrutinee_ty,
             &self.enums,
+            &self.structs,
             &self.const_values,
         );
         let exhaustive_at_arm = if coverage == PatternCoverage::Exhaustive {
@@ -91,15 +95,30 @@ impl Checker {
                 &unguarded_refs,
                 &scrutinee_ty,
                 &self.enums,
+                &self.structs,
                 &self.const_values,
             )
             .map(|prefix_len| unguarded_patterns[prefix_len - 1].0)
         } else {
             None
         };
+        let mut int_intervals = IntIntervalSet::default();
 
         for (arm_index, arm) in arms.iter().enumerate() {
             let already_exhaustive = exhaustive_at_arm.is_some_and(|last| arm_index > last);
+            let int_covered = if scrutinee_ty == Type::Int {
+                if let Some((lo, hi)) = pattern_int_interval(&arm.pattern, &self.const_values) {
+                    let covered = int_intervals.contains(lo, hi);
+                    if arm.guard.is_none() {
+                        int_intervals.insert(lo, hi);
+                    }
+                    covered
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             let duplicate = if arm.guard.is_none() {
                 match pattern_case(&arm.pattern, &scrutinee_ty, &self.const_values) {
                     Some(case) => !cases.insert(case),
@@ -113,7 +132,7 @@ impl Checker {
                     }
                 }
             };
-            if already_exhaustive || duplicate {
+            if already_exhaustive || duplicate || int_covered {
                 self.error(
                     "T005",
                     "unreachable match arm: pattern already covered",
@@ -150,12 +169,15 @@ impl Checker {
 
         if scrutinee_ty != Type::Unknown {
             match coverage {
-                PatternCoverage::NonExhaustive => {
-                    self.error(
-                        "T005",
-                        "non-exhaustive match; add missing cases or a '_' fallback arm",
-                        span,
-                    );
+                PatternCoverage::NonExhaustive(witness) => {
+                    let msg = match witness.as_deref() {
+                        Some(w) if !w.is_empty() && w != "_" => format!(
+                            "non-exhaustive match; missing case '{w}' (add missing cases or a '_' fallback arm)"
+                        ),
+                        _ => "non-exhaustive match; add missing cases or a '_' fallback arm"
+                            .to_string(),
+                    };
+                    self.error("T005", msg, span);
                 }
                 PatternCoverage::Unknown => {
                     self.error(
@@ -250,6 +272,42 @@ impl Checker {
             }
             MatchPattern::Integer(_, pat_span) => {
                 self.require(&Type::Int, scrutinee_ty, *pat_span);
+            }
+            MatchPattern::IntRange {
+                start,
+                end,
+                inclusive,
+                span: pat_span,
+            } => {
+                self.check_int_range_pattern(start, end, *inclusive, *pat_span, scrutinee_ty);
+            }
+            MatchPattern::Tuple {
+                elements,
+                span: pat_span,
+            } => {
+                self.check_tuple_pattern(
+                    elements,
+                    *pat_span,
+                    scrutinee_ty,
+                    body_span,
+                    seen_bindings,
+                    arm_scope,
+                );
+            }
+            MatchPattern::Struct {
+                name,
+                fields,
+                span: pat_span,
+            } => {
+                self.check_struct_pattern(
+                    name,
+                    fields,
+                    *pat_span,
+                    scrutinee_ty,
+                    body_span,
+                    seen_bindings,
+                    arm_scope,
+                );
             }
             MatchPattern::Boolean(_, pat_span) => {
                 self.require(&Type::Bool, scrutinee_ty, *pat_span);

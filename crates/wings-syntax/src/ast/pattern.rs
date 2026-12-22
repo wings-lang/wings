@@ -116,6 +116,21 @@ impl BytePattern {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntPatternBound {
+    Literal(i64, Span),
+    Const(Name),
+}
+
+impl IntPatternBound {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Literal(_, span) => *span,
+            Self::Const(name) => name.span,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum MatchPattern {
     Bytes(Vec<BytePattern>, Span),
@@ -124,12 +139,27 @@ pub enum MatchPattern {
     Const(Name),
     Null(Span),
     Integer(i64, Span),
+    IntRange {
+        start: Option<IntPatternBound>,
+        end: Option<IntPatternBound>,
+        inclusive: bool,
+        span: Span,
+    },
     Boolean(bool, Span),
     String(String, Span),
     EmptyList(Span),
     ConsList {
         head: Box<MatchPattern>,
         tail: Box<MatchPattern>,
+        span: Span,
+    },
+    Tuple {
+        elements: Vec<MatchPattern>,
+        span: Span,
+    },
+    Struct {
+        name: Name,
+        fields: Vec<(Name, MatchPattern)>,
         span: Span,
     },
     Or {
@@ -151,10 +181,13 @@ impl MatchPattern {
             | Self::Bytes(_, s)
             | Self::Null(s)
             | Self::Integer(_, s)
+            | Self::IntRange { span: s, .. }
             | Self::Boolean(_, s)
             | Self::String(_, s)
             | Self::EmptyList(s)
             | Self::ConsList { span: s, .. }
+            | Self::Tuple { span: s, .. }
+            | Self::Struct { span: s, .. }
             | Self::Or { span: s, .. }
             | Self::EnumVariant { span: s, .. } => *s,
             Self::Binding(name) | Self::Const(name) => name.span,

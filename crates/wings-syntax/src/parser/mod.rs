@@ -16,9 +16,9 @@ mod tuple;
 
 use crate::ast::{
     Actor, AssignTarget, BinaryOperator, Block, ConstDecl, EnumDecl, EnumPatternArgs, EnumVariant,
-    EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, InterpolatedPart, MatchArm,
-    MatchPattern, Name, Parameter, Program, State, Statement, StructDecl, Supervisor,
-    SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
+    EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, IntPatternBound,
+    InterpolatedPart, MatchArm, MatchPattern, Name, Parameter, Program, State, Statement,
+    StructDecl, Supervisor, SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
 };
 use crate::string::RawSegment;
 use crate::{Token, TokenKind};

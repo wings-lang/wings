@@ -238,12 +238,14 @@ impl Lowerer<'_> {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
                     return self.lower_let_else(
                         pattern,
                         value,
+                        guards,
                         else_branch,
                         &statements[idx + 1..],
                         tail,

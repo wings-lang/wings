@@ -186,6 +186,25 @@ impl Resolver<'_> {
                 self.pattern(head);
                 self.pattern(tail);
             }
+            MatchPattern::Tuple { elements, .. } => {
+                for item in elements {
+                    self.pattern(item);
+                }
+            }
+            MatchPattern::Struct { name, fields, .. } => {
+                self.name(name);
+                for (_, item) in fields {
+                    self.pattern(item);
+                }
+            }
+            MatchPattern::IntRange { start, end, .. } => {
+                if let Some(wings_syntax::ast::IntPatternBound::Const(name)) = start {
+                    self.name(name);
+                }
+                if let Some(wings_syntax::ast::IntPatternBound::Const(name)) = end {
+                    self.name(name);
+                }
+            }
             MatchPattern::Or { patterns, .. } => {
                 for item in patterns {
                     self.pattern(item);
@@ -227,12 +246,19 @@ impl Resolver<'_> {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
                     self.expr(value);
                     self.block(else_branch);
                     self.pattern(pattern);
+                    for (guard_pat, guard_expr) in guards {
+                        self.expr(guard_expr);
+                        if let Some(guard_pat) = guard_pat {
+                            self.pattern(guard_pat);
+                        }
+                    }
                 }
                 Statement::Assign { value, .. } | Statement::Expr(value) => self.expr(value),
                 Statement::MapAssign { key, value, .. } => {

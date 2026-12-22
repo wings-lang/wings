@@ -488,11 +488,21 @@ impl Checker {
                 Statement::LetElse {
                     pattern,
                     value,
+                    guards,
                     else_branch,
                     ..
                 } => {
+                    let else_ty = self.block(else_branch, &mut scope.clone());
+                    if !matches!(else_ty, Type::Never | Type::Unknown) {
+                        self.error(
+                            "T005",
+                            "'let ... else' branch must diverge (return, break, continue, or fail)",
+                            else_branch.span,
+                        );
+                    }
                     let val_ty = self.expression(value, scope);
-                    if matches!(pattern.as_ref(), MatchPattern::Binding(_))
+                    if guards.is_empty()
+                        && matches!(pattern.as_ref(), MatchPattern::Binding(_))
                         && !matches!(
                             val_ty,
                             Type::Optional(_) | Type::Null | Type::Unknown | Type::Never
@@ -506,23 +516,31 @@ impl Checker {
                             value.span,
                         );
                     }
-                    let else_ty = self.block(else_branch, &mut scope.clone());
-                    if !matches!(else_ty, Type::Never | Type::Unknown) {
-                        self.error(
-                            "T005",
-                            "'let ... else' branch must diverge (return, break, continue, or fail)",
-                            else_branch.span,
-                        );
-                    }
                     let mut seen_bindings = HashSet::new();
+                    let binding_span = Span::new(else_branch.span.end, block.span.end);
                     self.check_pattern(
                         pattern,
                         &val_ty,
-                        Span::new(else_branch.span.end, block.span.end),
+                        binding_span,
                         true,
                         &mut seen_bindings,
                         scope,
                     );
+                    for (guard_pat, guard_expr) in guards {
+                        let guard_ty = self.expression(guard_expr, scope);
+                        let Some(guard_pat) = guard_pat else {
+                            self.require(&guard_ty, &Type::Bool, guard_expr.span);
+                            continue;
+                        };
+                        self.check_pattern(
+                            guard_pat,
+                            &guard_ty,
+                            binding_span,
+                            true,
+                            &mut seen_bindings,
+                            scope,
+                        );
+                    }
                 }
                 Statement::Expr(value) => {
                     let ty = self.expression(value, scope);

@@ -202,6 +202,52 @@ impl Lowerer<'_> {
                     Operation::Compare(Comparison::Equal, scrutinee, target),
                 )
             }
+            MatchPattern::IntRange {
+                start,
+                end,
+                inclusive,
+                ..
+            } => self.lower_int_range_test(scrutinee, start.as_ref(), end.as_ref(), *inclusive),
+            MatchPattern::Tuple { elements, .. } => {
+                let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
+                    return Err("expected tuple record in match".into());
+                };
+                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                let subs: Vec<(usize, ValueType, &MatchPattern)> = elements
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        !matches!(p, MatchPattern::Wildcard(_) | MatchPattern::Binding(_))
+                    })
+                    .map(|(i, p)| (i, schema_fields[i].1, p))
+                    .collect();
+                if subs.is_empty() {
+                    return self.push(ValueType::Bool, Operation::Constant(1));
+                }
+                self.lower_subpattern_chain(scrutinee, &subs)
+            }
+            MatchPattern::Struct { fields, .. } => {
+                let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
+                    return Err("expected struct record in match".into());
+                };
+                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                let mut subs = Vec::new();
+                for (fname, subpat) in fields {
+                    if matches!(subpat, MatchPattern::Wildcard(_) | MatchPattern::Binding(_)) {
+                        continue;
+                    }
+                    let (slot, (_, vty)) = schema_fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (n, _))| n == &fname.text)
+                        .ok_or("unknown struct field in match")?;
+                    subs.push((slot, *vty, subpat));
+                }
+                if subs.is_empty() {
+                    return self.push(ValueType::Bool, Operation::Constant(1));
+                }
+                self.lower_subpattern_chain(scrutinee, &subs)
+            }
             MatchPattern::Boolean(val, _) => {
                 let target = self.push(ValueType::Bool, Operation::Constant(i64::from(*val)))?;
                 self.push(
@@ -435,6 +481,7 @@ impl Lowerer<'_> {
             | MatchPattern::Const(_)
             | MatchPattern::Null(_)
             | MatchPattern::Integer(_, _)
+            | MatchPattern::IntRange { .. }
             | MatchPattern::Boolean(_, _)
             | MatchPattern::String(_, _)
             | MatchPattern::EmptyList(_) => Ok(()),
@@ -480,6 +527,51 @@ impl Lowerer<'_> {
                 Ok(())
             }
             MatchPattern::Or { .. } => Ok(()),
+            MatchPattern::Tuple { elements, .. } => {
+                let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
+                    return Err("expected tuple record in match".into());
+                };
+                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                for (slot, subpat) in elements.iter().enumerate() {
+                    if matches!(subpat, MatchPattern::Wildcard(_)) {
+                        continue;
+                    }
+                    let extracted = self.push(
+                        schema_fields[slot].1,
+                        Operation::RecordField {
+                            value: scrutinee,
+                            field: slot,
+                        },
+                    )?;
+                    self.bind_pattern(extracted, subpat, false, saved)?;
+                }
+                Ok(())
+            }
+            MatchPattern::Struct { fields, .. } => {
+                let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
+                    return Err("expected struct record in match".into());
+                };
+                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                for (fname, subpat) in fields {
+                    if matches!(subpat, MatchPattern::Wildcard(_)) {
+                        continue;
+                    }
+                    let (slot, (_, vty)) = schema_fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (n, _))| n == &fname.text)
+                        .ok_or("unknown struct field in match")?;
+                    let extracted = self.push(
+                        *vty,
+                        Operation::RecordField {
+                            value: scrutinee,
+                            field: slot,
+                        },
+                    )?;
+                    self.bind_pattern(extracted, subpat, false, saved)?;
+                }
+                Ok(())
+            }
             MatchPattern::EnumVariant {
                 enum_name,
                 variant,

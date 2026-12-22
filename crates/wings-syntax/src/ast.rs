@@ -253,6 +253,7 @@ pub enum Statement {
     LetElse {
         pattern: Box<MatchPattern>,
         value: Expr,
+        guards: Vec<(Option<MatchPattern>, Expr)>,
         else_branch: Block,
         span: Span,
     },

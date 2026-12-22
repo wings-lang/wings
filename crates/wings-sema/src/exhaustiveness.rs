@@ -1,5 +1,16 @@
-use super::builtin_enums::{EXIT_REASON_VARIANTS, REPLY_VARIANTS};
+use super::exhaustiveness_int::{
+    enum_prefix, format_int_witness, join_witness, partition_intervals, pattern_int_interval,
+    split_witness, variant_schemas,
+};
 use super::*;
+
+type StructMap = HashMap<String, (usize, Vec<(String, Type)>)>;
+
+struct CoverageCtx<'a> {
+    enums: &'a EnumMap,
+    structs: &'a StructMap,
+    const_values: &'a HashMap<String, ConstValue>,
+}
 
 #[derive(Clone, Copy)]
 enum PatCell<'p> {
@@ -15,61 +26,6 @@ fn is_wild_for(cell: PatCell<'_>, ty: &Type, is_top_level: bool) -> bool {
             !(is_top_level && matches!(ty, Type::Optional(_)))
         }
         _ => false,
-    }
-}
-
-type VariantSchema<'a> = (&'a str, Vec<Type>, Option<Vec<&'a str>>);
-
-fn variant_schemas<'a>(ty: &'a Type, enums: &'a EnumMap) -> Option<Vec<VariantSchema<'a>>> {
-    match ty {
-        Type::ExitReason => Some(
-            EXIT_REASON_VARIANTS
-                .iter()
-                .map(|&name| {
-                    let fields = if name == "Fault" {
-                        vec![Type::String]
-                    } else {
-                        Vec::new()
-                    };
-                    (name, fields, None)
-                })
-                .collect(),
-        ),
-        Type::Reply(inner) => Some(
-            REPLY_VARIANTS
-                .iter()
-                .map(|&name| {
-                    let fields = match name {
-                        "Ok" => vec![(**inner).clone()],
-                        "Failed" => vec![Type::ExitReason],
-                        _ => Vec::new(),
-                    };
-                    (name, fields, None)
-                })
-                .collect(),
-        ),
-        Type::Enum(name) => {
-            let entry = enums.get(name)?;
-            if entry.variants.is_empty() {
-                return None;
-            }
-            Some(
-                entry
-                    .variants
-                    .iter()
-                    .map(|v| match &v.fields {
-                        EnumVariantFieldsSchema::Unit => (v.name.as_str(), Vec::new(), None),
-                        EnumVariantFieldsSchema::Tuple(ts) => (v.name.as_str(), ts.clone(), None),
-                        EnumVariantFieldsSchema::Named(fs) => (
-                            v.name.as_str(),
-                            fs.iter().map(|(_, t)| t.clone()).collect(),
-                            Some(fs.iter().map(|(n, _)| n.as_str()).collect()),
-                        ),
-                    })
-                    .collect(),
-            )
-        }
-        _ => None,
     }
 }
 
@@ -117,10 +73,10 @@ fn specialize_enum_row<'p>(
     Some(next)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PatternCoverage {
     Exhaustive,
-    NonExhaustive,
+    NonExhaustive(Option<String>),
     /// The analysis budget was exhausted. This must not be reported as a
     /// proven missing case or as proof that a later arm is unreachable.
     Unknown,
@@ -130,9 +86,20 @@ use PatternCoverage::{Exhaustive, NonExhaustive, Unknown};
 
 fn combine_coverage(acc: PatternCoverage, next: PatternCoverage) -> PatternCoverage {
     match (acc, next) {
-        (NonExhaustive, _) | (_, NonExhaustive) => NonExhaustive,
+        (NonExhaustive(w), _) => NonExhaustive(w),
+        (_, NonExhaustive(w)) => NonExhaustive(w),
         (Unknown, _) | (_, Unknown) => Unknown,
         _ => Exhaustive,
+    }
+}
+
+fn wrap_witness(cov: PatternCoverage, head: String) -> PatternCoverage {
+    match cov {
+        NonExhaustive(w) => {
+            let (_, tail) = split_witness(w, 0);
+            NonExhaustive(join_witness(head, tail))
+        }
+        other => other,
     }
 }
 
@@ -175,13 +142,13 @@ fn expand_or_rows<'p>(
 fn matrix_coverage<'p>(
     rows: &[Vec<PatCell<'p>>],
     types: &[(Type, bool)],
-    enums: &EnumMap,
-    const_values: &HashMap<String, ConstValue>,
+    ctx: &CoverageCtx<'_>,
     depth: usize,
     budget: &mut usize,
 ) -> PatternCoverage {
     if rows.is_empty() {
-        return NonExhaustive;
+        let witness = vec!["_"; types.len()].join("\x1f");
+        return NonExhaustive(Some(witness));
     }
     if types.is_empty() {
         return Exhaustive;
@@ -197,7 +164,10 @@ fn matrix_coverage<'p>(
     let rest_types = &types[1..];
     if rows.iter().all(|r| is_wild_for(r[0], ty, is_top_level)) {
         let sub: Vec<_> = rows.iter().map(|r| r[1..].to_vec()).collect();
-        return matrix_coverage(&sub, rest_types, enums, const_values, depth, budget);
+        return wrap_witness(
+            matrix_coverage(&sub, rest_types, ctx, depth, budget),
+            "_".to_string(),
+        );
     }
     match ty {
         Type::Bool => {
@@ -211,20 +181,153 @@ fn matrix_coverage<'p>(
                             || matches!(
                                 r[0],
                                 PatCell::Pat(MatchPattern::Const(name))
-                                    if matches!(const_values.get(&name.text), Some(ConstValue::Bool(v)) if *v == b)
+                                    if matches!(ctx.const_values.get(&name.text), Some(ConstValue::Bool(v)) if *v == b)
                             )
                     })
                     .map(|r| r[1..].to_vec())
                     .collect();
-                coverage = combine_coverage(
-                    coverage,
-                    matrix_coverage(&sub, rest_types, enums, const_values, depth + 1, budget),
+                let next = wrap_witness(
+                    matrix_coverage(&sub, rest_types, ctx, depth + 1, budget),
+                    b.to_string(),
                 );
-                if coverage == NonExhaustive {
+                coverage = combine_coverage(coverage, next);
+                if matches!(coverage, NonExhaustive(_)) {
                     break;
                 }
             }
             coverage
+        }
+        Type::Int => {
+            let intervals: Vec<(i64, i64)> = rows
+                .iter()
+                .filter_map(|r| match r[0] {
+                    PatCell::Pat(p) => pattern_int_interval(p, ctx.const_values),
+                    PatCell::Wild => None,
+                })
+                .collect();
+            if intervals.is_empty() {
+                let sub: Vec<_> = rows
+                    .iter()
+                    .filter(|r| is_wild_for(r[0], ty, is_top_level))
+                    .map(|r| r[1..].to_vec())
+                    .collect();
+                return wrap_witness(
+                    matrix_coverage(&sub, rest_types, ctx, depth + 1, budget),
+                    "_".to_string(),
+                );
+            }
+            let segments = partition_intervals(&intervals);
+            let mut coverage = Exhaustive;
+            for (seg_lo, seg_hi) in segments {
+                let sub: Vec<_> = rows
+                    .iter()
+                    .filter(|r| {
+                        is_wild_for(r[0], ty, is_top_level)
+                            || matches!(r[0], PatCell::Pat(p) if pattern_int_interval(p, ctx.const_values).is_some_and(|(lo, hi)| lo <= seg_lo && seg_hi <= hi))
+                    })
+                    .map(|r| r[1..].to_vec())
+                    .collect();
+                let next = wrap_witness(
+                    matrix_coverage(&sub, rest_types, ctx, depth + 1, budget),
+                    format_int_witness(seg_lo, seg_hi),
+                );
+                coverage = combine_coverage(coverage, next);
+                if matches!(coverage, NonExhaustive(_)) {
+                    break;
+                }
+            }
+            coverage
+        }
+        Type::Tuple(elem_tys) => {
+            let arity = elem_tys.len();
+            let sub: Vec<_> = rows
+                .iter()
+                .filter_map(|r| {
+                    if is_wild_for(r[0], ty, is_top_level) {
+                        let mut next = Vec::with_capacity(arity + r.len() - 1);
+                        next.resize(arity, PatCell::Wild);
+                        next.extend_from_slice(&r[1..]);
+                        Some(next)
+                    } else if let PatCell::Pat(MatchPattern::Tuple { elements, .. }) = r[0] {
+                        if elements.len() != arity {
+                            return None;
+                        }
+                        let mut next = Vec::with_capacity(arity + r.len() - 1);
+                        next.extend(elements.iter().map(PatCell::Pat));
+                        next.extend_from_slice(&r[1..]);
+                        Some(next)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut sub_types = Vec::with_capacity(arity + rest_types.len());
+            sub_types.extend(elem_tys.iter().cloned().map(|t| (t, false)));
+            sub_types.extend_from_slice(rest_types);
+            match matrix_coverage(&sub, &sub_types, ctx, depth + 1, budget) {
+                NonExhaustive(w) => {
+                    let (elems, tail) = split_witness(w, arity);
+                    NonExhaustive(join_witness(format!("({})", elems.join(", ")), tail))
+                }
+                other => other,
+            }
+        }
+        Type::Struct(struct_name) => {
+            let Some((_, fields)) = ctx.structs.get(struct_name) else {
+                return NonExhaustive(Some("_".to_string()));
+            };
+            let arity = fields.len();
+            let sub: Vec<_> = rows
+                .iter()
+                .filter_map(|r| {
+                    if is_wild_for(r[0], ty, is_top_level) {
+                        let mut next = Vec::with_capacity(arity + r.len() - 1);
+                        next.resize(arity, PatCell::Wild);
+                        next.extend_from_slice(&r[1..]);
+                        Some(next)
+                    } else if let PatCell::Pat(MatchPattern::Struct {
+                        name,
+                        fields: pat_fields,
+                        ..
+                    }) = r[0]
+                    {
+                        if name.text != *struct_name {
+                            return None;
+                        }
+                        let mut next = Vec::with_capacity(arity + r.len() - 1);
+                        for (fname, _) in fields {
+                            if let Some((_, p)) = pat_fields.iter().find(|(n, _)| n.text == *fname)
+                            {
+                                next.push(PatCell::Pat(p));
+                            } else {
+                                next.push(PatCell::Wild);
+                            }
+                        }
+                        next.extend_from_slice(&r[1..]);
+                        Some(next)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut sub_types = Vec::with_capacity(arity + rest_types.len());
+            sub_types.extend(fields.iter().map(|(_, t)| (t.clone(), false)));
+            sub_types.extend_from_slice(rest_types);
+            match matrix_coverage(&sub, &sub_types, ctx, depth + 1, budget) {
+                NonExhaustive(w) => {
+                    let (fvals, tail) = split_witness(w, arity);
+                    let rendered: Vec<String> = fields
+                        .iter()
+                        .zip(fvals)
+                        .map(|((fname, _), val)| format!("{fname}: {val}"))
+                        .collect();
+                    NonExhaustive(join_witness(
+                        format!("{struct_name} {{ {} }}", rendered.join(", ")),
+                        tail,
+                    ))
+                }
+                other => other,
+            }
         }
         Type::List(elem_ty) => {
             let empty_sub: Vec<_> = rows
@@ -259,24 +362,21 @@ fn matrix_coverage<'p>(
             cons_types.push((elem_ty.as_ref().clone(), false));
             cons_types.push((ty.clone(), false));
             cons_types.extend_from_slice(rest_types);
-            combine_coverage(
-                matrix_coverage(
-                    &empty_sub,
-                    rest_types,
-                    enums,
-                    const_values,
-                    depth + 1,
-                    budget,
-                ),
-                matrix_coverage(
-                    &cons_sub,
-                    &cons_types,
-                    enums,
-                    const_values,
-                    depth + 1,
-                    budget,
-                ),
-            )
+            let empty_cov = wrap_witness(
+                matrix_coverage(&empty_sub, rest_types, ctx, depth + 1, budget),
+                "[]".to_string(),
+            );
+            let cons_cov = match matrix_coverage(&cons_sub, &cons_types, ctx, depth + 1, budget) {
+                NonExhaustive(w) => {
+                    let (parts, tail) = split_witness(w, 2);
+                    NonExhaustive(join_witness(
+                        format!("[{}, ..{}]", parts[0], parts[1]),
+                        tail,
+                    ))
+                }
+                other => other,
+            };
+            combine_coverage(empty_cov, cons_cov)
         }
         Type::EmptyList => {
             let empty_sub: Vec<_> = rows
@@ -287,13 +387,9 @@ fn matrix_coverage<'p>(
                 })
                 .map(|r| r[1..].to_vec())
                 .collect();
-            matrix_coverage(
-                &empty_sub,
-                rest_types,
-                enums,
-                const_values,
-                depth + 1,
-                budget,
+            wrap_witness(
+                matrix_coverage(&empty_sub, rest_types, ctx, depth + 1, budget),
+                "[]".to_string(),
             )
         }
         Type::Optional(_) => {
@@ -314,28 +410,21 @@ fn matrix_coverage<'p>(
                 .map(|r| r[1..].to_vec())
                 .collect();
             combine_coverage(
-                matrix_coverage(
-                    &null_sub,
-                    rest_types,
-                    enums,
-                    const_values,
-                    depth + 1,
-                    budget,
+                wrap_witness(
+                    matrix_coverage(&null_sub, rest_types, ctx, depth + 1, budget),
+                    "null".to_string(),
                 ),
-                matrix_coverage(
-                    &non_null_sub,
-                    rest_types,
-                    enums,
-                    const_values,
-                    depth + 1,
-                    budget,
+                wrap_witness(
+                    matrix_coverage(&non_null_sub, rest_types, ctx, depth + 1, budget),
+                    "_".to_string(),
                 ),
             )
         }
         Type::Enum(_) | Type::Reply(_) | Type::ExitReason => {
-            let Some(variants) = variant_schemas(ty, enums) else {
-                return NonExhaustive;
+            let Some(variants) = variant_schemas(ty, ctx.enums) else {
+                return NonExhaustive(Some("_".to_string()));
             };
+            let prefix = enum_prefix(ty);
             let mut coverage = Exhaustive;
             for (vname, field_tys, named_fields) in variants {
                 let sub: Vec<_> = rows
@@ -354,11 +443,27 @@ fn matrix_coverage<'p>(
                 let mut sub_types = Vec::with_capacity(field_tys.len() + rest_types.len());
                 sub_types.extend(field_tys.iter().cloned().map(|t| (t, false)));
                 sub_types.extend_from_slice(rest_types);
-                coverage = combine_coverage(
-                    coverage,
-                    matrix_coverage(&sub, &sub_types, enums, const_values, depth + 1, budget),
-                );
-                if coverage == NonExhaustive {
+                let next = match matrix_coverage(&sub, &sub_types, ctx, depth + 1, budget) {
+                    NonExhaustive(w) => {
+                        let (fvals, tail) = split_witness(w, field_tys.len());
+                        let head = if field_tys.is_empty() {
+                            format!("{prefix}::{vname}")
+                        } else if let Some(names) = named_fields {
+                            let rendered: Vec<String> = names
+                                .iter()
+                                .zip(fvals)
+                                .map(|(n, v)| format!("{n}: {v}"))
+                                .collect();
+                            format!("{prefix}::{vname}({})", rendered.join(", "))
+                        } else {
+                            format!("{prefix}::{vname}({})", fvals.join(", "))
+                        };
+                        NonExhaustive(join_witness(head, tail))
+                    }
+                    other => other,
+                };
+                coverage = combine_coverage(coverage, next);
+                if matches!(coverage, NonExhaustive(_)) {
                     break;
                 }
             }
@@ -373,7 +478,10 @@ fn matrix_coverage<'p>(
                 })
                 .map(|r| r[1..].to_vec())
                 .collect();
-            matrix_coverage(&sub, rest_types, enums, const_values, depth + 1, budget)
+            wrap_witness(
+                matrix_coverage(&sub, rest_types, ctx, depth + 1, budget),
+                "null".to_string(),
+            )
         }
         _ => {
             let sub: Vec<_> = rows
@@ -381,7 +489,10 @@ fn matrix_coverage<'p>(
                 .filter(|r| is_wild_for(r[0], ty, is_top_level))
                 .map(|r| r[1..].to_vec())
                 .collect();
-            matrix_coverage(&sub, rest_types, enums, const_values, depth + 1, budget)
+            wrap_witness(
+                matrix_coverage(&sub, rest_types, ctx, depth + 1, budget),
+                "_".to_string(),
+            )
         }
     }
 }
@@ -390,18 +501,17 @@ pub(super) fn patterns_coverage(
     patterns: &[&MatchPattern],
     scrutinee_ty: &Type,
     enums: &EnumMap,
+    structs: &StructMap,
     const_values: &HashMap<String, ConstValue>,
 ) -> PatternCoverage {
     let rows: Vec<Vec<PatCell<'_>>> = patterns.iter().map(|&p| vec![PatCell::Pat(p)]).collect();
-    let mut budget = MAX_EXPANSION_BUDGET;
-    matrix_coverage(
-        &rows,
-        &[(scrutinee_ty.clone(), true)],
+    let ctx = CoverageCtx {
         enums,
+        structs,
         const_values,
-        0,
-        &mut budget,
-    )
+    };
+    let mut budget = MAX_EXPANSION_BUDGET;
+    matrix_coverage(&rows, &[(scrutinee_ty.clone(), true)], &ctx, 0, &mut budget)
 }
 
 /// Returns the first exhaustive-prefix length when at least one trailing arm
@@ -411,13 +521,21 @@ pub(super) fn unreachable_after_prefix(
     patterns: &[&MatchPattern],
     scrutinee_ty: &Type,
     enums: &EnumMap,
+    structs: &StructMap,
     const_values: &HashMap<String, ConstValue>,
 ) -> Option<usize> {
     let mut low = 0;
     let mut high = patterns.len();
     while low < high {
         let middle = low + (high - low) / 2;
-        if patterns_coverage(&patterns[..middle], scrutinee_ty, enums, const_values) == Exhaustive {
+        if patterns_coverage(
+            &patterns[..middle],
+            scrutinee_ty,
+            enums,
+            structs,
+            const_values,
+        ) == Exhaustive
+        {
             high = middle;
         } else {
             low = middle + 1;

@@ -160,3 +160,33 @@ fn f(opaque: int) -> int => opaque
     assert!(!parsed.program.type_aliases[1].is_pub);
     assert!(parsed.program.type_aliases[1].is_opaque);
 }
+
+#[test]
+fn tuple_struct_int_range_patterns_and_let_else_chains_parse() {
+    let parsed = parse(
+        r#"
+struct Point { x: int, y: int }
+const LIMIT = 100
+fn check(p: (Point, int), opt: int?) -> int {
+    let current = opt && current > 0 else { return -1 }
+    match p {
+        (Point { x: ..0, y }, ..=10) => y
+        (Point { x: 0..LIMIT, .. }, 11..=20) => current
+        (Point { x: LIMIT.., y: 0 }, _) => 1
+        _ => 0
+    }
+}
+"#,
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let stmts = &parsed.program.functions[0].body.statements;
+    assert!(matches!(
+        &stmts[0],
+        wings_syntax::ast::Statement::LetElse { guards, .. } if guards.len() == 1
+    ));
+
+    let bad_open = parse("fn f(x: int) -> int { match x { .. => 0 } }");
+    assert!(!bad_open.diagnostics.is_empty());
+    let bad_incl = parse("fn f(x: int) -> int { match x { 1..= => 0 } }");
+    assert!(!bad_incl.diagnostics.is_empty());
+}

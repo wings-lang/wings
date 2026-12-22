@@ -248,6 +248,17 @@ actor Packed {
         let Point { x, y: offset } = point
         x + offset + label.len()
     }
+    pub on match_p1(x: int) -> int {
+        let opt: int? = if x >= 0 { x } else { null }
+        let cur = opt && cur < 200 else { return -99 }
+        let p = (Point { x: cur, y: 2 }, cur)
+        match p {
+            (Point { x: ..10, y }, _) => y * 10 + cur
+            (Point { x: 10..=50, .. }, 10..=50) => cur + 100
+            (Point { x: 51.., .. }, _) => cur + 1000
+            _ => -1
+        }
+    }
     pub on read(code: int) -> int {
         let packet = <<4:u8, code:i64be, b"abc">>
         let <<4:u8, id:i64be, data:bytes>> = packet else { return -1 }
@@ -277,7 +288,7 @@ actor Packed {
     cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45), ("opaque_ids", [], 35),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
              ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 347090),
-             ("tuple", [], 42), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
+             ("tuple", [], 42), ("match_p1", [-1], -99), ("match_p1", [5], 25), ("match_p1", [25], 125), ("match_p1", [60], 1060), ("match_p1", [250], -99), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)
     rpc_names = ",".join(dict.fromkeys(name for name, _, _ in cases))
