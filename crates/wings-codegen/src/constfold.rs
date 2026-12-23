@@ -100,6 +100,30 @@ pub(crate) fn fold_constants(function: &mut Function) {
                 Operation::BytesLiteral(bytes) => Some(bytes.len() as i64),
                 _ => None,
             },
+            Operation::StringLen(source) => match &function.instructions[source].operation {
+                Operation::StringLiteral(text) => Some(text.chars().count() as i64),
+                _ => None,
+            },
+            Operation::EqualStrings(left, right) => {
+                if left == right {
+                    Some(1)
+                } else {
+                    match (
+                        string_literal(&function.instructions[left].operation),
+                        string_literal(&function.instructions[right].operation),
+                    ) {
+                        (Some(left), Some(right)) => Some(i64::from(left == right)),
+                        _ => None,
+                    }
+                }
+            }
+            Operation::StringAt(source, index) => match &function.instructions[source].operation {
+                Operation::StringLiteral(text) => known[index].and_then(|index| {
+                    let index = usize::try_from(index).ok()?;
+                    text.chars().nth(index).map(|ch| i64::from(ch as u32))
+                }),
+                _ => None,
+            },
             Operation::ByteAt(source, offset) | Operation::ReadI64Be(source, offset) => {
                 let word = matches!(
                     function.instructions[index].operation,
@@ -151,6 +175,13 @@ pub(crate) fn fold_constants(function: &mut Function) {
             function.instructions[index].operation = Operation::Constant(value);
             known[index] = Some(value);
         }
+    }
+}
+
+fn string_literal(operation: &Operation) -> Option<&str> {
+    match operation {
+        Operation::StringLiteral(text) => Some(text),
+        _ => None,
     }
 }
 

@@ -748,3 +748,78 @@ fn multiply_and_negate_edge_values_fold_when_they_do_not_overflow() {
         Operation::Constant(1)
     ));
 }
+
+#[test]
+fn folds_string_literal_length_equality_and_in_bounds_char_reads() {
+    let mut function = Function {
+        instructions: vec![
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("hé😀".into()),
+            ), // 0
+            int(Operation::StringLen(0)), // 1
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("hé😀".into()),
+            ), // 2
+            inst(
+                ValueType::StringRef,
+                Operation::StringLiteral("other".into()),
+            ), // 3
+            inst(ValueType::Bool, Operation::EqualStrings(0, 2)), // 4
+            inst(ValueType::Bool, Operation::EqualStrings(0, 3)), // 5
+            int(Operation::Constant(1)),  // 6
+            int(Operation::Constant(1)),  // 7
+            int(Operation::Binary(Operator::Add, 6, 7)), // 8
+            int(Operation::StringAt(0, 8)), // 9
+            int(Operation::Constant(3)),  // 10
+            int(Operation::StringAt(0, 10)), // 11
+            int(Operation::Constant(-1)), // 12
+            int(Operation::StringAt(0, 12)), // 13
+            inst(ValueType::Bool, Operation::EqualStrings(0, 0)), // 14
+            int(Operation::State),        // 15
+            int(Operation::StringAt(0, 15)), // 16
+        ],
+        state: 0,
+        reply: 0,
+    };
+    fold_constants(&mut function);
+    assert!(matches!(
+        function.instructions[1].operation,
+        Operation::Constant(3)
+    ));
+    assert!(matches!(
+        function.instructions[4].operation,
+        Operation::Constant(1)
+    ));
+    assert!(matches!(
+        function.instructions[5].operation,
+        Operation::Constant(0)
+    ));
+    assert!(matches!(
+        function.instructions[8].operation,
+        Operation::Constant(2)
+    ));
+    assert!(matches!(
+        function.instructions[9].operation,
+        Operation::Constant(value) if value == 0x1F600
+    ));
+    // Out-of-bounds and negative indices keep the runtime fault.
+    assert!(matches!(
+        function.instructions[11].operation,
+        Operation::StringAt(0, 10)
+    ));
+    assert!(matches!(
+        function.instructions[13].operation,
+        Operation::StringAt(0, 12)
+    ));
+    assert!(matches!(
+        function.instructions[14].operation,
+        Operation::Constant(1)
+    ));
+    // An unknown index cannot fold.
+    assert!(matches!(
+        function.instructions[16].operation,
+        Operation::StringAt(0, 15)
+    ));
+}
