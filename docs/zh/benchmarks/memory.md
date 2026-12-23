@@ -13,13 +13,26 @@ order: 4
 | 100,000 | 243 | 325 | 199 |
 | 1,000,000 | 244 | 未测 | 202 |
 
-`scheduler_sparse` 在分配 PID 数组后记录基线。全量激活每轮向所有 Actor 分批发送 `get`，每批 32 个，排空后采样。百万空闲 Actor 不等于百万在线连接，该规模未与 BEAM 配对。
+`scheduler_sparse` 在分配 PID 数组后记录基线。全量激活每轮向所有 Actor 分批发送 `get`，每批 32 个，排空后采样。百万空闲 Actor 不等于百万在线连接。
 
 ```bash
 target/release/wings build examples/counter.wings -o target/counter
 target/release/examples/scheduler_sparse --trusted target/counter 1000000
 target/release/examples/scheduler_sparse --trusted target/counter 100000 --activate-all 10
 ```
+
+`scripts/beam_million_idle.escript` 创建同等数量的空闲 BEAM 进程，报告 `erlang:memory(total)` 与 `erlang:memory(processes)` 的增量。本机 Apple M3 Pro 上 1,000,000 个 Actor 的一次测量：
+
+| 运行时 | 空闲 Actor 数 | Bytes/Actor | 口径 |
+|---|---:|---:|---|
+| Wings | 1,000,000 | 244 | `WingsAllocator` 堆增量（`scheduler_sparse`） |
+| BEAM，OTP 29 | 1,000,000 | 2,690 | `erlang:memory(total)` 增量 |
+
+```bash
+escript scripts/beam_million_idle.escript 1000000
+```
+
+Wings 创建后的进程 RSS 为 265 B/Actor。BEAM 数值是 VM 总内存增量。以上是单次本机测量，不是配对验收。
 
 ## 固定额度下的容量
 

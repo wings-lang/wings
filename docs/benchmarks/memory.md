@@ -13,13 +13,26 @@ Local Apple M3 Pro, release, two workers, medians of five runs. Heap deltas use 
 | 100,000 | 243 | 325 | 199 |
 | 1,000,000 | 244 | Not measured | 202 |
 
-`scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets. There is no paired BEAM result at this scale.
+`scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets.
 
 ```bash
 target/release/wings build examples/counter.wings -o target/counter
 target/release/examples/scheduler_sparse --trusted target/counter 1000000
 target/release/examples/scheduler_sparse --trusted target/counter 100000 --activate-all 10
 ```
+
+`scripts/beam_million_idle.escript` spawns the same number of idle BEAM processes and reports the `erlang:memory(total)` and `erlang:memory(processes)` deltas. One local Apple M3 Pro run with 1,000,000 actors:
+
+| Runtime | Idle actors | Bytes/actor | Measure |
+|---|---:|---:|---|
+| Wings | 1,000,000 | 244 | `WingsAllocator` heap delta (`scheduler_sparse`) |
+| BEAM, OTP 29 | 1,000,000 | 2,690 | `erlang:memory(total)` delta |
+
+```bash
+escript scripts/beam_million_idle.escript 1000000
+```
+
+The Wings process RSS after creation was 265 B/actor. The BEAM figure is the VM total-memory delta. These are single local measurements, not paired acceptance runs.
 
 ## Capacity under a fixed quota
 
