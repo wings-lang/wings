@@ -166,6 +166,16 @@ impl Checker {
                 .result
                 .as_ref()
                 .map_or(Type::Unit, |ty| self.resolve_type(ty));
+            if result.contains_function() {
+                self.error(
+                    "T002",
+                    "functions cannot return function values",
+                    function
+                        .result
+                        .as_ref()
+                        .map_or(function.name.span, |ty| ty.span),
+                );
+            }
             if crate::types::is_builtin_callable(&function.name.text)
                 || self.functions.contains_key(&function.name.text)
                 || self.structs.contains_key(&function.name.text)
@@ -327,6 +337,13 @@ impl Checker {
                             *span,
                         );
                     }
+                    if ty.contains_function() {
+                        self.error(
+                            "T011",
+                            format!("{ty} is not supported in message parameters"),
+                            *span,
+                        );
+                    }
                 }
                 let mut total_nodes = 0usize;
                 for (_, ty, span) in parameters {
@@ -347,7 +364,7 @@ impl Checker {
 
         if let Some((ty, span)) = reply {
             let span = *span;
-            if ty.contains_request_id() {
+            if ty.contains_request_id() || ty.contains_function() {
                 self.error(
                     "T011",
                     format!("{ty} is not supported as a message reply"),

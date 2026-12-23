@@ -461,6 +461,7 @@ impl Checker {
             | ExprKind::Null
             | ExprKind::SelfPid
             | ExprKind::Name(_)
+            | ExprKind::FunctionValue { .. }
             | ExprKind::Error => flow,
         }
     }

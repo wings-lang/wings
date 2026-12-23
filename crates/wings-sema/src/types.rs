@@ -110,6 +110,13 @@ impl Checker {
                     field.ty.span,
                 );
             }
+            if ty.contains_function() {
+                self.error(
+                    "T019",
+                    "function values cannot be stored in struct fields",
+                    field.ty.span,
+                );
+            }
             fields.push((field.name.text.clone(), ty));
         }
         let sym = self.symbols.len();
@@ -148,7 +155,10 @@ impl Checker {
             }
             TypeKind::List(inner) => {
                 let elem = self.resolve_type_at(inner, depth + 1);
-                if elem.contains_request_id() || matches!(elem, Type::Never) {
+                if elem.contains_request_id()
+                    || elem.contains_function()
+                    || matches!(elem, Type::Never)
+                {
                     self.error(
                         "T002",
                         format!("type '{elem}' cannot be stored in a list"),
@@ -166,6 +176,27 @@ impl Checker {
                     Type::Map(Box::new(key), Box::new(val))
                 } else {
                     Type::Unknown
+                }
+            }
+            TypeKind::Function { parameters, result } => {
+                let parameters: Vec<(String, Type)> = parameters
+                    .iter()
+                    .map(|parameter| ("_".to_string(), self.resolve_type_at(parameter, depth + 1)))
+                    .collect();
+                let result = self.resolve_type_at(result, depth + 1);
+                if parameters.iter().any(|(_, ty)| ty.contains_function())
+                    || result.contains_function()
+                {
+                    self.error(
+                        "T002",
+                        "function types cannot contain function parameters or results",
+                        ty_expr.span,
+                    );
+                    return Type::Unknown;
+                }
+                Type::Function {
+                    parameters,
+                    result: Box::new(result),
                 }
             }
             TypeKind::ActorPid(actor_name) => {
@@ -250,7 +281,10 @@ impl Checker {
             }
             TypeKind::Reply(inner_expr) => {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
-                if inner.contains_request_id() || matches!(inner, Type::Never) {
+                if inner.contains_request_id()
+                    || inner.contains_function()
+                    || matches!(inner, Type::Never)
+                {
                     self.error(
                         "T002",
                         format!("type '{inner}' cannot be inside Reply<T>"),
@@ -281,6 +315,14 @@ impl Checker {
                         Type::Unknown
                     }
                     Type::Unknown => Type::Unknown,
+                    other if other.contains_function() => {
+                        self.error(
+                            "T002",
+                            format!("type '{other}' cannot be optional"),
+                            ty_expr.span,
+                        );
+                        Type::Unknown
+                    }
                     other => Type::Optional(Box::new(other)),
                 }
             }
@@ -357,6 +399,23 @@ impl Checker {
             (Type::List(a), Type::List(b)) => self.types_compatible(a, b),
             (Type::Optional(a), Type::Optional(b)) => self.types_compatible(a, b),
             (Type::Reply(a), Type::Reply(b)) => self.types_compatible(a, b),
+            (
+                Type::Function {
+                    parameters: left,
+                    result: left_result,
+                },
+                Type::Function {
+                    parameters: right,
+                    result: right_result,
+                },
+            ) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|((_, a), (_, b))| self.types_compatible(a, b))
+                    && self.types_compatible(left_result, right_result)
+            }
             (a, Type::Optional(inner)) => self.types_compatible(a, inner),
             _ => false,
         }
@@ -416,10 +475,10 @@ impl Checker {
                 Type::List(Box::new(self.join_branch_types(a, b, span)))
             }
             (Type::Null, other) if !matches!(other, Type::Unit | Type::Null) => {
-                Type::Optional(Box::new(other.clone()))
+                self.optional_branch_type(other, span)
             }
             (other, Type::Null) if !matches!(other, Type::Unit | Type::Null) => {
-                Type::Optional(Box::new(other.clone()))
+                self.optional_branch_type(other, span)
             }
             (Type::Optional(a), Type::Optional(b)) => {
                 Type::Optional(Box::new(self.join_branch_types(a, b, span)))
@@ -434,6 +493,15 @@ impl Checker {
                 self.require(second, first, span);
                 first.clone()
             }
+        }
+    }
+
+    fn optional_branch_type(&mut self, other: &Type, span: Span) -> Type {
+        if other.contains_function() {
+            self.error("T002", "function values cannot be optional", span);
+            Type::Unknown
+        } else {
+            Type::Optional(Box::new(other.clone()))
         }
     }
 

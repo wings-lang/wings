@@ -159,13 +159,15 @@ impl Parser<'_, '_> {
         let body = self.typed_body(Some(&result));
         let span = Span::new(local.span.start, body.span.end);
         let text = format!("$closure{}", local.span.start);
+        let non_capturing = captures.is_empty();
+        let binding = local.clone();
         self.lifted
             .locals
             .push((local.text, text.clone(), captures));
         self.lifted.functions.push(Function {
             is_pub: false,
             name: Name {
-                text,
+                text: text.clone(),
                 span: local.span,
             },
             parameters,
@@ -173,6 +175,23 @@ impl Parser<'_, '_> {
             body,
             span,
         });
+        if non_capturing {
+            let name_span = binding.span;
+            statements.push(Statement::Let {
+                mutable: false,
+                name: binding,
+                ty: None,
+                value: Expr {
+                    span: name_span,
+                    kind: ExprKind::FunctionValue {
+                        function: Name {
+                            text,
+                            span: name_span,
+                        },
+                    },
+                },
+            });
+        }
     }
 
     pub(super) fn local_call(&self, mut callee: Name, mut arguments: Vec<Expr>) -> ExprKind {
@@ -242,7 +261,7 @@ impl Parser<'_, '_> {
         if !self.at(TokenKind::Pipe) {
             let name = self.name();
             let args = if self.at(TokenKind::LeftParen) && !self.line_break() {
-                self.arguments().0
+                self.arguments(false).0
             } else {
                 Vec::new()
             };

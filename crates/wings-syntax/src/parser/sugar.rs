@@ -373,7 +373,11 @@ impl Parser<'_, '_> {
             span: marker,
         });
         let (kind, end) = if self.at(TokenKind::LeftParen) && !self.line_break() {
-            let (arguments, close) = self.arguments();
+            let closures = matches!(
+                name.text.as_str(),
+                "map" | "filter" | "fold" | "find" | "any" | "all"
+            );
+            let (arguments, close) = self.arguments(closures);
             (
                 ExprKind::MethodCall {
                     receiver,

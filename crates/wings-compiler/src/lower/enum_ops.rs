@@ -475,6 +475,13 @@ impl Lowerer<'_> {
             .collect();
 
         let merged_base = self.push(phi_types[0], Operation::EndIf(else_vec))?;
+        if let (Some(then_key), Some(else_key)) = (
+            self.function_bindings.get(&then_val).cloned(),
+            self.function_bindings.get(&else_val).cloned(),
+        ) && then_key == else_key
+        {
+            self.function_bindings.insert(merged_base, then_key);
+        }
         if then_diverged && else_diverged {
             self.diverging.insert(merged_base);
             self.diverging_branch_inputs

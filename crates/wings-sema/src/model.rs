@@ -62,6 +62,18 @@ impl Type {
             _ => false,
         }
     }
+
+    pub fn contains_function(&self) -> bool {
+        match self {
+            Self::Function { .. } => true,
+            Self::Tuple(items) => items.iter().any(Self::contains_function),
+            Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
+                inner.contains_function()
+            }
+            Self::Map(key, value) => key.contains_function() || value.contains_function(),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Type {
@@ -101,14 +113,25 @@ impl std::fmt::Display for Type {
             Self::RequestId => formatter.write_str("req"),
             Self::Never => formatter.write_str("!"),
             Self::Function { parameters, result } => {
-                formatter.write_str("(")?;
-                for (index, (name, ty)) in parameters.iter().enumerate() {
-                    if index != 0 {
-                        formatter.write_str(", ")?;
+                if !parameters.is_empty() && parameters.iter().all(|(name, _)| name == "_") {
+                    formatter.write_str("fn(")?;
+                    for (index, (_, ty)) in parameters.iter().enumerate() {
+                        if index != 0 {
+                            formatter.write_str(", ")?;
+                        }
+                        write!(formatter, "{ty}")?;
                     }
-                    write!(formatter, "{name}: {ty}")?;
+                    write!(formatter, ") -> {result}")
+                } else {
+                    formatter.write_str("(")?;
+                    for (index, (name, ty)) in parameters.iter().enumerate() {
+                        if index != 0 {
+                            formatter.write_str(", ")?;
+                        }
+                        write!(formatter, "{name}: {ty}")?;
+                    }
+                    write!(formatter, ") -> {result}")
                 }
-                write!(formatter, ") -> {result}")
             }
             Self::Message {
                 parameters,

@@ -248,6 +248,38 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 }
             }
             TokenKind::LeftParen => self.tuple_type(depth),
+            TokenKind::Fn => {
+                self.bump();
+                self.expect(
+                    TokenKind::LeftParen,
+                    "expected '(' after 'fn' in function type",
+                );
+                let mut parameters = Vec::new();
+                while !self.at(TokenKind::RightParen) {
+                    parameters.push(self.parse_type_at(depth + 1));
+                    if !self.at(TokenKind::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                self.expect(
+                    TokenKind::RightParen,
+                    "expected ')' after function type parameters",
+                );
+                self.expect(
+                    TokenKind::Arrow,
+                    "expected '->' before function type result",
+                );
+                let result = self.parse_type_at(depth + 1);
+                let end = result.span.end;
+                TypeExpr {
+                    kind: TypeKind::Function {
+                        parameters,
+                        result: Box::new(result),
+                    },
+                    span: Span::new(start, end),
+                }
+            }
             TokenKind::Identifier => {
                 let ident = self.name();
                 if ident.text == "pid" && self.at(TokenKind::Less) {

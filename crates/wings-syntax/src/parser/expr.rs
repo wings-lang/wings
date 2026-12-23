@@ -1,7 +1,7 @@
 use super::*;
 
 impl<'source, 'tokens> Parser<'source, 'tokens> {
-    pub(super) fn arguments(&mut self) -> (Vec<Expr>, Span) {
+    pub(super) fn arguments(&mut self, closures: bool) -> (Vec<Expr>, Span) {
         self.bump();
         let mut arguments = Vec::new();
         while !self.at(TokenKind::RightParen) && !self.boundary() {
@@ -22,7 +22,11 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.inline_closure()
             } else {
                 let value = self.expression(0, true, true);
-                self.closure_argument(value)
+                if closures {
+                    self.closure_argument(value)
+                } else {
+                    value
+                }
             };
             arguments.push(argument);
             if self.cursor == previous || self.expression_nodes > 256 {
@@ -43,7 +47,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         self.expect(TokenKind::Comma, "expected ',' after delay in send_after");
         let message = self.name();
         let arguments = if self.at(TokenKind::LeftParen) && !self.line_break() {
-            self.arguments().0
+            self.arguments(false).0
         } else {
             Vec::new()
         };
@@ -69,7 +73,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         self.bump(); // '('
         let message = self.name();
         let arguments = if self.at(TokenKind::LeftParen) && !self.line_break() {
-            self.arguments().0
+            self.arguments(false).0
         } else {
             Vec::new()
         };
@@ -193,7 +197,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         self.bump(); // '('
         let message = self.name();
         let arguments = if self.at(TokenKind::LeftParen) && !self.line_break() {
-            self.arguments().0
+            self.arguments(false).0
         } else {
             Vec::new()
         };
@@ -454,7 +458,11 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         let start = left.span.start;
                         left = self.monitor_call(left, start);
                     } else {
-                        let (arguments, close) = self.arguments();
+                        let closures = matches!(
+                            name.text.as_str(),
+                            "map" | "filter" | "fold" | "find" | "any" | "all"
+                        );
+                        let (arguments, close) = self.arguments(closures);
                         let span = Span::new(left.span.start, close.end);
                         left = Expr {
                             kind: ExprKind::MethodCall {

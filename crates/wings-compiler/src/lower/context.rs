@@ -1,0 +1,93 @@
+use super::dispatch::DispatchTable;
+use super::*;
+
+#[derive(Default)]
+pub(super) enum StateLayout {
+    #[default]
+    None,
+    Fixed(Register),
+    Single(String),
+    Multi {
+        schema: u16,
+        fields: Vec<String>,
+        initial_regs: Vec<Register>,
+        raw_state: Register,
+    },
+}
+
+pub(super) struct LoopContext {
+    pub(super) carried_keys: Vec<String>,
+    pub(super) empty_dummy: Option<Register>,
+    pub(super) shadow_depth: usize,
+}
+
+pub(super) type MapTypeTable = HashMap<(SourceId, Span), (Type, Type)>;
+
+#[derive(Default)]
+pub(super) struct Lowerer<'program> {
+    pub(super) source: SourceId,
+    pub(super) actor_name: &'program str,
+    pub(super) external_actors: &'program [ExternalActor],
+    pub(super) target_actors: Option<&'program HashMap<(SourceId, Span), String>>,
+    pub(super) optional_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    pub(super) list_elem_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    pub(super) map_types: Option<&'program MapTypeTable>,
+    pub(super) const_values: Option<&'program HashMap<String, wings_sema::ConstValue>>,
+    pub(super) opaque_types: Option<&'program std::collections::HashSet<String>>,
+    pub(super) reply_inner_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    pub(super) reply_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    pub(super) records: Vec<wings_abi::RecordSchema>,
+    pub(super) list_schemas: Vec<ValueType>,
+    pub(super) map_schemas: Vec<wings_abi::MapSchema>,
+    pub(super) opt_schemas: Vec<(ValueType, u16)>,
+    pub(super) init_param_types: Vec<ValueType>,
+    pub(super) enums: Option<&'program HashMap<String, EnumLayout>>,
+    pub(super) bindings: BTreeMap<String, Register>,
+    pub(super) shadow_scopes: Vec<BTreeMap<String, Option<Register>>>,
+    pub(super) instructions: Vec<Instruction>,
+    pub(super) functions: HashMap<&'program str, (usize, ValueType, Vec<ValueType>)>,
+    pub(super) expression_depth: usize,
+    pub(super) handlers: HashMap<&'program str, usize>,
+    pub(super) temp_counter: usize,
+    pub(super) diverging: std::collections::HashSet<Register>,
+    pub(super) diverging_branch_inputs: HashMap<Register, (Register, Register)>,
+    pub(super) null_regs: std::collections::HashSet<Register>,
+    pub(super) expected_map_type: Option<ValueType>,
+    pub(super) return_reply_ty: Option<ValueType>,
+    pub(super) state_layout: StateLayout,
+    pub(super) loop_stack: Vec<LoopContext>,
+    pub(super) dispatches: Option<&'program DispatchTable>,
+    pub(super) function_bindings: HashMap<Register, String>,
+}
+
+impl Lowerer<'_> {
+    pub(super) fn fresh_temp(&mut self, prefix: &str) -> String {
+        let id = self.temp_counter;
+        self.temp_counter += 1;
+        format!("${prefix}_{id}")
+    }
+
+    pub(super) fn push(&mut self, ty: ValueType, operation: Operation) -> Result<Register, String> {
+        if self.instructions.len() >= MAX_OPERATIONS {
+            return Err("single-actor build exceeds 4096 operations per entry".into());
+        }
+        let register = self.instructions.len();
+        self.instructions.push(Instruction { ty, operation });
+        Ok(register)
+    }
+
+    pub(super) fn pop_shadow_scope(&mut self) {
+        if let Some(scope) = self.shadow_scopes.pop() {
+            for (name, previous) in scope {
+                match previous {
+                    Some(reg) => {
+                        self.bindings.insert(name, reg);
+                    }
+                    None => {
+                        self.bindings.remove(&name);
+                    }
+                }
+            }
+        }
+    }
+}

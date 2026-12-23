@@ -148,6 +148,12 @@ impl Resolver<'_> {
                 self.ty(key);
                 self.ty(value);
             }
+            TypeKind::Function { parameters, result } => {
+                parameters
+                    .iter_mut()
+                    .for_each(|parameter| self.ty(parameter));
+                self.ty(result);
+            }
             TypeKind::Unit | TypeKind::Error => {}
         }
     }
@@ -328,6 +334,7 @@ impl Resolver<'_> {
                 self.expr(body);
                 self.locals.truncate(outer);
             }
+            ExprKind::FunctionValue { .. } => {}
             ExprKind::Name(name) => {
                 if let Some(binding) = self.bindings.get(&name.text)
                     && matches!(binding.id.kind, ExportKind::Const(_))

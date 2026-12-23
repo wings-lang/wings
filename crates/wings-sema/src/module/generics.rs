@@ -52,6 +52,12 @@ fn qualify(
             qualify(key, module, names)?;
             qualify(value, module, names)?;
         }
+        TypeKind::Function { parameters, result } => {
+            for parameter in parameters {
+                qualify(parameter, module, names)?;
+            }
+            qualify(result, module, names)?;
+        }
         TypeKind::Error | TypeKind::Unit => {}
     }
     Ok(())
@@ -370,6 +376,12 @@ fn translate_argument(ty: &mut TypeExpr, visible: &impl Fn(&str) -> Option<Strin
         TypeKind::Tuple(items) => items
             .iter_mut()
             .all(|item| translate_argument(item, visible)),
+        TypeKind::Function { parameters, result } => {
+            parameters
+                .iter_mut()
+                .all(|parameter| translate_argument(parameter, visible))
+                && translate_argument(result, visible)
+        }
         TypeKind::Error | TypeKind::Unit => false,
     }
 }

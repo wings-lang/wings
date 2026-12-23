@@ -342,6 +342,7 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
         Type::RequestId => Ok(ValueType::RequestId),
+        Type::Function { .. } => Ok(ValueType::Int),
         Type::ExitReason => Ok(ValueType::RecordRef(ensure_exit_reason_record(records)?)),
         Type::Reply(inner) => {
             let inner_vty = sema_type_to_value_type_mut(

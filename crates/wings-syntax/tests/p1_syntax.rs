@@ -1,4 +1,4 @@
-use wings_syntax::ast::{Expr, ExprKind};
+use wings_syntax::ast::{Expr, ExprKind, Statement, TypeExpr, TypeKind};
 use wings_syntax::parse;
 
 fn expression(source: &str) -> Expr {
@@ -189,4 +189,32 @@ fn check(p: (Point, int), opt: int?) -> int {
     assert!(!bad_open.diagnostics.is_empty());
     let bad_incl = parse("fn f(x: int) -> int { match x { 1..= => 0 } }");
     assert!(!bad_incl.diagnostics.is_empty());
+}
+
+#[test]
+fn function_types_parse_and_non_capturing_closures_emit_function_values() {
+    let parsed = parse(
+        r#"
+        fn apply(f: fn(int, str) -> bool, x: int) -> bool { f(x, "a") }
+        fn main() -> int {
+            let inc = |x: int| -> int { x + 1 };
+            inc(1)
+        }
+        "#,
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let TypeExpr {
+        kind: TypeKind::Function { parameters, result },
+        ..
+    } = &parsed.program.functions[0].parameters[0].ty
+    else {
+        panic!("expected function type");
+    };
+    assert_eq!(parameters.len(), 2);
+    assert!(matches!(result.kind, TypeKind::Named(_)));
+    let statements = &parsed.program.functions[1].body.statements;
+    assert!(statements.iter().any(|statement| matches!(
+        statement,
+        Statement::Let { value, .. } if matches!(value.kind, ExprKind::FunctionValue { .. })
+    )));
 }

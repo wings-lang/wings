@@ -145,3 +145,42 @@ fn lowering_operation_limit_is_inclusive() {
             .contains("exceeds 4096 operations")
     );
 }
+
+#[test]
+fn non_capturing_closures_lower_as_first_class_function_values() {
+    let program = lower(&check(
+        r#"
+        actor Adder {
+            state total = 0
+            fn apply(f: fn(int) -> int, x: int) -> int {
+                f(x)
+            }
+            on run {
+                let inc = |x: int| -> int { x + 1 };
+                let double = |x: int| -> int { x * 2 };
+                let alias = inc;
+                let a = apply(inc, 5);
+                let b = apply(double, 5);
+                let c = alias(5);
+                total = a + b + c
+            }
+        }
+        "#,
+    ))
+    .unwrap();
+    let dispatch: Vec<_> = program
+        .functions
+        .iter()
+        .filter(|procedure| procedure.name.starts_with("$dispatch$"))
+        .collect();
+    assert_eq!(dispatch.len(), 1);
+    assert_eq!(dispatch[0].parameters.len(), 2);
+    let calls = program
+        .functions
+        .iter()
+        .filter(|procedure| procedure.name == "apply")
+        .flat_map(|procedure| &procedure.function.instructions)
+        .filter(|instruction| matches!(instruction.operation, Operation::Call { .. }))
+        .count();
+    assert_eq!(calls, 1);
+}

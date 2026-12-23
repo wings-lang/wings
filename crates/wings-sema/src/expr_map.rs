@@ -28,6 +28,7 @@ impl Checker {
             value,
             Type::Optional(_) | Type::Null | Type::Unit | Type::Never
         ) || value.contains_request_id()
+            || value.contains_function()
         {
             self.error(
                 "T002",

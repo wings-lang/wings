@@ -67,4 +67,20 @@ fn increase(delta: int) -> int {
 }
 ```
 
-`capture` 取绑定时的值，无需捕获时可以省略。非泛型函数或处理器中的局部闭包可以直接调用，也可传给同步[集合操作](collections.md)。不能返回、存储或作为普通参数传递。异步[回复处理器](../actors/ask.md)单独捕获上下文。
+`capture` 取绑定时的值，无需捕获时可以省略。非泛型函数或处理器中的局部闭包可以直接调用，也可传给同步[集合操作](collections.md)。异步[回复处理器](../actors/ask.md)单独捕获上下文。
+
+### 函数值
+
+不带 `capture(...)` 的非捕获局部闭包同时是一等值，类型写作 `fn(T1, T2) -> R`：
+
+```wings
+fn apply(f: fn(int) -> int, value: int) -> int => f(value)
+
+fn compute(value: int) -> int {
+  let inc = |x: int| -> int { x + 1 }
+  let alias = inc
+  apply(inc, value) + alias(value)
+}
+```
+
+函数值可以作为函数参数传递、绑定到局部变量或别名、通过 `if` 或 `match` 选择，也可以被另一个局部闭包捕获。经函数值发起的调用与直接调用使用相同的步数与栈记账。捕获型闭包不能作为函数值。函数值不能返回，也不能存入 Actor 状态、结构体、枚举、列表、Map、可空类型或消息；函数类型也不能嵌套在另一个函数类型中。函数类型写法仅用于非泛型函数的参数与局部绑定。

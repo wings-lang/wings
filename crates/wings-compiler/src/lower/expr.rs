@@ -262,6 +262,20 @@ impl Lowerer<'_> {
                 self.lower_enum_variant(&namespace.text, &method.text, slot_values)
             }
             ExprKind::Closure { .. } => Err("escaping inline closure".into()),
+            ExprKind::FunctionValue { function } => {
+                let (ordinal, key) = {
+                    let table = self
+                        .dispatches
+                        .ok_or("function values require a dispatch table")?;
+                    let (ordinal, key) = table
+                        .function_tag(&function.text)
+                        .ok_or_else(|| format!("unknown function value '{}'", function.text))?;
+                    (ordinal, key.to_string())
+                };
+                let register = self.push(ValueType::Int, Operation::Constant(ordinal))?;
+                self.function_bindings.insert(register, key);
+                Ok(register)
+            }
             ExprKind::Slice {
                 receiver,
                 start,
@@ -303,6 +317,40 @@ impl Lowerer<'_> {
                         ValueType::RecordRef(schema as u16),
                         Operation::RecordNew {
                             schema: schema as u16,
+                            arguments: values,
+                        },
+                    );
+                }
+                if let Some(&register) = self.bindings.get(&callee.text)
+                    && let Some(key) = self.function_bindings.get(&register).cloned()
+                {
+                    let (function, result, parameters) = {
+                        let dispatcher = self
+                            .dispatches
+                            .and_then(|table| table.dispatcher(&key))
+                            .ok_or("missing function dispatcher")?;
+                        (
+                            dispatcher.index,
+                            dispatcher.result,
+                            dispatcher.parameters.clone(),
+                        )
+                    };
+                    if arguments.len() != parameters.len() {
+                        return Err("indirect call arity mismatch".into());
+                    }
+                    let mut values = Vec::with_capacity(arguments.len() + 1);
+                    values.push(register);
+                    for (index, argument) in arguments.iter().enumerate() {
+                        if matches!(argument.kind, ExprKind::Argument { .. }) {
+                            return Err("named arguments require a direct function call".into());
+                        }
+                        let reg = self.expression(argument)?;
+                        values.push(self.coerce_value(reg, parameters[index])?);
+                    }
+                    return self.push(
+                        result,
+                        Operation::Call {
+                            function,
                             arguments: values,
                         },
                     );
