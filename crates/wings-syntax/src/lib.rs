@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod format;
 mod lexer;
 mod parser;
 mod string;

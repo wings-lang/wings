@@ -1,4 +1,5 @@
 mod builtins;
+mod formatting;
 mod rename;
 mod transport;
 mod uri;
@@ -67,6 +68,7 @@ impl Server {
                         "definitionProvider": true,
                         "referencesProvider": true,
                         "documentSymbolProvider": true,
+                        "documentFormattingProvider": true,
                         "renameProvider": { "prepareProvider": true },
                         "completionProvider": { "resolveProvider": false }
                     },
@@ -125,6 +127,18 @@ impl Server {
                 }
             }
             "initialized" | "$/cancelRequest" | "$/setTrace" => Vec::new(),
+            "textDocument/formatting" => {
+                let Some(id) = id else {
+                    return Vec::new();
+                };
+                let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+                    return vec![error(id, -32602, "expected textDocument.uri")];
+                };
+                let Some((_, document)) = self.workspace.get(uri) else {
+                    return vec![error(id, -32602, "expected an open document")];
+                };
+                vec![response(id, formatting::format_document(document))]
+            }
             "textDocument/documentSymbol" => {
                 let Some(id) = id else {
                     return Vec::new();

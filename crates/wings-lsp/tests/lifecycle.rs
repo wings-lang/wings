@@ -127,11 +127,7 @@ fn requests_after_shutdown_error_and_shutdown_is_not_repeatable() {
 #[test]
 fn unknown_request_methods_error_while_unknown_notifications_are_dropped() {
     let mut srv = server();
-    for method in [
-        "workspace/symbol",
-        "textDocument/formatting",
-        "custom/method",
-    ] {
+    for method in ["workspace/symbol", "custom/method"] {
         let responses = srv.handle(&request(json!(5), method, json!({})));
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0]["error"]["code"], -32601, "{method}");

@@ -25,7 +25,7 @@ Workspace 拆分为 12 个包，按依赖方向严格单向组织，不把 GC、
 | `wings-stdlib` | lib | 内置方法签名、降级策略与处理有界输入块的纯算法 | 无依赖，不访问受管堆 |
 | `wings-syntax` | lib | 无损词法分析、容错递归下降解析（含 64 层表达式嵌套深度防护）、AST 定义 | 仅依赖 `wings-source` |
 | `wings-sema` | lib | 符号解析、类型推导与检查、Actor/Struct/消息协议校验 | 不依赖 IR、LLVM 或 LSP 协议 |
-| `wings-lsp` | bin + lib | 基于 stdio 的 JSON-RPC 语言服务器（诊断、悬停、跳转、引用查找、文档符号、重命名、补全） | **严禁依赖** `wings-ir`、`wings-codegen`、`wings-runtime` |
+| `wings-lsp` | bin + lib | 基于 stdio 的 JSON-RPC 语言服务器（诊断、悬停、跳转、引用查找、文档符号、重命名、补全、格式化） | **严禁依赖** `wings-ir`、`wings-codegen`、`wings-runtime` |
 | `wings-abi` | lib | 受管 C ABI 布局（`ScalarContext`、`EffectRequest`、`ShadowFrame`）、状态码与类型元数据 | 仅共享契约，不含编译器或运行时逻辑 |
 | `wings-ir` | lib | 结构化受管 IR、栈帧/步数校验、基于内部 CFG 的反向活跃引用根计算 | 仅依赖 `wings-abi`、`wings-analysis` 与 `wings-stdlib` |
 | `wings-artifact` | lib | 单模块 `manifest.json` 与多模块应用包 `bundle.json` 的有界读写与校验 | 仅依赖 `wings-abi`、`serde` |
