@@ -28,6 +28,15 @@ fn initialize_reports_all_supported_capabilities() {
         json!(["(", ","])
     );
     assert_eq!(capabilities["inlayHintProvider"], true);
+    assert_eq!(capabilities["semanticTokensProvider"]["full"], true);
+    assert_eq!(
+        capabilities["semanticTokensProvider"]["legend"]["tokenTypes"][0],
+        "type"
+    );
+    assert_eq!(
+        capabilities["semanticTokensProvider"]["legend"]["tokenModifiers"],
+        json!(["readonly"])
+    );
     assert_eq!(capabilities["renameProvider"]["prepareProvider"], true);
     assert_eq!(capabilities["completionProvider"]["resolveProvider"], false);
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "wings-lsp");

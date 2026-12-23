@@ -1,8 +1,10 @@
 mod actions;
 mod builtins;
 mod formatting;
+mod hover;
 mod inlay;
 mod rename;
+mod semantic;
 mod signature;
 mod symbols;
 mod transport;
@@ -76,6 +78,7 @@ impl Server {
                         "codeActionProvider": true,
                         "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
                         "inlayHintProvider": true,
+                        "semanticTokensProvider": { "legend": { "tokenTypes": semantic::TOKEN_TYPES, "tokenModifiers": semantic::TOKEN_MODIFIERS }, "full": true },
                         "renameProvider": { "prepareProvider": true },
                         "completionProvider": { "resolveProvider": false }
                     },
@@ -134,7 +137,7 @@ impl Server {
                 }
             }
             "initialized" | "$/cancelRequest" | "$/setTrace" => Vec::new(),
-            "textDocument/formatting" => {
+            "textDocument/formatting" | "textDocument/semanticTokens/full" => {
                 let Some(id) = id else {
                     return Vec::new();
                 };
@@ -144,7 +147,12 @@ impl Server {
                 let Some((_, document)) = self.workspace.get(uri) else {
                     return vec![error(id, -32602, "expected an open document")];
                 };
-                vec![response(id, formatting::format_document(document))]
+                let result = if method == "textDocument/formatting" {
+                    formatting::format_document(document)
+                } else {
+                    semantic::semantic_tokens(document)
+                };
+                vec![response(id, result)]
             }
             "textDocument/documentSymbol" => {
                 let Some(id) = id else {
@@ -228,7 +236,9 @@ impl Server {
                                     )
                                 })
                             })
-                            .or_else(|| hover_error_operator(document.source.text(), offset));
+                            .or_else(|| {
+                                hover::hover_error_operator(document.source.text(), offset)
+                            });
                         detail.map_or(Value::Null, |value| {
                             json!({
                                 "contents": { "kind": "plaintext", "value": value }
@@ -386,7 +396,7 @@ impl Server {
                                 json!({ "label": symbol.name, "kind": kind, "detail": document.analysis.type_detail(symbol) }),
                             );
                         }
-                        if expects_reply_modifier(&document.source.text()[..offset]) {
+                        if hover::expects_reply_modifier(&document.source.text()[..offset]) {
                             for label in [wings_syntax::REPLY_MODIFIER, wings_syntax::DOWN_MODIFIER]
                             {
                                 labels.insert(
@@ -479,63 +489,6 @@ fn response(id: &Value, result: Value) -> Value {
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-}
-
-fn hover_error_operator(text: &str, offset: usize) -> Option<String> {
-    use wings_syntax::TokenKind;
-    let (tokens, _) = wings_syntax::lex(text);
-    let non_trivia: Vec<_> = tokens.iter().filter(|tok| !tok.kind.is_trivia()).collect();
-    let idx = non_trivia
-        .iter()
-        .position(|tok| tok.span.contains(offset))?;
-    let tok = non_trivia[idx];
-    match tok.kind {
-        TokenKind::Question => {
-            let next_is_dot = non_trivia
-                .get(idx + 1)
-                .is_some_and(|next| next.kind == TokenKind::Dot);
-            if next_is_dot {
-                return None;
-            }
-            Some(
-                "? (error propagation): unwraps T? or Result<T, E>; on null/Err it returns normally and commits candidate actor state (unlike fail(), which faults and rolls back state). Already-dispatched effects remain."
-                    .to_string(),
-            )
-        }
-        TokenKind::Identifier if &text[tok.span.start..tok.span.end] == "fail" => Some(
-            "fail([str]) -> !: raises a managed actor fault and rolls back uncommitted candidate state (unlike ?, which returns normally and commits state). Already-dispatched effects are not undone."
-                .to_string(),
-        ),
-        _ => None,
-    }
-}
-
-fn expects_reply_modifier(prefix: &str) -> bool {
-    use wings_syntax::{REPLY_MODIFIER, TokenKind};
-
-    let word = prefix
-        .rsplit(|ch: char| ch != '_' && !ch.is_alphanumeric())
-        .next()
-        .unwrap_or("");
-    if !REPLY_MODIFIER.starts_with(word) {
-        return false;
-    }
-    let (tokens, _) = wings_syntax::lex(prefix);
-    let mut tokens = tokens
-        .iter()
-        .rev()
-        .skip(1)
-        .skip_while(|token| token.kind == TokenKind::Whitespace);
-    if !word.is_empty()
-        && !tokens
-            .next()
-            .is_some_and(|token| token.kind == TokenKind::Identifier)
-    {
-        return false;
-    }
-    tokens
-        .find(|token| !token.kind.is_trivia())
-        .is_some_and(|token| token.kind == TokenKind::On)
 }
 
 fn find_reference_at(analysis: &ModuleSymbols, offset: usize) -> Option<usize> {

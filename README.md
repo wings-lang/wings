@@ -25,7 +25,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 - **Control flow**: `let` / `var`, `if / else`, exhaustive nested `match` (recursive list patterns, or-patterns, guards), `let ... else`, `while` / `for`, `return` / `break` / `continue`.
 - **Nullability & errors**: `T?` / `req?`, `== null`, `if let`, `??`, `Result<T, E>`, `Reply<T>`, `ExitReason`, `fail`, `?`.
 - **Functions & data**: cross-module generics, field constraints, closures and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers.
-- **Tooling**: `wings-lsp` provides diagnostics, hover, goto-definition, references, document symbols, rename, completion, formatting, code actions, signature help, and inlay hints.
+- **Tooling**: `wings-lsp` provides diagnostics, hover, goto-definition, references, document symbols, rename, completion, formatting, code actions, signature help, inlay hints, and semantic tokens.
 
 ### Actor Messaging & Fault Tolerance
 
