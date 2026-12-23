@@ -17,14 +17,54 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 
 ## Current Capabilities
 
-- **Language & Frontend**: Supports `actor`, declarative `supervisor` trees, immutable `struct` and algebraic `enum` types, top-level `const` / `type` aliases and `fn` / `pub fn`, cross-file `pub` / `import` modules, `let` / `var` bindings, multiple `state` bindings, `int` (with bitwise ops `& | ^ << >>`) / `float` / `bool` / `()` / generic immutable `[T]` (including across actor boundaries) / `bytes` (with `.slice` and `+`) / `str` / canonical opaque `json` documents / persistent `map<K, V>` (including across actor boundaries), non-null `pid<Actor>`, nullable `T?` (`== null`, `if let`, `??`), `req?` request handles, typed `Reply<T>` / `ExitReason`, diverging `fail`, `if / else`, exhaustive nested `match` (with recursive list patterns, or-patterns, and guards), `let ... else`, `return` / `break` / `continue`, `while` and `for` loops, bounded direct and mutual recursion within managed stack frames, and a lightweight `wings-lsp` language server (diagnostics, hover, goto-definition, references, document symbols, rename, completion, formatting, code actions, signature help).
-- **Actor Messaging & Fault Tolerance**: Supports parameterized `spawn Actor(args...)`, one-way messaging (`.tell(...)`), non-blocking requests with timeout, context, and idempotent cancellation (`.ask(..., timeout: ..., then: cb(ctx...))`, `req.cancel()`), delayed timers (`target.send_after(...)`), explicit lifecycle exit handlers (`on down` via `.monitor(...)`), and declarative `supervisor` restart trees (`one_for_one` / `one_for_all` / `rest_for_one`).
-- **Compiler & Runtime**: Precise CFG-based GC root liveness analysis, per-process chunked bitmap mark-sweep GC with inline single-buffer storage (`BufferStorage::One`), O(1) `slot + generation` capability addressing (`Slot <= 24 B`) over lazily segmented process tables and `SlotPool`, request tables growing in 64-slot segments, pooled reusable coroutine stacks with zero-stack direct spawn, chunked lock-free mailboxes with idle chunk reclamation (176 B `SharedMailboxInner`, 64 B `Envelope`), multi-worker preemptive `Scheduler` with zero-alloc intrusive ready lists, three-level (`Runtime -> Tenant -> Process`, 64 B `AccountNode`) resource admission, and zero-RMW global Rust allocator + OS process memory accounting (`WingsAllocator` / `native_memory_ledger`).
-- **Bundling & Network Serving**: Multi-actor bundling via `wings build-app`, and event-driven non-blocking `Reactor` serving (native `kqueue`/`epoll` + slab connection indexing + reply wakeup pipe + `Condvar` graceful drain) via `wings-runtime serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/metrics`, `/faults`). For outbound HTTP, the `wings-http` package uses the asynchronous TCP transport granted with `--host-io io.tcp` (see [AI agent sessions](docs/examples/agent.md)).
-- **Source packages**: The compiler and `wings-lsp` share [offline package resolution and module scopes](docs/language/modules.md). Use `as` for aliases and `pub import` for re-exports. `wings fetch` pins GitHub source archives by SHA-256; `--vendor` prepares a project for `--frozen` builds.
-- **Working with data**: [Unpack tuples and records](docs/language/records.md), [build and match byte frames](docs/language/collections.md), or use [JSON literals](docs/language/json.md), raw strings and `?.` for optional reads.
-- **Functions**: Use [cross-module generics, field constraints, `Result` and closures](docs/language/functions.md), [collection callbacks and packed integers](docs/language/collections.md), [typed JSON fields](docs/language/json.md) and [inline reply handlers](docs/actors/ask.md).
-- **Paired BEAM Benchmarks & Known Boundaries**: The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64. See [Evaluation & Acceptance](docs/benchmarks/method.md) for CI results, methodology, and bare-metal sign-off. OS loader metadata outside the Rust allocator is measured at process scope; see [known limits](docs/contributing/limitations.md).
+### Language & Frontend
+
+- **Actors & modules**: `actor`, parameterized `spawn`, multiple `state` bindings, declarative `supervisor` (`one_for_one` / `one_for_all` / `rest_for_one`); top-level `const` / `type` / `fn` / `pub fn`, cross-file `pub` / `import`, `as` aliases, and `pub import` re-exports.
+- **Scalar types**: `int` (with `& | ^ << >>`), `float`, `bool`, `()`, `str`, `bytes` (`.slice`, `+`), `pid<Actor>`.
+- **Composite types**: immutable `struct`, algebraic `enum`, generic immutable `[T]`, persistent `map<K, V>` (lists and maps cross actor messages and replies), canonical opaque `json` documents.
+- **Control flow**: `let` / `var`, `if / else`, exhaustive nested `match` (recursive list patterns, or-patterns, guards), `let ... else`, `while` / `for`, `return` / `break` / `continue`.
+- **Nullability & errors**: `T?` / `req?`, `== null`, `if let`, `??`, `Result<T, E>`, `Reply<T>`, `ExitReason`, `fail`, `?`.
+- **Functions & data**: cross-module generics, field constraints, closures and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers.
+- **Tooling**: `wings-lsp` provides diagnostics, hover, goto-definition, references, document symbols, rename, completion, formatting, code actions, and signature help.
+
+### Actor Messaging & Fault Tolerance
+
+- Parameterized `spawn Actor(args...)`.
+- One-way messaging with `.tell(...)`.
+- Async `.ask(..., timeout: ..., then: cb(ctx...))` with callback context, timeout, and idempotent `req.cancel()`.
+- Delayed `send_after(...)`.
+- Lifecycle `on down` and `.monitor(...)`.
+- Declarative `supervisor` restart trees (`one_for_one` / `one_for_all` / `rest_for_one`).
+
+### Compiler & Runtime
+
+- Precise CFG-based GC root liveness; chunked bitmap non-moving mark-sweep GC with inline single-buffer storage (`BufferStorage::One`).
+- O(1) `slot + generation` capability addressing (`Slot <= 24 B`) over lazily segmented process tables and `SlotPool`.
+- Request tables growing in 64-slot segments.
+- Pooled reusable coroutine stacks and zero-stack direct spawn.
+- Chunked lock-free mailboxes with idle chunk reclamation (112 B `SharedMailboxInner`, 64 B `Envelope`).
+- Multi-worker preemptive `Scheduler` with zero-allocation intrusive ready lists.
+- Three-level `Runtime -> Tenant -> Process` resource admission (64 B `AccountNode`).
+- Zero-RMW global Rust allocator and OS process memory accounting (`WingsAllocator` / `native_memory_ledger`).
+
+### Bundling & Network Serving
+
+- Multi-actor bundling via `wings build-app`.
+- `wings-runtime serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/metrics`, `/faults`).
+- Event-driven non-blocking `Reactor` with native `kqueue`/`epoll`, slab connection indexing, reply wakeup pipe, and `Condvar` graceful drain.
+- Outbound HTTP via the `wings-http` package over the asynchronous TCP transport granted with `--host-io io.tcp` (see [AI agent sessions](docs/examples/agent.md)).
+
+### Source Packages
+
+- Shared [offline package resolution and module scopes](docs/language/modules.md) for the compiler and `wings-lsp`.
+- `as` aliases and `pub import` re-exports.
+- `wings fetch` pins GitHub source archives by SHA-256; `--vendor` prepares a project for `--frozen` builds.
+
+### Paired BEAM Benchmarks & Known Boundaries
+
+- The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64.
+- CI results, methodology, and bare-metal sign-off are in [Evaluation & Acceptance](docs/benchmarks/method.md).
+- OS loader metadata outside the Rust allocator is measured at process scope; see [known limits](docs/contributing/limitations.md).
 
 Trusted packages can declare [native functions and process ports](docs/applications/hostcall.md) in Wings. Calls run in a child process per actor and alias, with explicit `--native` or `--port` grants.
 
