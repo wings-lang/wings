@@ -23,6 +23,10 @@ fn initialize_reports_all_supported_capabilities() {
     assert_eq!(capabilities["documentSymbolProvider"], true);
     assert_eq!(capabilities["documentFormattingProvider"], true);
     assert_eq!(capabilities["codeActionProvider"], true);
+    assert_eq!(
+        capabilities["signatureHelpProvider"]["triggerCharacters"],
+        json!(["(", ","])
+    );
     assert_eq!(capabilities["renameProvider"]["prepareProvider"], true);
     assert_eq!(capabilities["completionProvider"]["resolveProvider"], false);
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "wings-lsp");
