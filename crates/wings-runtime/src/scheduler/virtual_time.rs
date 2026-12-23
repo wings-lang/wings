@@ -24,6 +24,21 @@ impl SchedulerHandle {
         Ok(to_ms)
     }
 
+    /// Advances the test-mode virtual clock directly to the earliest pending
+    /// timer or request deadline. Returns the new logical time in milliseconds,
+    /// or `None` when no deadline is armed. Errors outside test mode.
+    pub fn advance_to_next_deadline(&self) -> Result<Option<u64>, String> {
+        if !self.shared.clock.is_virtual() {
+            return Err("virtual time is only enabled in test mode".into());
+        }
+        let Some(deadline) = self.shared.earliest_deadline() else {
+            return Ok(None);
+        };
+        let now = self.shared.clock.now();
+        self.advance_time(deadline.saturating_duration_since(now))
+            .map(Some)
+    }
+
     /// Current logical clock reading in milliseconds since scheduler creation.
     pub fn virtual_now_ms(&self) -> Option<u64> {
         self.shared

@@ -18,7 +18,7 @@ macro_rules! serve_usage {
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
-            " [--rpc <handler,...>]",
+            " [--rpc <handler,...>] [--virtual-time <0|1>]",
             " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--journal-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
@@ -29,7 +29,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 43;
+const MAX_ARGUMENTS: usize = 45;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -86,6 +86,7 @@ pub enum Command {
         io_workers: u8,
         host_io: Vec<String>,
         journal_dir: Option<OsString>,
+        virtual_time: bool,
     },
 }
 
@@ -151,6 +152,7 @@ impl Startup {
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
             let mut journal_dir = None;
+            let mut virtual_time = None;
             for option in options.as_chunks::<2>().0 {
                 match option[0] {
                     b"--max-steps" if steps.is_none() => {
@@ -278,6 +280,13 @@ impl Startup {
                     {
                         journal_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
                     }
+                    b"--virtual-time" if is_serve && virtual_time.is_none() => {
+                        virtual_time = Some(match option[1] {
+                            b"1" | b"true" => true,
+                            b"0" | b"false" => false,
+                            _ => return Err("--virtual-time must be 0 or 1".into()),
+                        });
+                    }
                     b"--native" | b"--port" if is_serve && host_io.len() < 16 => {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "expected UTF-8 port configuration")?;
@@ -315,6 +324,11 @@ impl Startup {
             if is_serve {
                 if listen.is_none() && (max_connections.is_some() || idle_timeout.is_some()) {
                     return Err("connection limits require --tcp or --http".into());
+                }
+                if virtual_time == Some(true) && listen.is_some() {
+                    return Err(
+                        "--virtual-time requires stdio serving without --tcp or --http".into(),
+                    );
                 }
                 if http_local.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
                     return Err("--http-mode requires --http".into());
@@ -391,6 +405,7 @@ impl Startup {
                     io_workers: io_workers.unwrap_or(1) as u8,
                     host_io,
                     journal_dir,
+                    virtual_time: virtual_time.unwrap_or(false),
                 }
             } else {
                 Command::Run {
@@ -781,28 +796,7 @@ mod tests {
     }
 
     mod network;
-
-    #[test]
-    fn spin_limit_accepts_zero_and_rejects_duplicates_and_overflow() {
-        let (_, _, account) = accounts();
-        let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
-        let disabled: &[&[u8]] = &[b"--spin-us", b"0"];
-        let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
-        for (options, micros) in [
-            (base.to_vec(), 1500),
-            ([base, http].concat(), 8),
-            ([base, disabled, http].concat(), 0),
-        ] {
-            let startup = parse(&account, &options).unwrap();
-            assert!(
-                matches!(startup.command(), Command::Serve { max_spin, .. } if max_spin.as_micros() == micros)
-            );
-        }
-        let startup = parse(&account, &[base, disabled].concat()).unwrap();
-        assert!(matches!(startup.command(), Command::Serve { max_spin, .. } if max_spin.is_zero()));
-        assert!(parse(&account, &[base, disabled, disabled].concat()).is_err());
-        assert!(parse(&account, &[base, &[b"--spin-us", b"1501"]].concat()).is_err());
-    }
+    mod serve_options;
 
     #[test]
     fn route_messages_requires_a_route_and_a_single_bounded_value() {

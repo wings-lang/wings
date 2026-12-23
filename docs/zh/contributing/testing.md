@@ -23,6 +23,7 @@ AOT 冒烟中的 [Rooms 和 Agent 网关测试](../applications/gateway.md)需�
 
 - 启用 `SchedulerConfig { virtual_time: true, .. }` 后，`send_after` 定时器、`ask` / `hostcall_async` 超时、监督重启窗口以及 `clock.monotonic_ms` 均冻结在逻辑 `0ms`，只能通过 `SchedulerHandle::advance_time(delta)` 显式推进，并可用 `SchedulerHandle::wait_quiescent(timeout)` 等待就绪消息处理完毕。未开启 `virtual_time` 时调用 `advance_time` 会直接报错。
 - 配置 `SchedulerConfig { trace_capacity: N, .. }`（上限 `MAX_TRACE_EVENTS`）可在有界缓冲区内记录调度选择、定时器触发、请求超时、宿主输入与虚拟时间推进；通过 `DeterministicTrace::verify_replay(&other)` 校验重放结果，轨迹截断或发生分歧时返回明确的 `TraceReplayError`。
+- `wings test` 为每个用例启用虚拟时间：用例等待期间调度器空闲时，会把逻辑时钟推进到下一个待触发的定时器或请求截止时间（`SchedulerHandle::advance_to_next_deadline()`）。因此测试里的 `send_after` 定时器与 `.ask` 超时无需真实休眠即可完成。`wings-runtime serve --virtual-time 1` 在 stdio 协议上启用同一模式。
 
 ## 发布前验证命令
 
