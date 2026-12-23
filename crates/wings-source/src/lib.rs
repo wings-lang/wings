@@ -88,15 +88,21 @@ pub struct SourceFile {
     line_starts: Vec<usize>,
 }
 
+/// Byte offsets where each source line starts, used to map spans to lines.
+pub fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (offset, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            starts.push(offset + 1);
+        }
+    }
+    starts
+}
+
 impl SourceFile {
     pub fn new(id: SourceId, text: impl Into<Arc<str>>) -> Self {
         let text = text.into();
-        let mut line_starts = vec![0];
-        for (offset, byte) in text.bytes().enumerate() {
-            if byte == b'\n' {
-                line_starts.push(offset + 1);
-            }
-        }
+        let line_starts = line_starts(&text);
         Self {
             id,
             text,

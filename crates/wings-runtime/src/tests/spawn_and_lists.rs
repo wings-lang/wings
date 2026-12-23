@@ -122,6 +122,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         init_source_parameters: None,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Read".into(),
             kind: HandlerKind::Request,
             parameters: vec![],
@@ -163,6 +164,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         init_source_parameters: None,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Make".into(),
             kind: HandlerKind::Request,
             parameters: vec![("seed".into(), ValueType::Int)],

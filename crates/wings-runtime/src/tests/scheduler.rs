@@ -81,6 +81,7 @@ fn spinning_module() -> ScalarModule {
     let mut manifest = fixture.manifest().clone();
     manifest.handlers.push(Handler {
         public: true,
+        source_line: None,
         name: "Spin".into(),
         kind: wings_abi::HandlerKind::Message,
         parameters: vec![],
@@ -233,6 +234,7 @@ fn request_events_fixture() -> ScalarModule {
     data.manifest.handlers[4].reply = Some(ValueType::Int);
     data.manifest.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Done".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![

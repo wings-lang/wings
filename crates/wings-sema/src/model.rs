@@ -323,6 +323,8 @@ pub struct Analysis {
     pub http_route: Option<String>,
     pub rpc: Option<Vec<String>>,
     pub sources: crate::ProgramSources,
+    /// Line-start offsets for each analyzed source, used for source locations in artifacts.
+    pub source_lines: HashMap<SourceId, Vec<usize>>,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,
     pub parsed: Parse,
@@ -351,6 +353,13 @@ pub struct Analysis {
 }
 
 impl Analysis {
+    /// 1-based source line containing `offset` in `source`.
+    pub fn line_number(&self, source: SourceId, offset: usize) -> Option<u32> {
+        let starts = self.source_lines.get(&source)?;
+        let line = starts.partition_point(|start| *start <= offset);
+        u32::try_from(line).ok().filter(|line| *line > 0)
+    }
+
     pub fn symbol_at(&self, offset: usize) -> Option<&Symbol> {
         let idx = self.references.partition_point(|r| r.span.start <= offset);
         if idx > 0 {

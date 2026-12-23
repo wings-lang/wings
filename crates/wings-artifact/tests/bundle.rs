@@ -64,6 +64,7 @@ fn actor(name: &str) -> Manifest {
         init_source_parameters: None,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Step".into(),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![],

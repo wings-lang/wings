@@ -92,6 +92,7 @@ fn program() -> Program {
         },
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],

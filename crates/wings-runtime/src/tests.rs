@@ -441,6 +441,7 @@ pub(crate) fn module() -> ScalarModule {
             .iter()
             .map(|(name, parameters, reply, _)| Handler {
                 public: true,
+                source_line: Some(7),
                 name: (*name).into(),
                 kind: reply.map_or(wings_abi::HandlerKind::Message, |_| {
                     wings_abi::HandlerKind::Request

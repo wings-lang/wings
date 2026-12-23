@@ -252,6 +252,7 @@ fn test_module(name: &str) -> ScalarModule {
         handlers: vec![
             Handler {
                 public: true,
+                source_line: None,
                 name: "read".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![],
@@ -262,6 +263,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "arm_timer".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![
@@ -275,6 +277,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "tick".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![("value".into(), ValueType::Int)],
@@ -285,6 +288,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "start_ask".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![
@@ -300,6 +304,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: false,
+                source_line: None,
                 name: "on_done".into(),
                 kind: HandlerKind::Reply,
                 parameters: vec![
@@ -314,6 +319,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "cancel".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![],
@@ -324,6 +330,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "echo".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![("v".into(), ValueType::Int)],
@@ -334,6 +341,7 @@ fn test_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "crash".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![],
@@ -436,6 +444,7 @@ fn io_module() -> ScalarModule {
         handlers: vec![
             Handler {
                 public: true,
+                source_line: None,
                 name: "read".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![],
@@ -446,6 +455,7 @@ fn io_module() -> ScalarModule {
             },
             Handler {
                 public: false,
+                source_line: None,
                 name: "on_io".into(),
                 kind: HandlerKind::Reply,
                 parameters: vec![
@@ -460,6 +470,7 @@ fn io_module() -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "cancel_id".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![("id".into(), ValueType::Int)],

@@ -61,6 +61,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
         state: ValueType::Int,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Call".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![

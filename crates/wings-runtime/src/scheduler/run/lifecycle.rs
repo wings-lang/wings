@@ -372,7 +372,9 @@ pub(super) fn finish_claimed_process(
             0
         };
         diagnostic = if result.is_err() && !actor.mailbox.is_stopping() && !closed {
-            let name = &actor.module().manifest().handlers[handler].name;
+            let handler_meta = &actor.module().manifest().handlers[handler];
+            let name = &handler_meta.name;
+            let source_line = handler_meta.source_line;
             let mut handler_name = [0; 256];
             let mut copy_len = name.len().min(handler_name.len());
             while copy_len > 0 && !name.is_char_boundary(copy_len) {
@@ -398,6 +400,7 @@ pub(super) fn finish_claimed_process(
                 pid.generation,
                 actor.module().manifest().process.clone(),
                 Some(name.clone()),
+                source_line,
                 reason_text,
                 fault,
                 steps_consumed,

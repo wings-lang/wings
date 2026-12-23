@@ -81,6 +81,7 @@ pub struct FaultReport {
     pub pid_generation: u32,
     pub actor: String,
     pub handler: Option<String>,
+    pub source_line: Option<u32>,
     pub reason: String,
     pub fault: Option<String>,
     pub steps_consumed: u64,
@@ -97,6 +98,7 @@ impl FaultReport {
         pid_generation: u32,
         actor: String,
         handler: Option<String>,
+        source_line: Option<u32>,
         reason: String,
         fault: Option<ExecutionFault>,
         steps_consumed: u64,
@@ -110,6 +112,7 @@ impl FaultReport {
             pid_generation,
             actor,
             handler,
+            source_line,
             reason,
             fault: fault.map(|f| format!("{f:?}")),
             steps_consumed,
@@ -232,6 +235,7 @@ mod tests {
                 1,
                 "Counter".into(),
                 Some("Add".into()),
+                Some(12),
                 format!("err-{i}"),
                 Some(ExecutionFault::Overflow),
                 10,
@@ -245,5 +249,6 @@ mod tests {
         let snap = log.snapshot();
         assert_eq!(snap.len(), MAX_FAULT_REPORTS);
         assert_eq!(snap.first().unwrap().reason, "err-10");
+        assert_eq!(snap.first().unwrap().source_line, Some(12));
     }
 }

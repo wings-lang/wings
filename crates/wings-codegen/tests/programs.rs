@@ -88,6 +88,7 @@ fn handler(
     Handler {
         name: name.into(),
         public: !kind.is_system(),
+        source_line: None,
         kind,
         parameters,
         reply,

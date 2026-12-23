@@ -17,6 +17,7 @@ fn completion_module() -> ScalarModule {
     let data = Arc::get_mut(&mut module.inner).unwrap();
     data.manifest.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "IoDone".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
@@ -308,6 +309,7 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
         entries[io_done_idx] = on_io_done as ScalarEntry;
         data.manifest.handlers.push(Handler {
             public: true,
+            source_line: None,
             name: "TcpEvent".into(),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![("frame".into(), ValueType::BytesRef)],
@@ -586,6 +588,7 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
         // Add 3=SubmitCtx, 4=IoDoneCtx.
         data.manifest.handlers.push(Handler {
             public: true,
+            source_line: None,
             name: "SubmitCtx".into(),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![
@@ -600,6 +603,7 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
         });
         data.manifest.handlers.push(Handler {
             public: false,
+            source_line: None,
             name: "IoDoneCtx".into(),
             kind: wings_abi::HandlerKind::Reply,
             parameters: vec![

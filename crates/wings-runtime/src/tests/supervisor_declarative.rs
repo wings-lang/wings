@@ -90,6 +90,7 @@ fn worker_module(name: &str) -> ScalarModule {
         handlers: vec![
             Handler {
                 public: true,
+                source_line: None,
                 name: "read".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![],
@@ -100,6 +101,7 @@ fn worker_module(name: &str) -> ScalarModule {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "crash".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![],
@@ -251,6 +253,7 @@ fn make_supervisor(
     for (cname, _, _, query_entry, _) in &children {
         handlers.push(Handler {
             public: true,
+            source_line: None,
             name: (*cname).into(),
             kind: HandlerKind::Request,
             parameters: vec![],
@@ -265,6 +268,7 @@ fn make_supervisor(
         let start_handler = handlers.len() as u16;
         handlers.push(Handler {
             public: false,
+            source_line: None,
             name: format!("$sup_start_{i}"),
             kind: HandlerKind::Supervisor,
             parameters: vec![],
@@ -775,6 +779,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
         handlers: vec![
             Handler {
                 public: false,
+                source_line: None,
                 name: "watch".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![("target".into(), ValueType::Pid)],
@@ -785,6 +790,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
             },
             Handler {
                 public: false,
+                source_line: None,
                 name: "down".into(),
                 kind: HandlerKind::Down,
                 parameters: vec![
@@ -798,6 +804,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
             },
             Handler {
                 public: true,
+                source_line: None,
                 name: "read".into(),
                 kind: HandlerKind::Request,
                 parameters: vec![],
