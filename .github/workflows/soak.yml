@@ -1,0 +1,104 @@
+name: Bare-Metal 30s/60s Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label (use a self-hosted bare-metal runner for authoritative sign-off)'
+        required: false
+        default: 'ubuntu-24.04'
+        type: string
+      cpu_quota_us:
+        description: 'Linux cgroup v2 hard CPU quota in microseconds per 10000us period; empty disables quota wrapping'
+        required: false
+        default: '20000'
+        type: string
+      compare_beam:
+        description: 'Also run BEAM failure/recovery soak comparisons (requires OTP 29)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 23
+        run: ./scripts/install_llvm.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: soak-release-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Erlang/OTP (Linux)
+        if: runner.os == 'Linux'
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29'
+      - name: Install Erlang/OTP (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v escript >/dev/null 2>&1; then
+            brew install erlang
+          fi
+      - name: Run 30s/60s soak suite
+        env:
+          CPU_QUOTA_US: ${{ inputs.cpu_quota_us }}
+          COMPARE_BEAM: ${{ inputs.compare_beam }}
+        run: |
+          set -euo pipefail
+          rm -rf target/soak-results
+          ARGS=()
+          if [[ "$COMPARE_BEAM" == "true" ]]; then
+            ARGS+=(--compare-beam)
+          fi
+          if [[ "$RUNNER_OS" == "Linux" && -n "$CPU_QUOTA_US" ]]; then
+            ARGS+=(--cpu-quota-us "$CPU_QUOTA_US")
+            RUNNER_UID="$(id -u)"
+            RUNNER_GID="$(id -g)"
+            CURRENT_PATH="$PATH"
+            CURRENT_HOME="$HOME"
+            sudo bash -euo pipefail -c '
+              LABEL="$1"; UID_VAL="$2"; GID_VAL="$3"; PATH_VAL="$4"; HOME_VAL="$5"; QUOTA="$6"
+              shift 6
+              CG_PARENT="/sys/fs/cgroup/system.slice/wings_soak_root"
+              if ! (
+                mkdir -p "$CG_PARENT" &&
+                (grep -qw cpu /sys/fs/cgroup/system.slice/cgroup.subtree_control || echo "+cpu" > /sys/fs/cgroup/system.slice/cgroup.subtree_control) &&
+                (grep -qw cpu "$CG_PARENT/cgroup.subtree_control" || echo "+cpu" > "$CG_PARENT/cgroup.subtree_control")
+              ) 2>/dev/null; then
+                CG_PARENT="/sys/fs/cgroup/wings_soak_root"
+                mkdir -p "$CG_PARENT"
+                grep -qw cpu /sys/fs/cgroup/cgroup.subtree_control || echo "+cpu" > /sys/fs/cgroup/cgroup.subtree_control
+                grep -qw cpu "$CG_PARENT/cgroup.subtree_control" || echo "+cpu" > "$CG_PARENT/cgroup.subtree_control"
+              fi
+              LEAF_CG="${CG_PARENT}/${LABEL}_$$"
+              mkdir -p "$LEAF_CG"
+              echo "${QUOTA} 10000" > "$LEAF_CG/cpu.max"
+              if [ -f "$LEAF_CG/cpu.max.burst" ]; then
+                echo "0" > "$LEAF_CG/cpu.max.burst"
+              fi
+              echo $$ > "$LEAF_CG/cgroup.procs"
+              exec setpriv --reuid="$UID_VAL" --regid="$GID_VAL" --init-groups \
+                env PATH="$PATH_VAL" HOME="$HOME_VAL" WINGS_PROFILE=release "$@"
+            ' _ soak "$RUNNER_UID" "$RUNNER_GID" "$CURRENT_PATH" "$CURRENT_HOME" "$CPU_QUOTA_US" \
+              python3 scripts/run_soak.py --output target/soak-results "${ARGS[@]}"
+          else
+            python3 scripts/run_soak.py --output target/soak-results "${ARGS[@]}"
+          fi
+      - name: Upload soak reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/soak-results/summary.json
+            target/soak-results/**/report.json
+            target/soak-results/**/environment.json
+            target/soak-results/**/workload.json
+            target/soak-results/**/memory-setup.json
+          if-no-files-found: ignore
