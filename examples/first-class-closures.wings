@@ -1,0 +1,60 @@
+actor FirstClass {
+    state last = 0
+
+    fn apply(f: fn(int) -> int, value: int) -> int {
+        f(value)
+    }
+
+    fn forward(f: fn(int) -> int, value: int) -> int {
+        apply(f, value)
+    }
+
+    fn select(flag: bool, left: fn(int) -> int, right: fn(int) -> int, value: int) -> int {
+        let chosen = if flag { left } else { right }
+        chosen(value)
+    }
+
+    fn combine(f: fn(int, int) -> int, a: int, b: int) -> int {
+        f(a, b)
+    }
+
+    fn predicate(f: fn(str) -> bool, text: str) -> bool {
+        f(text)
+    }
+
+    pub on pipeline(value: int) -> int {
+        let inc = |x: int| -> int { x + 1 };
+        let double = |x: int| -> int { x * 2 };
+        let add = |a: int, b: int| -> int { a + b };
+        let run = |f: fn(int) -> int, x: int| -> int { f(x) };
+        let total = apply(inc, value) + forward(double, value) + combine(add, 3, 4) + run(double, value);
+        last = total;
+        total
+    }
+
+    pub on branch(flag: bool, value: int) -> int {
+        let inc = |x: int| -> int { x + 1 };
+        let triple = |x: int| -> int { x * 3 };
+        select(flag, inc, triple, value)
+    }
+
+    pub on long_text(text: str) -> bool {
+        let long = |value: str| -> bool { value.len() > 3 };
+        predicate(long, text)
+    }
+
+    pub on direct(value: int) -> int {
+        let square = |x: int| -> int { x * x };
+        square(value)
+    }
+
+    pub on callbacks(items: [int], delta: int) -> int {
+        let add = |value: int| capture(delta: int) -> int { value + delta };
+        let positive = |value: int| -> bool { value > 0 };
+        items.filter(positive).map(add).fold(0, |acc, value| acc + value)
+    }
+
+    pub on last -> int {
+        last
+    }
+}

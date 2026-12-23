@@ -4,7 +4,7 @@ impl Parser<'_, '_> {
     pub(super) fn tuple_type(&mut self, depth: usize) -> TypeExpr {
         let start = self.bump().start;
         let mut types = Vec::new();
-        while !self.at(TokenKind::RightParen) && !self.boundary() {
+        while !self.at(TokenKind::RightParen) && !self.type_boundary() {
             types.push(self.parse_type_at(depth + 1));
             if !self.at(TokenKind::Comma) {
                 break;

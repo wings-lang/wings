@@ -310,6 +310,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         ) || self.is_supervisor_start()
     }
 
+    fn type_boundary(&self) -> bool {
+        !self.at(TokenKind::Fn) && self.boundary()
+    }
+
     fn separator(&mut self) {
         if self.at(TokenKind::Semicolon) {
             self.bump();

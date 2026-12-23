@@ -19,6 +19,10 @@ pub enum TypeKind {
     Unit,
     List(Box<TypeExpr>),
     Map(Box<TypeExpr>, Box<TypeExpr>),
+    Function {
+        parameters: Vec<TypeExpr>,
+        result: Box<TypeExpr>,
+    },
     ActorPid(Name),
     Reply(Box<TypeExpr>),
     Optional(Box<TypeExpr>),
@@ -433,6 +437,9 @@ pub enum ExprKind {
     Closure {
         parameters: Vec<Name>,
         body: Box<Expr>,
+    },
+    FunctionValue {
+        function: Name,
     },
     Propagate(Box<Expr>),
     Return(Option<Box<Expr>>),

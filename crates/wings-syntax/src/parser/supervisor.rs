@@ -80,7 +80,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     self.expect(TokenKind::Colon, "expected ':' after child name");
                     let actor = self.name();
                     let (arguments, mut child_end) = if self.at(TokenKind::LeftParen) {
-                        let (args, close) = self.arguments();
+                        let (args, close) = self.arguments(false);
                         (args, close.end)
                     } else {
                         self.error("expected '(' after child actor name");

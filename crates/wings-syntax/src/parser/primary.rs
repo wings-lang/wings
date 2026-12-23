@@ -296,7 +296,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
                 let actor = self.name();
                 let (arguments, end) = if self.at(TokenKind::LeftParen) {
-                    let (args, arg_span) = self.arguments();
+                    let (args, arg_span) = self.arguments(false);
                     (args, arg_span.end)
                 } else {
                     let end = self
@@ -474,7 +474,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                                 fields,
                             }
                         } else {
-                            let (arguments, close) = self.arguments();
+                            let (arguments, close) = self.arguments(false);
                             span = Span::new(start, close.end);
                             ExprKind::StaticCall {
                                 namespace: callee,
@@ -493,7 +493,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     if matches!(callee.text.as_str(), "hostcall_async" | "native_async") {
                         return self.hostcall_async_call(start, callee.text == "native_async");
                     }
-                    let (arguments, close) = self.arguments();
+                    let (arguments, close) = self.arguments(false);
                     span = Span::new(start, close.end);
                     self.local_call(callee, arguments)
                 } else if allow_struct_init

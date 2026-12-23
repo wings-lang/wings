@@ -34,7 +34,7 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            if ty.contains_request_id() {
+            if ty.contains_request_id() || ty.contains_function() {
                 self.error(
                     "T011",
                     format!("{ty} is not supported in actor constructor parameters"),
@@ -96,6 +96,7 @@ impl Checker {
             self.in_state_initializer = true;
             let actual = self.expression(&state.default, &init_scope);
             self.in_state_initializer = false;
+            let actual_has_function = actual.contains_function();
             let declared = match &state.ty {
                 Some(ty_expr) => {
                     let decl = self.resolve_type(ty_expr);
@@ -128,6 +129,13 @@ impl Checker {
                 self.error(
                     "T018",
                     "bare 'req' cannot be stored in actor state; use 'req?' initialized to 'null'",
+                    state.ty.as_ref().map_or(state.default.span, |ty| ty.span),
+                );
+            }
+            if declared.contains_function() || actual_has_function {
+                self.error(
+                    "T018",
+                    "function values cannot be stored in actor state",
                     state.ty.as_ref().map_or(state.default.span, |ty| ty.span),
                 );
             }

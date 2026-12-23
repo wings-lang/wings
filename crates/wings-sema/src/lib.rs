@@ -8,6 +8,7 @@ use wings_syntax::ast::{
 
 mod builtin_enums;
 mod builtins;
+mod calls;
 mod collections;
 mod const_eval;
 mod const_eval_ops;

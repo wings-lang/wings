@@ -266,6 +266,12 @@ impl Checker {
                 );
                 Type::Unknown
             }
+            ExprKind::FunctionValue { function } => self
+                .functions
+                .get(&function.text)
+                .map_or(Type::Unknown, |&(symbol, _)| {
+                    self.symbols[symbol].ty.clone()
+                }),
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -389,14 +395,8 @@ impl Checker {
             | ExprKind::Ask { .. }
             | ExprKind::HostcallAsync { .. } => self.check_effect_expr(expression, scope),
             ExprKind::Call { callee, arguments } => {
-                if !crate::types::is_builtin_callable(&callee.text)
-                    && scope.contains_key(&callee.text)
-                {
-                    for argument in arguments {
-                        self.expression(argument, scope);
-                    }
-                    self.error("T012", "local/state bindings are not callable", callee.span);
-                    return Type::Unknown;
+                if let Some(ty) = self.check_local_call(callee, arguments, scope, expression) {
+                    return ty;
                 }
                 let function = self.functions.get(&callee.text).copied();
                 let arg_types: Vec<Type> = arguments

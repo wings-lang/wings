@@ -145,6 +145,10 @@ impl Lowerer<'_> {
         }
 
         let initials: Vec<Register> = carried_keys.iter().map(|k| self.bindings[k]).collect();
+        let initial_functions: Vec<Option<String>> = initials
+            .iter()
+            .map(|reg| self.function_bindings.get(reg).cloned())
+            .collect();
         let phi_types: Vec<ValueType> = initials
             .iter()
             .map(|&reg| self.instructions[reg].ty)
@@ -155,6 +159,10 @@ impl Lowerer<'_> {
         }
         for (idx, key) in carried_keys.iter().enumerate() {
             self.bindings.insert(key.clone(), header + idx);
+            if let Some(signature) = &initial_functions[idx] {
+                self.function_bindings
+                    .insert(header + idx, signature.clone());
+            }
         }
 
         let cond = emit_cond(self)?;
@@ -170,6 +178,10 @@ impl Lowerer<'_> {
         body_res?;
 
         let next_vals: Vec<Register> = carried_keys.iter().map(|k| self.bindings[k]).collect();
+        let next_functions: Vec<Option<String>> = next_vals
+            .iter()
+            .map(|reg| self.function_bindings.get(reg).cloned())
+            .collect();
         let after = self.push(phi_types[0], Operation::EndLoop(next_vals))?;
         for (idx, &ty) in phi_types.iter().enumerate().skip(1) {
             self.push(ty, Operation::PhiValue(idx))?;
@@ -177,6 +189,11 @@ impl Lowerer<'_> {
         self.bindings = outer;
         for (idx, key) in carried_keys.iter().enumerate() {
             self.bindings.insert(key.clone(), after + idx);
+            if let (Some(initial), Some(next)) = (&initial_functions[idx], &next_functions[idx])
+                && initial == next
+            {
+                self.function_bindings.insert(after + idx, initial.clone());
+            }
         }
         Ok(())
     }

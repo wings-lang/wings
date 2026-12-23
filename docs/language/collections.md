@@ -40,7 +40,7 @@ fn sum_positive(items: [int]) -> int {
 }
 ```
 
-Inline `|item| expression` callbacks infer parameter and result types. They capture values at the call site and cannot reassign captures, escape into state or messages, or return from the enclosing function. Asynchronous replies have separate capture rules. Named, explicitly typed local closures also work.
+Inline `|item| expression` callbacks infer parameter and result types. They capture values at the call site and cannot reassign captures, escape into state or messages, or return from the enclosing function. Asynchronous replies have separate capture rules. Named, explicitly typed local closures also work, and non-capturing ones can be passed as [function values](functions.md).
 
 `items.map(transform)` and `items.filter(predicate)` produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver and initial value are evaluated once. Loops retain preemption checks.
 

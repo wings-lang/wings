@@ -367,3 +367,22 @@ fn generic_immutable_lists_compile_for_scalars_refs_structs_enums_optionals_and_
     build(&analysis, &artifact).unwrap();
     assert!(artifact.join("manifest.json").is_file());
 }
+
+#[test]
+fn build_compiles_first_class_non_capturing_closures() {
+    let directory = Directory::new();
+    let source = r#"
+    actor ClosureDemo {
+      state total = 0
+      fn apply(f: fn(int) -> int, value: int) -> int { f(value) }
+      on run(value: int) -> int {
+        let inc = |x: int| -> int { x + 1 };
+        let alias = inc;
+        total = apply(inc, value) + alias(value);
+        total
+      }
+    }
+    "#;
+    build(&check(source), &directory.artifact()).unwrap();
+    assert!(directory.artifact().join("manifest.json").is_file());
+}

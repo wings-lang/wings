@@ -53,7 +53,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     (EnumVariantFields::Named(named), end)
                 } else {
                     let mut tuple = Vec::new();
-                    while !self.at(TokenKind::RightParen) && !self.boundary() {
+                    while !self.at(TokenKind::RightParen) && !self.type_boundary() {
                         let prev_f = self.cursor;
                         tuple.push(self.parse_type());
                         if self.at(TokenKind::Comma)

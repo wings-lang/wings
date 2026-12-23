@@ -197,6 +197,10 @@ impl<'source> Dependencies<'source> {
                 self.ty(key);
                 self.ty(value);
             }
+            TypeKind::Function { parameters, result } => {
+                parameters.iter().for_each(|parameter| self.ty(parameter));
+                self.ty(result);
+            }
             TypeKind::Unit | TypeKind::Error => {}
         }
     }

@@ -37,6 +37,10 @@ fn within_depth(ty: &TypeExpr, depth: usize) -> bool {
         TypeKind::Optional(inner) | TypeKind::Reply(inner) => within_depth(inner, depth + 1),
         TypeKind::Map(key, value) => within_depth(key, depth + 1) && within_depth(value, depth + 1),
         TypeKind::Tuple(items) => items.iter().all(|item| within_depth(item, depth + 1)),
+        TypeKind::Function { parameters, result } => {
+            parameters.iter().all(|item| within_depth(item, depth + 1))
+                && within_depth(result, depth + 1)
+        }
         _ => true,
     }
 }
@@ -52,6 +56,15 @@ pub fn type_key(ty: &TypeExpr) -> String {
         TypeKind::Tuple(items) => format!(
             "({})",
             items.iter().map(type_key).collect::<Vec<_>>().join(",")
+        ),
+        TypeKind::Function { parameters, result } => format!(
+            "fn({})->{}",
+            parameters
+                .iter()
+                .map(type_key)
+                .collect::<Vec<_>>()
+                .join(","),
+            type_key(result)
         ),
         TypeKind::Unit => "()".into(),
         TypeKind::Error => "!".into(),
