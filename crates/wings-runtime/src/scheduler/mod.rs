@@ -258,7 +258,7 @@ pub(crate) struct Shared {
     host_capabilities: crate::HostCapabilityRegistry,
     async_driver: crate::async_driver::AsyncDriver,
     default_capability_grant: std::sync::RwLock<crate::CapabilityGrant>,
-    suspended_steal: Mutex<std::collections::VecDeque<run::Running>>,
+    suspended_steal: Box<[Mutex<std::collections::VecDeque<run::Running>>]>,
     suspended_steal_count: AtomicUsize,
     _charge: Reservation,
 }
@@ -476,7 +476,9 @@ impl Scheduler {
                 config.drivers.inbound,
             ),
             default_capability_grant: std::sync::RwLock::new(crate::CapabilityGrant::default()),
-            suspended_steal: crate::native_sync::mutex(std::collections::VecDeque::new()),
+            suspended_steal: (0..config.workers.max(1))
+                .map(|_| crate::native_sync::mutex(std::collections::VecDeque::new()))
+                .collect(),
             suspended_steal_count: AtomicUsize::new(0),
             _charge: charge,
         });

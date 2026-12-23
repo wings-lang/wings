@@ -5,32 +5,113 @@
 //! 64 per worker), so a handler's `samples` are about 1/64 of its real calls
 //! and `sum_ns / samples` is its mean over those samples.
 //!
-//! Each worker owns one table behind its own mutex. A worker takes its lock
-//! about once per 64 messages and nothing else touches it except a metrics
-//! read, so the lock is effectively uncontended.
+//! Each worker owns an append-only lock-free row list: a worker only pushes a
+//! row when it first sees a handler, and updates existing rows with relaxed
+//! atomics. Metrics snapshots read the atomics without taking a lock.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::ScalarModule;
 
-#[derive(Default)]
-struct Stat {
-    samples: u64,
-    sum_ns: u64,
-    max_ns: u64,
-}
-
 /// One row per (module allocation address, handler index), found by linear
 /// search: a worker sees a handful of handlers, so this beats hashing, and the
 /// module is kept in the row so names can be read back without a registry.
-type Table = Vec<((usize, usize), ScalarModule, Stat)>;
+struct Row {
+    key: (usize, usize),
+    module: ScalarModule,
+    next: AtomicPtr<Row>,
+    samples: AtomicU64,
+    sum_ns: AtomicU64,
+    max_ns: AtomicU64,
+}
+
+// Safety: rows are immutable after publication except for their atomic stats;
+// the `ScalarModule` is an `Arc` handle and `next` is an atomic link.
+unsafe impl Send for Row {}
+unsafe impl Sync for Row {}
+
+impl Row {
+    fn new(key: (usize, usize), module: &ScalarModule) -> Box<Self> {
+        Box::new(Self {
+            key,
+            module: module.clone(),
+            next: AtomicPtr::new(std::ptr::null_mut()),
+            samples: AtomicU64::new(0),
+            sum_ns: AtomicU64::new(0),
+            max_ns: AtomicU64::new(0),
+        })
+    }
+
+    fn record(&self, nanos: u64) {
+        self.samples.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .sum_ns
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_add(nanos))
+            });
+        self.max_ns.fetch_max(nanos, Ordering::Relaxed);
+    }
+}
+
+struct WorkerTable {
+    head: AtomicPtr<Row>,
+}
+
+impl WorkerTable {
+    fn new() -> Self {
+        Self {
+            head: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+
+    fn record(&self, module: &ScalarModule, handler: usize, nanos: u64) {
+        let key = (Arc::as_ptr(&module.inner) as usize, handler);
+        let mut current = self.head.load(Ordering::Acquire);
+        while !current.is_null() {
+            // Safety: rows are never removed while the table is alive.
+            let row = unsafe { &*current };
+            if row.key == key {
+                row.record(nanos);
+                return;
+            }
+            current = row.next.load(Ordering::Acquire);
+        }
+        let row = Box::into_raw(Row::new(key, module));
+        let mut head = self.head.load(Ordering::Acquire);
+        loop {
+            // Safety: `row` is exclusively owned until the CAS publishes it.
+            unsafe { (*row).next.store(head, Ordering::Relaxed) };
+            match self
+                .head
+                .compare_exchange_weak(head, row, Ordering::Release, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(actual) => head = actual,
+            }
+        }
+        // Safety: the row is published and remains alive for the table lifetime.
+        unsafe { (*row).record(nanos) };
+    }
+}
+
+impl Drop for WorkerTable {
+    fn drop(&mut self) {
+        let mut current = *self.head.get_mut();
+        while !current.is_null() {
+            // Safety: the table owns every published row and drops alone.
+            let mut row = unsafe { Box::from_raw(current) };
+            current = *row.next.get_mut();
+        }
+    }
+}
 
 pub(super) struct HandlerLatency {
-    workers: Box<[Mutex<Table>]>,
+    workers: Box<[WorkerTable]>,
 }
 
 /// Aggregated sampled timing for one handler of one actor type.
@@ -46,7 +127,7 @@ pub struct HandlerLatencySnapshot {
 impl HandlerLatency {
     pub(super) fn new(workers: usize) -> Self {
         Self {
-            workers: (0..workers).map(|_| Mutex::new(Vec::new())).collect(),
+            workers: (0..workers).map(|_| WorkerTable::new()).collect(),
         }
     }
 
@@ -58,46 +139,39 @@ impl HandlerLatency {
         elapsed: Duration,
     ) {
         let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        let key = (std::sync::Arc::as_ptr(&module.inner) as usize, handler);
-        let mut table = self.workers[worker]
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let row = match table.iter().position(|(existing, _, _)| *existing == key) {
-            Some(index) => index,
-            None => {
-                table.push((key, module.clone(), Stat::default()));
-                table.len() - 1
-            }
-        };
-        let stat = &mut table[row].2;
-        stat.samples += 1;
-        stat.sum_ns = stat.sum_ns.saturating_add(nanos);
-        stat.max_ns = stat.max_ns.max(nanos);
+        self.workers[worker].record(module, handler, nanos);
     }
 
     /// Sums every worker's table, one row per (actor, handler), sorted by name.
     pub(super) fn snapshot(&self) -> Vec<HandlerLatencySnapshot> {
         let mut merged: HashMap<(usize, usize), HandlerLatencySnapshot> = HashMap::new();
         for worker in &self.workers {
-            let table = worker.lock().unwrap_or_else(|error| error.into_inner());
-            for &((module_id, handler), ref module, ref stat) in table.iter() {
-                let manifest = module.manifest();
-                let row =
-                    merged
-                        .entry((module_id, handler))
+            let mut current = worker.head.load(Ordering::Acquire);
+            while !current.is_null() {
+                // Safety: rows are never removed while the table is alive.
+                let row = unsafe { &*current };
+                let samples = row.samples.load(Ordering::Relaxed);
+                if samples != 0 {
+                    let manifest = row.module.manifest();
+                    let entry = merged
+                        .entry(row.key)
                         .or_insert_with(|| HandlerLatencySnapshot {
                             actor: manifest.process.clone(),
-                            handler: manifest
-                                .handlers
-                                .get(handler)
-                                .map_or_else(|| format!("#{handler}"), |h| h.name.clone()),
+                            handler: manifest.handlers.get(row.key.1).map_or_else(
+                                || format!("#{}", row.key.1),
+                                |handler| handler.name.clone(),
+                            ),
                             samples: 0,
                             sum_ns: 0,
                             max_ns: 0,
                         });
-                row.samples += stat.samples;
-                row.sum_ns = row.sum_ns.saturating_add(stat.sum_ns);
-                row.max_ns = row.max_ns.max(stat.max_ns);
+                    entry.samples += samples;
+                    entry.sum_ns = entry
+                        .sum_ns
+                        .saturating_add(row.sum_ns.load(Ordering::Relaxed));
+                    entry.max_ns = entry.max_ns.max(row.max_ns.load(Ordering::Relaxed));
+                }
+                current = row.next.load(Ordering::Acquire);
             }
         }
         let mut rows: Vec<_> = merged.into_values().collect();
@@ -113,5 +187,37 @@ impl HandlerLatency {
             same
         });
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn concurrent_snapshots_observe_all_recorded_samples() {
+        let module = crate::tests::module();
+        let latency = HandlerLatency::new(2);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                for index in 1..=1_000u64 {
+                    latency.record(index as usize % 2, &module, 0, Duration::from_nanos(index));
+                }
+                done.store(true, Ordering::Release);
+            });
+            while !done.load(Ordering::Acquire) {
+                let _ = latency.snapshot();
+            }
+            producer.join().unwrap();
+        });
+        let rows = latency.snapshot();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].actor, "RuntimeFixture");
+        assert_eq!(rows[0].handler, "Add");
+        assert_eq!(rows[0].samples, 1_000);
+        assert_eq!(rows[0].sum_ns, 500_500);
+        assert_eq!(rows[0].max_ns, 1_000);
     }
 }

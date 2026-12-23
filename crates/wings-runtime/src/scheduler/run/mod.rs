@@ -75,8 +75,11 @@ fn map_outcome(result: Result<ExecutionStatus, String>) -> Result<Option<Request
 
 impl Shared {
     pub(super) fn push_stealable_suspended(&self, running: run::Running, from_worker: usize) {
-        let mut queue = self
+        let queue = self
             .suspended_steal
+            .get(from_worker)
+            .unwrap_or(&self.suspended_steal[0]);
+        let mut queue = queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         queue.push_back(running);
@@ -90,22 +93,28 @@ impl Shared {
         if self.suspended_steal_count.load(Ordering::Acquire) == 0 {
             return None;
         }
-        let mut queue = self
-            .suspended_steal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let running = queue.pop_front()?;
-        self.run_queues.inc_active(worker);
-        self.suspended_steal_count.fetch_sub(1, Ordering::Release);
-        Some(running)
+        let len = self.suspended_steal.len();
+        for offset in 0..len {
+            let victim = (worker + offset) % len;
+            let mut queue = self.suspended_steal[victim]
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(running) = queue.pop_front() {
+                self.run_queues.inc_active(worker);
+                self.suspended_steal_count.fetch_sub(1, Ordering::Release);
+                return Some(running);
+            }
+        }
+        None
     }
 
     pub(super) fn active_for_drain(&self) -> usize {
-        let queue = self
+        let suspended: usize = self
             .suspended_steal
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        self.run_queues.total_active() + queue.len()
+            .iter()
+            .map(|queue| queue.lock().unwrap_or_else(|err| err.into_inner()).len())
+            .sum();
+        self.run_queues.total_active() + suspended
     }
 
     #[inline]
