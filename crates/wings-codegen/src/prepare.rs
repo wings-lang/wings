@@ -79,6 +79,7 @@ impl PreparedActor {
                 .map(|handler| wings_artifact::Handler {
                     name: handler.name.clone(),
                     public: handler.public,
+                    source_line: handler.source_line,
                     kind: handler.kind,
                     parameters: handler.parameters.clone(),
                     source_parameters: handler.source_parameters.clone(),

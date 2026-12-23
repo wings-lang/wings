@@ -108,6 +108,7 @@ fn named_record_reply_and_flattened_completion_metadata_round_trip() {
     value.handlers[0].reply = Some(ValueType::RecordRef(0));
     value.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Done".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
@@ -180,6 +181,7 @@ fn manifest() -> Manifest {
         init_source_parameters: None,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("amount".into(), ValueType::Int)],
@@ -192,6 +194,23 @@ fn manifest() -> Manifest {
         capabilities: vec![],
         supervisor: None,
     }
+}
+
+#[test]
+fn handler_source_line_round_trips_and_defaults_to_none() {
+    let mut value = manifest();
+    value.handlers[0].source_line = Some(42);
+    let encoded: Value = serde_json::from_slice(&value.encode().unwrap()).unwrap();
+    assert_eq!(encoded["handlers"][0]["source_line"], 42);
+    let decoded = Directory::new().read_json(&encoded).unwrap();
+    assert_eq!(decoded.handlers[0].source_line, Some(42));
+    let mut legacy = encoded.clone();
+    legacy["handlers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("source_line");
+    let decoded = Directory::new().read_json(&legacy).unwrap();
+    assert_eq!(decoded.handlers[0].source_line, None);
 }
 
 #[test]
@@ -284,6 +303,7 @@ fn round_trip_preserves_all_value_types_and_one_way_vs_unit_reply() {
     manifest.handlers = vec![
         Handler {
             public: true,
+            source_line: None,
             name: "Notify".into(),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
@@ -294,6 +314,7 @@ fn round_trip_preserves_all_value_types_and_one_way_vs_unit_reply() {
         },
         Handler {
             public: true,
+            source_line: None,
             name: "Ack".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![
@@ -465,6 +486,7 @@ fn accepts_empty_handler_list_and_exact_handler_limit() {
     manifest.handlers = (0..128)
         .map(|index| Handler {
             public: true,
+            source_line: None,
             name: format!("H{index}"),
             kind: wings_abi::HandlerKind::Message,
             parameters: vec![],
@@ -477,6 +499,7 @@ fn accepts_empty_handler_list_and_exact_handler_limit() {
     manifest.validate().unwrap();
     manifest.handlers.push(Handler {
         public: true,
+        source_line: None,
         name: "extra".into(),
         kind: wings_abi::HandlerKind::Message,
         parameters: vec![],
@@ -687,6 +710,7 @@ fn encoding_rejects_structurally_valid_but_oversized_metadata() {
     manifest.handlers = (0..128)
         .map(|index| Handler {
             public: true,
+            source_line: None,
             name: format!("handler{index}"),
             kind: wings_abi::HandlerKind::Message,
             parameters: (0..64)

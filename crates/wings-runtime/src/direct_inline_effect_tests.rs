@@ -175,6 +175,7 @@ fn handler(name: &str, parameters: Vec<(&str, ValueType)>, reply: Option<ValueTy
     Handler {
         name: name.into(),
         public: true,
+        source_line: None,
         kind: if reply.is_some() {
             HandlerKind::Request
         } else {

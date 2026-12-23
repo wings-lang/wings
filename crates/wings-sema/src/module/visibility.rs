@@ -99,7 +99,7 @@ pub(super) fn merge_and_analyze(
         );
     }
     let entry = order.last()?;
-    let analysis = analyze_merged_parsed(
+    let mut analysis = analyze_merged_parsed(
         Parse {
             program: merged,
             diagnostics: Vec::new(),
@@ -107,6 +107,11 @@ pub(super) fn merge_and_analyze(
         sources,
         modules[entry].source,
     );
+    for module in modules.values() {
+        analysis
+            .source_lines
+            .insert(module.source, wings_source::line_starts(&module.text));
+    }
     if analysis.diagnostics.iter().any(Diagnostic::is_error) {
         append_analysis_diagnostics(diagnostics, analysis, entry, source_paths);
         return None;

@@ -620,6 +620,7 @@ mod frame_feedback_tests {
             handlers: vec![Handler {
                 name: "Add".into(),
                 public: true,
+                source_line: None,
                 kind: wings_abi::HandlerKind::Request,
                 parameters: vec![("delta".into(), ValueType::Int)],
                 reply: Some(ValueType::Int),

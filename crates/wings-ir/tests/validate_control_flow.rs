@@ -46,6 +46,7 @@ fn valid_program() -> Program {
         },
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("delta".into(), ValueType::Int)],
@@ -75,6 +76,7 @@ fn one_way_handler(name: &str, parameters: Vec<(&str, ValueType)>) -> Handler {
     Handler {
         name: name.into(),
         public: true,
+        source_line: None,
         kind: wings_abi::HandlerKind::Message,
         parameters: parameters
             .into_iter()
@@ -350,6 +352,7 @@ fn external_program() -> Program {
     }];
     program.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Got".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![
@@ -880,6 +883,7 @@ fn external_record_program() -> Program {
     // The completion event carries the expanded single integer field.
     program.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Got".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![

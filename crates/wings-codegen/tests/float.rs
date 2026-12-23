@@ -79,6 +79,7 @@ fn handler(name: &str, reply: Option<ValueType>, function: Function) -> Handler 
     Handler {
         name: name.into(),
         public: true,
+        source_line: None,
         kind: if reply.is_some() {
             HandlerKind::Request
         } else {

@@ -237,6 +237,7 @@ pub(super) fn lower_supervisor(
         handlers.push(Handler {
             name: child.name.text.clone(),
             public: true,
+            source_line: None,
             kind: HandlerKind::Request,
             parameters: Vec::new(),
             source_parameters: None,
@@ -346,6 +347,7 @@ pub(super) fn lower_supervisor(
         handlers.push(Handler {
             name: format!("$sup_start_{child_idx}"),
             public: false,
+            source_line: None,
             kind: HandlerKind::Supervisor,
             parameters: Vec::new(),
             source_parameters: None,

@@ -48,6 +48,13 @@ fn lower_ok(source: &str) -> Program {
     lower(&analysis).expect("lowering failed")
 }
 
+#[test]
+fn handlers_record_their_declaration_source_line() {
+    let program = lower_ok("actor P {\n  on first -> int { 1 }\n\n  on second -> int { 2 }\n}\n");
+    assert_eq!(handler(&program, "first").source_line, Some(2));
+    assert_eq!(handler(&program, "second").source_line, Some(4));
+}
+
 mod actors;
 mod control_flow;
 mod expressions;

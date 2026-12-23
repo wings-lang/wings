@@ -43,6 +43,7 @@ pub(super) fn module() -> ScalarModule {
     let h =
         |name: &str, kind: wings_abi::HandlerKind, params: &[(&str, ValueType)], reply| Handler {
             public: !kind.is_system(),
+            source_line: None,
             name: name.into(),
             kind,
             parameters: params.iter().map(|(n, t)| ((*n).into(), *t)).collect(),

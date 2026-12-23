@@ -210,6 +210,7 @@ fn self_send_validates_target_kind_arguments_and_initializer_boundary() {
     let mut program = valid_program();
     program.handlers.push(Handler {
         public: true,
+        source_line: None,
         name: "Notify".into(),
         kind: wings_abi::HandlerKind::Message,
         parameters: vec![("value".into(), ValueType::Int)],
@@ -351,6 +352,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     let mut program = valid_program();
     program.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Done".into(),
         kind: wings_abi::HandlerKind::Reply,
         parameters: vec![

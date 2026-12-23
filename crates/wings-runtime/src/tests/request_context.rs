@@ -57,6 +57,7 @@ fn host_send_and_request_reject_reply_and_down_system_handlers() {
     let data = Arc::get_mut(&mut module.inner).unwrap();
     data.manifest.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Done".into(),
         kind: HandlerKind::Reply,
         parameters: vec![
@@ -71,6 +72,7 @@ fn host_send_and_request_reject_reply_and_down_system_handlers() {
     });
     data.manifest.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Down".into(),
         kind: HandlerKind::Down,
         parameters: vec![
@@ -298,6 +300,7 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
     data.manifest.handlers[4].reply = Some(ValueType::Int);
     data.manifest.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Done".into(),
         kind: HandlerKind::Reply,
         parameters: vec![
@@ -493,6 +496,7 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
     data.manifest.handlers[5].reply = Some(ValueType::Int);
     data.manifest.handlers.push(Handler {
         public: false,
+        source_line: None,
         name: "Done".into(),
         kind: HandlerKind::Reply,
         parameters: vec![

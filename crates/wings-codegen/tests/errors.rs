@@ -76,6 +76,7 @@ fn program_named(name: &str) -> Program {
         initializer: unit_function(),
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Ping".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: Vec::new(),

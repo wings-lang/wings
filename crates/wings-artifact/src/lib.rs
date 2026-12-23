@@ -162,6 +162,9 @@ pub struct Handler {
     pub context: Vec<ValueType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_parameters: Option<Vec<ValueType>>,
+    /// 1-based source line of the handler declaration, when compiled from source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<u32>,
 }
 
 fn default_handler_kind() -> HandlerKind {

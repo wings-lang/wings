@@ -60,7 +60,11 @@ use module_support::ModuleVisibility;
 pub fn analyze(text: &str) -> Analysis {
     let parsed = infer::parse(text);
     let counts = model::declaration_counts(&parsed.program);
-    analyze_parsed(parsed, text.len(), counts.0, counts.1, counts.2)
+    let mut analysis = analyze_parsed(parsed, text.len(), counts.0, counts.1, counts.2);
+    analysis
+        .source_lines
+        .insert(SourceId(0), wings_source::line_starts(text));
+    analysis
 }
 
 pub(crate) fn analyze_parsed(
@@ -481,6 +485,7 @@ fn analyze_parsed_with_context(
         sources: checker
             .source_map
             .unwrap_or_else(|| ProgramSources::local(&parsed.program, SourceId(0))),
+        source_lines: HashMap::new(),
         target: None,
         http_route: None,
         rpc: None,

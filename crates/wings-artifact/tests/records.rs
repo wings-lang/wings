@@ -60,6 +60,7 @@ fn manifest() -> Manifest {
         init_source_parameters: None,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "Add".into(),
             kind: wings_abi::HandlerKind::Request,
             parameters: vec![("amount".into(), ValueType::Int)],

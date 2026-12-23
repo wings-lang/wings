@@ -80,6 +80,8 @@ fn lower_actor(
     external_actors: &[ExternalActor],
 ) -> Result<Program, String> {
     let actor = &analysis.parsed.program.actors[actor_idx];
+    let sources = &analysis.sources;
+    let actor_source = sources.actors.get(actor_idx).copied().unwrap_or_default();
     let resolved_states = &analysis.actor_states[actor_idx];
     let tables = &analysis.actor_tables[actor_idx];
     let (mut records, mut list_schemas, mut map_schemas, enums, mut opt_schemas) =
@@ -477,6 +479,7 @@ fn lower_actor(
         handlers.push(Handler {
             name: handler.name.text.clone(),
             public: signature.is_pub,
+            source_line: analysis.line_number(actor_source, handler.span.start),
             kind: schema::abi_handler_kind(signature.kind),
             parameters,
             source_parameters: (expanded && signature.kind != wings_sema::HandlerKind::Reply)

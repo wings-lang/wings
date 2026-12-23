@@ -320,6 +320,7 @@ pub struct Function {
 pub struct Handler {
     pub name: String,
     pub public: bool,
+    pub source_line: Option<u32>,
     pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub source_parameters: Option<Vec<ValueType>>,

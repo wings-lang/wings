@@ -58,6 +58,7 @@ fn map_module() -> ScalarModule {
         init_source_parameters: None,
         handlers: vec![Handler {
             public: true,
+            source_line: None,
             name: "GetMap".into(),
             kind: HandlerKind::Request,
             parameters: vec![],
