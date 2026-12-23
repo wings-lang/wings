@@ -28,7 +28,7 @@ Non-tail calls can borrow `bytes` and `str` for length or byte reads, including 
 
 A non-tail call and its preceding poll share one publication of the same live roots. Slow safepoints reuse the unchanged prefix of already published GC roots; control-flow joins invalidate this information.
 
-Constant reads of byte literals fold only within bounds. In the true arm of a length check such as `if data.len() >= 9`, `data.i64_at(1)` needs no second range check. This requires the same buffer, a constant nonnegative offset and a proof covering the entire read. A read following a checked write can reuse its input when the buffer version, offset and width match. The write still validates its arguments.
+Constant reads of byte and string literals fold only within bounds. String literal length, equality, and in-bounds character reads fold at compile time. In the true arm of a length check such as `if data.len() >= 9`, `data.i64_at(1)` needs no second range check. This requires the same buffer, a constant nonnegative offset and a proof covering the entire read. A read following a checked write can reuse its input when the buffer version, offset and width match. The write still validates its arguments.
 
 ## Artifact Verification & Loader Boundaries
 - `build` emits `manifest.json` plus a host-native relocatable object (`program.o`); `build-app` emits `bundle.json` and one `program.o` with actor-specific symbols. Neither directory build needs a linker or `dlopen`. Codegen uses the LLVM `generic` CPU without host-specific feature flags; CPU feature portability therefore follows the recorded OS/architecture triple, subject separately to ABI and manifest compatibility checks.
