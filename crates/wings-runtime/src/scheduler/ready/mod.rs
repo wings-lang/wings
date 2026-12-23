@@ -15,6 +15,7 @@ pub(super) const WAKE_GLOBAL_BIT: u32 = 1 << 31;
 const MAX_STEAL_BATCH: usize = 16;
 const MAX_PRIORITY_STREAK: u8 = 3;
 const WAKE_PEER_THRESHOLD: usize = 20;
+pub(in crate::scheduler) const WARM_MAILBOX_CAPACITY: usize = 1024;
 
 /// Cache-line isolated per-worker run queue (BEAM `ErtsRunQueue` + lock-free
 /// single-slot fast handoff + Go/Tokio-style bounded LIFO slot + zero-allocation
@@ -45,7 +46,7 @@ pub(super) struct WorkerRunQueue {
     completed_messages: CachePadded<AtomicU64>,
     failed_messages: AtomicU64,
     pub(super) steal_threshold: usize,
-    warm_mailboxes: [AtomicU64; 128],
+    warm_mailboxes: Box<[AtomicU64]>,
 }
 
 // Safety: `request_slot`, `lifo_slot` and `fast_slot` own `Arc::into_raw` pointers exchanged
@@ -83,7 +84,9 @@ impl WorkerRunQueue {
             completed_messages: CachePadded(AtomicU64::new(0)),
             failed_messages: AtomicU64::new(0),
             steal_threshold,
-            warm_mailboxes: std::array::from_fn(|_| AtomicU64::new(0)),
+            warm_mailboxes: (0..WARM_MAILBOX_CAPACITY)
+                .map(|_| AtomicU64::new(0))
+                .collect(),
         }
     }
 

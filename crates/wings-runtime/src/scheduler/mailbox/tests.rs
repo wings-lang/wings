@@ -353,7 +353,7 @@ fn cold_mailboxes_release_repeated_activation_storage_and_resume() {
                         .allocated_chunks()
                 })
                 .sum();
-            assert!(retained <= 129);
+            assert!(retained <= crate::scheduler::ready::WARM_MAILBOX_CAPACITY + 1);
         }
     }
     drop((handle, scheduler, module, tenant));
