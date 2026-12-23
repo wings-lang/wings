@@ -489,3 +489,72 @@ fn queued_never_exceeds_what_producers_pushed_minus_what_the_owner_popped() {
     drop((mailbox, handle, scheduler, module, tenant));
     assert_eq!(root.used(), Resources::default());
 }
+
+#[test]
+fn idle_warm_table_retains_chunks_for_recent_actors_and_bounds_older_ones() {
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 1_200,
+        messages: 4_096,
+        requests: 16,
+    };
+    let root = ResourceAccount::runtime(limits);
+    let tenant = root.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 1_200,
+            requests: 16,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let module = module();
+    let handler = module.handler("Drop").unwrap();
+    let pids: Vec<_> = (0..1_100)
+        .map(|_| handle.spawn(&module, limits).unwrap())
+        .collect();
+    for &pid in &pids {
+        let mailbox = {
+            let mut state = handle.shared.lock();
+            let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
+            for sequence in 0..2 {
+                let message = envelope(
+                    actor,
+                    &handler,
+                    &[],
+                    sequence,
+                    ListPayload::default(),
+                    BytePayload::default(),
+                    false,
+                    Reply::NONE,
+                )
+                .unwrap();
+                actor.mailbox.push(message).unwrap();
+            }
+            assert_eq!(actor.mailbox.pop().max_steps, 0);
+            assert_eq!(actor.mailbox.pop().max_steps, 1);
+            assert!(!actor.mailbox.release_active_if_empty_owner(false));
+            actor.mailbox.clone()
+        };
+        handle.shared.cool_mailbox(0, &mailbox);
+    }
+    let retained = {
+        let state = handle.shared.lock();
+        pids.iter()
+            .filter(|&&pid| {
+                state
+                    .actor(handle.shared.identity, pid)
+                    .unwrap()
+                    .mailbox
+                    .allocated_chunks()
+                    == 1
+            })
+            .count()
+    };
+    assert_eq!(retained, 1_024);
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(root.used(), Resources::default());
+}

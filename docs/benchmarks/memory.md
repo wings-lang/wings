@@ -10,8 +10,8 @@ Local Apple M3 Pro, release, two workers, medians of five runs. Heap deltas use 
 
 | Scalar actors | Cold B/actor | After 10 rounds, B/actor | Spawn ns/actor |
 |---|---:|---:|---:|
-| 100,000 | 243 | 325 | 199 |
-| 1,000,000 | 244 | Not measured | 202 |
+| 100,000 | 244 | 337 | 157 |
+| 1,000,000 | 244 | Not measured | 160 |
 
 `scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets.
 
@@ -40,12 +40,12 @@ The runtime and tenant each have a 64 MiB limit. Each process can use up to 4 Mi
 
 | Woken | Actors | Heap B/actor | RSS (MiB) | First p99 (µs) | First p99.9 (µs) |
 |---:|---:|---:|---:|---:|---:|
-| 0% | 47,094 | 243 | 14.64 | N/A | N/A |
-| 1% | 47,094 | 244 | 14.91 | 33.4 | 35.9 |
-| 10% | 47,094 | 251 | 15.27 | 21.1 | 27.3 |
-| 100% | 47,094 | 323 | 18.84 | 20.9 | 44.1 |
+| 0% | 47,090 | 244 | 14.73 | N/A | N/A |
+| 1% | 47,090 | 245 | 15.05 | 32.2 | 34.5 |
+| 10% | 47,090 | 252 | 15.41 | 12.1 | 13.8 |
+| 100% | 47,090 | 324 | 18.98 | 12.3 | 15.0 |
 
-Under the same limits the control with prepaid prefetch admitted and woke 29,952 actors. On-demand prefetch and deferred queue allocation increased capacity by 57.2%. Queue controls remain resident after first delivery: after ten full rounds on 100,000 actors, each used 325 B versus 309 B in the control.
+Under the same limits the control with prepaid prefetch admitted and woke 29,952 actors. On-demand prefetch and deferred queue allocation increased capacity by 57.2%. Queue controls remain resident after first delivery: after ten full rounds on 100,000 actors, each used 337 B versus 309 B in the control.
 
 ```bash
 target/release/examples/scheduler_sparse --trusted target/counter --capacity
@@ -72,14 +72,14 @@ target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 
 
 | Workload | Wall µs/op | Allocations/op | Allocated B/op | Copied B/op |
 |---|---:|---:|---:|---:|
-| Scalar control | 0.822 | 1.12 | 672 | 0 |
-| `bytes`, 64 KiB | 1.262 | 2.28 | 779 | 0 |
-| `str`, 64 KiB | 1.268 | 2.28 | 780 | 0 |
-| `json`, 10 B | 1.240 | 2.13 | 758 | 0 |
-| `json`, 32,770 B | 1.256 | 2.21 | 770 | 0 |
-| `[int]`, iterate 32 elements | 1.429 | 2.09 | 681 | 0 |
-| Local `map` update | 0.342 | 2.12 | 851 | 0 |
-| `map` update with snapshot reads | 0.429 | 2.25 | 906 | 0 |
+| Scalar control | 0.842 | 0.25 | 206 | 0 |
+| `bytes`, 64 KiB | 0.922 | 1.38 | 298 | 0 |
+| `str`, 64 KiB | 0.909 | 1.38 | 298 | 0 |
+| `json`, 10 B | 0.909 | 1.26 | 294 | 0 |
+| `json`, 32,770 B | 0.913 | 1.33 | 296 | 0 |
+| `[int]`, iterate 32 elements | 1.070 | 2.26 | 252 | 0 |
+| Local `map` update | 0.276 | 2.12 | 851 | 0 |
+| `map` update with snapshot reads | 0.366 | 2.25 | 906 | 0 |
 
 The same canonical JSON document is sent repeatedly. The first promotion to immutable shared storage occurs during warm-up. The snapshot case reads the previous value before and after each update and checks it did not change. It includes the cost of both reads.
 
