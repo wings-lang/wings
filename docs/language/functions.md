@@ -56,7 +56,7 @@ fn parse_label(text: str) -> str? => "id=" + (int::parse(text)?).to_str()
 
 In a function or request handler returning `U?`, `value?` unwraps `T?` or returns `null` normally. It commits prior state updates and skips the rest of the body. `Result`, nullable values and `Reply` cannot propagate into each other. Parenthesize `(value?).method()` to propagate before calling a method; `value?.method()` is an optional chain.
 
-`?` evaluates a `Result<T, E>` once. It extracts the `Ok` value of type `T` or returns `Err` from a function or request handler returning `Result<U, E>`. The success types may differ; the error types must match exactly, without optional wrapping. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Silently discarding a `Result` expression statement emits compiler warning `W002` (use `let _ = ...` to ignore explicitly), and `wings-lsp` hover explains `?` vs `fail()`. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
+`?` evaluates a `Result<T, E>` once. It extracts the `Ok` value of type `T` or returns `Err` from a function or request handler returning `Result<U, E>`. The success types may differ; the error types must match exactly, without optional wrapping. This is a normal return: actor state commits, unlike `fail`. Already submitted effects remain in either case. Silently discarding a `Result` expression statement emits compiler warning `W002` (use `let _ = ...` to ignore explicitly), `wings-lsp` offers a quick fix that inserts `let _ =`, and hover explains `?` vs `fail()`. Outside a matching return context, write `Result::<int, str>::Ok(value)`.
 
 ## Local closures
 

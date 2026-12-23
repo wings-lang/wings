@@ -768,3 +768,58 @@ fn formatting_returns_no_edits_for_already_formatted_or_unparseable_source() {
     ));
     assert_eq!(response[0]["result"], Value::Null);
 }
+
+#[test]
+fn code_action_binds_unused_result_with_utf16_position() {
+    let mut srv = server();
+    let text = "fn fallible(x: int) -> Result<int, str> { Result::Ok(x) }\nactor P { pub on run { let s = \"\u{1F600}\"; fallible(1); let _ = s } }";
+    let diagnostics = open(&mut srv, URI, 1, text);
+    assert!(
+        diagnostics[0]["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["code"] == "W002")
+    );
+    let response = srv.handle(&request(
+        json!(1),
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": URI },
+            "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } },
+            "context": { "diagnostics": [] }
+        }),
+    ));
+    let actions = response[0]["result"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "expected one W002 quick fix: {actions:?}");
+    let action = &actions[0];
+    assert_eq!(action["kind"], "quickfix");
+    let edits = action["edit"]["changes"][URI].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["newText"], "let _ = ");
+    assert_eq!(edits[0]["range"]["start"], edits[0]["range"]["end"]);
+    let offset = text.find("fallible(1)").unwrap();
+    let position = wings_source::SourceFile::new(wings_source::SourceId(0), text)
+        .position(offset)
+        .unwrap();
+    assert_eq!(
+        edits[0]["range"]["start"],
+        json!({ "line": position.line, "character": position.character })
+    );
+}
+
+#[test]
+fn code_action_returns_no_fixes_without_unused_result_warnings() {
+    let mut srv = server();
+    open(&mut srv, URI, 1, VALID);
+    let response = srv.handle(&request(
+        json!(1),
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": URI },
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            "context": { "diagnostics": [] }
+        }),
+    ));
+    assert_eq!(response[0]["result"], json!([]));
+}
