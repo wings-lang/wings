@@ -887,3 +887,77 @@ fn signature_help_returns_null_outside_direct_calls() {
     );
     assert_eq!(response["result"], Value::Null);
 }
+
+#[test]
+fn inlay_hints_report_inferred_local_types_and_skip_annotations() {
+    let mut srv = server();
+    let text = "actor P { state n = 0; on get -> int { let x = n + 1; let s = \"\u{1F600}\"; var label = s; let typed: int = 3; let _ = label; x } }";
+    open(&mut srv, URI, 1, text);
+    let source = wings_source::SourceFile::new(wings_source::SourceId(0), text);
+    let end = source.position(text.len()).unwrap();
+    let response = srv.handle(&request(
+        json!(1),
+        "textDocument/inlayHint",
+        json!({
+            "textDocument": { "uri": URI },
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": end.line, "character": end.character }
+            }
+        }),
+    ));
+    let hints = response[0]["result"].as_array().unwrap();
+    let expected = |needle: &str, label: &str| {
+        let offset = text.find(needle).unwrap() + needle.len();
+        let position = source.position(offset).unwrap();
+        (
+            json!({ "line": position.line, "character": position.character }),
+            json!(label),
+        )
+    };
+    assert_eq!(hints.len(), 3, "expected x, s, and label hints: {hints:?}");
+    let expected_hints = [
+        expected("let x", ": int"),
+        expected("let s", ": str"),
+        expected("var label", ": str"),
+    ];
+    for (position, label) in expected_hints {
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint["position"] == position && hint["label"] == label),
+            "missing hint {label} at {position}: {hints:?}"
+        );
+    }
+    let typed = source
+        .position(text.find("let typed").unwrap() + "let typed".len())
+        .unwrap();
+    assert!(
+        hints
+            .iter()
+            .all(|hint| { hint["position"]["character"] != json!(typed.character) })
+    );
+
+    let label_start = text.find("var label").unwrap() + "var ".len();
+    let label_end = label_start + "label".len();
+    let range_start = source.position(label_start).unwrap();
+    let range_end = source.position(label_end).unwrap();
+    let response = srv.handle(&request(
+        json!(2),
+        "textDocument/inlayHint",
+        json!({
+            "textDocument": { "uri": URI },
+            "range": {
+                "start": { "line": range_start.line, "character": range_start.character },
+                "end": { "line": range_end.line, "character": range_end.character }
+            }
+        }),
+    ));
+    let filtered = response[0]["result"].as_array().unwrap();
+    assert_eq!(
+        filtered.len(),
+        1,
+        "range should keep only label: {filtered:?}"
+    );
+    assert_eq!(filtered[0]["label"], ": str");
+}

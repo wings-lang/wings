@@ -1,6 +1,7 @@
 mod actions;
 mod builtins;
 mod formatting;
+mod inlay;
 mod rename;
 mod signature;
 mod symbols;
@@ -74,6 +75,7 @@ impl Server {
                         "documentFormattingProvider": true,
                         "codeActionProvider": true,
                         "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
+                        "inlayHintProvider": true,
                         "renameProvider": { "prepareProvider": true },
                         "completionProvider": { "resolveProvider": false }
                     },
@@ -180,6 +182,18 @@ impl Server {
                     )];
                 };
                 vec![response(id, signature::signature_help(document, offset))]
+            }
+            "textDocument/inlayHint" => {
+                let Some(id) = id else {
+                    return Vec::new();
+                };
+                let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+                    return vec![error(id, -32602, "expected textDocument.uri")];
+                };
+                let Some((_, document)) = self.workspace.get(uri) else {
+                    return vec![error(id, -32602, "expected an open document")];
+                };
+                vec![response(id, inlay::inlay_hints(document, params))]
             }
             "textDocument/hover"
             | "textDocument/definition"
