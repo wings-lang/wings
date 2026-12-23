@@ -27,6 +27,7 @@ fn initialize_reports_all_supported_capabilities() {
         capabilities["signatureHelpProvider"]["triggerCharacters"],
         json!(["(", ","])
     );
+    assert_eq!(capabilities["inlayHintProvider"], true);
     assert_eq!(capabilities["renameProvider"]["prepareProvider"], true);
     assert_eq!(capabilities["completionProvider"]["resolveProvider"], false);
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "wings-lsp");
