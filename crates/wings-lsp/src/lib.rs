@@ -2,6 +2,7 @@ mod actions;
 mod builtins;
 mod formatting;
 mod rename;
+mod signature;
 mod symbols;
 mod transport;
 mod uri;
@@ -72,6 +73,7 @@ impl Server {
                         "documentSymbolProvider": true,
                         "documentFormattingProvider": true,
                         "codeActionProvider": true,
+                        "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
                         "renameProvider": { "prepareProvider": true },
                         "completionProvider": { "resolveProvider": false }
                     },
@@ -165,6 +167,19 @@ impl Server {
                     return vec![error(id, -32602, "expected an open document")];
                 };
                 vec![response(id, actions::code_actions(graph, document))]
+            }
+            "textDocument/signatureHelp" => {
+                let Some(id) = id else {
+                    return Vec::new();
+                };
+                let Some((_, document, offset)) = self.query(params) else {
+                    return vec![error(
+                        id,
+                        -32602,
+                        "expected an open document and valid UTF-16 position",
+                    )];
+                };
+                vec![response(id, signature::signature_help(document, offset))]
             }
             "textDocument/hover"
             | "textDocument/definition"

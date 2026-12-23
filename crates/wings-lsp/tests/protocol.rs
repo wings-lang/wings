@@ -823,3 +823,67 @@ fn code_action_returns_no_fixes_without_unused_result_warnings() {
     ));
     assert_eq!(response[0]["result"], json!([]));
 }
+
+#[test]
+fn signature_help_reports_active_parameter_for_nested_direct_calls() {
+    let mut srv = server();
+    let text = "fn add(a: int, b: str) -> int { a }\nactor P { pub on run -> int => add(add(1, \"a\"), \"b\") }";
+    open(&mut srv, URI, 1, text);
+    let source = wings_source::SourceFile::new(wings_source::SourceId(0), text);
+    let inside_outer = source.position(text.find("\"b\"").unwrap()).unwrap();
+    let outer = query(
+        &mut srv,
+        "textDocument/signatureHelp",
+        URI,
+        inside_outer.line,
+        inside_outer.character,
+    );
+    let result = &outer["result"];
+    assert_eq!(result["activeSignature"], 0);
+    assert_eq!(result["activeParameter"], 1);
+    assert_eq!(
+        result["signatures"][0]["label"],
+        "fn add(a: int, b: str) -> int"
+    );
+    assert_eq!(
+        result["signatures"][0]["parameters"],
+        json!([{ "label": "a: int" }, { "label": "b: str" }])
+    );
+
+    let inside_inner = source.position(text.find("1, \"a\"").unwrap()).unwrap();
+    let inner = query(
+        &mut srv,
+        "textDocument/signatureHelp",
+        URI,
+        inside_inner.line,
+        inside_inner.character,
+    );
+    assert_eq!(inner["result"]["activeParameter"], 0);
+}
+
+#[test]
+fn signature_help_returns_null_outside_direct_calls() {
+    let mut srv = server();
+    let text = "fn add(a: int, b: str) -> int { a }\nactor P { state n = 0; pub on run -> int { let x = add(1, \"a\").abs(); x } }";
+    open(&mut srv, URI, 1, text);
+    let source = wings_source::SourceFile::new(wings_source::SourceId(0), text);
+    let in_method = source.position(text.find(".abs").unwrap() + 1).unwrap();
+    let response = query(
+        &mut srv,
+        "textDocument/signatureHelp",
+        URI,
+        in_method.line,
+        in_method.character,
+    );
+    assert_eq!(response["result"], Value::Null);
+
+    let state = source.position(text.find("state n").unwrap()).unwrap();
+    let response = query(
+        &mut srv,
+        "textDocument/signatureHelp",
+        URI,
+        state.line,
+        state.character,
+    );
+    assert_eq!(response["result"], Value::Null);
+}
