@@ -25,7 +25,7 @@ The workspace is organized into 12 focused crates along a strict Directed Acycli
 | `wings-stdlib` | lib | Built-in signatures, lowering strategies and pure algorithms on bounded input chunks | No dependencies or managed heap access |
 | `wings-syntax` | lib | Lossless lexing, resilient recursive-descent parsing (with 64-level expression depth guard), AST definitions | Depends only on `wings-source` |
 | `wings-sema` | lib | Symbol resolution, type inference & checking, actor/struct/message validation | Independent of IR, LLVM, and LSP wire types |
-| `wings-lsp` | bin + lib | `stdio` JSON-RPC language server (diagnostics, hover, goto-def, references, document symbols, rename, completion, formatting) | **Must never depend on** `wings-ir`, `wings-codegen`, or `wings-runtime` |
+| `wings-lsp` | bin + lib | `stdio` JSON-RPC language server (diagnostics, hover, goto-def, references, document symbols, rename, completion, formatting, code actions) | **Must never depend on** `wings-ir`, `wings-codegen`, or `wings-runtime` |
 | `wings-abi` | lib | Managed C ABI layouts (`ScalarContext`, `EffectRequest`, `ShadowFrame`), status codes, type schemas | Pure contract definitions; no compiler or runtime logic |
 | `wings-ir` | lib | Validated managed IR, frame/step accounting, backward CFG live-reference root analysis | Depends only on `wings-abi`, `wings-analysis` and `wings-stdlib` |
 | `wings-artifact` | lib | Bounded serialization & validation for `manifest.json` and multi-actor `bundle.json` | Depends only on `wings-abi` and `serde` |

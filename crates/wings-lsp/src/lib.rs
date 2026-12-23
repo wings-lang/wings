@@ -1,6 +1,8 @@
+mod actions;
 mod builtins;
 mod formatting;
 mod rename;
+mod symbols;
 mod transport;
 mod uri;
 mod workspace;
@@ -69,6 +71,7 @@ impl Server {
                         "referencesProvider": true,
                         "documentSymbolProvider": true,
                         "documentFormattingProvider": true,
+                        "codeActionProvider": true,
                         "renameProvider": { "prepareProvider": true },
                         "completionProvider": { "resolveProvider": false }
                     },
@@ -149,48 +152,19 @@ impl Server {
                 let Some((_, document)) = self.workspace.get(uri) else {
                     return vec![error(id, -32602, "expected an open document")];
                 };
-                let symbols: Vec<Value> = document
-                    .analysis
-                    .symbols
-                    .iter()
-                    .filter(|symbol| symbol.source == document.analysis.source)
-                    .filter(|symbol| {
-                        matches!(
-                            symbol.kind,
-                            SymbolKind::Actor
-                                | SymbolKind::Struct
-                                | SymbolKind::Enum
-                                | SymbolKind::TypeAlias
-                                | SymbolKind::Const
-                                | SymbolKind::Handler
-                                | SymbolKind::Function
-                                | SymbolKind::State
-                        )
-                    })
-                    .map(|symbol| {
-                        let lsp_kind = match symbol.kind {
-                            SymbolKind::Actor => 5,        // Class
-                            SymbolKind::Struct => 23,      // Struct
-                            SymbolKind::Enum => 10,        // Enum
-                            SymbolKind::EnumVariant => 22, // EnumMember
-                            SymbolKind::TypeAlias => 26,   // TypeParameter
-                            SymbolKind::Const => 14,       // Constant
-                            SymbolKind::Handler => 6,      // Method
-                            SymbolKind::Function => 12,    // Function
-                            SymbolKind::State => 8,        // Field
-                            _ => 13,                       // Variable
-                        };
-                        let sym_range = range(&document.source, symbol.span);
-                        json!({
-                            "name": symbol.name,
-                            "detail": document.analysis.type_detail(symbol),
-                            "kind": lsp_kind,
-                            "range": sym_range,
-                            "selectionRange": sym_range,
-                        })
-                    })
-                    .collect();
-                vec![response(id, Value::Array(symbols))]
+                vec![response(id, symbols::document_symbols(document))]
+            }
+            "textDocument/codeAction" => {
+                let Some(id) = id else {
+                    return Vec::new();
+                };
+                let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+                    return vec![error(id, -32602, "expected textDocument.uri")];
+                };
+                let Some((graph, document)) = self.workspace.get(uri) else {
+                    return vec![error(id, -32602, "expected an open document")];
+                };
+                vec![response(id, actions::code_actions(graph, document))]
             }
             "textDocument/hover"
             | "textDocument/definition"
