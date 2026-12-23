@@ -58,6 +58,7 @@ pub(super) fn module() -> ScalarModule {
     let manifest = Manifest {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,

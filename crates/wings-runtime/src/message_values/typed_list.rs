@@ -46,6 +46,7 @@ pub(crate) enum TypedValue {
     IntList(Vec<i64>),
     List(Vec<TypedValue>),
     Record(Vec<TypedValue>),
+    Map(Vec<(TypedValue, TypedValue)>),
 }
 
 impl TypedValue {
@@ -58,14 +59,20 @@ impl TypedValue {
             Self::List(items) | Self::Record(items) => items
                 .iter()
                 .fold(own, |acc, item| acc.saturating_add(item.byte_size())),
+            Self::Map(entries) => entries.iter().fold(own, |acc, (k, v)| {
+                acc.saturating_add(k.byte_size())
+                    .saturating_add(v.byte_size())
+            }),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn validate_against(
         &self,
         ty: ValueType,
         records: &[RecordSchema],
         list_schemas: &[ValueType],
+        map_schemas: &[wings_abi::MapSchema],
         depth: usize,
         nodes: &mut usize,
         total_bytes: &mut usize,
@@ -107,6 +114,7 @@ impl TypedValue {
                         ValueType::Int,
                         records,
                         list_schemas,
+                        map_schemas,
                         depth + 1,
                         nodes,
                         total_bytes,
@@ -151,6 +159,7 @@ impl TypedValue {
                         elem_ty,
                         records,
                         list_schemas,
+                        map_schemas,
                         depth + 1,
                         nodes,
                         total_bytes,
@@ -170,6 +179,33 @@ impl TypedValue {
                         *field_ty,
                         records,
                         list_schemas,
+                        map_schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                    )?;
+                }
+                Ok(())
+            }
+            (ValueType::MapRef(idx), Self::Map(entries)) => {
+                let Some(&map_schema) = map_schemas.get(usize::from(idx)) else {
+                    return Err("invalid map schema in typed payload");
+                };
+                for (k, v) in entries {
+                    k.validate_against(
+                        map_schema.key,
+                        records,
+                        list_schemas,
+                        map_schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                    )?;
+                    v.validate_against(
+                        map_schema.value,
+                        records,
+                        list_schemas,
+                        map_schemas,
                         depth + 1,
                         nodes,
                         total_bytes,
@@ -302,6 +338,7 @@ impl TypedListReply {
         match &self.inner.value {
             TypedValue::IntList(v) => v.len(),
             TypedValue::List(v) => v.len(),
+            TypedValue::Map(v) => v.len(),
             _ => 0,
         }
     }

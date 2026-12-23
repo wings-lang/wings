@@ -164,10 +164,7 @@ fn type_aliases_enforce_req_and_map_rules_and_reject_cycles() {
         "#,
     );
     assert!(
-        map_alias_in_msg
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("map")),
+        map_alias_in_msg.diagnostics.is_empty(),
         "{:?}",
         map_alias_in_msg.diagnostics
     );

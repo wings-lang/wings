@@ -256,3 +256,56 @@ fn compiles_cross_actor_float_messages_records_and_lists() {
     let manifest_json = fs::read_to_string(output.join("bundle.json")).unwrap();
     assert!(manifest_json.contains("\"Float\""), "{manifest_json}");
 }
+
+#[test]
+fn compiles_cross_actor_map_spawn_tell_and_ask_reply() {
+    let directory = TempArtifactDir::new();
+    let source = r#"
+    struct Entry { score: int, tag: str }
+
+    actor Worker(seed: map<str, Entry>) {
+      state table: map<str, Entry> = seed
+
+      pub on merge(extra: map<str, Entry>) {
+        for (k, v) in extra {
+          table = table.set(k, v)
+        }
+      }
+
+      pub on snapshot -> map<str, Entry> => table
+    }
+
+    actor Main {
+      state count = 0
+
+      on run -> int {
+        let init: map<str, Entry> = #{ "a": Entry { score: 10, tag: "x" } }
+        let w: pid<Worker> = spawn Worker(init)
+        w.tell(merge(#{ "b": Entry { score: 20, tag: "y" } }))
+        let _ = w.ask(snapshot, timeout: 1s, then: got)
+        1
+      }
+
+      on reply got(id: req, res: Reply<map<str, Entry>>) {
+        let _ = id
+        match res {
+          Reply::Ok(m) => { count = m.len() }
+          _ => { count = -1 }
+        }
+      }
+
+      on total -> int => count
+    }
+    "#;
+    let analysis = check(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        analysis.diagnostics
+    );
+    let output = directory.artifact();
+    build_app(&analysis, &output).unwrap();
+    let bundle_json = fs::read_to_string(output.join("bundle.json")).unwrap();
+    assert!(bundle_json.contains("\"map_schemas\""), "{bundle_json}");
+    assert!(bundle_json.contains("\"MapRef\""), "{bundle_json}");
+}

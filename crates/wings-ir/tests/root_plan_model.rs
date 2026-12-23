@@ -532,6 +532,7 @@ fn wrap_handler(function: Function, state_ty: ValueType, reply_ty: ValueType) ->
             fields: vec![("value".into(), ValueType::Int)],
         }],
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         native: Vec::new(),

@@ -414,6 +414,7 @@ impl ScalarProcess {
             bytes,
             &self.module.manifest().records,
             &self.module.manifest().list_schemas,
+            &self.module.manifest().map_schemas,
         )
         .map_err(|_| String::from("handler argument count or scalar type mismatch"))?;
         Ok(handler.index)
@@ -475,8 +476,10 @@ pub(crate) fn finish_invocation_parts(
     let handler_reply = module.inner.manifest.handlers[index].reply;
     let reply = if (handler_reply == Some(ValueType::ListRef)
         && matches!(list, Some(execution::ListReply::Int(_))))
-        || (matches!(handler_reply, Some(ValueType::TypedListRef(_)))
-            && matches!(list, Some(execution::ListReply::Typed(_))))
+        || (matches!(
+            handler_reply,
+            Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))
+        ) && matches!(list, Some(execution::ListReply::Typed(_))))
         || (matches!(handler_reply, Some(ValueType::RecordRef(_))) && record.is_some())
         || matches!(
             (handler_reply, &bytes),
@@ -527,7 +530,10 @@ pub(crate) fn finish_invocation_parts(
             Ok(ExecutionStatus::CompleteList(list))
         }
         Some(execution::ListReply::Typed(list))
-            if matches!(handler_reply, Some(ValueType::TypedListRef(_))) =>
+            if matches!(
+                handler_reply,
+                Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))
+            ) =>
         {
             Ok(ExecutionStatus::CompleteTypedList(list))
         }

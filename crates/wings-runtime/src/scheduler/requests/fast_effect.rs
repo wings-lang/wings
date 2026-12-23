@@ -79,6 +79,7 @@ impl EffectSendTarget {
                         &bytes,
                         &reg_mod.manifest().records,
                         &reg_mod.manifest().list_schemas,
+                        &reg_mod.manifest().map_schemas,
                     )
                     .is_err()
                     || target.is_stopping()
@@ -274,12 +275,14 @@ impl Shared {
             return (wings_abi::STATUS_REQUEST_REJECTED, 0);
         }
         let valid_cb = match (callback.schema().completion_reply(), schema.reply) {
-            (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types_with_lists(
+            (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types_with_schemas(
                 &owner_module.manifest().records,
                 &owner_module.manifest().list_schemas,
+                &owner_module.manifest().map_schemas,
                 cb_ty,
                 &target_module.manifest().records,
                 &target_module.manifest().list_schemas,
+                &target_module.manifest().map_schemas,
                 rep_ty,
             ),
             _ => false,
@@ -305,6 +308,7 @@ impl Shared {
                 &bytes,
                 &target_module.manifest().records,
                 &target_module.manifest().list_schemas,
+                &target_module.manifest().map_schemas,
             )
             .is_err()
         {
@@ -350,6 +354,7 @@ impl Shared {
         let list_overflow = match callback.schema().completion_reply() {
             Some(wings_abi::ValueType::ListRef)
             | Some(wings_abi::ValueType::TypedListRef(_))
+            | Some(wings_abi::ValueType::MapRef(_))
             | Some(wings_abi::ValueType::RecordRef(_)) => ListPayload::max_overflow_bytes(),
             _ => 0,
         };

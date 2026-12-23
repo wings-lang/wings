@@ -51,6 +51,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
     let manifest = Manifest {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,

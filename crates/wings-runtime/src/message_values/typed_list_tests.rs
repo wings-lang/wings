@@ -30,7 +30,7 @@ fn check(
 ) -> Result<(), &'static str> {
     let mut nodes = 0;
     let mut total = 0;
-    value.validate_against(ty, &[], list_schemas, 0, &mut nodes, &mut total)
+    value.validate_against(ty, &[], list_schemas, &[], 0, &mut nodes, &mut total)
 }
 
 fn check_records(
@@ -40,7 +40,7 @@ fn check_records(
 ) -> Result<(), &'static str> {
     let mut nodes = 0;
     let mut total = 0;
-    value.validate_against(ty, records, &[], 0, &mut nodes, &mut total)
+    value.validate_against(ty, records, &[], &[], 0, &mut nodes, &mut total)
 }
 
 #[test]
@@ -113,7 +113,15 @@ fn validate_against_checks_buffer_kinds_and_byte_budget() {
     let mut nodes = 0;
     let mut total = 0;
     TypedValue::Buffer(TypedBuffer::Bytes(vec![0; 4]))
-        .validate_against(ValueType::BytesRef, &[], &[], 0, &mut nodes, &mut total)
+        .validate_against(
+            ValueType::BytesRef,
+            &[],
+            &[],
+            &[],
+            0,
+            &mut nodes,
+            &mut total,
+        )
         .unwrap();
     assert_eq!(total, 4);
 
@@ -122,6 +130,7 @@ fn validate_against_checks_buffer_kinds_and_byte_budget() {
     assert_eq!(
         TypedValue::Buffer(TypedBuffer::Bytes(vec![0; 4])).validate_against(
             ValueType::BytesRef,
+            &[],
             &[],
             &[],
             0,
@@ -141,6 +150,7 @@ fn validate_against_enforces_depth_and_node_limits() {
             ValueType::Int,
             &[],
             &[],
+            &[],
             MAX_LIST_DEPTH + 1,
             &mut nodes,
             &mut total
@@ -150,7 +160,15 @@ fn validate_against_enforces_depth_and_node_limits() {
     let mut nodes = MAX_TYPED_LIST_NODES;
     let mut total = 0;
     assert_eq!(
-        TypedValue::Int(1).validate_against(ValueType::Int, &[], &[], 0, &mut nodes, &mut total),
+        TypedValue::Int(1).validate_against(
+            ValueType::Int,
+            &[],
+            &[],
+            &[],
+            0,
+            &mut nodes,
+            &mut total,
+        ),
         Err("typed list node limit exceeded")
     );
 }
@@ -296,6 +314,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
             ValueType::ListRef,
             &[],
             &[],
+            &[],
             0,
             &mut nodes,
             &mut total
@@ -309,6 +328,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
             ValueType::TypedListRef(0),
             &[],
             &int_schema,
+            &[],
             0,
             &mut nodes,
             &mut total

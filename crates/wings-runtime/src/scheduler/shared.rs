@@ -407,6 +407,7 @@ impl Shared {
             &effect.bytes,
             &sender_module.manifest().records,
             &sender_module.manifest().list_schemas,
+            &sender_module.manifest().map_schemas,
         )
         .is_err()
         {

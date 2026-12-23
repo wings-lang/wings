@@ -367,7 +367,9 @@ impl RunQueues {
             self.request_hints.fetch_or(bit, Ordering::Release);
         }
         self.changed.wake_bits_seqcst(bit);
-        if queue.active.load(Ordering::Relaxed) > 0 {
+        if queue.active.load(Ordering::Relaxed) > 0
+            && (queue.previous_slow.load(Ordering::Relaxed) || self.is_solo_awake(worker))
+        {
             self.changed.wake_one_other_seqcst(bit);
         }
     }
@@ -573,7 +575,13 @@ impl RunQueues {
             }
             exec.set_last_worker(Some(worker));
         }
-        let image = exec.take_claimed_image().expect("unowned actor image");
+        let image = exec
+            .take_claimed_image(
+                &mailbox.inner.account,
+                &mailbox.inner.module,
+                mailbox.inner.heap_records,
+            )
+            .expect("unowned actor image");
         drop(exec);
         self.inc_active(worker);
         Some(run::AcquiredActor { image, mailbox })

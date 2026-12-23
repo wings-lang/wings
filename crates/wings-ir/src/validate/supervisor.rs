@@ -57,12 +57,14 @@ impl Program {
                         .iter()
                         .zip(&ext.init_parameters)
                         .any(|(register, (_, ty))| {
-                            !wings_abi::equivalent_types_with_lists(
+                            !wings_abi::equivalent_types_with_schemas(
                                 &self.records,
                                 &self.list_schemas,
+                                &self.map_schemas,
                                 handler.function.instructions[*register].ty,
                                 &ext.records,
                                 &ext.list_schemas,
+                                &ext.map_schemas,
                                 *ty,
                             )
                         })

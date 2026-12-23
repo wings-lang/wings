@@ -17,6 +17,26 @@ pub(crate) unsafe fn export_lists(
         if mask & (1u64 << index) == 0 {
             continue;
         }
+        let is_map = {
+            let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
+                .ok_or(STATUS_INVALID_ROOT)?;
+            heap.heap
+                .import_reference(*argument as u64)
+                .ok()
+                .is_some_and(|r| heap.heap.map(r).is_ok())
+        };
+        if is_map {
+            let exported = unsafe {
+                super::typed_map::export_typed_map_root(
+                    context,
+                    *argument,
+                    wings_abi::STATUS_SEND_REJECTED,
+                )
+            }?;
+            typed_entries.push((index as u8, exported));
+            *argument = ListPayload::encode(0, 0);
+            continue;
+        }
         let head_layout = {
             let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }
                 .ok_or(STATUS_INVALID_ROOT)?;

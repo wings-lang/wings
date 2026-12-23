@@ -54,6 +54,7 @@ fn actor(name: &str) -> Manifest {
     Manifest {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),

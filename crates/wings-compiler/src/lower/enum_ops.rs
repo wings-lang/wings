@@ -42,7 +42,11 @@ impl Lowerer<'_> {
                 )
             }
             ValueType::RequestId => self.push(ValueType::RequestId, Operation::NullRequestId),
-            ValueType::MapRef => self.push(ValueType::MapRef, Operation::MapEmpty(0)),
+            ValueType::MapRef(idx) => {
+                let schema = self.map_schemas[usize::from(idx)];
+                let flags = Self::map_flags(schema.key, schema.value);
+                self.push(ValueType::MapRef(idx), Operation::MapEmpty(flags))
+            }
             ValueType::JsonRef => self.push(ValueType::JsonRef, Operation::JsonNull),
         }
     }
@@ -128,6 +132,7 @@ impl Lowerer<'_> {
             &ty,
             &mut self.records,
             &mut self.list_schemas,
+            &mut self.map_schemas,
             &mut self.opt_schemas,
         )?))
     }
@@ -155,6 +160,7 @@ impl Lowerer<'_> {
             &ty,
             &mut self.records,
             &mut self.list_schemas,
+            &mut self.map_schemas,
             &mut self.opt_schemas,
         )
         .ok())
@@ -178,6 +184,7 @@ impl Lowerer<'_> {
             &ty,
             &mut self.records,
             &mut self.list_schemas,
+            &mut self.map_schemas,
             &mut self.opt_schemas,
         )
     }
@@ -208,6 +215,7 @@ impl Lowerer<'_> {
             &ty,
             &mut self.records,
             &mut self.list_schemas,
+            &mut self.map_schemas,
             &mut self.opt_schemas,
         )
         .or(Ok(ValueType::Int))
@@ -237,6 +245,14 @@ impl Lowerer<'_> {
             && matches!(self.instructions[reg].operation, Operation::EmptyInts)
         {
             return self.push(target_ty, Operation::EmptyInts);
+        }
+        if let ValueType::MapRef(target_idx) = target_ty
+            && actual_ty.is_map()
+            && matches!(self.instructions[reg].operation, Operation::MapEmpty(_))
+        {
+            let schema = self.map_schemas[usize::from(target_idx)];
+            let flags = Self::map_flags(schema.key, schema.value);
+            return self.push(target_ty, Operation::MapEmpty(flags));
         }
         if let (ValueType::RecordRef(actual_schema), ValueType::RecordRef(target_schema)) =
             (actual_ty, target_ty)

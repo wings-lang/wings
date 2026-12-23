@@ -107,12 +107,14 @@ impl Lowerer<'_> {
             &k_ty,
             &mut self.records,
             &mut self.list_schemas,
+            &mut self.map_schemas,
             &mut self.opt_schemas,
         )?;
         let v_vty = schema::sema_type_to_value_type_mut(
             &v_ty,
             &mut self.records,
             &mut self.list_schemas,
+            &mut self.map_schemas,
             &mut self.opt_schemas,
         )?;
         Ok((k_vty, v_vty))
@@ -130,23 +132,37 @@ impl Lowerer<'_> {
         span: wings_source::Span,
     ) -> Result<Register, String> {
         if entries.is_empty() {
-            let flags = self
-                .resolve_map_span(span)
-                .map(|(k, v)| Self::map_flags(k, v))
-                .ok()
-                .or(self.expected_map_flags)
-                .unwrap_or(0);
-            return self.push(ValueType::MapRef, Operation::MapEmpty(flags));
+            let (map_ty, flags) = if let Ok((k, v)) = self.resolve_map_span(span) {
+                (
+                    schema::ensure_map_schema(k, v, &mut self.map_schemas)?,
+                    Self::map_flags(k, v),
+                )
+            } else if let Some(expected_ty) = self.expected_map_type {
+                let ValueType::MapRef(idx) = expected_ty else {
+                    return Err("expected map type".into());
+                };
+                let schema = self.map_schemas[usize::from(idx)];
+                (expected_ty, Self::map_flags(schema.key, schema.value))
+            } else {
+                let ty = schema::ensure_map_schema(
+                    ValueType::Int,
+                    ValueType::Int,
+                    &mut self.map_schemas,
+                )?;
+                (ty, 0)
+            };
+            return self.push(map_ty, Operation::MapEmpty(flags));
         }
         let (key_vty, val_vty) = self.resolve_map_span(span)?;
+        let map_ty = schema::ensure_map_schema(key_vty, val_vty, &mut self.map_schemas)?;
         let flags = Self::map_flags(key_vty, val_vty);
-        let mut acc = self.push(ValueType::MapRef, Operation::MapEmpty(flags))?;
+        let mut acc = self.push(map_ty, Operation::MapEmpty(flags))?;
         for (k_expr, v_expr) in entries {
             let k_reg = self.expression(k_expr)?;
             let k_reg = self.coerce_value(k_reg, key_vty)?;
             let v_reg = self.expression(v_expr)?;
             let v_reg = self.coerce_value(v_reg, val_vty)?;
-            acc = self.push(ValueType::MapRef, Operation::MapSet([acc, k_reg, v_reg]))?;
+            acc = self.push(map_ty, Operation::MapSet([acc, k_reg, v_reg]))?;
         }
         Ok(acc)
     }
@@ -329,10 +345,8 @@ impl Lowerer<'_> {
         if !if_missing {
             let val_reg = self.expression(value)?;
             let val_reg = self.coerce_value(val_reg, val_vty)?;
-            let next_map = self.push(
-                ValueType::MapRef,
-                Operation::MapSet([cur_map, key_reg, val_reg]),
-            )?;
+            let map_ty = self.instructions[cur_map].ty;
+            let next_map = self.push(map_ty, Operation::MapSet([cur_map, key_reg, val_reg]))?;
             let current_base = self.bindings[&target.base.text];
             let updated = self.lower_deep_assign(current_base, &target.fields, None, next_map)?;
             self.bindings.insert(target.base.text.clone(), updated);
@@ -353,10 +367,8 @@ impl Lowerer<'_> {
             |this| {
                 let val_reg = this.expression(value)?;
                 let val_reg = this.coerce_value(val_reg, val_vty)?;
-                let next_map = this.push(
-                    ValueType::MapRef,
-                    Operation::MapSet([cur_map, key_reg, val_reg]),
-                )?;
+                let map_ty = this.instructions[cur_map].ty;
+                let next_map = this.push(map_ty, Operation::MapSet([cur_map, key_reg, val_reg]))?;
                 let current_base = this.bindings[&target.base.text];
                 let updated =
                     this.lower_deep_assign(current_base, &target.fields, None, next_map)?;

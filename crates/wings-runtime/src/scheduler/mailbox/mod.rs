@@ -55,6 +55,7 @@ pub(super) struct MailboxShared {
     pub(super) scheduler_id: u64,
     pub(super) replies: Arc<ReplyTable>,
     pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
+    pub(super) slot_pool: Arc<super::slot_pool::SlotPool>,
     pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
 }
 
@@ -149,7 +150,9 @@ impl SharedMailboxInner {
             return Some(active);
         }
         let active = crate::heap::try_box(ActiveMailbox::default()).ok()?;
-        Some(self.active.get_or_init(|| active))
+        let installed = self.active.get_or_init(|| active);
+        self.shared.slot_pool.mark_activated(self.slot as usize);
+        Some(installed)
     }
 
     #[inline]
@@ -210,6 +213,11 @@ impl Drop for SharedMailboxInner {
     /// reservation. Dropping the inner value means no concurrent access
     /// remains, so drain remaining envelopes and reclaim every chunk here.
     fn drop(&mut self) {
+        let dropped_heap = self
+            .exec
+            .get_mut()
+            .drop_image_heap(&self.account, &self.module);
+        drop(dropped_heap);
         let Some(queue) = self.active.get_mut() else {
             return;
         };
@@ -265,13 +273,28 @@ impl SharedMailbox {
         module: ScalarModule,
         account: ResourceAccount,
         shared: Arc<MailboxShared>,
-        image: DetachedProcess,
+        image: Option<DetachedProcess>,
+        template_state: Option<i64>,
         committed_state: Option<i64>,
         prefetch_limit: usize,
         heap_records: Option<std::num::NonZeroU16>,
         actor_charge_bytes: u32,
     ) -> Self {
         debug_assert_eq!(pid.scheduler, shared.scheduler_id);
+        let mut exec = match image {
+            Some(image) => ActorExecState::new(image, committed_state),
+            None => ActorExecState::new_with_template(
+                template_state.expect("template heap requires initial state"),
+                committed_state,
+            ),
+        };
+        if template_state.is_none()
+            && module.manifest().init_parameters.is_empty()
+            && module.manifest().supervisor.is_none()
+            && let Ok(layouts) = module.shared_aot_layouts()
+        {
+            exec.try_cache_init_template(&layouts);
+        }
         Self {
             inner: Arc::new(SharedMailboxInner {
                 active: std::sync::OnceLock::new(),
@@ -291,7 +314,7 @@ impl SharedMailbox {
                 live_execution_locked: AtomicBool::new(false),
                 prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
                 heap_records,
-                exec: UnsafeCell::new(ActorExecState::new(image, committed_state)),
+                exec: UnsafeCell::new(exec),
             }),
         }
     }
@@ -372,7 +395,7 @@ impl SharedMailbox {
             let mut exec = self.exec_lock();
             exec.set_retired(true);
             exec.set_queued(false);
-            exec.drop_image_heap()
+            exec.drop_image_heap(&self.inner.account, &self.inner.module)
         };
         drop(dropped_heap);
         if self.inner.active.get().is_none() {

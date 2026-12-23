@@ -19,15 +19,19 @@ fn dormant_heap_keeps_state_generation_and_prepaid_quota_until_exit() {
     drop(held);
     for _ in 0..4 {
         let mut dormant = heap.park().unwrap();
+        let account = heap.account().clone();
+        let layouts = heap.heap.shared_layouts_arc();
         drop(heap);
         assert_eq!(runtime.used(), used);
-        heap = AotHeap::resume(&mut dormant).unwrap();
+        heap = AotHeap::resume(&mut dormant, &account, &layouts).unwrap();
         assert_eq!(heap.committed_ref(), Some(state));
         assert_eq!(heap.heap.get(state, 0).unwrap(), RecordValue::Int(42));
         assert_eq!(heap.stats(), stats);
         assert_eq!(runtime.used(), used);
     }
-    let dormant = heap.park().unwrap();
+    let account = heap.account().clone();
+    let mut dormant = heap.park().unwrap();
+    dormant.release(&account);
     drop((heap, dormant));
     assert_eq!(runtime.used(), Resources::default());
 }
@@ -347,5 +351,62 @@ fn scalar_map_reads_respect_versions_and_distinguish_missing_from_zero() {
     assert_ne!(call(replace, second, 99).1, second);
     assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
     drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn init_heap_template_materializes_independent_heaps_and_refunds_quota() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let records = [wings_abi::RecordSchema {
+        name: "$State".into(),
+        fields: vec![("value".into(), wings_abi::ValueType::Int)],
+    }];
+    let shared = crate::aot_heap::SharedAotLayouts::build(&records, &[]).unwrap();
+    let mut source = AotHeap::new_with_shared_layouts(&account, 32, &shared).unwrap();
+    let layout = source.named_layout(0).unwrap();
+    let state = source
+        .heap
+        .allocate(layout, &[RecordValue::Int(42)])
+        .unwrap();
+    source.set_committed_ref(Some(state));
+    let mut dormant = source.park().unwrap();
+    let template = crate::heap::InitHeapTemplate::from_dormant(&dormant);
+    dormant.disarm_refund();
+    drop((source, dormant));
+
+    let charged = runtime.used().bytes;
+    assert_eq!(charged, template.prepaid_bytes());
+
+    let mut first = AotHeap::materialize_template(&template, &account, &shared, 32).unwrap();
+    assert_eq!(runtime.used().bytes, charged);
+    let state = first.committed_ref().unwrap();
+    assert_eq!(first.heap.get(state, 0).unwrap(), RecordValue::Int(42));
+
+    let reserve = account.reserve_bytes(template.prepaid_bytes()).unwrap();
+    let _ = reserve.into_raw_bytes();
+    let second = AotHeap::materialize_template(&template, &account, &shared, 32).unwrap();
+    let state2 = second.committed_ref().unwrap();
+    assert_eq!(second.heap.get(state2, 0).unwrap(), RecordValue::Int(42));
+
+    // Mutating one materialized heap does not affect the template or the other heap.
+    let first_layout = first.named_layout(0).unwrap();
+    let replacement = first
+        .heap
+        .allocate(first_layout, &[RecordValue::Int(99)])
+        .unwrap();
+    first.set_committed_ref(Some(replacement));
+    assert_eq!(
+        first.heap.get(replacement, 0).unwrap(),
+        RecordValue::Int(99)
+    );
+    assert_eq!(second.heap.get(state2, 0).unwrap(), RecordValue::Int(42));
+
+    drop((first, second));
     assert_eq!(runtime.used(), Resources::default());
 }

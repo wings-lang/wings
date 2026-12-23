@@ -293,9 +293,10 @@ impl ExecutionStatus {
             (Self::CompleteList(v), Some(wings_abi::ValueType::ListRef)) => {
                 Ok(Some(ReplyValue::IntList(v)))
             }
-            (Self::CompleteTypedList(v), Some(wings_abi::ValueType::TypedListRef(_))) => {
-                Ok(Some(ReplyValue::TypedList(v)))
-            }
+            (
+                Self::CompleteTypedList(v),
+                Some(wings_abi::ValueType::TypedListRef(_) | wings_abi::ValueType::MapRef(_)),
+            ) => Ok(Some(ReplyValue::TypedList(v))),
             (Self::CompleteBytes(v), Some(wings_abi::ValueType::BytesRef)) => {
                 Ok(Some(ReplyValue::Bytes(v)))
             }

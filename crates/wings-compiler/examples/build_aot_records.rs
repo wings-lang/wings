@@ -50,6 +50,7 @@ fn main() {
             },
         ],
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Records".into(),
         state: ValueType::Int,

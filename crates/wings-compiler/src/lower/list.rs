@@ -9,7 +9,7 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Result<Register, String> {
         match self.instructions[receiver].ty {
-            ValueType::MapRef => {
+            ValueType::MapRef(_) => {
                 let (_, value) = self.resolve_map_span(span)?;
                 let optional =
                     schema::ensure_opt_record(value, &mut self.records, &mut self.opt_schemas)?;

@@ -18,7 +18,7 @@ pub(super) fn lower_supervisor(
 ) -> Result<Program, String> {
     let sup = &analysis.parsed.program.supervisors[sup_idx];
     let schema = &analysis.supervisor_schemas[sup_idx];
-    let (mut records, mut list_schemas, enums, mut opt_schemas) =
+    let (mut records, mut list_schemas, mut map_schemas, enums, mut opt_schemas) =
         collect_type_tables(&schema.structs, &schema.enums, &schema.type_order)?;
 
     let init_source_params: Vec<(String, ValueType)> = schema
@@ -28,7 +28,13 @@ pub(super) fn lower_supervisor(
         .map(|(index, (name, ty))| {
             Ok((
                 positional_parameter_name(name, index),
-                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)?,
+                sema_type_to_value_type_mut(
+                    ty,
+                    &mut records,
+                    &mut list_schemas,
+                    &mut map_schemas,
+                    &mut opt_schemas,
+                )?,
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -58,6 +64,7 @@ pub(super) fn lower_supervisor(
                 &signature.result,
                 &mut records,
                 &mut list_schemas,
+                &mut map_schemas,
                 &mut opt_schemas,
             )?;
             let params = signature
@@ -68,6 +75,7 @@ pub(super) fn lower_supervisor(
                         ty,
                         &mut records,
                         &mut list_schemas,
+                        &mut map_schemas,
                         &mut opt_schemas,
                     )
                 })
@@ -96,6 +104,7 @@ pub(super) fn lower_supervisor(
                         ty,
                         &mut records,
                         &mut list_schemas,
+                        &mut map_schemas,
                         &mut opt_schemas,
                     )?,
                 ))
@@ -105,6 +114,7 @@ pub(super) fn lower_supervisor(
             &signature.result,
             &mut records,
             &mut list_schemas,
+            &mut map_schemas,
             &mut opt_schemas,
         )?;
         let mut lowerer = Lowerer {
@@ -112,6 +122,7 @@ pub(super) fn lower_supervisor(
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
+            map_schemas: std::mem::take(&mut map_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
@@ -136,6 +147,7 @@ pub(super) fn lower_supervisor(
         let reply = lowerer.coerce_value(reply, result_ty)?;
         records = lowerer.records;
         list_schemas = lowerer.list_schemas;
+        map_schemas = lowerer.map_schemas;
         opt_schemas = lowerer.opt_schemas;
         procedures.push(Procedure {
             name: function.name.text.clone(),
@@ -158,6 +170,7 @@ pub(super) fn lower_supervisor(
         functions: functions.clone(),
         records: std::mem::take(&mut records),
         list_schemas: std::mem::take(&mut list_schemas),
+        map_schemas: std::mem::take(&mut map_schemas),
         opt_schemas: std::mem::take(&mut opt_schemas),
         const_values: Some(&analysis.const_values),
         opaque_types: Some(&analysis.opaque_types),
@@ -194,6 +207,7 @@ pub(super) fn lower_supervisor(
     let initial_reply = init_lowerer.push(ValueType::Unit, Operation::Constant(0))?;
     records = init_lowerer.records;
     list_schemas = init_lowerer.list_schemas;
+    map_schemas = init_lowerer.map_schemas;
     opt_schemas = init_lowerer.opt_schemas;
     let initializer = Function {
         instructions: init_lowerer.instructions,
@@ -207,6 +221,7 @@ pub(super) fn lower_supervisor(
         let mut lowerer = Lowerer {
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
+            map_schemas: std::mem::take(&mut map_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             ..Lowerer::default()
         };
@@ -217,6 +232,7 @@ pub(super) fn lower_supervisor(
         )?;
         records = lowerer.records;
         list_schemas = lowerer.list_schemas;
+        map_schemas = lowerer.map_schemas;
         opt_schemas = lowerer.opt_schemas;
         handlers.push(Handler {
             name: child.name.text.clone(),
@@ -263,6 +279,7 @@ pub(super) fn lower_supervisor(
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
+            map_schemas: std::mem::take(&mut map_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             enums: Some(&enums),
             return_reply_ty: Some(ValueType::Unit),
@@ -323,6 +340,7 @@ pub(super) fn lower_supervisor(
         let reply = lowerer.push(ValueType::Unit, Operation::Constant(0))?;
         records = lowerer.records;
         list_schemas = lowerer.list_schemas;
+        map_schemas = lowerer.map_schemas;
         opt_schemas = lowerer.opt_schemas;
         let start_handler = handlers.len() as u16;
         handlers.push(Handler {
@@ -367,6 +385,7 @@ pub(super) fn lower_supervisor(
         capabilities: vec![],
         records,
         list_schemas,
+        map_schemas,
         external_actors: external_actors.to_vec(),
         name: sup.name.text.clone(),
         state: state_type,

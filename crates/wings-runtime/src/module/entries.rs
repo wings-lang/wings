@@ -41,6 +41,7 @@ impl HandlerFastMeta {
             Some(
                 wings_abi::ValueType::ListRef
                     | wings_abi::ValueType::TypedListRef(_)
+                    | wings_abi::ValueType::MapRef(_)
                     | wings_abi::ValueType::BytesRef
                     | wings_abi::ValueType::StringRef
                     | wings_abi::ValueType::RecordRef(_)

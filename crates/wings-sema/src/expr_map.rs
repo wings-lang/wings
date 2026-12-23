@@ -3,45 +3,9 @@ use std::collections::HashMap;
 use wings_source::Span;
 use wings_syntax::ast::Expr;
 
-use crate::{Checker, EnumVariantFieldsSchema, Type};
+use crate::{Checker, Type};
 
 impl Checker {
-    pub(super) fn type_contains_map(&self, ty: &Type) -> bool {
-        self.type_contains_map_depth(ty, 0)
-    }
-
-    fn type_contains_map_depth(&self, ty: &Type, depth: usize) -> bool {
-        if depth > 64 {
-            return true;
-        }
-        match ty {
-            Type::Map(_, _) | Type::EmptyMap => true,
-            Type::Tuple(items) => items
-                .iter()
-                .any(|item| self.type_contains_map_depth(item, depth + 1)),
-            Type::List(inner) | Type::Optional(inner) | Type::Reply(inner) => {
-                self.type_contains_map_depth(inner, depth + 1)
-            }
-            Type::Struct(name) => self.structs.get(name).is_some_and(|(_, fields)| {
-                fields
-                    .iter()
-                    .any(|(_, f)| self.type_contains_map_depth(f, depth + 1))
-            }),
-            Type::Enum(name) => self.enums.get(name).is_some_and(|entry| {
-                entry.variants.iter().any(|v| match &v.fields {
-                    EnumVariantFieldsSchema::Unit => false,
-                    EnumVariantFieldsSchema::Tuple(ts) => ts
-                        .iter()
-                        .any(|t| self.type_contains_map_depth(t, depth + 1)),
-                    EnumVariantFieldsSchema::Named(fs) => fs
-                        .iter()
-                        .any(|(_, t)| self.type_contains_map_depth(t, depth + 1)),
-                })
-            }),
-            _ => false,
-        }
-    }
-
     pub(super) fn validate_map_key_value(&mut self, key: &Type, value: &Type, span: Span) -> bool {
         let mut ok = true;
         if !matches!(

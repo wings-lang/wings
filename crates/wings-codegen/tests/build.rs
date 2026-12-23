@@ -72,6 +72,7 @@ fn program() -> Program {
     Program {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,

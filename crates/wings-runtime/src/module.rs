@@ -1,5 +1,6 @@
 mod entries;
 mod lease;
+pub(crate) use lease::ModuleLease;
 mod routes;
 
 use routes::ActorRoutes;
@@ -17,7 +18,7 @@ use wings_artifact::{
     bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
 };
 
-use crate::{Reservation, ResourceAccount, ResourceLevel, ScalarProcess, check_status};
+use crate::{ResourceAccount, ResourceLevel, ScalarProcess, check_status};
 
 const DIRECT_META_ENTRY_BYTES: usize = 16;
 
@@ -37,12 +38,6 @@ pub(crate) struct ModuleData {
     pub record_schemas: std::sync::OnceLock<Arc<[wings_abi::RecordSchema]>>,
     pub _image: Option<Arc<LoadedCodeImage>>,
     pub lease: Option<Arc<ModuleLease>>,
-}
-
-pub(crate) struct ModuleLease {
-    runtime: ResourceAccount,
-    _charge: Reservation,
-    _library_charge: Option<Reservation>,
 }
 
 type OpenedLibrary = (
@@ -433,6 +428,7 @@ impl ScalarModule {
             bytes,
             &self.inner.manifest.records,
             &self.inner.manifest.list_schemas,
+            &self.inner.manifest.map_schemas,
         )
         .map_err(String::from)?;
         let needs_heap = self.inner.manifest.uses_heap
@@ -488,9 +484,10 @@ impl ScalarModule {
         if let Some(existing) = self.inner.aot_layouts.get() {
             return Ok(Arc::clone(existing));
         }
-        let built = crate::aot_heap::SharedAotLayouts::build(
+        let built = crate::aot_heap::SharedAotLayouts::build_with_maps(
             &self.inner.manifest.records,
             &self.inner.manifest.list_schemas,
+            &self.inner.manifest.map_schemas,
         )?;
         let _ = self.inner.aot_layouts.set(Arc::clone(&built));
         Ok(Arc::clone(self.inner.aot_layouts.get().unwrap_or(&built)))
@@ -530,6 +527,7 @@ impl ScalarModule {
             bytes,
             &self.inner.manifest.records,
             &self.inner.manifest.list_schemas,
+            &self.inner.manifest.map_schemas,
         )
         .map_err(String::from)?;
         let needs_heap = self.inner.manifest.uses_heap

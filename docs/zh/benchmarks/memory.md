@@ -57,7 +57,9 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
-| 491 B/Actor | 2,683 B/Actor | 779 B/Actor | 86.8% | 15.8 µs |
+| 263 B/Actor | 2,696 B/Actor | 552 B/Actor | 88.1% | 14.5 µs |
+
+无参数的引用状态 Actor 在首次激活前共享模块级初始堆模板。因此“创建时”一列只包含 Actor 与邮箱元数据以及一份共享模板；首次激活时按预留额度为每个 Actor 物化独立堆。
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe

@@ -166,7 +166,7 @@ fn string_keyed_ref_valued_map_retains_entries_across_gc_and_refunds_on_collect(
     assert_eq!(st, STATUS_OK);
 
     // Commit m1 as actor state; k1 and v1 are NOT directly rooted, only reachable via m1.
-    heap.commit_typed(ValueType::MapRef, m1 as i64).unwrap();
+    heap.commit_typed(ValueType::MapRef(0), m1 as i64).unwrap();
     let (st, _) = unsafe { call_scalar(&mut ctx, wings_abi::HEAP_COLLECT, 0) };
     assert_eq!(st, STATUS_OK);
 
@@ -192,7 +192,8 @@ fn string_keyed_ref_valued_map_retains_entries_across_gc_and_refunds_on_collect(
     // Overwriting state with an empty map lets GC reclaim the old map and its strings.
     let (st, empty) = unsafe { call_scalar(&mut ctx, HEAP_MAP_EMPTY, flags) };
     assert_eq!(st, STATUS_OK);
-    heap.commit_typed(ValueType::MapRef, empty as i64).unwrap();
+    heap.commit_typed(ValueType::MapRef(0), empty as i64)
+        .unwrap();
     let (st, _) = unsafe { call_scalar(&mut ctx, wings_abi::HEAP_COLLECT, 0) };
     assert_eq!(st, STATUS_OK);
     assert_eq!(heap.stats().allocated, 1);
@@ -216,7 +217,7 @@ fn map_quota_exhaustion_fails_cleanly_leaving_old_snapshot_intact() {
 
     let (st, mut current) = unsafe { call_scalar(&mut ctx, HEAP_MAP_EMPTY, 0) };
     assert_eq!(st, STATUS_OK);
-    heap.commit_typed(ValueType::MapRef, current as i64)
+    heap.commit_typed(ValueType::MapRef(0), current as i64)
         .unwrap();
 
     let mut hit_exhausted = false;
@@ -230,7 +231,7 @@ fn map_quota_exhaustion_fails_cleanly_leaving_old_snapshot_intact() {
         }
         assert_eq!(st, STATUS_OK);
         current = next;
-        heap.commit_typed(ValueType::MapRef, current as i64)
+        heap.commit_typed(ValueType::MapRef(0), current as i64)
             .unwrap();
         inserted += 1;
     }

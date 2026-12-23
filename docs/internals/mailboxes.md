@@ -26,6 +26,8 @@ Eligible heaps with at most eight slots store one 64-bit header per slot and onl
 
 Small managed heaps with no live shadow roots, nonempty buffers or populated maps can keep their slot table, generations and committed state in a compact representation. On wakeup, the runtime rebuilds metadata using prepaid quota without rerunning the initializer. Automatic compaction on eviction from the warm set requires at least 1 ms of inactivity. Explicit `trim_idle` can compact immediately.
 
+Zero-argument reference-state actors share an initial heap template per module. The first spawn caches the compact dormant form and keeps its prepaid charge; later spawns reserve the same prepaid bytes without allocating heap storage until first activation, when the template materializes an independent heap with a fresh identity. If the initial heap cannot be parked, the module falls back to per-actor heaps.
+
 When a successful handler leaves its actor idle, the scheduler skips storing an execution snapshot. The mailbox frees prefetch storage and excess chunks. After just one message it also releases the tail. Later it can keep one chunk for reuse.
 
 Each worker remembers up to 128 recently idle mailbox IDs. Replacing an entry triggers a nonblocking attempt to release the previous mailbox's retained chunk. A stale generation, lock contention or new work skips reclamation, so 128 bounds the tracking table, not the number of retained chunks. Hosts may also call `SchedulerHandle::trim_idle(pid)`. The first chunk stays prepaid even when its storage is released. The next send reinstalls storage on demand.

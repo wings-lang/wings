@@ -18,12 +18,23 @@ pub(crate) struct SharedAotLayouts {
     pub(crate) schemas: Box<[crate::heap::Schema]>,
     named: Arc<[NamedLayout]>,
     list_schemas: Arc<[wings_abi::ValueType]>,
+    map_schemas: Arc<[wings_abi::MapSchema]>,
+    init_template: std::sync::OnceLock<Option<crate::heap::InitHeapTemplate>>,
 }
 
 impl SharedAotLayouts {
+    #[cfg(test)]
     pub(crate) fn build(
         records: &[wings_abi::RecordSchema],
         list_schemas: &[wings_abi::ValueType],
+    ) -> Result<Arc<Self>, String> {
+        Self::build_with_maps(records, list_schemas, &[])
+    }
+
+    pub(crate) fn build_with_maps(
+        records: &[wings_abi::RecordSchema],
+        list_schemas: &[wings_abi::ValueType],
+        map_schemas: &[wings_abi::MapSchema],
     ) -> Result<Arc<Self>, String> {
         if records.len() > 32 {
             return Err("record schema count exceeds 32".into());
@@ -98,7 +109,23 @@ impl SharedAotLayouts {
             schemas: schemas.into_boxed_slice(),
             named: Arc::from(named),
             list_schemas: Arc::from(list_schemas),
+            map_schemas: Arc::from(map_schemas),
+            init_template: std::sync::OnceLock::new(),
         }))
+    }
+    pub(crate) fn init_template(&self) -> Option<&crate::heap::InitHeapTemplate> {
+        self.init_template.get().and_then(Option::as_ref)
+    }
+
+    pub(crate) fn has_init_template_decision(&self) -> bool {
+        self.init_template.get().is_some()
+    }
+
+    pub(crate) fn set_init_template(
+        &self,
+        template: Option<crate::heap::InitHeapTemplate>,
+    ) -> bool {
+        self.init_template.set(template).is_ok()
     }
 }
 
@@ -189,6 +216,7 @@ mod strings;
 mod tests;
 mod text_ops;
 mod transfer;
+mod typed_map;
 mod typed_transfer;
 
 pub(crate) use bytes_ops::allocate_host_bytes;
@@ -204,6 +232,7 @@ pub(crate) use transfer::{
     export_buffers, export_lists, import_arguments_typed, import_single_shared_bytes,
     import_single_shared_int_list,
 };
+pub(crate) use typed_map::export_typed_map_root;
 pub(crate) use typed_transfer::export_typed_list_root;
 
 #[derive(Clone, Copy)]
@@ -230,8 +259,12 @@ impl AotHeap {
             .park(&mut self.roots, self.committed, self.cached_empty_list)
     }
 
-    pub(crate) fn resume(parked: &mut crate::heap::DormantHeap) -> Result<Box<Self>, &'static str> {
-        let (heap, roots, committed, cached_empty_list) = parked.restore()?;
+    pub(crate) fn resume(
+        parked: &mut crate::heap::DormantHeap,
+        account: &ResourceAccount,
+        layouts: &Arc<SharedAotLayouts>,
+    ) -> Result<Box<Self>, &'static str> {
+        let (heap, roots, committed, cached_empty_list) = parked.restore(account, layouts)?;
         crate::heap::try_box(Self {
             heap,
             roots,
@@ -241,6 +274,45 @@ impl AotHeap {
             single_incoming: 0,
             cold: None,
         })
+    }
+
+    /// Materializes a heap from a shared initial-state template.
+    ///
+    /// On error, the full `template.prepaid_bytes()` charge is refunded to
+    /// `account`; on success the returned heap owns that charge.
+    pub(crate) fn materialize_template(
+        template: &crate::heap::InitHeapTemplate,
+        account: &ResourceAccount,
+        layouts: &Arc<SharedAotLayouts>,
+        max_capacity: usize,
+    ) -> Result<Box<Self>, &'static str> {
+        let (heap, roots, committed, cached_empty_list) =
+            match template.materialize(account, layouts, max_capacity) {
+                Ok(parts) => parts,
+                Err(err) => {
+                    account.refund_bytes(template.prepaid_bytes());
+                    return Err(err);
+                }
+            };
+        let pointer = unsafe { alloc(Layout::new::<Self>()) }.cast::<Self>();
+        if pointer.is_null() {
+            drop(heap);
+            drop(roots);
+            account.refund_bytes(Self::METADATA_BYTES);
+            return Err("AOT heap control allocation failed");
+        }
+        unsafe {
+            pointer.write(Self {
+                heap,
+                roots,
+                committed,
+                cached_empty_list,
+                incoming_mask: 0,
+                single_incoming: 0,
+                cold: None,
+            });
+            Ok(Box::from_raw(pointer))
+        }
     }
 
     #[inline]
@@ -256,6 +328,11 @@ impl AotHeap {
     #[inline]
     fn list_schemas(&self) -> &[wings_abi::ValueType] {
         &self.heap.shared_layouts().list_schemas
+    }
+
+    #[inline]
+    fn map_schemas(&self) -> &[wings_abi::MapSchema] {
+        &self.heap.shared_layouts().map_schemas
     }
 
     #[inline]
@@ -540,7 +617,7 @@ impl AotHeap {
                 }
             }
             Ok(())
-        } else if ty == wings_abi::ValueType::MapRef {
+        } else if ty.is_map() {
             let reference = self.heap.import_reference(encoded as u64)?;
             self.heap.map(reference)?;
             self.heap.pin_shared(reference);
@@ -570,7 +647,7 @@ impl AotHeap {
             wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef => {
                 self.heap.string_bytes(reference).map(|_| true)
             }
-            wings_abi::ValueType::MapRef => self.heap.map(reference).map(|_| true),
+            wings_abi::ValueType::MapRef(_) => self.heap.map(reference).map(|_| true),
             wings_abi::ValueType::RecordRef(index) => self.heap.has_layout(
                 reference,
                 self.named_layout(usize::from(index))

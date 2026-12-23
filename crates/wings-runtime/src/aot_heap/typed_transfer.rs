@@ -8,9 +8,9 @@ use crate::message_values::{MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, TypedBuffer
 
 use super::{AotHeap, allocate_managed, transfer};
 
-struct RootGuard {
-    context: *mut ScalarContext,
-    prev: *const ShadowFrame,
+pub(super) struct RootGuard {
+    pub(super) context: *mut ScalarContext,
+    pub(super) prev: *const ShadowFrame,
 }
 
 impl Drop for RootGuard {
@@ -168,7 +168,7 @@ unsafe fn export_list_value(
     Ok(TypedValue::List(items))
 }
 
-unsafe fn export_ref_value(
+pub(super) unsafe fn export_ref_value(
     context: &mut ScalarContext,
     encoded: i64,
     depth: usize,
@@ -228,6 +228,18 @@ unsafe fn export_ref_value(
             TypedBuffer::Bytes(owned)
         }));
     }
+    if heap.heap.map(reference).is_ok() {
+        return unsafe {
+            super::typed_map::export_map_value(
+                context,
+                encoded,
+                depth,
+                nodes,
+                total_bytes,
+                overflow_status,
+            )
+        };
+    }
     if heap.list_reference(encoded as u64).is_ok() {
         return unsafe {
             export_list_value(context, encoded, depth, nodes, total_bytes, overflow_status)
@@ -280,7 +292,7 @@ unsafe fn export_ref_value(
     Ok(TypedValue::Record(fields))
 }
 
-pub(crate) unsafe fn import_typed_value(
+pub(super) unsafe fn import_typed_value(
     context: &mut ScalarContext,
     value: &TypedValue,
     ty: ValueType,
@@ -406,6 +418,9 @@ pub(crate) unsafe fn import_typed_value(
             let encoded = unsafe { allocate_managed(context, layout, &raw_values[..count]) }?;
             Ok(encoded as i64)
         }
+        (ValueType::MapRef(idx), TypedValue::Map(entries)) => unsafe {
+            super::typed_map::import_map_value(context, idx, entries, depth)
+        },
         _ => Err(wings_abi::STATUS_INVALID_CONTROL),
     }
 }

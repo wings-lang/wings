@@ -320,7 +320,7 @@ impl Checker {
             }
             HandlerKind::Message | HandlerKind::Request => {
                 for (_, ty, span) in parameters {
-                    if ty.contains_request_id() || self.type_contains_map(ty) {
+                    if ty.contains_request_id() {
                         self.error(
                             "T011",
                             format!("{ty} is not supported in message parameters"),
@@ -347,7 +347,7 @@ impl Checker {
 
         if let Some((ty, span)) = reply {
             let span = *span;
-            if ty.contains_request_id() || self.type_contains_map(ty) {
+            if ty.contains_request_id() {
                 self.error(
                     "T011",
                     format!("{ty} is not supported as a message reply"),

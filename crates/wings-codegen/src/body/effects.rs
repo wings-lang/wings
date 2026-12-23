@@ -104,7 +104,7 @@ pub(super) fn emit_effect_op(
         .chain(context_args.iter())
         .enumerate()
         .fold(0u64, |mask, (index, register)| {
-            mask | (u64::from(function.instructions[*register].ty.is_list()) << index)
+            mask | (u64::from(function.instructions[*register].ty.uses_list_payload()) << index)
         });
     let list_mask = builder.ins().iconst(types::I64, list_mask as i64);
     builder.ins().store(

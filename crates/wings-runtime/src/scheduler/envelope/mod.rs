@@ -511,6 +511,7 @@ pub(super) fn validate_checked(
         bytes,
         &actor.module().manifest().records,
         &actor.module().manifest().list_schemas,
+        &actor.module().manifest().map_schemas,
     )
     .map_err(crate::RuntimeError::InvalidArguments)
 }

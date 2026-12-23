@@ -26,6 +26,7 @@ fn valid_program() -> Program {
             fields: vec![("value".into(), ValueType::Int)],
         }],
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -330,6 +331,7 @@ fn external_program() -> Program {
         name: "Store".into(),
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
@@ -515,6 +517,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
         name: "Empty".into(),
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         init_parameters: vec![],
         handlers: vec![],
     };
@@ -534,6 +537,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
         name: "Wide".into(),
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         init_parameters: vec![],
         handlers: vec![handler.clone(); MAX_HANDLERS],
     }];
@@ -546,6 +550,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
         name: "Deep".into(),
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         init_parameters: vec![],
         handlers: vec![ExternalHandler {
             name: "Wide".into(),
@@ -855,6 +860,7 @@ fn external_record_program() -> Program {
             fields: vec![("value".into(), ValueType::Int)],
         }],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         init_parameters: vec![],
         handlers: vec![
             ExternalHandler {

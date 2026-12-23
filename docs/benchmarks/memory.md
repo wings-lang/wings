@@ -57,7 +57,9 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
-| 491 B/actor | 2,683 B/actor | 779 B/actor | 86.8% | 15.8 µs |
+| 263 B/actor | 2,696 B/actor | 552 B/actor | 88.1% | 14.5 µs |
+
+Zero-argument heap-bearing actors share a per-module initial heap template until first activation. The created column therefore reflects actor and mailbox metadata plus one shared template; the first activation materializes each actor's private heap from prepaid quota.
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe

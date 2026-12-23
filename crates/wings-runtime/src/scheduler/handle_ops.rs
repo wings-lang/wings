@@ -419,7 +419,7 @@ impl SchedulerHandle {
             0
         } else {
             let mut queued = 0usize;
-            self.shared.slot_pool.for_each_live_slot(|slot| {
+            self.shared.slot_pool.for_each_activated_live_slot(|slot| {
                 let generation = self.shared.slot_pool.generation(slot);
                 if let Some(entry) = self.shared.fast_slots.get(slot)
                     && let Some(count) = entry.with_mailbox(

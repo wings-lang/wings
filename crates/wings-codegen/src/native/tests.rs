@@ -32,6 +32,7 @@ fn program(native: Vec<Library>, capabilities: Vec<(String, bool)>) -> Program {
         name: "Native".into(),
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         external_actors: Vec::new(),
         state: ValueType::Int,
         init_parameters: Vec::new(),

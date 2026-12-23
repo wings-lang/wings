@@ -15,6 +15,8 @@ pub(super) struct SlotPool {
     segments: Box<[AtomicPtr<Segment>]>,
     /// Bit `s` set: segment `s` has free slots or is not allocated yet.
     summary: Box<[AtomicU64]>,
+    /// Bit `s` set: segment `s` has at least one live actor with an activated mailbox.
+    activated_summary: Box<[AtomicU64]>,
     live_count: AtomicUsize,
     capacity: usize,
     account: ResourceAccount,
@@ -28,6 +30,7 @@ const SEGMENT_WORDS: usize = SEGMENT_LEN / 64;
 struct Segment {
     free_bits: [AtomicU64; SEGMENT_WORDS],
     live_bits: [AtomicU64; SEGMENT_WORDS],
+    activated_bits: [AtomicU64; SEGMENT_WORDS],
     generations: Box<[std::sync::atomic::AtomicU32]>,
 }
 
@@ -59,6 +62,7 @@ impl Segment {
         Ok(Box::new(Self {
             free_bits,
             live_bits: std::array::from_fn(|_| AtomicU64::new(0)),
+            activated_bits: std::array::from_fn(|_| AtomicU64::new(0)),
             generations: generations.into_boxed_slice(),
         }))
     }
@@ -76,7 +80,7 @@ impl SlotPool {
         let segments = capacity.div_ceil(SEGMENT_LEN).max(1);
         let summary_words = segments.div_ceil(64);
         segments * std::mem::size_of::<AtomicPtr<Segment>>()
-            + summary_words * std::mem::size_of::<AtomicU64>()
+            + 2 * summary_words * std::mem::size_of::<AtomicU64>()
     }
 
     pub(super) fn new(account: &ResourceAccount, capacity: usize) -> Result<Self, String> {
@@ -100,9 +104,15 @@ impl SlotPool {
                 (1u64 << count) - 1
             }));
         }
+        let mut activated_summary_vec = Vec::new();
+        activated_summary_vec
+            .try_reserve_exact(summary_words)
+            .map_err(|_| "scheduler slot activated summary allocation failed")?;
+        activated_summary_vec.resize_with(summary_words, || AtomicU64::new(0));
         let pool = Self {
             segments: directory.into_boxed_slice(),
             summary: summary_vec.into_boxed_slice(),
+            activated_summary: activated_summary_vec.into_boxed_slice(),
             live_count: AtomicUsize::new(0),
             capacity,
             account: account.clone(),
@@ -276,11 +286,25 @@ impl SlotPool {
     }
 
     #[inline]
+    pub(super) fn mark_activated(&self, index: usize) {
+        let seg_idx = index >> SEGMENT_SHIFT;
+        let segment = self.segment_ref(index);
+        let local = index & (SEGMENT_LEN - 1);
+        let w = local >> 6;
+        let mask = 1u64 << (local & 63);
+        if (segment.activated_bits[w].fetch_or(mask, Ordering::AcqRel) & mask) == 0 {
+            self.activated_summary[seg_idx >> 6]
+                .fetch_or(1u64 << (seg_idx & 63), Ordering::Release);
+        }
+    }
+
+    #[inline]
     pub(super) fn retire_slot(&self, index: usize, next_generation: u32) {
         let segment = self.segment_ref(index);
         let local = index & (SEGMENT_LEN - 1);
         let w = local >> 6;
         let mask = 1u64 << (local & 63);
+        segment.activated_bits[w].fetch_and(!mask, Ordering::AcqRel);
         let prev_live = segment.live_bits[w].fetch_and(!mask, Ordering::AcqRel);
         if (prev_live & mask) != 0 {
             self.live_count.fetch_sub(1, Ordering::Release);
@@ -303,21 +327,46 @@ impl SlotPool {
     }
 
     #[inline]
-    pub(super) fn for_each_live_slot(&self, mut f: impl FnMut(usize)) {
-        for (segment_index, slot) in self.segments.iter().enumerate() {
-            let pointer = slot.load(Ordering::Acquire);
-            if pointer.is_null() {
-                continue;
-            }
-            // Safety: a non-null segment lives until `Drop`.
-            let segment = unsafe { &*pointer };
-            let base = segment_index << SEGMENT_SHIFT;
-            for (w, word) in segment.live_bits.iter().enumerate() {
-                let mut bits = word.load(Ordering::Acquire);
-                while bits != 0 {
-                    let bit = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    f(base + w * 64 + bit);
+    pub(super) fn for_each_activated_live_slot(&self, mut f: impl FnMut(usize)) {
+        for (sw, summary_word) in self.activated_summary.iter().enumerate() {
+            let mut seg_bits = summary_word.load(Ordering::Acquire);
+            while seg_bits != 0 {
+                let seg_off = seg_bits.trailing_zeros() as usize;
+                seg_bits &= seg_bits - 1;
+                let segment_index = sw * 64 + seg_off;
+                let Some(slot) = self.segments.get(segment_index) else {
+                    break;
+                };
+                let pointer = slot.load(Ordering::Acquire);
+                if pointer.is_null() {
+                    continue;
+                }
+                // Safety: a non-null segment lives until `Drop`.
+                let segment = unsafe { &*pointer };
+                let base = segment_index << SEGMENT_SHIFT;
+                let mut any_activated = false;
+                for w in 0..SEGMENT_WORDS {
+                    let act = segment.activated_bits[w].load(Ordering::Acquire);
+                    if act == 0 {
+                        continue;
+                    }
+                    any_activated = true;
+                    let mut bits = act & segment.live_bits[w].load(Ordering::Acquire);
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        f(base + w * 64 + bit);
+                    }
+                }
+                if !any_activated {
+                    summary_word.fetch_and(!(1u64 << seg_off), Ordering::AcqRel);
+                    if segment
+                        .activated_bits
+                        .iter()
+                        .any(|word| word.load(Ordering::Acquire) != 0)
+                    {
+                        summary_word.fetch_or(1u64 << seg_off, Ordering::Release);
+                    }
                 }
             }
         }
@@ -334,6 +383,12 @@ impl SlotPool {
             for word in &segment.live_bits {
                 word.store(0, Ordering::Release);
             }
+            for word in &segment.activated_bits {
+                word.store(0, Ordering::Release);
+            }
+        }
+        for word in self.activated_summary.iter() {
+            word.store(0, Ordering::Release);
         }
         self.live_count.store(0, Ordering::Release);
     }
@@ -380,7 +435,7 @@ mod tests {
         for capacity in [1usize, 1023, 1024, 1025, 2048, 2057] {
             let segments = capacity.div_ceil(SEGMENT_LEN);
             let directory =
-                (segments * size_of::<AtomicPtr<Segment>>() + size_of::<AtomicU64>()) as u64;
+                (segments * size_of::<AtomicPtr<Segment>>() + 2 * size_of::<AtomicU64>()) as u64;
             assert_eq!(SlotPool::accounting_bytes(capacity) as u64, directory);
             let bytes = (segments * size_of::<Segment>() + capacity * size_of::<u32>()) as u64;
             for shortage in [0, 1] {

@@ -44,7 +44,7 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            if ty.contains_request_id() || self.type_contains_map(&ty) {
+            if ty.contains_request_id() {
                 self.error(
                     "T011",
                     format!("{ty} is not supported in supervisor constructor parameters"),

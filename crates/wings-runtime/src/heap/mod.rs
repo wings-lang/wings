@@ -3,7 +3,7 @@ mod byte_view;
 mod bytes_ops;
 mod compact;
 mod dormant;
-pub(crate) use dormant::DormantHeap;
+pub(crate) use dormant::{DormantHeap, InitHeapTemplate};
 mod free_bits;
 mod gc;
 #[cfg(test)]
@@ -471,6 +471,14 @@ impl RecordHeap {
     pub(crate) fn shared_layouts(&self) -> &crate::aot_heap::SharedAotLayouts {
         match &self.schemas {
             SchemaTable::Shared(layouts) => layouts,
+            SchemaTable::Owned(_) => unreachable!("AOT heaps use shared layouts"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_layouts_arc(&self) -> Arc<crate::aot_heap::SharedAotLayouts> {
+        match &self.schemas {
+            SchemaTable::Shared(layouts) => Arc::clone(layouts),
             SchemaTable::Owned(_) => unreachable!("AOT heaps use shared layouts"),
         }
     }

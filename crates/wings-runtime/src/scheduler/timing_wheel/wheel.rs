@@ -1,5 +1,33 @@
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::time::Instant;
+
+#[derive(Default)]
+struct TargetKeyHasher(u64);
+
+impl Hasher for TargetKeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self
+                .0
+                .wrapping_mul(0x517c_c1b7_2722_0a95)
+                .wrapping_add(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type TargetHashMap<K, V> = HashMap<K, V, BuildHasherDefault<TargetKeyHasher>>;
 
 use super::super::SchedulerPid;
 use super::TimerEntry;
@@ -156,7 +184,7 @@ pub(in crate::scheduler) struct TimerWheel {
     occupied: u64,
     nodes: Vec<ArenaSlot>,
     free_head: u32,
-    target_heads: HashMap<(u32, u32), u32>,
+    target_heads: TargetHashMap<(u32, u32), u32>,
     slots: [Vec<u32>; WHEEL_SLOTS],
     overflow: IndexedMinHeap,
     ready: IndexedMinHeap,
@@ -182,7 +210,7 @@ impl TimerWheel {
             occupied: 0,
             nodes: Vec::new(),
             free_head: NO_TIMER,
-            target_heads: HashMap::new(),
+            target_heads: TargetHashMap::default(),
             slots: std::array::from_fn(|_| Vec::new()),
             overflow: IndexedMinHeap::default(),
             ready: IndexedMinHeap::default(),
