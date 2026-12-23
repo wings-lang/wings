@@ -369,6 +369,7 @@ impl EffectSendTarget {
                             &bytes,
                             &target.inner.module.manifest().records,
                             &target.inner.module.manifest().list_schemas,
+                            &target.inner.module.manifest().map_schemas,
                         )
                         .is_err()
                         || target.is_stopping()

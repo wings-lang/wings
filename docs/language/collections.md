@@ -13,7 +13,7 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 | Type | Description | Bounds & Semantics |
 |---|---|---|
 | `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
-| `map<K, V>` | Actor-local immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable or contain `req`; supports `#{ k: v }`, `.len()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; actor-local only (not cross-actor serializable, not comparable with `==`/`!=`) |
+| `map<K, V>` | Immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable or contain `req`; supports `#{ k: v }`, `.len()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 typed nodes, depth 16, 64 KiB bytes); not comparable with `==`/`!=` |
 
 `[value, ..xs]` creates a new list with `value` at the front and `xs` as its shared tail. If `xs` is `[1, 2]`, then `let ys = [3, ..xs]` gives `ys` the value `[3, 1, 2]` and leaves `xs` unchanged. If you declared `xs` with `var`, use `xs = [3, ..xs]` to rebind it to the new list.
 
@@ -56,7 +56,7 @@ For `fused`, `staged` and a direct loop over the same 16 positive integers in `e
 
 ## Paged integers
 
-`examples/standard` is an importable Wings library. `packed(length)` creates a logically zeroed `PackedArray`, `read_int(array, index)` reads it and `write_int(array, index, value)` returns a new value. Indices start at zero. Out-of-bounds access fails. A page holds 512 big-endian integers and takes 4 KiB on first write. The map and its snapshots are actor-local and subject to heap slots, quotas and GC.
+`examples/standard` is an importable Wings library. `packed(length)` creates a logically zeroed `PackedArray`, `read_int(array, index)` reads it and `write_int(array, index, value)` returns a new value. Indices start at zero. Out-of-bounds access fails. A page holds 512 big-endian integers and takes 4 KiB on first write. The internal map and its snapshots are immutable and subject to heap slots, quotas and GC.
 
 `examples/packed-array.wings` keeps 100,000 integers in one actor without per-item isolation. On the same machine a full pass of updates with stride 7,919 modulo 100,000 took a median 94.37 ms across five warmed batches. A sequential sum took 0.56 ms. A separate single-batch process peaked at about 5.28 MiB RSS. Replacing a shared page per update produces an estimated 390.6 MiB of page data per batch, not resident memory. Raise the step and heap limits for this batch, e.g. `--max-steps 50000000 --heap-records 1024`.
 

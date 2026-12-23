@@ -122,6 +122,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
     let manifest = Manifest {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         format: wings_artifact::FORMAT_VERSION,
         abi: wings_abi::SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),
@@ -242,6 +243,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
         process: "Bounded".into(),
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         state: wings_abi::ValueType::Int,
         init_parameters: Vec::new(),
         init_source_parameters: None,
@@ -375,6 +377,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
                 process: "Lease".into(),
                 records: Vec::new(),
                 list_schemas: Vec::new(),
+                map_schemas: Vec::new(),
                 state: wings_abi::ValueType::Int,
                 init_parameters: Vec::new(),
                 init_source_parameters: None,

@@ -63,6 +63,7 @@ fn program_named(name: &str) -> Program {
     Program {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: name.into(),
         state: ValueType::Int,

@@ -23,6 +23,7 @@ mod control;
 mod effects;
 mod enum_ops;
 mod expr;
+mod external;
 mod format;
 mod fusion;
 mod indexed;
@@ -51,7 +52,8 @@ mod lowering_tests;
 
 use assigned::{collect_assigned_arm, collect_assigned_block, collect_assigned_expr};
 
-use schema::{EnumLayout, build_external_actors, collect_actor_types, sema_type_to_value_type_mut};
+use external::build_external_actors;
+use schema::{EnumLayout, collect_actor_types, sema_type_to_value_type_mut};
 
 pub fn lower(analysis: &Analysis) -> Result<Program, String> {
     if analysis.diagnostics.iter().any(|d| d.is_error()) {
@@ -80,14 +82,21 @@ fn lower_actor(
     let actor = &analysis.parsed.program.actors[actor_idx];
     let resolved_states = &analysis.actor_states[actor_idx];
     let tables = &analysis.actor_tables[actor_idx];
-    let (mut records, mut list_schemas, enums, mut opt_schemas) = collect_actor_types(tables)?;
+    let (mut records, mut list_schemas, mut map_schemas, enums, mut opt_schemas) =
+        collect_actor_types(tables)?;
 
     let state_fields: Vec<(String, ValueType)> = resolved_states
         .iter()
         .map(|(name, ty)| {
             Ok((
                 name.clone(),
-                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)?,
+                sema_type_to_value_type_mut(
+                    ty,
+                    &mut records,
+                    &mut list_schemas,
+                    &mut map_schemas,
+                    &mut opt_schemas,
+                )?,
             ))
         })
         .collect::<Result<_, String>>()?;
@@ -123,6 +132,7 @@ fn lower_actor(
                 &signature.result,
                 &mut records,
                 &mut list_schemas,
+                &mut map_schemas,
                 &mut opt_schemas,
             )?;
             let params = signature
@@ -133,6 +143,7 @@ fn lower_actor(
                         ty,
                         &mut records,
                         &mut list_schemas,
+                        &mut map_schemas,
                         &mut opt_schemas,
                     )
                 })
@@ -154,6 +165,7 @@ fn lower_actor(
                         ty,
                         &mut records,
                         &mut list_schemas,
+                        &mut map_schemas,
                         &mut opt_schemas,
                     )?,
                 ))
@@ -163,6 +175,7 @@ fn lower_actor(
             &signature.result,
             &mut records,
             &mut list_schemas,
+            &mut map_schemas,
             &mut opt_schemas,
         )?;
         let mut lowerer = Lowerer {
@@ -175,6 +188,7 @@ fn lower_actor(
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
+            map_schemas: std::mem::take(&mut map_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
@@ -206,6 +220,7 @@ fn lower_actor(
         let reply = lowerer.coerce_value(reply, result_ty)?;
         records = lowerer.records;
         list_schemas = lowerer.list_schemas;
+        map_schemas = lowerer.map_schemas;
         opt_schemas = lowerer.opt_schemas;
         procedures.push(Procedure {
             name: function.name.text.clone(),
@@ -233,7 +248,13 @@ fn lower_actor(
         .map(|(index, (name, ty))| {
             Ok((
                 positional_parameter_name(name, index),
-                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)?,
+                sema_type_to_value_type_mut(
+                    ty,
+                    &mut records,
+                    &mut list_schemas,
+                    &mut map_schemas,
+                    &mut opt_schemas,
+                )?,
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -245,6 +266,7 @@ fn lower_actor(
         functions: functions.clone(),
         records: std::mem::take(&mut records),
         list_schemas: std::mem::take(&mut list_schemas),
+        map_schemas: std::mem::take(&mut map_schemas),
         opt_schemas: std::mem::take(&mut opt_schemas),
         optional_expr_types: Some(&analysis.optional_expr_types),
         list_elem_types: Some(&analysis.list_elem_types),
@@ -304,6 +326,7 @@ fn lower_actor(
     let initial_reply = init_lowerer.push(ValueType::Unit, Operation::Constant(0))?;
     records = init_lowerer.records;
     list_schemas = init_lowerer.list_schemas;
+    map_schemas = init_lowerer.map_schemas;
     opt_schemas = init_lowerer.opt_schemas;
     let initializer = Function {
         instructions: init_lowerer.instructions,
@@ -325,13 +348,20 @@ fn lower_actor(
             signature,
             &mut records,
             &mut list_schemas,
+            &mut map_schemas,
             &mut opt_schemas,
         )?;
         let reply_ty = signature
             .reply
             .as_ref()
             .map(|ty| {
-                sema_type_to_value_type_mut(ty, &mut records, &mut list_schemas, &mut opt_schemas)
+                sema_type_to_value_type_mut(
+                    ty,
+                    &mut records,
+                    &mut list_schemas,
+                    &mut map_schemas,
+                    &mut opt_schemas,
+                )
             })
             .transpose()?;
         let mut lowerer = Lowerer {
@@ -349,6 +379,7 @@ fn lower_actor(
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
+            map_schemas: std::mem::take(&mut map_schemas),
             opt_schemas: std::mem::take(&mut opt_schemas),
             enums: Some(&enums),
             handlers: handler_ids.clone(),
@@ -440,6 +471,7 @@ fn lower_actor(
         let final_state = lowerer.build_current_state()?;
         records = lowerer.records;
         list_schemas = lowerer.list_schemas;
+        map_schemas = lowerer.map_schemas;
         opt_schemas = lowerer.opt_schemas;
 
         handlers.push(Handler {
@@ -465,6 +497,7 @@ fn lower_actor(
         capabilities: tables.capabilities.keys().cloned().collect(),
         records,
         list_schemas,
+        map_schemas,
         external_actors: external_actors.to_vec(),
         name: actor.name.text.clone(),
         state: state_type,
@@ -516,6 +549,7 @@ struct Lowerer<'program> {
     reply_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     records: Vec<wings_abi::RecordSchema>,
     list_schemas: Vec<ValueType>,
+    map_schemas: Vec<wings_abi::MapSchema>,
     opt_schemas: Vec<(ValueType, u16)>,
     init_param_types: Vec<ValueType>,
     enums: Option<&'program HashMap<String, EnumLayout>>,
@@ -529,7 +563,7 @@ struct Lowerer<'program> {
     diverging: std::collections::HashSet<Register>,
     diverging_branch_inputs: HashMap<Register, (Register, Register)>,
     null_regs: std::collections::HashSet<Register>,
-    expected_map_flags: Option<u8>,
+    expected_map_type: Option<ValueType>,
     return_reply_ty: Option<ValueType>,
     state_layout: StateLayout,
     loop_stack: Vec<LoopContext>,

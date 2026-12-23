@@ -386,12 +386,28 @@ impl RunQueues {
         }
         if awake != 0 {
             let mut candidates = awake;
+            let mut best_awake = candidates.trailing_zeros() as usize;
+            let mut best_awake_load = usize::MAX;
             while candidates != 0 {
                 let candidate = candidates.trailing_zeros() as usize;
-                if self.queues[candidate].load() == 0 {
+                let load = self.queues[candidate].load();
+                if load == 0 {
                     return candidate;
                 }
+                if load < best_awake_load {
+                    best_awake = candidate;
+                    best_awake_load = load;
+                }
                 candidates &= candidates - 1;
+            }
+            // Prefer an awake worker's high-priority `request_slot` over waking
+            // a parked overflow worker (which pays an OS unpark/park round-trip
+            // for a single short request) unless every awake worker already has
+            // a queued request or deep backlog.
+            if !self.queues[best_awake].is_urgent()
+                && best_awake_load < self.queues[best_awake].steal_threshold
+            {
+                return best_awake;
             }
         }
         if self.queues[preferred].load() == 0 {

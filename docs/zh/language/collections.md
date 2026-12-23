@@ -13,7 +13,7 @@ order: 8
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
 | `[T]` | 不可变持久化泛型链表 | 支持标量、`str`、`bytes`、`struct`、`enum`、`T?` 及嵌套 `[[T]]`，提供 `[a, b, ..tail]`、`.is_empty()`、递归列表模式解构（`[]`、`[a, b, ..rest]`）与精确 GC 扫描；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（单值上限 1,024 节点、深度 16、64 KiB 字节；`[int]` 走最多 64 元素的标量快路径） |
-| `map<K, V>` | Actor 内不可变持久化映射 | 单值上限 1,024 项 / 64 KiB；键限 `int`、`str`、`pid`/`pid<A>`，值不可为可空类型或含 `req`；支持 `#{ k: v }`、`.len()`、`.contains(k)`、`.get(k) -> V?`、`.set(k, v)`、`.remove(k)` 与快照遍历 `for (k, v) in m`；首版仅限 Actor 内（不可跨 Actor 传输，不支持 `==`/`!=`） |
+| `map<K, V>` | 不可变持久化映射 | 单值上限 1,024 项 / 64 KiB；键限 `int`、`str`、`pid`/`pid<A>`，值不可为可空类型或含 `req`；支持 `#{ k: v }`、`.len()`、`.contains(k)`、`.get(k) -> V?`、`.set(k, v)`、`.remove(k)` 与快照遍历 `for (k, v) in m`；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（单值上限 1,024 个类型化节点、深度 16、64 KiB 字节）；不支持 `==`/`!=` |
 
 `[value, ..xs]` 创建一个新列表，首项是 `value`，尾部共享原列表 `xs`。若 `xs` 是 `[1, 2]`，执行 `let ys = [3, ..xs]` 后，`ys` 是 `[3, 1, 2]`，`xs` 仍是 `[1, 2]`。若用 `var` 声明了 `xs`，可以写 `xs = [3, ..xs]` 将它重新绑定到新列表。
 
@@ -56,7 +56,7 @@ fn sum_positive(items: [int]) -> int {
 
 ## 分页整数
 
-`examples/standard` 是可导入的 Wings 库。`packed(length)` 创建逻辑上全零的 `PackedArray`，`read_int(array, index)` 读取，`write_int(array, index, value)` 返回新值。索引从零开始，越界失败。每页 512 个大端 `int`，首次写入申请 4 KiB。映射和旧版本受堆槽、配额和 GC 限制，只在 Actor 内使用。
+`examples/standard` 是可导入的 Wings 库。`packed(length)` 创建逻辑上全零的 `PackedArray`，`read_int(array, index)` 读取，`write_int(array, index, value)` 返回新值。索引从零开始，越界失败。每页 512 个大端 `int`，首次写入申请 4 KiB。内部映射及其旧版本不可变，受堆槽、配额和 GC 限制。
 
 `examples/packed-array.wings` 在一个 Actor 内维护 10 万个整数，不提供逐项隔离。相同机器上按步长 7,919 循环更新全部元素，预热后 5 批中位数为 94.37 ms，顺序求和 0.56 ms。独立进程单批峰值 RSS 约 5.28 MiB。每次更新一个共享页，按页长估算每批写出 390.6 MiB 的页数据，不等于驻留内存。批量运行需提高步数和堆槽上限，例如 `--max-steps 50000000 --heap-records 1024`。
 

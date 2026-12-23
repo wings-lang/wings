@@ -39,10 +39,22 @@ pub(crate) unsafe fn export_record_reply(
 
     let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
     for (index, ty) in expansion.fields[..count].iter().enumerate() {
-        if !ty.is_list() {
+        if !ty.uses_list_payload() {
             continue;
         }
         lists.mask |= 1u64 << index;
+        if ty.is_map() {
+            let exported = unsafe {
+                super::typed_map::export_typed_map_root(
+                    context,
+                    references[index] as i64,
+                    STATUS_REPLY_REJECTED,
+                )
+            }?;
+            typed_entries.push((index as u8, exported));
+            arguments[index] = ListPayload::encode(0, 0);
+            continue;
+        }
         let is_ref_cons = {
             let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
             let reference = heap
@@ -207,6 +219,7 @@ fn collect_record_fields(
             (
                 ty @ (wings_abi::ValueType::ListRef
                 | wings_abi::ValueType::TypedListRef(_)
+                | wings_abi::ValueType::MapRef(_)
                 | wings_abi::ValueType::BytesRef
                 | wings_abi::ValueType::StringRef
                 | wings_abi::ValueType::JsonRef),

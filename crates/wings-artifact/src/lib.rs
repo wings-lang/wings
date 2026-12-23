@@ -260,6 +260,8 @@ pub struct Manifest {
     pub records: Vec<wings_abi::RecordSchema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub list_schemas: Vec<ValueType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_schemas: Vec<wings_abi::MapSchema>,
     /// Whether any state, handler signature or instruction of this actor
     /// touches the managed heap. Language `spawn` gives a child a heap only
     /// when its own actor type needs one, instead of copying the parent's.
@@ -317,27 +319,27 @@ impl Manifest {
                 return Err("invalid or duplicate actor capability".into());
             }
         }
-        wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
-        let bad_list = |ty: ValueType| matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= self.list_schemas.len());
-        let has_map =
-            |ty: ValueType| wings_abi::type_contains_map(ty, &self.records, &self.list_schemas);
+        wings_abi::validate_schemas(&self.records, &self.list_schemas, &self.map_schemas)?;
+        let bad_type = |ty: ValueType| {
+            matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= self.list_schemas.len())
+                || matches!(ty, ValueType::MapRef(idx) if usize::from(idx) >= self.map_schemas.len())
+        };
         if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
-            || bad_list(self.state)
+            || bad_type(self.state)
             || self.init_parameters.iter().any(|(_, ty)| {
                 matches!(ty, ValueType::RecordRef(_))
                     || *ty == ValueType::RequestId
-                    || bad_list(*ty)
-                    || has_map(*ty)
+                    || bad_type(*ty)
             })
             || self.handlers.iter().any(|handler| {
                 handler
                     .parameters
                     .iter()
-                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_list(*ty) || has_map(*ty))
+                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty))
                     || matches!(handler.reply, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
-                    || handler.reply.is_some_and(|ty| bad_list(ty) || has_map(ty))
+                    || handler.reply.is_some_and(bad_type)
                     || matches!(handler.completion, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
-                    || handler.completion.is_some_and(|ty| bad_list(ty) || has_map(ty))
+                    || handler.completion.is_some_and(bad_type)
             })
         {
             return Err(
@@ -676,6 +678,7 @@ mod tests {
             handlers: vec![],
             records: vec![],
             list_schemas: vec![],
+            map_schemas: vec![],
             uses_heap: true,
             capabilities: vec![],
             supervisor: None,

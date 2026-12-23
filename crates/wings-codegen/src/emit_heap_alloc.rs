@@ -258,7 +258,7 @@ pub(super) fn emit_inline_arg_check(
                 wings_abi::HEAP_SLOT_UNIQUE_OFFSET,
             );
         }
-        wings_abi::ValueType::MapRef => {
+        wings_abi::ValueType::MapRef(_) => {
             let (slot_ptr, _) = emit_inline_slot_checked(
                 builder,
                 pointer_type,

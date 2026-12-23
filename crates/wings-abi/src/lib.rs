@@ -180,7 +180,7 @@ pub enum ValueType {
     BytesRef,
     StringRef,
     RecordRef(u16),
-    MapRef,
+    MapRef(u16),
     JsonRef,
     Pid,
     RequestId,
@@ -197,7 +197,7 @@ impl ValueType {
             | Self::BytesRef
             | Self::StringRef
             | Self::RecordRef(_)
-            | Self::MapRef
+            | Self::MapRef(_)
             | Self::JsonRef
             | Self::Pid
             | Self::RequestId => false,
@@ -212,7 +212,7 @@ impl ValueType {
                 | Self::BytesRef
                 | Self::StringRef
                 | Self::RecordRef(_)
-                | Self::MapRef
+                | Self::MapRef(_)
                 | Self::JsonRef
         )
     }
@@ -221,8 +221,19 @@ impl ValueType {
         matches!(self, Self::ListRef | Self::TypedListRef(_))
     }
 
+    pub fn is_map(self) -> bool {
+        matches!(self, Self::MapRef(_))
+    }
+
+    pub fn uses_list_payload(self) -> bool {
+        matches!(
+            self,
+            Self::ListRef | Self::TypedListRef(_) | Self::MapRef(_)
+        )
+    }
+
     pub fn is_supported_reply(self) -> bool {
-        !matches!(self, Self::RequestId | Self::MapRef)
+        !matches!(self, Self::RequestId)
     }
 }
 
@@ -279,6 +290,7 @@ pub fn completion_reply_with_context(
                 | ValueType::Unit
                 | ValueType::ListRef
                 | ValueType::TypedListRef(_)
+                | ValueType::MapRef(_)
                 | ValueType::BytesRef
                 | ValueType::StringRef
                 | ValueType::JsonRef

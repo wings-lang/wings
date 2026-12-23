@@ -132,6 +132,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         }],
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
@@ -172,6 +173,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         }],
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
@@ -302,6 +304,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         &crate::message_values::BytePayload::default(),
         &records,
         &list_schemas,
+        &[],
     )
     .unwrap();
 
@@ -317,6 +320,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
             &crate::message_values::BytePayload::default(),
             &records,
             &list_schemas,
+            &[],
         )
         .is_err()
     );

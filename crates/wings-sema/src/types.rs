@@ -124,83 +124,6 @@ impl Checker {
         self.structs.insert(decl.name.text.clone(), (sym, fields));
     }
 
-    pub(super) fn check_cross_actor_struct(&mut self, target_actor: &str, ty: &Type, span: Span) {
-        if target_actor == self.current_actor {
-            return;
-        }
-        if let Type::Tuple(items) = ty {
-            for item in items {
-                self.check_cross_actor_struct(target_actor, item, span);
-            }
-            return;
-        }
-        if let Type::Optional(inner) | Type::Reply(inner) | Type::List(inner) = ty {
-            self.check_cross_actor_struct(target_actor, inner, span);
-            return;
-        }
-        if let Type::Struct(struct_name) = ty {
-            let caller_fields = self.structs.get(struct_name).map(|(_, f)| f);
-            let target_fields = self
-                .actor_structs
-                .get(target_actor)
-                .and_then(|s| s.get(struct_name))
-                .map(|(_, f)| f);
-            match (caller_fields, target_fields) {
-                (Some(cf), Some(tf)) if cf == tf => {
-                    let fields_clone = cf.clone();
-                    for (_, field_ty) in &fields_clone {
-                        self.check_cross_actor_struct(target_actor, field_ty, span);
-                    }
-                }
-                _ => {
-                    self.error(
-                        "T019",
-                        format!(
-                            "cross-actor message struct '{struct_name}' must be declared as a shared top-level struct"
-                        ),
-                        span,
-                    );
-                }
-            }
-        } else if let Type::Enum(enum_name) = ty {
-            let caller_variants = self.enums.get(enum_name).map(|e| &e.variants);
-            let target_variants = self
-                .actor_enums
-                .get(target_actor)
-                .and_then(|e| e.get(enum_name))
-                .map(|e| &e.variants);
-            match (caller_variants, target_variants) {
-                (Some(cv), Some(tv)) if cv == tv => {
-                    let variants_clone = cv.clone();
-                    for v in &variants_clone {
-                        match &v.fields {
-                            EnumVariantFieldsSchema::Unit => {}
-                            EnumVariantFieldsSchema::Tuple(ts) => {
-                                for t in ts {
-                                    self.check_cross_actor_struct(target_actor, t, span);
-                                }
-                            }
-                            EnumVariantFieldsSchema::Named(fs) => {
-                                for (_, t) in fs {
-                                    self.check_cross_actor_struct(target_actor, t, span);
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    self.error(
-                        "T019",
-                        format!(
-                            "cross-actor message enum '{enum_name}' must be declared as a shared top-level enum"
-                        ),
-                        span,
-                    );
-                }
-            }
-        }
-    }
-
     pub(super) fn resolve_type(&mut self, ty_expr: &TypeExpr) -> Type {
         self.resolve_type_at(ty_expr, 0)
     }
@@ -327,10 +250,7 @@ impl Checker {
             }
             TypeKind::Reply(inner_expr) => {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
-                if inner.contains_request_id()
-                    || self.type_contains_map(&inner)
-                    || matches!(inner, Type::Never)
-                {
+                if inner.contains_request_id() || matches!(inner, Type::Never) {
                     self.error(
                         "T002",
                         format!("type '{inner}' cannot be inside Reply<T>"),

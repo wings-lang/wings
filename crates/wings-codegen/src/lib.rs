@@ -599,6 +599,7 @@ mod frame_feedback_tests {
         let program = Program {
             records: Vec::new(),
             list_schemas: Vec::new(),
+            map_schemas: Vec::new(),
             external_actors: Vec::new(),
             name: "FrameFeedback".into(),
             state: ValueType::Int,

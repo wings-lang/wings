@@ -11,14 +11,14 @@ fn inst(ty: ValueType, operation: Operation) -> Instruction {
 fn forwards_scalar_results_without_eliding_checked_constructors() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::MapRef, Operation::State),
+            inst(ValueType::MapRef(0), Operation::State),
             inst(ValueType::Int, Operation::Argument(0)),
             inst(ValueType::Int, Operation::Constant(1)),
             inst(ValueType::BytesRef, Operation::FillBytes(1, 2)),
             inst(ValueType::Int, Operation::BytesLen(3)),
             inst(ValueType::BytesRef, Operation::BytesSlice([3, 2, 2])),
             inst(ValueType::Int, Operation::BytesLen(5)),
-            inst(ValueType::MapRef, Operation::MapSet([0, 4, 6])),
+            inst(ValueType::MapRef(0), Operation::MapSet([0, 4, 6])),
             inst(ValueType::Int, Operation::MapGet(7, 2)),
             inst(ValueType::Bool, Operation::MapGet(7, 1)),
             inst(ValueType::Int, Operation::MapGet(7, 1)),
@@ -41,7 +41,7 @@ fn forwards_scalar_results_without_eliding_checked_constructors() {
 fn map_reads_require_the_same_operation_type_and_snapshot() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::MapRef, Operation::State),
+            inst(ValueType::MapRef(0), Operation::State),
             inst(ValueType::Int, Operation::Constant(0)),
             inst(ValueType::Int, Operation::MapLen(0)),
             inst(ValueType::Bool, Operation::MapContains(0, 1)),
@@ -54,7 +54,7 @@ fn map_reads_require_the_same_operation_type_and_snapshot() {
             inst(ValueType::StringRef, Operation::MapValAt(0, 1)),
             inst(ValueType::StringRef, Operation::MapGet(0, 1)),
             inst(ValueType::Int, Operation::MapGet(0, 1)),
-            inst(ValueType::MapRef, Operation::MapSet([0, 1, 11])),
+            inst(ValueType::MapRef(0), Operation::MapSet([0, 1, 11])),
             inst(ValueType::StringRef, Operation::MapGet(13, 1)),
         ],
         state: 13,

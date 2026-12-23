@@ -387,6 +387,7 @@ fn is_message_arg_type(ty: ValueType) -> bool {
             | ValueType::Unit
             | ValueType::ListRef
             | ValueType::TypedListRef(_)
+            | ValueType::MapRef(_)
             | ValueType::BytesRef
             | ValueType::StringRef
             | ValueType::JsonRef

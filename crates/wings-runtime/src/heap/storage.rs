@@ -230,6 +230,44 @@ impl OverflowStorage {
     }
 
     #[inline]
+    pub(super) fn inline_single_slice(&self) -> Option<Option<(&[u64], bool)>> {
+        if self.raw == 0 {
+            return Some(None);
+        }
+        if let Some(small) = self.as_one_small() {
+            Some(Some((small, true)))
+        } else if let Some(full) = self.as_one_full() {
+            Some(Some((full, false)))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn from_small_slice(slice: &[u64]) -> Result<Self, &'static str> {
+        if slice.len() != SMALL_OVERFLOW_COUNT {
+            return Err("invalid dormant small overflow");
+        }
+        let mut data = [0u64; SMALL_OVERFLOW_COUNT];
+        data.copy_from_slice(slice);
+        let entry = try_box(data)?;
+        let mut out = Self::EMPTY;
+        out.set_one_small(entry);
+        Ok(out)
+    }
+
+    pub(super) fn from_full_slice(slice: &[u64]) -> Result<Self, &'static str> {
+        if slice.len() != OVERFLOW_FIELD_COUNT {
+            return Err("invalid dormant full overflow");
+        }
+        let mut data = [0u64; OVERFLOW_FIELD_COUNT];
+        data.copy_from_slice(slice);
+        let entry = try_box(data)?;
+        let mut out = Self::EMPTY;
+        out.set_one_full(entry);
+        Ok(out)
+    }
+
+    #[inline]
     pub(super) fn charged_bytes(&self) -> u64 {
         if self.raw == 0 {
             0

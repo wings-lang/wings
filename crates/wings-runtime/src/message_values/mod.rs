@@ -153,6 +153,7 @@ pub(crate) fn validate_message_payload_with_schemas(
     bytes: &BytePayload,
     records: &[wings_abi::RecordSchema],
     list_schemas: &[ValueType],
+    map_schemas: &[wings_abi::MapSchema],
 ) -> Result<(), &'static str> {
     if arguments.len() != parameters.len() || arguments.len() > MAX_ARGUMENTS {
         return Err("handler argument count mismatch");
@@ -162,7 +163,9 @@ pub(crate) fn validate_message_payload_with_schemas(
     let mut expected_strings = 0u64;
     for (index, (value, (_, ty))) in arguments.iter().zip(parameters).enumerate() {
         match ty {
-            ValueType::ListRef | ValueType::TypedListRef(_) => expected_list |= 1u64 << index,
+            ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
+                expected_list |= 1u64 << index
+            }
             ValueType::BytesRef => expected_bytes |= 1u64 << index,
             ValueType::StringRef | ValueType::JsonRef => {
                 expected_bytes |= 1u64 << index;
@@ -184,7 +187,7 @@ pub(crate) fn validate_message_payload_with_schemas(
         let mut nodes = 0usize;
         let mut total_bytes = 0usize;
         for (index, (value, (_, ty))) in arguments.iter().zip(parameters).enumerate() {
-            if !ty.is_list() {
+            if !ty.uses_list_payload() {
                 continue;
             }
             if let Some(typed) = lists.typed.as_ref().and_then(|t| t.get(index)) {
@@ -192,10 +195,13 @@ pub(crate) fn validate_message_payload_with_schemas(
                     *ty,
                     records,
                     list_schemas,
+                    map_schemas,
                     0,
                     &mut nodes,
                     &mut total_bytes,
                 )?;
+            } else if ty.is_map() {
+                return Err("reference payload mismatch");
             } else if let ValueType::TypedListRef(schema_idx) = *ty {
                 let (start, length) = ListPayload::segment(*value);
                 if length > 0 {

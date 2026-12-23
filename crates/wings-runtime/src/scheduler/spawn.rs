@@ -245,7 +245,24 @@ impl Shared {
                         + std::mem::size_of::<mailbox::Chunk>()) as u64,
                 )
                 .map_err(String::from)?;
-            let (image, committed_state) = if let Some(pool) = pool {
+            let effective_heap_cap = heap_records.or_else(|| {
+                (module.manifest().uses_heap || module.manifest().state.is_reference())
+                    .then_some(crate::DEFAULT_HEAP_RECORDS)
+            });
+            let mut template_charge = None;
+            let (image, template_state, committed_state) = if pool.is_none()
+                && arguments.is_empty()
+                && module.manifest().init_parameters.is_empty()
+                && module.manifest().supervisor.is_none()
+                && module.manifest().state.is_reference()
+                && let Some(max_cap) = effective_heap_cap
+                && let Ok(layouts) = module.shared_aot_layouts()
+                && let Some(template) = layouts.init_template()
+                && max_cap >= template.min_capacity()
+            {
+                template_charge = Some(account.reserve_bytes(template.prepaid_bytes())?);
+                (None, Some(template.committed() as i64), None)
+            } else if let Some(pool) = pool {
                 let bound = pool.for_process(&account)?;
                 let heap = heap_records
                     .map(|records| {
@@ -261,7 +278,7 @@ impl Shared {
                     module.instantiate_owned_with_args(&bound, heap, arguments, lists, bytes)?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(process.state);
-                (process.detach(), committed_state)
+                (Some(process.detach()), None, committed_state)
             } else {
                 let image = module.instantiate_detached_with_args(
                     &account,
@@ -272,7 +289,7 @@ impl Shared {
                 )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(image.state());
-                (image, committed_state)
+                (Some(image), None, committed_state)
             };
             let capability = wings_abi::encode_capability(self.identity, pid.slot, pid.generation)
                 .ok_or("scheduler actor capabilities exhausted")?;
@@ -281,12 +298,16 @@ impl Shared {
                 .and_then(std::num::NonZeroU16::new);
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
+            if let Some(reservation) = template_charge {
+                let _ = reservation.into_raw_bytes();
+            }
             let shared_mailbox = SharedMailbox::new(
                 pid,
                 module.clone(),
                 account.clone(),
                 self.mailbox_shared.clone(),
                 image,
+                template_state,
                 committed_state,
                 prefetch_limit,
                 heap_records_nz,

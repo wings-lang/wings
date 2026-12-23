@@ -277,6 +277,9 @@ pub(super) fn finish_claimed_process(
             }
             exec.set_owner(None);
             exec.set_claimed_image(image.take());
+            if hibernated {
+                exec.park_heap();
+            }
             let requeue = !exec.queued() && mailbox.release_active_if_empty_owner(hibernated);
             if requeue {
                 exec.set_queued(true);

@@ -111,6 +111,7 @@ fn worker_module(name: &str) -> ScalarModule {
         ],
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
@@ -291,6 +292,7 @@ fn make_supervisor(
         handlers,
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: Some(SupervisorSpec {
@@ -807,6 +809,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
         ],
         records: vec![],
         list_schemas: vec![],
+        map_schemas: Vec::new(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,

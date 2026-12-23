@@ -437,3 +437,105 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
+    let records = [RecordSchema {
+        name: "Entry".into(),
+        fields: vec![
+            ("score".into(), ValueType::Int),
+            ("tag".into(), ValueType::StringRef),
+        ],
+    }];
+    let map_schemas = [
+        wings_abi::MapSchema {
+            key: ValueType::StringRef,
+            value: ValueType::RecordRef(0),
+        },
+        wings_abi::MapSchema {
+            key: ValueType::Int,
+            value: ValueType::Int,
+        },
+    ];
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let shared =
+        crate::aot_heap::SharedAotLayouts::build_with_maps(&records, &[], &map_schemas).unwrap();
+    let mut heap = AotHeap::new_with_shared_layouts(&account, 64, &shared).unwrap();
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 4096;
+
+    let entry_a = TypedValue::Record(vec![
+        TypedValue::Int(10),
+        TypedValue::Buffer(TypedBuffer::String("alpha".into())),
+    ]);
+    let entry_b = TypedValue::Record(vec![
+        TypedValue::Int(20),
+        TypedValue::Buffer(TypedBuffer::String("beta".into())),
+    ]);
+    let input = TypedValue::Map(vec![
+        (TypedValue::Buffer(TypedBuffer::String("a".into())), entry_a),
+        (TypedValue::Buffer(TypedBuffer::String("b".into())), entry_b),
+    ]);
+    let mut nodes = 0;
+    let mut bytes = 0;
+    assert!(
+        input
+            .validate_against(
+                ValueType::MapRef(0),
+                &records,
+                &[],
+                &map_schemas,
+                0,
+                &mut nodes,
+                &mut bytes
+            )
+            .is_ok()
+    );
+    let encoded = unsafe {
+        typed_transfer::import_typed_value(&mut context, &input, ValueType::MapRef(0), 0)
+    }
+    .unwrap();
+    let exported = unsafe {
+        crate::aot_heap::export_typed_map_root(&mut context, encoded, STATUS_INVALID_ROOT)
+    }
+    .unwrap();
+    let TypedValue::Map(mut got) = exported else {
+        panic!("expected map");
+    };
+    assert_eq!(got.len(), 2);
+    got.sort_by_key(|(k, _)| match k {
+        TypedValue::Buffer(TypedBuffer::String(s)) => s.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(TypedValue::Map(got), input);
+
+    let int_map = TypedValue::Map(vec![
+        (TypedValue::Int(1), TypedValue::Int(100)),
+        (TypedValue::Int(2), TypedValue::Int(200)),
+    ]);
+    let enc2 = unsafe {
+        typed_transfer::import_typed_value(&mut context, &int_map, ValueType::MapRef(1), 0)
+    }
+    .unwrap();
+    let exp2 =
+        unsafe { crate::aot_heap::export_typed_map_root(&mut context, enc2, STATUS_INVALID_ROOT) }
+            .unwrap();
+    let TypedValue::Map(mut got2) = exp2 else {
+        panic!("expected int map");
+    };
+    got2.sort_by_key(|(k, _)| match k {
+        TypedValue::Int(v) => *v,
+        _ => 0,
+    });
+    assert_eq!(TypedValue::Map(got2), int_map);
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

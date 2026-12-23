@@ -226,7 +226,7 @@ impl RecordReply {
             for (index, ty) in expansion.fields[..expansion.count].iter().enumerate() {
                 let bit = 1u64 << (index + offset);
                 match ty {
-                    ValueType::ListRef | ValueType::TypedListRef(_) => {
+                    ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
                         result.lists.mask |= bit;
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
@@ -244,7 +244,7 @@ impl RecordReply {
                     | ValueType::Bool
                     | ValueType::Unit
                     | ValueType::Pid => {}
-                    ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
+                    ValueType::RecordRef(_) | ValueType::RequestId => {
                         return Err("invalid record completion leaf type".into());
                     }
                 }
@@ -289,7 +289,7 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
             ValueType::TypedListRef(_)
             | ValueType::RecordRef(_)
             | ValueType::RequestId
-            | ValueType::MapRef => {
+            | ValueType::MapRef(_) => {
                 return None;
             }
         };
@@ -320,7 +320,7 @@ impl PartialEq for RecordReply {
                         self.inner.payload.lists.values[ls..ls + ll]
                             == other.inner.payload.lists.values[rs..rs + rl]
                     }
-                    ValueType::TypedListRef(_) => {
+                    ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
                         let l = self
                             .inner
                             .payload
@@ -350,7 +350,7 @@ impl PartialEq for RecordReply {
                         self.inner.payload.bytes.segment_slice(idx, left)
                             == other.inner.payload.bytes.segment_slice(idx, right)
                     }
-                    ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => false,
+                    ValueType::RecordRef(_) | ValueType::RequestId => false,
                 }
             })
     }
@@ -379,7 +379,9 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
     for (index, ty) in expansion.fields[..expansion.count].iter().enumerate() {
         let bit = 1u64 << index;
         match ty {
-            ValueType::ListRef | ValueType::TypedListRef(_) => list_mask |= bit,
+            ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
+                list_mask |= bit
+            }
             ValueType::BytesRef => bytes_mask |= bit,
             ValueType::StringRef | ValueType::JsonRef => {
                 bytes_mask |= bit;
@@ -395,7 +397,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
                     return Err("record reply scalar leaf is invalid".into());
                 }
             }
-            ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef => {
+            ValueType::RecordRef(_) | ValueType::RequestId => {
                 return Err("invalid record reply leaf type".into());
             }
         }

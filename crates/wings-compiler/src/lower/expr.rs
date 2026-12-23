@@ -5,14 +5,14 @@ impl Lowerer<'_> {
         if self.expression_depth == 256 {
             return Err("expanded expression depth exceeds 256".into());
         }
-        let prev_map_flags = self.expected_map_flags;
+        let prev_map_type = self.expected_map_type;
         if let Ok((k, v)) = self.resolve_map_span(expression.span) {
-            self.expected_map_flags = Some(Self::map_flags(k, v));
+            self.expected_map_type = schema::ensure_map_schema(k, v, &mut self.map_schemas).ok();
         }
         self.expression_depth += 1;
         let result = self.expression_inner(expression);
         self.expression_depth -= 1;
-        self.expected_map_flags = prev_map_flags;
+        self.expected_map_type = prev_map_type;
         result
     }
 

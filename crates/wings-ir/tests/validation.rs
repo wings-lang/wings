@@ -36,6 +36,7 @@ fn valid_program() -> Program {
             fields: vec![("value".into(), ValueType::Int)],
         }],
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         native: vec![],

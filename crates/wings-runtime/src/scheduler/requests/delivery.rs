@@ -74,7 +74,7 @@ pub(in crate::scheduler) fn build_completion_envelope(
         arguments[..3].copy_from_slice(&[capability, status, value]);
     }
     match completion.handler.schema().completion_reply() {
-        Some(ty) if ty.is_list() => lists.mask = 4,
+        Some(ty) if ty.uses_list_payload() => lists.mask = 4,
         Some(wings_abi::ValueType::BytesRef) if bytes.mask == 0 => {
             bytes = BytePayload::completion(None);
         }

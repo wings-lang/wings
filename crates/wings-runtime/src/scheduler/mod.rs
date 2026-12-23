@@ -398,6 +398,7 @@ impl Scheduler {
             scheduler_id: identity,
             replies: replies.clone(),
             gauge: queue_gauge.clone(),
+            slot_pool: slot_pool.clone(),
             contention_observation: contention_observation.clone(),
         });
         let host_capabilities = config

@@ -368,6 +368,7 @@ pub struct ExternalActor {
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,
     pub list_schemas: Vec<ValueType>,
+    pub map_schemas: Vec<wings_abi::MapSchema>,
     pub init_parameters: Vec<(String, ValueType)>,
     pub handlers: Vec<ExternalHandler>,
 }
@@ -379,6 +380,7 @@ pub struct Program {
     pub name: String,
     pub records: Vec<wings_abi::RecordSchema>,
     pub list_schemas: Vec<ValueType>,
+    pub map_schemas: Vec<wings_abi::MapSchema>,
     pub external_actors: Vec<ExternalActor>,
     pub state: ValueType,
     pub init_parameters: Vec<(String, ValueType)>,

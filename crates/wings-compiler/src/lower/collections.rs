@@ -30,7 +30,7 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Result<Register, String> {
         let input_ty = self.instructions[input].ty;
-        if input_ty == ValueType::MapRef {
+        if input_ty.is_map() {
             let types = self.resolve_map_span(receiver.span)?;
             let values = operation == Collection::Values;
             let seed = if values {

@@ -154,7 +154,12 @@ pub(super) fn new_coroutine(
             }
             context.roots = std::ptr::null();
         }
-        if status == STATUS_OK && matches!(output_types[1], wings_abi::ValueType::TypedListRef(_)) {
+        if status == STATUS_OK
+            && matches!(
+                output_types[1],
+                wings_abi::ValueType::TypedListRef(_) | wings_abi::ValueType::MapRef(_)
+            )
+        {
             let roots = [output.reply as u64, output.state as u64];
             let frame = wings_abi::ShadowFrame {
                 previous: std::ptr::null(),
@@ -162,13 +167,24 @@ pub(super) fn new_coroutine(
                 count: 1 + usize::from(output_types[0].is_reference()),
             };
             context.roots = &frame;
-            match unsafe {
-                crate::aot_heap::export_typed_list_root(
-                    &mut context,
-                    output.reply,
-                    wings_abi::STATUS_REPLY_REJECTED,
-                )
-            } {
+            let exported = if output_types[1].is_map() {
+                unsafe {
+                    crate::aot_heap::export_typed_map_root(
+                        &mut context,
+                        output.reply,
+                        wings_abi::STATUS_REPLY_REJECTED,
+                    )
+                }
+            } else {
+                unsafe {
+                    crate::aot_heap::export_typed_list_root(
+                        &mut context,
+                        output.reply,
+                        wings_abi::STATUS_REPLY_REJECTED,
+                    )
+                }
+            };
+            match exported {
                 Ok(typed_val) => {
                     let copied = heap
                         .as_ref()

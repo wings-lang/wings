@@ -9,7 +9,7 @@ fn receiver_kind(ty: ValueType) -> Option<Kind> {
         ValueType::Bool => Kind::Bool,
         ValueType::BytesRef => Kind::Bytes,
         ValueType::JsonRef => Kind::Json,
-        ValueType::MapRef => Kind::Map,
+        ValueType::MapRef(_) => Kind::Map,
         _ if ty.is_list() => Kind::List,
         _ => return None,
     })
@@ -32,7 +32,10 @@ impl Lowerer<'_> {
                 let inner = self.builtin_result(*inner, span)?;
                 schema::ensure_list_schema(inner, &mut self.list_schemas)?
             }
-            Kind::Map => ValueType::MapRef,
+            Kind::Map => {
+                let (k, v) = self.resolve_map_span(span)?;
+                schema::ensure_map_schema(k, v, &mut self.map_schemas)?
+            }
             Kind::Key => self.resolve_map_span(span)?.0,
             Kind::Value => self.resolve_map_span(span)?.1,
             Kind::List
@@ -280,14 +283,16 @@ impl Lowerer<'_> {
             Method::MapLen => Operation::MapLen(recv),
             Method::MapContains => Operation::MapContains(recv, args[0]),
             Method::MapRemove => {
-                return self.push(ValueType::MapRef, Operation::MapRemove(recv, args[0]));
+                let map_ty = self.instructions[recv].ty;
+                return self.push(map_ty, Operation::MapRemove(recv, args[0]));
             }
             Method::MapGet => return self.lower_map_get(recv, args[0], expression.span, result),
             Method::MapSet => {
                 let (key_ty, value_ty) = self.resolve_map_span(expression.span)?;
                 let key = self.coerce_value(args[0], key_ty)?;
                 let value = self.coerce_value(args[1], value_ty)?;
-                return self.push(ValueType::MapRef, Operation::MapSet([recv, key, value]));
+                let map_ty = self.instructions[recv].ty;
+                return self.push(map_ty, Operation::MapSet([recv, key, value]));
             }
             Method::JsonLen => Operation::JsonLen(recv),
             Method::JsonKind => Operation::JsonKind(recv),

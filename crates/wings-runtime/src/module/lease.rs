@@ -1,7 +1,13 @@
-use super::{MAX_LIBRARY_BYTES, ModuleLease};
-use crate::{ResourceAccount, ResourceLevel, Resources};
+use super::MAX_LIBRARY_BYTES;
+use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
 const MODULE_CONTROL_BYTES: u64 = 2 << 20;
+
+pub(crate) struct ModuleLease {
+    pub(super) runtime: ResourceAccount,
+    pub(super) _charge: Reservation,
+    pub(super) _library_charge: Option<Reservation>,
+}
 
 impl ModuleLease {
     pub(super) fn new(runtime: &ResourceAccount) -> Result<Self, String> {

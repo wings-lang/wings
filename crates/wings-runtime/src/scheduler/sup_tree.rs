@@ -296,8 +296,12 @@ impl Shared {
         }
         let image = {
             let mut exec = sup_mailbox.exec_lock();
-            exec.take_claimed_image()
-                .ok_or_else(|| String::from("supervisor image missing during boot"))?
+            exec.take_claimed_image(
+                &sup_mailbox.inner.account,
+                &sup_mailbox.inner.module,
+                sup_mailbox.inner.heap_records,
+            )
+            .ok_or_else(|| String::from("supervisor image missing during boot"))?
         };
         let mut process = image
             .attach_trusted_scheduled(&sup_mailbox.inner.module, &sup_mailbox.inner.account)?;

@@ -65,6 +65,7 @@ impl PreparedActor {
             capabilities: program.capabilities.clone(),
             records: program.records.clone(),
             list_schemas: program.list_schemas.clone(),
+            map_schemas: program.map_schemas.clone(),
             format: FORMAT_VERSION,
             abi: SCALAR_ABI_VERSION,
             target: host_target()?.into(),

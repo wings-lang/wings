@@ -13,13 +13,26 @@ Local Apple M3 Pro, release, two workers, medians of five runs. Heap deltas use 
 | 100,000 | 243 | 325 | 199 |
 | 1,000,000 | 244 | Not measured | 202 |
 
-`scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets. There is no paired BEAM result at this scale.
+`scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets.
 
 ```bash
 target/release/wings build examples/counter.wings -o target/counter
 target/release/examples/scheduler_sparse --trusted target/counter 1000000
 target/release/examples/scheduler_sparse --trusted target/counter 100000 --activate-all 10
 ```
+
+`scripts/beam_million_idle.escript` spawns the same number of idle BEAM processes and reports the `erlang:memory(total)` and `erlang:memory(processes)` deltas. One local Apple M3 Pro run with 1,000,000 actors:
+
+| Runtime | Idle actors | Bytes/actor | Measure |
+|---|---:|---:|---|
+| Wings | 1,000,000 | 244 | `WingsAllocator` heap delta (`scheduler_sparse`) |
+| BEAM, OTP 29 | 1,000,000 | 2,690 | `erlang:memory(total)` delta |
+
+```bash
+escript scripts/beam_million_idle.escript 1000000
+```
+
+The Wings process RSS after creation was 265 B/actor. The BEAM figure is the VM total-memory delta. These are single local measurements, not paired acceptance runs.
 
 ## Capacity under a fixed quota
 
@@ -44,7 +57,9 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
-| 491 B/actor | 2,683 B/actor | 779 B/actor | 86.8% | 15.8 µs |
+| 263 B/actor | 2,696 B/actor | 552 B/actor | 88.1% | 14.5 µs |
+
+Zero-argument heap-bearing actors share a per-module initial heap template until first activation. The created column therefore reflects actor and mailbox metadata plus one shared template; the first activation materializes each actor's private heap from prepaid quota.
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe

@@ -11,6 +11,7 @@ pub(super) fn resolve_handler_params(
     signature: &wings_sema::HandlerSignature,
     records: &mut Vec<wings_abi::RecordSchema>,
     list_schemas: &mut Vec<ValueType>,
+    map_schemas: &mut Vec<wings_abi::MapSchema>,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<HandlerParamBridge, String> {
     let mut reply_bridge = None;
@@ -22,8 +23,13 @@ pub(super) fn resolve_handler_params(
             let Type::Reply(inner) = &signature.parameters[last].1 else {
                 return Err("on reply handler requires Reply<T> final parameter".into());
             };
-            let inner_vty =
-                schema::sema_type_to_value_type_mut(inner, records, list_schemas, opt_schemas)?;
+            let inner_vty = schema::sema_type_to_value_type_mut(
+                inner,
+                records,
+                list_schemas,
+                map_schemas,
+                opt_schemas,
+            )?;
             let res_name = positional_parameter_name(&signature.parameters[last].0, last);
             reply_bridge = Some((res_name, inner_vty));
             let mut params = vec![
@@ -35,8 +41,13 @@ pub(super) fn resolve_handler_params(
                 ("$value".to_owned(), inner_vty),
             ];
             for (index, (name, ty)) in signature.parameters[1..last].iter().enumerate() {
-                let ctx_vty =
-                    schema::sema_type_to_value_type_mut(ty, records, list_schemas, opt_schemas)?;
+                let ctx_vty = schema::sema_type_to_value_type_mut(
+                    ty,
+                    records,
+                    list_schemas,
+                    map_schemas,
+                    opt_schemas,
+                )?;
                 context_types.push(ctx_vty);
                 params.push((positional_parameter_name(name, index + 1), ctx_vty));
             }
@@ -60,7 +71,13 @@ pub(super) fn resolve_handler_params(
             .map(|(index, (name, ty))| {
                 Ok((
                     positional_parameter_name(name, index),
-                    schema::sema_type_to_value_type_mut(ty, records, list_schemas, opt_schemas)?,
+                    schema::sema_type_to_value_type_mut(
+                        ty,
+                        records,
+                        list_schemas,
+                        map_schemas,
+                        opt_schemas,
+                    )?,
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?,

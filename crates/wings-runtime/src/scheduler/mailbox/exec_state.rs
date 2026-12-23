@@ -8,6 +8,7 @@ const EXEC_FLAG_IMAGE_FAILED: u8 = 1 << 1;
 const EXEC_FLAG_HAS_COMMITTED_STATE: u8 = 1 << 2;
 const EXEC_FLAG_QUEUED: u8 = 1 << 3;
 const EXEC_FLAG_RETIRED: u8 = 1 << 4;
+const EXEC_FLAG_TEMPLATE_HEAP: u8 = 1 << 5;
 
 /// Compact per-actor execution state.
 ///
@@ -29,6 +30,28 @@ pub(in crate::scheduler) struct ActorExecState {
 const _: () = assert!(std::mem::size_of::<ActorExecState>() == 32);
 
 impl ActorExecState {
+    pub(in crate::scheduler) fn new_with_template(
+        state: i64,
+        committed_state: Option<i64>,
+    ) -> Self {
+        let mut flags = EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_TEMPLATE_HEAP;
+        let stored_state = if let Some(committed) = committed_state {
+            flags |= EXEC_FLAG_HAS_COMMITTED_STATE;
+            committed
+        } else {
+            state
+        };
+        Self {
+            dormant: None,
+            heap: None,
+            state: stored_state,
+            migrations: 0,
+            owner: NO_WORKER,
+            last_worker: NO_WORKER,
+            flags,
+        }
+    }
+
     pub(in crate::scheduler) fn new(image: DetachedProcess, committed_state: Option<i64>) -> Self {
         let (state, failed, heap, has_image) = match image.into_parts() {
             Some((state, failed, heap)) => (state, failed, heap, true),
@@ -60,10 +83,29 @@ impl ActorExecState {
         result
     }
 
-    pub(super) fn park_heap(&mut self) {
+    pub(in crate::scheduler) fn park_heap(&mut self) {
         if let Some(parked) = self.heap.as_deref_mut().and_then(AotHeap::park) {
             self.dormant = Some(parked);
             self.heap = None;
+        }
+    }
+
+    pub(super) fn try_cache_init_template(&mut self, layouts: &crate::aot_heap::SharedAotLayouts) {
+        if layouts.has_init_template_decision() {
+            return;
+        }
+        if let Some(mut parked) = self.dormant.take() {
+            let template = crate::heap::InitHeapTemplate::from_dormant(&parked);
+            if layouts.set_init_template(Some(template)) {
+                parked.disarm_refund();
+                self.flags |= EXEC_FLAG_TEMPLATE_HEAP;
+            } else {
+                // Another spawn installed a template first; keep this actor's
+                // own dormant heap (and its charge) instead of adopting it.
+                self.dormant = Some(parked);
+            }
+        } else {
+            layouts.set_init_template(None);
         }
     }
 
@@ -212,15 +254,39 @@ impl ClaimedImage {
 
 impl ActorExecState {
     #[inline]
-    pub(in crate::scheduler) fn take_claimed_image(&mut self) -> Option<ClaimedImage> {
+    pub(in crate::scheduler) fn take_claimed_image(
+        &mut self,
+        account: &ResourceAccount,
+        module: &ScalarModule,
+        heap_records: Option<std::num::NonZeroU16>,
+    ) -> Option<ClaimedImage> {
         if (self.flags & EXEC_FLAG_HAS_IMAGE) == 0 {
             return None;
         }
         self.flags &= !EXEC_FLAG_HAS_IMAGE;
         let mut failed = (self.flags & EXEC_FLAG_IMAGE_FAILED) != 0;
-        let heap = if let Some(mut parked) = self.dormant.take() {
-            let restored = AotHeap::resume(&mut parked);
+        let heap = if (self.flags & EXEC_FLAG_TEMPLATE_HEAP) != 0 {
+            self.flags &= !EXEC_FLAG_TEMPLATE_HEAP;
+            let restored = module
+                .shared_aot_layouts()
+                .map_err(|_| "missing layouts")
+                .and_then(|layouts| {
+                    let template = layouts.init_template().ok_or("missing init template")?;
+                    let max_cap =
+                        heap_records.map_or(crate::DEFAULT_HEAP_RECORDS, |n| usize::from(n.get()));
+                    AotHeap::materialize_template(template, account, &layouts, max_cap)
+                });
             failed |= restored.is_err();
+            restored.ok()
+        } else if let Some(mut parked) = self.dormant.take() {
+            let restored = module
+                .shared_aot_layouts()
+                .map_err(|_| "missing layouts")
+                .and_then(|layouts| AotHeap::resume(&mut parked, account, &layouts));
+            if restored.is_err() {
+                parked.release(account);
+                failed = true;
+            }
             restored.ok()
         } else {
             self.heap.take()
@@ -256,9 +322,23 @@ impl ActorExecState {
     }
 
     #[inline]
-    pub(in crate::scheduler) fn drop_image_heap(&mut self) -> Option<Box<AotHeap>> {
+    pub(in crate::scheduler) fn drop_image_heap(
+        &mut self,
+        account: &ResourceAccount,
+        module: &ScalarModule,
+    ) -> Option<Box<AotHeap>> {
         self.flags &= !(EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED);
-        self.dormant = None;
+        if (self.flags & EXEC_FLAG_TEMPLATE_HEAP) != 0 {
+            self.flags &= !EXEC_FLAG_TEMPLATE_HEAP;
+            if let Ok(layouts) = module.shared_aot_layouts()
+                && let Some(template) = layouts.init_template()
+            {
+                account.refund_bytes(template.prepaid_bytes());
+            }
+        }
+        if let Some(mut parked) = self.dormant.take() {
+            parked.release(account);
+        }
         self.heap.take()
     }
 }

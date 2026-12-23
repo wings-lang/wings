@@ -272,13 +272,13 @@ pub(super) fn pure_operation_valid(
                 && types.get(left) == Some(&ValueType::BytesRef)
                 && types.get(right) == Some(&ValueType::BytesRef)
         }
-        Operation::MapEmpty(flags) => result_ty == ValueType::MapRef && flags <= 3,
+        Operation::MapEmpty(flags) => result_ty.is_map() && flags <= 3,
         Operation::MapLen(map) => {
-            result_ty == ValueType::Int && types.get(map) == Some(&ValueType::MapRef)
+            result_ty == ValueType::Int && types.get(map).is_some_and(|ty| ty.is_map())
         }
         Operation::MapContains(map, key) => {
             result_ty == ValueType::Bool
-                && types.get(map) == Some(&ValueType::MapRef)
+                && types.get(map).is_some_and(|ty| ty.is_map())
                 && matches!(
                     types.get(key),
                     Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
@@ -286,15 +286,15 @@ pub(super) fn pure_operation_valid(
         }
         Operation::MapGet(map, key) => {
             result_ty != ValueType::RequestId
-                && types.get(map) == Some(&ValueType::MapRef)
+                && types.get(map).is_some_and(|ty| ty.is_map())
                 && matches!(
                     types.get(key),
                     Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
                 )
         }
         Operation::MapSet([map, key, val]) => {
-            result_ty == ValueType::MapRef
-                && types.get(map) == Some(&ValueType::MapRef)
+            result_ty.is_map()
+                && types.get(map) == Some(&result_ty)
                 && matches!(
                     types.get(key),
                     Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
@@ -302,8 +302,8 @@ pub(super) fn pure_operation_valid(
                 && types.get(val).is_some_and(|ty| *ty != ValueType::RequestId)
         }
         Operation::MapRemove(map, key) => {
-            result_ty == ValueType::MapRef
-                && types.get(map) == Some(&ValueType::MapRef)
+            result_ty.is_map()
+                && types.get(map) == Some(&result_ty)
                 && matches!(
                     types.get(key),
                     Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
@@ -313,12 +313,12 @@ pub(super) fn pure_operation_valid(
             matches!(
                 result_ty,
                 ValueType::Int | ValueType::StringRef | ValueType::Pid
-            ) && types.get(map) == Some(&ValueType::MapRef)
+            ) && types.get(map).is_some_and(|ty| ty.is_map())
                 && types.get(index) == Some(&ValueType::Int)
         }
         Operation::MapValAt(map, index) => {
             result_ty != ValueType::RequestId
-                && types.get(map) == Some(&ValueType::MapRef)
+                && types.get(map).is_some_and(|ty| ty.is_map())
                 && types.get(index) == Some(&ValueType::Int)
         }
         Operation::JsonParse { schema, text } => {

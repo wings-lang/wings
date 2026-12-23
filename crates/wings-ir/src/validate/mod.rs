@@ -20,10 +20,11 @@ impl Program {
                 return Err("native capability requires an async binding".into());
             }
         }
-        wings_abi::validate_records_and_lists(&self.records, &self.list_schemas)?;
+        wings_abi::validate_schemas(&self.records, &self.list_schemas, &self.map_schemas)?;
         let bad_type = |ty: ValueType| {
             matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
                 || matches!(ty, ValueType::TypedListRef(index) if usize::from(index) >= self.list_schemas.len())
+                || matches!(ty, ValueType::MapRef(index) if usize::from(index) >= self.map_schemas.len())
         };
         if self.functions.iter().any(|procedure| {
             std::iter::once(procedure.result)
@@ -86,23 +87,20 @@ impl Program {
                 }
             }
         }
-        let has_map =
-            |ty: ValueType| wings_abi::type_contains_map(ty, &self.records, &self.list_schemas);
         if bad_type(self.state)
             || self.init_parameters.len() > MAX_PARAMETERS
             || self.init_parameters.iter().any(|(_, ty)| {
                 matches!(ty, ValueType::RecordRef(_))
                     || *ty == ValueType::RequestId
                     || bad_type(*ty)
-                    || has_map(*ty)
             })
             || self.handlers.iter().any(|handler| {
-                handler.parameters.iter().any(|(_, ty)| {
-                    matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty) || has_map(*ty)
-                }) || handler.reply.is_some_and(|ty| bad_type(ty) || has_map(ty))
-                    || handler
-                        .completion
-                        .is_some_and(|ty| bad_type(ty) || has_map(ty))
+                handler
+                    .parameters
+                    .iter()
+                    .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty))
+                    || handler.reply.is_some_and(bad_type)
+                    || handler.completion.is_some_and(bad_type)
             })
         {
             return Err("named records cannot be message parameters".into());
@@ -141,7 +139,7 @@ impl Program {
             return Err("external actor count exceeds 32".into());
         }
         for ext in &self.external_actors {
-            wings_abi::validate_records_and_lists(&ext.records, &ext.list_schemas)?;
+            wings_abi::validate_schemas(&ext.records, &ext.list_schemas, &ext.map_schemas)?;
             if ext.init_parameters.len() > MAX_PARAMETERS {
                 return Err("external actor init parameters exceed 64".into());
             }
@@ -227,15 +225,18 @@ impl Program {
                           arguments: &[Register],
                           params: &[(String, ValueType)],
                           target_records: &[wings_abi::RecordSchema],
-                          target_lists: &[ValueType]| {
+                          target_lists: &[ValueType],
+                          target_maps: &[wings_abi::MapSchema]| {
             params.len() == arguments.len()
                 && arguments.iter().zip(params).all(|(register, (_, ty))| {
-                    wings_abi::equivalent_types_with_lists(
+                    wings_abi::equivalent_types_with_schemas(
                         &self.records,
                         &self.list_schemas,
+                        &self.map_schemas,
                         handler.function.instructions[*register].ty,
                         target_records,
                         target_lists,
+                        target_maps,
                         *ty,
                     )
                 })
@@ -344,6 +345,7 @@ impl Program {
                         &self.init_parameters,
                         &self.records,
                         &self.list_schemas,
+                        &self.map_schemas,
                     )
                 {
                     return Err("self-spawn requires matching initializer parameters".into());
@@ -365,6 +367,7 @@ impl Program {
                         &ext.init_parameters,
                         &ext.records,
                         &ext.list_schemas,
+                        &ext.map_schemas,
                     ) {
                         return Err(
                             "external spawn requires matching initializer parameters".into()
@@ -400,6 +403,7 @@ impl Program {
                             &target.parameters,
                             &ext.records,
                             &ext.list_schemas,
+                            &ext.map_schemas,
                         )
                     {
                         return Err(
@@ -446,12 +450,14 @@ impl Program {
                         .get(*callback)
                         .ok_or("invalid request completion")?;
                     let compatible_reply = match (callback.completion_reply(), target.reply) {
-                        (Some(cb_ty), Some(tgt_ty)) => wings_abi::equivalent_types_with_lists(
+                        (Some(cb_ty), Some(tgt_ty)) => wings_abi::equivalent_types_with_schemas(
                             &self.records,
                             &self.list_schemas,
+                            &self.map_schemas,
                             cb_ty,
                             &ext.records,
                             &ext.list_schemas,
+                            &ext.map_schemas,
                             tgt_ty,
                         ),
                         _ => false,
@@ -466,8 +472,9 @@ impl Program {
                             handler,
                             arguments,
                             &target.parameters,
-                            &self.records,
-                            &self.list_schemas,
+                            &ext.records,
+                            &ext.list_schemas,
+                            &ext.map_schemas,
                         )
                         || !context_matches(handler, callback, context)
                     {
@@ -523,6 +530,7 @@ impl Program {
                             &target.parameters,
                             &self.records,
                             &self.list_schemas,
+                            &self.map_schemas,
                         )
                         || !context_matches(handler, callback, context)
                     {
@@ -564,6 +572,7 @@ impl Program {
                             &target.parameters,
                             &self.records,
                             &self.list_schemas,
+                            &self.map_schemas,
                         )
                     {
                         return Err("self-send requires matching one-way handler parameters".into());

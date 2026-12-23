@@ -19,6 +19,7 @@ fn valid_program() -> Program {
             fields: vec![("value".into(), ValueType::Int)],
         }],
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,

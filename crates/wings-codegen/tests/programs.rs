@@ -55,6 +55,7 @@ fn program() -> Program {
     Program {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         native: vec![],

@@ -61,6 +61,7 @@ impl Checker {
                         | Type::Bool
                         | Type::Unit
                         | Type::List(_)
+                        | Type::Map(_, _)
                         | Type::Bytes
                         | Type::String
                         | Type::Json

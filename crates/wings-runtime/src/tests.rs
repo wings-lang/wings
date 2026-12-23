@@ -17,6 +17,7 @@ mod async_io;
 mod batch7_runtime;
 mod bytes_replies;
 mod list_replies;
+mod map_transfers;
 mod named_record_replies;
 mod persistent_state;
 mod preemption;
@@ -428,6 +429,7 @@ pub(crate) fn module() -> ScalarModule {
     let manifest = Manifest {
         records: Vec::new(),
         list_schemas: Vec::new(),
+        map_schemas: Vec::new(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: FORMAT_VERSION,

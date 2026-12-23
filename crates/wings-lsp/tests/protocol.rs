@@ -718,3 +718,53 @@ fn completion_replaces_builtin_method_entries_with_same_named_user_symbols() {
     );
     assert_eq!(len[0]["detail"], "int");
 }
+
+#[test]
+fn formatting_returns_one_full_document_edit_with_utf16_end_position() {
+    let mut srv = server();
+    let text = "actor P { state n = 0; on get -> int => n }";
+    open(&mut srv, URI, 1, text);
+    let response = srv.handle(&request(
+        json!(1),
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": URI }, "options": { "tabSize": 2, "insertSpaces": true } }),
+    ));
+    assert_eq!(response.len(), 1);
+    let edits = response[0]["result"].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(
+        edits[0]["range"]["start"],
+        json!({ "line": 0, "character": 0 })
+    );
+    let formatted = wings_syntax::format::format_source(text).unwrap();
+    assert_eq!(edits[0]["newText"], formatted);
+    let end = wings_source::SourceFile::new(wings_source::SourceId(0), text)
+        .position(text.len())
+        .unwrap();
+    assert_eq!(
+        edits[0]["range"]["end"],
+        json!({ "line": end.line, "character": end.character })
+    );
+}
+
+#[test]
+fn formatting_returns_no_edits_for_already_formatted_or_unparseable_source() {
+    let mut srv = server();
+    let text = wings_syntax::format::format_source("actor P { state n = 0 }").unwrap();
+    open(&mut srv, URI, 1, &text);
+    let response = srv.handle(&request(
+        json!(1),
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": URI } }),
+    ));
+    assert_eq!(response[0]["result"], json!([]));
+
+    let broken = "actor P { state n = ";
+    open(&mut srv, URI, 2, broken);
+    let response = srv.handle(&request(
+        json!(2),
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": URI } }),
+    ));
+    assert_eq!(response[0]["result"], Value::Null);
+}
