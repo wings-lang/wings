@@ -541,6 +541,38 @@ fn virtual_time_is_rejected_outside_test_mode() {
     let handle = scheduler.handle();
     assert_eq!(handle.virtual_now_ms(), None);
     assert!(handle.advance_time(Duration::from_millis(1)).is_err());
+    assert!(handle.advance_to_next_deadline().is_err());
+    drop((scheduler, handle, tenant));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn advance_to_next_deadline_reaches_the_armed_timer() {
+    let runtime = ResourceAccount::runtime(quota());
+    let tenant = runtime.tenant_accounted(quota()).unwrap();
+    let scheduler = Scheduler::new(&tenant, virtual_config(0)).unwrap();
+    let handle = scheduler.handle();
+    let timer_mod = test_module("TimerProbe");
+    let timer_pid = handle.spawn(&timer_mod, quota()).unwrap();
+    let arm = timer_mod.handler("arm_timer").unwrap();
+    let read = timer_mod.handler("read").unwrap();
+
+    assert_eq!(handle.advance_to_next_deadline().unwrap(), None);
+    handle.send(timer_pid, &arm, &[500, 42], 64).unwrap();
+    assert!(handle.wait_quiescent(Duration::from_secs(2)));
+    assert_eq!(handle.advance_to_next_deadline().unwrap(), Some(500));
+    assert!(handle.wait_quiescent(Duration::from_secs(2)));
+    assert_eq!(
+        req_reply(
+            handle
+                .request(timer_pid, &read, &[], 64, Duration::from_secs(1))
+                .unwrap()
+        ),
+        42
+    );
+    assert_eq!(handle.advance_to_next_deadline().unwrap(), None);
+
+    handle.stop(timer_pid).unwrap();
     drop((scheduler, handle, tenant));
     assert_eq!(runtime.used(), Resources::default());
 }

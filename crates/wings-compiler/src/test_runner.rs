@@ -16,6 +16,8 @@ fn run_case(runtime: &Path, bundle: &Path, index: usize) -> Result<(), String> {
             "1024",
             "--max-steps",
             "5000000",
+            "--virtual-time",
+            "1",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

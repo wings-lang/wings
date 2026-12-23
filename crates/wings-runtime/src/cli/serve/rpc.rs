@@ -187,13 +187,42 @@ pub(super) fn execute_rpc(
         out,
     )? {
         RpcSubmission::Immediate => Ok(()),
-        RpcSubmission::Pending(mut request) => match request
-            .wait(Duration::from_secs(30))
-            .map_err(RpcError::from_dispatch_error)?
-        {
+        RpcSubmission::Pending(mut request) => match wait_rpc_outcome(handle, &mut request)? {
             Some(outcome) => finish_rpc_outcome(adapter, Some(request.reply_type()), outcome, out),
             None => Err(RpcError::TimedOut),
         },
+    }
+}
+
+fn wait_rpc_outcome(
+    handle: &SchedulerHandle,
+    request: &mut wings_runtime::IngressRequest,
+) -> Result<Option<RequestOutcome>, RpcError> {
+    if handle.virtual_now_ms().is_none() {
+        return request
+            .wait(Duration::from_secs(30))
+            .map_err(RpcError::from_dispatch_error);
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(outcome) = request.try_take().map_err(RpcError::from_dispatch_error)? {
+            return Ok(Some(outcome));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        if handle.wait_quiescent(Duration::from_secs(2)) {
+            if let Some(outcome) = request.try_take().map_err(RpcError::from_dispatch_error)? {
+                return Ok(Some(outcome));
+            }
+            if handle
+                .advance_to_next_deadline()
+                .map_err(RpcError::from_dispatch_error)?
+                .is_none()
+            {
+                return Ok(None);
+            }
+        }
     }
 }
 

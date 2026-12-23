@@ -102,6 +102,7 @@ fn start(
             io_workers,
             host_io,
             journal_dir,
+            virtual_time,
         } => {
             serve(
                 &account,
@@ -122,6 +123,7 @@ fn start(
                 usize::from(*io_workers),
                 host_io,
                 journal_dir.as_deref().map(Path::new),
+                *virtual_time,
                 extensions,
                 drivers,
             )?;
@@ -150,6 +152,7 @@ fn serve(
     io_workers: usize,
     host_io: &[String],
     journal_dir: Option<&Path>,
+    virtual_time: bool,
     extensions: &Extensions,
     drivers: crate::Drivers,
 ) -> Result<(), String> {
@@ -213,6 +216,7 @@ fn serve(
         requests,
         inbound_max_sockets,
         io_workers,
+        virtual_time,
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
