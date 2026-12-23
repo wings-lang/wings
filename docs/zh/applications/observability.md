@@ -31,7 +31,7 @@ curl -fsS http://127.0.0.1:8080/faults
 | `schedule_delay` | 从 Actor 变为可运行到 worker 认领 | 每 16 个队列位置取 1 个 |
 | `gc_pause` | 进程级垃圾回收 | 全部 |
 
-`schedule_delay` 只记录唤醒 Actor 的那条消息的排队时间。封闭回路探针中，给每条消息或部分采样槽位加时间戳会让吞吐下降 5% 到 9%。`handlers` 按 Actor 和 handler 给出 `samples`、`sum_ns` 和 `max_ns`。当 `samples` 非零时，采样均值为 `sum_ns / samples`。可用 `SchedulerConfig::lock_statistics_sample_stride` 按 2 的幂次采样锁竞争，未采样时跳过时钟读取。
+`schedule_delay` 只记录唤醒 Actor 的那条消息的排队时间。封闭回路探针中，给每条消息或部分采样槽位加时间戳会让吞吐下降 5% 到 9%。`handlers` 按 Actor 和 handler 给出 `samples`、`sum_ns` 和 `max_ns`。每个 worker 维护只追加的原子行，快照读取不需要获取记录锁。当 `samples` 非零时，采样均值为 `sum_ns / samples`。可用 `SchedulerConfig::lock_statistics_sample_stride` 按 2 的幂次采样锁竞争，未采样时跳过时钟读取。
 
 Actor 故障写入最多保留 64 条 `FaultReport` 的环形缓冲区（`recent_faults()` / `drain_faults()`）。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。
 

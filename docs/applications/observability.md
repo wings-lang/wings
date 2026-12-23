@@ -31,7 +31,7 @@ Each histogram in `latencies` contains `count`, `sum_ns`, the exact `max_ns`, an
 | `schedule_delay` | Actor becoming runnable until a worker claims it | 1 in 16 queue positions |
 | `gc_pause` | Process-wide garbage collection | All |
 
-`schedule_delay` only measures the wait of the message that woke the actor. Timing every message or stamping sampled slots reduced throughput by 5 to 9% in the closed-loop probe. Rows in `handlers` report `samples`, `sum_ns` and `max_ns` per actor and handler. The sampled mean is `sum_ns / samples` when `samples` is nonzero. `SchedulerConfig::lock_statistics_sample_stride` allows power-of-two sampling to skip clock reads on unsampled lock acquisitions.
+`schedule_delay` only measures the wait of the message that woke the actor. Timing every message or stamping sampled slots reduced throughput by 5 to 9% in the closed-loop probe. Rows in `handlers` report `samples`, `sum_ns` and `max_ns` per actor and handler. Each worker keeps append-only atomic rows, so snapshots do not take a recording lock. The sampled mean is `sum_ns / samples` when `samples` is nonzero. `SchedulerConfig::lock_statistics_sample_stride` allows power-of-two sampling to skip clock reads on unsampled lock acquisitions.
 
 Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_faults()`). To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md).
 
