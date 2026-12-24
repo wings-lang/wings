@@ -1,4 +1,4 @@
-use super::map::{MapEntry, NodeKind, hash_scalar_key};
+use super::map::{HamtNodeRef, MapEntry, NodeKind, bucket, hash_scalar_key};
 use super::map_node::HamtNodeHeader;
 use super::*;
 
@@ -565,5 +565,198 @@ fn partial_reuse_reuses_multiple_ancestors_and_ignores_missing_shared_key() {
     assert_eq!(lookup(&heap, map_ref, hash_scalar_key(16), 16), Some(1600));
     assert_eq!(lookup(&heap, map_ref, hash_scalar_key(46), 46), Some(46));
     drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+// These keys share root bucket 0; sub-buckets 11 and 8 each hold two keys, so
+// the shared depth-1 branch has two nested branch children with two entries.
+const MULTI_LEVEL_KEYS: [u64; 9] = [6, 29, 38, 103, 131, 149, 155, 160, 164];
+const MULTI_LEVEL_EXTRA_KEY: u64 = 1;
+const MULTI_LEVEL_TARGET_KEY: u64 = 38;
+
+fn multi_level_maps(heap: &mut RecordHeap, account: &ResourceAccount) -> (HeapRef, HeapRef) {
+    let mut current = None;
+    for key in MULTI_LEVEL_KEYS {
+        current = Some(insert_key(heap, account, current, key, key));
+    }
+    let v1 = current.unwrap();
+    let v2 = insert_key(
+        heap,
+        account,
+        Some(v1),
+        MULTI_LEVEL_EXTRA_KEY,
+        MULTI_LEVEL_EXTRA_KEY,
+    );
+    (v1, v2)
+}
+
+fn shared_child_and_nested(heap: &RecordHeap, map: HeapRef) -> (&HamtNodeRef, &HamtNodeRef) {
+    let target_hash = hash_scalar_key(MULTI_LEVEL_TARGET_KEY);
+    let root = heap.map(map).unwrap().root.as_ref().unwrap();
+    let root_bit = 1u32 << bucket(target_hash, 0);
+    assert_eq!(root.entry_bitmap() & root_bit, 0);
+    let root_children = root.bitmap() & !root.entry_bitmap();
+    let child = &root.branch_children()[(root_children & (root_bit - 1)).count_ones() as usize];
+    assert_eq!(child.kind(), NodeKind::Branch);
+    let nested_bit = 1u32 << bucket(target_hash, 4);
+    assert_eq!(child.entry_bitmap() & nested_bit, 0);
+    let nested_children = child.bitmap() & !child.entry_bitmap();
+    let nested =
+        &child.branch_children()[(nested_children & (nested_bit - 1)).count_ones() as usize];
+    assert_eq!(nested.kind(), NodeKind::Branch);
+    assert_eq!(nested.len(), 2);
+    assert_eq!(nested.entry_bitmap().count_ones(), 2);
+    (child, nested)
+}
+
+fn multi_level_node_bytes(heap: &RecordHeap, map: HeapRef) -> (u64, u64) {
+    let (child, nested) = shared_child_and_nested(heap, map);
+    (nested.charged_bytes(), child.charged_bytes())
+}
+
+#[test]
+fn multi_level_partial_reuse_quota_rejection_restores_accounts() {
+    let limit = Resources {
+        bytes: 4 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limit);
+    let tenant = runtime.tenant(limit).unwrap();
+    let account = tenant.process(limit).unwrap();
+    let mut heap = RecordHeap::new(&account, 128, 2).unwrap();
+    let (v1, v2) = multi_level_maps(&mut heap, &account);
+    let (lower_bytes, upper_bytes) = multi_level_node_bytes(&heap, v2);
+    assert!(lower_bytes > 0 && upper_bytes > 0);
+    let target = MapEntry {
+        hash: hash_scalar_key(MULTI_LEVEL_TARGET_KEY),
+        key: MULTI_LEVEL_TARGET_KEY,
+        value: 3800,
+    };
+    let desired = lower_bytes + upper_bytes - 1;
+    let (control_v1, control_v2) = multi_level_maps(&mut heap, &account);
+    let (control_lower, control_upper) = multi_level_node_bytes(&heap, control_v2);
+    assert_eq!((control_lower, control_upper), (lower_bytes, upper_bytes));
+    let control_before = account.used();
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(control_v2, target),
+        InplaceOutcome::PartialSuccess {
+            reused_ancestors: 1,
+            copied_nodes: 2,
+        }
+    );
+    assert_eq!(
+        account.used().bytes - control_before.bytes,
+        control_lower + control_upper
+    );
+    assert_eq!(
+        lookup(&heap, control_v2, target.hash, target.key),
+        Some(3800)
+    );
+    assert_eq!(lookup(&heap, control_v1, target.hash, target.key), Some(38));
+    for (name, level) in [
+        ("Process account", 0u8),
+        ("Tenant account", 1),
+        ("Runtime account", 2),
+    ] {
+        let process_before = account.used();
+        let tenant_before = tenant.used();
+        let runtime_before = runtime.used();
+        let stats_before = heap.stats();
+        let map_before = heap.charge_breakdown().map_charged_bytes;
+        let held = match level {
+            0 => account.reserve_bytes(limit.bytes - process_before.bytes - desired),
+            1 => tenant.reserve_bytes(limit.bytes - tenant_before.bytes - desired),
+            _ => runtime.reserve_bytes(limit.bytes - runtime_before.bytes - desired),
+        }
+        .unwrap();
+        let held_bytes = held.amount().bytes;
+        let probe = account.reserve_bytes(lower_bytes).unwrap();
+        let rejected = match account.reserve_bytes(upper_bytes) {
+            Ok(_) => panic!("{name}: upper reservation must be rejected"),
+            Err(error) => error,
+        };
+        drop(probe);
+        assert!(rejected.contains(name), "{name}: {rejected}");
+        assert_eq!(
+            heap.replace_unique_scalar_outcome(v2, target),
+            InplaceOutcome::PartialFallback { shared_depth: 1 },
+            "{name}"
+        );
+        for key in MULTI_LEVEL_KEYS {
+            let hash = hash_scalar_key(key);
+            assert_eq!(lookup(&heap, v1, hash, key), Some(key), "{name}");
+            assert_eq!(lookup(&heap, v2, hash, key), Some(key), "{name}");
+        }
+        let extra = hash_scalar_key(MULTI_LEVEL_EXTRA_KEY);
+        assert_eq!(lookup(&heap, v1, extra, MULTI_LEVEL_EXTRA_KEY), None);
+        assert_eq!(
+            lookup(&heap, v2, extra, MULTI_LEVEL_EXTRA_KEY),
+            Some(MULTI_LEVEL_EXTRA_KEY)
+        );
+        let (child, nested) = shared_child_and_nested(&heap, v2);
+        assert!(!child.is_unique(), "{name}: shared child must stay shared");
+        assert!(nested.is_unique(), "{name}: temporary reference leaked");
+        assert_eq!(heap.stats(), stats_before, "{name}");
+        assert_eq!(
+            heap.charge_breakdown().map_charged_bytes,
+            map_before,
+            "{name}"
+        );
+        let (process_expected, tenant_expected, runtime_expected) = match level {
+            0 => (
+                process_before.bytes + held_bytes,
+                tenant_before.bytes + held_bytes,
+                runtime_before.bytes + held_bytes,
+            ),
+            1 => (
+                process_before.bytes,
+                tenant_before.bytes + held_bytes,
+                runtime_before.bytes + held_bytes,
+            ),
+            _ => (
+                process_before.bytes,
+                tenant_before.bytes,
+                runtime_before.bytes + held_bytes,
+            ),
+        };
+        assert_eq!(account.used().bytes, process_expected, "{name}");
+        assert_eq!(tenant.used().bytes, tenant_expected, "{name}");
+        assert_eq!(runtime.used().bytes, runtime_expected, "{name}");
+        drop(held);
+        assert_eq!(account.used(), process_before, "{name}");
+        assert_eq!(tenant.used(), tenant_before, "{name}");
+        assert_eq!(runtime.used(), runtime_before, "{name}");
+    }
+
+    let before = account.used();
+    let stats_before = heap.stats();
+    let map_before = heap.charge_breakdown().map_charged_bytes;
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(v2, target),
+        InplaceOutcome::PartialSuccess {
+            reused_ancestors: 1,
+            copied_nodes: 2,
+        }
+    );
+    let charged = account.used().bytes - before.bytes;
+    assert_eq!(charged, lower_bytes + upper_bytes);
+    assert_eq!(
+        heap.stats().charged_bytes - stats_before.charged_bytes,
+        charged
+    );
+    assert_eq!(
+        heap.charge_breakdown().map_charged_bytes - map_before,
+        charged
+    );
+    assert_eq!(lookup(&heap, v2, target.hash, target.key), Some(3800));
+    assert_eq!(lookup(&heap, v1, target.hash, target.key), Some(38));
+    for key in [103, 149, 155, 160, 164] {
+        let hash = hash_scalar_key(key);
+        assert_eq!(lookup(&heap, v1, hash, key), Some(key));
+        assert_eq!(lookup(&heap, v2, hash, key), Some(key));
+    }
+    drop(heap);
+    assert_eq!(account.used(), Resources::default());
+    assert_eq!(tenant.used(), Resources::default());
     assert_eq!(runtime.used(), Resources::default());
 }
