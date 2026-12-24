@@ -290,6 +290,8 @@ impl RecordHeap {
         };
         self.mark_slot_occupied(index);
         self.allocated += 1;
+        #[cfg(feature = "transfer-probe")]
+        super::slot_probe::record_slow_new_slot(INT_SLICE_LAYOUT);
         self.free_hint = (index + 1) as u16;
         Ok(SlotAlloc::Done(HeapRef {
             heap: self.identity,

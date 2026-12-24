@@ -427,6 +427,51 @@ fn list_index_coalesce_with_optional_fallback_builds_one_optional_record() {
     );
 }
 
+fn nested_list_index_coalesce(depth: usize) -> String {
+    let mut expression = "-1".to_string();
+    for index in (0..depth).rev() {
+        expression = format!("(items[{index}] ?? {expression})");
+    }
+    format!("actor P {{ on nested(items: [int]) -> int => {expression} }}")
+}
+
+#[test]
+fn nested_list_index_coalesce_stays_linear() {
+    let seven = lower_ok(&nested_list_index_coalesce(7));
+    let sixteen = lower_ok(&nested_list_index_coalesce(16));
+    for program in [&seven, &sixteen] {
+        assert!(
+            !program
+                .records
+                .iter()
+                .any(|record| record.name == "$Opt$int"),
+            "{:?}",
+            program.records
+        );
+    }
+    for (depth, program) in [(7, &seven), (16, &sixteen)] {
+        let function = &handler(program, "nested").function;
+        assert_eq!(
+            count(function, |op| matches!(op, Operation::Constant(-1))),
+            1,
+            "fallback lowered more than once at depth {depth}"
+        );
+    }
+    let seven_ops = handler(&seven, "nested").function.instructions.len();
+    let sixteen_ops = handler(&sixteen, "nested").function.instructions.len();
+    assert!(sixteen_ops < wings_ir::MAX_OPERATIONS);
+    let four_ops = handler(&lower_ok(&nested_list_index_coalesce(4)), "nested")
+        .function
+        .instructions
+        .len();
+    let eight_ops = handler(&lower_ok(&nested_list_index_coalesce(8)), "nested")
+        .function
+        .instructions
+        .len();
+    assert_eq!((eight_ops - four_ops) * 2, sixteen_ops - eight_ops);
+    assert_eq!((seven_ops - four_ops) * 4, sixteen_ops - four_ops);
+}
+
 #[test]
 fn compound_assignments_lower_to_plain_binary_operations() {
     let program = lower_ok(

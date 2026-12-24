@@ -730,6 +730,8 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                          ("maybe", [[], 0, {"$present": False, "$value": 0}], -5),
                          ("escape", [[4, 5], 1], 5), ("escape", [[4, 5], 7], -9),
                          ("escape", [[], 0], -9), ("escape", [[4, 5], -1], -9),
+                         ("nested", [[10, 20, 30, 40, 50, 60, 70]], 10),
+                         ("nested", [[5]], 5), ("nested", [[]], -1),
                          ("price", ['{"prices":[3,99]}', 1], 99), ("price", ['{"prices":[]}', 0], -1),
                          ("price", ['{}', 0], -2), ("price", ['!', 0], -3)])
     check("condition-chains", [("lookup", [1], 8), ("lookup", [2], -1), ("lookup", [3], -1),
