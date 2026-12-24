@@ -59,4 +59,6 @@ post sessions/1/status '[]'
 
 构建二进制后运行 `python3 scripts/verify_agent.py`。脚本在回环地址检查 CRUD、乱序回复、超时和取消，在上游写入后强制终止运行时，重开会话并统计重试时的上游调用次数，最后确认损坏的日志只影响对应会话。
 
+需要更长的混合 CRUD 负载时，运行 `python3 scripts/soak_agent.py --seconds 10 --output target/agent-soak.json`。脚本会驱动多个会话，覆盖去重、冲突、超时、取消和注入的上游失败，然后再次执行终止恢复与损坏日志隔离检查。
+
 [预览路线图](../roadmap.md)

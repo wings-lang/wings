@@ -62,6 +62,8 @@ Even IDs use registry 0, odd IDs registry 1. Each registry holds at most 128 roo
 
 Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, and idle cleanup on temporary loopback ports. Only the test copy uses a shorter idle window.
 
+For a longer mixed membership workload against a reference model, run `python3 scripts/soak_rooms.py --seconds 10 --output target/rooms-soak.json`. The soak also injects an entry-actor crash, kills and restarts the runtime process, and verifies idle-room expiry under concurrent activity.
+
 ## Compare HTTP paths
 
 `vm.gauges` compares live allocator bytes, request slots and queued messages after warmup and after the recovery probe. These are samples, not cumulative allocation counts or peak RSS.
