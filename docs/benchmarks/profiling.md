@@ -32,16 +32,20 @@ For the same counter artifact, run `scheduler_throughput [--observe-locks] --tru
 
 ## Worker count under mixed traffic
 
-Shared Apple M3 Pro, release, four producers, 256 actors, 2,000 `set` messages per actor. Medians of five runs of 15 repetitions without lock observation. Completion throughput includes drain; heartbeats are sampled only during production.
+Shared Apple M3 Pro (6 performance and 6 efficiency cores), release, four producers, 256 actors, 2,000 `set` messages per actor. Medians of five runs of 15 repetitions without lock observation. Completion throughput includes drain; heartbeats are sampled only during production.
 
 | Workers | Sent (M/s) | Completed (M/s) | Heartbeat p99 (µs) | Migrations |
 |---:|---:|---:|---:|---:|
-| 1 | 56.04 | 13.35 | 41.1 | 0 |
-| 2 | 42.67 | 21.30 | 20.7 | 281 |
-| 4 | 28.11 | 25.69 | 19.5 | 2,014 |
-| 8 | 23.74 | 23.16 | 58.3 | 262 |
+| 1 | 94.82 | 15.99 | 4.3 | 0 |
+| 2 | 58.99 | 25.72 | 3.1 | 610 |
+| 4 | 42.34 | 35.24 | 3.4 | 3,946 |
+| 8 | 35.39 | 32.19 | 3.1 | 270 |
 
-Send throughput also falls at eight workers. The completion decline cannot be attributed to scheduler locks alone. Five separate single-repetition `--observe-locks` runs gave medians of 3 and 49 contended tail reservations, 0.004 and 0.177 ms of cumulative wait, and 66.9 and 104.9 ms total worker CPU for four and eight workers respectively. With four producers sharing one mailbox and four workers, contention rose to 9,204 reservations and 101.7 ms of wait. Uninstrumented throughput was 15.38 million messages/s. Thread waits can overlap.
+Completion throughput peaks at four workers. Five separate single-repetition `--observe-locks` runs gave medians of 0 and 17 contended mailbox reservations, 0 and 0.086 ms of cumulative wait, and 63.5 and 86.0 ms total worker CPU for four and eight workers respectively. With four producers sharing one mailbox and four workers, contention rose to 9,204 reservations and 101.7 ms of wait. Uninstrumented throughput was 15.38 million messages/s. Thread waits can overlap.
+
+### Multi-worker scaling diagnosis
+
+The eight-worker decline is not a scheduler mutex bottleneck. The worker run queue keeps actors on a compact low-index worker prefix and parks overflow workers until the active prefix has a deep queue; the steal threshold for more than four workers is also high. With 256 actors, workers 4–7 therefore enter mainly through steals, while the four producers contend with more concurrent mailbox consumers and compete with workers for the six performance cores. The `--observe-locks` CPU total above rises by about a third at eight workers for the same work, and mailbox tail contention rises from zero to 17 reservations. In local interleaved A/B probes, spreading homes across all eight workers, lowering the steal threshold, or spinning overflow workers all reduced throughput. Changing thresholds alone does not address the topology or producer/consumer cache-line contention; a topology-aware worker policy or a producer/consumer cache-line split needs dedicated-core measurements before changing defaults.
 
 ```bash
 cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
