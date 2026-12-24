@@ -33,6 +33,10 @@ target/release/wings build-exe examples/session-service.wings --listen http -o t
 
 构建时可用 `CC` 指定 C 编译器可执行文件（默认 `cc`）。编译器先在 `wings` 同级目录查找 `libwings_runtime.a`，再查找该目录下的 `examples/`。静态库位于其他位置时，用 `WINGS_RUNTIME_LIB` 指定配套静态库的路径。
 
+## 增量构建缓存
+
+`build`、`build-app`、`build-exe`、`wings run` 和 `wings test` 在解析后的源码、构建动作与选项、编译器指纹以及（`build-exe` 时的）运行时静态库与上次构建一致时，会复用缓存产物。缓存位于 `$WINGS_CACHE_DIR/builds`（默认 `$XDG_CACHE_HOME/wings/builds` 或 `~/.cache/wings/builds`）。命中后会把产物复制到请求的输出位置，输出文件或目录仍须不存在；缓存读写失败会回退到常规构建。`--frozen` 不使用构建缓存。删除缓存目录即可回收空间或强制重新编译。
+
 ## 二进制体积与性能优化
 
 Release 构建默认启用 thin LTO、单编译单元与符号裁剪（workspace 清单中的 `[profile.release]`）。`build-exe` 会单独链接运行时静态库和应用。Release 版编译器在最终链接时还会裁剪 macOS 的局部符号或 Linux 的普通符号表。调试原生代码时请使用调试版编译器和运行时静态库。文件大小取决于应用，不代表常驻内存用量。

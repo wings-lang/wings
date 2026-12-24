@@ -1,3 +1,4 @@
+mod cache;
 mod fetch;
 mod format;
 mod package;
@@ -185,7 +186,7 @@ fn compile(
             return Ok(ExitCode::SUCCESS);
         }
         if action == "run" {
-            return run(analysis, options);
+            return run(&result, analysis, options, frozen);
         }
         for (actor, name, asynchronous) in wings_compiler::requirements(analysis) {
             let mode = if asynchronous { "async" } else { "sync" };
@@ -203,16 +204,32 @@ fn compile(
                 })
             }
         };
-        let built = match action {
-            "build" => wings_compiler::build(analysis, output).map(|()| "native module"),
-            "build-app" => {
-                wings_compiler::build_app(analysis, output).map(|()| "multi-actor bundle")
+        let runtime = if action == "build-exe" {
+            match runtime_archive() {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    return Err(format!("{}: {action} failed: {error}", path.display()));
+                }
             }
-            "build-exe" => runtime_archive()
-                .and_then(|runtime| wings_compiler::build_exe(analysis, output, &runtime, listener))
-                .map(|()| "standalone executable"),
+        } else {
+            None
+        };
+        let kind = match action {
+            "build" => "native module",
+            "build-app" => "multi-actor bundle",
+            "build-exe" => "standalone executable",
             _ => unreachable!(),
         };
+        let built = cache::build(
+            &result,
+            analysis,
+            action,
+            output,
+            listener,
+            runtime.as_deref(),
+            frozen,
+        )
+        .map(|()| kind);
         let kind = built.map_err(|err| format!("{}: {action} failed: {err}", path.display()))?;
         println!("{}: {kind} built", output.display());
         Ok(ExitCode::SUCCESS)
@@ -222,7 +239,12 @@ fn compile(
     }
 }
 
-fn run(analysis: &wings_sema::Analysis, options: &[OsString]) -> Result<ExitCode, String> {
+fn run(
+    result: &wings_sema::module::ModuleAnalysis,
+    analysis: &wings_sema::Analysis,
+    options: &[OsString],
+    frozen: bool,
+) -> Result<ExitCode, String> {
     let runtime = env::current_exe()
         .map_err(|err| err.to_string())?
         .with_file_name("wings-runtime");
@@ -238,14 +260,15 @@ fn run(analysis: &wings_sema::Analysis, options: &[OsString]) -> Result<ExitCode
         .create(&root)
         .map_err(|err| format!("create {}: {err}", root.display()))?;
     let bundle = root.join("app");
-    let status = wings_compiler::build_app(analysis, &bundle).and_then(|()| {
-        Command::new(runtime)
-            .args(["serve", "--trusted"])
-            .arg(&bundle)
-            .args(options)
-            .status()
-            .map_err(|err| format!("launch wings-runtime: {err}"))
-    });
+    let status =
+        cache::build(result, analysis, "build-app", &bundle, None, None, frozen).and_then(|()| {
+            Command::new(runtime)
+                .args(["serve", "--trusted"])
+                .arg(&bundle)
+                .args(options)
+                .status()
+                .map_err(|err| format!("launch wings-runtime: {err}"))
+        });
     let _ = fs::remove_dir_all(root);
     Ok(ExitCode::from(status?.code().unwrap_or(1) as u8))
 }

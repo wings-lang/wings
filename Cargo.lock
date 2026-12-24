@@ -660,6 +660,7 @@ dependencies = [
  "flate2",
  "rustix",
  "serde_json",
+ "sha2",
  "tar",
  "tempfile",
  "wings-abi",
