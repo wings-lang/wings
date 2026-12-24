@@ -552,6 +552,10 @@ impl AotHeap {
         self.heap.stats()
     }
 
+    pub(crate) fn charge_breakdown(&self) -> crate::HeapChargeBreakdown {
+        self.heap.charge_breakdown()
+    }
+
     pub(crate) fn committed_bytes_len(&self) -> Option<usize> {
         let reference = self.committed_ref()?;
         self.heap.bytes(reference).ok().map(<[u8]>::len)

@@ -1,0 +1,304 @@
+use super::*;
+
+fn assert_breakdown_matches(heap: &RecordHeap) -> HeapChargeBreakdown {
+    let stats = heap.stats();
+    let breakdown = heap.charge_breakdown();
+    assert_eq!(breakdown.total_bytes(), stats.charged_bytes);
+    breakdown
+}
+
+fn process_account(limits: Resources) -> (ResourceAccount, ResourceAccount) {
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    (runtime, account)
+}
+
+fn alloc_bytes(heap: &mut RecordHeap, len: usize, fill: u8) -> HeapRef {
+    let mut buf = heap.prepare_bytes(len).unwrap();
+    buf.as_mut_vec().resize(len, fill);
+    let mut pending = Some(buf);
+    let mut cursor = 0;
+    loop {
+        if let Some(reference) = heap
+            .allocate_bytes_chunk(&mut pending, &mut cursor)
+            .unwrap()
+        {
+            return reference;
+        }
+    }
+}
+
+#[test]
+fn charge_breakdown_matches_stats_for_empty_grow_and_shrink() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new_elastic(&account, 8, 64, 4).unwrap();
+    let empty = assert_breakdown_matches(&heap);
+    assert_eq!(empty.table_charged_bytes, heap.stats().charged_bytes);
+    assert!(empty.table_charged_bytes > 0);
+    assert_eq!(empty.overflow_charged_bytes, 0);
+    assert_eq!(empty.buffer_charged_bytes, 0);
+    assert_eq!(empty.map_charged_bytes, 0);
+    assert_eq!(empty.spare_buffer_charged_bytes, 0);
+
+    let layout = heap.register_layout(&[FieldType::Int]).unwrap();
+    let mut handles = Vec::new();
+    for value in 0..20i64 {
+        handles.push(heap.allocate(layout, &[RecordValue::Int(value)]).unwrap());
+    }
+    let grown = assert_breakdown_matches(&heap);
+    assert!(grown.table_charged_bytes > empty.table_charged_bytes);
+    assert_eq!(grown.overflow_charged_bytes, 0);
+    assert_eq!(grown.total_bytes(), grown.table_charged_bytes);
+
+    let mut roots = ShadowRoots::new(&heap, 2).unwrap();
+    roots.replace(&[Some(handles[0]), Some(handles[1])]);
+    heap.collect(&roots).unwrap();
+    assert!(heap.try_shrink().unwrap());
+    assert!(heap.try_shrink().unwrap());
+    let shrunk = assert_breakdown_matches(&heap);
+    assert!(shrunk.table_charged_bytes < grown.table_charged_bytes);
+    assert_eq!(shrunk.total_bytes(), shrunk.table_charged_bytes);
+
+    drop((heap, roots));
+    assert_eq!(account.used(), Resources::default());
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn charge_breakdown_separates_live_buffers_from_spare_pool() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 16, 4).unwrap();
+    let base = assert_breakdown_matches(&heap);
+
+    let len = 4096usize;
+    let _temp = alloc_bytes(&mut heap, len, 1);
+    let live = alloc_bytes(&mut heap, len, 2);
+    let both_live = assert_breakdown_matches(&heap);
+    assert_eq!(both_live.buffer_charged_bytes, 2 * len as u64);
+    assert_eq!(both_live.spare_buffer_charged_bytes, 0);
+    assert_eq!(both_live.table_charged_bytes, base.table_charged_bytes);
+
+    heap.sweep_except_sole_leaf(live);
+    let swept = assert_breakdown_matches(&heap);
+    assert_eq!(swept.buffer_charged_bytes, len as u64);
+    assert_eq!(swept.spare_buffer_charged_bytes, len as u64);
+
+    heap.drop_spare_buffer();
+    let dropped = assert_breakdown_matches(&heap);
+    assert_eq!(dropped.buffer_charged_bytes, len as u64);
+    assert_eq!(dropped.spare_buffer_charged_bytes, 0);
+
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    let empty = assert_breakdown_matches(&heap);
+    assert_eq!(empty.buffer_charged_bytes, 0);
+    assert_eq!(empty.spare_buffer_charged_bytes, 0);
+    assert_eq!(empty.total_bytes(), base.total_bytes());
+
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn charge_breakdown_tracks_overflow_pool_and_refunds() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 32, 4).unwrap();
+    let wide = heap.register_layout(&[FieldType::Int; 6]).unwrap();
+    let before = assert_breakdown_matches(&heap);
+    assert_eq!(before.overflow_charged_bytes, 0);
+
+    let mut handles = Vec::new();
+    for value in 0..6i64 {
+        handles.push(heap.allocate(wide, &[RecordValue::Int(value); 6]).unwrap());
+    }
+    let with_overflow = assert_breakdown_matches(&heap);
+    assert!(with_overflow.overflow_charged_bytes > 0);
+    assert_eq!(
+        with_overflow.table_charged_bytes,
+        before.table_charged_bytes
+    );
+
+    let mut roots = ShadowRoots::new(&heap, 2).unwrap();
+    roots.replace(&[Some(handles[0]), Some(handles[1])]);
+    heap.collect(&roots).unwrap();
+    let retained = assert_breakdown_matches(&heap);
+    assert!(retained.overflow_charged_bytes > 0);
+    assert!(retained.overflow_charged_bytes < with_overflow.overflow_charged_bytes);
+
+    heap.drop_spare_buffer();
+    let compact = assert_breakdown_matches(&heap);
+    assert!(compact.overflow_charged_bytes <= retained.overflow_charged_bytes);
+
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    let empty = assert_breakdown_matches(&heap);
+    assert_eq!(empty.overflow_charged_bytes, 0);
+    assert_eq!(empty.total_bytes(), empty.table_charged_bytes);
+
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn charge_breakdown_counts_shared_map_nodes_once_across_versions() {
+    let limits = Resources {
+        bytes: 1 << 22,
+        ..Resources::default()
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 64, 2).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 4).unwrap();
+    let mut equal = |left: u64, right: u64| Ok(left == right);
+
+    let empty = StoredMap::empty(0);
+    let mut current: Option<HeapRef> = None;
+    for key in 0..12u64 {
+        let entry = map::MapEntry {
+            hash: map::hash_scalar_key(key),
+            key,
+            value: key + 1,
+        };
+        let next = {
+            let base = current
+                .map(|reference| heap.map(reference).unwrap())
+                .unwrap_or(&empty);
+            PreparedMap::from_insert(base, entry, &account, &mut equal).unwrap()
+        };
+        let mut pending = Some(next);
+        let mut cursor = 0;
+        current = Some(loop {
+            if let Some(reference) = heap.allocate_map_chunk(&mut pending, &mut cursor).unwrap() {
+                break reference;
+            }
+        });
+    }
+    let v1 = current.unwrap();
+    let next = {
+        let base = heap.map(v1).unwrap();
+        let entry = map::MapEntry {
+            hash: map::hash_scalar_key(12),
+            key: 12,
+            value: 13,
+        };
+        PreparedMap::from_insert(base, entry, &account, &mut equal).unwrap()
+    };
+    let mut pending = Some(next);
+    let mut cursor = 0;
+    let v2 = loop {
+        if let Some(reference) = heap.allocate_map_chunk(&mut pending, &mut cursor).unwrap() {
+            break reference;
+        }
+    };
+
+    roots.replace(&[Some(v1), Some(v2)]);
+    heap.collect(&roots).unwrap();
+    let both = assert_breakdown_matches(&heap);
+    assert!(both.map_charged_bytes > 0);
+    assert_eq!(both.buffer_charged_bytes, 0);
+    assert_eq!(both.spare_buffer_charged_bytes, 0);
+
+    roots.replace(&[Some(v2)]);
+    heap.collect(&roots).unwrap();
+    let latest = assert_breakdown_matches(&heap);
+    assert!(latest.map_charged_bytes > 0);
+    assert!(latest.map_charged_bytes < both.map_charged_bytes);
+    assert_eq!(latest.table_charged_bytes, both.table_charged_bytes);
+
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    let empty = assert_breakdown_matches(&heap);
+    assert_eq!(empty.map_charged_bytes, 0);
+    assert_eq!(empty.total_bytes(), empty.table_charged_bytes);
+
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn charge_breakdown_stays_consistent_across_minor_and_full_collections() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 64, 4).unwrap();
+    let scalar = heap.register_layout(&[FieldType::Int]).unwrap();
+    let linked = heap
+        .register_layout(&[FieldType::Int, FieldType::Ref])
+        .unwrap();
+    let mut head = heap.allocate(scalar, &[RecordValue::Int(0)]).unwrap();
+    for value in 1..16i64 {
+        head = heap
+            .allocate(linked, &[RecordValue::Int(value), RecordValue::Ref(head)])
+            .unwrap();
+    }
+    let mut roots = ShadowRoots::new(&heap, 1).unwrap();
+    roots.replace(&[Some(head)]);
+
+    let before = assert_breakdown_matches(&heap);
+    heap.collect_minor(&roots).unwrap();
+    let after_minor = assert_breakdown_matches(&heap);
+    assert!(after_minor.total_bytes() <= before.total_bytes());
+    assert_eq!(after_minor.table_charged_bytes, before.table_charged_bytes);
+
+    heap.collect(&roots).unwrap();
+    let after_full = assert_breakdown_matches(&heap);
+    assert!(after_full.total_bytes() <= after_minor.total_bytes());
+    assert_eq!(after_full.total_bytes(), heap.stats().charged_bytes);
+
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn charge_breakdown_unchanged_when_growth_quota_rejects() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let account_baseline = account.used();
+    let mut heap = RecordHeap::new_elastic(&account, 2, 4, 2).unwrap();
+    let layout = heap.register_layout(&[FieldType::Int]).unwrap();
+    heap.allocate(layout, &[RecordValue::Int(1)]).unwrap();
+    heap.allocate(layout, &[RecordValue::Int(2)]).unwrap();
+    let before = assert_breakdown_matches(&heap);
+    let used = account.used();
+
+    let held = runtime
+        .reserve_bytes(limits.bytes - used.bytes - 1)
+        .unwrap();
+    assert!(heap.allocate(layout, &[RecordValue::Int(3)]).is_err());
+    assert_eq!(account.used(), used);
+    assert_eq!(assert_breakdown_matches(&heap), before);
+    drop(held);
+
+    heap.allocate(layout, &[RecordValue::Int(3)]).unwrap();
+    let grown = assert_breakdown_matches(&heap);
+    assert!(grown.table_charged_bytes > before.table_charged_bytes);
+    assert_eq!(grown.total_bytes(), heap.stats().charged_bytes);
+
+    drop(heap);
+    assert_eq!(account.used(), account_baseline);
+    assert_eq!(runtime.used(), Resources::default());
+}

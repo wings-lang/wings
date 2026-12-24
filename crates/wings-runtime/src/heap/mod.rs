@@ -1,6 +1,8 @@
 mod buffer_storage;
 mod byte_view;
 mod bytes_ops;
+mod charge;
+pub use charge::HeapChargeBreakdown;
 mod compact;
 mod dormant;
 pub(crate) use dormant::{DormantHeap, InitHeapTemplate};
@@ -17,6 +19,8 @@ mod ops;
 mod roots;
 mod storage;
 pub(crate) use storage::try_box;
+#[cfg(test)]
+mod charge_tests;
 mod string_in_place;
 #[cfg(test)]
 mod tests;
@@ -265,16 +269,8 @@ impl Drop for RecordHeap {
         self.drop_worklist();
         self.free_bits.release(cap);
         self.nursery.release(cap);
-        let mut total = u64::from(self.table_charged_bytes)
-            + u64::from(self.buffer_bytes)
-            + u64::from(self.map_bytes)
-            + self.overflow.charged_bytes();
+        let total = self.charge_breakdown().total_bytes();
         self.overflow = OverflowStorage::EMPTY;
-        if let Some(spares) = self.spare_buffers.as_deref() {
-            for spare in spares {
-                total += u64::from(spare.charged_bytes);
-            }
-        }
         self.account.refund_bytes(total);
     }
 }
