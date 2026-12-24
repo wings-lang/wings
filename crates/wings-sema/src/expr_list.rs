@@ -33,7 +33,7 @@ impl Checker {
         let mut elem_ty: Option<Type> = None;
         for elem in elements {
             let ty = self.expression(elem, scope);
-            if ty.contains_request_id() || matches!(ty, Type::Never) {
+            if matches!(ty, Type::Never) {
                 self.error(
                     "T002",
                     format!("type '{ty}' cannot be stored in a list"),
@@ -139,14 +139,6 @@ impl Checker {
             );
         }
         let body_ty = self.expression(body, &inner_scope);
-        if body_ty.contains_request_id() {
-            self.error(
-                "T002",
-                format!("type '{body_ty}' cannot be stored in a list"),
-                body.span,
-            );
-            return Type::Unknown;
-        }
         if matches!(body_ty, Type::Unknown | Type::Never) && list_ty == Type::EmptyList {
             return Type::EmptyList;
         }

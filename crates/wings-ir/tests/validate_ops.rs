@@ -375,7 +375,7 @@ fn reference_list_operations_validate_element_types_and_root_inputs() {
 }
 
 #[test]
-fn scalar_list_operations_reject_reference_and_request_id_elements() {
+fn scalar_list_operations_reject_reference_elements_and_allow_request_ids() {
     let mut program = valid_program();
     program.handlers[0].reply = Some(ValueType::Int);
     let function = &mut program.handlers[0].function;
@@ -394,18 +394,31 @@ fn scalar_list_operations_reject_reference_and_request_id_elements() {
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[3].operation = Operation::PrependInt(2, 1);
     rejects(&invalid, "operand, type");
-    // HeadInt cannot produce a reference or capability typed result.
-    for ty in [
-        ValueType::StringRef,
-        ValueType::RequestId,
-        ValueType::ListRef,
-    ] {
+    // HeadInt cannot produce a reference-typed result.
+    for ty in [ValueType::StringRef, ValueType::ListRef] {
         let mut invalid = program.clone();
         invalid.handlers[0].function.instructions[4].ty = ty;
         rejects(&invalid, "operand, type");
     }
-    // RequestId elements cannot go into a scalar list either; the effects
-    // suite covers this with a genuine request register.
+
+    // RequestId is a scalar capability and may be stored in local lists.
+    let mut request_list = valid_program();
+    request_list.handlers[0].reply = Some(ValueType::Bool);
+    let function = &mut request_list.handlers[0].function;
+    function.instructions = vec![
+        instruction(ValueType::Int, Operation::State),
+        instruction(ValueType::ListRef, Operation::EmptyInts),
+        instruction(ValueType::RequestId, Operation::NullRequestId),
+        instruction(ValueType::ListRef, Operation::PrependInt(2, 1)),
+        instruction(ValueType::RequestId, Operation::HeadInt(3)),
+        instruction(
+            ValueType::Bool,
+            Operation::Compare(wings_ir::Comparison::Equal, 4, 2),
+        ),
+    ];
+    function.state = 0;
+    function.reply = 5;
+    request_list.validate().unwrap();
 }
 
 #[test]

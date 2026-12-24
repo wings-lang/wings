@@ -2,6 +2,7 @@ mod calls;
 mod function;
 mod operands;
 mod pure_ops;
+mod request_id;
 mod supervisor;
 use calls::compute_static_call_paths;
 pub use operands::operands;
@@ -89,11 +90,11 @@ impl Program {
         }
         if bad_type(self.state)
             || self.init_parameters.len() > MAX_PARAMETERS
-            || self.init_parameters.iter().any(|(_, ty)| {
-                matches!(ty, ValueType::RecordRef(_))
-                    || *ty == ValueType::RequestId
-                    || bad_type(*ty)
-            })
+            || self
+                .init_parameters
+                .iter()
+                .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty))
+            || request_id::init_uses(self)
             || self.handlers.iter().any(|handler| {
                 handler
                     .parameters
@@ -153,6 +154,9 @@ impl Program {
             {
                 return Err("external actor handler exceeds 64 parameters".into());
             }
+            if request_id::external_uses(ext) {
+                return Err("RequestId is only supported in state or Reply handler id".into());
+            }
         }
         let mut call_edges = Vec::with_capacity(self.functions.len());
         let mut own_roots = Vec::with_capacity(self.functions.len());
@@ -187,12 +191,7 @@ impl Program {
                 return Err("managed call path exceeds 64 shadow roots".into());
             }
         }
-        if self.handlers.iter().any(|handler| {
-            handler.reply == Some(ValueType::RequestId)
-                || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
-                    *ty == ValueType::RequestId && !(handler.kind == HandlerKind::Reply && idx == 0)
-                })
-        }) {
+        if request_id::actor_uses(self) {
             return Err("RequestId is only supported in state or Reply handler id".into());
         }
         if self.handlers.len() > MAX_HANDLERS {

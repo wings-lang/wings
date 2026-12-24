@@ -435,6 +435,53 @@ fn references_have_no_scalar_encoding_and_shadow_frames_are_native_c_layout() {
 }
 
 #[test]
+fn local_request_collections_validate_and_boundary_checks_are_transitive() {
+    use wings_abi::{MapSchema, contains_request_id, validate_schemas};
+    let maps = [MapSchema {
+        key: ValueType::Int,
+        value: ValueType::RequestId,
+    }];
+    validate_schemas(&[], &[ValueType::RequestId], &maps).unwrap();
+    let maps = [MapSchema {
+        key: ValueType::Int,
+        value: ValueType::TypedListRef(0),
+    }];
+    validate_schemas(&[], &[ValueType::RequestId], &maps).unwrap();
+    let lists = [ValueType::RequestId];
+    assert!(contains_request_id(
+        ValueType::TypedListRef(0),
+        &[],
+        &lists,
+        &[]
+    ));
+    assert!(contains_request_id(
+        ValueType::MapRef(0),
+        &[],
+        &[],
+        &[MapSchema {
+            key: ValueType::Int,
+            value: ValueType::RequestId,
+        }]
+    ));
+    assert!(contains_request_id(
+        ValueType::MapRef(0),
+        &[],
+        &lists,
+        &[MapSchema {
+            key: ValueType::Int,
+            value: ValueType::TypedListRef(0),
+        }]
+    ));
+    assert!(!contains_request_id(
+        ValueType::TypedListRef(0),
+        &[],
+        &[ValueType::Int],
+        &[]
+    ));
+    assert!(!contains_request_id(ValueType::Int, &[], &lists, &maps));
+}
+
+#[test]
 fn host_target_only_accepts_the_two_supported_platforms() {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => assert_eq!(host_target().unwrap(), "aarch64-apple-darwin"),

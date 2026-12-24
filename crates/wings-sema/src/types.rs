@@ -155,10 +155,7 @@ impl Checker {
             }
             TypeKind::List(inner) => {
                 let elem = self.resolve_type_at(inner, depth + 1);
-                if elem.contains_request_id()
-                    || elem.contains_function()
-                    || matches!(elem, Type::Never)
-                {
+                if elem.contains_function() || matches!(elem, Type::Never) {
                     self.error(
                         "T002",
                         format!("type '{elem}' cannot be stored in a list"),

@@ -165,6 +165,53 @@ fn compiles_single_actor_req_optional_and_context_roundtrip() {
 }
 
 #[test]
+fn compiles_dynamic_request_handle_collections() {
+    let directory = TempArtifactDir::new();
+    let source = r#"
+    actor Handles {
+      state pending: map<int, req> = #{}
+      state issued: [req] = []
+      state total = 0
+
+      on work(value: int) -> int => value
+
+      on start {
+        let first = self.ask(work(1), timeout: 500ms, then: done(0))
+        let second = self.ask(work(2), timeout: 500ms, then: done(1))
+        pending = pending.set(0, first).set(1, second)
+        issued = [second, ..[first]]
+        for (_, handle) in pending { handle.cancel() }
+        pending = #{}
+        for handle in issued { handle.cancel() }
+        issued = []
+        if let found = pending.get(0) { found.cancel() }
+        if let found = issued[0] { found.cancel() }
+      }
+
+      on reply done(id: req, slot: int, res: Reply<int>) {
+        pending = pending.remove(slot)
+        match res {
+          Reply::Ok(value) => total += value
+          _ => ()
+        }
+      }
+
+      on read -> int => total
+    }
+    "#;
+    let analysis = check(source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let output = directory.artifact();
+    build(&analysis, &output).unwrap();
+    let manifest_json = fs::read_to_string(output.join("manifest.json")).unwrap();
+    assert!(manifest_json.contains("\"RequestId\""), "{manifest_json}");
+}
+
+#[test]
 fn rejects_system_handler_misuse_and_invalid_req_contexts() {
     for (source, expected) in [
         (

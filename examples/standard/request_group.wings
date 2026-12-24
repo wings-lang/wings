@@ -163,3 +163,19 @@ pub fn expire_group(group: RequestGroup, reply_group_id: int) -> GroupEvent {
     ..group
   })
 }
+
+pub fn empty_handles() -> map<int, req> {
+  #{}
+}
+
+pub fn track_handle(handles: map<int, req>, slot: int, handle: req) -> map<int, req> {
+  handles.set(slot, handle)
+}
+
+pub fn release_handle(handles: map<int, req>, slot: int) -> map<int, req> {
+  handles.remove(slot)
+}
+
+pub fn handle_count(handles: map<int, req>) -> int {
+  handles.len()
+}

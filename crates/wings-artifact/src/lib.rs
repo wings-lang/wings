@@ -312,7 +312,12 @@ impl Manifest {
             || bad_type(self.state)
             || self.init_parameters.iter().any(|(_, ty)| {
                 matches!(ty, ValueType::RecordRef(_))
-                    || *ty == ValueType::RequestId
+                    || wings_abi::contains_request_id(
+                        *ty,
+                        &self.records,
+                        &self.list_schemas,
+                        &self.map_schemas,
+                    )
                     || bad_type(*ty)
             })
             || self.handlers.iter().any(|handler| {
@@ -394,10 +399,21 @@ impl Manifest {
             return Err("invalid process name or handler count".into());
         }
         if self.handlers.iter().any(|handler| {
-            handler.reply == Some(ValueType::RequestId)
-                || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
-                    *ty == ValueType::RequestId && !(handler.kind == HandlerKind::Reply && idx == 0)
-                })
+            handler.reply.is_some_and(|ty| {
+                wings_abi::contains_request_id(
+                    ty,
+                    &self.records,
+                    &self.list_schemas,
+                    &self.map_schemas,
+                )
+            }) || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
+                wings_abi::contains_request_id(
+                    *ty,
+                    &self.records,
+                    &self.list_schemas,
+                    &self.map_schemas,
+                ) && !(handler.kind == HandlerKind::Reply && idx == 0)
+            })
         }) {
             return Err(
                 "RequestId is only allowed as the first parameter of Reply handlers".into(),

@@ -1,6 +1,7 @@
 import "./standard/request_group" {
   GroupLimits, GroupPhase, RequestGroup, SubmitResult, NextSlot, GroupEvent,
-  group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group
+  group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group,
+  empty_handles, track_handle, release_handle, handle_count
 }
 
 actor Worker {
@@ -13,6 +14,7 @@ actor Worker {
 pub actor RequestGroupCoordinator {
   state worker: pid<Worker>? = null
   state group: RequestGroup = new_group(group_limits(2, 4, 500ms))
+  state handles: map<int, req> = #{}
   state sum = 0
   state stale_replies = 0
   state rejected_submissions = 0
@@ -21,6 +23,7 @@ pub actor RequestGroupCoordinator {
     match begin_all(group, count) {
       SubmitResult::Admitted(next) => {
         group = next
+        handles = empty_handles()
         sum = 0
         let target = worker ?? spawn Worker()
         worker = target
@@ -28,11 +31,12 @@ pub actor RequestGroupCoordinator {
         while true {
           let NextSlot::Ready(dispatched, slot) = next_slot(group) else { break }
           group = dispatched
-          let _ = target.ask(
+          let pending = target.ask(
             compute(slot, fail_all),
             timeout: group.limits.deadline,
-            then: on_part(group.group_id, fail_all)
+            then: on_part(group.group_id, fail_all, slot)
           )
+          handles = track_handle(handles, slot, pending)
         }
         group.group_id
       }
@@ -51,7 +55,10 @@ pub actor RequestGroupCoordinator {
     }
   }
 
-  on reply on_part(id: req, gid: int, fail_all: bool, response: Reply<int>) {
+  on reply on_part(id: req, gid: int, fail_all: bool, slot: int, response: Reply<int>) {
+    if gid == group.group_id {
+      handles = release_handle(handles, slot)
+    }
     let ok = match response {
       Reply::Ok(v) => {
         if is_running(group) && gid == group.group_id {
@@ -68,11 +75,12 @@ pub actor RequestGroupCoordinator {
           while true {
             let NextSlot::Ready(dispatched, slot) = next_slot(group) else { break }
             group = dispatched
-            let _ = target.ask(
+            let pending = target.ask(
               compute(slot, fail_all),
               timeout: group.limits.deadline,
-              then: on_part(group.group_id, fail_all)
+              then: on_part(group.group_id, fail_all, slot)
             )
+            handles = track_handle(handles, slot, pending)
           }
         }
       }
@@ -82,9 +90,13 @@ pub actor RequestGroupCoordinator {
       GroupEvent::Failed(next) => {
         group = next
         worker = null
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
       }
       GroupEvent::Cancelled(next) => {
         group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
       }
       GroupEvent::Stale(next) => {
         group = next
@@ -95,7 +107,11 @@ pub actor RequestGroupCoordinator {
 
   on on_deadline(gid: int) {
     match expire_group(group, gid) {
-      GroupEvent::Failed(next) => { group = next }
+      GroupEvent::Failed(next) => {
+        group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
+      }
       _ => {}
     }
   }
@@ -104,6 +120,8 @@ pub actor RequestGroupCoordinator {
     match cancel_group(group) {
       GroupEvent::Cancelled(next) => {
         group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
         true
       }
       _ => false,
@@ -118,13 +136,15 @@ pub actor RequestGroupCoordinator {
       GroupPhase::Failed => 3,
       GroupPhase::Cancelled => 4,
     }
-    [phase, group.group_id, sum, group.succeeded, group.failed, stale_replies, rejected_submissions]
+    [phase, group.group_id, sum, group.succeeded, group.failed, stale_replies, rejected_submissions, handle_count(handles)]
   }
 }
 
 test "bounded all enforces concurrency, pending cap, second submission rejection, all-fail, cancel race and stale replies" {
   let limits = group_limits(2, 4, 500ms)
   let g0 = new_group(limits)
+  let handles = empty_handles()
+  if handle_count(handles) != 0 { return false }
 
   // Pending cap rejects over-limit submission without entering Running.
   let over = match begin_all(g0, 5) {

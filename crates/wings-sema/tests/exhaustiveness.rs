@@ -454,12 +454,10 @@ fn null_and_optional_equality_are_restricted() {
 }
 
 #[test]
-fn type_resolution_rejects_req_unit_and_never_inside_containers() {
-    assert_error(
-        "actor P { state xs: [req] = [] on ping {} }",
-        "T002",
-        "cannot be stored in a list",
-    );
+fn type_resolution_allows_req_collections_and_rejects_req_in_replies() {
+    checked("actor P { state xs: [req] = [] on ping {} }");
+    checked("actor P { state xs: [req?] = [] on ping {} }");
+    checked("actor P { state pending: map<int, req> = #{} on ping {} }");
     assert_error(
         "actor P { on reply done(id: req, res: Reply<req>) {} }",
         "T002",
@@ -471,35 +469,44 @@ fn type_resolution_rejects_req_unit_and_never_inside_containers() {
         "type '()' cannot be optional",
     );
     checked("actor P { state x: req? = null on ping {} }");
+    // Request capabilities remain local: structs and messages still reject them.
+    assert_error(
+        "actor P { struct S { xs: [req] } on ping {} }",
+        "T019",
+        "request capabilities",
+    );
+    assert_error(
+        "actor P { on take(xs: [req]) {} }",
+        "T011",
+        "not supported in message parameters",
+    );
+    assert_error(
+        "actor P { on take -> [req] { fail() } }",
+        "T011",
+        "not supported as a message reply",
+    );
 }
 
 #[test]
-fn req_values_cannot_enter_list_literals_with_or_without_a_tail() {
-    assert_error(
+fn req_values_enter_list_literals_maps_and_handlers() {
+    checked(
         r#"
         actor P {
+          state handles: map<int, req> = #{}
           on read -> int => 1
           on reply done(id: req, res: Reply<int>) {}
           on go {
-            let xs = [self.ask(read, timeout: 10ms, then: done)]
+            let handle = self.ask(read, timeout: 10ms, then: done)
+            let xs = [handle]
+            let ys = [handle, ..xs]
+            handles = handles.set(0, handle)
+            if let found = handles.get(0) { found.cancel() }
+            for (_, item) in handles { item.cancel() }
+            for item in ys { item.cancel() }
+            let _ = xs
           }
         }
         "#,
-        "T002",
-        "cannot be stored in a list",
-    );
-    assert_error(
-        r#"
-        actor P {
-          on read -> int => 1
-          on reply done(id: req, res: Reply<int>) {}
-          on go {
-            let xs = [self.ask(read, timeout: 10ms, then: done), ..[]]
-          }
-        }
-        "#,
-        "T002",
-        "cannot be stored in a list",
     );
 }
 
