@@ -420,7 +420,7 @@ fn differential_quota_sequences_match_model_in_both_reconciliation_modes() {
     let samples = sample_count(40);
     for seed in 1u64..=samples {
         let ops = generate_ops(seed, 80);
-        replay_sequence(&ops, Mode::StepDrain, seed);
-        replay_sequence(&ops, Mode::Continuous, seed);
+        shrink::check_sequence(&ops, Mode::StepDrain, seed);
+        shrink::check_sequence(&ops, Mode::Continuous, seed);
     }
 }
