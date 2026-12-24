@@ -140,8 +140,14 @@ fn remap_operation_covers_bytes_collection_and_pack_arms() {
     );
     assert_remap(Operation::Negate(1), Operation::Negate(MAP[1]));
     assert_remap(
-        Operation::Continue(vec![0, 1]),
-        Operation::Continue(vec![MAP[0], MAP[1]]),
+        Operation::Continue {
+            depth: 0,
+            values: vec![0, 1],
+        },
+        Operation::Continue {
+            depth: 0,
+            values: vec![MAP[0], MAP[1]],
+        },
     );
     assert_remap(Operation::NullRequestId, Operation::NullRequestId);
     assert_remap(

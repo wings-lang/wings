@@ -76,6 +76,7 @@ impl Lowerer<'_> {
                 lower.walk_list(
                     list,
                     element,
+                    None,
                     vec![position.clone(), item.clone()],
                     |lower, head| {
                         let offset = lower.bindings[&position];
@@ -89,7 +90,7 @@ impl Lowerer<'_> {
                             |lower| {
                                 let result = lower.coerce_value(head, optional)?;
                                 lower.bindings.insert(item.clone(), result);
-                                lower.break_loop()
+                                lower.break_loop(None)
                             },
                             |lower| lower.push(ValueType::Unit, Operation::Constant(0)),
                         )?;
@@ -111,9 +112,9 @@ impl Lowerer<'_> {
         )
     }
 
-    pub(super) fn break_loop(&mut self) -> Result<Register, String> {
-        let values = self.collect_loop_jump_values()?;
-        let reg = self.push(ValueType::Unit, Operation::Break(values))?;
+    pub(super) fn break_loop(&mut self, label: Option<&Name>) -> Result<Register, String> {
+        let (depth, values) = self.collect_loop_jump_values(label)?;
+        let reg = self.push(ValueType::Unit, Operation::Break { depth, values })?;
         self.diverging.insert(reg);
         Ok(reg)
     }
@@ -122,6 +123,7 @@ impl Lowerer<'_> {
         &mut self,
         list_reg: Register,
         elem_vty: ValueType,
+        label: Option<&Name>,
         mut carried: Vec<String>,
         mut visit: impl FnMut(&mut Self, Register) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -141,6 +143,7 @@ impl Lowerer<'_> {
         carried.sort();
 
         self.lower_loop_with(
+            label,
             &carried,
             |this| {
                 let cur = this.bindings[&cursor_key];
@@ -259,7 +262,7 @@ impl Lowerer<'_> {
             self.walk_indexed(list_reg, carried, step_item)?;
         } else {
             let in_elem_vty = self.resolve_list_elem_span(list.span)?;
-            self.walk_list(list_reg, in_elem_vty, carried, step_item)?;
+            self.walk_list(list_reg, in_elem_vty, None, carried, step_item)?;
         }
 
         let rev_reg = self
@@ -272,6 +275,7 @@ impl Lowerer<'_> {
         self.walk_list(
             rev_reg,
             out_elem_vty,
+            None,
             vec![out_key.clone()],
             |this, item| {
                 let cur_out = this.bindings[&out_key];

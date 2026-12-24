@@ -269,7 +269,7 @@ impl Checker {
             let mut scope = self.function_scopes[&symbol].clone();
             self.current_call_targets.clear();
             self.current_return_type = Some(result.clone());
-            self.loop_depth = 0;
+            self.loop_labels.clear();
             let mut instance = function
                 .name
                 .text
@@ -425,7 +425,7 @@ impl Checker {
             self.in_one_way_handler = reply.is_none();
             let expected_reply = reply.unwrap_or(Type::Unit);
             self.current_return_type = Some(expected_reply.clone());
-            self.loop_depth = 0;
+            self.loop_labels.clear();
             let actual = self.block(&handler.body, &mut scope);
             self.in_one_way_handler = false;
             self.current_return_type = None;

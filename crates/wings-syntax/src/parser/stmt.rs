@@ -101,11 +101,12 @@ impl Parser<'_, '_> {
         false
     }
 
-    fn while_statement(&mut self) -> Statement {
+    fn while_statement(&mut self, label: Option<Name>) -> Statement {
         let marker = self.bump();
         if !self.at(TokenKind::Let) {
             let condition = self.expression(0, true, false);
             return Statement::While {
+                label,
                 condition,
                 body: self.block(),
             };
@@ -116,7 +117,7 @@ impl Parser<'_, '_> {
         let stop = Block {
             statements: Vec::new(),
             tail: Some(Box::new(Expr {
-                kind: ExprKind::Break,
+                kind: ExprKind::Break(None),
                 span: marker,
             })),
             span: marker,
@@ -126,6 +127,7 @@ impl Parser<'_, '_> {
             span,
         };
         Statement::While {
+            label,
             condition: Expr {
                 kind: ExprKind::Boolean(true),
                 span: marker,
@@ -135,6 +137,66 @@ impl Parser<'_, '_> {
                 tail: Some(Box::new(branch)),
                 span,
             },
+        }
+    }
+
+    fn for_statement(&mut self, label: Option<Name>) -> Statement {
+        let marker = self.bump();
+        let start = label.as_ref().map_or(marker.start, |name| name.span.start);
+        if self.at(TokenKind::LeftParen) {
+            self.bump();
+            let key = self.name();
+            self.expect(TokenKind::Comma, "expected ',' between map loop bindings");
+            let value = self.name();
+            if self.at(TokenKind::Comma) {
+                self.bump();
+            }
+            self.expect(
+                TokenKind::RightParen,
+                "expected ')' after map loop bindings",
+            );
+            self.expect(TokenKind::In, "expected 'in' in for loop");
+            let map = self.expression(0, true, false);
+            let body = self.block();
+            let span = Span::new(start, body.span.end);
+            Statement::ForMap {
+                label,
+                key,
+                value,
+                map,
+                body,
+                span,
+            }
+        } else {
+            let binding = self.name();
+            self.expect(TokenKind::In, "expected 'in' in for loop");
+            let first = self.expression(0, true, false);
+            if self.at(TokenKind::DotDot) || self.at(TokenKind::DotDotEqual) {
+                let inclusive = self.at(TokenKind::DotDotEqual);
+                self.bump();
+                let end = self.expression(0, true, false);
+                let body = self.block();
+                let span = Span::new(start, body.span.end);
+                Statement::ForRange {
+                    label,
+                    binding,
+                    start: first,
+                    end,
+                    inclusive,
+                    body,
+                    span,
+                }
+            } else {
+                let body = self.block();
+                let span = Span::new(start, body.span.end);
+                Statement::ForList {
+                    label,
+                    binding,
+                    list: first,
+                    body,
+                    span,
+                }
+            }
         }
     }
 }
@@ -270,66 +332,28 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             let previous = self.cursor;
             self.expression_nodes = 0;
             self.expression_limit_reported = false;
-            if self.at(TokenKind::While) {
-                statements.push(self.while_statement());
+            if self.at(TokenKind::Label) {
+                let label = self.label();
+                self.expect(TokenKind::Colon, "expected ':' after loop label");
+                if self.at(TokenKind::While) {
+                    statements.push(self.while_statement(Some(label)));
+                } else if self.at(TokenKind::For) {
+                    statements.push(self.for_statement(Some(label)));
+                } else {
+                    self.error("loop labels must precede a while or for loop");
+                }
+                if self.at(TokenKind::Semicolon) {
+                    self.bump();
+                }
+                continue;
+            } else if self.at(TokenKind::While) {
+                statements.push(self.while_statement(None));
                 if self.at(TokenKind::Semicolon) {
                     self.bump();
                 }
                 continue;
             } else if self.at(TokenKind::For) {
-                let for_start = self.bump().start;
-                if self.at(TokenKind::LeftParen) {
-                    self.bump();
-                    let key = self.name();
-                    self.expect(TokenKind::Comma, "expected ',' between map loop bindings");
-                    let value = self.name();
-                    if self.at(TokenKind::Comma) {
-                        self.bump();
-                    }
-                    self.expect(
-                        TokenKind::RightParen,
-                        "expected ')' after map loop bindings",
-                    );
-                    self.expect(TokenKind::In, "expected 'in' in for loop");
-                    let map = self.expression(0, true, false);
-                    let body = self.block();
-                    let span = Span::new(for_start, body.span.end);
-                    statements.push(Statement::ForMap {
-                        key,
-                        value,
-                        map,
-                        body,
-                        span,
-                    });
-                } else {
-                    let binding = self.name();
-                    self.expect(TokenKind::In, "expected 'in' in for loop");
-                    let first = self.expression(0, true, false);
-                    if self.at(TokenKind::DotDot) || self.at(TokenKind::DotDotEqual) {
-                        let inclusive = self.at(TokenKind::DotDotEqual);
-                        self.bump();
-                        let end = self.expression(0, true, false);
-                        let body = self.block();
-                        let span = Span::new(for_start, body.span.end);
-                        statements.push(Statement::ForRange {
-                            binding,
-                            start: first,
-                            end,
-                            inclusive,
-                            body,
-                            span,
-                        });
-                    } else {
-                        let body = self.block();
-                        let span = Span::new(for_start, body.span.end);
-                        statements.push(Statement::ForList {
-                            binding,
-                            list: first,
-                            body,
-                            span,
-                        });
-                    }
-                }
+                statements.push(self.for_statement(None));
                 if self.at(TokenKind::Semicolon) {
                     self.bump();
                 }

@@ -510,10 +510,10 @@ impl Lowerer<'_> {
                 };
                 self.normal_return(reply_reg)
             }
-            ExprKind::Break => self.break_loop(),
-            ExprKind::Continue => {
-                let values = self.collect_loop_jump_values()?;
-                let reg = self.push(ValueType::Unit, Operation::Continue(values))?;
+            ExprKind::Break(label) => self.break_loop(label.as_ref()),
+            ExprKind::Continue(label) => {
+                let (depth, values) = self.collect_loop_jump_values(label.as_ref())?;
+                let reg = self.push(ValueType::Unit, Operation::Continue { depth, values })?;
                 self.diverging.insert(reg);
                 Ok(reg)
             }

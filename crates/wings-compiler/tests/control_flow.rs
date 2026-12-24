@@ -66,12 +66,27 @@ fn compiles_return_break_continue_and_let_else() {
         total
       }
 
+      fn labeled_scan(n: int) -> int {
+        var total = 0
+        'outer: for i in 0..n {
+          for j in 0..n {
+            if j == 2 { continue 'outer }
+            if i == 3 && j == 1 { break 'outer }
+            total += 1
+          }
+          total += 10
+        }
+        total
+      }
+
       on early_commit(v: int) -> bool {
         count += v
         label = "updated"
         if count > 10 { return false }
         true
       }
+
+      on labeled(n: int) -> int => labeled_scan(n)
 
       on guard_opt(xs: [int]) -> int {
         let base = maybe else { return -1 }

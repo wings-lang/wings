@@ -341,6 +341,7 @@ impl Decoder {
         lower.bindings.insert(list.clone(), empty);
         lower.bindings.insert(cursor.clone(), zero);
         lower.lower_loop_with(
+            None,
             &[cursor.clone(), list.clone(), self.error.clone()],
             |lower| {
                 lower.push(
@@ -359,7 +360,7 @@ impl Decoder {
                     valid,
                     &[],
                     |lower| lower.default_value_for(ValueType::Unit),
-                    |lower| lower.break_loop(),
+                    |lower| lower.break_loop(None),
                 )?;
                 let next = lower.prepend(item, lower.bindings[&list])?;
                 let one = lower.push(ValueType::Int, Operation::Constant(1))?;

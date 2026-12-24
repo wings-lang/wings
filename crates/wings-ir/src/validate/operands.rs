@@ -45,8 +45,8 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::EndIf(ref values)
         | Operation::Loop(ref values)
         | Operation::EndLoop(ref values)
-        | Operation::Break(ref values)
-        | Operation::Continue(ref values) => ([None, None], values.as_slice(), &[]),
+        | Operation::Break { ref values, .. }
+        | Operation::Continue { ref values, .. } => ([None, None], values.as_slice(), &[]),
         Operation::Return { state, reply } => ([Some(state), Some(reply)], &[], &[]),
         Operation::Binary(_, left, right)
         | Operation::ListCursor(_, left, right)

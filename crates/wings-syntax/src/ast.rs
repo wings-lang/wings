@@ -274,10 +274,12 @@ pub enum Statement {
         span: Span,
     },
     While {
+        label: Option<Name>,
         condition: Expr,
         body: Block,
     },
     ForRange {
+        label: Option<Name>,
         binding: Name,
         start: Expr,
         end: Expr,
@@ -286,12 +288,14 @@ pub enum Statement {
         span: Span,
     },
     ForList {
+        label: Option<Name>,
         binding: Name,
         list: Expr,
         body: Block,
         span: Span,
     },
     ForMap {
+        label: Option<Name>,
         key: Name,
         value: Name,
         map: Expr,
@@ -443,8 +447,8 @@ pub enum ExprKind {
     },
     Propagate(Box<Expr>),
     Return(Option<Box<Expr>>),
-    Break,
-    Continue,
+    Break(Option<Name>),
+    Continue(Option<Name>),
     Negate(Box<Expr>),
     Not(Box<Expr>),
     Binary {

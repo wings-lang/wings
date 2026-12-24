@@ -221,6 +221,7 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_for_map(
         &mut self,
+        label: Option<&Name>,
         key: &Name,
         value: &Name,
         map: &Expr,
@@ -241,7 +242,7 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
-        self.walk_map(map_reg, carried, |this, cur| {
+        self.walk_map(map_reg, label, carried, |this, cur| {
             let saved_key = this.bindings.get(&key.text).copied();
             let saved_val = this.bindings.get(&value.text).copied();
             if key.text != "_" && !key.text.is_empty() {
@@ -274,6 +275,7 @@ impl Lowerer<'_> {
     pub(super) fn walk_map(
         &mut self,
         map_reg: Register,
+        label: Option<&Name>,
         mut carried: Vec<String>,
         mut visit: impl FnMut(&mut Self, Register) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -286,6 +288,7 @@ impl Lowerer<'_> {
         carried.sort();
 
         self.lower_loop_with(
+            label,
             &carried,
             |this| {
                 let cur = this.bindings[&idx_key];

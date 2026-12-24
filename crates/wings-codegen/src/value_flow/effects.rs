@@ -70,7 +70,7 @@ impl Effects {
                 Operation::Negate(_) | Operation::Binary(..) if inst.ty == ValueType::Int => {
                     Self::FAIL
                 }
-                Operation::Loop(_) | Operation::EndLoop(_) | Operation::Continue(_) => {
+                Operation::Loop(_) | Operation::EndLoop(_) | Operation::Continue { .. } => {
                     Self::SUSPEND
                 }
                 operation if operation.is_effect() => Self::UNKNOWN.0,
@@ -125,8 +125,8 @@ fn borrowed_parameters(procedure: &Procedure, callees: &[u64], effects: Effects)
             | Operation::IsEmptyInts(_)
             | Operation::Loop(_)
             | Operation::While(..)
-            | Operation::Continue(_)
-            | Operation::Break(_)
+            | Operation::Continue { .. }
+            | Operation::Break { .. }
             | Operation::EndLoop(_)
             | Operation::Else(_)
             | Operation::EndIf(_) => {}

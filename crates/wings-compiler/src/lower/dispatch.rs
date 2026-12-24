@@ -80,7 +80,9 @@ fn collect_statement(statement: &Statement, out: &mut Vec<String>) {
             collect_expr(key, out);
             collect_expr(value, out);
         }
-        Statement::While { condition, body } => {
+        Statement::While {
+            condition, body, ..
+        } => {
             collect_expr(condition, out);
             collect_function_values_block(body, out);
         }
@@ -278,8 +280,8 @@ fn collect_expr(expr: &Expr, out: &mut Vec<String>) {
         | ExprKind::Name(_)
         | ExprKind::Path { .. }
         | ExprKind::Return(None)
-        | ExprKind::Break
-        | ExprKind::Continue
+        | ExprKind::Break(_)
+        | ExprKind::Continue(_)
         | ExprKind::Error => {}
     }
 }

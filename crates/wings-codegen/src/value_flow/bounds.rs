@@ -47,8 +47,8 @@ pub(crate) fn guarded_read(body: &Function, index: usize) -> bool {
             | Operation::Loop(_)
             | Operation::While(..)
             | Operation::EndLoop(_)
-            | Operation::Continue(_)
-            | Operation::Break(_)
+            | Operation::Continue { .. }
+            | Operation::Break { .. }
             | Operation::Return { .. } => return false,
             _ => {}
         }

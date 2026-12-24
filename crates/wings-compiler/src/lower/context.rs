@@ -19,6 +19,7 @@ pub(super) struct LoopContext {
     pub(super) carried_keys: Vec<String>,
     pub(super) empty_dummy: Option<Register>,
     pub(super) shadow_depth: usize,
+    pub(super) label: Option<String>,
 }
 
 pub(super) type MapTypeTable = HashMap<(SourceId, Span), (Type, Type)>;

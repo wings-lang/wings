@@ -266,8 +266,14 @@ pub enum Operation {
     Loop(Vec<Register>),
     While(Register, Vec<Register>),
     EndLoop(Vec<Register>),
-    Break(Vec<Register>),
-    Continue(Vec<Register>),
+    Break {
+        depth: usize,
+        values: Vec<Register>,
+    },
+    Continue {
+        depth: usize,
+        values: Vec<Register>,
+    },
     Return {
         state: Register,
         reply: Register,

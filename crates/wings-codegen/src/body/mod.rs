@@ -281,10 +281,13 @@ pub(super) fn try_compile_inline_body(
         {
             deferred_steps += 1;
         } else {
-            let next_header = match instruction.operation {
-                Operation::EndLoop(_) | Operation::Continue(_) => {
-                    loops.last().map_or(0, |entry| entry.2)
-                }
+            let next_header = match &instruction.operation {
+                Operation::EndLoop(_) => loops.last().map_or(0, |entry| entry.2),
+                Operation::Continue { depth, .. } => loops
+                    .len()
+                    .checked_sub(*depth + 1)
+                    .and_then(|index| loops.get(index))
+                    .map_or(0, |entry| entry.2),
                 _ => 0,
             };
             let step_charge = (deferred_steps + 1 + usize::from(tail_call) + next_header) as i64;
@@ -395,17 +398,19 @@ pub(super) fn try_compile_inline_body(
                 index += values.len();
                 continue;
             }
-            Operation::Break(ref values) => control::emit_break(
+            Operation::Break { depth, ref values } => control::emit_break(
                 &mut builder,
                 &loops,
+                depth,
                 values,
                 &registers,
                 context_ptr,
                 &mut block_terminated,
             )?,
-            Operation::Continue(ref values) => control::emit_continue(
+            Operation::Continue { depth, ref values } => control::emit_continue(
                 &mut builder,
                 &loops,
+                depth,
                 values,
                 &registers,
                 context_ptr,

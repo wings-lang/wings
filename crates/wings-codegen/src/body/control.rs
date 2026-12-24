@@ -144,12 +144,17 @@ pub(super) fn emit_while(
 pub(super) fn emit_break(
     builder: &mut FunctionBuilder<'_>,
     loops: &[LoopState],
+    depth: usize,
     values: &[usize],
     registers: &[Value],
     context_ptr: Value,
     block_terminated: &mut bool,
 ) -> Result<Value, String> {
-    let (_, after, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
+    let index = loops
+        .len()
+        .checked_sub(depth + 1)
+        .ok_or("missing validated loop")?;
+    let (_, after, _, outer_terminated) = *loops.get(index).ok_or("missing validated loop")?;
     if !outer_terminated && !*block_terminated {
         let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
         builder.ins().jump(after, &args);
@@ -161,12 +166,17 @@ pub(super) fn emit_break(
 pub(super) fn emit_continue(
     builder: &mut FunctionBuilder<'_>,
     loops: &[LoopState],
+    depth: usize,
     values: &[usize],
     registers: &[Value],
     context_ptr: Value,
     block_terminated: &mut bool,
 ) -> Result<Value, String> {
-    let (header, _, _, outer_terminated) = *loops.last().ok_or("missing validated loop")?;
+    let index = loops
+        .len()
+        .checked_sub(depth + 1)
+        .ok_or("missing validated loop")?;
+    let (header, _, _, outer_terminated) = *loops.get(index).ok_or("missing validated loop")?;
     if !outer_terminated && !*block_terminated {
         let args: Vec<Value> = values.iter().map(|&reg| registers[reg]).collect();
         builder.ins().jump(header, &args);

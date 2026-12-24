@@ -182,20 +182,38 @@ impl Builder {
                     self.emit(ValueType::Unit, Operation::Return { state: s, reply: r });
                 }
                 1 if !self.loop_stack.is_empty() => {
-                    let phi_types = self.loop_stack.last().unwrap().phi_types.clone();
+                    let depth = self.rng.range(self.loop_stack.len());
+                    let phi_types = self.loop_stack[self.loop_stack.len() - 1 - depth]
+                        .phi_types
+                        .clone();
                     let vals: Vec<Register> = phi_types
                         .iter()
                         .map(|&ty| self.pick_of_type(scope, ty))
                         .collect();
-                    self.emit(ValueType::Unit, Operation::Break(vals));
+                    self.emit(
+                        ValueType::Unit,
+                        Operation::Break {
+                            depth,
+                            values: vals,
+                        },
+                    );
                 }
                 _ if !self.loop_stack.is_empty() => {
-                    let phi_types = self.loop_stack.last().unwrap().phi_types.clone();
+                    let depth = self.rng.range(self.loop_stack.len());
+                    let phi_types = self.loop_stack[self.loop_stack.len() - 1 - depth]
+                        .phi_types
+                        .clone();
                     let vals: Vec<Register> = phi_types
                         .iter()
                         .map(|&ty| self.pick_of_type(scope, ty))
                         .collect();
-                    self.emit(ValueType::Unit, Operation::Continue(vals));
+                    self.emit(
+                        ValueType::Unit,
+                        Operation::Continue {
+                            depth,
+                            values: vals,
+                        },
+                    );
                 }
                 _ => {}
             }
@@ -424,8 +442,14 @@ fn try_remove_instruction(function: &Function, remove_idx: usize) -> Option<Func
             Operation::Loop(v) => Operation::Loop(remap_vec(v)?),
             Operation::While(c, v) => Operation::While(remap(*c)?, remap_vec(v)?),
             Operation::EndLoop(v) => Operation::EndLoop(remap_vec(v)?),
-            Operation::Break(v) => Operation::Break(remap_vec(v)?),
-            Operation::Continue(v) => Operation::Continue(remap_vec(v)?),
+            Operation::Break { depth, values } => Operation::Break {
+                depth: *depth,
+                values: remap_vec(values)?,
+            },
+            Operation::Continue { depth, values } => Operation::Continue {
+                depth: *depth,
+                values: remap_vec(values)?,
+            },
             Operation::Return { state, reply } => Operation::Return {
                 state: remap(*state)?,
                 reply: remap(*reply)?,

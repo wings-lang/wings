@@ -64,19 +64,35 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    pub(super) fn collect_loop_jump_values(&self) -> Result<Vec<Register>, String> {
+    pub(super) fn collect_loop_jump_values(
+        &self,
+        label: Option<&Name>,
+    ) -> Result<(usize, Vec<Register>), String> {
+        let depth = match label {
+            Some(name) => self
+                .loop_stack
+                .iter()
+                .rev()
+                .position(|ctx| ctx.label.as_deref() == Some(name.text.as_str()))
+                .ok_or_else(|| format!("unknown loop label '{}'", name.text))?,
+            None => 0,
+        };
         let ctx = self
             .loop_stack
-            .last()
+            .len()
+            .checked_sub(depth + 1)
+            .and_then(|index| self.loop_stack.get(index))
             .ok_or("break/continue outside loop")?;
         if let Some(dummy) = ctx.empty_dummy {
-            return Ok(vec![dummy]);
+            return Ok((depth, vec![dummy]));
         }
-        Ok(ctx
-            .carried_keys
-            .iter()
-            .map(|k| self.resolve_binding_at_depth(k, ctx.shadow_depth))
-            .collect())
+        Ok((
+            depth,
+            ctx.carried_keys
+                .iter()
+                .map(|k| self.resolve_binding_at_depth(k, ctx.shadow_depth))
+                .collect(),
+        ))
     }
 
     pub(super) fn lower_let_else(
@@ -116,6 +132,7 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_loop_with<FCond, FBody>(
         &mut self,
+        label: Option<&Name>,
         carried_keys: &[String],
         mut emit_cond: FCond,
         mut emit_body: FBody,
@@ -135,6 +152,7 @@ impl Lowerer<'_> {
                 carried_keys: Vec::new(),
                 empty_dummy: Some(header),
                 shadow_depth,
+                label: label.map(|name| name.text.clone()),
             });
             let body_res = emit_body(self);
             self.loop_stack.pop();
@@ -172,6 +190,7 @@ impl Lowerer<'_> {
             carried_keys: carried_keys.to_vec(),
             empty_dummy: None,
             shadow_depth,
+            label: label.map(|name| name.text.clone()),
         });
         let body_res = emit_body(self);
         self.loop_stack.pop();
