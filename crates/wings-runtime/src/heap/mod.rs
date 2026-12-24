@@ -35,7 +35,7 @@ pub(crate) use map_storage::{PreparedMap, StoredMap};
 use storage::OVERFLOW_FIELD_BYTES;
 use storage::{OverflowStorage, SlotExtraHandle, allocate_array};
 
-const MAX_FIELDS: usize = 8;
+const MAX_FIELDS: usize = wings_abi::MAX_RECORD_FIELDS;
 const INLINE_RECORD_FIELDS: usize = 2;
 pub(crate) const MAX_RECORDS: usize = 1024;
 const MAX_LAYOUTS: usize = 128;

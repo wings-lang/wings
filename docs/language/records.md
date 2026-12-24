@@ -6,7 +6,7 @@ order: 7
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `struct` | Top-level shared or actor-local record | Nominal typing; up to 32 schemas per actor and 8 fields per schema; supports named literals and `Struct { field: v, ..base }` functional updates |
+| `struct` | Top-level shared or actor-local record | Nominal typing; up to 32 schemas per actor and 16 fields per schema; supports named literals and `Struct { field: v, ..base }` functional updates |
 | `enum` | Algebraic data type (unit, tuple, named variants) | Nominal tagged union with exact GC root tracking; constructed via `Enum::Variant(...)` and destructured exhaustively with `match` |
 
 ## Update a record
@@ -29,7 +29,7 @@ fn coordinate(point: Point) -> int {
 }
 ```
 
-Tuples have 2 to 8 elements. Their types and order determine the tuple type. A tuple binding must match the full arity. A record binding can select fields by name and rename them with `:`. Each binding evaluates its right-hand side once.
+Tuples have 2 to 16 elements. Their types and order determine the tuple type. A tuple binding must match the full arity. A record binding can select fields by name and rename them with `:`. Each binding evaluates its right-hand side once.
 
 ## Model alternatives
 

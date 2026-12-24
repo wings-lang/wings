@@ -246,9 +246,9 @@ fn struct_positional_calls_validate_arity_and_types() {
 
 #[test]
 fn struct_declarations_enforce_field_rules() {
-    // exactly 8 fields are accepted
+    // up to 16 fields are accepted
     checked(
-        "actor P { struct A { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int } on read -> int => 0 }",
+        "actor P { struct A { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int } on read -> int => 0 }",
     );
     // duplicate struct fields
     assert_error(

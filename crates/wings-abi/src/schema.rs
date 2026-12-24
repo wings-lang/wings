@@ -1,4 +1,4 @@
-use crate::{MAX_RECORD_REPLY_NODES, ValueType, valid_name};
+use crate::{MAX_RECORD_FIELDS, MAX_RECORD_REPLY_NODES, ValueType, valid_name};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_LIST_SCHEMAS: usize = 32;
@@ -293,7 +293,10 @@ pub fn validate_schemas(
     }
     let mut names = std::collections::HashSet::new();
     for (index, record) in records.iter().enumerate() {
-        if !valid_name(&record.name) || !names.insert(&record.name) || record.fields.len() > 8 {
+        if !valid_name(&record.name)
+            || !names.insert(&record.name)
+            || record.fields.len() > MAX_RECORD_FIELDS
+        {
             return Err("invalid or duplicate record schema name or field count".into());
         }
         let allow_request_id = record.name == "$State";

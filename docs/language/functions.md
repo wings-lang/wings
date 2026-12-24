@@ -42,7 +42,7 @@ fn read(item: Boxed<int>) -> int => match item { Boxed::Value(id) => id, Boxed::
 
 Declare templates at file scope. Calls and constructors infer type arguments from their inputs and expected result type. Patterns use the matched value's type. For a variant with no payload, supply context (`let item: Boxed<int> = Boxed::Empty`) or write `Boxed::<int>::Empty`. Use `::<T>` whenever inference is ambiguous. Export with `pub fn`, `pub enum` or `pub protocol`, then use `import "./jobs" { get_id }` in the caller. A protocol requires matching field names and types on a top-level struct, which can live in the calling module.
 
-The compiler shares instances by template origin and concrete types, including across import aliases. Templates accept up to eight type parameters. Each file has a budget of 96 instances and 65,536 expanded tokens. The entire import graph allows 384 instances and 262,144 expanded tokens. Existing schema and function limits still apply. `wings-lsp` refreshes affected import graphs from unsaved buffers and preserves `::<T>` when renaming functions.
+The compiler shares instances by template origin and concrete types, including across import aliases. Templates accept up to 16 type parameters. Each file has a budget of 96 instances and 65,536 expanded tokens. The entire import graph allows 384 instances and 262,144 expanded tokens. Existing schema and function limits still apply. `wings-lsp` refreshes affected import graphs from unsaved buffers and preserves `::<T>` when renaming functions.
 
 ## Returning errors
 

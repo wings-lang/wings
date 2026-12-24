@@ -380,9 +380,9 @@ pub(super) unsafe fn import_typed_value(
             if fields.len() != count {
                 return Err(wings_abi::STATUS_INVALID_CONTROL);
             }
-            let mut root_slots = [0u64; 8];
+            let mut root_slots = [0u64; wings_abi::MAX_RECORD_FIELDS];
             let mut root_count = 0usize;
-            let mut raw_values = [RecordValue::Unit; 8];
+            let mut raw_values = [RecordValue::Unit; wings_abi::MAX_RECORD_FIELDS];
             let prev_roots = context.roots;
             let mut frame = ShadowFrame {
                 previous: prev_roots,

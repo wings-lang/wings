@@ -86,8 +86,12 @@ impl Checker {
             );
             return;
         }
-        if decl.fields.len() > 8 {
-            self.error("T019", "struct field count exceeds 8", decl.span);
+        if decl.fields.len() > MAX_RECORD_FIELDS {
+            self.error(
+                "T019",
+                format!("struct field count exceeds {MAX_RECORD_FIELDS}"),
+                decl.span,
+            );
         }
         let mut field_names = HashSet::new();
         let mut fields = Vec::new();

@@ -1,3 +1,4 @@
+use super::storage::{LARGE_OVERFLOW_COUNT, OverflowSlabKind};
 use super::*;
 use crate::aot_heap::{AotHeap, SharedAotLayouts};
 
@@ -6,6 +7,7 @@ const FLAG_HIBERNATE_NEEDED: u8 = 1 << 1;
 const FLAG_HAS_MAP: u8 = 1 << 2;
 const FLAG_OVERFLOW_SMALL: u8 = 1 << 3;
 const FLAG_OVERFLOW_FULL: u8 = 1 << 4;
+const FLAG_OVERFLOW_LARGE: u8 = 1 << 5;
 
 pub(crate) struct DormantHeap {
     words: Box<[u64]>,
@@ -65,6 +67,8 @@ impl InitHeapTemplate {
             super::storage::SMALL_OVERFLOW_BYTES as u32
         } else if (dormant.flags & FLAG_OVERFLOW_FULL) != 0 {
             super::storage::OVERFLOW_FIELD_BYTES as u32
+        } else if (dormant.flags & FLAG_OVERFLOW_LARGE) != 0 {
+            super::storage::LARGE_OVERFLOW_BYTES as u32
         } else {
             0
         };
@@ -120,7 +124,7 @@ fn pack_slots(
     overflow: Option<&[u64]>,
     account: &ResourceAccount,
 ) -> Option<(Box<[u64]>, Reservation)> {
-    let mut words = [0u64; 8 * 3 + 6];
+    let mut words = [0u64; 8 * 3 + LARGE_OVERFLOW_COUNT];
     let mut end = slots.len();
     for (header, slot) in words[..slots.len()].iter_mut().zip(slots) {
         *header = u64::from(slot.generation) | (u64::from(slot.layout) << 32);
@@ -220,6 +224,8 @@ fn restore_from_parts(
         2
     } else if (flags & FLAG_OVERFLOW_FULL) != 0 {
         6
+    } else if (flags & FLAG_OVERFLOW_LARGE) != 0 {
+        LARGE_OVERFLOW_COUNT
     } else {
         0
     };
@@ -228,6 +234,8 @@ fn restore_from_parts(
         OverflowStorage::from_small_slice(ov_words)?
     } else if (flags & FLAG_OVERFLOW_FULL) != 0 {
         OverflowStorage::from_full_slice(ov_words)?
+    } else if (flags & FLAG_OVERFLOW_LARGE) != 0 {
+        OverflowStorage::from_large_slice(ov_words)?
     } else {
         OverflowStorage::EMPTY
     };
@@ -338,8 +346,9 @@ impl RecordHeap {
         };
         let (ov_slice, ov_flag) = match self.overflow.inline_single_slice() {
             Some(None) => (None, 0),
-            Some(Some((slice, true))) => (Some(slice), FLAG_OVERFLOW_SMALL),
-            Some(Some((slice, false))) => (Some(slice), FLAG_OVERFLOW_FULL),
+            Some(Some((slice, OverflowSlabKind::Small))) => (Some(slice), FLAG_OVERFLOW_SMALL),
+            Some(Some((slice, OverflowSlabKind::Full))) => (Some(slice), FLAG_OVERFLOW_FULL),
+            Some(Some((slice, OverflowSlabKind::Large))) => (Some(slice), FLAG_OVERFLOW_LARGE),
             None => return None,
         };
         let (words, _scratch) = pack_slots(&self.slots, ov_slice, &self.account)?;
@@ -388,6 +397,8 @@ impl DormantHeap {
                 super::storage::SMALL_OVERFLOW_BYTES
             } else if (self.flags & FLAG_OVERFLOW_FULL) != 0 {
                 super::storage::OVERFLOW_FIELD_BYTES
+            } else if (self.flags & FLAG_OVERFLOW_LARGE) != 0 {
+                super::storage::LARGE_OVERFLOW_BYTES
             } else {
                 0
             };

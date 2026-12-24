@@ -83,7 +83,7 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
     let schemas: Vec<_> = (0..32)
         .map(|index| RecordSchema {
             name: format!("Record{index}"),
-            fields: (0..8)
+            fields: (0..16)
                 .map(|field| (format!("field{field}"), ValueType::Int))
                 .collect(),
         })

@@ -42,6 +42,8 @@ mod stmt;
 mod supervisor;
 mod types;
 
+pub const MAX_RECORD_FIELDS: usize = 16;
+
 pub use module::{ModuleAnalysis, ModuleDiagnostic, analyze_file, analyze_file_with};
 pub use names::{is_pascal_case, is_snake_case, is_upper_snake_case};
 pub use source_map::ProgramSources;

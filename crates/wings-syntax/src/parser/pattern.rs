@@ -136,8 +136,8 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     .expect(TokenKind::RightParen, "expected ')' after tuple pattern")
                     .end;
                 let span = Span::new(start, end);
-                if !(2..=8).contains(&elements.len()) {
-                    self.error_at("tuples require 2 to 8 elements", span);
+                if !(2..=MAX_TUPLE_ELEMENTS).contains(&elements.len()) {
+                    self.error_at("tuples require 2 to 16 elements", span);
                 }
                 MatchPattern::Tuple { elements, span }
             }

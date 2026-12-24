@@ -263,8 +263,7 @@ impl RecordHeap {
                 collection.cursor = word_index;
                 self.account.refund_bytes(reclaimed_bytes);
                 if collection.cursor >= total_words {
-                    let max_spare =
-                        usize::from(self.overflow.as_pool().is_some_and(|p| p.live_count() > 0));
+                    let max_spare = usize::from(self.overflow.pool_live_count() > 0);
                     self.overflow.compact(
                         &self.account,
                         &mut self.slots,

@@ -61,8 +61,8 @@ impl Checker {
         let mut variants = Vec::with_capacity(decl.variants.len());
         let mut variant_syms = HashMap::new();
         // Track maximum count per distinct payload field type across variants
-        // so the merged tagged record layout stays within the 8-field limit
-        // (1 tag field + up to 7 merged payload slots).
+        // so the merged tagged record layout stays within the record field limit
+        // (1 tag field + up to MAX_RECORD_FIELDS - 1 merged payload slots).
         let mut merged_type_counts: Vec<(Type, usize)> = Vec::new();
 
         for variant in &decl.variants {
@@ -80,8 +80,12 @@ impl Checker {
             let fields_schema = match &variant.fields {
                 wings_syntax::ast::EnumVariantFields::Unit => EnumVariantFieldsSchema::Unit,
                 wings_syntax::ast::EnumVariantFields::Tuple(types) => {
-                    if types.len() > 7 {
-                        self.error("T019", "enum variant field count exceeds 7", variant.span);
+                    if types.len() >= MAX_RECORD_FIELDS {
+                        self.error(
+                            "T019",
+                            format!("enum variant field count exceeds {}", MAX_RECORD_FIELDS - 1),
+                            variant.span,
+                        );
                     }
                     let mut resolved = Vec::with_capacity(types.len());
                     for ty_expr in types {
@@ -111,8 +115,12 @@ impl Checker {
                     EnumVariantFieldsSchema::Tuple(resolved)
                 }
                 wings_syntax::ast::EnumVariantFields::Named(params) => {
-                    if params.len() > 7 {
-                        self.error("T019", "enum variant field count exceeds 7", variant.span);
+                    if params.len() >= MAX_RECORD_FIELDS {
+                        self.error(
+                            "T019",
+                            format!("enum variant field count exceeds {}", MAX_RECORD_FIELDS - 1),
+                            variant.span,
+                        );
                     }
                     let mut field_names = HashSet::new();
                     let mut resolved = Vec::with_capacity(params.len());
@@ -228,10 +236,14 @@ impl Checker {
         }
 
         let total_payload_slots: usize = merged_type_counts.iter().map(|(_, c)| *c).sum();
-        if total_payload_slots > 7 {
+        if total_payload_slots >= MAX_RECORD_FIELDS {
             self.error(
                 "T019",
-                "enum merged payload slots exceed 7 (8 fields total including discriminant tag)",
+                format!(
+                    "enum merged payload slots exceed {} ({} fields total including discriminant tag)",
+                    MAX_RECORD_FIELDS - 1,
+                    MAX_RECORD_FIELDS
+                ),
                 decl.span,
             );
         }

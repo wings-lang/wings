@@ -89,24 +89,24 @@ fn layouts_are_deduplicated_even_when_the_table_is_full() {
     assert_eq!(heap.register_layout(&[FieldType::Int]).unwrap(), first);
     let before = heap.stats();
     assert!(heap.register_layout(&[FieldType::Bool]).is_err());
-    assert!(heap.register_layout(&[FieldType::Int; 9]).is_err());
+    assert!(heap.register_layout(&[FieldType::Int; 17]).is_err());
     assert_eq!(heap.stats(), before);
     assert_eq!(heap.register_layout(&[FieldType::Int]).unwrap(), first);
 }
 
 #[test]
-fn empty_and_eight_field_layouts_are_supported() {
+fn empty_and_sixteen_field_layouts_are_supported() {
     let mut heap = heap(2, 2);
     let empty = heap.register_layout(&[]).unwrap();
     let reference = heap.allocate(empty, &[]).unwrap();
     assert!(heap.get(reference, 0).is_err());
-    let full = heap.register_layout(&[FieldType::Int; 8]).unwrap();
-    let values = [RecordValue::Int(i64::MIN); 8];
+    let full = heap.register_layout(&[FieldType::Int; 16]).unwrap();
+    let values = [RecordValue::Int(i64::MIN); 16];
     let reference = heap.allocate(full, &values).unwrap();
     for (index, value) in values.iter().enumerate() {
         assert_eq!(heap.get(reference, index).unwrap(), *value);
     }
-    assert!(heap.get(reference, 8).is_err());
+    assert!(heap.get(reference, 16).is_err());
     assert!(heap.get(reference, usize::MAX).is_err());
 }
 

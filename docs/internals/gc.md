@@ -12,7 +12,7 @@ order: 6
 
 `RecordHeap` uses 32-byte slots for records, lists, byte metadata and persistent `map<K, V>` handles. A flat map holds up to eight entries. Larger maps use a HAMT with a 16-way root and 32-way branches below it. Updates copy the affected path, with one allocation per node for its reference count, header and entries or children. The last reference releases the node's charge. Maps are bounded to 1,024 entries / 64 KiB.
 
-`FreeBits` stores up to 64 bits inline. `OverflowPool` and `BufferStorage` hold extra fields and buffers. `BufferStorage::One` stores one buffer inline, and a four-slot pool reuses spare buffers. GC worklists and `ByteUndo` logs are lazy. Unique ownership permits in-place `Bytes` updates and `FormatString` appends.
+`FreeBits` stores up to 64 bits inline. Records with 3–4, 5–8 or 9–16 fields use 16 B, 48 B or 112 B overflow slabs; `OverflowPool` (growing on demand and upgrading width when needed) and `BufferStorage` hold extra fields and buffers. `BufferStorage::One` stores one buffer inline, and a four-slot pool reuses spare buffers. GC worklists and `ByteUndo` logs are lazy. Unique ownership permits in-place `Bytes` updates and `FormatString` appends.
 
 Managed heaps start at `min(capacity, 2)` slots and double up to their ceiling under three-level admission. The first incoming reference fits inline at any argument position. A second distinct position triggers a charged 64-slot table allocation. Idle detach releases unused caches and sweeps dead leaf temporaries. During hibernation, the heap checks successive halves of the unused tail before rebuilding the slot table at most once. Live and retired slots prevent further shrinking. Active GC still shrinks one step at a time.
 

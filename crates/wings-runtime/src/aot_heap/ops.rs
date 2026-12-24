@@ -261,7 +261,7 @@ unsafe fn heap_call_inner(
             return STATUS_INVALID_ROOT;
         };
         let result = if operation == wings_abi::HEAP_RECORD_NEW {
-            let mut values = [RecordValue::Unit; 8];
+            let mut values = [RecordValue::Unit; wings_abi::MAX_RECORD_FIELDS];
             for (index, value) in values[..named.count].iter_mut().enumerate() {
                 let encoded = unsafe { *arguments.add(index + 1) } as i64;
                 let ty = named.types[index];
