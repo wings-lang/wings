@@ -51,6 +51,7 @@ fn helper() -> Procedure {
             state: 3,
             reply: 3,
         },
+        source_line: None,
     }
 }
 
@@ -383,6 +384,7 @@ fn evaluates_constant_calls_returning_floats_strings_bytes_and_branches() {
             state: 2,
             reply: 2,
         },
+        source_line: None,
     };
     let greet = Procedure {
         name: "greet".into(),
@@ -397,6 +399,7 @@ fn evaluates_constant_calls_returning_floats_strings_bytes_and_branches() {
             state: 2,
             reply: 2,
         },
+        source_line: None,
     };
     let hex = Procedure {
         name: "hex".into(),
@@ -416,6 +419,7 @@ fn evaluates_constant_calls_returning_floats_strings_bytes_and_branches() {
             state: 1,
             reply: 1,
         },
+        source_line: None,
     };
     let choose = Procedure {
         name: "choose".into(),
@@ -433,6 +437,7 @@ fn evaluates_constant_calls_returning_floats_strings_bytes_and_branches() {
             state: 5,
             reply: 5,
         },
+        source_line: None,
     };
     let slice = Procedure {
         name: "slice".into(),
@@ -452,6 +457,7 @@ fn evaluates_constant_calls_returning_floats_strings_bytes_and_branches() {
             state: 3,
             reply: 3,
         },
+        source_line: None,
     };
     let mut caller = Function {
         instructions: vec![

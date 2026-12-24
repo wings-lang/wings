@@ -191,7 +191,7 @@ fn is_direct_scalar_op(operation: &Operation) -> bool {
 /// (`DirectScalarEntry`).
 ///
 /// Compared to `wings_scalar_handler_N`, this entry:
-/// - avoids `ScalarContext` construction (112 bytes),
+/// - avoids `ScalarContext` construction,
 /// - performs a single `atomic_load` on `cancellation` (no `yield_request`),
 /// - maintains a single `budget` value instead of `remaining_steps` +
 ///   `slice_remaining` with exact per-branch step accounting, and

@@ -18,7 +18,7 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_runtime::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 8 and bundle format 9. For example, build and serve the session example:
+The input can be a `.wings` source file, `wings.json`, or a project directory. Package builds require the declared entry and use its `start` actor. Use `--frozen` with [vendored packages](../language/modules.md). An explicitly selected, trusted static runtime can pass its own asynchronous drivers to `wings_runtime::execute`; set `WINGS_RUNTIME_LIB` to its archive for `build-exe`. Package downloads never compile native code. Rebuild existing artifacts for manifest format 9 and bundle format 10. For example, build and serve the session example:
 
 ```sh
 target/release/wings build-exe examples/session-service.wings --listen http -o target/session-server

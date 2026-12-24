@@ -622,6 +622,7 @@ fn uses_heap_detects_reference_use_across_all_program_parts() {
             state: 0,
             reply: 1,
         },
+        source_line: None,
     });
     assert!(program.uses_heap());
 }

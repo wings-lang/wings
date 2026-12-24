@@ -12,7 +12,7 @@ order: 3
 
 [启动本地 HTTP 服务](../getting-started/http.md)
 
-`serve` 的 JSON 参数列表遵循 handler 的源码签名。每个 `struct` 参数接收一个 JSON 对象，并按声明中的字段名解码；不接受把结构体字段直接平铺到参数列表。清单格式从 2 升级到 3 后需要重新构建原生产物。
+`serve` 的 JSON 参数列表遵循 handler 的源码签名。每个 `struct` 参数接收一个 JSON 对象，并按声明中的字段名解码；不接受把结构体字段直接平铺到参数列表。清单格式变更后需要重新构建原生产物。
 
 直接 HTTP 服务会校验 `Host`：只接受该连接所在 socket 的本机 IP/端口（另允许 `localhost`）；若请求携带 `Origin`，必须与 `Host` 同源；POST RPC 必须使用 `application/json`（允许 `charset=utf-8` 等参数）。这些检查用于降低浏览器跨站请求与 DNS rebinding 风险，但不等于身份认证：监听地址应位于可信网络边界，或由带认证的反向代理承接访问；代理需保留或改写为直接监听器接受的 `Host`。
 
@@ -20,7 +20,7 @@ order: 3
 
 通过 `--http-route lookup:Actor:handler,other` 启用 `POST /lookup/<整数>/<handler>`。例如，[Wings Rooms](../examples/rooms.md) 使用 `rooms:Room:join,leave,members`。向 `/rooms/42/join` 提交 `[7]` 时，入口 Actor 先执行 `rooms(42)`，查到的 `Room` 再执行 `join(7)`。客户端直接收到第二次调用的回复。入口的其他方法仍使用原路径。
 
-应用包路由使用应用入口文件公开的名字。启动 Actor 自动导出。要公开其他 Actor，需在入口文件用 `pub` 声明，或用 `pub import "./room" { Room }` 转导出。若写成 `Room as ChatRoom`，路由中就用 `ChatRoom`。普通导入不开放路由。查询方法必须返回目标 Actor 对应的 `pid<T>` 或 `pid<T>?`，类型不匹配时服务会在监听前报错。应用包格式已升级至 8，旧应用包和独立可执行文件需重新构建。
+应用包路由使用应用入口文件公开的名字。启动 Actor 自动导出。要公开其他 Actor，需在入口文件用 `pub` 声明，或用 `pub import "./room" { Room }` 转导出。若写成 `Room as ChatRoom`，路由中就用 `ChatRoom`。普通导入不开放路由。查询方法必须返回目标 Actor 对应的 `pid<T>` 或 `pid<T>?`，类型不匹配时服务会在监听前报错。应用包格式已升级至 10，旧应用包和独立可执行文件需重新构建。
 
 在应用 `wings.json` 声明 `"http_route": "rooms:Room:join,leave,members"` 后，构建时将查找方法和处理器索引编进应用包。使用 `--http` 时默认启用该表，`--http-route` 只能缩小范围。路由表不会开启监听、认证调用方或隐藏其他入口方法。两种形式都能使用 `--route-messages`。
 

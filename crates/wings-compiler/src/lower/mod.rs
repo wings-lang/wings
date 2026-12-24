@@ -215,13 +215,15 @@ fn lower_actor(
             &mut map_schemas,
             &mut opt_schemas,
         )?;
+        let function_source = analysis
+            .sources
+            .functions
+            .get(index)
+            .copied()
+            .unwrap_or(analysis.sources.actors[actor_idx]);
+        let source_line = analysis.line_number(function_source, function.span.start);
         let mut lowerer = Lowerer {
-            source: analysis
-                .sources
-                .functions
-                .get(index)
-                .copied()
-                .unwrap_or(analysis.sources.actors[actor_idx]),
+            source: function_source,
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
@@ -280,6 +282,7 @@ fn lower_actor(
                 state,
                 reply,
             },
+            source_line,
         });
     }
 

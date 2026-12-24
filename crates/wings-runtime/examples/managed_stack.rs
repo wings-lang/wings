@@ -59,6 +59,7 @@ fn main() {
                         state: 71,
                         reply: 91,
                     },
+                    fault_stack: wings_abi::FaultStack::default(),
                 };
                 let status =
                     unsafe { wings_abi::call_scalar_entry(handler, 0, &[2], &mut context) };

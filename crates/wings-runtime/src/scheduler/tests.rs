@@ -76,6 +76,7 @@ pub(super) fn module() -> ScalarModule {
         uses_heap: true,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     ScalarModule {
         inner: Arc::new(ModuleData {

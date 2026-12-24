@@ -357,6 +357,7 @@ fn test_module(name: &str) -> ScalarModule {
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     manifest.validate().unwrap();
     ScalarModule {
@@ -486,6 +487,7 @@ fn io_module() -> ScalarModule {
         uses_heap: true,
         capabilities: vec![("test.hold".into(), true)],
         supervisor: None,
+        functions: Vec::new(),
     };
     manifest.validate().unwrap();
     unsafe extern "C" fn cancel_arg(

@@ -28,6 +28,7 @@ pub(super) enum BodyKind {
 pub(super) struct BodyContext<'a> {
     pub(super) procedures: &'a [FuncId],
     pub(super) literal_pool: &'a mut std::collections::HashMap<Vec<u8>, crate::llvm::DataId>,
+    pub(super) fault_frame: u32,
 }
 
 pub(super) fn compile_body(
@@ -56,7 +57,9 @@ pub(super) fn try_compile_inline_body(
     let BodyContext {
         procedures,
         literal_pool,
+        fault_frame,
     } = ctx;
+    let fault_frame = *fault_frame;
     let PreparedBody {
         function,
         analysis,
@@ -83,6 +86,7 @@ pub(super) fn try_compile_inline_body(
     builder.switch_to_block(entry);
     let mut parameters = builder.block_params(entry).to_vec();
     let context_ptr = builder.context_parameter(pointer_type);
+    frame::emit_fault_push(&mut builder, pointer_type, context_ptr, fault_frame);
     let visible_parameters = match kind {
         BodyKind::Procedure { arity, .. } => arity,
         _ => 5,

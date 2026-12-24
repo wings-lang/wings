@@ -2,7 +2,9 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use corosensei::{Coroutine, CoroutineResult, Yielder};
-use wings_abi::{STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput};
+use wings_abi::{
+    FaultStack, STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput,
+};
 
 use crate::aot_heap::AotHeap;
 use crate::message_values::{BytePayload, CompletionContext, ListPayload, MessageArguments};
@@ -30,6 +32,7 @@ type InvocationResult = (
     ScalarOutput,
     Option<Box<AotHeap>>,
     Checkpoint,
+    FaultStack,
     Option<ListReply>,
     Option<BufferReply>,
     Option<crate::RecordReply>,
@@ -41,6 +44,7 @@ mod abi;
 mod callbacks;
 mod direct;
 mod fibers;
+mod initialize;
 mod prepared;
 mod task;
 #[cfg(test)]
@@ -184,6 +188,8 @@ pub struct ExecutionSnapshot {
     pub max_steps: u64,
     pub remaining_steps: u64,
     pub heap: Option<HeapStats>,
+    /// Managed call frames captured at completion or fault (innermost ring).
+    pub fault_stack: FaultStack,
 }
 
 impl ExecutionSnapshot {
@@ -202,7 +208,7 @@ pub(crate) fn default_stack_pool() -> Result<StackPool, String> {
     })
 }
 
-pub(crate) use abi::{initialize_direct_with_args, initialize_with_args};
+pub(crate) use initialize::{initialize_direct_with_args, initialize_with_args};
 
 pub(crate) fn run_supervisor_start_direct(
     process: &mut ScalarProcess,
@@ -242,6 +248,7 @@ pub(crate) fn run_supervisor_start_direct(
         heap_empty_list: 0,
         effect_call: Some(effect_call),
         output: ScalarOutput::default(),
+        fault_stack: wings_abi::FaultStack::default(),
     };
     unsafe { AotHeap::sync_to_context_ptr(&mut context) };
     let status = unsafe { wings_abi::call_scalar_entry(entry, process.state, &[], &mut context) };
@@ -491,6 +498,7 @@ impl Invocation {
             max_steps,
             remaining_steps: max_steps,
             heap: process.heap_stats(),
+            fault_stack: FaultStack::default(),
         };
         let stack = pool.acquire()?;
         let owned_arguments = InvocationArgs::from_slice(arguments, inline_small)?;

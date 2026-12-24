@@ -420,6 +420,8 @@ impl Program {
 #[derive(Clone, Debug)]
 pub struct Procedure {
     pub name: String,
+    /// 1-based source line of the function declaration, when compiled from source.
+    pub source_line: Option<u32>,
     pub parameters: Vec<(String, ValueType)>,
     pub result: ValueType,
     pub function: Function,

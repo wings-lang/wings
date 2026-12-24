@@ -137,6 +137,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     child_manifest.validate().unwrap();
     let child_mod = ScalarModule {
@@ -179,6 +180,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     parent_manifest.validate().unwrap();
     let parent_mod = ScalarModule {
@@ -267,6 +269,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         heap_empty_list: 0,
         effect_call: None,
         output: ScalarOutput::default(),
+        fault_stack: wings_abi::FaultStack::default(),
     };
 
     let mut empty_ref = 0u64;
@@ -332,6 +335,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         crate::aot_heap::AotHeap::new_with_shared_layouts(&account, 64, &layouts).unwrap();
     let mut recv_ctx = ScalarContext {
         heap_data: std::ptr::from_mut(&mut *recv_heap).cast(),
+        fault_stack: wings_abi::FaultStack::default(),
         ..ctx
     };
     unsafe {

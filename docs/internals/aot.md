@@ -14,6 +14,8 @@ A Rust proc-macro cannot inspect or bound arbitrary loops, native stack growth, 
 
 The compiler prepares each actor once, including bounded leaf inlining, constant folding, record analysis and GC root plans. Scalar leaves with inexpensive constants can exceed the usual 32-instruction limit, up to 64 instructions. The inliner checks the entire resulting caller against a 1,024-instruction cap and preserves the call-chain root budget. LLVM does not inline managed functions independently. Each frame-feedback pass builds a fresh module and measures final stack frames after prologue and epilogue insertion. Only the converged object is written, directly from the emitter's buffer.
 
+Each managed handler, initializer and non-inlined procedure pushes its manifest frame id on entry and pops it on normal return or tail call. Fault exits leave the ring buffer in `ScalarContext::fault_stack`; the runtime maps frame ids through the manifest to produce the innermost-first fault `call_stack`. Inlined leaf calls share the enclosing frame.
+
 Conditional branches with exactly one cold successor carry LLVM branch weights. In bodies without shadow roots, a loop header with 1–15 pure scalar condition instructions can charge its steps on entry and at each backedge, including `continue`. This removes a redundant poll while preserving the backedge check, the total step charge and the order of arithmetic faults.
 
 ## Value flow across calls and branches

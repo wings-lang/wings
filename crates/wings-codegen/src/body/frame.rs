@@ -15,6 +15,53 @@ pub(super) fn scalar_params(kind: BodyKind, parameters: &[Value]) -> ScalarParam
     }
 }
 
+/// Pushes the current managed frame id onto `ScalarContext::fault_stack`.
+/// The stack is a ring buffer indexed by depth, so deep recursion retains the
+/// innermost frames without bounds branches.
+pub(super) fn emit_fault_push(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context_ptr: Value,
+    frame: u32,
+) {
+    let stack_offset = std::mem::offset_of!(ScalarContext, fault_stack) as i32;
+    let depth_offset = stack_offset + std::mem::offset_of!(wings_abi::FaultStack, depth) as i32;
+    let frames_offset = stack_offset + std::mem::offset_of!(wings_abi::FaultStack, frames) as i32;
+    let depth = builder
+        .ins()
+        .load(types::I32, MemFlags::new(), context_ptr, depth_offset);
+    let next = builder.ins().iadd_imm(depth, 1);
+    builder
+        .ins()
+        .store(MemFlags::new(), next, context_ptr, depth_offset);
+    let mask = builder
+        .ins()
+        .iconst(types::I32, (wings_abi::MAX_FAULT_FRAMES - 1) as i64);
+    let slot = builder.ins().band(depth, mask);
+    let offset = builder.ins().uextend(pointer_type, slot);
+    let offset = builder.ins().ishl_imm(offset, 2);
+    let base = builder
+        .ins()
+        .iadd_imm(context_ptr, i64::from(frames_offset));
+    let address = builder.ins().iadd(base, offset);
+    let value = builder.ins().iconst(types::I32, i64::from(frame));
+    builder.ins().store(MemFlags::new(), value, address, 0);
+}
+
+/// Pops one successful managed frame. Error exits intentionally keep their
+/// frames so the runtime can report the faulting call chain.
+pub(super) fn emit_fault_pop(builder: &mut FunctionBuilder<'_>, context_ptr: Value) {
+    let depth_offset = std::mem::offset_of!(ScalarContext, fault_stack) as i32
+        + std::mem::offset_of!(wings_abi::FaultStack, depth) as i32;
+    let depth = builder
+        .ins()
+        .load(types::I32, MemFlags::new(), context_ptr, depth_offset);
+    let previous = builder.ins().iadd_imm(depth, -1);
+    builder
+        .ins()
+        .store(MemFlags::new(), previous, context_ptr, depth_offset);
+}
+
 pub(super) fn emit_inline_stack_probe(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
@@ -293,6 +340,7 @@ pub(super) fn emit_epilogue(
             if !block_terminated {
                 flush_budget(&mut builder, context_ptr, budget);
                 unlink_shadow_roots(&mut builder, roots);
+                emit_fault_pop(&mut builder, context_ptr);
                 let ok = builder.ins().iconst(types::I32, 0);
                 builder.ins().return_(&[ok, registers[function.reply]]);
             }

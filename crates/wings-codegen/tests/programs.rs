@@ -134,6 +134,7 @@ fn leaf_adder() -> Procedure {
             state: 0,
             reply: 3,
         },
+        source_line: None,
     }
 }
 
@@ -164,6 +165,7 @@ fn even_odd_procedures() -> Vec<Procedure> {
             state: 0,
             reply: 10,
         },
+        source_line: None,
     };
     vec![make("even", 1, 1), make("odd", 0, 0)]
 }

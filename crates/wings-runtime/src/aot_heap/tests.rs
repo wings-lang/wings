@@ -66,6 +66,7 @@ fn context(heap: &mut AotHeap, flag: &std::sync::atomic::AtomicU32) -> ScalarCon
         heap_empty_list: 0,
         effect_call: None,
         output: wings_abi::ScalarOutput::default(),
+        fault_stack: wings_abi::FaultStack::default(),
     }
 }
 

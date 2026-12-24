@@ -144,6 +144,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {
@@ -262,6 +263,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {
@@ -387,6 +389,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
                 uses_heap: false,
                 capabilities: vec![],
                 supervisor: None,
+                functions: Vec::new(),
             },
             initializer: entry,
             entries: Box::new([]),

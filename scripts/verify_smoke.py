@@ -588,6 +588,37 @@ actor Main {
         raise ValueError(denied.stderr)
 
 
+def verify_fault_call_stack(compiler, runtime, parent):
+    source = parent / "fault-call-stack.wings"
+    source.write_text(
+        "actor FaultCallStack {\n"
+        "  fn inner(d: int) -> int {\n"
+        "    var x = d\n"
+        "    while x < 0 { x += 1 }\n"
+        "    1 / x\n"
+        "  }\n"
+        "  fn middle(d: int) -> int {\n"
+        "    let value = inner(d)\n"
+        "    value + 1\n"
+        "  }\n"
+        "  pub on boom(d: int) -> int => middle(d)\n"
+        "}\n"
+    )
+    artifact = parent / "fault-call-stack"
+    aot.command([compiler, "build", source, "-o", artifact])
+    with verify_http.serve(runtime, artifact, 8, rpc="boom") as address, \
+            closing(HTTPConnection(address, timeout=3)) as client:
+        verify_http.post(client, "/boom", [0], 500)
+        faults = verify_http.get(client, "/faults")
+        if not faults:
+            raise ValueError("fault report was not recorded")
+        fault = faults[0]
+        frames = [(frame["function"], frame.get("source_line")) for frame in fault.get("call_stack", [])]
+        expected = [("inner", 2), ("middle", 7), ("boom", 11)]
+        if fault.get("handler") != "boom" or fault.get("source_line") != 11 or frames != expected:
+            raise ValueError(f"unexpected fault call stack: {fault}")
+
+
 def verify_standard(compiler, runtime, parent):
     examples = aot.ROOT / "examples"
     aot.command([compiler, "check", examples / "standard"])
@@ -926,6 +957,7 @@ def main():
             raise ValueError(f"counter smoke replies differ: {result.stdout}")
         verify_scalar_gc(compiler, runtime, parent)
         verify_value_flow(compiler, runtime, parent)
+        verify_fault_call_stack(compiler, runtime, parent)
         verify_standard(compiler, runtime, parent)
         verify_list_cursor(compiler, runtime, parent)
         verify_packed_values(compiler, runtime, parent)

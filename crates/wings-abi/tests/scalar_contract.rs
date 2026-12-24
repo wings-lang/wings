@@ -255,7 +255,12 @@ fn control_context_layout_matches_the_native_codegen_contract() {
     assert_eq!(offset_of!(ScalarContext, heap_empty_list), 104);
     assert_eq!(offset_of!(ScalarContext, effect_call), 112);
     assert_eq!(offset_of!(ScalarContext, output), 120);
-    assert_eq!(size_of::<ScalarContext>(), 136);
+    assert_eq!(offset_of!(ScalarContext, fault_stack), 136);
+    assert_eq!(offset_of!(wings_abi::FaultStack, depth), 0);
+    assert_eq!(offset_of!(wings_abi::FaultStack, frames), 4);
+    assert_eq!(size_of::<wings_abi::FaultStack>(), 132);
+    assert_eq!(align_of::<wings_abi::FaultStack>(), 4);
+    assert_eq!(size_of::<ScalarContext>(), 272);
     assert_eq!(align_of::<ScalarContext>(), 8);
     assert_eq!(size_of::<AtomicU32>(), 4);
     assert_eq!(wings_abi::CONTROL_CANCELLED, 1);
@@ -264,6 +269,24 @@ fn control_context_layout_matches_the_native_codegen_contract() {
     assert_eq!(offset_of!(wings_abi::DirectScalarIo, budget), 16);
     assert_eq!(offset_of!(wings_abi::DirectScalarIo, args_ptr), 24);
     assert_eq!(size_of::<wings_abi::DirectScalarIo>(), 32);
+}
+
+#[test]
+fn fault_stack_returns_the_most_recent_ring_frames_innermost_first() {
+    use wings_abi::{FaultStack, MAX_FAULT_FRAMES};
+    let mut stack = FaultStack::default();
+    assert_eq!(stack.frames().collect::<Vec<_>>(), Vec::<u32>::new());
+    for id in 0..(MAX_FAULT_FRAMES as u32 + 3) {
+        let slot = stack.depth as usize & (MAX_FAULT_FRAMES - 1);
+        stack.frames[slot] = id;
+        stack.depth += 1;
+    }
+    let frames: Vec<_> = stack.frames().collect();
+    assert_eq!(frames.len(), MAX_FAULT_FRAMES);
+    assert_eq!(frames[0], MAX_FAULT_FRAMES as u32 + 2);
+    assert_eq!(frames[MAX_FAULT_FRAMES - 1], 3);
+    stack.clear();
+    assert_eq!(stack.frames().count(), 0);
 }
 
 #[test]
@@ -296,7 +319,7 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 49);
+    assert_eq!(SCALAR_ABI_VERSION, 50);
     assert_eq!(wings_abi::HEAP_STDLIB_BASE, 0x100);
     assert_eq!(wings_abi::HEAP_INT_SLICE_AT, 63);
     assert_eq!(wings_abi::HEAP_SLOT_UNIQUE_OFFSET, 31);

@@ -55,6 +55,15 @@ fn handlers_record_their_declaration_source_line() {
     assert_eq!(handler(&program, "second").source_line, Some(4));
 }
 
+#[test]
+fn procedures_record_their_declaration_source_line() {
+    let program = lower_ok(
+        "actor P {\n  fn double(v: int) -> int { v * 2 }\n  fn quad(v: int) -> int => double(double(v))\n  on go -> int { quad(2) }\n}\n",
+    );
+    assert_eq!(procedure(&program, "double").source_line, Some(2));
+    assert_eq!(procedure(&program, "quad").source_line, Some(3));
+}
+
 mod actors;
 mod control_flow;
 mod expressions;

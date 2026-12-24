@@ -85,6 +85,7 @@ pub(super) fn emit_tail_call(
 ) {
     flush_budget(builder, context_ptr, budget);
     super::frame::unlink_shadow_roots(builder, roots);
+    super::frame::emit_fault_pop(builder, context_ptr);
     let args: Vec<Value> = arguments
         .iter()
         .map(|&register| registers[register])

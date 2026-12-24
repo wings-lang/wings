@@ -33,7 +33,7 @@ Each histogram in `latencies` contains `count`, `sum_ns`, the exact `max_ns`, an
 
 `schedule_delay` only measures the wait of the message that woke the actor. Timing every message or stamping sampled slots reduced throughput by 5 to 9% in the closed-loop probe. Rows in `handlers` report `samples`, `sum_ns` and `max_ns` per actor and handler. Each worker keeps append-only atomic rows, so snapshots do not take a recording lock. The sampled mean is `sum_ns / samples` when `samples` is nonzero. `SchedulerConfig::lock_statistics_sample_stride` allows power-of-two sampling to skip clock reads on unsampled lock acquisitions.
 
-Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_faults()`). Each report includes `source_line`, the 1-based declaration line of the failing handler recorded in the module manifest, when compiled from source. To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md).
+Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_faults()`). Each report includes `source_line`, the 1-based declaration line of the failing handler recorded in the module manifest, when compiled from source, and `call_stack`, the active managed call frames from innermost to outermost with each function's name and declaration line. The runtime retains the 32 most recent frames in a ring, so deep recursion keeps the innermost frames; inlined leaf calls are attributed to the enclosing frame. To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md).
 
 ## Prometheus
 

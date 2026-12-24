@@ -210,6 +210,7 @@ fn invalid_reply_stale_state_and_managed_failures_never_replace_committed_root()
             heap_call: Some(crate::aot_heap::heap_call),
             heap_data: std::ptr::from_mut(&mut **heap).cast(),
             output: ScalarOutput::default(),
+            fault_stack: wings_abi::FaultStack::default(),
         };
         let arguments = [0u64, committed as u64, 0];
         let mut ignored = 0;
@@ -353,6 +354,7 @@ fn named_state_rejects_nominal_mismatch_and_failed_candidates_without_losing_old
             heap_call: Some(crate::aot_heap::heap_call),
             heap_data: std::ptr::from_mut(&mut **heap).cast(),
             output: ScalarOutput::default(),
+            fault_stack: wings_abi::FaultStack::default(),
         };
         let arguments = [0u64, committed as u64, 0];
         let mut value = 0;

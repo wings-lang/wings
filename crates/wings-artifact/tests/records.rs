@@ -72,6 +72,7 @@ fn manifest() -> Manifest {
         uses_heap: true,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     }
 }
 

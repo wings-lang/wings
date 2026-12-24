@@ -58,6 +58,7 @@ impl DirectBatchContext {
                 heap_empty_list: 0,
                 effect_call: None,
                 output: ScalarOutput::default(),
+                fault_stack: wings_abi::FaultStack::default(),
             },
             initialized: false,
         }

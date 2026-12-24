@@ -76,6 +76,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
         uses_heap: true,
         capabilities: vec![("clock.now_ms".into(), false)],
         supervisor: None,
+        functions: Vec::new(),
     };
     let module = ScalarModule {
         inner: Arc::new(ModuleData {

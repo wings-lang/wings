@@ -4,10 +4,12 @@ order: 8
 
 # Managed C ABI
 
-- Generated native handlers receive a fixed-layout `*mut ScalarContext` containing a unified atomic safepoint control word (`CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`), remaining total steps, remaining time-slice steps, native stack limit pointer, active shrink-wrapped `ShadowFrame` list head, slow-path callbacks, heap callbacks, and async effect hooks.
+- Generated native handlers receive a fixed-layout `*mut ScalarContext` containing a unified atomic safepoint control word (`CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`), remaining total steps, remaining time-slice steps, native stack limit pointer, active shrink-wrapped `ShadowFrame` list head, slow-path callbacks, heap callbacks, async effect hooks, and the managed fault-frame ring.
 - Arithmetic overflow, division by zero, out-of-bounds slicing, step/stack exhaustion, and cancellation propagate strictly via status codes—**panicking or unwinding across the C ABI is strictly forbidden**.
 
 ## Artifact compatibility
+
+Managed ABI `50` appends `FaultStack` (`depth` plus 32 frame ids) to `ScalarContext`. Manifests list non-inlined functions with declaration lines; `FaultReport.call_stack` maps retained frame ids to names and lines. Rebuild applications and their runtime together.
 
 Managed ABI `48` adds `HEAP_JSON_SCALAR` (68). Argument and output point to the same three 64-bit words: conversion opcode (`as_int`, `as_float` or `as_bool`), document reference and key reference (zero for a direct conversion). On success the first two words hold flags and scalar bits. Flags distinguish a missing key (0), a present value of the wrong type (1) and a converted value (3). Rebuild applications and their runtime together.
 

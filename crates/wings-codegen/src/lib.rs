@@ -230,10 +230,10 @@ fn compile_actor_into_module(
         None => DIRECT_META_SYMBOL.to_string(),
     };
     let mut procedures = Vec::with_capacity(actor.procedures.len());
-    for (index, (arity, _)) in actor.procedures.iter().enumerate() {
+    for (index, procedure) in actor.procedures.iter().enumerate() {
         let mut proc_sig = module.make_signature();
         proc_sig.managed_context = true;
-        proc_sig.params = vec![AbiParam::new(types::I64); *arity];
+        proc_sig.params = vec![AbiParam::new(types::I64); procedure.arity];
         proc_sig.returns = vec![AbiParam::new(types::I32), AbiParam::new(types::I64)];
         let func_id = module
             .declare_function(&proc_symbol(index), Linkage::Local, &proc_sig)
@@ -241,13 +241,14 @@ fn compile_actor_into_module(
         procedures.push(func_id);
     }
     let mut procedure_frames = Vec::with_capacity(procedures.len());
-    for (index, (arity, procedure)) in actor.procedures.iter().enumerate() {
+    for (index, procedure) in actor.procedures.iter().enumerate() {
         let (_, entry_frame) = compile_procedure(
             module,
             &proc_symbol(index),
-            procedure,
+            &procedure.body,
             index,
-            *arity,
+            procedure.arity,
+            actor.handlers.len() as u32 + 1 + index as u32,
             max_frame_bytes,
             procedures[index],
             &procedures,
@@ -257,7 +258,7 @@ fn compile_actor_into_module(
     }
     let mut procedure_summaries = vec![DirectSummary::default(); procedures.len()];
     for &index in &actor.callee_order {
-        let procedure = &actor.procedures[index].1;
+        let procedure = &actor.procedures[index].body;
         procedure_summaries[index] = summarize_direct_function(
             &procedure.function,
             procedure_frames[index],
@@ -269,6 +270,7 @@ fn compile_actor_into_module(
         module,
         &init_symbol,
         &actor.initializer,
+        actor.handlers.len() as u32,
         max_frame_bytes,
         inline_frame_bytes,
         Linkage::Export,
@@ -286,6 +288,7 @@ fn compile_actor_into_module(
             module,
             &h_sym,
             handler,
+            index as u32,
             max_frame_bytes,
             inline_frame_bytes,
             Linkage::Export,
@@ -348,6 +351,7 @@ fn compile_procedure(
     function: &PreparedBody,
     proc_index: usize,
     arity: usize,
+    fault_frame: u32,
     max_frame_bytes: u32,
     declared_id: FuncId,
     procedures: &[FuncId],
@@ -365,6 +369,7 @@ fn compile_procedure(
         &mut body::BodyContext {
             procedures,
             literal_pool,
+            fault_frame,
         },
     )?;
     let mut context = module.make_context();
@@ -447,6 +452,7 @@ fn compile_function(
     module: &mut ObjectModule,
     name: &str,
     prepared: &PreparedBody,
+    fault_frame: u32,
     max_frame_bytes: u32,
     inline_frame_bytes: u32,
     linkage: Linkage,
@@ -458,6 +464,7 @@ fn compile_function(
     let mut body_ctx = body::BodyContext {
         procedures,
         literal_pool,
+        fault_frame,
     };
     if is_leaf_handler
         && max_frame_bytes >= inline_frame_bytes

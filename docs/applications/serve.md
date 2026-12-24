@@ -12,7 +12,7 @@ Only entry handlers declared with `pub on` can be exposed over external RPC (`--
 
 [Start a local HTTP service](../getting-started/http.md)
 
-For `serve`, the JSON argument list follows the handler's source signature. A `struct` parameter consumes one JSON object, decoded by the field names in its declared schema; arbitrary flattened lists of struct fields are not accepted. Rebuild native artifacts when upgrading from manifest format 2 to 3.
+For `serve`, the JSON argument list follows the handler's source signature. A `struct` parameter consumes one JSON object, decoded by the field names in its declared schema; arbitrary flattened lists of struct fields are not accepted. Rebuild native artifacts when the manifest format changes.
 
 Direct HTTP serving validates `Host` against the accepted socket's local IP/port (with `localhost` as an allowed name), rejects a present cross-origin `Origin`, and requires `application/json` for POST RPC requests (JSON parameters may include `charset=utf-8`). These checks reduce browser cross-site and DNS-rebinding exposure, but are not authentication: keep the listener on a trusted network boundary or put an authenticating reverse proxy in front of it. A proxy must preserve or rewrite `Host` to an authority accepted by the direct listener.
 
@@ -20,7 +20,7 @@ Direct HTTP serving validates `Host` against the accepted socket's local IP/port
 
 `--http-route lookup:Actor:handler,other` enables `POST /lookup/<integer>/<handler>`. For example, [Wings Rooms](../examples/rooms.md) uses `rooms:Room:join,leave,members`. A POST to `/rooms/42/join` with `[7]` calls `rooms(42)` on the entry actor, then `join(7)` on the resolved `Room`. The client receives the second reply directly. Other entry methods keep their normal paths.
 
-In a bundle, route targets are public names from the application entry file. The entry actor is exported automatically. To expose another actor, declare it with `pub` or use `pub import "./room" { Room }`. With `Room as ChatRoom`, use `ChatRoom` in the route. Ordinary imports do not expose a target. The lookup must return `pid<T>` or `pid<T>?` for the selected actor. A mismatch fails before the server listens. Rebuild older bundles and standalone binaries for bundle format 8.
+In a bundle, route targets are public names from the application entry file. The entry actor is exported automatically. To expose another actor, declare it with `pub` or use `pub import "./room" { Room }`. With `Room as ChatRoom`, use `ChatRoom` in the route. Ordinary imports do not expose a target. The lookup must return `pid<T>` or `pid<T>?` for the selected actor. A mismatch fails before the server listens. Rebuild older bundles and standalone binaries for bundle format 10.
 
 Declare `"http_route": "rooms:Room:join,leave,members"` in an app's `wings.json` to compile the lookup and handler indices into its bundle. With `--http`, this table is the default and `--http-route` may only narrow it. The table does not enable a listener, authorize callers or hide other entry methods. `--route-messages` works with either form.
 

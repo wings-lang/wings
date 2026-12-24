@@ -2,10 +2,17 @@ use super::*;
 use crate::sra::RecordAnalysis;
 use std::sync::Arc;
 
+pub(super) struct PreparedProcedure {
+    pub arity: usize,
+    pub name: String,
+    pub source_line: Option<u32>,
+    pub body: PreparedBody,
+}
+
 pub(super) struct PreparedActor {
     pub index: Option<usize>,
     pub manifest: Manifest,
-    pub procedures: Vec<(usize, PreparedBody)>,
+    pub procedures: Vec<PreparedProcedure>,
     pub callee_order: Vec<usize>,
     pub initializer: PreparedBody,
     pub handlers: Vec<PreparedBody>,
@@ -61,7 +68,7 @@ impl PreparedBody {
 impl PreparedActor {
     pub fn new(program: &Program, index: Option<usize>) -> Result<Self, String> {
         program.validate()?;
-        let manifest = Manifest {
+        let mut manifest = Manifest {
             capabilities: program.capabilities.clone(),
             records: program.records.clone(),
             list_schemas: program.list_schemas.clone(),
@@ -88,10 +95,10 @@ impl PreparedActor {
                     context: handler.context.clone(),
                 })
                 .collect(),
+            functions: Vec::new(),
             uses_heap: program.uses_heap(),
             supervisor: program.supervisor.clone(),
         };
-        manifest.encode()?;
         let mut procedures = inline::optimize_procedures(&program.functions);
         let prepare_handler = |function: &Function| {
             let mut inlined = inline::inline_small_leaf_calls(function, &procedures);
@@ -120,13 +127,21 @@ impl PreparedActor {
             .collect();
         let procedures = procedures
             .into_iter()
-            .map(|procedure| {
-                (
-                    procedure.parameters.len(),
-                    prepare(procedure.function, true),
-                )
+            .map(|procedure| PreparedProcedure {
+                arity: procedure.parameters.len(),
+                name: procedure.name,
+                source_line: procedure.source_line,
+                body: prepare(procedure.function, true),
+            })
+            .collect::<Vec<_>>();
+        manifest.functions = procedures
+            .iter()
+            .map(|procedure| wings_artifact::FunctionInfo {
+                name: procedure.name.clone(),
+                source_line: procedure.source_line,
             })
             .collect();
+        manifest.encode()?;
         Ok(Self {
             index,
             manifest,
@@ -213,6 +228,7 @@ mod tests {
                 parameters: Vec::new(),
                 result: ValueType::Int,
                 function: call(target),
+                source_line: None,
             })
             .collect();
         let mut initializer = call(1);

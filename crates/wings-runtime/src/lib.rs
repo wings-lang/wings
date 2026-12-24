@@ -120,7 +120,7 @@ pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use telemetry::{
-    DrainReport, FaultReport, MAX_FAULT_REPORTS, SchedulerLatencies, SchedulerMetrics,
+    DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, SchedulerLatencies, SchedulerMetrics,
 };
 
 pub struct ScalarProcess {

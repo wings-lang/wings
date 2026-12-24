@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 49;
+pub const SCALAR_ABI_VERSION: u32 = 50;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const HEAP_SLOT_BYTES: u32 = 32;
@@ -335,7 +335,45 @@ pub struct DirectScalarIo {
     pub args_ptr: *const i64,
 }
 
+/// Number of most-recent managed call frames retained in [`FaultStack`].
+/// The stack is a ring buffer, so deeper recursion keeps the innermost frames.
+pub const MAX_FAULT_FRAMES: usize = 32;
+
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultStack {
+    /// Number of active pushed frames; saturates only on `u32` overflow.
+    pub depth: u32,
+    /// Ring buffer of frame identifiers; slot `index & (MAX_FAULT_FRAMES - 1)`.
+    pub frames: [u32; MAX_FAULT_FRAMES],
+}
+
+impl Default for FaultStack {
+    fn default() -> Self {
+        Self {
+            depth: 0,
+            frames: [0; MAX_FAULT_FRAMES],
+        }
+    }
+}
+
+impl FaultStack {
+    pub fn clear(&mut self) {
+        self.depth = 0;
+    }
+
+    /// Returns the retained frames from innermost to outermost.
+    pub fn frames(&self) -> impl Iterator<Item = u32> + '_ {
+        let count = (self.depth as usize).min(MAX_FAULT_FRAMES);
+        (0..count).map(move |offset| {
+            let index = (self.depth as usize - 1 - offset) & (MAX_FAULT_FRAMES - 1);
+            self.frames[index]
+        })
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
 pub struct ScalarContext {
     pub control: *const AtomicU32,
     pub remaining_steps: u64,
@@ -355,6 +393,7 @@ pub struct ScalarContext {
     pub heap_empty_list: u64,
     pub effect_call: Option<EffectCall>,
     pub output: ScalarOutput,
+    pub fault_stack: FaultStack,
 }
 
 #[repr(C)]

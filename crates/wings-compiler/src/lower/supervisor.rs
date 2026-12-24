@@ -158,6 +158,7 @@ pub(super) fn lower_supervisor(
                 state,
                 reply,
             },
+            source_line: None,
         });
     }
 

@@ -112,6 +112,7 @@ fn main() {
             state: 0,
             reply: consume_reply,
         },
+        source_line: None,
     });
     let mut factory = Vec::new();
     push(&mut factory, ValueType::Unit, Operation::Constant(0));
@@ -134,6 +135,7 @@ fn main() {
             state: 0,
             reply: boxed,
         },
+        source_line: None,
     });
     for name in [
         "Live", "Full", "Fail", "Reuse", "Many", "Integer", "Get", "SraRefGc",
