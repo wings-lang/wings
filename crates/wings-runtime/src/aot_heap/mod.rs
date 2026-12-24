@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use wings_abi::{
     HEAP_COLLECT, HEAP_EMPTY_INTS, HEAP_HEAD_INT, HEAP_HEAD_REF, HEAP_IS_EMPTY_INTS,
-    HEAP_PREPEND_INT, HEAP_PREPEND_REF, HEAP_TAIL_INTS, HEAP_TAIL_REFS, MAX_SHADOW_ROOTS,
-    STATUS_EMPTY_LIST, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT,
-    STATUS_OK, STATUS_REPLY_REJECTED, ScalarContext, ShadowFrame,
+    HEAP_PREPEND_INT, HEAP_PREPEND_REF, HEAP_TAIL_INTS, HEAP_TAIL_REFS, MAX_RECORD_FIELDS,
+    MAX_SHADOW_ROOTS, STATUS_EMPTY_LIST, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL,
+    STATUS_INVALID_ROOT, STATUS_OK, STATUS_REPLY_REJECTED, ScalarContext, ShadowFrame,
 };
 
 use crate::message_values::{BytePayload, ListPayload, MAX_MESSAGE_BYTES};
@@ -43,20 +43,20 @@ impl SharedAotLayouts {
         schemas
             .try_reserve_exact(3 + records.len())
             .map_err(|_| "shared schema table allocation failed")?;
-        let mut empty_fields = [FieldType::Unit; 8];
+        let mut empty_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         empty_fields[0] = FieldType::Unit;
         schemas.push(crate::heap::Schema {
             fields: empty_fields,
             count: 1,
         });
-        let mut cons_fields = [FieldType::Unit; 8];
+        let mut cons_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         cons_fields[0] = FieldType::Int;
         cons_fields[1] = FieldType::Ref;
         schemas.push(crate::heap::Schema {
             fields: cons_fields,
             count: 2,
         });
-        let mut cons_ref_fields = [FieldType::Unit; 8];
+        let mut cons_ref_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         cons_ref_fields[0] = FieldType::Ref;
         cons_ref_fields[1] = FieldType::Ref;
         schemas.push(crate::heap::Schema {
@@ -68,10 +68,10 @@ impl SharedAotLayouts {
             .try_reserve_exact(records.len())
             .map_err(|_| "named record layout allocation failed")?;
         for record in records {
-            let mut types = [wings_abi::ValueType::Unit; 8];
-            let mut fields = [FieldType::Unit; 8];
+            let mut types = [wings_abi::ValueType::Unit; MAX_RECORD_FIELDS];
+            let mut fields = [FieldType::Unit; MAX_RECORD_FIELDS];
             let allow_request_id = record.name == "$State";
-            if record.fields.len() > 8
+            if record.fields.len() > MAX_RECORD_FIELDS
                 || record.fields.iter().any(|(_, ty)| {
                     (*ty == wings_abi::ValueType::RequestId && !allow_request_id)
                         || matches!(ty, wings_abi::ValueType::RecordRef(index) if usize::from(*index) >= named.len())
@@ -238,7 +238,7 @@ pub(crate) use typed_transfer::export_typed_list_root;
 #[derive(Clone, Copy)]
 struct NamedLayout {
     layout_index: u16,
-    types: [wings_abi::ValueType; 8],
+    types: [wings_abi::ValueType; MAX_RECORD_FIELDS],
     count: usize,
 }
 

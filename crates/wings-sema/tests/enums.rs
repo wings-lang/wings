@@ -122,24 +122,34 @@ fn enum_variant_and_payload_slot_counts_are_bounded() {
         "T019",
         "enum variant count exceeds 16",
     );
-    // 7 fields in one variant are accepted
-    checked("enum E { Wide(int, int, int, int, int, int, int) } actor P { on ping {} }");
-    // 8 fields in one variant are rejected
+    // 15 fields in one variant are accepted
+    let fields = (0..15)
+        .map(|i| format!("f{i}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    checked(&format!(
+        "enum E {{ Wide({fields}) }} actor P {{ on ping {{}} }}"
+    ));
+    // 16 fields in one variant are rejected
+    let fields = (0..16)
+        .map(|i| format!("f{i}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
     assert_error(
-        "enum E { Wide(int, int, int, int, int, int, int, int) } actor P { on ping {} }",
+        &format!("enum E {{ Wide({fields}) }} actor P {{ on ping {{}} }}"),
         "T019",
-        "enum variant field count exceeds 7",
+        "enum variant field count exceeds 15",
     );
     assert_error(
-        "enum E { Wide(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) } actor P { on ping {} }",
+        "enum E { Wide(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int) } actor P { on ping {} }",
         "T019",
-        "enum variant field count exceeds 7",
+        "enum variant field count exceeds 15",
     );
     // merged payload slots across distinct types are bounded too
     assert_error(
-        "enum E { A(int, int, int, int), B(str, str, str, str) } actor P { on ping {} }",
+        "enum E { A(int, int, int, int, int, int, int, int), B(str, str, str, str, str, str, str, str) } actor P { on ping {} }",
         "T019",
-        "merged payload slots exceed 7",
+        "merged payload slots exceed 15",
     );
     // shared types share merged slots, so this stays within the budget
     checked("enum E { A(int, int, int, int), B(int, int, int) } actor P { on ping {} }");

@@ -152,8 +152,8 @@ impl Parser<'_, '_> {
         let mut seen = HashSet::new();
         loop {
             let name = self.name();
-            if !seen.insert(name.text.clone()) || seen.len() > 8 {
-                self.error_at("expected at most eight distinct type parameters", name.span);
+            if !seen.insert(name.text.clone()) || seen.len() > MAX_TYPE_PARAMETERS {
+                self.error_at("expected at most 16 distinct type parameters", name.span);
             }
             let bound = if self.at(TokenKind::Colon) {
                 self.bump();

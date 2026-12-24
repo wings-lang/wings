@@ -101,13 +101,13 @@ fn naming_convention_violations_are_reported_for_each_declaration_kind() {
 
 #[test]
 fn state_count_limit_is_enforced() {
-    let states = (0..9)
+    let states = (0..17)
         .map(|index| format!("state s{index} = 0"))
         .collect::<Vec<_>>()
         .join("; ");
     expect_code(&format!("actor P {{ {states} }}"), "T001");
-    // Eight states are the limit and stay clean.
-    let states = (0..8)
+    // Sixteen states are the limit and stay clean.
+    let states = (0..16)
         .map(|index| format!("state s{index} = 0"))
         .collect::<Vec<_>>()
         .join("; ");

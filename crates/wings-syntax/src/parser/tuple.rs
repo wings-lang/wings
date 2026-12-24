@@ -18,8 +18,8 @@ impl Parser<'_, '_> {
         let kind = if types.is_empty() {
             TypeKind::Unit
         } else {
-            if !(2..=8).contains(&types.len()) {
-                self.error_at("tuples require 2 to 8 elements", span);
+            if !(2..=MAX_TUPLE_ELEMENTS).contains(&types.len()) {
+                self.error_at("tuples require 2 to 16 elements", span);
             }
             TypeKind::Tuple(types)
         };
@@ -56,8 +56,8 @@ impl Parser<'_, '_> {
             .expect(TokenKind::RightParen, "expected ')' after tuple")
             .end;
         let span = Span::new(opening.start, end);
-        if !(2..=8).contains(&arguments.len()) {
-            self.error_at("tuples require 2 to 8 elements", span);
+        if !(2..=MAX_TUPLE_ELEMENTS).contains(&arguments.len()) {
+            self.error_at("tuples require 2 to 16 elements", span);
         }
         let tuple = Name {
             text: "$tuple".into(),
@@ -107,7 +107,7 @@ impl Parser<'_, '_> {
         }
         self.expect(close, "expected end of destructuring pattern");
         let arity = fields.len();
-        if arity > 8 || arity < if tuple { 2 } else { 1 } {
+        if arity > MAX_TUPLE_ELEMENTS || arity < if tuple { 2 } else { 1 } {
             self.error_at("invalid number of bindings", opening);
         }
         self.expect(TokenKind::Equal, "expected '=' after destructuring pattern");

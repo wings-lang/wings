@@ -24,6 +24,9 @@ use crate::string::RawSegment;
 use crate::{Token, TokenKind};
 use wings_source::{Diagnostic, MAX_DIAGNOSTICS, Span};
 
+pub(super) const MAX_TUPLE_ELEMENTS: usize = 16;
+pub(super) const MAX_TYPE_PARAMETERS: usize = 16;
+
 pub(super) fn is_upper_snake_case(text: &str) -> bool {
     let mut has_upper = false;
     for byte in text.bytes() {

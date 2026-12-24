@@ -355,6 +355,45 @@ fn scalar_map_reads_respect_versions_and_distinguish_missing_from_zero() {
 }
 
 #[test]
+fn wide_state_template_materializes_large_overflow_slab() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let fields = (0..16)
+        .map(|index| (format!("f{index}"), wings_abi::ValueType::Int))
+        .collect();
+    let records = [wings_abi::RecordSchema {
+        name: "$State".into(),
+        fields,
+    }];
+    let shared = crate::aot_heap::SharedAotLayouts::build(&records, &[]).unwrap();
+    let mut source = AotHeap::new_with_shared_layouts(&account, 32, &shared).unwrap();
+    let layout = source.named_layout(0).unwrap();
+    let values: Vec<_> = (0..16).map(|index| RecordValue::Int(index * 10)).collect();
+    let state = source.heap.allocate(layout, &values).unwrap();
+    source.set_committed_ref(Some(state));
+    let mut dormant = source.park().unwrap();
+    let template = crate::heap::InitHeapTemplate::from_dormant(&dormant);
+    dormant.disarm_refund();
+    drop((source, dormant));
+
+    let restored = AotHeap::materialize_template(&template, &account, &shared, 32).unwrap();
+    let state = restored.committed_ref().unwrap();
+    for index in 0..16 {
+        assert_eq!(
+            restored.heap.get(state, index).unwrap(),
+            RecordValue::Int(index as i64 * 10)
+        );
+    }
+    drop(restored);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
 fn init_heap_template_materializes_independent_heaps_and_refunds_quota() {
     let limits = Resources {
         bytes: 1 << 20,

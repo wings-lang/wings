@@ -155,7 +155,7 @@ impl RecordHeap {
 
     pub fn register_layout(&mut self, fields: &[FieldType]) -> Result<RecordLayout, String> {
         if fields.len() > MAX_FIELDS {
-            return Err("record layout exceeds eight fields".into());
+            return Err(format!("record layout exceeds {MAX_FIELDS} fields"));
         }
         if let Some(index) = self.schemas.as_slice()[..usize::from(self.layout_count)]
             .iter()
@@ -174,7 +174,7 @@ impl RecordHeap {
         fields: &[FieldType],
     ) -> Result<RecordLayout, String> {
         if fields.len() > MAX_FIELDS {
-            return Err("record layout exceeds eight fields".into());
+            return Err(format!("record layout exceeds {MAX_FIELDS} fields"));
         }
         let SchemaTable::Owned(schemas) = &mut self.schemas else {
             return Err("shared record schema table is read-only".into());

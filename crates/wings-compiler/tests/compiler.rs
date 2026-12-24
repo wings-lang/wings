@@ -128,8 +128,11 @@ fn rendered_diagnostics_include_one_based_utf16_positions_codes_and_paths() {
 #[test]
 fn build_does_not_emit_files_when_frontend_reports_errors() {
     let directory = Directory::new();
-    let too_many_states = "actor P { state s1 = 0; state s2 = 0; state s3 = 0; state s4 = 0; state s5 = 0; state s6 = 0; state s7 = 0; state s8 = 0; state s9 = 0 }";
-    let error = build(&check(too_many_states), &directory.artifact()).unwrap_err();
+    let states = (1..=17)
+        .map(|index| format!("state s{index} = 0;"))
+        .collect::<String>();
+    let too_many_states = format!("actor P {{ {states} }}");
+    let error = build(&check(&too_many_states), &directory.artifact()).unwrap_err();
     assert!(error.contains("diagnostic-free"), "{error}");
     assert!(!directory.artifact().exists());
 }
@@ -162,6 +165,70 @@ fn public_build_propagates_backend_frame_limit_rejections() {
         );
         assert!(!directory.artifact().exists());
     }
+}
+
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+))]
+#[test]
+fn sixteen_field_state_struct_and_tuple_build_cleanly() {
+    let fields = (0..16)
+        .map(|index| format!("f{index}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let states = (1..=16)
+        .map(|index| format!("state s{index} = 0;"))
+        .collect::<String>();
+    let values = (1..=16)
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let bindings = (1..=16)
+        .map(|index| format!("v{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sum = (1..=16)
+        .map(|index| format!("v{index}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let big_fields = (0..16)
+        .map(|index| format!("f{index}: {}", index + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "actor Wide {{
+          struct Big {{ {fields} }}
+          {states}
+          on measure(value: int) -> int {{
+            let big = Big {{ {big_fields} }}
+            let ({bindings}) = ({values})
+            s1 += big.f0 + value
+            s16 += big.f15
+            s1 + s16 + {sum}
+          }}
+        }}"
+    );
+    let analysis = check(&source);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let directory = Directory::new();
+    build(&analysis, &directory.artifact()).unwrap();
+    let manifest = fs::read_to_string(directory.artifact().join("manifest.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    let records = json["records"].as_array().unwrap();
+    assert!(records.iter().any(
+        |record| record["name"] == "$State" && record["fields"].as_array().unwrap().len() == 16
+    ));
+    assert!(
+        records
+            .iter()
+            .any(|record| record["name"] == "Big"
+                && record["fields"].as_array().unwrap().len() == 16)
+    );
 }
 
 #[cfg(any(

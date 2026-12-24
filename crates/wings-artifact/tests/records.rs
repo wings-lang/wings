@@ -115,7 +115,7 @@ fn record_schema_count_names_fields_and_references_are_bounded() {
     rejects(&duplicated, "duplicate record schema name");
 
     let mut wide = manifest();
-    wide.records = vec![record("Wide", int_fields(8))];
+    wide.records = vec![record("Wide", int_fields(16))];
     wide.validate().unwrap();
     wide.records[0]
         .fields

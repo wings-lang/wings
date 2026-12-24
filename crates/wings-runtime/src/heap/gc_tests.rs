@@ -490,7 +490,7 @@ fn layout_registration_deduplicates_shapes_and_allocation_validates_fields() {
     assert_eq!(first, second);
     assert_eq!(heap.stats().layouts, 1);
     assert!(
-        heap.register_layout([FieldType::Int; 9].as_slice())
+        heap.register_layout([FieldType::Int; 17].as_slice())
             .is_err()
     );
 

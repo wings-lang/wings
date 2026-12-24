@@ -286,10 +286,19 @@ fn structs_support_literals_spread_deep_mutation_and_reject_cycles_or_overflow()
         "T002",
         "unknown type 'B'",
     );
+    let sixteen = (0..16)
+        .map(|i| format!("f{i}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    checked(&format!("actor P {{ struct Big {{ {sixteen} }} }}"));
+    let seventeen = (0..17)
+        .map(|i| format!("f{i}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
     assert_error(
-        "actor P { struct Big { a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int } }",
+        &format!("actor P {{ struct Big {{ {seventeen} }} }}"),
         "T019",
-        "exceeds 8",
+        "exceeds 16",
     );
 }
 
@@ -334,7 +343,7 @@ fn for_loops_and_match_enforce_types_and_exhaustiveness() {
 }
 
 #[test]
-fn multi_state_allows_zero_to_eight_states_and_rejects_nine() {
+fn multi_state_allows_up_to_sixteen_states_and_rejects_seventeen() {
     checked("actor Empty { on ping {} }");
     checked(
         r#"
@@ -347,10 +356,17 @@ fn multi_state_allows_zero_to_eight_states_and_rejects_nine() {
         }
         "#,
     );
+    let states = (1..=16)
+        .map(|i| format!("state s{i} = 0;"))
+        .collect::<String>();
+    checked(&format!("actor Many {{ {states} }}"));
+    let states = (1..=17)
+        .map(|i| format!("state s{i} = 0;"))
+        .collect::<String>();
     assert_error(
-        "actor TooMany { state s1 = 0; state s2 = 0; state s3 = 0; state s4 = 0; state s5 = 0; state s6 = 0; state s7 = 0; state s8 = 0; state s9 = 0 }",
+        &format!("actor TooMany {{ {states} }}"),
         "T001",
-        "at most 8 state bindings",
+        "at most 16 state bindings",
     );
 }
 

@@ -69,10 +69,10 @@ impl Checker {
         self.enums = global_enums.clone();
 
         let synthetic_state_schemas = usize::from(actor.states.len() >= 2);
-        if actor.states.len() > 8 {
+        if actor.states.len() > MAX_RECORD_FIELDS {
             self.error(
                 "T001",
-                "an actor can declare at most 8 state bindings; group extra fields in a struct",
+                format!("an actor can declare at most {MAX_RECORD_FIELDS} state bindings; group extra fields in a struct"),
                 actor.name.span,
             );
         }

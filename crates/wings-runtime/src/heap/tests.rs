@@ -409,6 +409,109 @@ fn wide_leaf_record_recycling_reuses_overflow_fields_and_refunds_cleanly() {
 }
 
 #[test]
+fn large_records_use_large_slab_pool_and_refund_cleanly() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+    let mut heap = RecordHeap::new(&process, 32, 4).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 16).unwrap();
+    let base_bytes = heap.stats().charged_bytes;
+    let leaf = heap.register_layout(&[FieldType::Int]).unwrap();
+    let mut fields = [FieldType::Int; 16];
+    fields[15] = FieldType::Ref;
+    let large = heap.register_layout(&fields).unwrap();
+    let mut handles = Vec::new();
+    for i in 0..10i64 {
+        let child = heap.allocate(leaf, &[RecordValue::Int(1000 + i)]).unwrap();
+        let mut values = [RecordValue::Int(0); 16];
+        values.fill(RecordValue::Int(i));
+        values[15] = RecordValue::Ref(child);
+        handles.push(heap.allocate(large, &values).unwrap());
+    }
+    assert!(heap.stats().charged_bytes >= base_bytes + 10 * storage::LARGE_OVERFLOW_BYTES);
+    roots.replace(&[Some(handles[3]), Some(handles[8])]);
+    let stats = heap.collect(&roots).unwrap();
+    assert_eq!(stats.retained, 4);
+    assert_eq!(
+        heap.stats().charged_bytes,
+        base_bytes + 3 * storage::LARGE_OVERFLOW_BYTES
+    );
+    for (rec, expected) in [(handles[3], 3i64), (handles[8], 8i64)] {
+        assert_eq!(heap.get(rec, 0).unwrap(), RecordValue::Int(expected));
+        assert_eq!(heap.get(rec, 14).unwrap(), RecordValue::Int(expected));
+        let RecordValue::Ref(child) = heap.get(rec, 15).unwrap() else {
+            panic!("expected large overflow ref field");
+        };
+        assert_eq!(
+            heap.get(child, 0).unwrap(),
+            RecordValue::Int(1000 + expected)
+        );
+    }
+    heap.drop_spare_buffer();
+    assert_eq!(
+        heap.stats().charged_bytes,
+        base_bytes + 2 * storage::LARGE_OVERFLOW_BYTES
+    );
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.stats().charged_bytes, base_bytes);
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn mixed_width_records_upgrade_overflow_pools_without_losing_fields() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+    let mut heap = RecordHeap::new(&process, 16, 4).unwrap();
+    let base_bytes = heap.stats().charged_bytes;
+    let small = heap
+        .register_layout(&[FieldType::Int, FieldType::Int, FieldType::Int])
+        .unwrap();
+    let full = heap.register_layout(&[FieldType::Int; 8]).unwrap();
+    let large = heap.register_layout(&[FieldType::Int; 16]).unwrap();
+    let first = heap
+        .allocate(
+            small,
+            &[
+                RecordValue::Int(1),
+                RecordValue::Int(2),
+                RecordValue::Int(3),
+            ],
+        )
+        .unwrap();
+    let second = heap.allocate(full, &[RecordValue::Int(7); 8]).unwrap();
+    let third = heap.allocate(large, &[RecordValue::Int(9); 16]).unwrap();
+    assert_eq!(heap.get(first, 2).unwrap(), RecordValue::Int(3));
+    assert_eq!(heap.get(second, 7).unwrap(), RecordValue::Int(7));
+    assert_eq!(heap.get(third, 15).unwrap(), RecordValue::Int(9));
+    assert_eq!(
+        heap.stats().charged_bytes,
+        base_bytes + 4 * storage::LARGE_OVERFLOW_BYTES
+    );
+    heap.drop_spare_buffer();
+    assert_eq!(
+        heap.stats().charged_bytes,
+        base_bytes + 3 * storage::LARGE_OVERFLOW_BYTES
+    );
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
 fn nested_byte_views_keep_the_backing_alive_without_copying_or_exposing_other_bytes() {
     let limits = Resources {
         bytes: 1 << 20,
