@@ -47,9 +47,8 @@ Deferred beyond MVP: hot code swapping, transparent hibernation compaction, mult
 
 ## Reliability and Language Contracts
 
-Rust tests cover GC roots before and after optimization, three-level quota accounting, and cleanup on cancellation or actor exit. The TLA+ models in `specs/tla/` cover sharded quotas, scheduler wakeups, and the `monitor` and `ask` lifecycles. Manual TLC checks apply only to the modeled steps and parameters, not to the Rust implementation itself.
+Rust tests cover GC roots before and after optimization, three-level quota accounting, and cleanup on cancellation or actor exit. Differential quota tests shrink failing generated sequences to a minimal reproducing subsequence, and concurrent tests record thread ID, shard ID, phase, and event order through contention, hold, and cross-thread release; a seed reproduces inputs, not thread scheduling. The TLA+ models in `specs/tla/` cover sharded quotas, scheduler wakeups, and the `monitor` and `ask` lifecycles. Manual TLC checks apply only to the modeled steps and parameters, not to the Rust implementation itself.
 
-- **TODO: Reproducing failures.** Automatically shrink failing quota operation sequences. Extend concurrent test traces through the hold and cross-thread release phases, recording thread and shard IDs and event order. A seed reproduces inputs, not thread scheduling.
 - **TODO: Quota liveness.** Define who retries, when capacity remains sufficient, and what scheduling fairness to assume. Then check whether a waiting request eventually succeeds. The current models check recovery after contention stops, with no bound on wait time.
 - **TODO: Language contracts (P3, deferred, no target release).** Start with actor state invariants, then consider function preconditions, postconditions, and purity. Decide which checks require static proofs and how runtime checks would consume budget and interact with [state commits and side effects](actors/errors.md). An optional offline AnTT experiment would cover only whether a rejected reservation restores all three account balances in a sequential model.
 

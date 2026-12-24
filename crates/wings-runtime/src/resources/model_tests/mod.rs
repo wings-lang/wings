@@ -2,6 +2,7 @@
 
 mod cases;
 mod reference;
+mod shrink;
 
 use super::*;
 use reference::{Dim4, ModelError, ReferenceModel, inspect_without_drain};
