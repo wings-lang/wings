@@ -62,3 +62,11 @@ Rust 测试已覆盖优化前后的 GC 根、三级配额记账，以及任务�
 - 当前语言边界见[已知限制](contributing/limitations.md)。[函数](language/functions.md)与[集合](language/collections.md)分别列出已支持的用法和尚未排期的设计问题。
 - **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-runtime serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 112 B、按需分配队列控制结构、`ActorExecState` owner 改 `u8`、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与由每 worker 1,024 项热表支撑的[空闲分块回收](internals/mailboxes.md)；通过每线程缓存与有上限全局池实现的[信封载荷有界回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开运行时级互斥锁；模块级初始堆模板与休眠驻留（创建时每个有堆 Actor `263 B`，清空排空后 `552 B`）；以及配对的 `million-idle` BEAM 基准。
 - **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新、Linux AArch64 支持与外部插件子进程池。
+
+## 暂缓的工具链与应用选项
+
+- **TODO：导出应用契约（P2，暂缓）**。`wings api` 目前只描述内置接口。先导出应用公开 RPC 与 HTTP 入口的语言无关参数和回复类型，再按需生成 TypeScript 声明。源码库已有 `kind: lib` 包与 `wings init --lib`，不必为此新增原生 `--library` ABI。等有真实的类型化客户端调用应用时再评估。
+- **TODO：增量 `check` 分析（暂缓）**。小型示例的检查耗时接近进程启动耗时，按单文件摘要缓存完整 `Analysis` 有漏报依赖接口变化的风险。先在大型多包工程中测量冷启动、叶子文件修改、公共接口修改与保存后的诊断延迟；若语义分析占主要耗时，再按依赖关系设计失效规则，并逐项对比增量与全量诊断。原生构建缓存位于语义分析之后，不能加速 `check`；`wings-lsp` 在单文件编辑时已保留依赖图。
+- **TODO：多应用共享调度器（暂缓）**。调度器模块注册会替换一张最多 32 个模块的表。先确认独立运行时的成本确实无法接受，再设计应用间的符号隔离、入口路由、资源记账和故障隔离。
+- **TODO：更多请求协调模式（暂缓）**。[`all_keyed`](actors/cancellation.md) 已在 `examples/standard/keyed_group.wings` 中提供。按实际需求再考虑 `race`、`any` 与 `all_settled`，不引入运行时 Promise 模型。
+- **TODO：独立 `wings lint` 命令（暂缓）**。`wings check --deny-warnings` 与 `wings explain` 已覆盖现有告警；出现更多需要单独配置的规则后再评估独立命令。
