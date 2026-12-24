@@ -15,6 +15,8 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 | `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; actor-local `req` handles may be stored in lists; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
 | `map<K, V>` | Immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable (actor-local `req` handles are allowed); supports `#{ k: v }`, `.len()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 typed nodes, depth 16, 64 KiB bytes); not comparable with `==`/`!=` |
 
+Lists and maps containing [request handles](../actors/cancellation.md) stay in the owning actor. They cannot cross a message, reply or `spawn` boundary.
+
 `[value, ..xs]` creates a new list with `value` at the front and `xs` as its shared tail. If `xs` is `[1, 2]`, then `let ys = [3, ..xs]` gives `ys` the value `[3, 1, 2]` and leaves `xs` unchanged. If you declared `xs` with `var`, use `xs = [3, ..xs]` to rebind it to the new list.
 
 ```wings
@@ -40,7 +42,7 @@ fn sum_positive(items: [int]) -> int {
 }
 ```
 
-Inline `|item| expression` callbacks infer parameter and result types. They capture values at the call site and cannot reassign captures, escape into state or messages, or return from the enclosing function. Asynchronous replies have separate capture rules. Named, explicitly typed local closures also work, and non-capturing ones can be passed as [function values](functions.md).
+Inline `|item| expression` callbacks infer parameter and result types. They capture values at the call site and cannot reassign captures, escape into state or messages, or return from the enclosing function. Asynchronous replies have separate capture rules. Named, explicitly typed local closures with or without captures can be passed as [function values](functions.md) within one actor.
 
 `items.map(transform)` and `items.filter(predicate)` produce lists in input order. `fold(initial, step)` passes the accumulator and element, or the accumulator, key and value for a map snapshot. Empty inputs return the initial value. The receiver and initial value are evaluated once. Loops retain preemption checks.
 
@@ -53,6 +55,11 @@ For `[int]` and `[float]`, `sum()` adds from zero in input order using ordinary 
 `orders.filter(|order| order.paid).map(|order| order.price).sum()` runs in one pass. Only direct projections, literals and simple ordered predicates that cannot fault qualify. Calls, checked arithmetic or a separately bound stage retain separate loops and their original failure order.
 
 For `fused`, `staged` and a direct loop over the same 16 positive integers in `examples/collection-callbacks.wings`, five alternating local release batches of 2,000 calls with `transfer-probe` returned 136 each time. Median times were 7.24, 8.89 and 7.51 ms, native allocations per call 2.016, 2.079 and 2.016, and process native heap peaks 44,704, 44,720 and 44,704 bytes respectively. Inputs were literals; the counts include invocation overhead, not individual GC objects.
+
+## Open design questions
+
+- **TODO: Map comparison and traversal.** Evaluate `==` and `!=` for comparable values independently of iteration order. Assess whether applications that need reproducible output require an explicit ordered traversal.
+- **TODO: Repeated indexing.** Repeated list lookups and [string slices](types.md) can turn a linear scan into quadratic work. Compare indexed persistent sequences and Unicode scalar indexes against sequential traversal, including index construction and retained memory.
 
 ## Paged integers
 

@@ -21,7 +21,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 
 - **Actors & modules**: `actor`, parameterized `spawn`, multiple `state` bindings, declarative `supervisor` (`one_for_one` / `one_for_all` / `rest_for_one`); top-level `const` / `type` / `fn` / `pub fn`, cross-file `pub` / `import`, `as` aliases, and `pub import` re-exports.
 - **Scalar types**: `int` (with `& | ^ << >>`), `float`, `bool`, `()`, `str`, `bytes` (`.slice`, `+`), `pid<Actor>`.
-- **Composite types**: immutable `struct`, algebraic `enum`, generic immutable `[T]`, persistent `map<K, V>` (lists and maps cross actor messages and replies), canonical opaque `json` documents.
+- **Composite types**: immutable `struct`, algebraic `enum`, generic immutable `[T]`, persistent `map<K, V>` and canonical opaque `json` documents. Lists and maps can cross actor boundaries unless they contain [actor-local request handles](docs/actors/cancellation.md).
 - **Control flow**: `let` / `var`, `if / else`, exhaustive nested `match` (recursive list patterns, or-patterns, guards), `let ... else`, `while` / `for`, `return` / `break` / `continue`.
 - **Nullability & errors**: `T?` / `req?`, `== null`, `if let`, `??`, `Result<T, E>`, `Reply<T>`, `ExitReason`, `fail`, `?`.
 - **Functions & data**: cross-module generics, field constraints, local closures (including capturing function values) and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers.
@@ -63,7 +63,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 ### Paired BEAM Benchmarks & Known Boundaries
 
 - The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64.
-- CI results, methodology, and bare-metal sign-off are in [Evaluation & Acceptance](docs/benchmarks/method.md).
+- [Benchmark methodology](docs/benchmarks/method.md) explains how to run longer comparisons locally or on shared CI. Dedicated bare-metal sign-off is still pending.
 - OS loader metadata outside the Rust allocator is measured at process scope; see [known limits](docs/contributing/limitations.md).
 
 Trusted packages can declare [native functions and process ports](docs/applications/hostcall.md) in Wings. Calls run in a child process per actor and alias, with explicit `--native` or `--port` grants.

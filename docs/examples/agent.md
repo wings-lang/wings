@@ -59,6 +59,10 @@ The registry accepts 64 sessions with IDs `1..=65535`. Each session retains 32 d
 
 Run `python3 scripts/verify_agent.py` after building the binaries. It checks CRUD, out-of-order replies, timeouts and cancellation on loopback, kills the runtime after an upstream write, reopens sessions, counts upstream calls on retries and verifies that a corrupt journal affects only its own session.
 
-For a longer mixed CRUD workload, run `python3 scripts/soak_agent.py --seconds 10 --output target/agent-soak.json`. It drives multiple sessions with deduplication, conflicts, timeouts, cancellation and injected upstream failures, then repeats the kill-and-recover and corrupt-journal isolation checks.
+Run `python3 scripts/soak_agent.py --seconds 10 --output target/agent-soak.json` for mixed CRUD across sessions. It covers deduplication, conflicts, timeouts, cancellation and injected upstream failures, then repeats the kill-and-recover and corrupt-journal isolation checks.
+
+The script rejects workloads above 2,048 operations (64 sessions × 32 request IDs). At the default `--rate 20`, `--seconds 100` fits but `--seconds 120` does not. Lower the rate to extend the window within this limit.
+
+**TODO: Rotate sessions for [multi-hour runs](../benchmarks/memory.md).** Drain pending work before retiring a session, reclaim its slot and open a new session without restarting the runtime. Verify that retries after recovery still respect the original session's deduplication history.
 
 [Preview roadmap](../roadmap.md)

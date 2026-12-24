@@ -66,6 +66,10 @@ target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-
 target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 4096 8
 ```
 
+## 应用长期运行时的内存
+
+**TODO：** 对 [Rooms](../examples/rooms.md) 和 [Agent](../examples/agent.md) 先运行 30 分钟，再延长到 2 小时和 8 小时。每轮稳态负载保持同一运行时进程。预热后每分钟采集分配器用量、进程内存、存活 Actor 数、连接数、在途请求和排队消息数。在存活业务量相同的条件下，比较多轮排空后的内存是否持续增长。反复重启单独测试，避免进程退出掩盖增长。
+
 ## 跨 Actor 传递与本地 map
 
 `scheduler_transfer` 预热 1 轮后测 32 轮。每轮向 1,000 个接收方扇出并等待全部回执；本地 `map` 每轮对 128 个键执行 1,000 次更新。
@@ -99,6 +103,8 @@ cargo run --release --locked -p wings-runtime --features transfer-probe \
 - **抓取开销与在途 `.ask` 探针（本机 Apple M3 Pro，release，单次有界运行）**：
   - `scheduler_metrics`（1,000 至 1,000,000 个空闲 Actor，外加一条闭环请求流，各 3 s 有/无 1 kHz `metrics()` 抓取）：抓取 p50 约 `1.5 µs`，两个窗口的请求服务 p99 均约 `23 µs`。每秒一次的精确邮箱扫描在 1,000,000 个 Actor 时最长约 `94 ms`，只占用抓取线程。
   - 另一次 `scheduler_asks` 测量使用 `16,384` 槽请求表，每个场景均完成 16,000 次 ask。延迟回复场景同时在途的采样峰值为 `5,809` 个。此前单账户 `2,047` 的上限已取消（见[配置与限制](../applications/limits.md)）。
+
+上述 94 ms 是抓取线程的扫描耗时，不是 `drain()` 延迟。`drain()` 需要精确计数时只检查邮箱已激活的存活槽位。对照排空耗时时，应同时报告有多少 Actor 收到过消息。
 
 ## 过载时的请求准入
 

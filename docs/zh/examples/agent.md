@@ -59,6 +59,10 @@ post sessions/1/status '[]'
 
 构建二进制后运行 `python3 scripts/verify_agent.py`。脚本在回环地址检查 CRUD、乱序回复、超时和取消，在上游写入后强制终止运行时，重开会话并统计重试时的上游调用次数，最后确认损坏的日志只影响对应会话。
 
-需要更长的混合 CRUD 负载时，运行 `python3 scripts/soak_agent.py --seconds 10 --output target/agent-soak.json`。脚本会驱动多个会话，覆盖去重、冲突、超时、取消和注入的上游失败，然后再次执行终止恢复与损坏日志隔离检查。
+运行 `python3 scripts/soak_agent.py --seconds 10 --output target/agent-soak.json`，在多个会话中混合执行增删改查。脚本覆盖去重、冲突、超时、取消和注入的上游失败，然后再次检查进程终止后的恢复与损坏日志隔离。
+
+脚本会拒绝超过 2,048 次操作的负载（64 个会话 × 每个会话 32 个请求 ID）。默认 `--rate 20` 时，`--seconds 100` 在容量内，`--seconds 120` 则超限。可降低速率来延长采样时间。
+
+**TODO：通过轮换会话支持[数小时长稳测试](../benchmarks/memory.md)。** 在途操作排空后再结束会话，回收槽位并新建会话，期间不重启运行时。验证恢复后重试旧请求时，原会话的去重记录仍然有效。
 
 [预览路线图](../roadmap.md)

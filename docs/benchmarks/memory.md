@@ -66,6 +66,10 @@ target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-
 target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 4096 8
 ```
 
+## Long-running applications
+
+**TODO:** Run [Rooms](../examples/rooms.md) and [Agent](../examples/agent.md) for 30 minutes, then 2 and 8 hours. Keep the same runtime process throughout each steady-load test. After warmup, sample allocator bytes, process memory, live actors, connections, active requests and queued messages every minute. Compare successive drain points at the same live workload to detect retained memory. Test repeated restarts separately so process exit cannot hide growth.
+
 ## Cross-actor transfer and local maps
 
 `scheduler_transfer` runs one warm-up round and 32 measured rounds. Each fan-out waits for all 1,000 recipients to acknowledge. The local `map` case updates 128 keys 1,000 times per round.
@@ -99,6 +103,8 @@ cargo run --release --locked -p wings-runtime --features transfer-probe \
 - **Scrape Cost & In-Flight `.ask` Probes (local Apple M3 Pro, release, single bounded runs)**:
   - `scheduler_metrics` (1,000 to 1,000,000 idle actors plus one closed-loop request stream, 3 s with and 3 s without a 1 kHz `metrics()` scraper): scrape p50 `~1.5 µs`, request service p99 `~23 µs` in both windows. The once-per-second exact mailbox scan took up to `~94 ms` at 1,000,000 actors, on the scraper thread only.
   - In a separate `scheduler_asks` run with a 16,384-slot request table, all 16,000 asks completed in each scenario. The sampled peak in the delayed-reply scenario was `5,809` simultaneous pending asks. The earlier 2,047 per-account ceiling is gone (see [Configuration and limits](../applications/limits.md)).
+
+The 94 ms observation measures the scraper, not `drain()` latency. When `drain()` needs an exact count, it checks only live slots whose mailboxes have been activated. Report how many actors have received messages when comparing drain times.
 
 ## Admission under overload
 

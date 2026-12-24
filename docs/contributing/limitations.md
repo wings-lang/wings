@@ -6,9 +6,19 @@ order: 5
 
 `0.0.x` does not guarantee backward compatibility. Recompile trusted sources when changing versions.
 
+## Language limits
+
+| Feature | Current limit |
+|---|---|
+| [Records](../language/records.md) and [state](../language/state.md) | Up to 16 fields per struct or actor, 15 payload fields per enum variant and 2–16 tuple elements. |
+| [Generics](../language/functions.md) | Up to 16 type parameters per template, 96 instances per file and 384 per import graph. Cross-module templates require explicit type arguments. `protocol` checks fields, not methods. |
+| [Function values](../language/functions.md) | Local closures can capture values and be passed within one actor. A closure cannot capture a function value of its own signature. Functions cannot return function values, and actors cannot store or send them. |
+| [Error propagation](../language/functions.md) | For `Result<T, E>`, `?` requires the same error type `E` in the enclosing return type. Use `match` to convert errors explicitly. |
+| [Maps](../language/collections.md) | Values cannot be nullable. Maps do not support `==` or `!=` and do not guarantee iteration order. |
+| [Request handles](../actors/cancellation.md) | `req` can appear in actor-local lists and map values, but not in structs, enums, tuples or cross-actor transfers. |
+
 ## Application boundaries
 
-- Maps are not comparable with `==`/`!=`, and map values cannot be nullable. Structs and actor state allow up to 16 fields, enum variants up to 15 payload fields, and tuples 2–16 elements. Cross-module templates require explicit type arguments. `protocol` checks record fields, not methods. Local closures, including capturing ones, can be passed as function values within an actor, but function values cannot be returned, stored or sent across actors, and a closure cannot capture a function value of its own signature. Actor-local `req` handles can be stored in lists and map values, but cannot be sent across actors or stored in structs, enums or tuples.
 - A supervisor restarts an instance, not its data. The default HTTP health endpoint is not a readiness check.
 - `hostcall` runs on a worker. Keep blocking I/O outside it.
 
