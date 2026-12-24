@@ -15,6 +15,9 @@ Offline TLA+ models for checking concurrent runtime protocols with TLC. These sp
    - Models `MonitorArena` in `crates/wings-runtime/src/scheduler/monitors.rs`: monitor registration against live or already-retired targets (including self-monitors), actor retirement detaching watchers into pending deliveries and cancelling owned monitors, and pending delivery under mailbox backpressure or owner retirement.
 5. **`AskLifecycle.tla` / `AskLifecycle.cfg`**
    - Models `ReplySlot` in `crates/wings-runtime/src/ingress_requests/mod.rs` and `handle.rs`: packed `(generation, phase)` transitions (`FREE`, `PENDING`, `SCALAR_WRITING`, `SCALAR_READY`, `SLOW_PENDING`, `SLOW_READY`), lock-free scalar fast path vs. mutex slow path, caller wait/timeout/cancel/drop, generation-bumped slot reuse, and stale-generation publisher rejection.
+6. **`QuotaLiveness.tla` / `QuotaLiveness.cfg`**
+   - Models waiting-request liveness for the single-account sharded `requests` quota: a request that cannot be admitted waits and retries through the fast-local, batch-refill, exact-central and drain-retry path, while holders release through shard deposit or central refund.
+   - Assumptions: the waiting request owner retries; every request fits in the account by itself (`BaseOverhead + Request[t] <= Limit`); holders release fairly; each thread's action group is weakly fair. It checks that every thread eventually acquires and that a waiting request eventually succeeds, without bounding wait time under continuous contention.
 
 ## Checked Invariants
 
@@ -39,6 +42,13 @@ For each modeled level, in-flight amounts (`inFlightDeposit`, `inFlightAdmission
 - **`NoActiveMonitorForRetiredActor`**: no active monitor references a retired owner or target.
 - **`QuiescentExactlyOnceAndNoLeaks`**: once pending deliveries drain, every monitor with a retired target and live distinct owner has delivered exactly once, and once all actors retire no active or pending monitors remain.
 
+### Quota Liveness (`QuotaLiveness`)
+
+- **`EventuallyAllAcquire`**: under weak fairness per thread and the stated capacity assumption, every thread eventually acquires its request ticket.
+- **`WaitingEventuallyAcquires`**: a thread in the `waiting` state eventually acquires its ticket.
+- **Safety**: `TypeOK`, `Conservation`, and `NoOversell` hold for the same retry/release path.
+- **Boundary**: the model covers one account and assumes every request fits individually. It does not bound wait time under continuous contention, and runtime scheduling fairness is an assumption rather than a proved property.
+
 ### Ask Request Lifecycle (`AskLifecycle`)
 
 - **`NoStaleOverwrite`**: no publisher writes into a slot whose generation does not match its token.
@@ -51,7 +61,7 @@ For each modeled level, in-flight amounts (`inFlightDeposit`, `inFlightAdmission
 Download `tla2tools.jar` from [tlaplus/tlaplus releases](https://github.com/tlaplus/tlaplus/releases) (requires Java 17+):
 
 ```sh
-for spec in ShardedRequests MultiLevelShardedQuota WakeBitmap MonitorLifecycle AskLifecycle; do
+for spec in ShardedRequests MultiLevelShardedQuota WakeBitmap MonitorLifecycle AskLifecycle QuotaLiveness; do
   java -XX:+UseParallelGC -cp /path/to/tla2tools.jar tlc2.TLC \
     -workers auto -deadlock \
     -config "specs/tla/${spec}.cfg" \
@@ -61,4 +71,4 @@ done
 
 ## Verification Boundary
 
-TLC exhaustively checks reachable states only for the chosen finite parameters and atomic action granularity. It does **not** verify Rust memory orderings, bit-packed counter overflow, GC root analysis, or equivalence between the TLA+ model and the Rust implementation.
+TLC exhaustively checks reachable states and temporal properties only for the chosen finite parameters, atomic action granularity, and fairness assumptions. It does **not** verify Rust memory orderings, bit-packed counter overflow, GC root analysis, runtime scheduler fairness, wait-time bounds, or equivalence between the TLA+ model and the Rust implementation.
