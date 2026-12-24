@@ -188,6 +188,7 @@ fn const_patterns_and_protocol_enums_check_values_coverage_and_casing() {
         r#"
 const VERSION = 1
 const FLAG = true
+const PI = 3.14
 enum Opcode: u8 {
     Text = 1,
     Close = 8,
@@ -200,6 +201,7 @@ fn opcode(frame: bytes) -> Opcode? {
     let <<b"WG", VERSION:u8, op:Opcode, len:u16be, _:bytes(len)>> = frame else { return null }
     op
 }
+fn float_const(x: float) -> int => match x { PI => 1, _ => 0 }
 fn check_const(v: int, b: bool, op: Opcode) -> int {
     let a = match v {
         VERSION => 1
@@ -224,10 +226,6 @@ fn check_const(v: int, b: bool, op: Opcode) -> int {
         (
             "const VERSION = 1\nfn f(x: int) -> int => match x { VERSOIN => 1, _ => 0 }",
             "unknown const 'VERSOIN'",
-        ),
-        (
-            "const PI = 3.14\nfn f(x: float) -> int => match x { PI => 1, _ => 0 }",
-            "float constants are not supported",
         ),
         (
             "const BIG = 300\nfn f(b: bytes) -> int => match b { <<BIG:u8>> => 1, _ => 0 }",

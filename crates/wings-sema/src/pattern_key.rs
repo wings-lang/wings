@@ -9,10 +9,19 @@ pub(super) enum PatternCase<'pattern> {
     NonNull,
     Integer(i64),
     Boolean(bool),
+    Float(u64),
     String(&'pattern str),
     EmptyList,
     NonemptyList,
     EnumVariant(&'pattern str),
+}
+
+fn float_key(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        value.to_bits()
+    }
 }
 
 fn pattern_is_nested_irrefutable(pattern: &MatchPattern) -> bool {
@@ -53,6 +62,7 @@ pub(super) fn pattern_case<'pattern>(
         MatchPattern::Const(name) => match const_values.get(&name.text) {
             Some(ConstValue::Int(value)) => Some(PatternCase::Integer(*value)),
             Some(ConstValue::Bool(value)) => Some(PatternCase::Boolean(*value)),
+            Some(ConstValue::Float(value)) => Some(PatternCase::Float(float_key(*value))),
             _ => None,
         },
         MatchPattern::Null(_) => Some(PatternCase::Null),
@@ -61,6 +71,7 @@ pub(super) fn pattern_case<'pattern>(
         | MatchPattern::Tuple { .. }
         | MatchPattern::Struct { .. } => None,
         MatchPattern::Boolean(value, _) => Some(PatternCase::Boolean(*value)),
+        MatchPattern::Float(value, _) => Some(PatternCase::Float(float_key(*value))),
         MatchPattern::String(value, _) => Some(PatternCase::String(value)),
         MatchPattern::EmptyList(_) => Some(PatternCase::EmptyList),
         MatchPattern::ConsList { head, tail, .. } => {
@@ -103,6 +114,7 @@ pub(super) enum PatternKey<'pattern> {
     Integer(i64),
     IntRange(i64, i64),
     Boolean(bool),
+    Float(u64),
     String(&'pattern str),
     EmptyList,
     ConsList(Box<PatternKey<'pattern>>, Box<PatternKey<'pattern>>),
@@ -128,6 +140,7 @@ pub(super) fn pattern_key<'pattern>(
         MatchPattern::Const(name) => match const_values.get(&name.text) {
             Some(ConstValue::Int(value)) => PatternKey::Integer(*value),
             Some(ConstValue::Bool(value)) => PatternKey::Boolean(*value),
+            Some(ConstValue::Float(value)) => PatternKey::Float(float_key(*value)),
             _ => PatternKey::Wildcard,
         },
         MatchPattern::Bytes(parts, _) => PatternKey::Bytes(
@@ -170,6 +183,7 @@ pub(super) fn pattern_key<'pattern>(
             _ => PatternKey::Wildcard,
         },
         MatchPattern::Boolean(value, _) => PatternKey::Boolean(*value),
+        MatchPattern::Float(value, _) => PatternKey::Float(float_key(*value)),
         MatchPattern::String(value, _) => PatternKey::String(value),
         MatchPattern::EmptyList(_) => PatternKey::EmptyList,
         MatchPattern::ConsList { head, tail, .. } => PatternKey::ConsList(

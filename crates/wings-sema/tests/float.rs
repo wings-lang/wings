@@ -81,6 +81,29 @@ fn float_match_requires_wildcard_coverage_and_supports_guards() {
 }
 
 #[test]
+fn float_literal_and_const_patterns_require_float_scrutinee_and_fallback() {
+    checked(
+        r#"const HALF = 0.5
+actor P { on f(x: float) -> int => match x { 1.5 => 1, -2.5 => 2, HALF => 3, _ => 0 } }"#,
+    );
+    assert_error(
+        r#"actor P { on f(x: float) -> int => match x { 1.5 => 1 } }"#,
+        "T005",
+        "non-exhaustive",
+    );
+    assert_error(
+        r#"actor P { on f(x: int) -> int => match x { 1.5 => 1, _ => 0 } }"#,
+        "T005",
+        "expected float",
+    );
+    assert_error(
+        r#"actor P { on f(x: float) -> int => match x { 1.5 => 1, 1.5 => 2, _ => 0 } }"#,
+        "T005",
+        "unreachable match arm",
+    );
+}
+
+#[test]
 fn const_float_expressions_evaluate_at_compile_time() {
     checked("const SCALE = 1.5 * 2.0 actor P { on f -> float => SCALE + 1.0 }");
     checked("const NEG = -0.5 actor P { on f -> bool => NEG < 0.0 }");

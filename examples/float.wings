@@ -40,6 +40,15 @@ actor FloatAccumulator {
     }
   }
 
+  on literal_match(x: float) -> int {
+    match x {
+      1.5 => 10,
+      -2.5 => 20,
+      v if v == 0.0 => 30,
+      _ => 0
+    }
+  }
+
   on scaled() -> str {
     f"consts {SCALE} and {OFFSET}"
   }
