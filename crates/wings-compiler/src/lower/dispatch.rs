@@ -399,7 +399,11 @@ fn push(
     if instructions.len() >= MAX_OPERATIONS {
         return Err("function dispatcher exceeds 4096 operations".into());
     }
-    instructions.push(Instruction { ty, operation });
+    instructions.push(Instruction {
+        ty,
+        operation,
+        source: None,
+    });
     Ok(instructions.len() - 1)
 }
 

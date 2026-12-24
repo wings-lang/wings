@@ -491,7 +491,11 @@ mod tests {
     use crate::sra::RecordAnalysis;
 
     fn inst(ty: ValueType, operation: Operation) -> Instruction {
-        Instruction { ty, operation }
+        Instruction {
+            ty,
+            operation,
+            source: None,
+        }
     }
 
     fn int(operation: Operation) -> Instruction {

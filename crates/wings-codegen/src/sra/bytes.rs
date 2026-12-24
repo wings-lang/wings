@@ -30,9 +30,14 @@ mod tests {
 
     #[test]
     fn read_back_requires_matching_width_offset_and_snapshot() {
-        let int = |operation| Instruction { ty: Int, operation };
+        let int = |operation| Instruction {
+            ty: Int,
+            operation,
+            source: None,
+        };
         let bytes = |operation| Instruction {
             ty: BytesRef,
+            source: None,
             operation,
         };
         let body = Function {

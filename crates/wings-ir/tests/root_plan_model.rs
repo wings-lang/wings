@@ -495,7 +495,11 @@ fn check_root_plan(expected: &ReferencePlan, actual: &RootPlan) -> Result<(), Pl
 }
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn record_int(value: Register) -> Operation {
@@ -528,6 +532,7 @@ fn wrap_handler(function: Function, state_ty: ValueType, reply_ty: ValueType) ->
         (1, 2)
     };
     Program {
+        source_files: Vec::new(),
         records: vec![RecordSchema {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],

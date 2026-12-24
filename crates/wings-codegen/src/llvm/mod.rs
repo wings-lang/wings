@@ -1,6 +1,7 @@
 use llvm_sys::prelude::*;
 
 pub mod builder;
+mod debug;
 pub mod module;
 
 pub use builder::{FunctionBuilder, FunctionBuilderContext, Variable};

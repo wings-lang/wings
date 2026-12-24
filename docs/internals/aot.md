@@ -16,6 +16,8 @@ The compiler prepares each actor once, including bounded leaf inlining, constant
 
 Each managed handler, initializer and non-inlined procedure pushes its manifest frame id on entry and pops it on normal return or tail call. Fault exits leave the ring buffer in `ScalarContext::fault_stack`; the runtime maps frame ids through the manifest to produce the innermost-first fault `call_stack`. Inlined leaf calls share the enclosing frame.
 
+When compiled from source files, every lowered instruction carries its 1-based source file and line, and the emitter writes DWARF line tables (line-tables-only) into the relocatable object, including imported modules. Programs built without source paths omit the debug sections. The runtime fault stack still maps manifest frame ids; DWARF line tables serve external debuggers and profilers.
+
 Conditional branches with exactly one cold successor carry LLVM branch weights. In bodies without shadow roots, a loop header with 1–15 pure scalar condition instructions can charge its steps on entry and at each backedge, including `continue`. This removes a redundant poll while preserving the backedge check, the total step charge and the order of arithmetic faults.
 
 ## Value flow across calls and branches

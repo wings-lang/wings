@@ -14,14 +14,17 @@ fn inlining_record_constructor_helper_enables_full_sra() {
             instructions: vec![
                 Instruction {
                     ty: ValueType::Int,
+                    source: None,
                     operation: Operation::Argument(0),
                 },
                 Instruction {
                     ty: ValueType::Int,
+                    source: None,
                     operation: Operation::Argument(1),
                 },
                 Instruction {
                     ty: ValueType::RecordRef(0),
+                    source: None,
                     operation: Operation::RecordNew {
                         schema: 0,
                         arguments: vec![0, 1],
@@ -37,14 +40,17 @@ fn inlining_record_constructor_helper_enables_full_sra() {
         instructions: vec![
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(10),
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(32),
             },
             Instruction {
                 ty: ValueType::RecordRef(0),
+                source: None,
                 operation: Operation::Call {
                     function: 0,
                     arguments: vec![0, 1],
@@ -52,14 +58,17 @@ fn inlining_record_constructor_helper_enables_full_sra() {
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 2, field: 0 },
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 2, field: 1 },
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Binary(Operator::Add, 3, 4),
             },
         ],
@@ -82,7 +91,11 @@ fn inlining_record_constructor_helper_enables_full_sra() {
 }
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn int(operation: Operation) -> Instruction {

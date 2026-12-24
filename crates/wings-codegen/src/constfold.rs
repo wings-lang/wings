@@ -151,6 +151,7 @@ pub(crate) fn prune_constant_branches(function: &mut Function) -> bool {
                         map[cur] = out.len();
                         out.push(Instruction {
                             ty: inst.ty,
+                            source: inst.source,
                             operation: remapped,
                         });
                     }
@@ -164,6 +165,7 @@ pub(crate) fn prune_constant_branches(function: &mut Function) -> bool {
                         map[cur] = out.len();
                         out.push(Instruction {
                             ty: inst.ty,
+                            source: inst.source,
                             operation: remapped,
                         });
                     }
@@ -181,6 +183,7 @@ pub(crate) fn prune_constant_branches(function: &mut Function) -> bool {
         map[index] = out.len();
         out.push(Instruction {
             ty: inst.ty,
+            source: inst.source,
             operation: remapped,
         });
         index += 1;

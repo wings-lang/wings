@@ -309,10 +309,19 @@ impl Operation {
     }
 }
 
+/// 1-based source location attached to an instruction when lowered from source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceLocation {
+    /// Index into [`Program::source_files`].
+    pub file: u32,
+    pub line: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Instruction {
     pub ty: ValueType,
     pub operation: Operation,
+    pub source: Option<SourceLocation>,
 }
 
 #[derive(Clone, Debug)]
@@ -382,6 +391,8 @@ pub struct ExternalActor {
 
 #[derive(Clone, Debug)]
 pub struct Program {
+    /// Source file paths indexed by [`SourceLocation::file`].
+    pub source_files: Vec<String>,
     pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: Vec<(String, bool)>,
     pub name: String,

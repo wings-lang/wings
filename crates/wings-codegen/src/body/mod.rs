@@ -1,35 +1,19 @@
 mod calls;
+mod context;
 mod control;
+mod debug;
 mod effects;
 pub(super) mod frame;
 mod literals;
 mod superblock;
+
+pub(super) use context::{BodyContext, BodyKind};
 
 use super::*;
 use crate::emit::{
     ScalarParams, emit_heap_op, emit_pure_scalar, init_budget, is_deferrable_op,
     is_inline_alloc_op, needs_inline_roots, poll_control, publish_roots_incremental,
 };
-
-#[derive(Clone, Copy)]
-pub(super) enum BodyKind {
-    Handler,
-    LeafHandler,
-    InlineLeafHandler {
-        linkage: Linkage,
-        declared_id: Option<FuncId>,
-    },
-    Procedure {
-        index: usize,
-        arity: usize,
-    },
-}
-
-pub(super) struct BodyContext<'a> {
-    pub(super) procedures: &'a [FuncId],
-    pub(super) literal_pool: &'a mut std::collections::HashMap<Vec<u8>, crate::llvm::DataId>,
-    pub(super) fault_frame: u32,
-}
 
 pub(super) fn compile_body(
     module: &mut ObjectModule,
@@ -62,6 +46,7 @@ pub(super) fn try_compile_inline_body(
     let fault_frame = *fault_frame;
     let PreparedBody {
         function,
+        source_line,
         analysis,
         plan,
         reuse_donors,
@@ -71,6 +56,7 @@ pub(super) fn try_compile_inline_body(
     let pointer_type = module.target_config().pointer_type();
     frame::configure_body_signature(&mut context.func.signature, kind, pointer_type);
     let identifier = frame::declare_body(module, name, kind, &context.func.signature)?;
+    debug::attach_scope(module, function, *source_line, identifier, name);
     let callees: Vec<_> = procedures
         .iter()
         .map(|identifier| module.declare_func_in_func(*identifier, &mut context.func))
@@ -140,6 +126,7 @@ pub(super) fn try_compile_inline_body(
         if !block_terminated
             && index >= prepaid_until
             && let Some(sb) = superblock::try_emit_superblock(
+                module,
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -187,6 +174,7 @@ pub(super) fn try_compile_inline_body(
             };
         }
         let instruction = &function.instructions[index];
+        debug::set_location(module, &mut builder, instruction.source);
         let early_count = match instruction.operation {
             Operation::Loop(ref initials) => {
                 if !block_terminated && deferred_steps > 0 {

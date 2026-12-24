@@ -111,6 +111,11 @@ pub(super) fn merge_and_analyze(
         analysis
             .source_lines
             .insert(module.source, wings_source::line_starts(&module.text));
+        if let Some(path) = source_paths.get(module.source.0 as usize) {
+            analysis
+                .source_files
+                .insert(module.source, path.to_string_lossy().into_owned());
+        }
     }
     if analysis.diagnostics.iter().any(Diagnostic::is_error) {
         append_analysis_diagnostics(diagnostics, analysis, entry, source_paths);

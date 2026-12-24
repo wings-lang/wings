@@ -8,6 +8,7 @@ use llvm_sys::target::*;
 use llvm_sys::target_machine::*;
 use llvm_sys::{LLVMAttributeFunctionIndex, LLVMLinkage};
 
+use super::debug::DebugInfo;
 use super::{AbiParam, Type};
 
 mod data;
@@ -191,6 +192,8 @@ pub struct ObjectModule {
     frame_hints: FrameHints,
     inline_rejections: InlineRejections,
     anonymous_data: usize,
+    debug: Option<DebugInfo>,
+    current_debug_scope: Option<LLVMMetadataRef>,
 }
 
 pub trait Module {
@@ -275,7 +278,39 @@ impl ObjectModule {
             frame_hints: feedback.hints,
             inline_rejections: feedback.inline_rejections,
             anonymous_data: 0,
+            debug: None,
+            current_debug_scope: None,
         })
+    }
+
+    pub fn enable_debug_info(&mut self, source_files: &[String]) -> Result<(), String> {
+        self.debug = Some(DebugInfo::new(self.module, source_files)?);
+        Ok(())
+    }
+
+    pub fn attach_debug_function(
+        &mut self,
+        function: LLVMValueRef,
+        name: &str,
+        source: Option<wings_ir::SourceLocation>,
+    ) {
+        self.current_debug_scope = match (self.debug.as_mut(), source) {
+            (Some(debug), Some(source)) => {
+                debug.create_function(function, name, source.file, source.line)
+            }
+            _ => None,
+        };
+    }
+
+    pub fn debug_location(
+        &mut self,
+        source: Option<wings_ir::SourceLocation>,
+    ) -> Option<LLVMMetadataRef> {
+        let source = source?;
+        let scope = self.current_debug_scope?;
+        self.debug
+            .as_mut()?
+            .location(scope, source.file, source.line)
     }
 
     pub fn target_config(&self) -> TargetConfig {
@@ -340,19 +375,25 @@ impl ObjectModule {
         });
     }
 
-    pub fn finish(self) -> ObjectProduct {
-        emission::emit_object(
+    pub fn finish(mut self) -> ObjectProduct {
+        if let Some(debug) = &self.debug {
+            debug.finalize();
+        }
+        let product = emission::emit_object(
             self.module,
             self.target_machine,
             &self.functions,
             &self.frame_requirements,
             &self.frame_hints,
-        )
+        );
+        drop(self.debug.take());
+        product
     }
 }
 
 impl Drop for ObjectModule {
     fn drop(&mut self) {
+        drop(self.debug.take());
         unsafe {
             LLVMDisposeTargetMachine(self.target_machine);
             LLVMDisposeModule(self.module);

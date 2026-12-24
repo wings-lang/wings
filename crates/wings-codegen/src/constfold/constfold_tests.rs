@@ -9,26 +9,32 @@ fn folds_safe_constants_and_preserves_overflow_and_div_by_zero_faults() {
         instructions: vec![
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(20),
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(22),
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Binary(Operator::Add, 0, 1),
             },
             Instruction {
                 ty: ValueType::Bool,
+                source: None,
                 operation: Operation::Compare(Comparison::Equal, 2, 0),
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(0),
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Binary(Operator::Divide, 2, 4),
             },
         ],
@@ -113,7 +119,11 @@ fn float_folding_uses_ieee_semantics_without_integer_bit_patterns() {
 }
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn int(operation: Operation) -> Instruction {

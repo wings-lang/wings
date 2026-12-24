@@ -3,7 +3,11 @@ use wings_abi::ValueType::{Bool, BytesRef, Float, Int, RecordRef, StringRef, Uni
 use wings_ir::Operator;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn int(operation: Operation) -> Instruction {

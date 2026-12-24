@@ -348,6 +348,8 @@ pub struct Analysis {
     pub sources: crate::ProgramSources,
     /// Line-start offsets for each analyzed source, used for source locations in artifacts.
     pub source_lines: HashMap<SourceId, Vec<usize>>,
+    /// Source file paths keyed by [`SourceId`], used for debug line tables.
+    pub source_files: HashMap<SourceId, String>,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,
     pub parsed: Parse,

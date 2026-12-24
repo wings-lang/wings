@@ -5,7 +5,11 @@ use wings_ir::{
 };
 
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn record_int(value: usize) -> Operation {
@@ -21,6 +25,7 @@ fn read_int(value: usize) -> Operation {
 
 fn valid_program() -> Program {
     Program {
+        source_files: Vec::new(),
         records: vec![wings_abi::RecordSchema {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],
@@ -297,18 +302,15 @@ fn spawn_self_and_monitor_validate_pid_targets_and_handler_shape() {
     function.reply = 3;
     program.validate().unwrap();
 
-    // Monitor target must be a pid register.
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[2].operation = Operation::Monitor {
         target: 0,
         handler: 2,
     };
     rejects(&invalid, "operand, type");
-    // Monitor result must be unit typed.
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[2].ty = ValueType::Int;
     rejects(&invalid, "operand, type");
-    // The notification handler must exist.
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[2].operation = Operation::Monitor {
         target: 1,
@@ -321,7 +323,6 @@ fn spawn_self_and_monitor_validate_pid_targets_and_handler_shape() {
             Operation::Monitor { target: 1, handler };
         rejects(&invalid, "(Pid, Int)");
     }
-    // Spawn results must be pid typed.
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[1].ty = ValueType::Int;
     rejects(&invalid, "operand, type");

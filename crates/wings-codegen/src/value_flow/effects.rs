@@ -165,6 +165,7 @@ mod tests {
             let body = Function {
                 instructions: vec![Instruction {
                     ty: ValueType::Int,
+                    source: None,
                     operation,
                 }],
                 state: 0,

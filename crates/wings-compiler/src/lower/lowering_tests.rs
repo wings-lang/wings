@@ -64,6 +64,34 @@ fn procedures_record_their_declaration_source_line() {
     assert_eq!(procedure(&program, "quad").source_line, Some(3));
 }
 
+#[test]
+fn lowering_records_source_files_and_instruction_lines() {
+    let directory = std::env::temp_dir().join(format!("wings-source-lines-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("lines.wings");
+    std::fs::write(
+        &path,
+        "actor P {\n  on go -> int {\n    let a = 1\n    return a\n  }\n}\n",
+    )
+    .unwrap();
+    let module = crate::check_file(&path);
+    let _ = std::fs::remove_dir_all(&directory);
+    let analysis = module.analysis.expect("analysis");
+    let program = lower(&analysis).expect("lowering failed");
+    assert_eq!(program.source_files.len(), 1);
+    assert!(program.source_files[0].ends_with("lines.wings"));
+    let function = &handler(&program, "go").function;
+    let lines: Vec<(u32, u32)> = function
+        .instructions
+        .iter()
+        .filter_map(|instruction| instruction.source)
+        .map(|source| (source.file, source.line))
+        .collect();
+    assert!(lines.contains(&(0, 3)), "missing let line: {lines:?}");
+    assert!(lines.contains(&(0, 4)), "missing return line: {lines:?}");
+}
+
 mod actors;
 mod control_flow;
 mod expressions;

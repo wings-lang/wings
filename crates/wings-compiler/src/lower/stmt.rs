@@ -220,6 +220,7 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         let mut last_diverging: Option<Register> = None;
         for (idx, statement) in statements.iter().enumerate() {
+            self.current_offset = Some(statement_offset(statement));
             match statement {
                 Statement::Let { name, value, .. } => {
                     let register = self.expression(value)?;
@@ -482,5 +483,19 @@ impl Lowerer<'_> {
                 None => self.push(ValueType::Unit, Operation::Constant(0)),
             },
         }
+    }
+}
+
+fn statement_offset(statement: &Statement) -> usize {
+    match statement {
+        Statement::Let { value, .. } => value.span.start,
+        Statement::LetElse { span, .. } => span.start,
+        Statement::Assign { value, .. } => value.span.start,
+        Statement::MapAssign { span, .. } => span.start,
+        Statement::While { condition, .. } => condition.span.start,
+        Statement::ForRange { span, .. }
+        | Statement::ForList { span, .. }
+        | Statement::ForMap { span, .. } => span.start,
+        Statement::Expr(expression) => expression.span.start,
     }
 }

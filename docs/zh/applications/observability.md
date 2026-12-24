@@ -33,7 +33,7 @@ curl -fsS http://127.0.0.1:8080/faults
 
 `schedule_delay` 只记录唤醒 Actor 的那条消息的排队时间。封闭回路探针中，给每条消息或部分采样槽位加时间戳会让吞吐下降 5% 到 9%。`handlers` 按 Actor 和 handler 给出 `samples`、`sum_ns` 和 `max_ns`。每个 worker 维护只追加的原子行，快照读取不需要获取记录锁。当 `samples` 非零时，采样均值为 `sum_ns / samples`。可用 `SchedulerConfig::lock_statistics_sample_stride` 按 2 的幂次采样锁竞争，未采样时跳过时钟读取。
 
-Actor 故障写入最多保留 64 条 `FaultReport` 的环形缓冲区（`recent_faults()` / `drain_faults()`）。从源码编译时，每条报告包含 `source_line`（模块清单中记录的失败 handler 声明行号，从 1 开始）与 `call_stack`（故障时活跃的受管调用帧，从最内层到最外层，各含函数名与声明行号）。运行时以环形缓冲区保留最近 32 帧，因此深层递归保留最内层帧；被内联的叶函数调用归属到外层帧。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。
+Actor 故障写入最多保留 64 条 `FaultReport` 的环形缓冲区（`recent_faults()` / `drain_faults()`）。从源码编译时，每条报告包含 `source_line`（模块清单中记录的失败 handler 声明行号，从 1 开始）与 `call_stack`（故障时活跃的受管调用帧，从最内层到最外层，各含函数名与声明行号）。运行时以环形缓冲区保留最近 32 帧，因此深层递归保留最内层帧；被内联的叶函数调用归属到外层帧。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。可重定位目标文件还包含 DWARF 行表，按指令记录源文件与从 1 开始的行号，供外部调试器与性能分析工具使用。
 
 ## Prometheus
 

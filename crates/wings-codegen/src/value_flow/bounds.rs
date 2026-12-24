@@ -222,7 +222,11 @@ mod tests {
 
     #[test]
     fn guard_requires_same_handle_checked_range_and_dominating_arm() {
-        let inst = |ty, operation| Instruction { ty, operation };
+        let inst = |ty, operation| Instruction {
+            ty,
+            operation,
+            source: None,
+        };
         let mut body = Function {
             instructions: vec![
                 inst(BytesRef, Operation::Argument(0)),
@@ -258,7 +262,11 @@ mod tests {
 
     #[test]
     fn variable_offset_needs_nonnegative_and_upper_guards() {
-        let inst = |ty, operation| Instruction { ty, operation };
+        let inst = |ty, operation| Instruction {
+            ty,
+            operation,
+            source: None,
+        };
         let body = |nonnegative: bool, upper: Comparison| {
             let mut instructions = vec![
                 inst(BytesRef, Operation::Argument(0)),
@@ -302,7 +310,11 @@ mod tests {
 
     #[test]
     fn variable_offset_accepts_offset_span_and_length_slack() {
-        let inst = |ty, operation| Instruction { ty, operation };
+        let inst = |ty, operation| Instruction {
+            ty,
+            operation,
+            source: None,
+        };
         let body = |extra: bool, comparison: Comparison| {
             let mut instructions = vec![
                 inst(BytesRef, Operation::Argument(0)),
@@ -329,6 +341,7 @@ mod tests {
             if extra {
                 instructions[10] = Instruction {
                     ty: Bool,
+                    source: None,
                     operation: Operation::Compare(comparison, 1, 9),
                 };
             }

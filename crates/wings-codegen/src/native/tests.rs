@@ -27,6 +27,7 @@ impl Drop for Directory {
 
 fn program(native: Vec<Library>, capabilities: Vec<(String, bool)>) -> Program {
     Program {
+        source_files: Vec::new(),
         native,
         capabilities,
         name: "Native".into(),

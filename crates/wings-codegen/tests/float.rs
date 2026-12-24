@@ -36,7 +36,11 @@ impl Drop for Directory {
 }
 
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 fn int(operation: Operation) -> Instruction {
     instruction(ValueType::Int, operation)
@@ -58,6 +62,7 @@ fn unit_function() -> Function {
 
 fn float_program() -> Program {
     Program {
+        source_files: Vec::new(),
         records: Vec::new(),
         list_schemas: Vec::new(),
         map_schemas: Vec::new(),
