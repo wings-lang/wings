@@ -89,13 +89,16 @@ JSON 组重复发送同一份规范化文档，首次转为不可变共享存储
 
 盒装信封载荷通过每线程 64 项缓存和带上限的全局池回收原始分配（单段共享 bytes 与共享 int 列表 1,024 项，byte/list 载荷 512 项，组合载荷 256 项）。载荷内容在缓存前原地析构，立即释放 `Arc` 句柄与配额预留，只保留分配块本身。单段共享 `bytes`、`str` 与 `json` 传递现与标量对照相差约 4 B/次以内；`[int]` 的剩余差值不来自盒装载荷存储。
 
-墙钟耗时为 `elapsed_ns / operations`，含回执和宿主轮询。另用 `transfer-probe` 统计 Rust 分配和载荷复制，不含预热和网络编码。
+墙钟耗时为 `elapsed_ns / operations`，含回执和宿主轮询。另用 `transfer-probe` 统计 Rust 分配、载荷复制与堆槽探针计数，不含预热和网络编码。探针模式需要同时用 `transfer-probe` 构建编译器和运行时，并用该编译器重新构建原生模块：编译器特性在模块生成代码中写入内联 donor 复用计数，运行时特性负责汇总。`gc_count` / `gc_p99_upper_ns` 是调度器 `gc_pause` 直方图样本，每次受管 GC 入口记录一次（含未回收任何槽或提前退出的 minor 尝试）。`slot_gc_count` / `slot_gc_minor_count` / `slot_gc_full_count` 及存活/回收槽总量来自堆槽探针，记录每次完成的堆收集：未回收任何槽的 minor 尝试后继续执行 full 时会分别记录一次 minor 与一次 full，空闲 Actor 休眠等受管 GC 入口之外的收集也会计入，因此 `slot_gc_count` 可能大于 `gc_count`。槽级 GC 工作看槽探针计数，调度器可见的受管停顿看 `gc_count`。
 
 ```bash
+cargo build --release --locked -p wings-compiler --bin wings
 target/release/wings build examples/transfer-probe.wings -o target/transfer-probe
 cargo run --release --locked -p wings-runtime --example scheduler_transfer -- --trusted target/transfer-probe 32
+cargo build --release --locked -p wings-compiler --bin wings --features transfer-probe
+target/release/wings build examples/transfer-probe.wings -o target/transfer-probe-probe
 cargo run --release --locked -p wings-runtime --features transfer-probe \
-  --example scheduler_transfer -- --trusted target/transfer-probe 32
+  --example scheduler_transfer -- --trusted target/transfer-probe-probe 32
 ```
 
 ## 指标与在途请求

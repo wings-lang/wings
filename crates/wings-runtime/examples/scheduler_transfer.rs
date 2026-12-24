@@ -31,7 +31,7 @@ struct Measurement {
     cpu_ns_per_op: f64,
     allocations_per_op: Option<f64>,
     allocated_bytes_per_op: Option<f64>,
-    local_digest: i64,
+    local_map_ok: Option<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -292,7 +292,13 @@ fn measure(
     }
     pauses.count = pauses.buckets.iter().sum();
     let used = runtime.used().bytes;
-    let local_digest = request(&module.handler("local_digest")?, &[])?;
+    let local_map_ok = if matches!(kind, 8 | 10) {
+        Some(request(&module.handler("local_check")?, &[rounds])? == 1)
+    } else if matches!(kind, 11..=13) {
+        Some(request(&module.handler("local_empty")?, &[])? == 1)
+    } else {
+        None
+    };
     let expected = request(&module.handler("clear")?, &[])?;
     std::thread::sleep(Duration::from_millis(20));
     let idle = global_allocator_stats();
@@ -381,7 +387,7 @@ fn measure(
             "targets": width,
             "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot", "map_single_key", "map_same_bucket", "map_random", "map_same_bucket_match", "list_query_sum", "list_prebuilt_query_sum", "local_control"][kind as usize]),
             "size": size, "rounds": rounds, "operations": operations,
-            "local_digest": local_digest,
+            "local_map_ok": local_map_ok,
             "host_polls": host_polls,
             "elapsed_ns": elapsed.as_nanos(), "cpu_ns_per_op": cpu_ns_per_op,
             "payload_cpu_ns_per_op": payload_cpu_ns_per_op,
@@ -437,21 +443,8 @@ fn measure(
         cpu_ns_per_op,
         allocations_per_op: counters[0],
         allocated_bytes_per_op: counters[1],
-        local_digest,
+        local_map_ok,
     })
-}
-
-fn same_bucket_digest(rounds: i64) -> i64 {
-    let keys = [7i64, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119];
-    let mut digest = keys.len() as i64 * 1_000_000_007;
-    for (index, &key) in keys.iter().enumerate() {
-        // index % 13 == index; the last visit in a 1,000-step round is
-        // 988 + index for 0..=11 and 987 for 12.
-        let last = if index < 12 { 988 + index as i64 } else { 987 };
-        let value = rounds * 1000 + last;
-        digest += key * 1_000_003 + value;
-    }
-    digest
 }
 
 fn main() -> Result<(), String> {
@@ -480,32 +473,13 @@ fn main() -> Result<(), String> {
     }
     measure(directory, 0, 4, 1, rounds, None)?;
     measure(directory, 0, 6, 1, rounds, None)?;
-    let expected = same_bucket_digest(rounds);
-    let mut same_bucket_digest: Option<i64> = None;
     for kind in [7, 8, 9, 10, 11, 12, 13] {
         let measurement = measure(directory, 0, kind, 1, rounds, None)?;
-        if matches!(kind, 8 | 10) {
-            if measurement.local_digest != expected {
-                return Err(format!(
-                    "kind {kind} map digest {} != expected {expected}",
-                    measurement.local_digest
-                ));
-            }
-            if let Some(previous) = same_bucket_digest {
-                if previous != measurement.local_digest {
-                    return Err(format!(
-                        "same-bucket map digests differ: {previous} vs {}",
-                        measurement.local_digest
-                    ));
-                }
-            } else {
-                same_bucket_digest = Some(measurement.local_digest);
-            }
-        } else if matches!(kind, 11..=13) && measurement.local_digest != 0 {
-            return Err(format!(
-                "kind {kind} unexpectedly mutated local map: {}",
-                measurement.local_digest
-            ));
+        if matches!(kind, 8 | 10) && measurement.local_map_ok != Some(true) {
+            return Err(format!("kind {kind} local map content mismatch"));
+        }
+        if matches!(kind, 11..=13) && measurement.local_map_ok != Some(true) {
+            return Err(format!("kind {kind} unexpectedly mutated local map"));
         }
     }
     Ok(())

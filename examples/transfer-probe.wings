@@ -209,10 +209,22 @@ actor TransferProbe {
   pub on ack(size: int) { received += size }
   on total -> int { received }
 
-  on local_digest -> int {
-    var digest = local.len() * 1000000007
-    for (key, value) in local { digest += key * 1000003 + value }
-    digest
+  on local_check(rounds: int) -> int {
+    if local.len() != 13 { return 0 }
+    let keys = [7, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119]
+    var index = 0
+    while index < 13 {
+      let key = keys[index] ?? -1
+      let last = if index < 12 { 988 + index } else { 987 }
+      if (local.get(key) ?? -1) != rounds * 1000 + last { return 0 }
+      index += 1
+    }
+    1
+  }
+
+  on local_empty -> int {
+    if local.len() != 0 { return 0 }
+    1
   }
 
   on clear -> int {

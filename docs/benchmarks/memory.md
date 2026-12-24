@@ -89,13 +89,16 @@ The same canonical JSON document is sent repeatedly. The first promotion to immu
 
 Boxed envelope payloads recycle raw allocations through 64-entry per-thread caches backed by bounded global pools (1,024 entries for single-shared bytes and shared int lists, 512 for byte/list payloads, 256 for combined payloads). Payload contents are dropped in place before caching, so `Arc` handles and quota reservations are released immediately and only allocation storage is retained. Single-shared `bytes`, `str` and `json` transfers now stay within about 4 B/op of the scalar control; the remaining `[int]` delta is not boxed payload storage.
 
-Wall time is `elapsed_ns / operations`, including acknowledgements and host polling. A separate `transfer-probe` run counts Rust allocations and payload copies, excluding warm-up and network encoding.
+Wall time is `elapsed_ns / operations`, including acknowledgements and host polling. A separate `transfer-probe` run counts Rust allocations, payload copies and heap-slot probe counters, excluding warm-up and network encoding. The probe-enabled run requires building both the compiler and runtime with `transfer-probe` and rebuilding the native module with that compiler: the compiler feature emits inline donor-reuse counter updates into the module, while the runtime feature aggregates the counters. `gc_count` / `gc_p99_upper_ns` are scheduler `gc_pause` histogram samples, one per managed GC entry (including minor attempts that reclaim nothing or exit early). `slot_gc_count` / `slot_gc_minor_count` / `slot_gc_full_count` and the slot live/reclaimed totals come from the heap slot probe, which records every completed heap collection: a minor attempt that reclaims nothing and falls through to a full collection records one minor plus one full entry, and collections outside managed GC entries (such as idle-actor hibernation) also count, so `slot_gc_count` can exceed `gc_count`. Use slot counters for slot-level GC work and `gc_count` for scheduler-visible managed pauses.
 
 ```bash
+cargo build --release --locked -p wings-compiler --bin wings
 target/release/wings build examples/transfer-probe.wings -o target/transfer-probe
 cargo run --release --locked -p wings-runtime --example scheduler_transfer -- --trusted target/transfer-probe 32
+cargo build --release --locked -p wings-compiler --bin wings --features transfer-probe
+target/release/wings build examples/transfer-probe.wings -o target/transfer-probe-probe
 cargo run --release --locked -p wings-runtime --features transfer-probe \
-  --example scheduler_transfer -- --trusted target/transfer-probe 32
+  --example scheduler_transfer -- --trusted target/transfer-probe-probe 32
 ```
 
 ## Metrics and pending requests
