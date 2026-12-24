@@ -1,4 +1,4 @@
-use super::slot_probe::{heap_slot_probe_stats, record_inplace_reuses, slot_probe_layout_label};
+use super::slot_probe::{SlotProbeGuard, record_inplace_reuses, slot_probe_layout_label};
 use super::*;
 
 #[test]
@@ -11,7 +11,8 @@ fn slot_probe_records_inline_and_slow_new_slots() {
     let tenant = runtime.tenant(limits).unwrap();
     let account = tenant.process(limits).unwrap();
     let mut heap = RecordHeap::new(&account, 8, 2).unwrap();
-    let before = heap_slot_probe_stats();
+    let probe = SlotProbeGuard::new();
+    let before = probe.stats();
 
     // Simulate one generated inline allocation at heap_free_hint.
     let hint = u32::from(heap.free_hint);
@@ -27,7 +28,7 @@ fn slot_probe_records_inline_and_slow_new_slots() {
     let allocated = heap.allocate(layout, &[RecordValue::Int(7)]).unwrap();
     assert_eq!(allocated.slot as usize, 1);
 
-    let after = heap_slot_probe_stats();
+    let after = probe.stats();
     assert_eq!(after.inline_new_slots - before.inline_new_slots, 1);
     assert_eq!(after.slow_new_slots - before.slow_new_slots, 1);
     assert_eq!(
@@ -73,9 +74,10 @@ fn slot_probe_records_collections_and_inplace_reuse() {
     let mut roots = ShadowRoots::new(&heap, 4).unwrap();
     let mut frame = roots.frame();
     frame.push(&heap, live).unwrap();
-    let before = heap_slot_probe_stats();
+    let probe = SlotProbeGuard::new();
+    let before = probe.stats();
     let stats = frame.collect(&mut heap).unwrap();
-    let after = heap_slot_probe_stats();
+    let after = probe.stats();
     assert_eq!(after.gc_full_count - before.gc_full_count, 1);
     assert_eq!(after.gc_minor_count - before.gc_minor_count, 0);
     assert_eq!(
@@ -90,14 +92,82 @@ fn slot_probe_records_collections_and_inplace_reuse() {
         after.gc_reclaimed_slots - before.gc_reclaimed_slots,
         stats.reclaimed as u64
     );
-    let reuse_before = heap_slot_probe_stats().inplace_reuse_slots;
+    let reuse_before = probe.stats().inplace_reuse_slots;
     record_inplace_reuses(3);
-    assert_eq!(
-        heap_slot_probe_stats().inplace_reuse_slots - reuse_before,
-        3
-    );
+    assert_eq!(probe.stats().inplace_reuse_slots - reuse_before, 3);
     drop(frame);
     drop(roots);
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn slot_probe_guards_isolate_parallel_threads() {
+    let handles: Vec<_> = (1..=8u64)
+        .map(|count| {
+            std::thread::spawn(move || {
+                let probe = SlotProbeGuard::new();
+                for _ in 0..count {
+                    record_inplace_reuses(1);
+                }
+                assert_eq!(probe.stats().inplace_reuse_slots, count);
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+}
+
+#[test]
+fn slot_probe_records_int_slice_tail_view() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let mut heap = RecordHeap::new(&account, 8, 2).unwrap();
+    let probe = SlotProbeGuard::new();
+    let shared = crate::heap::encode_int_slice(&[1, 2, 3, 4]);
+    let mut buffer = Some(heap.prepare_shared_bytes(shared).unwrap());
+    let mut cursor = 0;
+    let SlotAlloc::Done(source) = heap
+        .allocate_int_slice_chunk_opt(&mut buffer, 0, 4, &mut cursor, true)
+        .unwrap()
+    else {
+        panic!("expected int slice root allocation");
+    };
+    let before = probe.stats();
+    let SlotAlloc::Done(tail) = heap
+        .allocate_int_slice_tail_chunk(source, 1, 3, &mut cursor, true)
+        .unwrap()
+    else {
+        panic!("expected int slice tail allocation");
+    };
+    let after = probe.stats();
+    assert_eq!(after.slow_new_slots - before.slow_new_slots, 1);
+    assert_eq!(after.inline_new_slots, before.inline_new_slots);
+    let changed: Vec<(usize, u64)> = after
+        .new_slots_by_layout
+        .iter()
+        .zip(before.new_slots_by_layout.iter())
+        .enumerate()
+        .filter_map(|(bucket, (after, before))| {
+            let delta = after - before;
+            (delta != 0).then_some((bucket, delta))
+        })
+        .collect();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].1, 1);
+    assert_eq!(slot_probe_layout_label(changed[0].0, &[]), "int_slice");
+    assert_eq!(
+        heap.int_slice_view(tail)
+            .unwrap()
+            .map(|(_, start, len)| (start, len)),
+        Some((1, 3))
+    );
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
