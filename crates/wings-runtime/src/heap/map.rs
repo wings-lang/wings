@@ -186,6 +186,12 @@ impl HamtNodeRef {
         self.header().subtree_bytes
     }
 
+    #[cfg(feature = "transfer-probe")]
+    #[inline]
+    pub(super) fn charged_bytes(&self) -> u64 {
+        u64::from(self.header().charged_bytes)
+    }
+
     #[inline]
     pub(super) fn entries(&self) -> &[MapEntry] {
         let hdr = self.header();
@@ -343,6 +349,8 @@ impl HamtNodeRef {
             let dst = raw.add(offset).cast::<MapEntry>();
             std::ptr::copy_nonoverlapping(entries.as_ptr(), dst, entries.len());
         }
+        #[cfg(feature = "transfer-probe")]
+        super::map_probe::record_node_alloc(u64::from(charged_bytes));
         Ok(Self { ptr })
     }
 
@@ -393,6 +401,8 @@ impl HamtNodeRef {
         };
         let mut count = 0usize;
         let mut subtree_bytes = charged_bytes;
+        #[cfg(feature = "transfer-probe")]
+        let (branch_entries, branch_children) = super::map_probe::branch_shape(slots_slice);
         for child in slots_slice {
             count += child.entry_count();
             subtree_bytes = subtree_bytes.saturating_add(child.subtree_bytes());
@@ -419,6 +429,12 @@ impl HamtNodeRef {
                 kind: NodeKind::Branch,
             });
         }
+        #[cfg(feature = "transfer-probe")]
+        super::map_probe::record_branch_node_alloc(
+            u64::from(charged_bytes),
+            branch_entries,
+            branch_children,
+        );
         Ok(Self { ptr })
     }
 

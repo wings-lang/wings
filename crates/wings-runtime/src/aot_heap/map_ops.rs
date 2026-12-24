@@ -224,6 +224,10 @@ pub(super) unsafe fn map_call(
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let map_encoded = arguments[0] as u64;
+    #[cfg(feature = "transfer-probe")]
+    if operation == HEAP_MAP_SET {
+        crate::heap::map_probe::record_map_set();
+    }
     if inplace && operation == HEAP_MAP_SET {
         let heap = unsafe { heap_mut(pointer) };
         let reference = heap
@@ -237,6 +241,8 @@ pub(super) unsafe fn map_call(
             value: arguments[2] as u64,
         };
         if heap.committed != map_encoded && heap.heap.replace_unique_scalar(reference, entry) {
+            #[cfg(feature = "transfer-probe")]
+            crate::heap::map_probe::record_inplace_success();
             if let Some(cold) = &mut heap.cold {
                 cold.lookup = None;
                 cold.map_iter = None;
