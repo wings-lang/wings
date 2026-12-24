@@ -290,9 +290,7 @@ impl RecordHeap {
         };
         self.mark_slot_occupied(index);
         self.allocated += 1;
-        if usize::from(self.free_hint) == index {
-            self.free_hint = (index + 1) as u16;
-        }
+        self.free_hint = (index + 1) as u16;
         Ok(SlotAlloc::Done(HeapRef {
             heap: self.identity,
             slot: index as u32,
@@ -467,9 +465,7 @@ impl RecordHeap {
         self.allocated += 1;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_slow_new_slot(layout);
-        if usize::from(self.free_hint) == index {
-            self.free_hint = (index + 1) as u16;
-        }
+        self.free_hint = (index + 1) as u16;
         Ok(SlotAlloc::Done(HeapRef {
             heap: self.identity,
             slot: index as u32,

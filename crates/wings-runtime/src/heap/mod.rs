@@ -26,6 +26,8 @@ pub(crate) use storage::try_box;
 #[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
+mod free_hint_tests;
+#[cfg(test)]
 mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
