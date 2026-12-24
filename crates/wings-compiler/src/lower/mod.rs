@@ -16,6 +16,7 @@ mod assigned;
 mod builtin_enums;
 mod byte_frame;
 mod byte_frame_ops;
+mod closures;
 mod coalesce;
 mod collections;
 mod conditions;
@@ -92,6 +93,24 @@ fn lower_actor(
     let (mut records, mut list_schemas, mut map_schemas, enums, mut opt_schemas) =
         collect_actor_types(tables)?;
 
+    let all_functions: Vec<(&wings_syntax::ast::Function, &wings_sema::FunctionSignature)> =
+        analysis
+            .parsed
+            .program
+            .functions
+            .iter()
+            .zip(&analysis.functions)
+            .chain(actor.functions.iter().zip(&tables.functions))
+            .collect();
+    let closures = closures::build(
+        &all_functions,
+        &actor.handlers,
+        &mut records,
+        &mut list_schemas,
+        &mut map_schemas,
+        &mut opt_schemas,
+    )?;
+
     let state_fields: Vec<(String, ValueType)> = resolved_states
         .iter()
         .map(|(name, ty)| {
@@ -121,16 +140,6 @@ fn lower_actor(
         }
     };
 
-    let all_functions: Vec<(&wings_syntax::ast::Function, &wings_sema::FunctionSignature)> =
-        analysis
-            .parsed
-            .program
-            .functions
-            .iter()
-            .zip(&analysis.functions)
-            .chain(actor.functions.iter().zip(&tables.functions))
-            .collect();
-
     let mut ordered_functions: Vec<(String, Vec<ValueType>, ValueType)> =
         Vec::with_capacity(all_functions.len());
     let mut functions: HashMap<&str, (usize, ValueType, Vec<ValueType>)> = HashMap::new();
@@ -158,37 +167,8 @@ fn lower_actor(
         functions.insert(function.name.text.as_str(), (index, ret, params.clone()));
         ordered_functions.push((function.name.text.clone(), params, ret));
     }
-    let mut needed: BTreeMap<String, (Vec<ValueType>, ValueType)> = BTreeMap::new();
-    for (_, signature) in &all_functions {
-        for (_, ty) in &signature.parameters {
-            if let Some((params, ret)) = dispatch::function_type_signature(
-                ty,
-                &mut records,
-                &mut list_schemas,
-                &mut map_schemas,
-                &mut opt_schemas,
-            )? {
-                needed
-                    .entry(dispatch::signature_key(&params, ret))
-                    .or_insert((params, ret));
-            }
-        }
-    }
-    let mut value_functions = Vec::new();
-    for (function, _) in &all_functions {
-        dispatch::collect_function_values_block(&function.body, &mut value_functions);
-    }
-    for handler in &actor.handlers {
-        dispatch::collect_function_values_block(&handler.body, &mut value_functions);
-    }
-    for name in value_functions {
-        if let Some((_, params, ret)) = ordered_functions.iter().find(|(n, ..)| *n == name) {
-            needed
-                .entry(dispatch::signature_key(params, *ret))
-                .or_insert((params.clone(), *ret));
-        }
-    }
-    let dispatch_table = dispatch::DispatchTable::build(&ordered_functions, &needed);
+    let needed = closures.signatures.clone();
+    let dispatch_table = dispatch::DispatchTable::build(&ordered_functions, &needed, &closures)?;
 
     let mut procedures = Vec::new();
     for (index, (function, signature)) in all_functions.iter().enumerate() {

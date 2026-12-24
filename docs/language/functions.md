@@ -71,16 +71,17 @@ fn increase(delta: int) -> int {
 
 ### Function values
 
-A non-capturing local closure (one without a `capture(...)` clause) is also a first-class value whose type is written `fn(T1, T2) -> R`:
+A local closure, with or without a `capture(...)` clause, is also a first-class value whose type is written `fn(T1, T2) -> R`:
 
 ```wings
 fn apply(f: fn(int) -> int, value: int) -> int => f(value)
 
-fn compute(value: int) -> int {
+fn compute(delta: int, value: int) -> int {
   let inc = |x: int| -> int { x + 1 }
-  let alias = inc
-  apply(inc, value) + alias(value)
+  let add = |x: int| capture(delta: int) -> int { x + delta }
+  let alias = add
+  apply(inc, value) + apply(add, value) + alias(value)
 }
 ```
 
-Pass a function value to a function parameter, bind and alias it locally, select between values with `if` or `match`, or capture it in another local closure. Calls through a function value use the same step and stack accounting as direct calls. Capturing closures cannot be used as values. Function values cannot be returned, stored in actor state, structs, enums, lists, maps, optional values or messages, and function types cannot be nested inside another function type. Function type syntax is valid on function parameters and local bindings in concrete functions.
+Pass a function value to a function parameter, bind and alias it locally, select between values with `if` or `match`, or capture it in another local closure. Captured values are snapshotted when the closure is bound, just like direct calls. Calls through a function value use the same step and stack accounting as direct calls. A closure cannot capture a function value of its own signature; pass it as a function parameter instead. Function values cannot be returned, stored in actor state, structs, enums, lists, maps, optional values or messages, and function types cannot be nested inside another function type. Function type syntax is valid on function parameters and local bindings in concrete functions.

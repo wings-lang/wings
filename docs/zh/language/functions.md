@@ -71,16 +71,17 @@ fn increase(delta: int) -> int {
 
 ### 函数值
 
-不带 `capture(...)` 的非捕获局部闭包同时是一等值，类型写作 `fn(T1, T2) -> R`：
+局部闭包无论是否带 `capture(...)` 子句，都是一等值，类型写作 `fn(T1, T2) -> R`：
 
 ```wings
 fn apply(f: fn(int) -> int, value: int) -> int => f(value)
 
-fn compute(value: int) -> int {
+fn compute(delta: int, value: int) -> int {
   let inc = |x: int| -> int { x + 1 }
-  let alias = inc
-  apply(inc, value) + alias(value)
+  let add = |x: int| capture(delta: int) -> int { x + delta }
+  let alias = add
+  apply(inc, value) + apply(add, value) + alias(value)
 }
 ```
 
-函数值可以作为函数参数传递、绑定到局部变量或别名、通过 `if` 或 `match` 选择，也可以被另一个局部闭包捕获。经函数值发起的调用与直接调用使用相同的步数与栈记账。捕获型闭包不能作为函数值。函数值不能返回，也不能存入 Actor 状态、结构体、枚举、列表、Map、可空类型或消息；函数类型也不能嵌套在另一个函数类型中。函数类型写法仅用于非泛型函数的参数与局部绑定。
+函数值可以作为函数参数传递、绑定到局部变量或别名、通过 `if` 或 `match` 选择，也可以被另一个局部闭包捕获。捕获值在绑定闭包时取快照，与直接调用一致。经函数值发起的调用与直接调用使用相同的步数与栈记账。闭包不能捕获与自身签名相同的函数值，请改用函数参数传递。函数值不能返回，也不能存入 Actor 状态、结构体、枚举、列表、Map、可空类型或消息；函数类型也不能嵌套在另一个函数类型中。函数类型写法仅用于非泛型函数的参数与局部绑定。

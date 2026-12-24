@@ -24,6 +24,26 @@ fn build_compiles_wide_interpolated_string_and_loop_append() {
 }
 
 #[test]
+fn build_compiles_capturing_closures_as_function_values() {
+    let directory = Directory::new();
+    let source = r#"
+    actor CapturingClosureDemo {
+      state total = 0
+      fn apply(f: fn(int) -> int, value: int) -> int { f(value) }
+      on run(delta: int, value: int) -> int {
+        let add = |x: int| capture(delta: int) -> int { x + delta };
+        let alias = add;
+        let chosen = if delta > 0 { add } else { alias };
+        total = apply(add, value) + apply(alias, value) + chosen(value);
+        total
+      }
+    }
+    "#;
+    build(&check(source), &directory.artifact()).unwrap();
+    assert!(directory.artifact().join("manifest.json").is_file());
+}
+
+#[test]
 fn build_manifest_records_function_names_and_source_lines() {
     let directory = Directory::new();
     let source = "actor F {\n  fn inner(d: int) -> int {\n    var x = d\n    while x < 0 { x += 1 }\n    1 / x\n  }\n  fn outer(d: int) -> int => inner(d)\n  pub on boom(d: int) -> int => outer(d)\n}\n";

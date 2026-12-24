@@ -24,7 +24,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 - **Composite types**: immutable `struct`, algebraic `enum`, generic immutable `[T]`, persistent `map<K, V>` (lists and maps cross actor messages and replies), canonical opaque `json` documents.
 - **Control flow**: `let` / `var`, `if / else`, exhaustive nested `match` (recursive list patterns, or-patterns, guards), `let ... else`, `while` / `for`, `return` / `break` / `continue`.
 - **Nullability & errors**: `T?` / `req?`, `== null`, `if let`, `??`, `Result<T, E>`, `Reply<T>`, `ExitReason`, `fail`, `?`.
-- **Functions & data**: cross-module generics, field constraints, local closures (including non-capturing function values) and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers.
+- **Functions & data**: cross-module generics, field constraints, local closures (including capturing function values) and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers.
 - **Tooling**: `wings-lsp` provides diagnostics, hover, goto-definition, references, document symbols, rename, completion, formatting, code actions, signature help, inlay hints, and semantic tokens.
 
 ### Actor Messaging & Fault Tolerance

@@ -51,7 +51,7 @@ pub(super) fn function_type_key(
     )
 }
 
-pub(super) fn collect_function_values_block(block: &Block, out: &mut Vec<String>) {
+pub(super) fn collect_function_values_block(block: &Block, out: &mut Vec<(String, usize)>) {
     for statement in &block.statements {
         collect_statement(statement, out);
     }
@@ -60,7 +60,7 @@ pub(super) fn collect_function_values_block(block: &Block, out: &mut Vec<String>
     }
 }
 
-fn collect_statement(statement: &Statement, out: &mut Vec<String>) {
+fn collect_statement(statement: &Statement, out: &mut Vec<(String, usize)>) {
     match statement {
         Statement::Let { value, .. } => collect_expr(value, out),
         Statement::LetElse {
@@ -105,9 +105,11 @@ fn collect_statement(statement: &Statement, out: &mut Vec<String>) {
     }
 }
 
-fn collect_expr(expr: &Expr, out: &mut Vec<String>) {
+fn collect_expr(expr: &Expr, out: &mut Vec<(String, usize)>) {
     match &expr.kind {
-        ExprKind::FunctionValue { function } => out.push(function.text.clone()),
+        ExprKind::FunctionValue { function, captures } => {
+            out.push((function.text.clone(), captures.len()))
+        }
         ExprKind::Spawn { arguments, .. } | ExprKind::StaticCall { arguments, .. } => {
             arguments.iter().for_each(|arg| collect_expr(arg, out));
         }
@@ -287,56 +289,80 @@ fn collect_expr(expr: &Expr, out: &mut Vec<String>) {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct DispatchTarget {
+    pub(super) tag: i64,
+    pub(super) function: usize,
+    pub(super) captures: Vec<(usize, ValueType)>,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct Dispatcher {
     pub(super) index: usize,
+    pub(super) schema: u16,
     pub(super) parameters: Vec<ValueType>,
     pub(super) result: ValueType,
-    pub(super) targets: Vec<(i64, usize)>,
+    pub(super) targets: Vec<DispatchTarget>,
 }
 
 /// Per-module dispatch plan for first-class function values. Each function
-/// value is an integer tag naming its ordinal within the dispatcher for its
-/// signature; dispatchers live after all source functions in `procedures`.
+/// value is a closure record holding a variant tag and captured payload slots;
+/// dispatchers live after all source functions in `procedures`.
 #[derive(Default)]
 pub(super) struct DispatchTable {
-    pub(super) tags: HashMap<String, (i64, String)>,
     pub(super) dispatchers: HashMap<String, Dispatcher>,
+    pub(super) closures: super::closures::ClosureTable,
 }
 
 impl DispatchTable {
     pub(super) fn build(
         ordered: &[(String, Vec<ValueType>, ValueType)],
         needed: &BTreeMap<String, (Vec<ValueType>, ValueType)>,
-    ) -> Self {
+        closures: &super::closures::ClosureTable,
+    ) -> Result<Self, String> {
         let base = ordered.len();
-        let mut table = DispatchTable::default();
+        let mut table = DispatchTable {
+            closures: closures.clone(),
+            ..DispatchTable::default()
+        };
         for (order, (key, (parameters, result))) in needed.iter().enumerate() {
-            let mut targets = Vec::new();
-            for (index, (name, params, ret)) in ordered.iter().enumerate() {
-                if signature_key(params, *ret) != *key {
-                    continue;
-                }
-                let ordinal = targets.len() as i64;
-                targets.push((ordinal, index));
-                table.tags.insert(name.clone(), (ordinal, key.clone()));
+            let schema = *closures
+                .schemas
+                .get(key)
+                .ok_or_else(|| format!("missing closure schema for '{key}'"))?;
+            let mut variants: Vec<_> = closures
+                .variants
+                .values()
+                .filter(|variant| &variant.key == key)
+                .collect();
+            variants.sort_by_key(|variant| variant.tag);
+            let mut targets = Vec::with_capacity(variants.len());
+            for variant in variants {
+                let function = ordered
+                    .iter()
+                    .position(|(name, ..)| *name == variant.function)
+                    .ok_or_else(|| format!("unknown closure target '{}'", variant.function))?;
+                targets.push(DispatchTarget {
+                    tag: variant.tag,
+                    function,
+                    captures: variant.captures.clone(),
+                });
             }
             table.dispatchers.insert(
                 key.clone(),
                 Dispatcher {
                     index: base + order,
+                    schema,
                     parameters: parameters.clone(),
                     result: *result,
                     targets,
                 },
             );
         }
-        table
+        Ok(table)
     }
 
-    pub(super) fn function_tag(&self, name: &str) -> Option<(i64, &str)> {
-        self.tags
-            .get(name)
-            .map(|(ordinal, key)| (*ordinal, key.as_str()))
+    pub(super) fn closure(&self, function: &str) -> Option<&super::closures::ClosureVariant> {
+        self.closures.variant(function)
     }
 
     pub(super) fn dispatcher(&self, key: &str) -> Option<&Dispatcher> {
@@ -348,12 +374,24 @@ impl DispatchTable {
         dispatchers.sort_by_key(|dispatcher| dispatcher.index);
         let mut procedures = Vec::with_capacity(dispatchers.len());
         for dispatcher in dispatchers {
-            if dispatcher.parameters.len() >= wings_ir::MAX_PARAMETERS {
+            if dispatcher.parameters.len() + 1 >= wings_ir::MAX_PARAMETERS {
                 return Err("function value signature has too many parameters".into());
             }
             let mut instructions = Vec::new();
             let state = push(&mut instructions, ValueType::Unit, Operation::Constant(0))?;
-            let tag = push(&mut instructions, ValueType::Int, Operation::Argument(0))?;
+            let closure = push(
+                &mut instructions,
+                ValueType::RecordRef(dispatcher.schema),
+                Operation::Argument(0),
+            )?;
+            let tag = push(
+                &mut instructions,
+                ValueType::Int,
+                Operation::RecordField {
+                    value: closure,
+                    field: 0,
+                },
+            )?;
             let arguments = dispatcher
                 .parameters
                 .iter()
@@ -362,12 +400,16 @@ impl DispatchTable {
                 .collect::<Result<Vec<_>, String>>()?;
             let reply = emit_dispatch(
                 &mut instructions,
+                closure,
                 tag,
                 &arguments,
                 dispatcher.result,
                 &dispatcher.targets,
             )?;
-            let mut parameters = vec![("$tag".to_string(), ValueType::Int)];
+            let mut parameters = vec![(
+                "$closure".to_string(),
+                ValueType::RecordRef(dispatcher.schema),
+            )];
             parameters.extend(
                 dispatcher
                     .parameters
@@ -409,27 +451,44 @@ fn push(
 
 fn emit_dispatch(
     instructions: &mut Vec<Instruction>,
+    closure: Register,
     tag: Register,
     arguments: &[Register],
     result: ValueType,
-    targets: &[(i64, usize)],
+    targets: &[DispatchTarget],
 ) -> Result<Register, String> {
     match targets {
         [] => push(instructions, result, Operation::Fail(None)),
-        [(ordinal, function)] => {
-            let constant = push(instructions, ValueType::Int, Operation::Constant(*ordinal))?;
+        [target] => {
+            let constant = push(
+                instructions,
+                ValueType::Int,
+                Operation::Constant(target.tag),
+            )?;
             let condition = push(
                 instructions,
                 ValueType::Bool,
                 Operation::Compare(Comparison::Equal, tag, constant),
             )?;
             push(instructions, ValueType::Unit, Operation::If(condition))?;
+            let mut call_arguments = arguments.to_vec();
+            for &(slot, ty) in &target.captures {
+                let value = push(
+                    instructions,
+                    ty,
+                    Operation::RecordField {
+                        value: closure,
+                        field: slot + 1,
+                    },
+                )?;
+                call_arguments.push(value);
+            }
             let call = push(
                 instructions,
                 result,
                 Operation::Call {
-                    function: *function,
-                    arguments: arguments.to_vec(),
+                    function: target.function,
+                    arguments: call_arguments,
                 },
             )?;
             push(instructions, ValueType::Unit, Operation::Else(vec![call]))?;
@@ -441,7 +500,7 @@ fn emit_dispatch(
             let constant = push(
                 instructions,
                 ValueType::Int,
-                Operation::Constant(many[mid].0),
+                Operation::Constant(many[mid].tag),
             )?;
             let condition = push(
                 instructions,
@@ -449,9 +508,9 @@ fn emit_dispatch(
                 Operation::Compare(Comparison::Less, tag, constant),
             )?;
             push(instructions, ValueType::Unit, Operation::If(condition))?;
-            let left = emit_dispatch(instructions, tag, arguments, result, &many[..mid])?;
+            let left = emit_dispatch(instructions, closure, tag, arguments, result, &many[..mid])?;
             push(instructions, ValueType::Unit, Operation::Else(vec![left]))?;
-            let right = emit_dispatch(instructions, tag, arguments, result, &many[mid..])?;
+            let right = emit_dispatch(instructions, closure, tag, arguments, result, &many[mid..])?;
             push(instructions, result, Operation::EndIf(vec![right]))
         }
     }

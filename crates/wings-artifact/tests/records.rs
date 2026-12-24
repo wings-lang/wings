@@ -103,12 +103,15 @@ fn rejects(manifest: &Manifest, message: &str) {
 #[test]
 fn record_schema_count_names_fields_and_references_are_bounded() {
     let mut full = manifest();
-    full.records = (0..32)
+    full.records = (0..wings_abi::MAX_RECORD_SCHEMAS)
         .map(|index| record(&format!("R{index}"), vec![]))
         .collect();
     full.validate().unwrap();
     full.records.push(record("Overflow", vec![]));
-    rejects(&full, "schema count exceeds 32");
+    rejects(
+        &full,
+        &format!("schema count exceeds {}", wings_abi::MAX_RECORD_SCHEMAS),
+    );
 
     let mut duplicated = manifest();
     duplicated.records = vec![record("Same", vec![]), record("Same", vec![])];
@@ -320,7 +323,7 @@ fn preflight_rejects_control_characters_inside_json_strings() {
 #[test]
 fn encode_rejects_manifests_with_too_many_record_schemas() {
     let mut manifest = manifest();
-    manifest.records = (0..33)
+    manifest.records = (0..=wings_abi::MAX_RECORD_SCHEMAS)
         .map(|index| record(&format!("R{index}"), vec![]))
         .collect();
     assert!(manifest.encode().unwrap_err().contains("schema count"));

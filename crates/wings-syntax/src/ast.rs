@@ -444,6 +444,7 @@ pub enum ExprKind {
     },
     FunctionValue {
         function: Name,
+        captures: Vec<Name>,
     },
     Propagate(Box<Expr>),
     Return(Option<Box<Expr>>),

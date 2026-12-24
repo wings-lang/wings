@@ -36,8 +36,11 @@ impl SharedAotLayouts {
         list_schemas: &[wings_abi::ValueType],
         map_schemas: &[wings_abi::MapSchema],
     ) -> Result<Arc<Self>, String> {
-        if records.len() > 32 {
-            return Err("record schema count exceeds 32".into());
+        if records.len() > wings_abi::MAX_RECORD_SCHEMAS {
+            return Err(format!(
+                "record schema count exceeds {}",
+                wings_abi::MAX_RECORD_SCHEMAS
+            ));
         }
         let mut schemas = Vec::new();
         schemas
