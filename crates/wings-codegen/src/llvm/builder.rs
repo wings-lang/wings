@@ -78,6 +78,12 @@ impl<'a> FunctionBuilder<'a> {
         self
     }
 
+    pub(crate) fn set_debug_location(&mut self, location: Option<LLVMMetadataRef>) {
+        unsafe {
+            LLVMSetCurrentDebugLocation2(self.builder, location.unwrap_or(std::ptr::null_mut()))
+        };
+    }
+
     pub fn import_signature(&mut self, signature: super::Signature) -> SigRef {
         signature.lower(self.context)
     }

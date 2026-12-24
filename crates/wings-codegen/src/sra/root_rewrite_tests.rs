@@ -9,7 +9,11 @@ use super::RecordAnalysis;
 use crate::sra_alias::resolve;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn ref_record(schema: u16, arguments: Vec<Register>) -> Operation {

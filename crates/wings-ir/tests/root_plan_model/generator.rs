@@ -53,7 +53,11 @@ struct Builder {
 impl Builder {
     fn emit(&mut self, ty: ValueType, operation: Operation) -> Register {
         let reg = self.instructions.len();
-        self.instructions.push(Instruction { ty, operation });
+        self.instructions.push(Instruction {
+            ty,
+            operation,
+            source: None,
+        });
         reg
     }
 
@@ -458,6 +462,7 @@ fn try_remove_instruction(function: &Function, remove_idx: usize) -> Option<Func
         };
         new_insts.push(Instruction {
             ty: inst.ty,
+            source: None,
             operation: op,
         });
     }

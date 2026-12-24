@@ -174,6 +174,7 @@ fn rewrite(body: &mut Function, params: &[Option<Input>], calls: &[Vec<Option<In
 fn placeholder() -> Instruction {
     Instruction {
         ty: ValueType::Int,
+        source: None,
         operation: Operation::Constant(0),
     }
 }

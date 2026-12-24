@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wings_abi::ValueType;
 use wings_artifact::{Manifest, library_name};
 use wings_codegen::{MAX_SCALAR_FRAME_BYTES, build, build_with_frame_limit};
-use wings_ir::{Function, Handler, Instruction, Operation, Operator, Program};
+use wings_ir::{Function, Handler, Instruction, Operation, Operator, Program, SourceLocation};
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -39,7 +39,11 @@ impl Drop for Directory {
 }
 
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 #[test]
@@ -70,6 +74,7 @@ fn string_equality_arguments_allocate_heap_callback_scratch_without_local_constr
 
 fn program() -> Program {
     Program {
+        source_files: Vec::new(),
         records: Vec::new(),
         list_schemas: Vec::new(),
         map_schemas: Vec::new(),
@@ -489,5 +494,48 @@ fn direct_scalar_dag_emits_direct_handler_for_branchy_scalar_handler() {
     assert!(
         lib_bytes.windows(needle.len()).any(|w| w == needle),
         "branchy pure-scalar DAG handler should emit DirectScalarEntry"
+    );
+}
+
+#[test]
+fn debug_line_tables_are_emitted_when_source_locations_are_present() {
+    let directory = Directory::new();
+    let mut program = program();
+    program.source_files = vec!["/tmp/wings_debug_source.wings".into()];
+    program.handlers[0].source_line = Some(2);
+    program.handlers[0].function.instructions = vec![
+        Instruction {
+            ty: ValueType::Int,
+            operation: Operation::State,
+            source: Some(SourceLocation { file: 0, line: 2 }),
+        },
+        Instruction {
+            ty: ValueType::Int,
+            operation: Operation::Argument(0),
+            source: Some(SourceLocation { file: 0, line: 3 }),
+        },
+        Instruction {
+            ty: ValueType::Int,
+            operation: Operation::Binary(Operator::Add, 0, 1),
+            source: Some(SourceLocation { file: 0, line: 4 }),
+        },
+    ];
+    build(&program, &directory.artifact()).unwrap();
+    let object = fs::read(directory.artifact().join("program.o")).unwrap();
+    assert!(
+        object
+            .windows(b"debug_line".len())
+            .any(|window| window == b"debug_line")
+    );
+
+    let mut without_debug = program;
+    without_debug.source_files.clear();
+    let directory = Directory::new();
+    build(&without_debug, &directory.artifact()).unwrap();
+    let object = fs::read(directory.artifact().join("program.o")).unwrap();
+    assert!(
+        !object
+            .windows(b"debug_line".len())
+            .any(|window| window == b"debug_line")
     );
 }

@@ -7,7 +7,9 @@ use wings_ir::{ExternalActor, Function, Handler, Operation, Procedure, Program};
 use wings_sema::Analysis;
 
 use super::{
-    Lowerer, StateLayout, positional_parameter_name,
+    Lowerer, StateLayout,
+    context::source_file_table,
+    positional_parameter_name,
     schema::{collect_type_tables, sema_type_to_value_type_mut},
 };
 
@@ -18,6 +20,7 @@ pub(super) fn lower_supervisor(
 ) -> Result<Program, String> {
     let sup = &analysis.parsed.program.supervisors[sup_idx];
     let schema = &analysis.supervisor_schemas[sup_idx];
+    let (source_files, source_file_ids) = source_file_table(analysis);
     let (mut records, mut list_schemas, mut map_schemas, enums, mut opt_schemas) =
         collect_type_tables(&schema.structs, &schema.enums, &schema.type_order)?;
 
@@ -135,6 +138,11 @@ pub(super) fn lower_supervisor(
             return_reply_ty: Some(result_ty),
             ..Lowerer::default()
         };
+        lowerer.attach_source(
+            analysis,
+            analysis.sources.functions[index],
+            &source_file_ids,
+        );
         let state = lowerer.push(ValueType::Unit, Operation::Constant(0))?;
         lowerer.state_layout = StateLayout::Fixed(state);
         for (index, (name, ty)) in parameters.iter().enumerate() {
@@ -178,6 +186,11 @@ pub(super) fn lower_supervisor(
         enums: Some(&enums),
         ..Lowerer::default()
     };
+    init_lowerer.attach_source(
+        analysis,
+        analysis.sources.supervisors[sup_idx],
+        &source_file_ids,
+    );
     let mut init_parameters = Vec::new();
     let mut init_nodes = 0usize;
     let mut param_regs = Vec::with_capacity(init_source_params.len());
@@ -226,6 +239,11 @@ pub(super) fn lower_supervisor(
             opt_schemas: std::mem::take(&mut opt_schemas),
             ..Lowerer::default()
         };
+        lowerer.attach_source(
+            analysis,
+            analysis.sources.supervisors[sup_idx],
+            &source_file_ids,
+        );
         let raw_state = lowerer.push(state_type, Operation::State)?;
         let pid_reg = lowerer.push(
             ValueType::Pid,
@@ -287,6 +305,11 @@ pub(super) fn lower_supervisor(
             return_reply_ty: Some(ValueType::Unit),
             ..Lowerer::default()
         };
+        lowerer.attach_source(
+            analysis,
+            analysis.sources.supervisors[sup_idx],
+            &source_file_ids,
+        );
         let raw_state = lowerer.push(state_type, Operation::State)?;
         lowerer.state_layout = StateLayout::Fixed(raw_state);
         match (init_source_params.as_slice(), multi_state_schema) {
@@ -384,6 +407,7 @@ pub(super) fn lower_supervisor(
     };
 
     let program = Program {
+        source_files,
         native: vec![],
         capabilities: vec![],
         records,

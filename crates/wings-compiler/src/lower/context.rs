@@ -1,6 +1,22 @@
 use super::dispatch::DispatchTable;
 use super::*;
 
+pub(super) fn source_file_table(analysis: &Analysis) -> (Vec<String>, HashMap<SourceId, u32>) {
+    let mut entries: Vec<(SourceId, String)> = analysis
+        .source_files
+        .iter()
+        .map(|(source, path)| (*source, path.clone()))
+        .collect();
+    entries.sort_by_key(|(source, _)| source.0);
+    let mut paths = Vec::with_capacity(entries.len());
+    let mut ids = HashMap::new();
+    for (source, path) in entries {
+        ids.insert(source, paths.len() as u32);
+        paths.push(path);
+    }
+    (paths, ids)
+}
+
 #[derive(Default)]
 pub(super) enum StateLayout {
     #[default]
@@ -59,9 +75,12 @@ pub(super) struct Lowerer<'program> {
     pub(super) loop_stack: Vec<LoopContext>,
     pub(super) dispatches: Option<&'program DispatchTable>,
     pub(super) function_bindings: HashMap<Register, String>,
+    pub(super) source_lines: Option<&'program [usize]>,
+    pub(super) source_file: Option<u32>,
+    pub(super) current_offset: Option<usize>,
 }
 
-impl Lowerer<'_> {
+impl<'program> Lowerer<'program> {
     pub(super) fn fresh_temp(&mut self, prefix: &str) -> String {
         let id = self.temp_counter;
         self.temp_counter += 1;
@@ -73,8 +92,33 @@ impl Lowerer<'_> {
             return Err("single-actor build exceeds 4096 operations per entry".into());
         }
         let register = self.instructions.len();
-        self.instructions.push(Instruction { ty, operation });
+        let source = self
+            .current_offset
+            .zip(self.source_lines)
+            .and_then(|(offset, lines)| {
+                let line = lines.partition_point(|start| *start <= offset);
+                u32::try_from(line)
+                    .ok()
+                    .filter(|line| *line > 0)
+                    .zip(self.source_file)
+                    .map(|(line, file)| SourceLocation { file, line })
+            });
+        self.instructions.push(Instruction {
+            ty,
+            operation,
+            source,
+        });
         Ok(register)
+    }
+
+    pub(super) fn attach_source(
+        &mut self,
+        analysis: &'program Analysis,
+        source: SourceId,
+        files: &HashMap<SourceId, u32>,
+    ) {
+        self.source_lines = analysis.source_lines.get(&source).map(Vec::as_slice);
+        self.source_file = files.get(&source).copied();
     }
 
     pub(super) fn pop_shadow_scope(&mut self) {

@@ -5,7 +5,11 @@ use wings_ir::{Function, Handler, Instruction, Operation, Operator, Procedure, P
 
 fn push(instructions: &mut Vec<Instruction>, ty: ValueType, operation: Operation) -> usize {
     let register = instructions.len();
-    instructions.push(Instruction { ty, operation });
+    instructions.push(Instruction {
+        ty,
+        operation,
+        source: None,
+    });
     register
 }
 
@@ -35,6 +39,7 @@ fn main() {
     push(&mut initializer, ValueType::Int, Operation::Constant(0));
     push(&mut initializer, ValueType::Unit, Operation::Constant(0));
     let mut program = Program {
+        source_files: Vec::new(),
         records: vec![
             RecordSchema {
                 name: "Boxed".into(),

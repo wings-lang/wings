@@ -132,6 +132,7 @@ fn inline_small_leaf_calls_with_budget(
                         let new_idx = out.len();
                         out.push(Instruction {
                             ty: c_inst.ty,
+                            source: c_inst.source,
                             operation: remapped,
                         });
                         callee_map[c_idx] = new_idx;
@@ -146,6 +147,7 @@ fn inline_small_leaf_calls_with_budget(
         let new_idx = out.len();
         out.push(Instruction {
             ty: instruction.ty,
+            source: instruction.source,
             operation: remapped,
         });
         caller_map[index] = new_idx;

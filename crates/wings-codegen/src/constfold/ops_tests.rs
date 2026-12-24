@@ -5,7 +5,11 @@ use wings_stdlib::Runtime;
 use super::fold_constants;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn int(operation: Operation) -> Instruction {

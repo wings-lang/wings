@@ -4,7 +4,11 @@ use wings_ir::{Function, Instruction, Operation, Operator};
 use super::RecordAnalysis;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 #[test]
@@ -79,14 +83,17 @@ fn elides_non_escaping_scalar_record_and_clears_root_plan() {
         instructions: vec![
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(10),
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(32),
             },
             Instruction {
                 ty: ValueType::RecordRef(0),
+                source: None,
                 operation: Operation::RecordNew {
                     schema: 0,
                     arguments: vec![0, 1],
@@ -94,14 +101,17 @@ fn elides_non_escaping_scalar_record_and_clears_root_plan() {
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 2, field: 0 },
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 2, field: 1 },
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Binary(Operator::Add, 3, 4),
             },
         ],
@@ -125,10 +135,12 @@ fn escaping_record_keeps_allocation_but_forwards_field_reads() {
         instructions: vec![
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(7),
             },
             Instruction {
                 ty: ValueType::RecordRef(0),
+                source: None,
                 operation: Operation::RecordNew {
                     schema: 0,
                     arguments: vec![0],
@@ -136,6 +148,7 @@ fn escaping_record_keeps_allocation_but_forwards_field_reads() {
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 1, field: 0 },
             },
         ],
@@ -153,10 +166,12 @@ fn elided_record_keeps_captured_reference_fields_rooted() {
         instructions: vec![
             Instruction {
                 ty: ValueType::StringRef,
+                source: None,
                 operation: Operation::StringLiteral("hi".into()),
             },
             Instruction {
                 ty: ValueType::RecordRef(0),
+                source: None,
                 operation: Operation::RecordNew {
                     schema: 0,
                     arguments: vec![0],
@@ -164,10 +179,12 @@ fn elided_record_keeps_captured_reference_fields_rooted() {
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Collect,
             },
             Instruction {
                 ty: ValueType::StringRef,
+                source: None,
                 operation: Operation::RecordField { value: 1, field: 0 },
             },
         ],
@@ -190,10 +207,12 @@ fn unused_record_new_is_not_elided() {
         instructions: vec![
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Constant(1),
             },
             Instruction {
                 ty: ValueType::RecordRef(0),
+                source: None,
                 operation: Operation::RecordNew {
                     schema: 0,
                     arguments: vec![0],
@@ -213,55 +232,67 @@ fn cse_forwards_dominating_immutable_heap_reads_respecting_branch_scopes() {
         instructions: vec![
             Instruction {
                 ty: ValueType::RecordRef(0),
+                source: None,
                 operation: Operation::State,
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 0 },
             },
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 0 },
             },
             Instruction {
                 ty: ValueType::Bool,
+                source: None,
                 operation: Operation::Constant(1),
             },
             Instruction {
                 ty: ValueType::Unit,
+                source: None,
                 operation: Operation::If(3),
             },
             // Dominated by outer read at reg 1 -> forwarded to 1.
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 0 },
             },
             // First read of field 1 inside `then` branch.
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 1 },
             },
             Instruction {
                 ty: ValueType::Unit,
+                source: None,
                 operation: Operation::Else(vec![5]),
             },
             // `then`-branch read of field 1 does NOT dominate `else` -> NOT forwarded.
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 1 },
             },
             Instruction {
                 ty: ValueType::Unit,
+                source: None,
                 operation: Operation::EndIf(vec![8]),
             },
             // Neither branch dominates after EndIf -> field 1 is NOT forwarded.
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 1 },
             },
             // Outer read of field 0 STILL dominates after EndIf -> forwarded to 1.
             Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::RecordField { value: 0, field: 0 },
             },
         ],

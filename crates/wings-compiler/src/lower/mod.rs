@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use wings_abi::ValueType;
 use wings_ir::{
     Comparison, ExternalActor, ExternalHandler, FormatPiece, Function, Handler, Instruction,
-    MAX_OPERATIONS, Operation, Operator, Procedure, Program, Register,
+    MAX_OPERATIONS, Operation, Operator, Procedure, Program, Register, SourceLocation,
 };
 use wings_sema::{Analysis, Type};
 use wings_source::{SourceId, Span};
@@ -45,7 +45,7 @@ mod stmt;
 mod supervisor;
 mod typed_json;
 
-use context::{LoopContext, Lowerer, StateLayout};
+use context::{LoopContext, Lowerer, StateLayout, source_file_table};
 
 #[cfg(test)]
 mod float_tests;
@@ -88,6 +88,7 @@ fn lower_actor(
     let actor_source = sources.actors.get(actor_idx).copied().unwrap_or_default();
     let resolved_states = &analysis.actor_states[actor_idx];
     let tables = &analysis.actor_tables[actor_idx];
+    let (source_files, source_file_ids) = source_file_table(analysis);
     let (mut records, mut list_schemas, mut map_schemas, enums, mut opt_schemas) =
         collect_actor_types(tables)?;
 
@@ -241,6 +242,7 @@ fn lower_actor(
             return_reply_ty: Some(result_ty),
             ..Lowerer::default()
         };
+        lowerer.attach_source(analysis, function_source, &source_file_ids);
         if let Some(types) = analysis.instance_types.get(&function.name.text) {
             lowerer.optional_expr_types = Some(&types.optional_expr_types);
             lowerer.list_elem_types = Some(&types.list_elem_types);
@@ -332,6 +334,11 @@ fn lower_actor(
         dispatches: Some(&dispatch_table),
         ..Lowerer::default()
     };
+    init_lowerer.attach_source(
+        analysis,
+        analysis.sources.actors[actor_idx],
+        &source_file_ids,
+    );
     let mut init_parameters = Vec::new();
     let mut init_nodes = 0usize;
     for (name, ty) in &init_source_params {
@@ -441,6 +448,11 @@ fn lower_actor(
             return_reply_ty: Some(reply_ty.unwrap_or(ValueType::Unit)),
             ..Lowerer::default()
         };
+        lowerer.attach_source(
+            analysis,
+            analysis.sources.actors[actor_idx],
+            &source_file_ids,
+        );
         let raw_state = lowerer.push(state_type, Operation::State)?;
         let mut initial_state_regs = Vec::new();
         match (state_fields.as_slice(), multi_state_schema) {
@@ -549,6 +561,7 @@ fn lower_actor(
 
     procedures.extend(dispatch_table.procedures()?);
     let program = Program {
+        source_files,
         native: tables.native.clone(),
         capabilities: tables.capabilities.keys().cloned().collect(),
         records,

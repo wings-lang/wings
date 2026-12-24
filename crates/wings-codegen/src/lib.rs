@@ -186,6 +186,13 @@ fn compile_with_frame_feedback(
     let mut feedback = FrameFeedback::default();
     for pass in 0..MAX_FRAME_PASSES {
         let mut module = ObjectModule::new(feedback.clone())?;
+        if let Some(source_files) = actors
+            .iter()
+            .map(|actor| &actor.source_files)
+            .find(|files| !files.is_empty())
+        {
+            module.enable_debug_info(source_files)?;
+        }
         let mut literal_pool = LiteralPool::new();
         for actor in actors {
             compile_actor_into_module(
@@ -574,7 +581,11 @@ mod frame_feedback_tests {
     use wings_ir::{Handler, Instruction, Operation};
 
     fn instruction(ty: ValueType, operation: Operation) -> Instruction {
-        Instruction { ty, operation }
+        Instruction {
+            ty,
+            operation,
+            source: None,
+        }
     }
 
     #[test]
@@ -604,6 +615,7 @@ mod frame_feedback_tests {
         }
 
         let program = Program {
+            source_files: Vec::new(),
             records: Vec::new(),
             list_schemas: Vec::new(),
             map_schemas: Vec::new(),

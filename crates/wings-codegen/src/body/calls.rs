@@ -284,7 +284,11 @@ mod tests {
     use wings_ir::{Comparison, Instruction, Operation};
 
     fn inst(ty: ValueType, operation: Operation) -> Instruction {
-        Instruction { ty, operation }
+        Instruction {
+            ty,
+            operation,
+            source: None,
+        }
     }
 
     const PROCEDURE: BodyKind = BodyKind::Procedure { index: 0, arity: 2 };

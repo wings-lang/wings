@@ -2,7 +2,11 @@ use wings_abi::ValueType;
 use wings_ir::{FormatPiece, Function, Handler, Instruction, Operation, Procedure, Program};
 
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 fn record_int(value: usize) -> Operation {
@@ -14,6 +18,7 @@ fn record_int(value: usize) -> Operation {
 
 fn valid_program() -> Program {
     Program {
+        source_files: Vec::new(),
         records: vec![wings_abi::RecordSchema {
             name: "Boxed".into(),
             fields: vec![("value".into(), ValueType::Int)],

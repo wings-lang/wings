@@ -220,7 +220,11 @@ mod tests {
             fields: vec![("present".into(), Bool), ("value".into(), payload)],
         };
         let schemas = [nullable(JsonRef), nullable(Int)];
-        let instruction = |ty, operation| wings_ir::Instruction { ty, operation };
+        let instruction = |ty, operation| wings_ir::Instruction {
+            ty,
+            operation,
+            source: None,
+        };
         let mut function = Function {
             instructions: vec![
                 instruction(JsonRef, Operation::Argument(0)),

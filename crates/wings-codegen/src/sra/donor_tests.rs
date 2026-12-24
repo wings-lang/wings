@@ -4,7 +4,11 @@ use wings_ir::{Function, Instruction, Operation, Operator};
 use super::RecordAnalysis;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
-    Instruction { ty, operation }
+    Instruction {
+        ty,
+        operation,
+        source: None,
+    }
 }
 
 #[test]

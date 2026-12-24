@@ -10,6 +10,7 @@ pub(super) struct SuperblockResult {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_emit_superblock(
+    module: &mut ObjectModule,
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
     context_ptr: Value,
@@ -59,6 +60,7 @@ pub(super) fn try_emit_superblock(
     if block_steps < 2 && *deferred_steps == 0 {
         return None;
     }
+    debug::set_location(module, builder, function.instructions[index].source);
     // Emit a single amortized safepoint covering any prior deferred steps plus
     // the entire pure-scalar superblock, then emit the body once without
     // duplicating fast/slow machine code or a multi-argument join block.
@@ -82,6 +84,7 @@ pub(super) fn try_emit_superblock(
     *deferred_steps = 0;
 
     for current in index..end {
+        debug::set_location(module, builder, function.instructions[current].source);
         let value = if let Some(target) = analysis.forwarded[current] {
             registers[target]
         } else if analysis.elided[current] {

@@ -45,7 +45,11 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn block(&mut self, block: &Block) -> Result<Register, String> {
-        self.lower_block_slice(&block.statements, block.tail.as_deref())
+        let previous_offset = self.current_offset;
+        self.current_offset = Some(block.span.start);
+        let result = self.lower_block_slice(&block.statements, block.tail.as_deref());
+        self.current_offset = previous_offset;
+        result
     }
 
     pub(super) fn lower_block_slice(

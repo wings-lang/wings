@@ -12,6 +12,7 @@ pub(super) struct PreparedProcedure {
 pub(super) struct PreparedActor {
     pub index: Option<usize>,
     pub manifest: Manifest,
+    pub source_files: Vec<String>,
     pub procedures: Vec<PreparedProcedure>,
     pub callee_order: Vec<usize>,
     pub initializer: PreparedBody,
@@ -20,6 +21,7 @@ pub(super) struct PreparedActor {
 
 pub(super) struct PreparedBody {
     pub function: Function,
+    pub source_line: Option<u32>,
     pub analysis: RecordAnalysis,
     pub json: json_scalar::JsonScalars,
     pub plan: wings_ir::RootPlan,
@@ -35,6 +37,7 @@ impl PreparedBody {
         procedure: bool,
         borrowed_parameters: &Arc<[u64]>,
         records: &[wings_abi::RecordSchema],
+        source_line: Option<u32>,
     ) -> Self {
         let mut analysis = RecordAnalysis::analyze(&function);
         let mut plan = analysis.plan_for_body(&function, procedure);
@@ -54,6 +57,7 @@ impl PreparedBody {
             .any(|inst| matches!(inst.operation, Operation::Call { .. }));
         Self {
             function,
+            source_line,
             analysis,
             json,
             plan,
@@ -118,12 +122,14 @@ impl PreparedActor {
             callee_order,
             borrowed,
         } = value_flow::CallPlan::new(&procedures);
-        let prepare =
-            |body, procedure| PreparedBody::new(body, procedure, &borrowed, &program.records);
-        let initializer = prepare(initializer, false);
+        let prepare = |body, procedure, source_line| {
+            PreparedBody::new(body, procedure, &borrowed, &program.records, source_line)
+        };
+        let initializer = prepare(initializer, false, None);
         let handlers = handlers
             .into_iter()
-            .map(|body| prepare(body, false))
+            .zip(&program.handlers)
+            .map(|(body, handler)| prepare(body, false, handler.source_line))
             .collect();
         let procedures = procedures
             .into_iter()
@@ -131,7 +137,7 @@ impl PreparedActor {
                 arity: procedure.parameters.len(),
                 name: procedure.name,
                 source_line: procedure.source_line,
-                body: prepare(procedure.function, true),
+                body: prepare(procedure.function, true, procedure.source_line),
             })
             .collect::<Vec<_>>();
         manifest.functions = procedures
@@ -145,6 +151,7 @@ impl PreparedActor {
         Ok(Self {
             index,
             manifest,
+            source_files: program.source_files.clone(),
             procedures,
             callee_order,
             initializer,
@@ -212,6 +219,7 @@ mod tests {
         let call = |function| Function {
             instructions: vec![Instruction {
                 ty: ValueType::Int,
+                source: None,
                 operation: Operation::Call {
                     function,
                     arguments: Vec::new(),

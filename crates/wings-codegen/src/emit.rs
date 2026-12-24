@@ -729,10 +729,12 @@ mod tests {
             instructions: vec![
                 Instruction {
                     ty: ValueType::Int,
+                    source: None,
                     operation: Operation::Constant(0),
                 },
                 Instruction {
                     ty: ValueType::RequestId,
+                    source: None,
                     operation: Operation::Constant(0),
                 },
             ],

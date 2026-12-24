@@ -9,10 +9,13 @@ impl Lowerer<'_> {
         if let Ok((k, v)) = self.resolve_map_span(expression.span) {
             self.expected_map_type = schema::ensure_map_schema(k, v, &mut self.map_schemas).ok();
         }
+        let previous_offset = self.current_offset;
+        self.current_offset = Some(expression.span.start);
         self.expression_depth += 1;
         let result = self.expression_inner(expression);
         self.expression_depth -= 1;
         self.expected_map_type = prev_map_type;
+        self.current_offset = previous_offset;
         result
     }
 
