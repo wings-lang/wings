@@ -14,6 +14,7 @@ wings-abi.workspace = true
 wings-analysis.workspace = true
 wings-ir.workspace = true
 wings-artifact.workspace = true
+wings-stdlib.workspace = true
 llvm-sys.workspace = true
 
 [build-dependencies]

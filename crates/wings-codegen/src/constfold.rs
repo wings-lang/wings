@@ -1,5 +1,8 @@
 use wings_abi::ValueType;
-use wings_ir::{Comparison, Function, Instruction, Operation, Operator};
+use wings_ir::{Function, Instruction, Operation};
+
+mod ops;
+use ops::Folded;
 
 /// Runs constant folding and constant-branch pruning to a fixed point so folded
 /// comparisons eliminate unreachable `if`/`else` arms and newly exposed scalar
@@ -11,177 +14,87 @@ pub(crate) fn optimize_function(function: &mut Function) {
     }
 }
 
-/// In-place intraprocedural constant folding for pure scalar arithmetic and
-/// comparisons.
+/// In-place intraprocedural constant folding for pure scalar arithmetic,
+/// comparisons, literals, and pure standard-library operations.
 ///
-/// Operations that would fault at runtime (integer overflow or division by
-/// zero) are deliberately left untouched so runtime fault codes remain exact.
-/// Instruction indices and total step counts are preserved identically.
+/// Operations that would fault at runtime (integer overflow, division by zero,
+/// out-of-bounds reads, invalid UTF-8, or size limits) are deliberately left
+/// untouched so runtime fault codes remain exact. Instruction indices and total
+/// step counts are preserved identically.
 pub(crate) fn fold_constants(function: &mut Function) {
     let mut known: Vec<Option<i64>> = vec![None; function.instructions.len()];
+    let mut float_known: Vec<Option<f64>> = vec![None; function.instructions.len()];
     let mut branch_stack: Vec<Option<Vec<usize>>> = Vec::new();
     for index in 0..function.instructions.len() {
-        let folded = match function.instructions[index].operation {
+        match &function.instructions[index].operation {
             Operation::Constant(value) => {
-                // Float constants carry bit patterns, not integers: they must
-                // never feed integer folding below.
-                if function.instructions[index].ty != ValueType::Float {
-                    known[index] = Some(value);
+                if function.instructions[index].ty == ValueType::Float {
+                    float_known[index] = Some(f64::from_bits(*value as u64));
+                } else {
+                    known[index] = Some(*value);
                 }
-                None
+                continue;
             }
             Operation::NullPid | Operation::NullRequestId => {
                 known[index] = Some(0);
-                None
-            }
-            Operation::Negate(operand) => known[operand].and_then(i64::checked_neg),
-            Operation::Binary(operator, left, right) => match (known[left], known[right]) {
-                (Some(lv), Some(rv)) => match operator {
-                    Operator::Add => lv.checked_add(rv),
-                    Operator::Subtract => lv.checked_sub(rv),
-                    Operator::Multiply => lv.checked_mul(rv),
-                    Operator::Divide => {
-                        if rv != 0 && !(lv == i64::MIN && rv == -1) {
-                            lv.checked_div(rv)
-                        } else {
-                            None
-                        }
-                    }
-                    Operator::Remainder => {
-                        if rv != 0 && !(lv == i64::MIN && rv == -1) {
-                            lv.checked_rem(rv)
-                        } else {
-                            None
-                        }
-                    }
-                    Operator::BitAnd => Some(lv & rv),
-                    Operator::BitOr => Some(lv | rv),
-                    Operator::BitXor => Some(lv ^ rv),
-                    Operator::Shl => (0..64).contains(&rv).then(|| lv.wrapping_shl(rv as u32)),
-                    Operator::Shr => (0..64).contains(&rv).then(|| lv.wrapping_shr(rv as u32)),
-                },
-                _ => None,
-            },
-            Operation::Compare(comparison, left, right) => {
-                if function.instructions[left].ty == ValueType::Float {
-                    // IEEE-754 semantics are not integer identity: NaN compares
-                    // unequal to itself, so neither the same-register shortcut
-                    // nor bit-pattern folding is valid here.
-                    None
-                } else if left == right {
-                    let result = matches!(
-                        comparison,
-                        Comparison::Equal | Comparison::LessEqual | Comparison::GreaterEqual
-                    );
-                    Some(i64::from(result))
-                } else {
-                    match (known[left], known[right]) {
-                        (Some(lv), Some(rv)) => {
-                            let result = match comparison {
-                                Comparison::Equal => lv == rv,
-                                Comparison::NotEqual => lv != rv,
-                                Comparison::Less => lv < rv,
-                                Comparison::LessEqual => lv <= rv,
-                                Comparison::Greater => lv > rv,
-                                Comparison::GreaterEqual => lv >= rv,
-                            };
-                            Some(i64::from(result))
-                        }
-                        _ => None,
-                    }
-                }
-            }
-            Operation::IsEmptyInts(value) => match function.instructions[value].operation {
-                Operation::EmptyInts => Some(1),
-                Operation::PrependInt(_, _) | Operation::PrependRef(_, _) => Some(0),
-                _ => None,
-            },
-            Operation::BytesLen(source) => match &function.instructions[source].operation {
-                Operation::BytesLiteral(bytes) => Some(bytes.len() as i64),
-                _ => None,
-            },
-            Operation::StringLen(source) => match &function.instructions[source].operation {
-                Operation::StringLiteral(text) => Some(text.chars().count() as i64),
-                _ => None,
-            },
-            Operation::EqualStrings(left, right) => {
-                if left == right {
-                    Some(1)
-                } else {
-                    match (
-                        string_literal(&function.instructions[left].operation),
-                        string_literal(&function.instructions[right].operation),
-                    ) {
-                        (Some(left), Some(right)) => Some(i64::from(left == right)),
-                        _ => None,
-                    }
-                }
-            }
-            Operation::StringAt(source, index) => match &function.instructions[source].operation {
-                Operation::StringLiteral(text) => known[index].and_then(|index| {
-                    let index = usize::try_from(index).ok()?;
-                    text.chars().nth(index).map(|ch| i64::from(ch as u32))
-                }),
-                _ => None,
-            },
-            Operation::ByteAt(source, offset) | Operation::ReadI64Be(source, offset) => {
-                let word = matches!(
-                    function.instructions[index].operation,
-                    Operation::ReadI64Be(..)
-                );
-                known[offset].and_then(|offset| {
-                    let start = usize::try_from(offset).ok()?;
-                    let end = start.checked_add(if word { 8 } else { 1 })?;
-                    let Operation::BytesLiteral(bytes) = &function.instructions[source].operation
-                    else {
-                        return None;
-                    };
-                    let slice = bytes.get(start..end)?;
-                    if word {
-                        Some(i64::from_be_bytes(slice.try_into().ok()?))
-                    } else {
-                        Some(i64::from(slice[0]))
-                    }
-                })
+                continue;
             }
             Operation::If(_) => {
                 branch_stack.push(None);
-                None
+                continue;
             }
-            Operation::Else(ref then_values) => {
+            Operation::Else(then_values) => {
                 if let Some(slot) = branch_stack.last_mut() {
                     *slot = Some(then_values.clone());
                 }
-                None
+                continue;
             }
-            Operation::EndIf(ref else_values) => {
+            Operation::EndIf(else_values) => {
                 if let Some(Some(then_values)) = branch_stack.pop() {
                     for (offset, (&t_reg, &e_reg)) in
                         then_values.iter().zip(else_values.iter()).enumerate()
                     {
+                        if index + offset >= known.len() {
+                            break;
+                        }
+                        let merged = index + offset;
                         if let (Some(tv), Some(ev)) = (known[t_reg], known[e_reg])
                             && tv == ev
-                            && index + offset < known.len()
                         {
-                            known[index + offset] = Some(tv);
+                            known[merged] = Some(tv);
+                        }
+                        if let (Some(tv), Some(ev)) = (float_known[t_reg], float_known[e_reg])
+                            && tv.to_bits() == ev.to_bits()
+                        {
+                            float_known[merged] = Some(tv);
                         }
                     }
                 }
-                None
+                continue;
             }
-            _ => None,
-        };
-        if let Some(value) = folded {
-            function.instructions[index].operation = Operation::Constant(value);
-            known[index] = Some(value);
+            _ => {}
         }
-    }
-}
-
-fn string_literal(operation: &Operation) -> Option<&str> {
-    match operation {
-        Operation::StringLiteral(text) => Some(text),
-        _ => None,
+        let Some(folded) = ops::fold_operation(&function.instructions, index, &known, &float_known)
+        else {
+            continue;
+        };
+        match folded {
+            Folded::Int(value) => {
+                function.instructions[index].operation = Operation::Constant(value);
+                known[index] = Some(value);
+            }
+            Folded::Float(value) => {
+                function.instructions[index].operation =
+                    Operation::Constant(value.to_bits() as i64);
+                float_known[index] = Some(value);
+            }
+            Folded::String(text) => {
+                function.instructions[index].operation = Operation::StringLiteral(text);
+            }
+            Folded::Bytes(bytes) => {
+                function.instructions[index].operation = Operation::BytesLiteral(bytes);
+            }
+        }
     }
 }
 
@@ -327,3 +240,5 @@ fn is_trivial_identical_branch(
 
 #[cfg(test)]
 mod constfold_tests;
+#[cfg(test)]
+mod ops_tests;
