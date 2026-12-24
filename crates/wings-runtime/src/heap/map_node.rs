@@ -2,7 +2,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::map::{MAX_MAP_BYTES, MapEntry, NodeKind, bucket, next_shift};
+use super::map::{MAX_MAP_BYTES, MapEntry, NodeKind};
 use super::map_insert::reserve_node_bytes;
 use crate::{Reservation, ResourceAccount};
 
@@ -207,6 +207,64 @@ impl HamtNodeRef {
                 child_count,
             );
             (entries, children)
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_unique(&self) -> bool {
+        self.header().refs.load(Ordering::Acquire) == 1
+    }
+
+    #[inline]
+    pub(super) fn entry_mut(&mut self, index: usize) -> &mut MapEntry {
+        let hdr = self.header();
+        debug_assert!(matches!(hdr.kind, NodeKind::Flat | NodeKind::Collision));
+        debug_assert!(index < usize::from(hdr.payload_len));
+        unsafe {
+            &mut *self
+                .ptr
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER_BYTES)
+                .cast::<MapEntry>()
+                .add(index)
+        }
+    }
+
+    #[inline]
+    pub(super) fn branch_entry_mut(&mut self, index: usize) -> &mut MapEntry {
+        let hdr = self.header();
+        debug_assert!(hdr.kind == NodeKind::Branch);
+        debug_assert!(index < hdr.entry_bitmap.count_ones() as usize);
+        unsafe {
+            &mut *self
+                .ptr
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER_BYTES)
+                .cast::<MapEntry>()
+                .add(index)
+        }
+    }
+
+    #[inline]
+    pub(super) fn branch_child_mut(&mut self, index: usize) -> &mut HamtNodeRef {
+        let hdr = self.header();
+        debug_assert!(hdr.kind == NodeKind::Branch);
+        let entry_count = hdr.entry_bitmap.count_ones() as usize;
+        #[cfg(debug_assertions)]
+        {
+            let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
+            debug_assert!(index < child_count);
+        }
+        unsafe {
+            &mut *self
+                .ptr
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER_BYTES + entry_count * ENTRY_BYTES)
+                .cast::<HamtNodeRef>()
+                .add(index)
         }
     }
 
@@ -492,71 +550,18 @@ impl HamtNodeRef {
         );
         Ok(Self { ptr })
     }
-
-    #[inline]
-    pub(super) fn replace_unique_outcome(
-        &mut self,
-        replacement: MapEntry,
-        shift: u32,
-    ) -> InplaceReplace {
-        self.replace_unique_at(replacement, shift, 0)
-    }
-
-    fn replace_unique_at(
-        &mut self,
-        replacement: MapEntry,
-        shift: u32,
-        depth: u32,
-    ) -> InplaceReplace {
-        let header = self.header();
-        if header.refs.load(Ordering::Acquire) != 1 {
-            return InplaceReplace::Shared(depth);
-        }
-        let base = self.ptr.as_ptr().cast::<u8>();
-        let matches_key =
-            |entry: &MapEntry| entry.hash == replacement.hash && entry.key == replacement.key;
-        let entry = match header.kind {
-            NodeKind::Branch => {
-                let bit = 1u32 << bucket(replacement.hash, shift);
-                if header.bitmap & bit == 0 {
-                    return InplaceReplace::MissingKey;
-                }
-                let entry_count = header.entry_bitmap.count_ones() as usize;
-                let child_bitmap = header.bitmap & !header.entry_bitmap;
-                let child_count = child_bitmap.count_ones() as usize;
-                let (_, entry_offset, child_offset) = node_layout_branch(entry_count, child_count);
-                if header.entry_bitmap & bit != 0 {
-                    let index = (header.entry_bitmap & (bit - 1)).count_ones() as usize;
-                    let entry =
-                        unsafe { &mut *base.add(entry_offset).cast::<MapEntry>().add(index) };
-                    if !matches_key(entry) {
-                        return InplaceReplace::MissingKey;
-                    }
-                    entry
-                } else {
-                    let index = (child_bitmap & (bit - 1)).count_ones() as usize;
-                    let child =
-                        unsafe { &mut *base.add(child_offset).cast::<HamtNodeRef>().add(index) };
-                    return child.replace_unique_at(replacement, next_shift(shift), depth + 1);
-                }
-            }
-            NodeKind::Flat | NodeKind::Collision => {
-                let len = usize::from(header.payload_len);
-                let Some(index) = self.entries().iter().position(matches_key) else {
-                    return InplaceReplace::MissingKey;
-                };
-                let (_, offset) = node_layout_entries(len);
-                unsafe { &mut *base.add(offset).cast::<MapEntry>().add(index) }
-            }
-        };
-        entry.value = replacement.value;
-        InplaceReplace::Replaced
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InplaceReplace {
-    Replaced,
+    Full,
+    Partial {
+        reused_ancestors: u32,
+        copied_nodes: u32,
+    },
+    PartialFallback {
+        shared_depth: u32,
+    },
     MissingKey,
     Shared(u32),
 }

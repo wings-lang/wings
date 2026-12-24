@@ -521,6 +521,7 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     assert_eq!(same, first);
     let after = crate::map_probe_stats();
     assert!(after.map_inplace_success_count - before.map_inplace_success_count >= 1);
+    assert!(after.map_inplace_full_success_count - before.map_inplace_full_success_count >= 1);
 
     let first_ref = heap.heap.import_reference(first).unwrap();
     heap.set_committed_ref(Some(first_ref));
@@ -567,8 +568,16 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     let before = crate::map_probe_stats();
     let (status, after_child) = call(replace, branch, 12, 1200);
     assert_eq!(status, STATUS_OK);
-    assert_ne!(after_child, branch);
+    assert_eq!(after_child, branch);
     let after = crate::map_probe_stats();
+    assert!(after.map_inplace_success_count - before.map_inplace_success_count >= 1);
+    assert!(
+        after.map_inplace_partial_success_count - before.map_inplace_partial_success_count >= 1
+    );
+    assert!(
+        after.map_inplace_reused_ancestor_count - before.map_inplace_reused_ancestor_count >= 1
+    );
+    assert!(after.map_inplace_copied_node_count - before.map_inplace_copied_node_count >= 1);
     assert!(after.map_inplace_child_shared_count - before.map_inplace_child_shared_count >= 1);
     assert!(after.map_inplace_shared_depth[1] - before.map_inplace_shared_depth[1] >= 1);
 

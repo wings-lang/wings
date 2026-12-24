@@ -3,11 +3,13 @@ use wings_abi::{
     HEAP_MAP_VAL_AT, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, ScalarContext,
 };
 
+#[cfg(feature = "transfer-probe")]
+use crate::heap::InplaceOutcome;
 use crate::heap::map::{
     FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
     hash_scalar_key,
 };
-use crate::heap::{InplaceOutcome, PreparedMap, StoredMap};
+use crate::heap::{PreparedMap, StoredMap};
 
 use super::AotHeap;
 use super::collect::collect_managed;
@@ -237,7 +239,7 @@ pub(super) unsafe fn map_call(
             Ok(reference) => reference,
             Err(_) => {
                 #[cfg(feature = "transfer-probe")]
-                crate::heap::map_probe::record_inplace_failure(InplaceOutcome::Unsupported);
+                crate::heap::map_probe::record_inplace_outcome(InplaceOutcome::Unsupported);
                 return Err(STATUS_INVALID_ROOT);
             }
         };
@@ -253,12 +255,10 @@ pub(super) unsafe fn map_call(
         } else {
             let outcome = heap.heap.replace_unique_scalar_outcome(reference, entry);
             #[cfg(feature = "transfer-probe")]
-            if outcome != InplaceOutcome::Success {
-                crate::heap::map_probe::record_inplace_failure(outcome);
-            }
-            if outcome == InplaceOutcome::Success {
-                #[cfg(feature = "transfer-probe")]
-                crate::heap::map_probe::record_inplace_success();
+            let replaced = crate::heap::map_probe::record_inplace_outcome(outcome);
+            #[cfg(not(feature = "transfer-probe"))]
+            let replaced = outcome.is_success();
+            if replaced {
                 if let Some(cold) = &mut heap.cold {
                     cold.lookup = None;
                     cold.map_iter = None;
