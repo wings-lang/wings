@@ -25,9 +25,9 @@ fn label(this: str, prefix: str = "#", suffix: str = "!") -> str => prefix + thi
 fn display(name: str) -> str => name.label(suffix: "?")
 ```
 
-Concrete functions accept positional arguments followed by labels in any order. Each explicit argument runs once in source order, receiver first. Omitted defaults are evaluated at the call site afterwards in declaration order. Use a number, boolean, string, bytes or `null` literal (at most 256 source bytes). Duplicate, unknown and missing required arguments are errors.
+Functions accept positional arguments followed by labels in any order. Each explicit argument runs once in source order, receiver first. Omitted defaults are evaluated at the call site afterwards in declaration order. Use a number, boolean, string, bytes or `null` literal (at most 256 source bytes). Duplicate, unknown and missing required arguments are errors.
 
-A required first parameter named `this` enables method syntax for a visible function, including an explicit import or alias. `name.label()` calls `label(name)`. There is no overloading and an extension cannot replace a built-in on its receiver type. The editor resolves method names and argument labels to the function and its parameters, including across files. Generic functions, message handlers and built-ins keep positional arguments.
+A required first parameter named `this` enables method syntax for a visible function, including an explicit import or alias. `name.label()` calls `label(name)`. There is no overloading and an extension cannot replace a built-in on its receiver type. The editor resolves method names and argument labels to the function and its parameters, including across files. Generic functions accept labels but no default values; message handlers and built-ins keep positional arguments.
 
 ## Type arguments and field constraints
 
@@ -36,7 +36,7 @@ protocol HasId { id: int }
 struct Job { id: int, label: str }
 enum Boxed<T> { Value(T), Empty }
 fn get_id<T: HasId>(item: T) -> int => item.id
-fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(job))
+fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(item: job))
 fn read(item: Boxed<int>) -> int => match item { Boxed::Value(id) => id, Boxed::Empty => 0 }
 ```
 

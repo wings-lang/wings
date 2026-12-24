@@ -147,6 +147,7 @@ protocol HasX { x: int }
 enum Boxed<T> { Value(T), Empty }
 fn get_x<T: HasX>(p: T) -> int => p.x
 fn single<T>(item: T) -> [T] => [item]
+fn pick<T>(value: T, fallback: T) -> T => value
 fn checked(value: int) -> Result<int, str> {
     if value < 0 { Result::Err("bad") } else { Result::Ok(value) }
 }
@@ -196,6 +197,7 @@ actor Packed {
             Boxed::Empty => 0
         }
     }
+    pub on generic_named -> int => pick(fallback: 2, value: 42)
     pub on closure -> int {
         var delta = 1
         let plus = |value: int| capture(delta: int) -> int { value + delta }
@@ -287,7 +289,7 @@ actor Packed {
     aot.command([compiler, "build", source, "-o", artifact])
     cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45), ("opaque_ids", [], 35),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
-             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("closure", [], 347090),
+             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("generic_named", [], 42), ("closure", [], 347090),
              ("tuple", [], 42), ("match_p1", [-1], -99), ("match_p1", [5], 25), ("match_p1", [25], 125), ("match_p1", [60], 1060), ("match_p1", [250], -99), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)

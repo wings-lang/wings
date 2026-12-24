@@ -25,9 +25,9 @@ fn label(this: str, prefix: str = "#", suffix: str = "!") -> str => prefix + thi
 fn display(name: str) -> str => name.label(suffix: "?")
 ```
 
-非泛型函数的位置实参写在具名实参之前。具名实参可任意排列。先求值接收者，再按书写顺序求值显式实参，各一次。未传入的默认值随后按声明顺序在调用点求值，仅限数字、布尔、字符串、字节或 `null` 字面量（源码至多 256 字节）。重复传参、未知参数和遗漏必填参数均报错。
+函数的位置实参写在具名实参之前。具名实参可任意排列。先求值接收者，再按书写顺序求值显式实参，各一次。未传入的默认值随后按声明顺序在调用点求值，仅限数字、布尔、字符串、字节或 `null` 字面量（源码至多 256 字节）。重复传参、未知参数和遗漏必填参数均报错。
 
-第一个形参名为 `this` 且必填时，可用方法语法调用可见函数，包括显式导入的函数和别名。`name.label()` 等价于 `label(name)`。不支持重载，扩展方法不能覆盖接收者类型的内置方法。编辑器可跨文件跳转到函数和形参声明，重命名时同步更新方法名和参数标签。泛型函数、消息处理器和内置方法仍使用位置实参。
+第一个形参名为 `this` 且必填时，可用方法语法调用可见函数，包括显式导入的函数和别名。`name.label()` 等价于 `label(name)`。不支持重载，扩展方法不能覆盖接收者类型的内置方法。编辑器可跨文件跳转到函数和形参声明，重命名时同步更新方法名和参数标签。泛型函数支持具名参数但不支持默认值，消息处理器和内置方法仍使用位置实参。
 
 ## 类型参数与字段约束
 
@@ -36,7 +36,7 @@ protocol HasId { id: int }
 struct Job { id: int, label: str }
 enum Boxed<T> { Value(T), Empty }
 fn get_id<T: HasId>(item: T) -> int => item.id
-fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(job))
+fn wrap(job: Job) -> Boxed<int> => Boxed::Value(get_id(item: job))
 fn read(item: Boxed<int>) -> int => match item { Boxed::Value(id) => id, Boxed::Empty => 0 }
 ```
 

@@ -140,7 +140,7 @@ fn shared_templates_keep_definition_scope_and_validate_at_call_site() {
     let main = r#"import "./lib" { Job, get_id as read, Boxed }
         import "./second" { other }
         actor Main { on run -> int {
-            let boxed: Boxed<int> = Boxed::<int>::Some(read::<Job>(Job { id: 2 }))
+            let boxed: Boxed<int> = Boxed::<int>::Some(read::<Job>(value: Job { id: 2 }))
             match boxed { Boxed::<int>::Some(value) => value + other(), Boxed::<int>::Empty => 0 }
         }}"#;
     let check = |lib: &str| {
@@ -152,7 +152,7 @@ fn shared_templates_keep_definition_scope_and_validate_at_call_site() {
                 (
                     "second.wings",
                     r#"import "./lib" { Job, get_id }
-        pub fn other() -> int => get_id::<Job>(Job { id: 1 })"#,
+        pub fn other() -> int => get_id::<Job>(value: Job { id: 1 })"#,
                 ),
             ],
         )

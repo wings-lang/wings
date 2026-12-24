@@ -308,7 +308,28 @@ impl Pass<'_, '_> {
                     .get(&callee.text)
                     .or_else(|| self.catalog.functions.get(&callee.text))
                     .cloned();
+                let template = if signature.is_some() {
+                    None
+                } else {
+                    let base = self
+                        .generics
+                        .instances
+                        .iter()
+                        .find(|(_, _, instance)| *instance == callee.text)
+                        .map_or(callee.text.as_str(), |(base, _, _)| base.text.as_str());
+                    match self.catalog.templates.get(base) {
+                        Some((_, TemplateShape::Function(params, _))) => Some(params.clone()),
+                        _ => None,
+                    }
+                };
                 if let Some((params, _)) = &signature
+                    && let Err(diagnostic) =
+                        super::arguments::assign(params, arguments, callee.span)
+                {
+                    self.diagnostics.push(diagnostic);
+                    return None;
+                }
+                if let Some(params) = &template
                     && let Err(diagnostic) =
                         super::arguments::assign(params, arguments, callee.span)
                 {
@@ -320,16 +341,29 @@ impl Pass<'_, '_> {
                     .enumerate()
                     .map(|(index, value)| {
                         if let Some(ty) = receiver_type.take() {
-                            return (None, ty);
+                            return (index, (None, ty));
                         }
-                        let (index, value) = match &mut value.kind {
+                        let (slot, value) = match &mut value.kind {
                             Argument { slot, value, .. } => (*slot, value.as_mut()),
                             _ => (index, value),
                         };
-                        let hint = signature.as_ref().and_then(|(params, _)| params.get(index));
-                        (None, self.expr(value, scope, hint.map(|param| &param.ty)))
+                        let hint = signature.as_ref().and_then(|(params, _)| params.get(slot));
+                        (
+                            slot,
+                            (None, self.expr(value, scope, hint.map(|param| &param.ty))),
+                        )
                     })
                     .collect();
+                if let Some(params) = &template {
+                    let mut ordered = vec![(None, None); params.len()];
+                    for (slot, item) in actual {
+                        if let Some(cell) = ordered.get_mut(slot) {
+                            *cell = item;
+                        }
+                    }
+                    return self.apply(callee, None, &ordered, expected);
+                }
+                let actual: Vec<_> = actual.into_iter().map(|(_, item)| item).collect();
                 if let Some((_, result)) = signature {
                     if let Some((base, types)) = self.catalog.imported_results.get(&callee.text) {
                         let mut name = wings_syntax::ast::Name {
