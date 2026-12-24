@@ -152,3 +152,51 @@ fn cli_build_does_not_invoke_external_cc_linker() {
     assert!(artifact.join("manifest.json").is_file());
     assert!(artifact.join("program.o").is_file());
 }
+
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+))]
+#[test]
+fn cli_reuses_cached_artifacts_for_unchanged_sources() {
+    let directory = Directory::new();
+    let source = directory.source(SOURCE);
+    let cache = directory.0.join("cache");
+    let build = |action: &str, output: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_wings"))
+            .args([
+                OsStr::new(action),
+                source.as_os_str(),
+                OsStr::new("-o"),
+                output.as_os_str(),
+            ])
+            .env("WINGS_CACHE_DIR", &cache)
+            .output()
+            .unwrap()
+    };
+    let first = directory.0.join("first");
+    let second = directory.0.join("second");
+    assert_exit(&build("build", &first), 0);
+    assert_exit(&build("build", &second), 0);
+    assert_eq!(
+        fs::read(first.join("manifest.json")).unwrap(),
+        fs::read(second.join("manifest.json")).unwrap()
+    );
+    assert_eq!(
+        fs::read(first.join("program.o")).unwrap(),
+        fs::read(second.join("program.o")).unwrap()
+    );
+    assert!(fs::read_dir(cache.join("builds")).unwrap().next().is_some());
+    // A changed source misses the cache and produces fresh object code.
+    fs::write(
+        &source,
+        "actor Counter { state count = 0; on inc(by: int) -> int { count += by; count + 1 } }",
+    )
+    .unwrap();
+    let third = directory.0.join("third");
+    assert_exit(&build("build", &third), 0);
+    assert_ne!(
+        fs::read(first.join("program.o")).unwrap(),
+        fs::read(third.join("program.o")).unwrap()
+    );
+}

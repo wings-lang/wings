@@ -33,6 +33,10 @@ Deploy just the executable. It loads the embedded bundle in memory without extra
 
 At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
 
+## Incremental build cache
+
+`build`, `build-app`, `build-exe`, `wings run` and `wings test` reuse a cached artifact when the resolved sources, build action and options, compiler fingerprint and (for `build-exe`) runtime archive match a previous build. Entries live under `$WINGS_CACHE_DIR/builds` (default `$XDG_CACHE_HOME/wings/builds` or `~/.cache/wings/builds`). A cache hit copies the artifact to the requested output, which must still not exist; cache read or write failures fall back to a normal build. `--frozen` bypasses the build cache. Delete the cache directory to reclaim space or force fresh compilation.
+
 ## Binary size and performance optimization
 
 Release binaries use thin LTO, one codegen unit and stripped symbols (`[profile.release]` in the workspace manifest). `build-exe` links the runtime archive and application in a separate step. The release compiler also strips local symbols on macOS and the regular symbol table on Linux at final link time. For native debugging, use a debug compiler and runtime archive. File size depends on the application and does not measure resident memory.

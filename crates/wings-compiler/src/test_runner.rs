@@ -83,7 +83,7 @@ pub(super) fn run(path: &Path, frozen: bool) -> Result<ExitCode, String> {
     }
     let root = tempfile::tempdir().map_err(|error| error.to_string())?;
     let bundle = root.path().join("tests");
-    wings_compiler::build_app(analysis, &bundle)?;
+    crate::cache::build(&result, analysis, "build-app", &bundle, None, None, frozen)?;
     let file = SourceFile::new(SourceId(0), result.sources[&result.entry].as_str());
     let mut failed = 0;
     for (index, case) in cases.iter().enumerate() {
