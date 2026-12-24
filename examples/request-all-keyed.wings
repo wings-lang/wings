@@ -1,0 +1,278 @@
+import "./standard/request_group" {
+  GroupLimits, GroupPhase, group_limits, empty_handles, track_handle, release_handle, handle_count,
+}
+import "./standard/keyed_group" {
+  KeyedGroup, KeyedSubmit, NextKey, KeyedEvent,
+  new_keyed_group, keyed_is_running, begin_all_keyed, next_keyed, on_keyed_reply,
+  cancel_keyed, expire_keyed, keyed_value, keyed_results, keyed_failed_key, keyed_pending,
+  keyed_inflight,
+}
+
+actor Worker {
+  pub on compute(key: int, fail_key: int, delay: int) -> int {
+    if key == fail_key { fail("worker failed") }
+    var index = 0
+    while index < delay {
+      index += 1
+    }
+    key * 10 + 1
+  }
+}
+
+pub actor KeyedCoordinator {
+  state group: KeyedGroup = new_keyed_group(group_limits(2, 4, 5s))
+  state handles: map<int, req> = #{}
+  state stale_replies = 0
+  state rejected_submissions = 0
+  state fail_target = -1
+  state slow_target = -1
+  state hold_iterations = 0
+  state order: [int] = []
+
+  pub on configure(max_concurrency: int, max_pending: int, deadline_ms: int) -> bool {
+    if keyed_is_running(group) || deadline_ms <= 0 { return false }
+    let limits = group_limits(max_concurrency, max_pending, duration::from_ms(deadline_ms))
+    group = KeyedGroup { limits: limits, ..group }
+    true
+  }
+
+  pub on submit(keys: [int], fail_key: int, slow_key: int, hold: int) -> int {
+    match begin_all_keyed(group, keys) {
+      KeyedSubmit::Admitted(next) => {
+        group = next
+        handles = empty_handles()
+        fail_target = fail_key
+        slow_target = slow_key
+        hold_iterations = hold
+        order = keys
+        self.send_after(group.limits.deadline, on_keyed_deadline(group.group_id))
+        while true {
+          let NextKey::Ready(dispatched, key) = next_keyed(group) else { break }
+          group = dispatched
+          let delay = if key == slow_target { hold_iterations } else { 0 }
+          let target = spawn Worker()
+          let pending = target.ask(
+            compute(key, fail_target, delay),
+            timeout: group.limits.deadline,
+            then: on_keyed_part(group.group_id, key)
+          )
+          handles = track_handle(handles, key, pending)
+        }
+        group.group_id
+      }
+      KeyedSubmit::RejectedBusy => {
+        rejected_submissions += 1
+        -1
+      }
+      KeyedSubmit::RejectedFull => {
+        rejected_submissions += 1
+        -2
+      }
+      KeyedSubmit::RejectedInvalid => {
+        rejected_submissions += 1
+        -3
+      }
+    }
+  }
+
+  on reply on_keyed_part(id: req, gid: int, key: int, response: Reply<int>) {
+    if gid == group.group_id {
+      handles = release_handle(handles, key)
+    }
+    var ok = false
+    var value = 0
+    match response {
+      Reply::Ok(reply_value) => {
+        ok = true
+        value = reply_value
+      }
+      _ => {}
+    }
+    match on_keyed_reply(group, gid, key, ok, value) {
+      KeyedEvent::Pending(next) => {
+        group = next
+        while true {
+          let NextKey::Ready(dispatched, next_key) = next_keyed(group) else { break }
+          group = dispatched
+          let delay = if next_key == slow_target { hold_iterations } else { 0 }
+          let target = spawn Worker()
+          let pending = target.ask(
+            compute(next_key, fail_target, delay),
+            timeout: group.limits.deadline,
+            then: on_keyed_part(group.group_id, next_key)
+          )
+          handles = track_handle(handles, next_key, pending)
+        }
+      }
+      KeyedEvent::Completed(next) => {
+        group = next
+      }
+      KeyedEvent::Failed(next) => {
+        group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
+      }
+      KeyedEvent::Cancelled(next) => {
+        group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
+      }
+      KeyedEvent::Stale(next) => {
+        group = next
+        stale_replies += 1
+      }
+    }
+  }
+
+  on on_keyed_deadline(gid: int) {
+    match expire_keyed(group, gid) {
+      KeyedEvent::Failed(next) => {
+        group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
+      }
+      _ => {}
+    }
+  }
+
+  pub on cancel -> bool {
+    match cancel_keyed(group) {
+      KeyedEvent::Cancelled(next) => {
+        group = next
+        for (_, handle) in handles { handle.cancel() }
+        handles = empty_handles()
+        true
+      }
+      _ => false,
+    }
+  }
+
+  pub on status -> [int] {
+    let phase = match group.phase {
+      GroupPhase::Idle => 0,
+      GroupPhase::Running => 1,
+      GroupPhase::Succeeded => 2,
+      GroupPhase::Failed => 3,
+      GroupPhase::Cancelled => 4,
+    }
+    [phase, group.group_id, group.total, group.dispatched, keyed_inflight(group),
+      group.succeeded, group.failed, stale_replies, rejected_submissions,
+      keyed_pending(group), handle_count(handles), keyed_results(group).len()]
+  }
+
+  pub on value(key: int) -> int? => keyed_value(group, key)
+
+  pub on failed_key -> int? => keyed_failed_key(group)
+
+  pub on collected -> [int] {
+    [for key in order if let value = keyed_value(group, key) => value]
+  }
+}
+
+test "keyed all matches out-of-order replies, enforces bounds and isolates generations" {
+  let g0 = new_keyed_group(group_limits(2, 4, 500ms))
+  let empty_invalid = match begin_all_keyed(g0, []) {
+    KeyedSubmit::RejectedInvalid => true,
+    _ => false,
+  }
+  let duplicate_invalid = match begin_all_keyed(g0, [3, 3]) {
+    KeyedSubmit::RejectedInvalid => true,
+    _ => false,
+  }
+  let over_full = match begin_all_keyed(g0, [1, 2, 3, 4, 5]) {
+    KeyedSubmit::RejectedFull => true,
+    _ => false,
+  }
+  if !empty_invalid || !duplicate_invalid || !over_full { return false }
+
+  let KeyedSubmit::Admitted(g1) = begin_all_keyed(g0, [7, 2, 9]) else { return false }
+  let busy = match begin_all_keyed(g1, [1]) {
+    KeyedSubmit::RejectedBusy => true,
+    _ => false,
+  }
+  let NextKey::Ready(g2, first) = next_keyed(g1) else { return false }
+  let NextKey::Ready(g3, second) = next_keyed(g2) else { return false }
+  let cap_hit = match next_keyed(g3) {
+    NextKey::Empty => true,
+    _ => false,
+  }
+  if !busy || first != 7 || second != 2 || !cap_hit { return false }
+
+  // Replies arrive out of order: key 2 before key 7.
+  let KeyedEvent::Pending(g4) = on_keyed_reply(g3, g1.group_id, 2, true, 21) else { return false }
+  let duplicate_stale = match on_keyed_reply(g4, g1.group_id, 2, true, 99) {
+    KeyedEvent::Stale(_) => true,
+    _ => false,
+  }
+  if !duplicate_stale || (keyed_value(g4, 2) ?? -1) != 21 || keyed_value(g4, 7) != null { return false }
+  let NextKey::Ready(g5, third) = next_keyed(g4) else { return false }
+  if third != 9 { return false }
+  let KeyedEvent::Pending(g6) = on_keyed_reply(g5, g1.group_id, 7, true, 71) else { return false }
+  let KeyedEvent::Completed(g7) = on_keyed_reply(g6, g1.group_id, 9, true, 91) else { return false }
+  let succeeded = match g7.phase {
+    GroupPhase::Succeeded => true,
+    _ => false,
+  }
+  if !succeeded || keyed_results(g7).len() != 3 { return false }
+  if (keyed_value(g7, 7) ?? -1) != 71 || (keyed_value(g7, 2) ?? -1) != 21 || (keyed_value(g7, 9) ?? -1) != 91 {
+    return false
+  }
+
+  // Cancel while running; a late reply from the cancelled generation is stale.
+  let KeyedSubmit::Admitted(c1) = begin_all_keyed(g7, [7, 2]) else { return false }
+  let NextKey::Ready(c2, _) = next_keyed(c1) else { return false }
+  let NextKey::Ready(c3, _) = next_keyed(c2) else { return false }
+  let KeyedEvent::Cancelled(c4) = cancel_keyed(c3) else { return false }
+  let late_stale = match on_keyed_reply(c4, c1.group_id, 7, true, 71) {
+    KeyedEvent::Stale(_) => true,
+    _ => false,
+  }
+  if !late_stale { return false }
+
+  // A new generation reuses the same keys; the old generation's reply is ignored.
+  let KeyedSubmit::Admitted(n1) = begin_all_keyed(c4, [7, 2]) else { return false }
+  let NextKey::Ready(n2, new_first) = next_keyed(n1) else { return false }
+  let NextKey::Ready(n3, new_second) = next_keyed(n2) else { return false }
+  let old_stale = match on_keyed_reply(n3, c1.group_id, new_first, true, 999) {
+    KeyedEvent::Stale(_) => true,
+    _ => false,
+  }
+  if !old_stale || keyed_value(n3, new_first) != null { return false }
+  let KeyedEvent::Pending(n4) = on_keyed_reply(n3, n1.group_id, new_second, true, 22) else {
+    return false
+  }
+  let KeyedEvent::Completed(n5) = on_keyed_reply(n4, n1.group_id, new_first, true, 72) else {
+    return false
+  }
+  if (keyed_value(n5, new_first) ?? -1) != 72 || (keyed_value(n5, new_second) ?? -1) != 22 { return false }
+  keyed_results(n5).len() == 2
+}
+
+test "keyed all fails on first error and expires group deadlines" {
+  let g0 = new_keyed_group(group_limits(2, 4, 500ms))
+  let KeyedSubmit::Admitted(f1) = begin_all_keyed(g0, [4, 6]) else { return false }
+  let NextKey::Ready(f2, first) = next_keyed(f1) else { return false }
+  let NextKey::Ready(f3, second) = next_keyed(f2) else { return false }
+  let KeyedEvent::Failed(f4) = on_keyed_reply(f3, f1.group_id, second, false, 0) else {
+    return false
+  }
+  let failed = keyed_failed_key(f4) else { return false }
+  let sibling_stale = match on_keyed_reply(f4, f1.group_id, first, true, 41) {
+    KeyedEvent::Stale(_) => true,
+    _ => false,
+  }
+  if failed != second || !sibling_stale || keyed_value(f4, first) != null { return false }
+
+  let KeyedSubmit::Admitted(e1) = begin_all_keyed(f4, [8]) else { return false }
+  let NextKey::Ready(e2, _) = next_keyed(e1) else { return false }
+  let wrong_generation = match expire_keyed(e2, e1.group_id + 1) {
+    KeyedEvent::Stale(_) => true,
+    _ => false,
+  }
+  let KeyedEvent::Failed(e3) = expire_keyed(e2, e1.group_id) else { return false }
+  let expired_stale = match on_keyed_reply(e3, e1.group_id, 8, true, 81) {
+    KeyedEvent::Stale(_) => true,
+    _ => false,
+  }
+  wrong_generation && expired_stale && keyed_value(e3, 8) == null
+}
