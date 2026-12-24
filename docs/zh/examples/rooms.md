@@ -62,6 +62,8 @@ wings-runtime serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode loc
 
 构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收。只有测试副本会缩短空闲窗口。
 
+需要更长的混合成员操作负载时，运行 `python3 scripts/soak_rooms.py --seconds 10 --output target/rooms-soak.json`。该长稳脚本还会注入入口 Actor 崩溃、直接终止并重启运行时进程，并在并发操作期间验证空闲房间回收。
+
 ## 对比 HTTP 路径
 
 `vm.gauges` 对比预热结束和恢复探针结束时的在用堆字节数、请求槽和排队消息数。这是两个时点的采样，不代表累计分配次数或 RSS 峰值。
