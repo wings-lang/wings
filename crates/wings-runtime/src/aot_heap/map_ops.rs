@@ -27,6 +27,45 @@ pub(super) struct MapWindow {
 }
 
 impl AotHeap {
+    pub(crate) fn committed_map_entries(
+        &self,
+        state: wings_abi::ValueType,
+    ) -> Vec<(usize, Vec<(i64, i64)>)> {
+        let Some(reference) = self.committed_ref() else {
+            return Vec::new();
+        };
+        match state {
+            wings_abi::ValueType::MapRef(_) => self
+                .stored_map_entries(reference)
+                .map(|entries| vec![(0, entries)])
+                .unwrap_or_default(),
+            wings_abi::ValueType::RecordRef(_) => {
+                let mut maps = Vec::new();
+                let mut field = 0;
+                while let Ok(value) = self.heap.get(reference, field) {
+                    if let crate::heap::RecordValue::Ref(reference) = value
+                        && let Some(entries) = self.stored_map_entries(reference)
+                    {
+                        maps.push((field, entries));
+                    }
+                    field += 1;
+                }
+                maps
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn stored_map_entries(&self, reference: crate::HeapRef) -> Option<Vec<(i64, i64)>> {
+        let map = self.heap.map(reference).ok()?;
+        let mut entries = Vec::with_capacity(map.len());
+        for index in 0..map.len() {
+            let entry = map.entry_at(index)?;
+            entries.push((entry.key as i64, entry.value as i64));
+        }
+        Some(entries)
+    }
+
     fn map_pair(&mut self, encoded: u64, index: usize) -> Result<(u64, u64), u32> {
         let reference = self
             .heap

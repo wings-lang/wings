@@ -45,6 +45,7 @@ mod callbacks;
 mod direct;
 mod fibers;
 mod initialize;
+mod inspect;
 mod prepared;
 mod task;
 #[cfg(test)]
