@@ -482,3 +482,108 @@ fn init_heap_template_materializes_independent_heaps_and_refunds_quota() {
     drop((first, second));
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[cfg(feature = "transfer-probe")]
+#[test]
+fn map_inplace_probe_counts_failure_reasons_and_depths() {
+    let (runtime, mut heap) = fixture(64);
+    heap.heap.grow().unwrap();
+    let flag = AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slice_remaining = 1 << 20;
+    let mut empty = 0;
+    assert_eq!(
+        unsafe { heap_call(&mut context, HEAP_MAP_EMPTY, 0, &mut empty) },
+        STATUS_OK
+    );
+    let replace = HEAP_MAP_SET | wings_abi::HEAP_OP_INPLACE_FLAG;
+    let mut call = |operation, map: u64, key: i64, value: i64| unsafe {
+        bytes(&mut context, operation, [map as i64, key, value])
+    };
+
+    let before = crate::map_probe_stats();
+    let (status, first) = call(HEAP_MAP_SET, empty, 0, 0);
+    assert_eq!(status, STATUS_OK);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_not_requested_count - before.map_inplace_not_requested_count >= 1);
+    assert!(after.map_set_count - before.map_set_count >= 1);
+
+    let before = crate::map_probe_stats();
+    let (status, second) = call(replace, empty, 0, 1);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(second, empty);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_missing_key_count - before.map_inplace_missing_key_count >= 1);
+
+    let before = crate::map_probe_stats();
+    let (status, same) = call(replace, first, 0, 42);
+    assert_eq!(status, STATUS_OK);
+    assert_eq!(same, first);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_success_count - before.map_inplace_success_count >= 1);
+
+    let first_ref = heap.heap.import_reference(first).unwrap();
+    heap.set_committed_ref(Some(first_ref));
+    let before = crate::map_probe_stats();
+    let (status, third) = call(replace, first, 0, 77);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(third, first);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_committed_count - before.map_inplace_committed_count >= 1);
+    heap.set_committed_ref(None);
+
+    let third_ref = heap.heap.import_reference(third).unwrap();
+    heap.heap.pin_shared(third_ref);
+    let before = crate::map_probe_stats();
+    let (status, fourth) = call(replace, third, 0, 88);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(fourth, third);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_slot_shared_count - before.map_inplace_slot_shared_count >= 1);
+
+    let fourth_ref = heap.heap.import_reference(fourth).unwrap();
+    let snapshot = heap.heap.map(fourth_ref).unwrap().snapshot();
+    let before = crate::map_probe_stats();
+    let (status, fifth) = call(replace, fourth, 0, 99);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(fifth, fourth);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_root_shared_count - before.map_inplace_root_shared_count >= 1);
+    assert!(after.map_inplace_shared_depth[0] - before.map_inplace_shared_depth[0] >= 1);
+    drop(snapshot);
+
+    let before = crate::map_probe_stats();
+    let (status, sixth) = call(replace, fifth, 999, 1);
+    assert_eq!(status, STATUS_OK);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_missing_key_count - before.map_inplace_missing_key_count >= 1);
+
+    let mut branch = sixth;
+    for key in 0..20u64 {
+        let (status, next) = call(HEAP_MAP_SET, branch, key as i64, key as i64 * 10);
+        assert_eq!(status, STATUS_OK);
+        branch = next;
+    }
+    let before = crate::map_probe_stats();
+    let (status, after_child) = call(replace, branch, 12, 1200);
+    assert_eq!(status, STATUS_OK);
+    assert_ne!(after_child, branch);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_child_shared_count - before.map_inplace_child_shared_count >= 1);
+    assert!(after.map_inplace_shared_depth[1] - before.map_inplace_shared_depth[1] >= 1);
+
+    let layout = heap.named_layout(0).unwrap();
+    let record = heap
+        .heap
+        .allocate(layout, &[RecordValue::Int(42)])
+        .unwrap()
+        .encoded();
+    let before = crate::map_probe_stats();
+    let (status, _) = call(replace, record, 0, 1);
+    assert_eq!(status, STATUS_INVALID_ROOT);
+    let after = crate::map_probe_stats();
+    assert!(after.map_inplace_unsupported_count - before.map_inplace_unsupported_count >= 1);
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

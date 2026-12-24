@@ -43,7 +43,7 @@ pub(crate) use byte_view::ByteStorage;
 use free_bits::{FreeBits, StoredBuffer};
 use map::release_map_nodes;
 use map_storage::MapStorage;
-pub(crate) use map_storage::{PreparedMap, StoredMap};
+pub(crate) use map_storage::{InplaceOutcome, PreparedMap, StoredMap};
 #[cfg(test)]
 use storage::OVERFLOW_FIELD_BYTES;
 use storage::{OverflowStorage, SlotExtraHandle, allocate_array};

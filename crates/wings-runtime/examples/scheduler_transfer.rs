@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "transfer-probe")]
@@ -36,6 +38,14 @@ struct MapProbeDelta {
     branch_children: u64,
     node_bytes: u64,
     root_bytes: u64,
+    inplace_not_requested: u64,
+    inplace_committed: u64,
+    inplace_slot_shared: u64,
+    inplace_root_shared: u64,
+    inplace_child_shared: u64,
+    inplace_missing_key: u64,
+    inplace_unsupported: u64,
+    inplace_shared_depth: [u64; 16],
 }
 
 #[cfg(feature = "transfer-probe")]
@@ -61,6 +71,31 @@ impl MapProbeDelta {
             root_bytes: after
                 .map_root_allocated_bytes
                 .saturating_sub(before.map_root_allocated_bytes),
+            inplace_not_requested: after
+                .map_inplace_not_requested_count
+                .saturating_sub(before.map_inplace_not_requested_count),
+            inplace_committed: after
+                .map_inplace_committed_count
+                .saturating_sub(before.map_inplace_committed_count),
+            inplace_slot_shared: after
+                .map_inplace_slot_shared_count
+                .saturating_sub(before.map_inplace_slot_shared_count),
+            inplace_root_shared: after
+                .map_inplace_root_shared_count
+                .saturating_sub(before.map_inplace_root_shared_count),
+            inplace_child_shared: after
+                .map_inplace_child_shared_count
+                .saturating_sub(before.map_inplace_child_shared_count),
+            inplace_missing_key: after
+                .map_inplace_missing_key_count
+                .saturating_sub(before.map_inplace_missing_key_count),
+            inplace_unsupported: after
+                .map_inplace_unsupported_count
+                .saturating_sub(before.map_inplace_unsupported_count),
+            inplace_shared_depth: std::array::from_fn(|index| {
+                after.map_inplace_shared_depth[index]
+                    .saturating_sub(before.map_inplace_shared_depth[index])
+            }),
         }
     }
 }
@@ -211,6 +246,14 @@ fn measure(
     let map_branch_children = map_delta.map(|delta| delta.branch_children);
     let map_node_bytes = map_delta.map(|delta| delta.node_bytes);
     let map_root_bytes = map_delta.map(|delta| delta.root_bytes);
+    let map_inplace_not_requested = map_delta.map(|delta| delta.inplace_not_requested);
+    let map_inplace_committed = map_delta.map(|delta| delta.inplace_committed);
+    let map_inplace_slot_shared = map_delta.map(|delta| delta.inplace_slot_shared);
+    let map_inplace_root_shared = map_delta.map(|delta| delta.inplace_root_shared);
+    let map_inplace_child_shared = map_delta.map(|delta| delta.inplace_child_shared);
+    let map_inplace_missing_key = map_delta.map(|delta| delta.inplace_missing_key);
+    let map_inplace_unsupported = map_delta.map(|delta| delta.inplace_unsupported);
+    let map_inplace_shared_depth = map_delta.map(|delta| delta.inplace_shared_depth);
     let ratio = |num: Option<u64>, den: Option<u64>| match (num, den) {
         (Some(num), Some(den)) if den > 0 => Some(num as f64 / den as f64),
         _ => None,
@@ -220,7 +263,7 @@ fn measure(
         serde_json::json!({
             "topology": match width { 0 => "local", 1 => "chain", _ => "fanout" },
             "targets": width,
-            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot"][kind as usize]),
+            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot", "map_single_key", "map_same_bucket", "map_random"][kind as usize]),
             "size": size, "rounds": rounds, "operations": operations,
             "host_polls": host_polls,
             "elapsed_ns": elapsed.as_nanos(), "cpu_ns_per_op": cpu_ns_per_op,
@@ -233,6 +276,14 @@ fn measure(
             "map_set_count": map_set_count,
             "map_inplace_success_count": map_inplace_success,
             "map_inplace_success_ratio": ratio(map_inplace_success, map_set_count),
+            "map_inplace_not_requested_count": map_inplace_not_requested,
+            "map_inplace_committed_count": map_inplace_committed,
+            "map_inplace_slot_shared_count": map_inplace_slot_shared,
+            "map_inplace_root_shared_count": map_inplace_root_shared,
+            "map_inplace_child_shared_count": map_inplace_child_shared,
+            "map_inplace_missing_key_count": map_inplace_missing_key,
+            "map_inplace_unsupported_count": map_inplace_unsupported,
+            "map_inplace_shared_depth": map_inplace_shared_depth,
             "map_root_rebuild_count": map_root_rebuild,
             "map_root_rebuild_ratio": ratio(map_root_rebuild, map_set_count),
             "map_branch_entry_count": map_branch_entries,
@@ -281,5 +332,8 @@ fn main() -> Result<(), String> {
     }
     measure(directory, 0, 4, 1, rounds, None)?;
     measure(directory, 0, 6, 1, rounds, None)?;
+    for kind in [7, 8, 9] {
+        measure(directory, 0, kind, 1, rounds, None)?;
+    }
     Ok(())
 }
