@@ -736,7 +736,12 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     check("first-class-closures", [("pipeline", [5], 33), ("branch", [True, 5], 6),
                                    ("branch", [False, 5], 15), ("long_text", ["hello"], True),
                                    ("long_text", ["hi"], False), ("direct", [5], 25),
-                                   ("callbacks", [[2, -1, 3], 10], 25), ("last", [], 33)])
+                                   ("callbacks", [[2, -1, 3], 10], 25),
+                                   ("captured_value", [5, 10], 45),
+                                   ("captured_value", [-5, 10], 15),
+                                   ("choose_captured", [True, 5, 10], 15),
+                                   ("choose_captured", [False, 5, 10], 50),
+                                   ("last", [], 33)])
     check("packed-array", [("get", [99999], 0), ("add", [511, 2], 2), ("snapshot", [511, 3], 2),
                             ("add", [512, 4], 4), ("total", [], 7)])
     documents = ['{"profile":{"id":9223372036854775807,"label":null}}',

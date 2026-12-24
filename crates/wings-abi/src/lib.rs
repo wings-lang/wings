@@ -7,6 +7,7 @@ pub const SCALAR_ABI_VERSION: u32 = 50;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const MAX_RECORD_FIELDS: usize = 16;
+pub const MAX_RECORD_SCHEMAS: usize = 64;
 pub const HEAP_SLOT_BYTES: u32 = 32;
 pub const HEAP_SLOT_SHIFT: u32 = 5;
 pub const HEAP_SLOT_INLINE_OFFSET: i32 = 0;

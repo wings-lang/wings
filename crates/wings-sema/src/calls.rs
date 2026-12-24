@@ -1,6 +1,23 @@
 use super::*;
 
 impl Checker {
+    pub(super) fn function_value_type(&self, function: &Name, captures: &[Name]) -> Type {
+        let Some(&(symbol, _)) = self.functions.get(&function.text) else {
+            return Type::Unknown;
+        };
+        let ty = self.symbols[symbol].ty.clone();
+        match ty {
+            Type::Function {
+                mut parameters,
+                result,
+            } if captures.len() <= parameters.len() => {
+                parameters.truncate(parameters.len() - captures.len());
+                Type::Function { parameters, result }
+            }
+            other => other,
+        }
+    }
+
     /// Checks a call whose callee names a local/state binding. Returns `None`
     /// when the callee is a builtin callable so the caller can handle it.
     pub(super) fn check_local_call(

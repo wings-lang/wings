@@ -342,7 +342,35 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
         Type::RequestId => Ok(ValueType::RequestId),
-        Type::Function { .. } => Ok(ValueType::Int),
+        Type::Function { parameters, result } => {
+            let parameters = parameters
+                .iter()
+                .map(|(_, ty)| {
+                    sema_type_to_value_type_mut(ty, records, list_schemas, map_schemas, opt_schemas)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let result = sema_type_to_value_type_mut(
+                result,
+                records,
+                list_schemas,
+                map_schemas,
+                opt_schemas,
+            )?;
+            let key = super::dispatch::signature_key(&parameters, result);
+            let name = format!("$Closure${key}");
+            let index = if let Some(index) = records.iter().position(|record| record.name == name) {
+                index
+            } else {
+                let index =
+                    u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
+                records.push(wings_abi::RecordSchema {
+                    name,
+                    fields: vec![("$tag".to_owned(), ValueType::Int)],
+                });
+                usize::from(index)
+            };
+            Ok(ValueType::RecordRef(index as u16))
+        }
         Type::ExitReason => Ok(ValueType::RecordRef(ensure_exit_reason_record(records)?)),
         Type::Reply(inner) => {
             let inner_vty = sema_type_to_value_type_mut(

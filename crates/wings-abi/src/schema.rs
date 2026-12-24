@@ -282,8 +282,11 @@ pub fn validate_schemas(
     list_schemas: &[ValueType],
     map_schemas: &[MapSchema],
 ) -> Result<(), String> {
-    if records.len() > 32 {
-        return Err("record schema count exceeds 32".into());
+    if records.len() > crate::MAX_RECORD_SCHEMAS {
+        return Err(format!(
+            "record schema count exceeds {}",
+            crate::MAX_RECORD_SCHEMAS
+        ));
     }
     if list_schemas.len() > MAX_LIST_SCHEMAS {
         return Err("list schema count exceeds 32".into());

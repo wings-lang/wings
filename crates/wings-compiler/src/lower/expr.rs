@@ -265,19 +265,8 @@ impl Lowerer<'_> {
                 self.lower_enum_variant(&namespace.text, &method.text, slot_values)
             }
             ExprKind::Closure { .. } => Err("escaping inline closure".into()),
-            ExprKind::FunctionValue { function } => {
-                let (ordinal, key) = {
-                    let table = self
-                        .dispatches
-                        .ok_or("function values require a dispatch table")?;
-                    let (ordinal, key) = table
-                        .function_tag(&function.text)
-                        .ok_or_else(|| format!("unknown function value '{}'", function.text))?;
-                    (ordinal, key.to_string())
-                };
-                let register = self.push(ValueType::Int, Operation::Constant(ordinal))?;
-                self.function_bindings.insert(register, key);
-                Ok(register)
+            ExprKind::FunctionValue { function, captures } => {
+                self.lower_function_value(function, captures)
             }
             ExprKind::Slice {
                 receiver,

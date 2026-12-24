@@ -266,12 +266,9 @@ impl Checker {
                 );
                 Type::Unknown
             }
-            ExprKind::FunctionValue { function } => self
-                .functions
-                .get(&function.text)
-                .map_or(Type::Unknown, |&(symbol, _)| {
-                    self.symbols[symbol].ty.clone()
-                }),
+            ExprKind::FunctionValue { function, captures } => {
+                self.function_value_type(function, captures)
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,

@@ -138,3 +138,28 @@ fn function_types_are_rejected_outside_function_parameters_and_locals() {
         "cannot be stored as a map value",
     );
 }
+
+#[test]
+fn capturing_closures_flow_through_function_typed_parameters() {
+    let analysis = checked(
+        r#"
+        actor Closures {
+            state total = 0
+            fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+            fn forward(f: fn(int) -> int, x: int) -> int { apply(f, x) }
+            fn apply_text(f: fn(str) -> str, text: str) -> str { f(text) }
+            on run(delta: int, value: int) {
+                let add = |x: int| capture(delta: int) -> int { x + delta };
+                let alias = add;
+                let chosen = if delta > 0 { add } else { alias };
+                total = apply(add, value) + forward(alias, value) + chosen(value)
+            }
+            on text(prefix: str, value: str) -> str {
+                let wrap = |text: str| capture(prefix: str) -> str { prefix + text };
+                apply_text(wrap, value)
+            }
+        }
+        "#,
+    );
+    assert!(analysis.diagnostics.is_empty());
+}

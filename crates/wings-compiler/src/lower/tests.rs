@@ -184,3 +184,58 @@ fn non_capturing_closures_lower_as_first_class_function_values() {
         .count();
     assert_eq!(calls, 1);
 }
+
+#[test]
+fn capturing_closures_lower_as_records_with_payload_slots() {
+    let program = lower(&check(
+        r#"
+        actor Capture {
+            fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+            on run(delta: int, value: int) -> int {
+                let add = |x: int| capture(delta: int) -> int { x + delta };
+                apply(add, value)
+            }
+        }
+        "#,
+    ))
+    .unwrap();
+    let schema = program
+        .records
+        .iter()
+        .find(|record| record.name == "$Closure$fn(int)->int")
+        .expect("closure schema");
+    assert_eq!(
+        schema.fields,
+        vec![
+            ("$tag".to_owned(), ValueType::Int),
+            ("$p0".to_owned(), ValueType::Int)
+        ]
+    );
+    let dispatcher = program
+        .functions
+        .iter()
+        .find(|procedure| procedure.name.starts_with("$dispatch$"))
+        .expect("dispatcher");
+    assert!(matches!(
+        dispatcher.parameters[0],
+        (_, ValueType::RecordRef(_))
+    ));
+}
+
+#[test]
+fn same_signature_function_capture_is_rejected() {
+    let error = lower(&check(
+        r#"
+        actor Capture {
+            fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+            on run(value: int) -> int {
+                let inc = |x: int| -> int { x + 1 };
+                let wrap = |x: int| capture(inc: fn(int) -> int) -> int { inc(x) };
+                apply(wrap, value)
+            }
+        }
+        "#,
+    ))
+    .unwrap_err();
+    assert!(error.contains("same signature"), "{error}");
+}

@@ -218,3 +218,24 @@ fn function_types_parse_and_non_capturing_closures_emit_function_values() {
         Statement::Let { value, .. } if matches!(value.kind, ExprKind::FunctionValue { .. })
     )));
 }
+
+#[test]
+fn capturing_closures_emit_function_values_with_captures() {
+    let parsed = parse(
+        r#"
+        fn main() -> int {
+            let delta = 1;
+            let add = |x: int| capture(delta: int) -> int { x + delta };
+            add(1)
+        }
+        "#,
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let statements = &parsed.program.functions[0].body.statements;
+    assert!(statements.iter().any(|statement| matches!(
+        statement,
+        Statement::Let { name, value, .. }
+            if name.text == "add"
+                && matches!(&value.kind, ExprKind::FunctionValue { captures, .. } if captures.len() == 1)
+    )));
+}

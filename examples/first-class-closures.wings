@@ -54,6 +54,20 @@ actor FirstClass {
         items.filter(positive).map(add).fold(0, |acc, value| acc + value)
     }
 
+    pub on captured_value(delta: int, value: int) -> int {
+        let add = |x: int| capture(delta: int) -> int { x + delta };
+        let alias = add;
+        let chosen = if delta > 0 { add } else { alias };
+        apply(add, value) + forward(alias, value) + chosen(value)
+    }
+
+    pub on choose_captured(flag: bool, delta: int, value: int) -> int {
+        let add = |x: int| capture(delta: int) -> int { x + delta };
+        let scale = |x: int| capture(delta: int) -> int { x * delta };
+        let chosen = if flag { add } else { scale };
+        apply(chosen, value)
+    }
+
     pub on last -> int {
         last
     }
