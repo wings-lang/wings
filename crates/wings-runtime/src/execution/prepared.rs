@@ -93,6 +93,7 @@ impl PreparedDirect {
                 max_steps,
                 remaining_steps,
                 heap: None,
+                fault_stack: FaultStack::default(),
             };
             return (snapshot, result);
         }
@@ -119,9 +120,11 @@ impl PreparedDirect {
         });
         ctx.effect_call = inline.map(|_| direct_inline_effect as wings_abi::EffectCall);
         ctx.output = ScalarOutput::default();
+        ctx.fault_stack.clear();
         let entry = module.inner.entries[handler];
         let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, arguments, ctx) };
         let output = ctx.output;
+        let fault_stack = ctx.fault_stack;
         if ctx.heap_inline_allocs != 0 {
             unsafe { AotHeap::sync_from_context_ptr(ctx) };
         }
@@ -153,6 +156,7 @@ impl PreparedDirect {
             max_steps,
             remaining_steps,
             heap: None,
+            fault_stack,
         };
         (snapshot, result)
     }
@@ -184,6 +188,7 @@ impl PreparedFiber {
             max_steps,
             remaining_steps: max_steps,
             heap: process.heap_stats(),
+            fault_stack: FaultStack::default(),
         };
         let entry = process.module.inner.entries[handler];
         let module = payload.is_some().then(|| process.module.clone());
@@ -278,6 +283,7 @@ impl PreparedFiber {
                 max_steps,
                 remaining_steps: max_steps,
                 heap: initial_heap,
+                fault_stack: FaultStack::default(),
             };
             return Ok((
                 process,
@@ -292,6 +298,7 @@ impl PreparedFiber {
                 output,
                 heap,
                 checkpoint,
+                fault_stack,
             }) => {
                 if let (Some(coroutine), Some(mut stack_charge)) = (
                     self.active.coroutine.take(),
@@ -322,6 +329,7 @@ impl PreparedFiber {
                     max_steps,
                     remaining_steps: checkpoint.remaining_steps,
                     heap: checkpoint.heap,
+                    fault_stack,
                 };
                 Ok((process, snapshot, result))
             }
@@ -336,6 +344,7 @@ impl PreparedFiber {
                     max_steps,
                     remaining_steps: checkpoint.remaining_steps,
                     heap: checkpoint.heap.or(initial_heap),
+                    fault_stack: FaultStack::default(),
                 };
                 let invocation = Invocation {
                     handler,
@@ -360,6 +369,7 @@ impl PreparedFiber {
                     max_steps,
                     remaining_steps: max_steps,
                     heap: initial_heap,
+                    fault_stack: FaultStack::default(),
                 };
                 Ok((
                     process,
@@ -407,6 +417,7 @@ pub(super) fn new_reusable_coroutine(
                             output,
                             heap: start.heap,
                             checkpoint,
+                            fault_stack: FaultStack::default(),
                         });
                         continue;
                     }
@@ -452,6 +463,7 @@ pub(super) fn new_reusable_coroutine(
                     .effects_enabled
                     .then_some(send_self_reusable as wings_abi::EffectCall),
                 output: ScalarOutput::default(),
+                fault_stack: wings_abi::FaultStack::default(),
             };
             let imported = if let Some(payload) = start.payload.take() {
                 let res = if let Some(single) = payload.single_shared() {
@@ -528,6 +540,7 @@ pub(super) fn new_reusable_coroutine(
                 effect: None,
                 yield_requested: None,
             };
+            let fault_stack = context.fault_stack;
             if let Some(heap) = &mut start.heap {
                 heap.clear_incoming();
             }
@@ -537,6 +550,7 @@ pub(super) fn new_reusable_coroutine(
                 output,
                 heap: start.heap,
                 checkpoint,
+                fault_stack,
             });
         }
     })

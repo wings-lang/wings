@@ -18,7 +18,7 @@ target/release/wings build-exe examples/counter.wings -o target/counter
 ./target/counter < examples/counter.messages.jsonl
 ```
 
-输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_runtime::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 8、应用包格式 9。例如，构建并启动多 Actor 会话示例：
+输入可以是 `.wings` 源文件、`wings.json` 或工程目录。包内构建仅接受清单指定的入口并使用 `start`。通过 `--frozen` 使用[项目依赖镜像](../language/modules.md)。显式选择的可信静态运行库可向 `wings_runtime::execute` 传入自己的异步驱动，`build-exe` 时用 `WINGS_RUNTIME_LIB` 指向该静态库。下载源码包不会编译原生代码。现有产物请重新构建为清单格式 9、应用包格式 10。例如，构建并启动多 Actor 会话示例：
 
 ```sh
 target/release/wings build-exe examples/session-service.wings --listen http -o target/session-server

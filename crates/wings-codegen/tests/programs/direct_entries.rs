@@ -170,6 +170,7 @@ fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_
                 state: 0,
                 reply: 11,
             },
+            source_line: None,
         },
         Procedure {
             name: "spin_both_arms".into(),
@@ -196,6 +197,7 @@ fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_
                 state: 0,
                 reply: 8,
             },
+            source_line: None,
         },
     ];
     program.handlers.push(handler(

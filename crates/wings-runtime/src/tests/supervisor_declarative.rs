@@ -117,6 +117,7 @@ fn worker_module(name: &str) -> ScalarModule {
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     manifest.validate().unwrap();
     ScalarModule {
@@ -305,6 +306,7 @@ fn make_supervisor(
             within_ms,
             children: specs,
         }),
+        functions: Vec::new(),
     };
     manifest.validate().unwrap();
     ScalarModule {
@@ -820,6 +822,7 @@ fn supervisor_intensity_escalation_notifies_monitor_and_parent_supervisor() {
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     watcher_manifest.validate().unwrap();
     let watcher_mod = ScalarModule {

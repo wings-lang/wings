@@ -69,6 +69,7 @@ fn verify(directory: &Path, name: &str, argument: i64, expected: i64) {
                             state: 71,
                             reply: 91,
                         },
+                        fault_stack: wings_abi::FaultStack::default(),
                     };
                     let status = unsafe {
                         wings_abi::call_scalar_entry(entry, 0, &[argument], &mut context)

@@ -4,10 +4,12 @@ order: 8
 
 # 受管 C ABI
 
-- 生成代码接收固定 C 布局的 `*mut ScalarContext`（含统一的原子安全点控制字 `CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`、总步数剩余、时间片步数剩余、原生栈下界指针、按需收缩链接的 `ShadowFrame` 链头、慢路径回调、堆操作回调与异步 Effect 回调）。
+- 生成代码接收固定 C 布局的 `*mut ScalarContext`（含统一的原子安全点控制字 `CONTROL_CANCELLED | CONTROL_YIELD_REQUESTED`、总步数剩余、时间片步数剩余、原生栈下界指针、按需收缩链接的 `ShadowFrame` 链头、慢路径回调、堆操作回调、异步 Effect 回调与受管故障帧环形缓冲区）。
 - 任何算术溢出、除零、越界、步数/栈耗尽或取消均通过显式状态码逐层返回，**绝对禁止 panic/unwind 跨越 ABI 边界**。
 
 ## 产物兼容性
+
+受管 ABI `50` 在 `ScalarContext` 末尾追加 `FaultStack`（`depth` 与 32 个帧编号）。清单记录未内联函数的声明行号；`FaultReport.call_stack` 把保留的帧编号映射为函数名与行号。请配套重建应用产物和运行时。
 
 受管 ABI `48` 新增 `HEAP_JSON_SCALAR`（68）。参数与输出指向同一组 3 个 64 位字：转换操作码（`as_int`、`as_float` 或 `as_bool`）、文档引用、键引用（直接转换时为零）。成功返回后，前两项为标志和标量位模式。标志区分缺键（0）、有值但类型不符（1）和转换成功（3）。请配套重建应用产物和运行时。
 

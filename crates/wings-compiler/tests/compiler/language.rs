@@ -24,6 +24,21 @@ fn build_compiles_wide_interpolated_string_and_loop_append() {
 }
 
 #[test]
+fn build_manifest_records_function_names_and_source_lines() {
+    let directory = Directory::new();
+    let source = "actor F {\n  fn inner(d: int) -> int {\n    var x = d\n    while x < 0 { x += 1 }\n    1 / x\n  }\n  fn outer(d: int) -> int => inner(d)\n  pub on boom(d: int) -> int => outer(d)\n}\n";
+    let artifact = directory.artifact();
+    build(&check(source), &artifact).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(artifact.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["handlers"][0]["source_line"], 8);
+    assert_eq!(manifest["functions"][0]["name"], "inner");
+    assert_eq!(manifest["functions"][0]["source_line"], 2);
+    assert_eq!(manifest["functions"][1]["name"], "outer");
+    assert_eq!(manifest["functions"][1]["source_line"], 7);
+}
+
+#[test]
 fn build_compiles_shrink_wrapped_shadow_frames_across_fast_branches_loops_and_recursion() {
     let directory = Directory::new();
     let source = r#"

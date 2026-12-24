@@ -33,6 +33,7 @@ pub(super) enum FiberEvent {
         output: ScalarOutput,
         heap: Option<Box<AotHeap>>,
         checkpoint: Checkpoint,
+        fault_stack: FaultStack,
     },
 }
 

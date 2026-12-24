@@ -365,6 +365,7 @@ pub(crate) fn copied_string_reply(account: &ResourceAccount, text: &str) -> Stri
         heap_empty_list: 0,
         effect_call: None,
         output: wings_abi::ScalarOutput::default(),
+        fault_stack: wings_abi::FaultStack::default(),
     };
     let mut payload = crate::message_values::BytePayload::new(account, 1, text.len()).unwrap();
     payload.string_mask = 1;
@@ -456,6 +457,7 @@ pub(crate) fn module() -> ScalarModule {
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     manifest.validate().unwrap();
     ScalarModule {

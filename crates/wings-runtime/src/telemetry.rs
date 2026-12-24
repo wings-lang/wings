@@ -75,6 +75,13 @@ pub struct DrainReport {
     pub remaining_monitor_notifications: usize,
 }
 
+/// One managed call frame in a fault report, innermost first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FaultFrame {
+    pub function: String,
+    pub source_line: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FaultReport {
     pub pid_slot: u32,
@@ -82,6 +89,9 @@ pub struct FaultReport {
     pub actor: String,
     pub handler: Option<String>,
     pub source_line: Option<u32>,
+    /// Managed frames active at the fault, innermost first. Includes the
+    /// handler when the failure occurred inside it or a callee.
+    pub call_stack: Vec<FaultFrame>,
     pub reason: String,
     pub fault: Option<String>,
     pub steps_consumed: u64,
@@ -99,6 +109,7 @@ impl FaultReport {
         actor: String,
         handler: Option<String>,
         source_line: Option<u32>,
+        call_stack: Vec<FaultFrame>,
         reason: String,
         fault: Option<ExecutionFault>,
         steps_consumed: u64,
@@ -113,6 +124,7 @@ impl FaultReport {
             actor,
             handler,
             source_line,
+            call_stack,
             reason,
             fault: fault.map(|f| format!("{f:?}")),
             steps_consumed,
@@ -236,6 +248,10 @@ mod tests {
                 "Counter".into(),
                 Some("Add".into()),
                 Some(12),
+                vec![FaultFrame {
+                    function: "Add".into(),
+                    source_line: Some(12),
+                }],
                 format!("err-{i}"),
                 Some(ExecutionFault::Overflow),
                 10,
@@ -250,5 +266,12 @@ mod tests {
         assert_eq!(snap.len(), MAX_FAULT_REPORTS);
         assert_eq!(snap.first().unwrap().reason, "err-10");
         assert_eq!(snap.first().unwrap().source_line, Some(12));
+        assert_eq!(
+            snap.first().unwrap().call_stack,
+            vec![FaultFrame {
+                function: "Add".into(),
+                source_line: Some(12),
+            }]
+        );
     }
 }

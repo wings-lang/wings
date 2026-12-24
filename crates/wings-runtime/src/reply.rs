@@ -376,6 +376,7 @@ mod tests {
             heap_empty_list: 0,
             effect_call: None,
             output: wings_abi::ScalarOutput::default(),
+            fault_stack: wings_abi::FaultStack::default(),
         }
     }
 

@@ -95,6 +95,7 @@ fn identity_procedure(ty: ValueType) -> Procedure {
             state: 0,
             reply: 1,
         },
+        source_line: None,
     }
 }
 

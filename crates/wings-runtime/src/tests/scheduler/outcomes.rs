@@ -113,7 +113,13 @@ fn scheduler_exit_diagnostics_keep_old_state_and_survive_cleanup_without_busines
     assert_eq!(diagnostic.committed_state, Some(7));
     assert!(diagnostic.resources_before_cleanup.bytes > 0);
     assert!(handle.recent_faults().iter().any(|fault| {
-        fault.handler.as_deref() == Some("FailRequest") && fault.source_line == Some(7)
+        fault.handler.as_deref() == Some("FailRequest")
+            && fault.source_line == Some(7)
+            && fault.call_stack
+                == vec![FaultFrame {
+                    function: "FailRequest".into(),
+                    source_line: Some(7),
+                }]
     }));
     assert_eq!(
         diagnostic.execution.unwrap().fault,

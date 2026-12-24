@@ -471,6 +471,9 @@ def managed_test_abi():
         ("count", ctypes.c_size_t),
     ]
 
+    class FaultStack(ctypes.Structure):
+        _fields_ = [("depth", ctypes.c_uint32), ("frames", ctypes.c_uint32 * 32)]
+
     class Context(ctypes.Structure):
         _fields_ = [
             ("control", ctypes.POINTER(ctypes.c_uint32)),
@@ -491,6 +494,7 @@ def managed_test_abi():
             ("heap_empty_list", ctypes.c_uint64),
             ("effect_call", ctypes.c_void_p),
             ("output", Output),
+            ("fault_stack", FaultStack),
         ]
 
     def context(flag, **values):
@@ -508,7 +512,7 @@ def managed_test_abi():
             ctypes.pointer(flag), options["budget"], options["slice_remaining"],
             options["slow_path"], None, options["stack_limit"], options["roots"],
             options["heap_call"], None, None, None, 0, 0, 0, 0, 0,
-            options["effect_call"], Output(71, 91),
+            options["effect_call"], Output(71, 91), FaultStack(),
         )
 
     def prepare(function):

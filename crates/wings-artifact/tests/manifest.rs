@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 use wings_artifact::{
-    FORMAT_VERSION, Handler, INITIALIZER_SYMBOL, MAX_MANIFEST_BYTES, Manifest, handler_symbol,
-    library_name,
+    FORMAT_VERSION, FunctionInfo, Handler, INITIALIZER_SYMBOL, MAX_MANIFEST_BYTES, Manifest,
+    handler_symbol, library_name,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -193,6 +193,7 @@ fn manifest() -> Manifest {
         uses_heap: true,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     }
 }
 
@@ -211,6 +212,37 @@ fn handler_source_line_round_trips_and_defaults_to_none() {
         .remove("source_line");
     let decoded = Directory::new().read_json(&legacy).unwrap();
     assert_eq!(decoded.handlers[0].source_line, None);
+}
+
+#[test]
+fn function_source_lines_round_trip_and_frame_ids_resolve_in_order() {
+    let mut value = manifest();
+    value.handlers[0].source_line = Some(12);
+    value.functions = vec![
+        FunctionInfo {
+            name: "helper".into(),
+            source_line: Some(20),
+        },
+        FunctionInfo {
+            name: "nested".into(),
+            source_line: Some(31),
+        },
+    ];
+    let encoded: Value = serde_json::from_slice(&value.encode().unwrap()).unwrap();
+    assert_eq!(encoded["functions"][0]["name"], "helper");
+    assert_eq!(encoded["functions"][0]["source_line"], 20);
+    let decoded = Directory::new().read_json(&encoded).unwrap();
+    assert_eq!(decoded.functions, value.functions);
+    assert_eq!(decoded.frame(0), Some(("Add", Some(12))));
+    assert_eq!(decoded.frame(1), Some(("$init", None)));
+    assert_eq!(decoded.frame(2), Some(("helper", Some(20))));
+    assert_eq!(decoded.frame(3), Some(("nested", Some(31))));
+    assert_eq!(decoded.frame(4), None);
+    let mut legacy = encoded.clone();
+    legacy.as_object_mut().unwrap().remove("functions");
+    let decoded = Directory::new().read_json(&legacy).unwrap();
+    assert!(decoded.functions.is_empty());
+    assert_eq!(decoded.frame(2), None);
 }
 
 #[test]

@@ -149,6 +149,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     let custom_module = ScalarModule {
         inner: Arc::new(ModuleData {

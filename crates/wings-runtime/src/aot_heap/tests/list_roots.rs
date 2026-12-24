@@ -226,6 +226,7 @@ fn incoming_parameters_survive_gc_before_entry_and_later_parameter_allocation() 
         heap_empty_list: 0,
         effect_call: None,
         output: wings_abi::ScalarOutput::default(),
+        fault_stack: wings_abi::FaultStack::default(),
     };
     let mut arguments = [0, 0];
     let lists = ListPayload {

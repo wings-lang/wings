@@ -382,6 +382,7 @@ impl DispatchTable {
                     state,
                     reply,
                 },
+                source_line: None,
             });
         }
         Ok(procedures)

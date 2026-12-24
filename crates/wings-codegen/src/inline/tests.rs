@@ -31,6 +31,7 @@ fn inlining_record_constructor_helper_enables_full_sra() {
             state: 2,
             reply: 2,
         },
+        source_line: None,
     };
     let caller = Function {
         instructions: vec![
@@ -103,6 +104,7 @@ fn adder_procedure() -> Procedure {
             state: 2,
             reply: 2,
         },
+        source_line: None,
     }
 }
 
@@ -277,6 +279,7 @@ fn callee_returning_an_argument_substitutes_the_caller_operand() {
             state: 0,
             reply: 0,
         },
+        source_line: None,
     };
     let caller = scalar_caller_with_call();
     let inlined = inline_small_leaf_calls(&caller, &[identity]);
@@ -316,6 +319,7 @@ fn branchy_callee_inlines_with_remapped_control_flow() {
             state: 7,
             reply: 7,
         },
+        source_line: None,
     };
     let caller = Function {
         instructions: vec![
@@ -479,6 +483,7 @@ fn inlining_rejected_when_combined_reference_roots_exceed_budget() {
             state: 30,
             reply: 30,
         },
+        source_line: None,
     };
 
     let caller_with_refs = |reference_count: usize| {
@@ -551,6 +556,7 @@ fn optimize_procedures_collapses_multi_level_helper_chains() {
             state: 2,
             reply: 2,
         },
+        source_line: None,
     };
     let mid = Procedure {
         name: "mid".into(),
@@ -569,6 +575,7 @@ fn optimize_procedures_collapses_multi_level_helper_chains() {
             state: 3,
             reply: 3,
         },
+        source_line: None,
     };
     let procedures = super::optimize_procedures(&[leaf, mid]);
     assert!(
@@ -620,6 +627,7 @@ fn optimize_procedures_leaves_self_recursive_procedures_alone() {
             state: 1,
             reply: 1,
         },
+        source_line: None,
     };
     let procedures = super::optimize_procedures(&[recursive]);
     assert!(matches!(
@@ -639,6 +647,7 @@ fn optimize_procedures_with_zero_or_one_procedure_skips_inlining() {
             state: 0,
             reply: 0,
         },
+        source_line: None,
     };
     let single = super::optimize_procedures(std::slice::from_ref(&leaf));
     assert_eq!(single.len(), 1);
@@ -668,6 +677,7 @@ fn optimize_procedures_constant_folds_even_without_inlining() {
             state: 2,
             reply: 2,
         },
+        source_line: None,
     };
     let procedures = super::optimize_procedures(&[procedure]);
     assert!(matches!(

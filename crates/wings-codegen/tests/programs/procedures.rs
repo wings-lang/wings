@@ -59,6 +59,7 @@ fn builds_self_recursive_managed_procedure() {
             state: 0,
             reply: 11,
         },
+        source_line: None,
     }];
     program.handlers.push(handler(
         "Fact",
@@ -170,6 +171,7 @@ fn builds_procedure_with_loop_and_heap_operations() {
             state: 0,
             reply: 8,
         },
+        source_line: None,
     }];
     program.handlers.push(handler(
         "Run",

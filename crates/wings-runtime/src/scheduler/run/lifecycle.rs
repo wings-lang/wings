@@ -372,9 +372,29 @@ pub(super) fn finish_claimed_process(
             0
         };
         diagnostic = if result.is_err() && !actor.mailbox.is_stopping() && !closed {
-            let handler_meta = &actor.module().manifest().handlers[handler];
+            let manifest = actor.module().manifest();
+            let handler_meta = &manifest.handlers[handler];
             let name = &handler_meta.name;
             let source_line = handler_meta.source_line;
+            let mut call_stack: Vec<crate::FaultFrame> = snapshot
+                .map(|execution| {
+                    execution
+                        .fault_stack
+                        .frames()
+                        .filter_map(|id| manifest.frame(id))
+                        .map(|(function, source_line)| crate::FaultFrame {
+                            function: function.to_string(),
+                            source_line,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if call_stack.is_empty() {
+                call_stack.push(crate::FaultFrame {
+                    function: name.clone(),
+                    source_line,
+                });
+            }
             let mut handler_name = [0; 256];
             let mut copy_len = name.len().min(handler_name.len());
             while copy_len > 0 && !name.is_char_boundary(copy_len) {
@@ -401,6 +421,7 @@ pub(super) fn finish_claimed_process(
                 actor.module().manifest().process.clone(),
                 Some(name.clone()),
                 source_line,
+                call_stack,
                 reason_text,
                 fault,
                 steps_consumed,

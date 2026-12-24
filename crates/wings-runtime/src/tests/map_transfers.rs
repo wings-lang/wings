@@ -76,6 +76,7 @@ fn map_module() -> ScalarModule {
         uses_heap: true,
         capabilities: vec![],
         supervisor: None,
+        functions: Vec::new(),
     };
     manifest.validate().unwrap();
     ScalarModule {

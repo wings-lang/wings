@@ -7,13 +7,20 @@ use serde::{Deserialize, Serialize};
 use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 
+mod frame;
 mod preflight;
 mod route;
-pub use route::HttpTable;
 mod supervisor;
+mod symbols;
+pub use frame::FunctionInfo;
+pub use route::HttpTable;
+pub use symbols::{
+    bundle_direct_handler_symbol, bundle_direct_meta_symbol, bundle_handler_symbol,
+    bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
+};
 
-pub const FORMAT_VERSION: u32 = 8;
-pub const BUNDLE_FORMAT_VERSION: u32 = 9;
+pub const FORMAT_VERSION: u32 = 9;
+pub const BUNDLE_FORMAT_VERSION: u32 = 10;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -259,6 +266,8 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_source_parameters: Option<Vec<ValueType>>,
     pub handlers: Vec<Handler>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<FunctionInfo>,
     #[serde(default)]
     pub records: Vec<wings_abi::RecordSchema>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -277,34 +286,6 @@ pub struct Manifest {
 
 fn manifest_uses_heap_default() -> bool {
     true
-}
-
-pub fn handler_symbol(index: usize) -> String {
-    format!("wings_scalar_handler_{index}")
-}
-
-pub fn direct_handler_symbol(index: usize) -> String {
-    format!("wings_direct_handler_{index}")
-}
-
-pub fn bundle_initializer_symbol(actor_index: usize) -> String {
-    format!("wings_actor_{actor_index}_init")
-}
-
-pub fn bundle_handler_symbol(actor_index: usize, handler_index: usize) -> String {
-    format!("wings_actor_{actor_index}_handler_{handler_index}")
-}
-
-pub fn bundle_direct_handler_symbol(actor_index: usize, handler_index: usize) -> String {
-    format!("wings_actor_{actor_index}_direct_{handler_index}")
-}
-
-pub fn bundle_direct_meta_symbol(actor_index: usize) -> String {
-    format!("wings_actor_{actor_index}_direct_meta")
-}
-
-pub fn library_name() -> &'static str {
-    "program.o"
 }
 
 impl Manifest {
@@ -685,6 +666,7 @@ mod tests {
             uses_heap: true,
             capabilities: vec![],
             supervisor: None,
+            functions: Vec::new(),
         };
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {
             let bundle = BundleManifest {
