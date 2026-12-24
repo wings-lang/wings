@@ -70,7 +70,7 @@ pub(super) fn new_coroutine(
             heap_capacity: 0,
             heap_free_hint: 0,
             heap_inline_allocs: 0,
-            _heap_pad: 0,
+            heap_inline_reuses: 0,
             heap_empty_list: 0,
             effect_call: effects_enabled.then_some(send_self as wings_abi::EffectCall),
             output: ScalarOutput::default(),

@@ -26,10 +26,16 @@ pub(crate) use storage::try_box;
 #[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
+mod free_hint_tests;
+#[cfg(test)]
 mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
 mod map_probe_tests;
+#[cfg(feature = "transfer-probe")]
+pub(crate) mod slot_probe;
+#[cfg(all(test, feature = "transfer-probe"))]
+mod slot_probe_tests;
 mod string_in_place;
 #[cfg(test)]
 mod tests;

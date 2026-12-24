@@ -261,6 +261,22 @@ pub(super) fn emit_reuse_or_alloc(
         slot_ptr,
         wings_abi::HEAP_SLOT_LAYOUT_OFFSET,
     );
+    #[cfg(feature = "transfer-probe")]
+    {
+        let reuses = builder.ins().load(
+            types::I32,
+            MemFlags::new(),
+            context,
+            std::mem::offset_of!(ScalarContext, heap_inline_reuses) as i32,
+        );
+        let next_reuses = builder.ins().iadd_imm(reuses, 1);
+        builder.ins().store(
+            MemFlags::new(),
+            next_reuses,
+            context,
+            std::mem::offset_of!(ScalarContext, heap_inline_reuses) as i32,
+        );
+    }
     let gen_i64 = builder.ins().uextend(types::I64, next_gen);
     let gen_hi = builder.ins().ishl_imm(gen_i64, 32);
     let idx_i64 = builder.ins().uextend(types::I64, slot_idx);

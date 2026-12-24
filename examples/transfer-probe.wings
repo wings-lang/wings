@@ -9,6 +9,7 @@ actor TransferProbe {
   state local: map<int, int> = #{}
 
   on setup(width: int, kind: int, size: int) -> int {
+    local = #{}
     var index = 0
     while index < width {
       let target = spawn TransferProbe()
@@ -30,6 +31,8 @@ actor TransferProbe {
         numbers = [item, ..numbers]
         item += 1
       }
+    } else if kind == 12 {
+      numbers = [7, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119]
     } else if kind == 3 && size > 10 {
       text = "x"
       while text.len() < size - 2 { text = text + text }
@@ -97,6 +100,67 @@ actor TransferProbe {
       received += index
       return index
     }
+    if kind == 10 {
+      var index = 0
+      while index < 1000 {
+        let slot = index % 13
+        let key = match slot {
+          0 => 7,
+          1 => 16,
+          2 => 21,
+          3 => 37,
+          4 => 46,
+          5 => 56,
+          6 => 60,
+          7 => 69,
+          8 => 93,
+          9 => 94,
+          10 => 101,
+          11 => 110,
+          _ => 119
+        }
+        local = local.set(key, received + index)
+        index += 1
+      }
+      received += index
+      return index
+    }
+    if kind == 11 {
+      let keys = [7, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119]
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let key = keys[index % 13] ?? 7
+        total += key
+        index += 1
+      }
+      if total != 63714 { fail("list query sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 12 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let key = numbers[index % 13] ?? 7
+        total += key
+        index += 1
+      }
+      if total != 63714 { fail("prebuilt list query sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 13 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        total += (index * 31 + 7) % 13
+        index += 1
+      }
+      if total != 6004 { fail("local control sum mismatch") }
+      received += index
+      return index
+    }
     for (_, target) in targets {
       if kind == 0 {
         target.tell(take_bytes(self, buffer))
@@ -144,6 +208,12 @@ actor TransferProbe {
 
   pub on ack(size: int) { received += size }
   on total -> int { received }
+
+  on local_digest -> int {
+    var digest = local.len() * 1000000007
+    for (key, value) in local { digest += key * 1000003 + value }
+    digest
+  }
 
   on clear -> int {
     buffer = b""

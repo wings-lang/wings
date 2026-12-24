@@ -45,6 +45,7 @@ mod callbacks;
 mod direct;
 mod fibers;
 mod initialize;
+mod inspect;
 mod prepared;
 mod task;
 #[cfg(test)]
@@ -244,7 +245,7 @@ pub(crate) fn run_supervisor_start_direct(
         heap_capacity: 0,
         heap_free_hint: 0,
         heap_inline_allocs: 0,
-        _heap_pad: 0,
+        heap_inline_reuses: 0,
         heap_empty_list: 0,
         effect_call: Some(effect_call),
         output: ScalarOutput::default(),

@@ -114,7 +114,7 @@ fn named_reply_schema_copy_obeys_runtime_budget_and_cancellation() {
                 heap_capacity: 0,
                 heap_free_hint: 0,
                 heap_inline_allocs: 0,
-                _heap_pad: 0,
+                heap_inline_reuses: 0,
                 heap_empty_list: 0,
                 effect_call: None,
                 output: wings_abi::ScalarOutput::default(),

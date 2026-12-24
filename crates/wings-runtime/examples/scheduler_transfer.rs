@@ -2,8 +2,12 @@
 
 use std::time::{Duration, Instant};
 
+use wings_runtime::SLOT_PROBE_LAYOUT_BUCKETS;
 #[cfg(feature = "transfer-probe")]
-use wings_runtime::{MapProbeStats, map_probe_stats};
+use wings_runtime::{
+    HeapSlotProbeStats, MapProbeStats, heap_slot_probe_stats, map_probe_stats,
+    slot_probe_layout_label,
+};
 use wings_runtime::{
     RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig,
     WingsAllocator, global_allocator_stats,
@@ -27,6 +31,7 @@ struct Measurement {
     cpu_ns_per_op: f64,
     allocations_per_op: Option<f64>,
     allocated_bytes_per_op: Option<f64>,
+    local_digest: i64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -120,6 +125,49 @@ impl MapProbeDelta {
     }
 }
 
+#[cfg_attr(not(feature = "transfer-probe"), allow(dead_code))]
+#[derive(Clone, Copy)]
+struct SlotProbeDelta {
+    inline_new_slots: u64,
+    slow_new_slots: u64,
+    inplace_reuse_slots: u64,
+    new_slots_by_layout: [u64; SLOT_PROBE_LAYOUT_BUCKETS],
+    gc_minor_count: u64,
+    gc_full_count: u64,
+    gc_live_before_slots: u64,
+    gc_live_after_slots: u64,
+    gc_reclaimed_slots: u64,
+}
+
+#[cfg(feature = "transfer-probe")]
+impl SlotProbeDelta {
+    fn between(before: HeapSlotProbeStats, after: HeapSlotProbeStats) -> Self {
+        Self {
+            inline_new_slots: after
+                .inline_new_slots
+                .saturating_sub(before.inline_new_slots),
+            slow_new_slots: after.slow_new_slots.saturating_sub(before.slow_new_slots),
+            inplace_reuse_slots: after
+                .inplace_reuse_slots
+                .saturating_sub(before.inplace_reuse_slots),
+            new_slots_by_layout: std::array::from_fn(|index| {
+                after.new_slots_by_layout[index].saturating_sub(before.new_slots_by_layout[index])
+            }),
+            gc_minor_count: after.gc_minor_count.saturating_sub(before.gc_minor_count),
+            gc_full_count: after.gc_full_count.saturating_sub(before.gc_full_count),
+            gc_live_before_slots: after
+                .gc_live_before_slots
+                .saturating_sub(before.gc_live_before_slots),
+            gc_live_after_slots: after
+                .gc_live_after_slots
+                .saturating_sub(before.gc_live_after_slots),
+            gc_reclaimed_slots: after
+                .gc_reclaimed_slots
+                .saturating_sub(before.gc_reclaimed_slots),
+        }
+    }
+}
+
 fn measure(
     directory: &std::path::Path,
     width: i64,
@@ -201,6 +249,8 @@ fn measure(
     let before = global_allocator_stats();
     #[cfg(feature = "transfer-probe")]
     let map_before = map_probe_stats();
+    #[cfg(feature = "transfer-probe")]
+    let slot_before = heap_slot_probe_stats();
     let cpu_start = cpu_ns()?;
     let start = Instant::now();
     for round in 2..=rounds + 1 {
@@ -213,12 +263,36 @@ fn measure(
     let map_delta = Some(MapProbeDelta::between(map_before, map_probe_stats()));
     #[cfg(not(feature = "transfer-probe"))]
     let map_delta: Option<MapProbeDelta> = None;
+    let operations = rounds * if width == 1 { 2 } else { per_round };
+    #[cfg(feature = "transfer-probe")]
+    let slot_delta = Some(SlotProbeDelta::between(
+        slot_before,
+        heap_slot_probe_stats(),
+    ));
+    #[cfg(not(feature = "transfer-probe"))]
+    let slot_delta: Option<SlotProbeDelta> = None;
+    #[cfg(feature = "transfer-probe")]
+    let slot_new_by_layout_per_op: Option<serde_json::Map<String, serde_json::Value>> = slot_delta
+        .map(|delta| {
+            let records = &module.manifest().records;
+            let mut output = serde_json::Map::new();
+            for (bucket, &count) in delta.new_slots_by_layout.iter().enumerate() {
+                if count != 0 {
+                    let label = slot_probe_layout_label(bucket, records);
+                    output.insert(label, serde_json::json!(count as f64 / operations as f64));
+                }
+            }
+            output
+        });
+    #[cfg(not(feature = "transfer-probe"))]
+    let slot_new_by_layout_per_op: Option<serde_json::Map<String, serde_json::Value>> = None;
     let mut pauses = handle.metrics().latencies.gc_pause;
     for (bucket, base) in pauses.buckets.iter_mut().zip(previous.buckets) {
         *bucket -= base;
     }
     pauses.count = pauses.buckets.iter().sum();
     let used = runtime.used().bytes;
+    let local_digest = request(&module.handler("local_digest")?, &[])?;
     let expected = request(&module.handler("clear")?, &[])?;
     std::thread::sleep(Duration::from_millis(20));
     let idle = global_allocator_stats();
@@ -232,7 +306,6 @@ fn measure(
     if runtime.used() != Resources::default() {
         return Err(format!("resources retained: {:?}", runtime.used()));
     }
-    let operations = rounds * if width == 1 { 2 } else { per_round };
     let average = |count: u64| count as f64 / operations as f64;
     let cpu_ns_per_op = average(cpu);
     #[cfg(feature = "transfer-probe")]
@@ -283,13 +356,32 @@ fn measure(
         (Some(num), Some(den)) if den > 0 => Some(num as f64 / den as f64),
         _ => None,
     };
+    let slot_per_op = |count: Option<u64>| count.map(|count| count as f64 / operations as f64);
+    let slot_inline_new_per_op = slot_per_op(slot_delta.map(|delta| delta.inline_new_slots));
+    let slot_slow_new_per_op = slot_per_op(slot_delta.map(|delta| delta.slow_new_slots));
+    let slot_inplace_reuse_per_op = slot_per_op(slot_delta.map(|delta| delta.inplace_reuse_slots));
+    let slot_gc_count = slot_delta.map(|delta| delta.gc_minor_count + delta.gc_full_count);
+    let slot_gc_minor_count = slot_delta.map(|delta| delta.gc_minor_count);
+    let slot_gc_full_count = slot_delta.map(|delta| delta.gc_full_count);
+    let slot_gc_live_before_slots = slot_delta.map(|delta| delta.gc_live_before_slots);
+    let slot_gc_live_after_slots = slot_delta.map(|delta| delta.gc_live_after_slots);
+    let slot_gc_reclaimed_slots = slot_delta.map(|delta| delta.gc_reclaimed_slots);
+    let slot_gc_live_before_avg = match (slot_gc_live_before_slots, slot_gc_count) {
+        (Some(total), Some(count)) if count > 0 => Some(total as f64 / count as f64),
+        _ => None,
+    };
+    let slot_gc_live_after_avg = match (slot_gc_live_after_slots, slot_gc_count) {
+        (Some(total), Some(count)) if count > 0 => Some(total as f64 / count as f64),
+        _ => None,
+    };
     println!(
         "{}",
         serde_json::json!({
             "topology": match width { 0 => "local", 1 => "chain", _ => "fanout" },
             "targets": width,
-            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot", "map_single_key", "map_same_bucket", "map_random"][kind as usize]),
+            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot", "map_single_key", "map_same_bucket", "map_random", "map_same_bucket_match", "list_query_sum", "list_prebuilt_query_sum", "local_control"][kind as usize]),
             "size": size, "rounds": rounds, "operations": operations,
+            "local_digest": local_digest,
             "host_polls": host_polls,
             "elapsed_ns": elapsed.as_nanos(), "cpu_ns_per_op": cpu_ns_per_op,
             "payload_cpu_ns_per_op": payload_cpu_ns_per_op,
@@ -322,6 +414,18 @@ fn measure(
             "map_root_allocated_bytes": map_root_bytes,
             "map_root_allocated_ratio": ratio(map_root_bytes, map_node_bytes),
             "gc_count": pauses.count, "gc_p99_upper_ns": pauses.quantile_upper_ns(0.99),
+            "slot_inline_new_per_op": slot_inline_new_per_op,
+            "slot_slow_new_per_op": slot_slow_new_per_op,
+            "slot_inplace_reuse_per_op": slot_inplace_reuse_per_op,
+            "slot_new_by_layout_per_op": slot_new_by_layout_per_op,
+            "slot_gc_count": slot_gc_count,
+            "slot_gc_minor_count": slot_gc_minor_count,
+            "slot_gc_full_count": slot_gc_full_count,
+            "slot_gc_live_before_slots": slot_gc_live_before_slots,
+            "slot_gc_live_after_slots": slot_gc_live_after_slots,
+            "slot_gc_live_before_avg": slot_gc_live_before_avg,
+            "slot_gc_live_after_avg": slot_gc_live_after_avg,
+            "slot_gc_reclaimed_slots": slot_gc_reclaimed_slots,
             "heap_before_bytes": before.usable_bytes, "heap_after_bytes": after.usable_bytes,
             "heap_idle_bytes": idle.usable_bytes, "heap_drop_bytes": heap_drop_bytes,
             "heap_drop_ratio": heap_drop_ratio,
@@ -333,7 +437,21 @@ fn measure(
         cpu_ns_per_op,
         allocations_per_op: counters[0],
         allocated_bytes_per_op: counters[1],
+        local_digest,
     })
+}
+
+fn same_bucket_digest(rounds: i64) -> i64 {
+    let keys = [7i64, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119];
+    let mut digest = keys.len() as i64 * 1_000_000_007;
+    for (index, &key) in keys.iter().enumerate() {
+        // index % 13 == index; the last visit in a 1,000-step round is
+        // 988 + index for 0..=11 and 987 for 12.
+        let last = if index < 12 { 988 + index as i64 } else { 987 };
+        let value = rounds * 1000 + last;
+        digest += key * 1_000_003 + value;
+    }
+    digest
 }
 
 fn main() -> Result<(), String> {
@@ -362,8 +480,33 @@ fn main() -> Result<(), String> {
     }
     measure(directory, 0, 4, 1, rounds, None)?;
     measure(directory, 0, 6, 1, rounds, None)?;
-    for kind in [7, 8, 9] {
-        measure(directory, 0, kind, 1, rounds, None)?;
+    let expected = same_bucket_digest(rounds);
+    let mut same_bucket_digest: Option<i64> = None;
+    for kind in [7, 8, 9, 10, 11, 12, 13] {
+        let measurement = measure(directory, 0, kind, 1, rounds, None)?;
+        if matches!(kind, 8 | 10) {
+            if measurement.local_digest != expected {
+                return Err(format!(
+                    "kind {kind} map digest {} != expected {expected}",
+                    measurement.local_digest
+                ));
+            }
+            if let Some(previous) = same_bucket_digest {
+                if previous != measurement.local_digest {
+                    return Err(format!(
+                        "same-bucket map digests differ: {previous} vs {}",
+                        measurement.local_digest
+                    ));
+                }
+            } else {
+                same_bucket_digest = Some(measurement.local_digest);
+            }
+        } else if matches!(kind, 11..=13) && measurement.local_digest != 0 {
+            return Err(format!(
+                "kind {kind} unexpectedly mutated local map: {}",
+                measurement.local_digest
+            ));
+        }
     }
     Ok(())
 }

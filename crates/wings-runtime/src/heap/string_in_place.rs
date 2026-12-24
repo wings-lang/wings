@@ -69,12 +69,11 @@ impl RecordHeap {
         cursor: &mut usize,
         allow_grow: bool,
     ) -> Result<SlotAlloc<HeapRef>, String> {
-        let outcome = self.allocate_bytes_chunk_opt(buffer, cursor, allow_grow)?;
+        let outcome = self.allocate_bytes_chunk_opt(buffer, cursor, allow_grow, STRING_LAYOUT)?;
         if let SlotAlloc::Done(reference) = outcome {
             let slot = &mut self.slots[reference.slot as usize];
             let byte_len = slot.inline_fields[1] as usize;
             slot.inline_fields[1] = Self::pack_string_meta(byte_len, char_len);
-            slot.layout = STRING_LAYOUT;
         }
         Ok(outcome)
     }

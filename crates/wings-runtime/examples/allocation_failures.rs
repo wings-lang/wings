@@ -1,13 +1,14 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use wings_runtime::{
     CancellationToken, ExecutionFault, ExecutionStatus, FieldType, MessageValue, PreemptionToken,
-    RecordHeap, RecordValue, RequestOutcome, ResourceAccount, Resources, ScalarModule, ScalarTask,
-    Scheduler, SchedulerConfig, SchedulerHandle, SchedulerPid, ShadowRoots, StackPool,
+    RecordHeap, RecordValue, RequestOutcome, ResourceAccount, Resources, ScalarModule,
+    ScalarProcess, ScalarTask, Scheduler, SchedulerConfig, SchedulerHandle, SchedulerPid,
+    ShadowRoots, StackPool,
 };
 
 struct Allocator;
@@ -18,9 +19,37 @@ static REMAINING: AtomicUsize = AtomicUsize::new(0);
 static INJECTED: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_INJECTED: AtomicUsize = AtomicUsize::new(0);
 static LIVE: AtomicIsize = AtomicIsize::new(0);
+static TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
+static TRACE_LEN: AtomicUsize = AtomicUsize::new(0);
+const TRACE_CAPACITY: usize = 64;
+static TRACE_SIZES: [AtomicUsize; TRACE_CAPACITY] = [const { AtomicUsize::new(0) }; TRACE_CAPACITY];
 
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
+
+fn trace(size: usize) {
+    if TRACE_ENABLED.load(Ordering::SeqCst) {
+        let index = TRACE_LEN.fetch_add(1, Ordering::SeqCst);
+        if index < TRACE_CAPACITY {
+            TRACE_SIZES[index].store(size, Ordering::SeqCst);
+        }
+    }
+}
+
+fn trace_start() {
+    TRACE_LEN.store(0, Ordering::SeqCst);
+    TRACE_ENABLED.store(true, Ordering::SeqCst);
+}
+
+fn trace_finish() -> ([usize; TRACE_CAPACITY], usize) {
+    TRACE_ENABLED.store(false, Ordering::SeqCst);
+    let count = TRACE_LEN.load(Ordering::SeqCst).min(TRACE_CAPACITY);
+    let mut sizes = [0usize; TRACE_CAPACITY];
+    for (index, slot) in sizes.iter_mut().take(count).enumerate() {
+        *slot = TRACE_SIZES[index].load(Ordering::SeqCst);
+    }
+    (sizes, count)
+}
 
 fn reject(size: usize) -> bool {
     if REMAINING.load(Ordering::SeqCst) == 0 {
@@ -43,6 +72,7 @@ fn reject(size: usize) -> bool {
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        trace(layout.size());
         if reject(layout.size()) {
             return std::ptr::null_mut();
         }
@@ -54,6 +84,7 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        trace(layout.size());
         if reject(layout.size()) {
             return std::ptr::null_mut();
         }
@@ -65,6 +96,7 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        trace(size);
         if reject(size) {
             return std::ptr::null_mut();
         }
@@ -413,6 +445,230 @@ fn reply_payload(module: &ScalarModule, tenant: &ResourceAccount) {
     assert_eq!(tenant.used(), before);
 }
 
+const MAP_KEYS: [i64; 9] = [6, 29, 38, 103, 131, 149, 155, 160, 164];
+const MAP_UPDATE_REPLY: i64 = 38 * 1_000_000 + 3800 * 1000 + 1;
+
+fn map_base_entries() -> Vec<(i64, i64)> {
+    MAP_KEYS.iter().map(|&key| (key, key)).collect()
+}
+
+fn map_updated_entries() -> Vec<(i64, i64)> {
+    let mut entries: Vec<(i64, i64)> = MAP_KEYS
+        .iter()
+        .map(|&key| (key, if key == 38 { 3800 } else { key }))
+        .collect();
+    entries.push((1, 1));
+    entries.sort_unstable();
+    entries
+}
+
+fn committed_maps(process: &ScalarProcess) -> Vec<(usize, Vec<(i64, i64)>)> {
+    process
+        .committed_map_entries()
+        .into_iter()
+        .map(|(field, mut entries)| {
+            entries.sort_unstable();
+            (field, entries)
+        })
+        .collect()
+}
+
+fn run_map_handler(
+    process: &mut ScalarProcess,
+    name: &str,
+    cancellation: &CancellationToken,
+    preemption: &PreemptionToken,
+) -> Result<Option<i64>, String> {
+    let mut execution = process.start_controlled(name, &[], 4096, cancellation, preemption)?;
+    loop {
+        match execution.resume(u64::MAX)? {
+            ExecutionStatus::Complete(reply) => return Ok(reply),
+            ExecutionStatus::Suspended => {}
+            other => panic!("unexpected map handler outcome {other:?}"),
+        }
+    }
+}
+
+fn prepared_map_process(
+    module: &ScalarModule,
+    account: &ResourceAccount,
+    pool: &StackPool,
+    cancellation: &CancellationToken,
+    preemption: &PreemptionToken,
+) -> ScalarProcess {
+    let mut process = module.instantiate_with_heap(pool, account, 32).unwrap();
+    assert_eq!(
+        run_map_handler(&mut process, "prepare", cancellation, preemption).unwrap(),
+        Some(909)
+    );
+    process
+}
+
+fn map_allocation_failures(
+    module: &ScalarModule,
+    accounts: [&ResourceAccount; 3],
+    pool: &StackPool,
+) {
+    let cancellation = CancellationToken::default();
+    let preemption = PreemptionToken::default();
+    let account = accounts[2];
+    let baseline = accounts.map(ResourceAccount::used);
+    {
+        let mut warm = prepared_map_process(module, account, pool, &cancellation, &preemption);
+        assert_eq!(
+            committed_maps(&warm),
+            vec![(0, map_base_entries()), (1, map_base_entries())]
+        );
+        assert_eq!(
+            run_map_handler(&mut warm, "check", &cancellation, &preemption).unwrap(),
+            Some(38 * 1_000_000 + 38 * 1000 - 1)
+        );
+        assert_eq!(
+            run_map_handler(&mut warm, "update", &cancellation, &preemption).unwrap(),
+            Some(MAP_UPDATE_REPLY)
+        );
+        assert_eq!(
+            committed_maps(&warm),
+            vec![(0, map_base_entries()), (1, map_updated_entries())]
+        );
+        drop(warm);
+    }
+    assert_eq!(accounts.map(ResourceAccount::used), baseline);
+    let live = LIVE.load(Ordering::SeqCst);
+
+    // Determine the target operation's allocation sequence with tracing enabled.
+    let mut process = prepared_map_process(module, account, pool, &cancellation, &preemption);
+    assert_eq!(
+        committed_maps(&process),
+        vec![(0, map_base_entries()), (1, map_base_entries())]
+    );
+    assert_eq!(
+        run_map_handler(&mut process, "check", &cancellation, &preemption).unwrap(),
+        Some(38 * 1_000_000 + 38 * 1000 - 1)
+    );
+    trace_start();
+    let reply = run_map_handler(&mut process, "update", &cancellation, &preemption).unwrap();
+    let (sequence, sequence_len) = trace_finish();
+    assert_eq!(reply, Some(MAP_UPDATE_REPLY));
+    assert_eq!(
+        committed_maps(&process),
+        vec![(0, map_base_entries()), (1, map_updated_entries())]
+    );
+    assert_eq!(
+        run_map_handler(&mut process, "check", &cancellation, &preemption).unwrap(),
+        Some(MAP_UPDATE_REPLY)
+    );
+    drop(process);
+    assert_eq!(LIVE.load(Ordering::SeqCst), live);
+    assert_eq!(accounts.map(ResourceAccount::used), baseline);
+    assert_eq!(
+        &sequence[..sequence_len],
+        &[72, 88, 176],
+        "map allocation sequence {sequence:?}"
+    );
+
+    // Fail each allocation in the target sequence once, confirming the hit.
+    let mut recovered = 0usize;
+    for index in 0..sequence_len {
+        let live = LIVE.load(Ordering::SeqCst);
+        let mut process = prepared_map_process(module, account, pool, &cancellation, &preemption);
+        arm(index + 1, 0, 1);
+        let result = run_map_handler(&mut process, "update", &cancellation, &preemption);
+        disarm(1);
+        match result {
+            Ok(Some(reply)) => {
+                assert_eq!(reply, MAP_UPDATE_REPLY);
+                assert_eq!(
+                    committed_maps(&process),
+                    vec![(0, map_base_entries()), (1, map_updated_entries())],
+                    "fallback success at allocation {}",
+                    index + 1
+                );
+                assert_eq!(
+                    run_map_handler(&mut process, "check", &cancellation, &preemption).unwrap(),
+                    Some(MAP_UPDATE_REPLY)
+                );
+                recovered += 1;
+            }
+            Ok(other) => panic!("unexpected reply {other:?} at allocation {}", index + 1),
+            Err(error) => {
+                assert!(!error.is_empty());
+                assert_eq!(
+                    committed_maps(&process),
+                    vec![(0, map_base_entries()), (1, map_base_entries())],
+                    "terminal failure at allocation {}",
+                    index + 1
+                );
+            }
+        }
+        drop(process);
+        assert_eq!(
+            LIVE.load(Ordering::SeqCst),
+            live,
+            "leak at allocation {}",
+            index + 1
+        );
+        assert_eq!(
+            accounts.map(ResourceAccount::used),
+            baseline,
+            "account leak at allocation {}",
+            index + 1
+        );
+        let mut follow = prepared_map_process(module, account, pool, &cancellation, &preemption);
+        assert_eq!(
+            run_map_handler(&mut follow, "update", &cancellation, &preemption).unwrap(),
+            Some(MAP_UPDATE_REPLY)
+        );
+        assert_eq!(
+            run_map_handler(&mut follow, "check", &cancellation, &preemption).unwrap(),
+            Some(MAP_UPDATE_REPLY)
+        );
+        drop(follow);
+        assert_eq!(LIVE.load(Ordering::SeqCst), live);
+        assert_eq!(accounts.map(ResourceAccount::used), baseline);
+    }
+    assert_eq!(recovered, sequence_len);
+
+    // Exhaust the bounded retries for each node size to force terminal failure.
+    let mut terminal = 0usize;
+    for (size, count) in [(72usize, 2usize), (88, 3), (176, 3)] {
+        let live = LIVE.load(Ordering::SeqCst);
+        let mut process = prepared_map_process(module, account, pool, &cancellation, &preemption);
+        arm(1, size, count);
+        let result = run_map_handler(&mut process, "update", &cancellation, &preemption);
+        disarm(count);
+        let error = result.expect_err("exhausted map allocation retries must fail");
+        assert!(!error.is_empty());
+        drop(error);
+        assert_eq!(
+            committed_maps(&process),
+            vec![(0, map_base_entries()), (1, map_base_entries())],
+            "terminal failure for size {size}"
+        );
+        drop(process);
+        assert_eq!(LIVE.load(Ordering::SeqCst), live, "leak for size {size}");
+        assert_eq!(
+            accounts.map(ResourceAccount::used),
+            baseline,
+            "account leak for size {size}"
+        );
+        let mut follow = prepared_map_process(module, account, pool, &cancellation, &preemption);
+        assert_eq!(
+            run_map_handler(&mut follow, "update", &cancellation, &preemption).unwrap(),
+            Some(MAP_UPDATE_REPLY)
+        );
+        assert_eq!(
+            run_map_handler(&mut follow, "check", &cancellation, &preemption).unwrap(),
+            Some(MAP_UPDATE_REPLY)
+        );
+        drop(follow);
+        assert_eq!(LIVE.load(Ordering::SeqCst), live);
+        assert_eq!(accounts.map(ResourceAccount::used), baseline);
+        terminal += 1;
+    }
+    assert_eq!(terminal, 3);
+}
+
 fn module_loading(directory: &Path, accounts: [&ResourceAccount; 3]) -> ScalarModule {
     let canonical = directory.canonicalize().unwrap();
     let requested = canonical.as_os_str().len();
@@ -436,7 +692,7 @@ fn module_loading(directory: &Path, accounts: [&ResourceAccount; 3]) -> ScalarMo
 fn main() {
     require_limits();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    assert!(arguments.len() == 2 && arguments[0] == "--trusted");
+    assert!(arguments.len() == 4 && arguments[0] == "--trusted" && arguments[2] == "--maps");
     let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
     let bootstrap = runtime.used();
     let tenant = runtime.tenant_accounted(limits()).unwrap();
@@ -445,6 +701,8 @@ fn main() {
     let account_baselines = accounts.map(ResourceAccount::used);
     fixed_heap(accounts);
     let module = module_loading(Path::new(&arguments[1]), accounts);
+    let map_module =
+        unsafe { ScalarModule::load_accounted(Path::new(&arguments[3]), accounts[0]) }.unwrap();
     let pool = StackPool::new_accounted(&tenant, 1, 1).unwrap();
     let bound = pool.for_process(&account).unwrap();
     aot_heap(&module, accounts, &bound);
@@ -453,11 +711,12 @@ fn main() {
     managed_buffer(&module, &tenant, 2);
     host_payload(&module, accounts);
     reply_payload(&module, &tenant);
-    drop((bound, pool, module));
+    map_allocation_failures(&map_module, accounts, &bound);
+    drop((bound, pool, module, map_module));
     assert_eq!(accounts.map(ResourceAccount::used), account_baselines);
     drop((account, tenant));
     assert_eq!(runtime.used(), bootstrap);
-    assert_eq!(TOTAL_INJECTED.load(Ordering::SeqCst), 17);
+    assert_eq!(TOTAL_INJECTED.load(Ordering::SeqCst), 28);
     println!(
         "{}",
         json!({
@@ -466,6 +725,8 @@ fn main() {
             "aot_heap_failures": 4, "invocation_failures": 1, "managed_recovered_failures": 1,
             "managed_terminal_failures": 2, "healthy_replies": 2, "invocation_retry_value": 8,
             "host_payload_failures": 1, "reply_payload_failures": 2,
+            "map_allocation_sequence": [72, 88, 176],
+            "map_recovered_failures": 3, "map_terminal_failures": 3,
             "total_injected_failures": TOTAL_INJECTED.load(Ordering::SeqCst),
             "resources_released": true, "bootstrap_bytes": bootstrap.bytes,
             "remaining_bytes": runtime.used().bytes, "metric": "rust_requested_storage_not_rss_or_complete_resource_acceptance"

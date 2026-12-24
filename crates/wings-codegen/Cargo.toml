@@ -19,3 +19,6 @@ llvm-sys.workspace = true
 
 [build-dependencies]
 cc = "1"
+
+[features]
+transfer-probe = []

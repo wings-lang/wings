@@ -125,7 +125,10 @@ impl PreparedDirect {
         let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, arguments, ctx) };
         let output = ctx.output;
         let fault_stack = ctx.fault_stack;
-        if ctx.heap_inline_allocs != 0 {
+        let inline_heap_writes = ctx.heap_inline_allocs != 0;
+        #[cfg(feature = "transfer-probe")]
+        let inline_heap_writes = inline_heap_writes || ctx.heap_inline_reuses != 0;
+        if inline_heap_writes {
             unsafe { AotHeap::sync_from_context_ptr(ctx) };
         }
         let status = if ctx.roots.is_null() {
@@ -457,7 +460,7 @@ pub(super) fn new_reusable_coroutine(
                 heap_capacity: 0,
                 heap_free_hint: 0,
                 heap_inline_allocs: 0,
-                _heap_pad: 0,
+                heap_inline_reuses: 0,
                 heap_empty_list: 0,
                 effect_call: start
                     .effects_enabled

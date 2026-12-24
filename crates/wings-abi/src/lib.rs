@@ -391,7 +391,7 @@ pub struct ScalarContext {
     pub heap_capacity: u32,
     pub heap_free_hint: u32,
     pub heap_inline_allocs: u32,
-    pub _heap_pad: u32,
+    pub heap_inline_reuses: u32,
     pub heap_empty_list: u64,
     pub effect_call: Option<EffectCall>,
     pub output: ScalarOutput,

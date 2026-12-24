@@ -2,6 +2,7 @@ struct User { name: str }
 
 actor Subscripts {
   state counts: map<int, int> = #{}
+  state escaped: int? = null
 
   pub on bump(id: int) -> int {
     let snapshot = counts
@@ -26,6 +27,36 @@ actor Subscripts {
   }
 
   pub on number(items: [int], index: int) -> int => items[index] ?? -1
+
+  pub on lazy(items: [int], index: int) -> int {
+    var calls = 0
+    let value = items[index] ?? if true {
+      calls += 1
+      -7
+    } else { 0 }
+    value * 100 + calls
+  }
+
+  pub on once(items: [int], index: int, hit: bool) -> int {
+    var calls = 0
+    let value = items[if hit {
+        calls += 1
+        index
+      } else {
+        calls += 10
+        index
+      }] ?? -1
+    value * 100 + calls
+  }
+
+  pub on maybe(items: [int], index: int, fallback: int?) -> int {
+    (items[index] ?? fallback) ?? -5
+  }
+
+  pub on escape(items: [int], index: int) -> int {
+    escaped = items[index] ?? -9
+    escaped ?? -11
+  }
 
   pub on word(index: int) -> str {
     let words = "甲,乙,丙".split(",")

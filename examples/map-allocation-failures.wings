@@ -1,0 +1,30 @@
+actor MapAllocationFailures {
+  state base: map<int, int> = #{}
+  state current: map<int, int> = #{}
+
+  on prepare -> int {
+    base = #{}
+    let keys = [6, 29, 38, 103, 131, 149, 155, 160, 164]
+    for key in keys {
+      base = base.set(key, key)
+    }
+    current = base
+    base.len() * 100 + current.len()
+  }
+
+  on update -> int {
+    current = base.set(1, 1)
+    current = current.set(38, 3800)
+    let old = base.get(38) ?? -1
+    let next = current.get(38) ?? -1
+    let extra = current.get(1) ?? -1
+    old * 1000000 + next * 1000 + extra
+  }
+
+  on check -> int {
+    let old = base.get(38) ?? -1
+    let next = current.get(38) ?? -1
+    let extra = current.get(1) ?? -1
+    old * 1000000 + next * 1000 + extra
+  }
+}

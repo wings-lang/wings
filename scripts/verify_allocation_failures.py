@@ -14,7 +14,9 @@ def validate(report):
         "aot_heap_failures": 4, "invocation_failures": 1, "managed_recovered_failures": 1,
         "managed_terminal_failures": 2,
         "host_payload_failures": 1, "reply_payload_failures": 2,
-        "total_injected_failures": 17, "healthy_replies": 2, "invocation_retry_value": 8,
+        "map_allocation_sequence": [72, 88, 176],
+        "map_recovered_failures": 3, "map_terminal_failures": 3,
+        "total_injected_failures": 28, "healthy_replies": 2, "invocation_retry_value": 8,
         "resources_released": True, "metric": "rust_requested_storage_not_rss_or_complete_resource_acceptance",
     }
     if type(report) is not dict or set(report) != set(expected) | {"bootstrap_bytes", "remaining_bytes"}:
@@ -27,14 +29,17 @@ def validate(report):
         raise ValueError("allocation failure report resource receipt")
 
 
-def verify(artifact, output):
+def verify(artifact, map_artifact, output):
     output.mkdir(parents=True, exist_ok=False)
     executable = aot.TARGET / aot.PROFILE / "examples/allocation_failures"
     record = {"status": "failed", "cpu_seconds": 20, "wall_seconds": 30, "core_bytes": 0,
               "executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
               "artifact_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                                   for path in artifact.iterdir() if path.is_file()},
-              "command": list(map(str, [executable, "--trusted", artifact])),
+              "map_artifact_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                      for path in map_artifact.iterdir() if path.is_file()},
+              "command": list(map(str, [executable, "--trusted", artifact,
+                                        "--maps", map_artifact])),
               "performance_gate_proven": False, "complete_resource_gate_proven": False}
     stdout, stderr = "", ""
     try:
@@ -59,17 +64,18 @@ def verify(artifact, output):
             path.write_bytes(value if isinstance(value, bytes) else value.encode())
             record[name + "_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         (output / "report.json").write_text(json.dumps(record, indent=2) + "\n")
-    print("Allocator failures verified: 17 actual null results, fixed/AOT heaps, roots, module path storage, "
-          "argument retry, managed GC retry/failure, message/reply copies, old state and healthy progress; "
-          "not complete resource acceptance")
+    print("Allocator failures verified: 28 actual null results, fixed/AOT heaps, roots, module path storage, "
+          "argument retry, managed GC retry/failure, message/reply copies, old state, HAMT allocation sequence "
+          "fallback/terminal rollback and healthy progress; not complete resource acceptance")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Run bounded allocator failure injection in a real AOT child")
     parser.add_argument("--artifact", type=Path, required=True)
+    parser.add_argument("--maps", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
-    verify(arguments.artifact.resolve(), arguments.output.resolve())
+    verify(arguments.artifact.resolve(), arguments.maps.resolve(), arguments.output.resolve())
 
 
 if __name__ == "__main__":

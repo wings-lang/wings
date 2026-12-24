@@ -1285,7 +1285,9 @@ def verify_allocation_pressure(parent):
     from verify_allocation_failures import verify
     artifact = parent / "allocation-failures"
     command([COMPILER, "build", ROOT / "examples/allocation-failures.wings", "-o", artifact])
-    verify(artifact, parent / "allocation-failure-evidence")
+    map_artifact = parent / "map-allocation-failures"
+    command([COMPILER, "build", ROOT / "examples/map-allocation-failures.wings", "-o", map_artifact])
+    verify(artifact, map_artifact, parent / "allocation-failure-evidence")
 
 
 def verify_list_message_roots(parent):
