@@ -252,6 +252,34 @@ pub(super) fn unlink_shadow_roots(builder: &mut FunctionBuilder<'_>, roots: Opti
     builder.switch_to_block(after_unlink);
 }
 
+fn heap_scratch_bytes(function: &Function, elided: &[bool]) -> u32 {
+    if function.instructions.iter().any(|instruction| {
+        matches!(
+            instruction.operation,
+            Operation::FormatString { .. }
+                | Operation::PackBytes { .. }
+                | Operation::PackObject(_)
+                | Operation::JsonExtend(_)
+        )
+    }) {
+        return 272;
+    }
+    match function
+        .instructions
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !elided[*index])
+        .filter_map(|(_, instruction)| match &instruction.operation {
+            Operation::RecordNew { arguments, .. } => Some(arguments.len()),
+            _ => None,
+        })
+        .max()
+    {
+        Some(fields) => ((fields + 1) * 8).max(24) as u32,
+        None => 24,
+    }
+}
+
 pub(super) fn setup_call_scratches(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
@@ -260,28 +288,7 @@ pub(super) fn setup_call_scratches(
     uses_heap: bool,
 ) -> (Option<Value>, Option<Value>) {
     let heap_output = uses_heap.then(|| {
-        let scratch_bytes = if function.instructions.iter().any(|instruction| {
-            matches!(
-                instruction.operation,
-                Operation::FormatString { .. }
-                    | Operation::PackBytes { .. }
-                    | Operation::PackObject(_)
-                    | Operation::JsonExtend(_)
-            )
-        }) {
-            272
-        } else if function
-            .instructions
-            .iter()
-            .enumerate()
-            .any(|(index, instruction)| {
-                !elided[index] && matches!(instruction.operation, Operation::RecordNew { .. })
-            })
-        {
-            80
-        } else {
-            24
-        };
+        let scratch_bytes = heap_scratch_bytes(function, elided);
         let slot = builder.create_sized_stack_slot(StackSlotData::new(scratch_bytes, 3));
         builder.ins().stack_addr(pointer_type, slot, 0)
     });
@@ -440,5 +447,43 @@ pub(super) fn configure_body_signature(
             signature.params = vec![AbiParam::new(types::I64); arity];
             signature.returns = vec![AbiParam::new(types::I32), AbiParam::new(types::I64)];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wings_abi::ValueType;
+    use wings_ir::Instruction;
+
+    fn record_new_function(fields: usize) -> Function {
+        Function {
+            instructions: vec![Instruction {
+                ty: ValueType::RecordRef(0),
+                operation: Operation::RecordNew {
+                    schema: 0,
+                    arguments: vec![0; fields],
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        }
+    }
+
+    #[test]
+    fn heap_scratch_fits_schema_and_every_record_field() {
+        let function = record_new_function(16);
+        let elided = vec![false; function.instructions.len()];
+        assert_eq!(heap_scratch_bytes(&function, &elided), 17 * 8);
+        for fields in [0, 2, 9, 10, 16] {
+            let function = record_new_function(fields);
+            let elided = vec![false; function.instructions.len()];
+            let bytes = heap_scratch_bytes(&function, &elided);
+            assert!(bytes >= ((fields + 1) * 8) as u32, "fields={fields}");
+            assert!(bytes >= 24, "fields={fields}");
+        }
+        let function = record_new_function(16);
+        assert_eq!(heap_scratch_bytes(&function, &[true]), 24);
     }
 }

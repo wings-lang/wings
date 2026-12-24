@@ -864,6 +864,100 @@ def verify_request_handles(compiler, runtime, parent):
             child.wait()
 
 
+def verify_keyed_requests(compiler, runtime, parent):
+    example = aot.ROOT / "examples/request-all-keyed.wings"
+    if "2 passed; 0 failed" not in aot.command([compiler, "test", example]).stdout:
+        raise ValueError("keyed request tests did not run")
+    bundle = parent / "request-all-keyed"
+    aot.command([compiler, "build-app", example, "-o", bundle])
+    with subprocess.Popen(
+        [runtime, "serve", "--trusted", bundle,
+         "--rpc", "configure,submit,cancel,status,value,collected,failed_key",
+         "--workers", "1", "--max-steps", "200000000"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        start_new_session=True, preexec_fn=aot.limit_child,
+    ) as child:
+        try:
+            deadline = time.monotonic() + 20
+
+            def request(name, *args):
+                print(json.dumps({"message": name, "args": args}), file=child.stdin, flush=True)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                    raise TimeoutError("request-all-keyed did not drain")
+                return json.loads(child.stdout.readline())["reply"]
+
+            def status():
+                return request("status")["int_list"]
+
+            def value(key):
+                reply = request("value", key)
+                return reply["$value"] if reply["$present"] else None
+
+            def wait_status(predicate, label, timeout=5):
+                end = time.monotonic() + timeout
+                current = status()
+                while time.monotonic() < end:
+                    if predicate(current):
+                        return current
+                    time.sleep(0.002)
+                    current = status()
+                raise ValueError(f"request-all-keyed {label}: {current}")
+
+            def wait_phase(target):
+                return wait_status(lambda current: current[0] == target, f"stayed in phase {target}")
+
+            if request("submit", [100, 200], -1, 100, 15000000) != 1:
+                raise ValueError("request-all-keyed out-of-order group was rejected")
+            mid = wait_status(lambda current: current[5] == 1, "did not complete key 200 first")
+            if mid[0] != 1 or value(200) != 2001 or value(100) is not None:
+                raise ValueError(f"request-all-keyed out-of-order state: {mid}")
+            done = wait_phase(2)
+            if done[10] != 0 or done[11] != 2 or request("collected")["int_list"] != [1001, 2001]:
+                raise ValueError(f"request-all-keyed out-of-order completion: {done}")
+
+            if request("submit", [3, 4, 5], 4, -1, 0) != 2:
+                raise ValueError("request-all-keyed failure group was rejected")
+            failed = wait_phase(3)
+            failed_key = request("failed_key")
+            if (not failed_key["$present"] or failed_key["$value"] != 4
+                    or value(3) != 31 or value(4) is not None or failed[10] != 0):
+                raise ValueError(f"request-all-keyed failure state: {failed}")
+
+            if request("submit", [100, 200], -1, 100, 10000000) != 3:
+                raise ValueError("request-all-keyed cancelled group was rejected")
+            if not request("cancel"):
+                raise ValueError("request-all-keyed cancelled group was not cancelled")
+            if request("submit", [100, 200], -1, 100, 10000000) != 4:
+                raise ValueError("request-all-keyed replacement group was rejected")
+            stale = wait_status(
+                lambda current: current[7] >= 1 and current[5] == 1,
+                "did not observe stale replies beside the replacement group",
+            )
+            if stale[0] != 1 or value(100) is not None or value(200) != 2001:
+                raise ValueError(f"request-all-keyed stale reply polluted group: {stale}")
+            replaced = wait_phase(2)
+            if (replaced[11] != 2 or replaced[10] != 0
+                    or request("collected")["int_list"] != [1001, 2001]):
+                raise ValueError(f"request-all-keyed replacement state: {replaced}")
+
+            if not request("configure", 2, 4, 50):
+                raise ValueError("request-all-keyed timeout limits were rejected")
+            if request("submit", [1], -1, 1, 100000000) != 5:
+                raise ValueError("request-all-keyed timeout group was rejected")
+            expired = wait_phase(3)
+            expired_key = request("failed_key")
+            if (expired_key["$present"] or value(1) is not None
+                    or expired[10] != 0 or expired[11] != 0):
+                raise ValueError(f"request-all-keyed timeout state: {expired}")
+            child.stdin.close()
+            if child.wait(timeout=5):
+                raise ValueError("request-all-keyed failed to stop")
+        finally:
+            child.kill()
+            child.wait()
+
+
 def verify_callbacks(runtime, bundle):
     rpc_names = "dispatch,pending,limit" if bundle.name == "ask-window" else "begin,probe,read,cancel"
     with subprocess.Popen([runtime, "serve", "--trusted", bundle, "--rpc", rpc_names, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1070,6 +1164,7 @@ def main():
         verify_fault_call_stack(compiler, runtime, parent)
         verify_standard(compiler, runtime, parent)
         verify_request_handles(compiler, runtime, parent)
+        verify_keyed_requests(compiler, runtime, parent)
         verify_list_cursor(compiler, runtime, parent)
         verify_packed_values(compiler, runtime, parent)
         verify_byte_frames(compiler, runtime, parent)

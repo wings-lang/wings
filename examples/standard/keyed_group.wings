@@ -1,0 +1,193 @@
+import "./request_group" { GroupLimits, GroupPhase }
+
+pub struct KeyedGroup {
+  limits: GroupLimits,
+  group_id: int,
+  phase: GroupPhase,
+  total: int,
+  dispatched: int,
+  inflight: int,
+  succeeded: int,
+  failed: int,
+  failed_key: int?,
+  keys: [int],
+  active: map<int, int>,
+  results: map<int, int>,
+}
+
+pub enum KeyedSubmit {
+  Admitted(KeyedGroup),
+  RejectedBusy,
+  RejectedFull,
+  RejectedInvalid,
+}
+
+pub enum NextKey {
+  Ready(KeyedGroup, int),
+  Empty,
+}
+
+pub enum KeyedEvent {
+  Pending(KeyedGroup),
+  Completed(KeyedGroup),
+  Failed(KeyedGroup),
+  Cancelled(KeyedGroup),
+  Stale(KeyedGroup),
+}
+
+pub fn new_keyed_group(limits: GroupLimits) -> KeyedGroup {
+  KeyedGroup {
+    limits: limits,
+    group_id: 0,
+    phase: GroupPhase::Idle,
+    total: 0,
+    dispatched: 0,
+    inflight: 0,
+    succeeded: 0,
+    failed: 0,
+    failed_key: null,
+    keys: [],
+    active: #{},
+    results: #{},
+  }
+}
+
+pub fn keyed_is_running(group: KeyedGroup) -> bool {
+  match group.phase {
+    GroupPhase::Running => true,
+    _ => false,
+  }
+}
+
+fn key_count(keys: [int]) -> int {
+  var count = 0
+  for _ in keys {
+    count += 1
+  }
+  count
+}
+
+fn unique_keys(keys: [int]) -> bool {
+  var seen: map<int, int> = #{}
+  for key in keys {
+    if seen.contains(key) { return false }
+    seen = seen.set(key, 1)
+  }
+  true
+}
+
+pub fn begin_all_keyed(group: KeyedGroup, keys: [int]) -> KeyedSubmit {
+  if keyed_is_running(group) {
+    return KeyedSubmit::RejectedBusy
+  }
+  let count = key_count(keys)
+  if count == 0 || !unique_keys(keys) {
+    return KeyedSubmit::RejectedInvalid
+  }
+  if count > group.limits.max_pending {
+    return KeyedSubmit::RejectedFull
+  }
+  KeyedSubmit::Admitted(KeyedGroup {
+      limits: group.limits,
+      group_id: group.group_id + 1,
+      phase: GroupPhase::Running,
+      total: count,
+      dispatched: 0,
+      inflight: 0,
+      succeeded: 0,
+      failed: 0,
+      failed_key: null,
+      keys: keys,
+      active: #{},
+      results: #{},
+    })
+}
+
+pub fn next_keyed(group: KeyedGroup) -> NextKey {
+  if !keyed_is_running(group) || group.inflight >= group.limits.max_concurrency {
+    return NextKey::Empty
+  }
+  match group.keys {
+    [] => NextKey::Empty,
+    [key, ..rest] => {
+      let next = KeyedGroup {
+        dispatched: group.dispatched + 1,
+        inflight: group.inflight + 1,
+        keys: rest,
+        active: group.active.set(key, 1),
+        ..group
+      }
+      NextKey::Ready(next, key)
+    }
+  }
+}
+
+pub fn on_keyed_reply(
+  group: KeyedGroup,
+  reply_group_id: int,
+  key: int,
+  ok: bool,
+  value: int,
+) -> KeyedEvent {
+  if !keyed_is_running(group) || reply_group_id != group.group_id || !group.active.contains(key) {
+    return KeyedEvent::Stale(group)
+  }
+  let active = group.active.remove(key)
+  let remaining = group.inflight - 1
+  if !ok {
+    let next = KeyedGroup {
+      phase: GroupPhase::Failed,
+      inflight: remaining,
+      failed: group.failed + 1,
+      failed_key: key,
+      active: active,
+      ..group
+    }
+    return KeyedEvent::Failed(next)
+  }
+  let results = group.results.set(key, value)
+  let succeeded = group.succeeded + 1
+  if succeeded >= group.total {
+    let next = KeyedGroup {
+      phase: GroupPhase::Succeeded,
+      inflight: remaining,
+      succeeded: succeeded,
+      active: active,
+      results: results,
+      ..group
+    }
+    return KeyedEvent::Completed(next)
+  }
+  let next = KeyedGroup {
+    inflight: remaining,
+    succeeded: succeeded,
+    active: active,
+    results: results,
+    ..group
+  }
+  KeyedEvent::Pending(next)
+}
+
+pub fn cancel_keyed(group: KeyedGroup) -> KeyedEvent {
+  if !keyed_is_running(group) {
+    return KeyedEvent::Stale(group)
+  }
+  KeyedEvent::Cancelled(KeyedGroup { phase: GroupPhase::Cancelled, ..group })
+}
+
+pub fn expire_keyed(group: KeyedGroup, reply_group_id: int) -> KeyedEvent {
+  if !keyed_is_running(group) || reply_group_id != group.group_id {
+    return KeyedEvent::Stale(group)
+  }
+  KeyedEvent::Failed(KeyedGroup { phase: GroupPhase::Failed, ..group })
+}
+
+pub fn keyed_value(group: KeyedGroup, key: int) -> int? => group.results.get(key)
+
+pub fn keyed_results(group: KeyedGroup) -> map<int, int> => group.results
+
+pub fn keyed_failed_key(group: KeyedGroup) -> int? => group.failed_key
+
+pub fn keyed_pending(group: KeyedGroup) -> int => key_count(group.keys)
+
+pub fn keyed_inflight(group: KeyedGroup) -> int => group.inflight
