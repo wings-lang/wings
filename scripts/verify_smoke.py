@@ -1006,6 +1006,31 @@ def verify_executable(compiler, parent):
     if list(deployed.iterdir()) != [binary]:
         raise ValueError("standalone executable left files next to the binary")
 
+    journal_project = parent / "journal-trim"
+    aot.command([compiler, "init", journal_project])
+    manifest_path = journal_project / "wings.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("rpc", None)
+    manifest_path.write_text(json.dumps(manifest))
+    (journal_project / "src/main.wings").write_text('''actor Unused {
+  state pending: req? = null
+  on start { pending = hostcall_async("io.journal", b"", 1s, then: done) }
+  on reply done(id: req, res: Reply<bytes>) {}
+}
+actor Main {
+  pub on ping -> int => 1
+}
+''')
+    journal_binary = parent / "journal-trim-exe"
+    explained = aot.command([compiler, "build-exe", "--explain", journal_project, "-o", journal_binary])
+    for expected in ("entry: Main", "actor Unused", "reason: not reachable",
+                     "capabilities: async io.journal", "linked drivers: none"):
+        if expected not in explained.stdout:
+            raise ValueError(f"missing build explanation {expected!r}: {explained.stdout}")
+    journal_error = aot.command([journal_binary, "--journal-dir", parent], expected=1)
+    if "io.journal not linked" not in journal_error.stderr:
+        raise ValueError(f"trimmed journal driver was linked: {journal_error.stderr}")
+
     server = parent / "probe-server"
     aot.command([compiler, "build-exe", verify_http.PROBE, "--listen", "http", "-o", server])
     aot.command([server, "--help"], timeout=150)

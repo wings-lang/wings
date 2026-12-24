@@ -22,8 +22,8 @@ const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<
        wings api
        wings run [input] [--frozen] [-- <serve-options>...]
        wings build [input] [--frozen] [-o <new-directory>]
-       wings build-app [input] [--frozen] [-o <new-directory>]
-       wings build-exe [input] [--frozen] [--listen http|tcp] [-o <new-file>]
+       wings build-app [input] [--frozen] [--explain] [-o <new-directory>]
+       wings build-exe [input] [--frozen] [--explain] [--listen http|tcp] [-o <new-file>]
        wings --version
 
 Input defaults to . and accepts a source file, wings.json or project directory.
@@ -140,6 +140,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "check" | "run" | "build" | "build-app" | "build-exe" => {
             let mut frozen = false;
             let mut deny_warnings = false;
+            let mut explain = false;
             let mut listener = None;
             let mut output = None;
             let mut path = None;
@@ -149,6 +150,11 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                     Some("--frozen") if !frozen => frozen = true,
                     Some("--deny-warnings") if action == "check" && !deny_warnings => {
                         deny_warnings = true;
+                    }
+                    Some("--explain")
+                        if matches!(action, "build-app" | "build-exe") && !explain =>
+                    {
+                        explain = true;
                     }
                     Some("--listen") if action == "build-exe" && listener.is_none() => {
                         listener = Some(match args.next().and_then(|value| value.to_str()) {
@@ -175,6 +181,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 frozen,
                 listener,
                 deny_warnings,
+                explain,
             );
         }
         _ => return Err(USAGE.into()),
@@ -190,6 +197,7 @@ fn compile(
     frozen: bool,
     listener: Option<wings_compiler::Listener>,
     deny_warnings: bool,
+    explain: bool,
 ) -> Result<ExitCode, String> {
     let result = wings_sema::module::analyze_input(path, frozen);
     if !result.sources.contains_key(&result.entry) {
@@ -255,6 +263,11 @@ fn compile(
             "build-exe" => "standalone executable",
             _ => unreachable!(),
         };
+        let explanation = if explain {
+            Some(wings_compiler::explain_build(analysis, action, listener)?)
+        } else {
+            None
+        };
         let built = cache::build(
             &result,
             analysis,
@@ -267,6 +280,9 @@ fn compile(
         .map(|()| kind);
         let kind = built.map_err(|err| format!("{}: {action} failed: {err}", path.display()))?;
         println!("{}: {kind} built", output.display());
+        if let Some(explanation) = explanation {
+            print!("{explanation}");
+        }
         Ok(ExitCode::SUCCESS)
     } else {
         eprint!("{}", wings_compiler::render_module_diagnostics(&result));

@@ -10,25 +10,37 @@ use wings_ir::Program;
 
 struct Staging(PathBuf);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Listener {
     Http,
     Tcp,
 }
 
-fn registrations(programs: &[Program], listener: Option<Listener>) -> String {
+/// Maps one capability requirement to the runtime driver linked for it.
+pub fn driver_for(capability: &str, asynchronous: bool) -> Option<&'static str> {
+    match (capability, asynchronous) {
+        ("io.tcp", true) => Some("outbound"),
+        ("io.tcp.listen", true) => Some("inbound"),
+        ("io.journal", true) => Some("journal"),
+        ("clock.now_ms" | "clock.monotonic_ms", false) => Some("clock"),
+        ("log.json", true) => Some("log"),
+        (name, true) if name.starts_with("port.") || name.starts_with("native.") => Some("ports"),
+        _ => None,
+    }
+}
+
+/// Selects the drivers linked into an executable from capability requirements
+/// and the optional build-time listener. Shared by code generation and
+/// `--explain` so both report the same result.
+pub fn linked_drivers<'a>(
+    capabilities: impl IntoIterator<Item = (&'a str, bool)>,
+    listener: Option<Listener>,
+) -> std::collections::BTreeSet<&'static str> {
     let mut drivers = std::collections::BTreeSet::new();
-    for (name, asynchronous) in programs.iter().flat_map(|program| &program.capabilities) {
-        let driver = match (name.as_str(), *asynchronous) {
-            ("io.tcp", true) => "outbound",
-            ("io.tcp.listen", true) => "inbound",
-            ("io.journal", true) => "journal",
-            ("clock.now_ms" | "clock.monotonic_ms", false) => "clock",
-            ("log.json", true) => "log",
-            (name, true) if name.starts_with("port.") || name.starts_with("native.") => "ports",
-            _ => continue,
-        };
-        drivers.insert(driver);
+    for (name, asynchronous) in capabilities {
+        if let Some(driver) = driver_for(name, asynchronous) {
+            drivers.insert(driver);
+        }
     }
     if let Some(listener) = listener {
         drivers.insert(match listener {
@@ -37,9 +49,19 @@ fn registrations(programs: &[Program], listener: Option<Listener>) -> String {
         });
     }
     drivers
-        .into_iter()
-        .map(|name| format!("LINK({name});\n"))
-        .collect()
+}
+
+fn registrations(programs: &[Program], listener: Option<Listener>) -> String {
+    linked_drivers(
+        programs
+            .iter()
+            .flat_map(|program| &program.capabilities)
+            .map(|(name, asynchronous)| (name.as_str(), *asynchronous)),
+        listener,
+    )
+    .into_iter()
+    .map(|name| format!("LINK({name});\n"))
+    .collect()
 }
 
 impl Staging {
