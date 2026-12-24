@@ -226,6 +226,46 @@ pub fn equivalent_types_with_schemas(
     )
 }
 
+/// Returns whether a schema type transitively contains a `RequestId`
+/// capability. Callers use this to keep local `req` collections out of
+/// cross-actor message signatures and replies.
+pub fn contains_request_id(
+    ty: ValueType,
+    records: &[RecordSchema],
+    list_schemas: &[ValueType],
+    map_schemas: &[MapSchema],
+) -> bool {
+    fn visit(
+        ty: ValueType,
+        records: &[RecordSchema],
+        list_schemas: &[ValueType],
+        map_schemas: &[MapSchema],
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_LIST_DEPTH * 2 {
+            return true;
+        }
+        match ty {
+            ValueType::RequestId => true,
+            ValueType::TypedListRef(index) => list_schemas
+                .get(usize::from(index))
+                .is_some_and(|elem| visit(*elem, records, list_schemas, map_schemas, depth + 1)),
+            ValueType::MapRef(index) => map_schemas.get(usize::from(index)).is_some_and(|map| {
+                visit(map.key, records, list_schemas, map_schemas, depth + 1)
+                    || visit(map.value, records, list_schemas, map_schemas, depth + 1)
+            }),
+            ValueType::RecordRef(index) => records.get(usize::from(index)).is_some_and(|record| {
+                record
+                    .fields
+                    .iter()
+                    .any(|(_, field)| visit(*field, records, list_schemas, map_schemas, depth + 1))
+            }),
+            _ => false,
+        }
+    }
+    visit(ty, records, list_schemas, map_schemas, 0)
+}
+
 pub fn validate_records(records: &[RecordSchema]) -> Result<(), String> {
     validate_records_and_lists(records, &[])
 }
@@ -271,8 +311,7 @@ pub fn validate_schemas(
         }
     }
     for (index, &elem) in list_schemas.iter().enumerate() {
-        if elem == ValueType::RequestId
-            || matches!(elem, ValueType::RecordRef(target) if usize::from(target) >= records.len())
+        if matches!(elem, ValueType::RecordRef(target) if usize::from(target) >= records.len())
             || matches!(elem, ValueType::TypedListRef(target) if usize::from(target) >= index)
             || matches!(elem, ValueType::MapRef(target) if usize::from(target) >= map_schemas.len())
         {
@@ -283,8 +322,7 @@ pub fn validate_schemas(
         if !matches!(
             map.key,
             ValueType::Int | ValueType::StringRef | ValueType::Pid
-        ) || map.value == ValueType::RequestId
-            || map.value == ValueType::Unit
+        ) || map.value == ValueType::Unit
             || matches!(map.value, ValueType::RecordRef(target) if usize::from(target) >= records.len())
             || matches!(map.value, ValueType::TypedListRef(target) if usize::from(target) >= list_schemas.len())
             || matches!(map.value, ValueType::MapRef(target) if usize::from(target) >= index)

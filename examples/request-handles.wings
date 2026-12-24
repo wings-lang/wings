@@ -1,0 +1,93 @@
+actor Part {
+  pub on block(iterations: int) {
+    var index = 0
+    while index < iterations {
+      index += 1
+    }
+  }
+
+  pub on compute(value: int, fail_it: bool) -> int {
+    if fail_it { fail("part failed") }
+    value
+  }
+}
+
+pub actor RequestHandles {
+  state handles: map<int, req> = #{}
+  state issued: [req] = []
+  state expected = 0
+  state completed = 0
+  state cancelled = 0
+  state failed = 0
+  state sum = 0
+  state phase = 0
+
+  pub on start(count: int, fail_at: int, hold_iters: int) -> bool {
+    if phase == 1 || count <= 0 { return false }
+    let target = spawn Part()
+    if hold_iters > 0 { target.tell(block(hold_iters)) }
+    handles = #{}
+    issued = []
+    expected = count
+    completed = 0
+    cancelled = 0
+    failed = 0
+    sum = 0
+    phase = 1
+    var slot = 0
+    while slot < count {
+      let handle = target.ask(
+        compute(slot, slot == fail_at),
+        timeout: 5s,
+        then: done(slot)
+      )
+      handles = handles.set(slot, handle)
+      issued = [handle, ..issued]
+      slot += 1
+    }
+    true
+  }
+
+  pub on cancel -> bool {
+    if phase != 1 { return false }
+    phase = 4
+    for (_, handle) in handles { handle.cancel() }
+    handles = #{}
+    for handle in issued { handle.cancel() }
+    issued = []
+    true
+  }
+
+  on reply done(id: req, slot: int, res: Reply<int>) {
+    if phase == 0 || phase == 2 { return }
+    handles = handles.remove(slot)
+    match res {
+      Reply::Ok(value) => {
+        if phase == 1 {
+          sum += value
+          completed += 1
+          if completed == expected {
+            phase = 2
+            handles = #{}
+            issued = []
+          }
+        }
+      },
+      Reply::Cancelled => { cancelled += 1 },
+      _ => {
+        if phase == 1 {
+          failed += 1
+          phase = 3
+          for (_, handle) in handles { handle.cancel() }
+          handles = #{}
+          issued = []
+        }
+      }
+    }
+  }
+
+  pub on status -> [int] {
+    let issued_state = if issued.is_empty() { 0 } else { 1 }
+    [phase, handles.len(), expected, completed, cancelled, failed, sum, issued_state]
+  }
+}

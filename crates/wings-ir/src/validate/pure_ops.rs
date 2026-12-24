@@ -155,24 +155,18 @@ pub(super) fn pure_operation_valid(
                 && types.get(index) == Some(&ValueType::Int)
                 && match part {
                     ScalarListCursor::HasNext => result_ty == ValueType::Bool,
-                    ScalarListCursor::Item => {
-                        !result_ty.is_reference() && result_ty != ValueType::RequestId
-                    }
+                    ScalarListCursor::Item => !result_ty.is_reference(),
                     ScalarListCursor::NextList => types.get(list) == Some(&result_ty),
                     ScalarListCursor::NextIndex => result_ty == ValueType::Int,
                 }
         }
         Operation::PrependInt(value, tail) => {
             result_ty.is_list()
-                && types
-                    .get(value)
-                    .is_some_and(|ty| !ty.is_reference() && *ty != ValueType::RequestId)
+                && types.get(value).is_some_and(|ty| !ty.is_reference())
                 && types.get(tail).is_some_and(|ty| ty.is_list())
         }
         Operation::HeadInt(value) => {
-            !result_ty.is_reference()
-                && result_ty != ValueType::RequestId
-                && types.get(value).is_some_and(|ty| ty.is_list())
+            !result_ty.is_reference() && types.get(value).is_some_and(|ty| ty.is_list())
         }
         Operation::PrependRef(value, tail) => {
             result_ty.is_list()
@@ -285,8 +279,7 @@ pub(super) fn pure_operation_valid(
                 )
         }
         Operation::MapGet(map, key) => {
-            result_ty != ValueType::RequestId
-                && types.get(map).is_some_and(|ty| ty.is_map())
+            types.get(map).is_some_and(|ty| ty.is_map())
                 && matches!(
                     types.get(key),
                     Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
@@ -299,7 +292,7 @@ pub(super) fn pure_operation_valid(
                     types.get(key),
                     Some(ValueType::Int | ValueType::StringRef | ValueType::Pid)
                 )
-                && types.get(val).is_some_and(|ty| *ty != ValueType::RequestId)
+                && types.get(val).is_some()
         }
         Operation::MapRemove(map, key) => {
             result_ty.is_map()
@@ -317,8 +310,7 @@ pub(super) fn pure_operation_valid(
                 && types.get(index) == Some(&ValueType::Int)
         }
         Operation::MapValAt(map, index) => {
-            result_ty != ValueType::RequestId
-                && types.get(map).is_some_and(|ty| ty.is_map())
+            types.get(map).is_some_and(|ty| ty.is_map())
                 && types.get(index) == Some(&ValueType::Int)
         }
         Operation::JsonParse { schema, text } => {

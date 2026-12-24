@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use wings_abi::{MAX_LIST_DEPTH, RecordSchema, ValueType};
+use wings_abi::{MAX_LIST_DEPTH, MapSchema, RecordSchema, ValueType};
 
 use super::MAX_MESSAGE_BYTES;
 use super::typed_list::{
@@ -86,6 +86,36 @@ fn validate_against_accepts_and_rejects_scalar_values() {
     assert!(check(&TypedValue::Int(-1), ValueType::Pid, &[]).is_err());
     assert!(check(&TypedValue::Bool(true), ValueType::Int, &[]).is_err());
     assert!(check(&TypedValue::Unit, ValueType::Int, &[]).is_err());
+}
+
+#[test]
+fn message_payloads_reject_request_ids_nested_in_collections() {
+    let map_schemas = [MapSchema {
+        key: ValueType::Int,
+        value: ValueType::RequestId,
+    }];
+    let mut nodes = 0;
+    let mut total = 0;
+    assert_eq!(
+        TypedValue::Map(vec![(TypedValue::Int(1), TypedValue::Int(7))]).validate_against(
+            ValueType::MapRef(0),
+            &[],
+            &[],
+            &map_schemas,
+            0,
+            &mut nodes,
+            &mut total,
+        ),
+        Err("typed list value type mismatch")
+    );
+    assert_eq!(
+        check(
+            &TypedValue::IntList(vec![1]),
+            ValueType::TypedListRef(0),
+            &[ValueType::RequestId]
+        ),
+        Err("typed list scalar element mismatch")
+    );
 }
 
 #[test]

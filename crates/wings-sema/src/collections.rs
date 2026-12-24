@@ -107,18 +107,16 @@ impl Checker {
                 _ => item,
             }
         } else {
-            if result.contains_request_id()
-                || matches!(
-                    result,
-                    Type::EmptyList
-                        | Type::EmptyMap
-                        | Type::Null
-                        | Type::Never
-                        | Type::Unit
-                        | Type::Function { .. }
-                        | Type::Message { .. }
-                )
-            {
+            if matches!(
+                result,
+                Type::EmptyList
+                    | Type::EmptyMap
+                    | Type::Null
+                    | Type::Never
+                    | Type::Unit
+                    | Type::Function { .. }
+                    | Type::Message { .. }
+            ) {
                 self.error("T005", "map requires a concrete storable result", body.span);
                 return Type::Unknown;
             }

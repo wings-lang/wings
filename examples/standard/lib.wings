@@ -1,4 +1,4 @@
 pub import "./packed" { PackedArray, packed, read_int, write_int, sum_ints }
 pub import "./admission" { AskWindow, ask_window, try_admit, finish_ask }
 pub import "./codec" { object_field, int_field, string_field, nullable_string, encode_string }
-pub import "./request_group" { GroupLimits, GroupPhase, RequestGroup, SubmitResult, NextSlot, GroupEvent, group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group }
+pub import "./request_group" { GroupLimits, GroupPhase, RequestGroup, SubmitResult, NextSlot, GroupEvent, group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group, empty_handles, track_handle, release_handle, handle_count }

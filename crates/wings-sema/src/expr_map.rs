@@ -27,8 +27,7 @@ impl Checker {
         if matches!(
             value,
             Type::Optional(_) | Type::Null | Type::Unit | Type::Never
-        ) || value.contains_request_id()
-            || value.contains_function()
+        ) || value.contains_function()
         {
             self.error(
                 "T002",

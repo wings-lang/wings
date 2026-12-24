@@ -795,6 +795,68 @@ actor WindowPolicy {
         verify_callbacks(runtime, bundle)
 
 
+def verify_request_handles(compiler, runtime, parent):
+    bundle = parent / "request-handles"
+    aot.command([compiler, "build-app", aot.ROOT / "examples/request-handles.wings", "-o", bundle])
+    with subprocess.Popen(
+        [runtime, "serve", "--trusted", bundle, "--rpc", "start,cancel,status",
+         "--workers", "1", "--max-steps", "50000000"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        start_new_session=True, preexec_fn=aot.limit_child,
+    ) as child:
+        try:
+            deadline = time.monotonic() + 15
+
+            def request(name, *args):
+                print(json.dumps({"message": name, "args": args}), file=child.stdin, flush=True)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                    raise TimeoutError("request-handles did not drain")
+                return json.loads(child.stdout.readline())["reply"]
+
+            def status():
+                return request("status")["int_list"]
+
+            def wait_phase(target):
+                end = time.monotonic() + 5
+                current = status()
+                while time.monotonic() < end:
+                    if current[0] == target:
+                        return current
+                    time.sleep(0.002)
+                    current = status()
+                raise ValueError(f"request-handles stayed in phase {current[0]}")
+
+            if not request("start", 3, -1, 0):
+                raise ValueError("request-handles success group was rejected")
+            success = wait_phase(2)
+            if success != [2, 0, 3, 3, 0, 0, 3, 0]:
+                raise ValueError(f"request-handles success state: {success}")
+            if not request("start", 3, 0, 0):
+                raise ValueError("request-handles failure group was rejected")
+            failure = wait_phase(3)
+            if (failure[1:4] != [0, 3, 0] or not 0 <= failure[4] <= 2
+                    or failure[5] != 1 or failure[6:8] != [0, 0]):
+                raise ValueError(f"request-handles failure state: {failure}")
+            if not request("start", 3, -1, 5000000):
+                raise ValueError("request-handles held group was rejected")
+            if not request("cancel"):
+                raise ValueError("request-handles held group was not cancelled")
+            cancelled = status()
+            end = time.monotonic() + 5
+            while time.monotonic() < end and (cancelled[0] != 4 or cancelled[4] != 3):
+                time.sleep(0.002)
+                cancelled = status()
+            if cancelled != [4, 0, 3, 0, 3, 0, 0, 0]:
+                raise ValueError(f"request-handles cancel state: {cancelled}")
+            child.stdin.close()
+            if child.wait(timeout=5):
+                raise ValueError("request-handles failed to stop")
+        finally:
+            child.kill()
+            child.wait()
+
+
 def verify_callbacks(runtime, bundle):
     rpc_names = "dispatch,pending,limit" if bundle.name == "ask-window" else "begin,probe,read,cancel"
     with subprocess.Popen([runtime, "serve", "--trusted", bundle, "--rpc", rpc_names, "--workers", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -975,6 +1037,7 @@ def main():
         verify_value_flow(compiler, runtime, parent)
         verify_fault_call_stack(compiler, runtime, parent)
         verify_standard(compiler, runtime, parent)
+        verify_request_handles(compiler, runtime, parent)
         verify_list_cursor(compiler, runtime, parent)
         verify_packed_values(compiler, runtime, parent)
         verify_byte_frames(compiler, runtime, parent)
