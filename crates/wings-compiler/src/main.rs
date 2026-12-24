@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<local-directory>]
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
-       wings check [input] [--frozen] [--deny-warnings]
+       wings check [input] [--frozen] [--deny-warnings] [--capabilities]
        wings explain <code>
        wings test [input] [--frozen]
        wings fmt [input] [--check]
@@ -140,6 +140,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "check" | "run" | "build" | "build-app" | "build-exe" => {
             let mut frozen = false;
             let mut deny_warnings = false;
+            let mut capabilities = false;
             let mut explain = false;
             let mut listener = None;
             let mut output = None;
@@ -150,6 +151,9 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                     Some("--frozen") if !frozen => frozen = true,
                     Some("--deny-warnings") if action == "check" && !deny_warnings => {
                         deny_warnings = true;
+                    }
+                    Some("--capabilities") if action == "check" && !capabilities => {
+                        capabilities = true;
                     }
                     Some("--explain")
                         if matches!(action, "build-app" | "build-exe") && !explain =>
@@ -178,10 +182,13 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 path.unwrap_or(Path::new(".")),
                 output,
                 args.as_slice(),
-                frozen,
-                listener,
-                deny_warnings,
-                explain,
+                CompileOptions {
+                    frozen,
+                    listener,
+                    deny_warnings,
+                    capabilities,
+                    explain,
+                },
             );
         }
         _ => return Err(USAGE.into()),
@@ -189,17 +196,22 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+struct CompileOptions {
+    frozen: bool,
+    listener: Option<wings_compiler::Listener>,
+    deny_warnings: bool,
+    capabilities: bool,
+    explain: bool,
+}
+
 fn compile(
     action: &str,
     path: &Path,
     output: Option<&Path>,
     options: &[OsString],
-    frozen: bool,
-    listener: Option<wings_compiler::Listener>,
-    deny_warnings: bool,
-    explain: bool,
+    flags: CompileOptions,
 ) -> Result<ExitCode, String> {
-    let result = wings_sema::module::analyze_input(path, frozen);
+    let result = wings_sema::module::analyze_input(path, flags.frozen);
     if !result.sources.contains_key(&result.entry) {
         if let Some(diag) = result.diagnostics.first() {
             eprintln!("{}: {}", path.display(), diag.diagnostic.message);
@@ -213,7 +225,7 @@ fn compile(
             eprint!("{}", wings_compiler::render_module_diagnostics(&result));
         }
         if action == "check" {
-            if deny_warnings
+            if flags.deny_warnings
                 && result
                     .diagnostics
                     .iter()
@@ -226,10 +238,13 @@ fn compile(
                 return Ok(ExitCode::FAILURE);
             }
             println!("{}: check passed", path.display());
+            if flags.capabilities {
+                print_capabilities(analysis, package_root(path).as_deref(), path);
+            }
             return Ok(ExitCode::SUCCESS);
         }
         if action == "run" {
-            return run(&result, analysis, options, frozen);
+            return run(&result, analysis, options, flags.frozen);
         }
         for (actor, name, asynchronous) in wings_compiler::requirements(analysis) {
             let mode = if asynchronous { "async" } else { "sync" };
@@ -263,8 +278,12 @@ fn compile(
             "build-exe" => "standalone executable",
             _ => unreachable!(),
         };
-        let explanation = if explain {
-            Some(wings_compiler::explain_build(analysis, action, listener)?)
+        let explanation = if flags.explain {
+            Some(wings_compiler::explain_build(
+                analysis,
+                action,
+                flags.listener,
+            )?)
         } else {
             None
         };
@@ -273,9 +292,9 @@ fn compile(
             analysis,
             action,
             output,
-            listener,
+            flags.listener,
             runtime.as_deref(),
-            frozen,
+            flags.frozen,
         )
         .map(|()| kind);
         let kind = built.map_err(|err| format!("{}: {action} failed: {err}", path.display()))?;
@@ -322,4 +341,60 @@ fn run(
         });
     let _ = fs::remove_dir_all(root);
     Ok(ExitCode::from(status?.code().unwrap_or(1) as u8))
+}
+
+fn package_root(path: &Path) -> Option<PathBuf> {
+    let absolute = wings_sema::project::normalize_path(&std::path::absolute(path).ok()?);
+    if absolute.is_dir() {
+        return absolute
+            .join(wings_sema::project::MANIFEST)
+            .is_file()
+            .then_some(absolute);
+    }
+    if absolute
+        .file_name()
+        .is_some_and(|name| name == wings_sema::project::MANIFEST)
+    {
+        return Some(absolute.parent()?.to_path_buf());
+    }
+    for directory in absolute.ancestors().skip(1) {
+        if directory.join(wings_sema::project::MANIFEST).is_file() {
+            return Some(directory.to_path_buf());
+        }
+    }
+    None
+}
+
+fn print_capabilities(analysis: &wings_sema::Analysis, root: Option<&Path>, path: &Path) {
+    let mut printed = false;
+    for (index, (actor, table)) in analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .zip(&analysis.actor_tables)
+        .enumerate()
+    {
+        if let Some(root) = root {
+            let Some(owner) = analysis
+                .sources
+                .actors
+                .get(index)
+                .and_then(|source| analysis.source_files.get(source))
+            else {
+                continue;
+            };
+            if !Path::new(owner).starts_with(root) {
+                continue;
+            }
+        }
+        for (name, asynchronous) in table.capabilities.keys() {
+            let mode = if *asynchronous { "async" } else { "sync" };
+            println!("{} requires {mode} {name}", actor.name.text);
+            printed = true;
+        }
+    }
+    if !printed {
+        println!("{}: no host capabilities", path.display());
+    }
 }

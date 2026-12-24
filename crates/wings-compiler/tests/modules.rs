@@ -191,14 +191,26 @@ fn package_exports_and_actor_reachability_are_independent_of_grants() {
     )
     .unwrap();
     dir.success("service", &["check"]);
+    let capabilities = dir.cli("net", &["check", "--capabilities"]);
+    assert!(capabilities.status.success());
+    assert!(
+        String::from_utf8_lossy(&capabilities.stdout).contains("Client requires sync clock.now_ms"),
+        "{}",
+        String::from_utf8_lossy(&capabilities.stdout)
+    );
     fs::write(
         &entry,
         "import \"@net\" { size } actor Main { on get -> int => size() }",
     )
     .unwrap();
-    assert!(String::from_utf8_lossy(&dir.cli("service", &["check"]).stderr).contains("M013"));
-    manifest.requires.push("clock.now_ms".into());
-    fs::write(&path, manifest.encode().unwrap()).unwrap();
+    dir.success("service", &["check"]);
+    let capabilities = dir.cli("service", &["check", "--capabilities"]);
+    assert!(capabilities.status.success());
+    assert!(
+        String::from_utf8_lossy(&capabilities.stdout).contains("no host capabilities"),
+        "{}",
+        String::from_utf8_lossy(&capabilities.stdout)
+    );
     dir.success("service", &["build-app"]);
     let bundle = |name: &str| -> serde_json::Value {
         serde_json::from_reader(
@@ -212,7 +224,17 @@ fn package_exports_and_actor_reachability_are_independent_of_grants() {
         "import \"@net\" { Client } actor Main { on start { let child = spawn Client() } }",
     )
     .unwrap();
-    dir.success("service", &["build-app", "-o", "target/client"]);
+    let built = dir.cli("service", &["build-app", "-o", "target/client"]);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&built.stderr).contains("Client requires sync clock.now_ms"),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
     let actors = bundle("client");
     let actors = actors["actors"].as_array().unwrap();
     assert_eq!(actors.len(), 2);

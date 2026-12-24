@@ -88,8 +88,7 @@ fn app_project() -> Project {
         "main.wings",
         app_manifest(json!({
             "rpc": ["start"],
-            "http_route": "lookup:Exported:ping",
-            "requires": ["io.journal"]
+            "http_route": "lookup:Exported:ping"
         })),
     );
     project.source("main.wings", APP_SOURCE);
@@ -210,11 +209,7 @@ fn build_explain_lists_linked_drivers_only_for_executables() {
 
 #[test]
 fn build_explain_maps_capabilities_to_drivers_without_enabling_listeners() {
-    let project = Project::new(
-        "drivers",
-        "main.wings",
-        app_manifest(json!({"requires": ["clock.now_ms", "io.tcp"]})),
-    );
+    let project = Project::new("drivers", "main.wings", app_manifest(json!({})));
     project.source(
         "main.wings",
         r#"

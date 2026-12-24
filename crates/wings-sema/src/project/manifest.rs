@@ -46,8 +46,6 @@ pub struct Manifest {
         deserialize_with = "dependencies"
     )]
     pub dependencies: BTreeMap<String, Dependency>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<String>,
 }
 
 fn dependencies<'de, D: serde::Deserializer<'de>>(
@@ -94,7 +92,6 @@ impl Manifest {
             http_route: None,
             rpc: None,
             dependencies: BTreeMap::new(),
-            requires: Vec::new(),
         }
     }
 
@@ -189,14 +186,6 @@ impl Manifest {
                 || path.extension().is_none_or(|ext| ext != "wings")
             {
                 return Err(format!("invalid library export '{alias}'"));
-            }
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for name in &self.requires {
-            if !super::valid_capability(name) || !seen.insert(name) {
-                return Err(format!(
-                    "invalid or duplicate capability '{name}' in requires"
-                ));
             }
         }
         for (alias, dependency) in &self.dependencies {
