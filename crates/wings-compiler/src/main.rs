@@ -1,4 +1,5 @@
 mod cache;
+mod explain;
 mod fetch;
 mod format;
 mod package;
@@ -14,7 +15,8 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<local-directory>]
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
-       wings check [input] [--frozen]
+       wings check [input] [--frozen] [--deny-warnings]
+       wings explain <code>
        wings test [input] [--frozen]
        wings fmt [input] [--check]
        wings api
@@ -83,6 +85,21 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 println!("- `{entry}`: {}", entry.summary);
             }
         }
+        "explain" => {
+            let [code] = args else {
+                return Err(USAGE.into());
+            };
+            let code = code.to_str().ok_or(USAGE)?;
+            match explain::rule(code) {
+                Some(text) => print!("{text}"),
+                None => {
+                    return Err(format!(
+                        "unknown diagnostic code '{code}'; supported: {}",
+                        explain::CODES
+                    ));
+                }
+            }
+        }
         "test" | "fmt" => {
             let flag = if action == "test" {
                 "--frozen"
@@ -122,6 +139,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "fetch" => fetch::command(args)?,
         "check" | "run" | "build" | "build-app" | "build-exe" => {
             let mut frozen = false;
+            let mut deny_warnings = false;
             let mut listener = None;
             let mut output = None;
             let mut path = None;
@@ -129,6 +147,9 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             while let Some(arg) = args.next() {
                 match arg.to_str() {
                     Some("--frozen") if !frozen => frozen = true,
+                    Some("--deny-warnings") if action == "check" && !deny_warnings => {
+                        deny_warnings = true;
+                    }
                     Some("--listen") if action == "build-exe" && listener.is_none() => {
                         listener = Some(match args.next().and_then(|value| value.to_str()) {
                             Some("http") => wings_compiler::Listener::Http,
@@ -153,6 +174,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 args.as_slice(),
                 frozen,
                 listener,
+                deny_warnings,
             );
         }
         _ => return Err(USAGE.into()),
@@ -167,6 +189,7 @@ fn compile(
     options: &[OsString],
     frozen: bool,
     listener: Option<wings_compiler::Listener>,
+    deny_warnings: bool,
 ) -> Result<ExitCode, String> {
     let result = wings_sema::module::analyze_input(path, frozen);
     if !result.sources.contains_key(&result.entry) {
@@ -182,6 +205,18 @@ fn compile(
             eprint!("{}", wings_compiler::render_module_diagnostics(&result));
         }
         if action == "check" {
+            if deny_warnings
+                && result
+                    .diagnostics
+                    .iter()
+                    .any(|entry| entry.diagnostic.is_warning())
+            {
+                eprintln!(
+                    "{}: check failed: warnings treated as errors",
+                    path.display()
+                );
+                return Ok(ExitCode::FAILURE);
+            }
             println!("{}: check passed", path.display());
             return Ok(ExitCode::SUCCESS);
         }

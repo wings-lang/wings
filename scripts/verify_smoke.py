@@ -637,7 +637,9 @@ def verify_fault_call_stack(compiler, runtime, parent):
 
 def verify_standard(compiler, runtime, parent):
     examples = aot.ROOT / "examples"
-    aot.command([compiler, "check", examples / "standard"])
+    aot.command([compiler, "check", "--deny-warnings", examples / "standard"])
+    for source in sorted(examples.glob("*.wings")):
+        aot.command([compiler, "check", "--deny-warnings", source])
     private = parent / "private-template"
     aot.command([compiler, "init", private, "--lib"])
     library = private / "src/lib.wings"
@@ -648,7 +650,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     if "M012" not in aot.command([compiler, "check", private], expected=1).stderr:
         raise ValueError("private payload escaped through an exported template")
     library.write_text("pub " + library.read_text())
-    aot.command([compiler, "check", private])
+    aot.command([compiler, "check", "--deny-warnings", private])
 
     suite = examples / "stdlib-tests.wings"
     aot.command([compiler, "fmt", "--check", suite])

@@ -200,3 +200,61 @@ fn cli_reuses_cached_artifacts_for_unchanged_sources() {
         fs::read(third.join("program.o")).unwrap()
     );
 }
+
+#[test]
+fn cli_check_deny_warnings_fails_only_on_warnings_with_same_diagnostics() {
+    let directory = Directory::new();
+    let warning_source =
+        "actor P {\n  on ping -> int {\n    Result::<int, str>::Ok(1)\n    0\n  }\n}\n";
+    let source = directory.source(warning_source);
+    let normal = cli(&[OsStr::new("check"), source.as_os_str()]);
+    assert_exit(&normal, 0);
+    assert!(String::from_utf8_lossy(&normal.stdout).contains("check passed"));
+    let warning = String::from_utf8_lossy(&normal.stderr).into_owned();
+    assert!(warning.contains("warning[W002]"), "{warning}");
+    assert!(warning.contains(":3:5:"), "{warning}");
+
+    let strict = cli(&[
+        OsStr::new("check"),
+        source.as_os_str(),
+        OsStr::new("--deny-warnings"),
+    ]);
+    assert_exit(&strict, 1);
+    assert!(strict.stdout.is_empty());
+    let strict_stderr = String::from_utf8_lossy(&strict.stderr);
+    assert!(strict_stderr.starts_with(&warning), "{strict_stderr}");
+    assert!(strict_stderr.contains("warnings treated as errors"));
+
+    let clean = directory.source(SOURCE);
+    for arguments in [
+        vec![OsStr::new("check"), clean.as_os_str()],
+        vec![
+            OsStr::new("check"),
+            clean.as_os_str(),
+            OsStr::new("--deny-warnings"),
+        ],
+    ] {
+        let output = cli(&arguments);
+        assert_exit(&output, 0);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("check passed"));
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn cli_explain_documents_warning_rules() {
+    for code in ["W001", "W002"] {
+        let output = cli(&[OsStr::new("explain"), OsStr::new(code)]);
+        assert_exit(&output, 0);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.starts_with(code), "{text}");
+        for section in ["Trigger:", "Example:", "Fix:"] {
+            assert!(text.contains(section), "{text}");
+        }
+        assert!(output.stderr.is_empty());
+    }
+    let unknown = cli(&[OsStr::new("explain"), OsStr::new("W999")]);
+    assert_exit(&unknown, 1);
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("supported: W001, W002"));
+    assert_exit(&cli(&[OsStr::new("explain")]), 2);
+}
