@@ -385,7 +385,14 @@ fn measure(
         serde_json::json!({
             "topology": match width { 0 => "local", 1 => "chain", _ => "fanout" },
             "targets": width,
-            "kind": (["bytes", "str", "int_list", "json", "map", "scalar_control", "map_snapshot", "map_single_key", "map_same_bucket", "map_random", "map_same_bucket_match", "list_query_sum", "list_prebuilt_query_sum", "local_control"][kind as usize]),
+            "kind": ([
+                "bytes", "str", "int_list", "json", "map", "scalar_control",
+                "map_snapshot", "map_single_key", "map_same_bucket", "map_random",
+                "map_same_bucket_match", "list_query_sum", "list_prebuilt_query_sum",
+                "local_control", "list_if_let", "list_opt_saved", "map_get_coalesce",
+                "map_index_coalesce", "map_get_saved", "record_immediate", "record_saved",
+                "enum_immediate", "enum_saved",
+            ][kind as usize]),
             "size": size, "rounds": rounds, "operations": operations,
             "local_map_ok": local_map_ok,
             "host_polls": host_polls,
@@ -449,31 +456,43 @@ fn measure(
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if !(2..=3).contains(&args.len()) || args[0] != "--trusted" {
-        return Err("usage: scheduler_transfer --trusted ARTIFACT [ROUNDS]".into());
+    let mut local_only = false;
+    let mut positional = Vec::new();
+    for arg in &args {
+        if arg == "--local-only" {
+            local_only = true;
+        } else {
+            positional.push(arg.as_str());
+        }
     }
-    let rounds = args
+    if !(2..=3).contains(&positional.len()) || positional[0] != "--trusted" {
+        return Err("usage: scheduler_transfer [--local-only] --trusted ARTIFACT [ROUNDS]".into());
+    }
+    let rounds = positional
         .get(2)
-        .map_or("8", String::as_str)
+        .copied()
+        .unwrap_or("8")
         .parse::<i64>()
         .ok()
         .filter(|count| (1..=1000).contains(count))
         .ok_or("rounds must be 1..1000")?;
-    let directory = std::path::Path::new(&args[1]);
-    for width in [1, 100, 1000] {
-        let control = measure(directory, width, 5, 1, rounds, None)?;
-        for kind in [0, 1] {
-            for size in [256, 4096, 65536] {
-                measure(directory, width, kind, size, rounds, Some(&control))?;
+    let directory = std::path::Path::new(positional[1]);
+    if !local_only {
+        for width in [1, 100, 1000] {
+            let control = measure(directory, width, 5, 1, rounds, None)?;
+            for kind in [0, 1] {
+                for size in [256, 4096, 65536] {
+                    measure(directory, width, kind, size, rounds, Some(&control))?;
+                }
             }
+            measure(directory, width, 2, 32, rounds, Some(&control))?;
+            measure(directory, width, 3, 10, rounds, Some(&control))?;
+            measure(directory, width, 3, 32770, rounds, Some(&control))?;
         }
-        measure(directory, width, 2, 32, rounds, Some(&control))?;
-        measure(directory, width, 3, 10, rounds, Some(&control))?;
-        measure(directory, width, 3, 32770, rounds, Some(&control))?;
     }
     measure(directory, 0, 4, 1, rounds, None)?;
     measure(directory, 0, 6, 1, rounds, None)?;
-    for kind in [7, 8, 9, 10, 11, 12, 13] {
+    for kind in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22] {
         let measurement = measure(directory, 0, kind, 1, rounds, None)?;
         if matches!(kind, 8 | 10) && measurement.local_map_ok != Some(true) {
             return Err(format!("kind {kind} local map content mismatch"));
