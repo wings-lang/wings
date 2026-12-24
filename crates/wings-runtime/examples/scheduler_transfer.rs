@@ -501,7 +501,7 @@ fn main() -> Result<(), String> {
             } else {
                 same_bucket_digest = Some(measurement.local_digest);
             }
-        } else if matches!(kind, 11 | 12 | 13) && measurement.local_digest != 0 {
+        } else if matches!(kind, 11..=13) && measurement.local_digest != 0 {
             return Err(format!(
                 "kind {kind} unexpectedly mutated local map: {}",
                 measurement.local_digest
