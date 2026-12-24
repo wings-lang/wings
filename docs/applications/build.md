@@ -27,11 +27,15 @@ target/release/wings build-exe examples/session-service.wings --listen http -o t
 
 The executable reads JSON Lines from stdin by default. Choose `--listen http` or `--listen tcp` at build time to also support the matching [service option](serve.md) at startup. An omitted listener cannot be enabled later. A standalone program runs only its embedded application: omit `serve`, `--trusted` and the bundle path. The general-purpose `wings-runtime serve` still supports both listeners.
 
-The linker selects outbound TCP (`io.tcp`), inbound TCP (`io.tcp.listen`), journal, clock and process ports from the actual calls of retained actors across packages. `requires` checks package declarations; unused declarations add no driver. Listening via `--listen` does not require or grant `io.tcp` or `io.tcp.listen`. Linking is not authorization: grant capabilities explicitly at startup, for example `--host-io io.tcp,clock.now_ms --journal-dir DIR`. Custom archives must implement the matching `wings_start_linked` and selected `wings_link_*` entry points.
+The linker selects outbound TCP (`io.tcp`), inbound TCP (`io.tcp.listen`), journal, clock and process ports from the actual calls of retained actors across packages. Unreachable actors contribute no driver. Listening via `--listen` does not require or grant `io.tcp` or `io.tcp.listen`. Linking is not authorization: grant capabilities explicitly at startup, for example `--host-io io.tcp,clock.now_ms --journal-dir DIR`. Custom archives must implement the matching `wings_start_linked` and selected `wings_link_*` entry points.
 
 Deploy just the executable. It loads the embedded bundle in memory without extracting files and needs neither LLVM nor a separate runtime. Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
 
 At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
+
+## Explain a build
+
+`wings build-app --explain` and `wings build-exe --explain` print the entry, exported actors, retained and trimmed actors with retention paths, each retained actor's synchronous and asynchronous capabilities, the configured RPC whitelist and HTTP route, and (for `build-exe`) the linked drivers. The explanation uses the same reachability and driver-selection logic as the artifact, so a cache hit prints the same result without re-running lowering. `--explain` does not change the artifact. Trimming follows reachability from the entry and exported actors; there is no manual `--trim`. For example, an asynchronous `io.tcp` requirement selects the outbound driver; it does not enable TCP listening or grant runtime authorization.
 
 ## Incremental build cache
 

@@ -8,7 +8,7 @@ Actor 通过 `hostcall(capability, payload, timeout_ms) -> bytes`（`EFFECT_HOST
 
 ## 授权能力
 
-两种宿主调用都使用字符串字面量指定能力。在每个包的 `wings.json` 中仅声明直接调用的能力，例如 `"requires": ["clock.now_ms"]`，缺少声明时报 `M013`。无清单的独立源码直接推导需求。产物按 Actor 记录能力名和驱动类型，构建时逐项报告。多写声明不会额外授权。
+两种宿主调用都使用字符串字面量指定能力。编译器从每个 Actor 的源码推导能力，清单中不再声明能力列表。`wings check --capabilities` 输出所选包推导出的宿主调用，便于库作者和审计方在不构建应用的情况下检查。每个 Actor 记录自己的能力名和驱动类型；`build`、`build-app` 和 `build-exe` 报告保留 Actor 的需求，`--explain` 同时给出保留路径。推导结果不授予权限，运行时仍须显式授权。
 
 派生前先注册驱动并配置调度器策略。CLI 在开始服务前检查包内所有 Actor，派生和重启只绑定目标 Actor 所需的能力。在 `serve`、`wings run . --` 或独立程序后加 `--host-io clock.now_ms` 即可允许使用时钟。标量 `wings-runtime run` 不提供驱动授权。
 
@@ -62,7 +62,7 @@ Rust 宿主通过 `handle.register_async_capability(...)` 注册实现，也可�
 
 ## 原生函数与外部进程端口
 
-在 Actor 内用 `native 别名(链接库, 头文件名)` 绑定可信系统库。下面的声明使用 `<math.h>` 和 `-lm`。包须在 `wings.json` 写入 `"requires": ["native.numbers"]`。只有实际调用的别名才会参与链接。别名、库名、头文件名（不含 `.h`）和符号必须是以字母开头的简单 ASCII 标识符。应用内同名别名的声明必须一致。
+在 Actor 内用 `native 别名(链接库, 头文件名)` 绑定可信系统库。下面的声明使用 `<math.h>` 和 `-lm`。编译器从 `native_async` 调用推导 `native.<别名>` 需求，只有实际调用的别名才会参与链接。别名、库名、头文件名（不含 `.h`）和符号必须是以字母开头的简单 ASCII 标识符。应用内同名别名的声明必须一致。
 
 ```wings
 actor Calculator {

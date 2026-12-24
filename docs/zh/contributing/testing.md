@@ -11,7 +11,7 @@ AOT 冒烟中的 [Rooms 和 Agent 网关测试](../applications/gateway.md)需�
 `python3 scripts/verify_incremental.py` 根据暂存、未暂存、删除、重命名和未跟踪文件选择检查；`--base <ref>` 同时包含相对 merge-base 已提交的改动，基准引用无效时直接失败，不静默漏检。`--plan` 输出任务图，`--all` 选择全部增量检查，`--no-cache` 强制重新执行；这些选项均不会运行发布或性能验收。
 
 - Rust 改动通过 Cargo metadata 选择所属 crate 及其 workspace 传递依赖方，执行格式、依赖隔离、全 target 定向 Clippy，以及沿用 CPU/墙钟/core 限制的库/二进制/集成测试 harness。改动的示例 target 也执行其 harness，其余示例仅编译检查，全 target 执行保留在发布验证；选中 harness 内不再过滤单个测试。
-- 影响编译或执行的改动会运行有界冒烟测试，覆盖计数器、会话、TCP/HTTP 服务与故障恢复。`verify_scalar_aot.py --check-regressions` 还会在隔离子进程中检查列表消息根、堆容量边界上的活跃记录和分配失败恢复。
+- 影响编译或执行的改动会运行有界冒烟测试，覆盖计数器、会话、TCP/HTTP 服务与故障恢复。冒烟检查会对 `examples/standard` 与全部 `examples/*.wings` 源文件运行 `wings check --deny-warnings`，使告警直接阻断 CI。`verify_scalar_aot.py --check-regressions` 还会在隔离子进程中检查列表消息根、堆容量边界上的活跃记录和分配失败恢复。
 - 完整标量套件在发布前运行，`.github/workflows/nightly.yml` 也会每天对 `main` 运行一次（Linux 与 macOS，release 配置）。默认分支失败时会自动创建附有任务日志链接的 GitHub Issue，后续失败更新同一条，双平台通过后自动关闭。订阅仓库的 Issue 通知即可接收告警。
 - 脚本与 workflow 改动运行 Python 回归，文档与网站改动构建网站；未知路径保守扩大到全部增量检查。任务串行执行，本地文件锁防止调度器重叠运行。
 - 本地成功证据按相关文件内容、删除、权限、依赖、执行脚本、锁文件、工具版本、平台、Cargo 配置和环境摘要生成指纹；失败/中断不缓存，执行中输入变化则本轮不可采信。缓存与报告放在已忽略的 `target/incremental-validation/`，仅供本地提速，不是可信发布凭证。

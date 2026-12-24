@@ -8,7 +8,7 @@ Actors invoke explicitly granted host capabilities via `hostcall(capability, pay
 
 ## Grant a capability
 
-Use literal names for both hostcall forms. In each package list the capabilities it calls directly, for example `"requires": ["clock.now_ms"]` in `wings.json`. Missing declarations give `M013`. A standalone source infers requirements. Each actor records its own names and driver modes; extra declarations grant nothing. Build output reports these requirements.
+Use literal names for both hostcall forms. The compiler derives capabilities from each actor's source; there is no manifest declaration list. `wings check --capabilities` prints the derived host calls for the selected package, which helps library authors and auditors inspect them without building an application. Each actor records its own names and driver modes; `build`, `build-app` and `build-exe` report requirements of retained actors, and `--explain` shows them together with retention paths. Derived requirements grant nothing: the runtime still requires an explicit grant.
 
 Before spawning, register the driver and set the scheduler policy. The CLI checks every bundled actor before serving. Spawn and restart bind only the target actor's requirements. Use `--host-io clock.now_ms` with `serve`, `wings run . --` or a standalone binary. The scalar `wings-runtime run` command has no driver grants.
 
@@ -62,7 +62,7 @@ Rust hosts register implementations with `handle.register_async_capability(...)`
 
 ## Native functions and process ports
 
-Use `native alias(link, header)` inside an actor to bind a trusted system library. The declaration below includes `<math.h>` and links `-lm`. The package lists `"requires": ["native.numbers"]` in `wings.json`. Only aliases used by calls are linked. Aliases, library names, header stems and symbols must be simple ASCII identifiers starting with a letter. Declarations sharing an alias must match across the application.
+Use `native alias(link, header)` inside an actor to bind a trusted system library. The declaration below includes `<math.h>` and links `-lm`. The compiler derives the `native.<alias>` requirement from `native_async` calls; only aliases used by calls are linked. Aliases, library names, header stems and symbols must be simple ASCII identifiers starting with a letter. Declarations sharing an alias must match across the application.
 
 ```wings
 actor Calculator {

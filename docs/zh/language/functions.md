@@ -56,7 +56,7 @@ fn parse_label(text: str) -> str? => "id=" + (int::parse(text)?).to_str()
 
 在返回 `U?` 的函数或请求处理器中，`value?` 解包 `T?`，遇到空值则正常返回 `null`，提交已有状态更新，跳过剩余代码。`Result`、可空值和 `Reply` 不能互相传播。`(value?).method()` 先传播再调用方法，`value?.method()` 则是可空链式访问。
 
-`?` 只对 `Result<T, E>` 求值一次。遇到 `Ok` 取出类型为 `T` 的值，遇到 `Err` 则从返回 `Result<U, E>` 的函数或请求处理器提前返回。成功类型可以不同，错误类型必须完全相同，不隐式包装成可空值。和 `fail` 不同，这是正常返回，会提交 Actor 状态。两种情况下，已发出的副作用都保留。静默丢弃 `Result` 表达式语句会触发编译器告警 `W002`（可用 `let _ = ...` 显式忽略），`wings-lsp` 提供插入 `let _ =` 的快速修复，悬停提示会区分 `?` 与 `fail()`。没有对应返回类型时，显式写 `Result::<int, str>::Ok(value)`。
+`?` 只对 `Result<T, E>` 求值一次。遇到 `Ok` 取出类型为 `T` 的值，遇到 `Err` 则从返回 `Result<U, E>` 的函数或请求处理器提前返回。成功类型可以不同，错误类型必须完全相同，不隐式包装成可空值。和 `fail` 不同，这是正常返回，会提交 Actor 状态。两种情况下，已发出的副作用都保留。静默丢弃 `Result` 表达式语句会触发编译器告警 `W002`（可用 `let _ = ...` 显式忽略；`wings check --deny-warnings` 可在 CI 中拦截，`wings explain W002` 输出规则说明），`wings-lsp` 提供插入 `let _ =` 的快速修复，悬停提示会区分 `?` 与 `fail()`。没有对应返回类型时，显式写 `Result::<int, str>::Ok(value)`。
 
 ## 局部闭包
 
