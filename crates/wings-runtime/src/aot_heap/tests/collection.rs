@@ -423,3 +423,45 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn full_gc_defers_active_shrink_until_low_utilization_persists_and_idle_still_shrinks() {
+    let (runtime, mut heap) = fixture(64);
+    let layout = heap.named_layout(0).unwrap();
+    let live = heap.heap.allocate(layout, &[RecordValue::Int(42)]).unwrap();
+    heap.commit_typed(wings_abi::ValueType::RecordRef(0), live.encoded() as i64)
+        .unwrap();
+    for value in 0..60i64 {
+        heap.heap
+            .allocate(layout, &[RecordValue::Int(value)])
+            .unwrap();
+    }
+    assert_eq!(heap.stats().capacity, 64);
+
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx = context(&mut heap, &flag);
+    let mut output = 0u64;
+    // The first two full GCs after growth reuse capacity; the third shrinks.
+    for _ in 0..2 {
+        assert_eq!(
+            unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut output) },
+            STATUS_OK
+        );
+        assert_eq!(heap.stats().allocated, 1);
+        assert_eq!(heap.stats().capacity, 64);
+    }
+    assert_eq!(
+        unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut output) },
+        STATUS_OK
+    );
+    assert_eq!(heap.stats().capacity, 32);
+
+    // Idle hibernation still reclaims aggressively despite the active lag.
+    heap.hibernate_if_expanded();
+    assert_eq!(heap.stats().capacity, 2);
+    assert_eq!(heap.stats().allocated, 1);
+    assert_eq!(heap.heap.get(live, 0).unwrap(), RecordValue::Int(42));
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}

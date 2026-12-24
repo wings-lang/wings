@@ -86,9 +86,7 @@ unsafe fn collect_managed_recycling_inner(
         if finished {
             let heap = unsafe { &mut *pointer };
             heap.refresh_cached_handles();
-            if !heap.heap.should_defer_small_hibernation() {
-                let _ = heap.heap.try_shrink();
-            }
+            let _ = heap.heap.shrink_after_active_gc();
             return Ok(recycled);
         }
     }

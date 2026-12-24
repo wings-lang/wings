@@ -582,3 +582,134 @@ fn try_recycle_sole_leaf_only_reclaims_exactly_two_live_leaf_records() {
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn active_shrink_defers_after_growth_and_backs_off_after_regrowth() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+    let mut heap = RecordHeap::new_elastic(&process, 2, 64, 2).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 2).unwrap();
+    let layout = heap.register_layout(&[FieldType::Int]).unwrap();
+
+    // Grow to 32, then leave only garbage so an active GC can shrink.
+    for value in 0..20i64 {
+        heap.allocate(layout, &[RecordValue::Int(value)]).unwrap();
+    }
+    assert_eq!(heap.stats().capacity, 32);
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.stats().allocated, 0);
+
+    // Defer twice right after growth, then shrink one level.
+    assert!(!heap.shrink_after_active_gc().unwrap());
+    assert!(!heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 32);
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 16);
+
+    // Refill and regrow: the previous shrink caused a grow, so the deferral
+    // window doubles from 2 to 4 GCs before the next shrink is allowed.
+    for value in 0..17i64 {
+        heap.allocate(layout, &[RecordValue::Int(value)]).unwrap();
+    }
+    assert_eq!(heap.stats().capacity, 32);
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    for _ in 0..4 {
+        assert!(!heap.shrink_after_active_gc().unwrap());
+    }
+    assert_eq!(heap.stats().capacity, 32);
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 16);
+
+    // A second regrow doubles again to 8 deferred GCs.
+    for value in 0..17i64 {
+        heap.allocate(layout, &[RecordValue::Int(value)]).unwrap();
+    }
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    for _ in 0..8 {
+        assert!(!heap.shrink_after_active_gc().unwrap());
+    }
+    assert_eq!(heap.stats().capacity, 32);
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 16);
+
+    // Without regrowth, consecutive low-utilization GCs keep shrinking one
+    // level at a time while the backoff decays back toward the base window.
+    for _ in 0..8 {
+        assert!(!heap.shrink_after_active_gc().unwrap());
+    }
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 8);
+    for _ in 0..4 {
+        assert!(!heap.shrink_after_active_gc().unwrap());
+    }
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 4);
+    for _ in 0..2 {
+        assert!(!heap.shrink_after_active_gc().unwrap());
+    }
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 2);
+    assert!(!heap.shrink_after_active_gc().unwrap());
+
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn quota_pressure_bypasses_active_shrink_lag_and_refunds_table_bytes() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+    let mut heap = RecordHeap::new_elastic(&process, 2, 64, 2).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 2).unwrap();
+    let layout = heap.register_layout(&[FieldType::Int]).unwrap();
+    for value in 0..10i64 {
+        heap.allocate(layout, &[RecordValue::Int(value)]).unwrap();
+    }
+    assert_eq!(heap.stats().capacity, 16);
+    roots.replace(&[]);
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.stats().allocated, 0);
+
+    // Without pressure the first active GC after growth is deferred.
+    assert!(!heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 16);
+    let charged_before = heap.stats().charged_bytes;
+    let used_before = runtime.used().bytes;
+
+    // Hold the remaining quota so the next grow fails on reservation.
+    let remaining = limits.bytes - used_before;
+    let guard = process
+        .reserve(Resources {
+            bytes: remaining,
+            ..Resources::default()
+        })
+        .unwrap();
+    assert!(heap.grow().is_err());
+    assert_eq!(heap.stats().capacity, 16);
+    assert_eq!(heap.stats().charged_bytes, charged_before);
+
+    // Quota pressure bypasses the deferral and refunds table bytes promptly.
+    assert!(heap.shrink_after_active_gc().unwrap());
+    assert_eq!(heap.stats().capacity, 8);
+    assert!(heap.stats().charged_bytes < charged_before);
+    assert!(runtime.used().bytes < used_before + remaining);
+
+    drop(guard);
+    drop((heap, roots));
+    assert_eq!(runtime.used(), Resources::default());
+}
