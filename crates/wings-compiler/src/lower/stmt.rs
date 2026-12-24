@@ -282,7 +282,11 @@ impl Lowerer<'_> {
                         last_diverging = Some(reg);
                     }
                 }
-                Statement::While { condition, body } => {
+                Statement::While {
+                    label,
+                    condition,
+                    body,
+                } => {
                     let mut mutated = BTreeSet::new();
                     collect_assigned_expr(condition, &BTreeSet::new(), &mut mutated);
                     collect_assigned_block(body, &mut BTreeSet::new(), &mut mutated);
@@ -291,12 +295,14 @@ impl Lowerer<'_> {
                         .filter(|k| self.bindings.contains_key(k))
                         .collect();
                     self.lower_loop_with(
+                        label.as_ref(),
                         &carried,
                         |this| this.expression(condition),
                         |this| this.unit_block(body),
                     )?;
                 }
                 Statement::ForRange {
+                    label,
                     binding,
                     start,
                     end,
@@ -332,6 +338,7 @@ impl Lowerer<'_> {
                         carried.sort();
 
                         self.lower_loop_with(
+                            label.as_ref(),
                             &carried,
                             |this| {
                                 let done = this.bindings[&done_key];
@@ -383,6 +390,7 @@ impl Lowerer<'_> {
                     } else {
                         carried.sort();
                         self.lower_loop_with(
+                            label.as_ref(),
                             &carried,
                             |this| {
                                 let cur = this.bindings[&cur_key];
@@ -416,6 +424,7 @@ impl Lowerer<'_> {
                     self.bindings.remove(&cur_key);
                 }
                 Statement::ForList {
+                    label,
                     binding,
                     list,
                     body,
@@ -426,7 +435,7 @@ impl Lowerer<'_> {
                         self.instructions[list_reg].ty,
                         ValueType::BytesRef | ValueType::JsonRef
                     ) {
-                        self.lower_indexed_loop(list_reg, binding, body)?;
+                        self.lower_indexed_loop(list_reg, binding, label.as_ref(), body)?;
                         continue;
                     }
                     let elem_vty = self.resolve_list_elem_span(list.span)?;
@@ -440,7 +449,7 @@ impl Lowerer<'_> {
                         .into_iter()
                         .filter(|k| self.bindings.contains_key(k))
                         .collect();
-                    self.walk_list(list_reg, elem_vty, carried, |this, head| {
+                    self.walk_list(list_reg, elem_vty, label.as_ref(), carried, |this, head| {
                         let saved_outer = this.bindings.get(&binding.text).copied();
                         if binding.text != "_" && !binding.text.is_empty() {
                             this.bindings.insert(binding.text.clone(), head);
@@ -455,13 +464,14 @@ impl Lowerer<'_> {
                     })?;
                 }
                 Statement::ForMap {
+                    label,
                     key,
                     value,
                     map,
                     body,
                     ..
                 } => {
-                    self.lower_for_map(key, value, map, body)?;
+                    self.lower_for_map(label.as_ref(), key, value, map, body)?;
                 }
             }
         }

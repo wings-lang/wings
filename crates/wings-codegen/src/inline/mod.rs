@@ -204,8 +204,8 @@ fn inline_expansion(function: &Function) -> Option<usize> {
             | Operation::Loop(_)
             | Operation::While(_, _)
             | Operation::EndLoop(_)
-            | Operation::Break(_)
-            | Operation::Continue(_)
+            | Operation::Break { .. }
+            | Operation::Continue { .. }
             | Operation::Return { .. } => return None,
             Operation::Constant(_) | Operation::NullPid | Operation::NullRequestId => cost += 1,
             Operation::Binary(wings_ir::Operator::Divide | wings_ir::Operator::Remainder, ..) => {
@@ -240,8 +240,14 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::Loop(ref values) => Operation::Loop(remap_vec(values, map)),
         Operation::While(cond, ref values) => Operation::While(map[cond], remap_vec(values, map)),
         Operation::EndLoop(ref values) => Operation::EndLoop(remap_vec(values, map)),
-        Operation::Break(ref values) => Operation::Break(remap_vec(values, map)),
-        Operation::Continue(ref values) => Operation::Continue(remap_vec(values, map)),
+        Operation::Break { depth, ref values } => Operation::Break {
+            depth,
+            values: remap_vec(values, map),
+        },
+        Operation::Continue { depth, ref values } => Operation::Continue {
+            depth,
+            values: remap_vec(values, map),
+        },
         Operation::Return { state, reply } => Operation::Return {
             state: map[state],
             reply: map[reply],

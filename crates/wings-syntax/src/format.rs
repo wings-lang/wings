@@ -44,6 +44,7 @@ fn space(left: TokenKind, right: TokenKind, separated: bool) -> bool {
             Comma | Colon | Semicolon | LeftBrace | HashLeftBrace | RightBrace
         )
         || matches!(right, LeftBrace | RightBrace)
+        || (matches!(left, Break | Continue) && right == Label)
         || separated
 }
 

@@ -3,6 +3,7 @@ use wings_source::{Diagnostic, MAX_DIAGNOSTICS, Span};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     Identifier,
+    Label,
     Integer,
     Float,
     String,
@@ -476,6 +477,19 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     TokenKind::PercentEqual
                 }
                 '%' => TokenKind::Percent,
+                '\'' if text[offset..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| next == '_' || next.is_alphabetic()) =>
+                {
+                    while let Some(next) = text[offset..].chars().next() {
+                        if next != '_' && !next.is_alphanumeric() {
+                            break;
+                        }
+                        offset += next.len_utf8();
+                    }
+                    TokenKind::Label
+                }
                 _ => {
                     if diagnostics.len() < MAX_DIAGNOSTICS {
                         diagnostics.push(Diagnostic::error(

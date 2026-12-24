@@ -25,6 +25,7 @@ mod expr_list;
 mod expr_map;
 mod infer;
 mod init;
+mod loop_labels;
 mod message_nodes;
 mod model;
 pub mod module;
@@ -180,7 +181,7 @@ fn analyze_parsed_with_context(
         in_supervisor_child_arg: false,
         in_guard: false,
         current_return_type: None,
-        loop_depth: 0,
+        loop_labels: Vec::new(),
         structs: HashMap::new(),
         enums: HashMap::new(),
         shorthand_spans: HashSet::new(),
@@ -560,7 +561,7 @@ struct Checker {
     in_supervisor_child_arg: bool,
     in_guard: bool,
     current_return_type: Option<Type>,
-    loop_depth: usize,
+    loop_labels: Vec<Option<String>>,
     structs: StructMap,
     enums: EnumMap,
     shorthand_spans: HashSet<(usize, usize)>,

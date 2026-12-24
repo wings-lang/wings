@@ -198,6 +198,20 @@ actor Packed {
         }
     }
     pub on generic_named -> int => pick(fallback: 2, value: 42)
+    pub on labeled -> int {
+        let values = ["a", "bb", "ccc"]
+        var total = 0
+        'outer: for i in 0..3 {
+            for j in 0..3 {
+                if i == 1 && j == 2 { continue 'outer }
+                if i == 2 && j == 1 { break 'outer }
+                total += (values[j] ?? "").len()
+            }
+            total += 10
+        }
+        gc()
+        total + (values[0] ?? "").len()
+    }
     pub on closure -> int {
         var delta = 1
         let plus = |value: int| capture(delta: int) -> int { value + delta }
@@ -289,7 +303,7 @@ actor Packed {
     aot.command([compiler, "build", source, "-o", artifact])
     cases = [("lookup", [1], 42), ("lookup", [3], 42), ("map_init", [], 45), ("opaque_ids", [], 35),
              ("extend", [], {"string": '[7,"城市",{"id":1},"城市"]'}), ("join", [], 107),
-             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("generic_named", [], 42), ("closure", [], 347090),
+             ("propagate", [41], 42), ("propagate", [-1], 3), ("generic", [], 42), ("generic_named", [], 42), ("labeled", [], 21), ("closure", [], 347090),
              ("tuple", [], 42), ("match_p1", [-1], -99), ("match_p1", [5], 25), ("match_p1", [25], 125), ("match_p1", [60], 1060), ("match_p1", [250], -99), ("read", [-2], 394), ("short", [], 7), ("empty", [], 0),
              ("raw", [], {"string": '{"hello":"world"}'}), ("absent", [], 42), ("unicode", [], 13)]
     requests = ''.join(json.dumps({"message": name, "args": args}) + '\n' for name, args, _ in cases)

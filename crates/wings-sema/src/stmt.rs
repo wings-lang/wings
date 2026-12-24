@@ -106,17 +106,6 @@ impl Checker {
         Type::Never
     }
 
-    pub(super) fn check_loop_jump(&mut self, keyword: &str, span: Span) -> Type {
-        if self.in_guard || self.loop_depth == 0 {
-            self.error(
-                "T008",
-                format!("'{keyword}' is only allowed inside a loop"),
-                span,
-            );
-        }
-        Type::Never
-    }
-
     pub(super) fn check_assign_target(
         &mut self,
         target: &AssignTarget,
@@ -190,15 +179,20 @@ impl Checker {
         let mut diverged = false;
         for statement in &block.statements {
             match statement {
-                Statement::While { condition, body } => {
+                Statement::While {
+                    label,
+                    condition,
+                    body,
+                } => {
                     let condition_type = self.expression(condition, scope);
                     self.require(&condition_type, &Type::Bool, condition.span);
-                    self.loop_depth += 1;
+                    self.enter_loop(label);
                     let result = self.block(body, &mut scope.clone());
-                    self.loop_depth -= 1;
+                    self.loop_labels.pop();
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::ForRange {
+                    label,
                     binding,
                     start,
                     end,
@@ -230,12 +224,13 @@ impl Checker {
                             &mut inner_scope,
                         );
                     }
-                    self.loop_depth += 1;
+                    self.enter_loop(label);
                     let result = self.block(body, &mut inner_scope);
-                    self.loop_depth -= 1;
+                    self.loop_labels.pop();
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::ForList {
+                    label,
                     binding,
                     list,
                     body,
@@ -281,12 +276,13 @@ impl Checker {
                             &mut inner_scope,
                         );
                     }
-                    self.loop_depth += 1;
+                    self.enter_loop(label);
                     let result = self.block(body, &mut inner_scope);
-                    self.loop_depth -= 1;
+                    self.loop_labels.pop();
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::ForMap {
+                    label,
                     key,
                     value,
                     map,
@@ -349,9 +345,9 @@ impl Checker {
                             &mut inner_scope,
                         );
                     }
-                    self.loop_depth += 1;
+                    self.enter_loop(label);
                     let result = self.block(body, &mut inner_scope);
-                    self.loop_depth -= 1;
+                    self.loop_labels.pop();
                     self.require(&result, &Type::Unit, body.span);
                 }
                 Statement::MapAssign {

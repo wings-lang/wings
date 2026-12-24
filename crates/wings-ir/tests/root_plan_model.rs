@@ -151,9 +151,8 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
         | Operation::Else(arguments)
         | Operation::EndIf(arguments)
         | Operation::Loop(arguments)
-        | Operation::EndLoop(arguments)
-        | Operation::Break(arguments)
-        | Operation::Continue(arguments) => arguments.clone(),
+        | Operation::EndLoop(arguments) => arguments.clone(),
+        Operation::Break { values, .. } | Operation::Continue { values, .. } => values.clone(),
         Operation::While(cond, exits) => {
             let mut out = Vec::with_capacity(1 + exits.len());
             out.push(*cond);
@@ -318,7 +317,7 @@ fn reference_root_plan(function: &Function) -> ReferencePlan {
                 }
                 current = Some(after);
             }
-            Operation::Break(vals) => {
+            Operation::Break { depth, values } => {
                 nodes[idx].defs = ref_set(function, [idx]);
                 nodes[idx].uses = ref_set(function, direct_uses(op));
                 if let Some(prev) = current {
@@ -327,13 +326,14 @@ fn reference_root_plan(function: &Function) -> ReferencePlan {
                 if let Some(RefRegion::Loop { breaks, .. }) = regions
                     .iter_mut()
                     .rev()
-                    .find(|r| matches!(r, RefRegion::Loop { .. }))
+                    .filter(|r| matches!(r, RefRegion::Loop { .. }))
+                    .nth(*depth)
                 {
-                    breaks.push((idx, vals.clone()));
+                    breaks.push((idx, values.clone()));
                 }
                 current = None;
             }
-            Operation::Continue(vals) => {
+            Operation::Continue { depth, values } => {
                 nodes[idx].defs = ref_set(function, [idx]);
                 nodes[idx].uses = ref_set(function, direct_uses(op));
                 if let Some(prev) = current {
@@ -342,10 +342,11 @@ fn reference_root_plan(function: &Function) -> ReferencePlan {
                 if let Some(RefRegion::Loop { header, .. }) = regions
                     .iter()
                     .rev()
-                    .find(|r| matches!(r, RefRegion::Loop { .. }))
+                    .filter(|r| matches!(r, RefRegion::Loop { .. }))
+                    .nth(*depth)
                 {
                     let header = *header;
-                    connect(&mut nodes, idx, header, vals);
+                    connect(&mut nodes, idx, header, values);
                 }
                 current = None;
             }

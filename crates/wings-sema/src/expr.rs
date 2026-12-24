@@ -560,8 +560,8 @@ impl Checker {
             ExprKind::Return(value) => {
                 self.check_return_expr(value.as_deref(), expression.span, scope)
             }
-            ExprKind::Break => self.check_loop_jump("break", expression.span),
-            ExprKind::Continue => self.check_loop_jump("continue", expression.span),
+            ExprKind::Break(label) => self.check_loop_jump("break", label, expression.span),
+            ExprKind::Continue(label) => self.check_loop_jump("continue", label, expression.span),
             ExprKind::Negate(value) => {
                 let actual = self.expression(value, scope);
                 if actual == Type::Float {

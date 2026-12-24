@@ -383,13 +383,21 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
                 ExprKind::Boolean(value)
             }
-            TokenKind::Break => {
+            TokenKind::Break | TokenKind::Continue => {
+                let keyword = self.current().kind;
                 self.bump();
-                ExprKind::Break
-            }
-            TokenKind::Continue => {
-                self.bump();
-                ExprKind::Continue
+                let label = if self.at(TokenKind::Label) && !self.line_break() {
+                    let label = self.label();
+                    span = Span::new(start, label.span.end);
+                    Some(label)
+                } else {
+                    None
+                };
+                if keyword == TokenKind::Break {
+                    ExprKind::Break(label)
+                } else {
+                    ExprKind::Continue(label)
+                }
             }
             TokenKind::Return => {
                 self.bump();

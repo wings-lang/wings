@@ -161,3 +161,50 @@ fn break_continue_and_let_else_reject_invalid_positions() {
         "optional type",
     );
 }
+
+#[test]
+fn labeled_loops_validate_label_targets_and_uniqueness() {
+    checked(
+        r#"
+        actor Labels {
+          state total = 0
+          on run(xs: [int], entries: map<int, int>) -> int {
+            var acc = 0
+            'outer: for i in 0..3 {
+              for j in 0..3 {
+                if j == 1 { continue 'outer }
+                if i == 2 { break 'outer }
+                acc += i + j
+              }
+            }
+            'list: for x in xs { if x > 0 { continue 'list } }
+            'map: for (k, v) in entries { if k == 0 { break 'map } }
+            'wait: while let [head, ..tail] = xs { continue 'wait }
+            'condition: while acc > 0 { acc -= 1 }
+            total += acc
+            total
+          }
+        }
+        "#,
+    );
+    assert_error(
+        "actor P { on f { break 'missing } }",
+        "T008",
+        "unknown loop label 'missing'",
+    );
+    assert_error(
+        "actor P { on f { 'outer: while true { break 'missing } } }",
+        "T008",
+        "unknown loop label 'missing'",
+    );
+    assert_error(
+        "actor P { on f { 'outer: while true { 'outer: for i in 0..2 { break 'outer } } } }",
+        "T008",
+        "duplicate loop label 'outer'",
+    );
+    assert_error(
+        "actor P { on f { 'outer: while true {} ; break 'outer } }",
+        "T008",
+        "unknown loop label 'outer'",
+    );
+}

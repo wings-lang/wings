@@ -275,6 +275,22 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
+    fn label(&mut self) -> Name {
+        if self.at(TokenKind::Label) {
+            let span = self.bump();
+            Name {
+                text: self.text[span.start + 1..span.end].to_owned(),
+                span,
+            }
+        } else {
+            self.error("expected a loop label");
+            Name {
+                text: String::new(),
+                span: Span::new(self.current().span.start, self.current().span.start),
+            }
+        }
+    }
+
     fn expect_type_close(&mut self, message: &str) -> Span {
         if let Some(span) = self.pending_gt.take() {
             return span;

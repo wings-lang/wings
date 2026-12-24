@@ -295,11 +295,13 @@ impl Function {
                         }
                         valid
                     }
-                    Operation::Break(ref values) | Operation::Continue(ref values) => {
+                    Operation::Break { depth, ref values }
+                    | Operation::Continue { depth, ref values } => {
                         let Some(Region::Loop(_, phi_types, true)) = branches
                             .iter()
                             .rev()
-                            .find(|r| matches!(r, Region::Loop(..)))
+                            .filter(|r| matches!(r, Region::Loop(..)))
+                            .nth(depth)
                         else {
                             return Err("break/continue outside loop body".into());
                         };

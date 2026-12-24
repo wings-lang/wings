@@ -90,6 +90,7 @@ fn classify(document: &Document, kind: TokenKind, span: wings_source::Span) -> O
         TokenKind::String | TokenKind::FormatString | TokenKind::Bytes => Some((STRING, 0)),
         TokenKind::Integer | TokenKind::Float => Some((NUMBER, 0)),
         TokenKind::Identifier => classify_identifier(document, span),
+        TokenKind::Label => Some((KEYWORD, 0)),
         _ if KEYWORDS.iter().any(|(_, keyword)| *keyword == kind) => Some((KEYWORD, 0)),
         _ => None,
     }

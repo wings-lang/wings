@@ -85,6 +85,7 @@ impl Lowerer<'_> {
         &mut self,
         source: Register,
         binding: &Name,
+        label: Option<&Name>,
         body: &Block,
     ) -> Result<(), String> {
         let json = self.instructions[source].ty == ValueType::JsonRef;
@@ -116,6 +117,7 @@ impl Lowerer<'_> {
             .collect();
         carried.push(cursor.clone());
         self.lower_loop_with(
+            label,
             &carried,
             |this| {
                 this.push(
@@ -182,6 +184,7 @@ impl Lowerer<'_> {
         carried.push(cursor.clone());
         carried.sort();
         self.lower_loop_with(
+            None,
             &carried,
             |this| {
                 this.push(

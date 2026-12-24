@@ -269,7 +269,9 @@ impl Resolver<'_> {
                     self.expr(key);
                     self.expr(value);
                 }
-                Statement::While { condition, body } => {
+                Statement::While {
+                    condition, body, ..
+                } => {
                     self.expr(condition);
                     self.block(body);
                 }
@@ -552,8 +554,8 @@ impl Resolver<'_> {
             | ExprKind::Null
             | ExprKind::SelfPid
             | ExprKind::Return(None)
-            | ExprKind::Break
-            | ExprKind::Continue
+            | ExprKind::Break(_)
+            | ExprKind::Continue(_)
             | ExprKind::Error => {}
         }
     }

@@ -254,7 +254,9 @@ impl<'catalog, 'input> Pass<'catalog, 'input> {
                         }
                     }
                 }
-                Statement::While { condition, body } => {
+                Statement::While {
+                    condition, body, ..
+                } => {
                     self.expr(condition, &scope, None);
                     self.block(body, scope.clone(), None);
                 }

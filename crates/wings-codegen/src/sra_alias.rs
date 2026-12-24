@@ -100,20 +100,22 @@ pub(crate) fn compute_alias_classes(
                     }
                 }
             }
-            Operation::Break(ref values) => {
+            Operation::Break { depth, ref values } => {
                 if let Some(Region::Loop { break_values, .. }) = regions
                     .iter_mut()
                     .rev()
-                    .find(|r| matches!(r, Region::Loop { .. }))
+                    .filter(|r| matches!(r, Region::Loop { .. }))
+                    .nth(depth)
                 {
                     break_values.push(values.clone());
                 }
             }
-            Operation::Continue(ref values) => {
+            Operation::Continue { depth, ref values } => {
                 if let Some(Region::Loop { header, arity, .. }) = regions
                     .iter()
                     .rev()
-                    .find(|r| matches!(r, Region::Loop { .. }))
+                    .filter(|r| matches!(r, Region::Loop { .. }))
+                    .nth(depth)
                 {
                     union_slice(&mut parent, forwarded, *header, values, *arity);
                 }

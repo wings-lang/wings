@@ -21,6 +21,7 @@ impl Lowerer<'_> {
         self.walk_list(
             input,
             item,
+            None,
             vec![count.clone(), queue.clone()],
             |lower, value| {
                 let size = lower.bindings[&count];
@@ -66,6 +67,7 @@ impl Lowerer<'_> {
         let ordered = self.reverse_list(self.bindings[&queue], list)?;
         self.bindings.insert(queue.clone(), ordered);
         self.lower_loop_with(
+            None,
             &[count.clone(), queue.clone()],
             |lower| {
                 lower.push(
@@ -81,6 +83,7 @@ impl Lowerer<'_> {
                 lower.walk_list(
                     current,
                     list,
+                    None,
                     vec![pending.clone(), queue.clone()],
                     |lower, right| {
                         let left = lower.bindings[&pending];
@@ -153,6 +156,7 @@ impl Lowerer<'_> {
         self.bindings.insert(right.clone(), second);
         self.bindings.insert(output.clone(), empty);
         self.lower_loop_with(
+            None,
             &[left.clone(), right.clone(), output.clone()],
             |lower| {
                 let done = lower.push(

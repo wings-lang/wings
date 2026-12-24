@@ -102,7 +102,9 @@ impl Checker {
                 let _ = self.walk_effect_block(else_branch, Flow::normal(any_else_eff));
                 cur
             }
-            Statement::While { condition, body } => {
+            Statement::While {
+                condition, body, ..
+            } => {
                 let after_cond = self.walk_effect_expr(condition, flow);
                 if after_cond.diverged {
                     return after_cond;
@@ -372,7 +374,7 @@ impl Checker {
                 }
                 Flow::diverged()
             }
-            ExprKind::Break | ExprKind::Continue => Flow::diverged(),
+            ExprKind::Break(_) | ExprKind::Continue(_) => Flow::diverged(),
             ExprKind::Propagate(inner)
             | ExprKind::Negate(inner)
             | ExprKind::Not(inner)

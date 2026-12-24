@@ -47,7 +47,9 @@ pub(super) fn collect_assigned_block(
                 }
             }
             Statement::Expr(expr) => collect_assigned_expr(expr, &local_shadow, out),
-            Statement::While { condition, body } => {
+            Statement::While {
+                condition, body, ..
+            } => {
                 collect_assigned_expr(condition, &local_shadow, out);
                 collect_assigned_block(body, &mut local_shadow, out);
             }

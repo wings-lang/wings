@@ -41,7 +41,7 @@ impl Lowerer<'_> {
             };
             let key = self.fresh_temp("acc");
             self.bindings.insert(key.clone(), seed);
-            self.walk_map(input, vec![key.clone()], |lower, cursor| {
+            self.walk_map(input, None, vec![key.clone()], |lower, cursor| {
                 let value = lower.push(types.1, Operation::MapValAt(input, cursor))?;
                 let previous = lower.bindings[&key];
                 let updated = if values {
@@ -127,7 +127,7 @@ impl Lowerer<'_> {
         };
         let key = self.fresh_temp("match");
         self.bindings.insert(key.clone(), initial);
-        self.walk_list(input, item, vec![key.clone()], |lower, value| {
+        self.walk_list(input, item, None, vec![key.clone()], |lower, value| {
             let predicate = lower.callback(closure, &[value])?;
             let stop = if all {
                 lower.push(
@@ -147,7 +147,7 @@ impl Lowerer<'_> {
                         predicate
                     };
                     lower.bindings.insert(key.clone(), matched);
-                    lower.break_loop()
+                    lower.break_loop(None)
                 },
                 |lower| lower.push(ValueType::Unit, Operation::Constant(0)),
             )?;
@@ -240,7 +240,7 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         let key = self.fresh_temp("acc");
         self.bindings.insert(key.clone(), seed);
-        self.walk_list(list, element, vec![key.clone()], |lower, value| {
+        self.walk_list(list, element, None, vec![key.clone()], |lower, value| {
             let next = step(lower, lower.bindings[&key], value)?;
             lower.bindings.insert(key.clone(), next);
             Ok(())
