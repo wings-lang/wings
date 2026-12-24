@@ -285,6 +285,9 @@ fn restore_from_parts(
         free_hint,
         hibernate_needed: (flags & FLAG_HIBERNATE_NEEDED) != 0,
         wrap_generations: true,
+        shrink_deferrals: 0,
+        shrink_backoff: RecordHeap::ACTIVE_SHRINK_BASE_DEFERRALS,
+        shrink_flags: 0,
     };
     let roots = ShadowRoots::prepaid_state_root(&heap);
     Ok((heap, roots, committed, empty_list))

@@ -1,6 +1,11 @@
 use super::*;
 
 impl RecordHeap {
+    pub(super) const ACTIVE_SHRINK_BASE_DEFERRALS: u8 = 2;
+    const ACTIVE_SHRINK_MAX_DEFERRALS: u8 = 64;
+    const SHRINK_PENDING_GROW: u8 = 1;
+    const SHRINK_PRESSURE: u8 = 2;
+
     pub fn grow(&mut self) -> Result<usize, String> {
         let old_cap = self.slots.len();
         if old_cap >= usize::from(self.max_capacity) {
@@ -16,10 +21,18 @@ impl RecordHeap {
         let old_bytes = Self::table_bytes(old_cap, self.schemas.owned_len());
         let new_bytes = Self::table_bytes(new_cap, self.schemas.owned_len());
         let delta_bytes = new_bytes.saturating_sub(old_bytes) as u64;
-        let delta_charge = self.account.reserve(Resources {
+        let delta_charge = match self.account.reserve(Resources {
             bytes: delta_bytes,
             ..Resources::default()
-        })?;
+        }) {
+            Ok(charge) => charge,
+            Err(err) => {
+                // Remember quota pressure so the allocation retry's collection
+                // can reclaim table bytes immediately instead of deferring.
+                self.shrink_flags |= Self::SHRINK_PRESSURE;
+                return Err(err);
+            }
+        };
 
         let mut new_slots = Vec::new();
         new_slots
@@ -65,6 +78,15 @@ impl RecordHeap {
             u32::try_from(delta_charge.into_raw_bytes()).expect("record heap table delta fits");
         self.free_hint = self.free_hint.min(old_cap as u16);
         self.hibernate_needed = true;
+        if self.shrink_flags & Self::SHRINK_PENDING_GROW != 0 {
+            self.shrink_backoff = self
+                .shrink_backoff
+                .saturating_mul(2)
+                .min(Self::ACTIVE_SHRINK_MAX_DEFERRALS);
+            self.shrink_flags &= !Self::SHRINK_PENDING_GROW;
+        }
+        self.shrink_flags &= !Self::SHRINK_PRESSURE;
+        self.shrink_deferrals = self.shrink_backoff;
         Ok(new_cap)
     }
 
@@ -74,6 +96,41 @@ impl RecordHeap {
 
     pub(crate) fn shrink_idle(&mut self) -> Result<bool, String> {
         self.shrink_unused_tail(true)
+    }
+
+    /// Active-phase shrink policy: defer after growth, back off when a shrink
+    /// is followed by a grow, and let quota pressure or idle hibernation bypass
+    /// the lag so memory can still be reclaimed promptly.
+    pub(crate) fn shrink_after_active_gc(&mut self) -> Result<bool, String> {
+        let pressure = self.shrink_flags & Self::SHRINK_PRESSURE != 0;
+        if self.should_defer_small_hibernation() && !pressure {
+            return Ok(false);
+        }
+        if pressure {
+            let shrunk = self.shrink_unused_tail(false)?;
+            if shrunk {
+                self.shrink_flags &= !(Self::SHRINK_PRESSURE | Self::SHRINK_PENDING_GROW);
+                self.shrink_deferrals = self.shrink_backoff;
+            }
+            return Ok(shrunk);
+        }
+        if usize::from(self.allocated) > self.slots.len() / 2 {
+            return Ok(false);
+        }
+        if self.shrink_deferrals > 0 {
+            self.shrink_deferrals -= 1;
+            return Ok(false);
+        }
+        let shrunk = self.shrink_unused_tail(false)?;
+        if shrunk {
+            if self.shrink_flags & Self::SHRINK_PENDING_GROW != 0 {
+                self.shrink_backoff =
+                    (self.shrink_backoff / 2).max(Self::ACTIVE_SHRINK_BASE_DEFERRALS);
+            }
+            self.shrink_flags |= Self::SHRINK_PENDING_GROW;
+            self.shrink_deferrals = self.shrink_backoff;
+        }
+        Ok(shrunk)
     }
 
     pub(super) fn shrink_unused_tail(&mut self, idle: bool) -> Result<bool, String> {

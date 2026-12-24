@@ -267,6 +267,9 @@ pub struct RecordHeap {
     free_hint: u16,
     hibernate_needed: bool,
     wrap_generations: bool,
+    shrink_deferrals: u8,
+    shrink_backoff: u8,
+    shrink_flags: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<RecordHeap>() <= 184);
@@ -472,6 +475,9 @@ impl RecordHeap {
             free_hint: 0,
             hibernate_needed: false,
             wrap_generations: false,
+            shrink_deferrals: 0,
+            shrink_backoff: Self::ACTIVE_SHRINK_BASE_DEFERRALS,
+            shrink_flags: 0,
         })
     }
 
@@ -555,6 +561,9 @@ impl RecordHeap {
             free_hint: 0,
             hibernate_needed: false,
             wrap_generations: true,
+            shrink_deferrals: 0,
+            shrink_backoff: Self::ACTIVE_SHRINK_BASE_DEFERRALS,
+            shrink_flags: 0,
         })
     }
 
