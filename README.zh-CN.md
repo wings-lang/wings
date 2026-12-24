@@ -21,7 +21,7 @@
 
 - **Actor 与模块**：`actor`、参数化 `spawn`、多个 `state` 绑定、声明式 `supervisor`（`one_for_one` / `one_for_all` / `rest_for_one`）；顶层 `const` / `type` / `fn` / `pub fn`，跨文件 `pub` / `import`、`as` 别名与 `pub import` 转导出。
 - **基础类型**：`int`（含 `& | ^ << >>` 位运算）、`float`、`bool`、`()`、`str`、`bytes`（`.slice`、`+`）、`pid<Actor>`。
-- **复合类型**：不可变 `struct`、代数枚举 `enum`、泛型不可变列表 `[T]`、持久化 `map<K, V>`（列表与 map 均可跨 Actor 消息和回复传递）、规范化不透明 `json` 文档。
+- **复合类型**：不可变 `struct`、代数枚举 `enum`、泛型不可变列表 `[T]`、持久化 `map<K, V>`、规范化不透明 `json` 文档。列表与 Map 可跨 Actor 传递，但不能包含 [Actor 本地请求句柄](docs/zh/actors/cancellation.md)。
 - **表达式与控制流**：`let` / `var`、`if / else`、穷尽嵌套 `match`（递归列表、或模式、守卫）、`let ... else`、`while` / `for`、`return` / `break` / `continue`。
 - **可空与错误处理**：`T?` / `req?`、`== null`、`if let`、`??`、`Result<T, E>`、`Reply<T>`、`ExitReason`、`fail`、`?`。
 - **函数与数据**：跨模块泛型、字段约束、局部闭包（含捕获型函数值）与集合回调、分页整数、元组与记录解构、字节帧构造与匹配、类型化 JSON 字段、原始字符串与 `?.`、内联回复处理。
@@ -63,7 +63,7 @@
 ### 配对基准与当前边界
 
 - 手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。
-- CI 数据、测量口径和裸金属验收要求见[评测与验收](docs/zh/benchmarks/method.md)。
+- 本机与共享 CI 的长窗口对照方法见[评测方法](docs/zh/benchmarks/method.md)。独占裸金属长稳验收尚未完成。
 - Rust 分配器之外的系统装载器元数据按进程计量，详见[已知限制](docs/zh/contributing/limitations.md)。
 
 可信包可用 Wings 声明[原生函数与外部进程端口](docs/zh/applications/hostcall.md)。每个 Actor 的每个别名独占一个子进程，部署时通过 `--native` 或 `--port` 显式授权。

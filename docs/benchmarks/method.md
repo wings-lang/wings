@@ -28,10 +28,25 @@ Each case defaults to 3 alternating pairs with a 3s warmup and 5s sample. The tw
 
 [Linux results](linux.md) · [macOS results](macos.md) · [Actor density](memory.md)
 
+## Longer runs and sign-off
+
+The four paired workloads use a 30s warmup and a 60s sample per runtime, alternating Wings and BEAM over five pairs. Choose the environment according to the question:
+
+| Environment | How to run | What the result tells you |
+|---|---|---|
+| Local Linux or macOS | From the repository root, run `python3 scripts/run_soak.py --output target/soak-local` with a new output directory. | Check for regressions on the same machine. Record background load and power settings. |
+| Shared Linux runner | In `benchmark.yml`, set `platform=linux`, `warmup_seconds=30`, `sample_seconds=60`, `repetitions=5` and `cpu_quota_us=20000`. | Compare under the same CPU budget. The quota does not reserve physical cores or establish [worker scaling](profiling.md). |
+| Dedicated physical host | Run the local command on an isolated host or select its self-hosted runner label in `soak.yml`. Set `cpu_quota_us` for Linux. | Use only dedicated runs for bare-metal sign-off. The default `ubuntu-24.04` runner in `soak.yml` is shared. |
+
+`run_soak.py` builds release binaries and artifacts, runs the four comparisons, then runs failure and recovery tests and lock diagnostics. The comparisons always require Erlang/OTP. `--compare-beam` adds BEAM to the failure and recovery tests and requires OTP 29. The Linux workflow sets the `cgroup v2` quota; `--cpu-quota-us` on the local driver only checks an existing quota.
+
+**Read the reports before declaring a pass.** The driver lists reports in `summary.json` but does not enforce the paired gates. Check `mvp_dual_gate_passed` in each of the four performance `report.json` files. Unlike `soak.yml`, `benchmark.yml` checks these gates for ordinary paired runs. Lock diagnostics do not count as performance evidence.
+
+**TODO:** Include the host type and separate results for execution, correctness and paired performance in the soak summary. Identify skipped or missing cases so a partial run cannot count as a full pass.
+
 ## Measurement boundaries
 
 - Wings is still in `0.0.x` pre-release evolution; current benchmark numbers reflect the four micro-workloads above under bounded 3–5s windows (`WINGS_BENCH_WINDOW`) rather than a final release sign-off.
 - Under the Linux hard quota, `hot-queue` millisecond maxima are largely CPU-quota throttling. In a 10 s warmup + 30 s sample run (5 repetitions), Wings was throttled in 28 to 47 of about 4,140 cgroup periods (BEAM: 1 to 3) and its maxima were 1.3 to 2.8 ms against BEAM's 0.4 to 1.4 ms. With the cgroup's throttle counters read every 10 ms (`cpu_throttle` and `slowest_vs_throttle` in the report), 42 of the 50 slowest Wings replies (84%) fell in a 10 ms interval with throttling, against 1.4% of ordinary replies (every 50th; 415 of 30,000). Execution slices (maxima 1.4 to 28 µs) and GC pauses (zero) are ruled out. The cgroup also holds the load generator and the measuring Python process, and a reading interval says the quota was exhausted somewhere in it, not which thread stopped, so this does not show the runtime itself was throttled; it shows the slow replies coincide with the quota being hit. The `sparse-256` and `mixed-4k` maxima (150 to 390 µs) do not: 2% and 0% of their slowest replies fall in a throttled interval, and what causes them is not known. Wings runs more threads than BEAM inside the same 2 vCPU quota in `hot-queue`; that is a plausible reason for the difference in throttling, not a measured one.
-- Manual benchmark CI uses bounded 3–5s windows (`WINGS_BENCH_WINDOW`) on shared cloud VMs; shared virtualized `macos-15` runners (3 vCPUs) can experience hypervisor scheduling jitter that induces millisecond-scale tail spikes in both Wings and BEAM, so dedicated bare-metal 30s warmup + 60s sample × 5-pair runs remain the authoritative sign-off. Routine `ci.yml` runs incremental correctness checks only, and `.github/workflows/benchmark.yml` is manual-only.
-- `scripts/run_soak.py` automates the dedicated 30s warmup + 60s sample × 5-pair suite: it builds release binaries and artifacts, then runs the open-loop cases, fairness, failure/recovery soaks, and lock diagnostics. `.github/workflows/soak.yml` is its manual workflow entry; use a self-hosted bare-metal runner label for authoritative sign-off. The workflow applies the Linux `cgroup v2` quota when `cpu_quota_us` is set.
+- Shared virtualized `macos-15` runners (3 vCPUs) can show millisecond-scale tail spikes in both runtimes due to host scheduling jitter. Both benchmark workflows are manual; routine `ci.yml` runs incremental correctness checks only.
 - `WingsAllocator` and `native_memory_ledger` report exact Rust heap requested/usable/fragmentation bytes alongside OS PSS/physical footprint, while OS dynamic-loader (`dyld`/`ld.so`) internal metadata outside the Rust allocator is observed at whole-process granularity.

@@ -45,7 +45,9 @@ order: 5
 
 ### 多 worker 扩展性诊断
 
-8 个 worker 的回落不是调度器互斥锁瓶颈。worker 运行队列把 Actor 保留在紧凑的低编号 worker 前缀，只有活跃前缀出现较深队列时才唤醒溢出 worker；超过 4 个 worker 时的窃取阈值也较高。在 256 个 Actor 下，4–7 号 worker 主要靠窃取进入，而 4 个生产线程会与更多并发邮箱消费者争用缓存行，并与 worker 竞争 6 个性能核。同样的工作量下，上面的 `--observe-locks` worker CPU 合计在 8 个 worker 时增加约三分之一，邮箱队尾争用从 0 增至 17 次。本机交替 A/B 探针中，把 home 分散到全部 8 个 worker、降低窃取阈值或让溢出 worker 自旋都会降低吞吐。仅调整阈值无法解决线程拓扑与生产者/消费者缓存行争用；拓扑感知的 worker 策略或生产者/消费者缓存行分离需要先在独占核心上测量，再决定是否修改默认值。
+现有数据未显示调度器互斥锁是瓶颈。调度器优先使用低编号 worker，队列较深时才唤醒其余 worker，超过 4 个 worker 时也会提高窃取阈值。256 个 Actor 下，4–7 号 worker 主要靠窃取获得工作。本机交替 A/B 测试中，把 home 分散到全部 8 个 worker、降低窃取阈值或让溢出 worker 自旋都会降低吞吐。现有结果尚不能区分争用 6 个性能核与生产者、消费者争用缓存行各自的影响。
+
+**TODO：在独占核心上复测。** 固定 4 个生产线程和 512,000 条消息，分别测试 1、2、4、8 个 worker，核心足够时再测 16 个。记录线程与核心的对应关系、完成吞吐和心跳 p99，另开观测轮次采集 worker CPU 与邮箱争用。若回落重现，再分别对照按核心拓扑分配 worker 和分离生产者、消费者缓存行的效果，然后决定是否修改默认值。
 
 ```bash
 cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed

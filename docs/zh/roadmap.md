@@ -39,6 +39,12 @@ order: 6
 
 暂不纳入 MVP：热代码升级、透明冬眠压缩、跨节点分布式集群、不可信第三方原生插件沙箱、完整 IDE 重构功能。
 
+## 后续验证顺序
+
+1. **TODO：应用持续负载。** 限制 [Rooms](examples/rooms.md) 压测客户端的内存用量，支持 [Agent](examples/agent.md) 会话轮换。在不重启进程的情况下检查[多轮排空后的内存](benchmarks/memory.md)。
+2. **TODO：长窗口对照。** 在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)，分别报告正确性和性能。这两项验证不需要独占主机。
+3. **TODO：独占硬件验收。** 有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)，再决定是否调整调度器。单独记录物理机上预热 30 秒、采样 60 秒、交替运行 5 对的结果，不与共享环境数据混用。
+
 ## 主要风险与应对
 
 1. **云端抖动与长稳验证**：共享 `macos-15` 环境存在宿主机调度抖动。短时 CI 结果不能替代独占裸机上预热 30 秒、采样 60 秒、交替重复 5 对的[长稳验收](benchmarks/method.md)。
@@ -53,7 +59,6 @@ Rust 测试已覆盖优化前后的 GC 根、三级配额记账，以及任务�
 ## 其他工程里程碑
 
 - **M1–M2**：已支持模块、函数、枚举、模式匹配、循环、监督树和持久化集合。语言还支持[元组与记录解构](language/records.md)、[字节帧](language/collections.md)、原始字符串、JSON 字面量和可空访问。
-- 跨模块泛型函数和枚举支持显式类型参数与 `protocol` 字段约束，见[函数](language/functions.md)。
-- **TODO**：记录独占裸金属主机 30s/60s 长稳结果。`scripts/run_soak.py` 与 `.github/workflows/soak.yml` 已提供自动化入口，自托管裸金属实测仍待补。
+- 当前语言边界见[已知限制](contributing/limitations.md)。[函数](language/functions.md)与[集合](language/collections.md)分别列出已支持的用法和尚未排期的设计问题。
 - **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-runtime serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 112 B、按需分配队列控制结构、`ActorExecState` owner 改 `u8`、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与由每 worker 1,024 项热表支撑的[空闲分块回收](internals/mailboxes.md)；通过每线程缓存与有上限全局池实现的[信封载荷有界回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开运行时级互斥锁；模块级初始堆模板与休眠驻留（创建时每个有堆 Actor `263 B`，清空排空后 `552 B`）；以及配对的 `million-idle` BEAM 基准。
 - **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新、Linux AArch64 支持与外部插件子进程池。

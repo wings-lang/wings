@@ -62,7 +62,9 @@ Even IDs use registry 0, odd IDs registry 1. Each registry holds at most 128 roo
 
 Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, and idle cleanup on temporary loopback ports. Only the test copy uses a shorter idle window.
 
-For a longer mixed membership workload against a reference model, run `python3 scripts/soak_rooms.py --seconds 10 --output target/rooms-soak.json`. The soak also injects an entry-actor crash, kills and restarts the runtime process, and verifies idle-room expiry under concurrent activity.
+Run `python3 scripts/soak_rooms.py --seconds 10 --output target/rooms-soak.json` to check mixed membership operations against a reference model. The script also tests an entry-actor crash, an abrupt runtime restart and idle-room expiry under concurrent activity.
+
+**TODO: Bound the load generator's memory.** The client retains every latency and metrics sample. Use a fixed-size histogram and periodic summaries before [multi-hour runs](../benchmarks/memory.md). Measure client memory separately from runtime memory.
 
 ## Compare HTTP paths
 

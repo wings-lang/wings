@@ -85,3 +85,11 @@ fn compute(delta: int, value: int) -> int {
 ```
 
 Pass a function value to a function parameter, bind and alias it locally, select between values with `if` or `match`, or capture it in another local closure. Captured values are snapshotted when the closure is bound, just like direct calls. Calls through a function value use the same step and stack accounting as direct calls. A closure cannot capture a function value of its own signature; pass it as a function parameter instead. Function values cannot be returned, stored in actor state, structs, enums, lists, maps, optional values or messages, and function types cannot be nested inside another function type. Function type syntax is valid on function parameters and local bindings in concrete functions.
+
+## Open design questions
+
+**TODO: Evaluate these cases before extending the language. No release is scheduled.**
+
+- Returning a closure or storing it in actor state would extend the lifetime of its captures. Specify how to trace and charge that memory within one actor before allowing either use.
+- For `protocol` method constraints, identify a generic operation that field constraints and an explicit function parameter cannot express. Method constraints need not imply dynamic dispatch.
+- For `?` across different error types, compare an explicit conversion with the existing `match` form. Propagating `Err` must remain a normal return, not a handler failure.

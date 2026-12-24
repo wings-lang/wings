@@ -39,6 +39,12 @@ Slices 1–6 cover compiler and runtime functionality. Slice 7 covers performanc
 
 Deferred beyond MVP: hot code swapping, transparent hibernation compaction, multi-node distributed clustering, untrusted native plugin sandboxes, and full IDE refactoring suites.
 
+## Verification priorities
+
+1. **TODO: Sustained application workloads.** Bound the [Rooms](examples/rooms.md) load generator's memory and rotate [Agent](examples/agent.md) sessions. Check [memory after repeated drains](benchmarks/memory.md) without restarting the process.
+2. **TODO: Long-window comparisons.** Run the [paired suite](benchmarks/method.md) locally and on quota-limited Linux CI. Report correctness and performance separately. These checks do not require a dedicated host.
+3. **TODO: Dedicated hardware.** When isolated cores are available, repeat the [worker scaling experiment](benchmarks/profiling.md) before tuning the scheduler. Record the 30s/60s, five-pair bare-metal results separately from shared-runner results.
+
 ## Key Risks & Mitigations
 
 1. **Cloud jitter and soak coverage**: Shared `macos-15` runners exhibit host scheduling jitter. Short CI samples do not replace [dedicated bare-metal runs](benchmarks/method.md) with a 30s warmup and a 60s sample across 5 alternating pairs.
@@ -53,7 +59,6 @@ Rust tests cover GC roots before and after optimization, three-level quota accou
 ## Other Engineering Milestones
 
 - **M1–M2**: Modules, functions, enums, patterns, loops, supervision and persistent collections are available. The language also supports [tuples and record destructuring](language/records.md), [byte frames](language/collections.md), raw strings, JSON literals and optional access.
-- Cross-module generic functions and enums support explicit type arguments and structural `protocol` field constraints. See [functions](language/functions.md).
-- **TODO**: Record dedicated 30s/60s bare-metal soak results. `scripts/run_soak.py` and `.github/workflows/soak.yml` provide the automated entry; a self-hosted bare-metal run remains pending.
+- [Known limits](contributing/limitations.md) lists current language boundaries. The [functions](language/functions.md) and [collections](language/collections.md) guides distinguish supported behavior from unscheduled design questions.
 - **M3**: Million-actor scale. Done: 21-bit actor capability slots (up to `2,097,152` actors per scheduler) with lazily segmented `Slot` / `FastSlot` / `SlotPool` tables (`--actors` exposed in `wings-runtime serve`), and `1,000,000` idle actors measured locally; per-actor control blocks slimmed (`FastSlot` packed to 16 B, `SharedMailboxInner` to 112 B with on-demand queue controls, `ActorExecState` owner/`u8`, 64 B `AccountNode`, heap-free actors skipping `AotHeap`, managed heaps starting at `min(capacity, 2)` slots with incremental `ShadowRoots`/`incoming` charging and idle refund); reclaimable chunked-list MPSC mailboxes with a single recyclable `spare_chunk` and [idle chunk reclamation](internals/mailboxes.md) backed by a 1,024-entry per-worker warm table; bounded [envelope payload recycling](internals/mailboxes.md) through per-thread caches and capped global pools; explicit `ActorSpawnPolicy` (`SchedulerHandle::set_actor_policy`) and bounded child defaults for language `spawn`; `max_timers`/`max_monitors` scheduler configuration; O(1) request shard counts with deadline-indexed expiry and exact early-removal; gate-free two-step spawn/drop admission; module-level initial heap templates with hibernation parking (`263 B` per created heap-bearing actor and `552 B` after clear and drain); and a paired `million-idle` BEAM benchmark.
 - **M5+**: Independently evaluate idle-boundary static code reload, Linux AArch64 support, and isolated out-of-process extension pools.
