@@ -34,6 +34,52 @@ fn arguments_bind_once_to_concrete_function_parameters() {
 }
 
 #[test]
+fn generic_functions_bind_named_arguments_to_parameters() {
+    let declaration = "fn pick<T>(value: T, fallback: T) -> T => value";
+    for call in [
+        "pick(value: 1, fallback: 2)",
+        "pick(fallback: 2, value: 1)",
+        "pick::<int>(value: 1, fallback: 2)",
+        "pick::<int>(fallback: 2, value: 1)",
+    ] {
+        let source = format!("{declaration}\nfn test_call() -> int => {call}");
+        assert!(analyze(&source).diagnostics.is_empty(), "{source}");
+    }
+    for call in [
+        "pick(value: 1, fallback: true)",
+        "pick(value: 1)",
+        "pick(value: 1, other: 2)",
+        "pick(value: 1, value: 2)",
+        "pick(value: 1, 2)",
+    ] {
+        let source = format!("{declaration}\nfn test_call() -> int => {call}");
+        assert!(!analyze(&source).diagnostics.is_empty(), "{source}");
+    }
+    let shared = analyze(&format!(
+        "{declaration}\nfn test_call() -> int => pick(value: 1, fallback: 2) + pick(fallback: 3, value: 4)"
+    ));
+    assert!(shared.diagnostics.is_empty(), "{:?}", shared.diagnostics);
+    assert_eq!(
+        shared
+            .parsed
+            .program
+            .functions
+            .iter()
+            .filter(|item| item.name.text.starts_with("pick$g"))
+            .count(),
+        1
+    );
+    let distinct = "fn first<T, U>(left: T, right: U) -> T => left";
+    for call in [
+        "first(right: true, left: 1)",
+        "first::<int, bool>(right: true, left: 1)",
+    ] {
+        let source = format!("{distinct}\nfn test_call() -> int => {call}");
+        assert!(analyze(&source).diagnostics.is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn trailing_reply_patterns_are_exhaustive_and_use_the_target_signature() {
     let source = r#"
 actor Worker { pub on compute -> int => 42 }
