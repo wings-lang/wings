@@ -1,5 +1,5 @@
 use super::*;
-use wings_abi::ValueType::{Bool, BytesRef, Int, RecordRef, Unit};
+use wings_abi::ValueType::{Bool, BytesRef, Float, Int, RecordRef, StringRef, Unit};
 use wings_ir::Operator;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
@@ -366,4 +366,158 @@ fn literal_reads_fold_exact_ranges_and_leave_faults_to_the_runtime() {
             .iter()
             .all(|inst| !matches!(inst.operation, Operation::Constant(_)))
     );
+}
+
+#[test]
+fn evaluates_constant_calls_returning_floats_strings_bytes_and_branches() {
+    let add = Procedure {
+        name: "add".into(),
+        parameters: vec![("a".into(), Float), ("b".into(), Float)],
+        result: Float,
+        function: Function {
+            instructions: vec![
+                inst(Float, Operation::Argument(0)),
+                inst(Float, Operation::Argument(1)),
+                inst(Float, Operation::Binary(Operator::Add, 0, 1)),
+            ],
+            state: 2,
+            reply: 2,
+        },
+    };
+    let greet = Procedure {
+        name: "greet".into(),
+        parameters: vec![("name".into(), StringRef)],
+        result: StringRef,
+        function: Function {
+            instructions: vec![
+                inst(StringRef, Operation::Argument(0)),
+                inst(StringRef, Operation::StringLiteral("!".into())),
+                inst(StringRef, Operation::ConcatStrings(0, 1)),
+            ],
+            state: 2,
+            reply: 2,
+        },
+    };
+    let hex = Procedure {
+        name: "hex".into(),
+        parameters: vec![("input".into(), BytesRef)],
+        result: StringRef,
+        function: Function {
+            instructions: vec![
+                inst(BytesRef, Operation::Argument(0)),
+                inst(
+                    StringRef,
+                    Operation::Stdlib {
+                        function: wings_stdlib::Runtime::Hex,
+                        arguments: vec![0],
+                    },
+                ),
+            ],
+            state: 1,
+            reply: 1,
+        },
+    };
+    let choose = Procedure {
+        name: "choose".into(),
+        parameters: vec![("flag".into(), Bool)],
+        result: StringRef,
+        function: Function {
+            instructions: vec![
+                inst(Bool, Operation::Argument(0)),
+                inst(Unit, Operation::If(0)),
+                inst(StringRef, Operation::StringLiteral("yes".into())),
+                inst(Unit, Operation::Else(vec![2])),
+                inst(StringRef, Operation::StringLiteral("no".into())),
+                inst(StringRef, Operation::EndIf(vec![4])),
+            ],
+            state: 5,
+            reply: 5,
+        },
+    };
+    let slice = Procedure {
+        name: "slice".into(),
+        parameters: vec![
+            ("text".into(), StringRef),
+            ("start".into(), Int),
+            ("length".into(), Int),
+        ],
+        result: StringRef,
+        function: Function {
+            instructions: vec![
+                inst(StringRef, Operation::Argument(0)),
+                inst(Int, Operation::Argument(1)),
+                inst(Int, Operation::Argument(2)),
+                inst(StringRef, Operation::StringSlice([0, 1, 2])),
+            ],
+            state: 3,
+            reply: 3,
+        },
+    };
+    let mut caller = Function {
+        instructions: vec![
+            inst(Float, Operation::Constant(1.5f64.to_bits() as i64)),
+            inst(Float, Operation::Constant(2.25f64.to_bits() as i64)),
+            inst(
+                Float,
+                Operation::Call {
+                    function: 0,
+                    arguments: vec![0, 1],
+                },
+            ),
+            inst(StringRef, Operation::StringLiteral("hi".into())),
+            inst(
+                StringRef,
+                Operation::Call {
+                    function: 1,
+                    arguments: vec![3],
+                },
+            ),
+            inst(BytesRef, Operation::BytesLiteral(vec![0x0f, 0xff])),
+            inst(
+                StringRef,
+                Operation::Call {
+                    function: 2,
+                    arguments: vec![5],
+                },
+            ),
+            inst(Bool, Operation::Constant(0)),
+            inst(
+                StringRef,
+                Operation::Call {
+                    function: 3,
+                    arguments: vec![7],
+                },
+            ),
+            inst(Int, Operation::Constant(0)),
+            inst(Int, Operation::Constant(10)),
+            inst(
+                StringRef,
+                Operation::Call {
+                    function: 4,
+                    arguments: vec![3, 9, 10],
+                },
+            ),
+        ],
+        state: 2,
+        reply: 2,
+    };
+    evaluate::fold_calls(&[add, greet, hex, choose, slice], &mut caller);
+    assert!(matches!(
+        caller.instructions[2].operation,
+        Operation::Constant(value) if value == 3.75f64.to_bits() as i64
+    ));
+    assert!(
+        matches!(&caller.instructions[4].operation, Operation::StringLiteral(text) if text == "hi!")
+    );
+    assert!(
+        matches!(&caller.instructions[6].operation, Operation::StringLiteral(text) if text == "0fff")
+    );
+    assert!(
+        matches!(&caller.instructions[8].operation, Operation::StringLiteral(text) if text == "no")
+    );
+    // Out-of-bounds slices keep the call so the runtime fault stays exact.
+    assert!(matches!(
+        caller.instructions[11].operation,
+        Operation::Call { .. }
+    ));
 }

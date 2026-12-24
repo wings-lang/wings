@@ -51,7 +51,7 @@ fn folds_safe_constants_and_preserves_overflow_and_div_by_zero_faults() {
 }
 
 #[test]
-fn float_bit_patterns_never_enter_integer_folding() {
+fn float_folding_uses_ieee_semantics_without_integer_bit_patterns() {
     let mut function = Function {
         instructions: vec![
             inst(
@@ -66,28 +66,49 @@ fn float_bit_patterns_never_enter_integer_folding() {
             inst(ValueType::Bool, Operation::Compare(Comparison::Equal, 2, 2)),
             inst(ValueType::Bool, Operation::Compare(Comparison::Less, 0, 1)),
             inst(ValueType::Float, Operation::Negate(0)),
+            inst(
+                ValueType::Float,
+                Operation::Constant(f64::NAN.to_bits() as i64),
+            ),
+            inst(ValueType::Bool, Operation::Compare(Comparison::Equal, 6, 6)),
+            inst(
+                ValueType::Bool,
+                Operation::Compare(Comparison::NotEqual, 6, 6),
+            ),
+            inst(ValueType::Float, Operation::Binary(Operator::Add, 0, 6)),
         ],
         state: 0,
         reply: 0,
     };
     fold_constants(&mut function);
-    // Integer folding over bit patterns would compute garbage or wrong
-    // IEEE semantics (NaN != NaN), so every float operation stays intact.
     assert!(matches!(
         function.instructions[2].operation,
-        Operation::Binary(Operator::Add, 0, 1)
+        Operation::Constant(value) if value == (0.1f64 + 0.2f64).to_bits() as i64
     ));
     assert!(matches!(
         function.instructions[3].operation,
-        Operation::Compare(Comparison::Equal, 2, 2)
+        Operation::Constant(1)
     ));
     assert!(matches!(
         function.instructions[4].operation,
-        Operation::Compare(Comparison::Less, 0, 1)
+        Operation::Constant(1)
     ));
     assert!(matches!(
         function.instructions[5].operation,
-        Operation::Negate(0)
+        Operation::Constant(value) if value == (-0.1f64).to_bits() as i64
+    ));
+    // NaN is never reflexive and produces NaN results that keep runtime payloads.
+    assert!(matches!(
+        function.instructions[7].operation,
+        Operation::Constant(0)
+    ));
+    assert!(matches!(
+        function.instructions[8].operation,
+        Operation::Constant(1)
+    ));
+    assert!(matches!(
+        function.instructions[9].operation,
+        Operation::Binary(Operator::Add, 0, 6)
     ));
 }
 

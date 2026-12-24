@@ -650,6 +650,7 @@ dependencies = [
  "wings-analysis",
  "wings-artifact",
  "wings-ir",
+ "wings-stdlib",
 ]
 
 [[package]]
