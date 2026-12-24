@@ -44,7 +44,7 @@ mod value_flow;
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
-pub use executable::{Listener, build_exe};
+pub use executable::{Listener, build_exe, driver_for, linked_drivers};
 use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;

@@ -73,3 +73,163 @@ fn interrupted_fetch_and_changed_manifest_preserve_original() {
             .contains_key("lib")
     );
 }
+
+#[test]
+fn dependency_capability_scan_covers_all_sources_and_package_labels() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join(MANIFEST),
+        serde_json::json!({
+            "name": "app",
+            "kind": "app",
+            "wings": env!("CARGO_PKG_VERSION"),
+            "entry": "main.wings",
+            "start": "Main",
+            "dependencies": {"lib": {"path": "lib"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("main.wings"), "actor Main { on run {} }").unwrap();
+    let lib = root.join("lib");
+    fs::create_dir_all(lib.join("src")).unwrap();
+    fs::write(
+        lib.join(MANIFEST),
+        serde_json::json!({
+            "name": "math",
+            "kind": "lib",
+            "wings": env!("CARGO_PKG_VERSION"),
+            "entry": "src/lib.wings"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        lib.join("src/lib.wings"),
+        r#"
+        actor Client {
+            state pending: req? = null
+            native math(m, math) { fn power(float, float) -> float = pow }
+            on read -> bytes => hostcall("clock.now_ms", b"", 1s)
+            on fire { pending = hostcall_async("io.tcp", b"", 1s, then: done) }
+            on reply done(id: req, res: Reply<bytes>) {}
+            on calc { native_async(math::power(2.0, 3.0), 1s, then: done) }
+        }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        lib.join("src/extra.wings"),
+        r#"
+        actor Extra {
+            state pending: req? = null
+            on fire { pending = hostcall_async("io.journal", b"", 1s, then: done) }
+            on reply done(id: req, res: Reply<bytes>) {}
+        }
+        "#,
+    )
+    .unwrap();
+    fs::create_dir_all(lib.join("vendor")).unwrap();
+    fs::write(
+        lib.join("vendor/ignored.wings"),
+        r#"actor Ignored { on read -> bytes => hostcall("should.not", b"", 1s) }"#,
+    )
+    .unwrap();
+    fs::create_dir_all(lib.join("nested")).unwrap();
+    fs::write(
+        lib.join("nested/wings.json"),
+        serde_json::json!({
+            "name": "nested",
+            "kind": "lib",
+            "wings": env!("CARGO_PKG_VERSION"),
+            "entry": "x.wings"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        lib.join("nested/x.wings"),
+        r#"actor Nested { on read -> bytes => hostcall("nested.cap", b"", 1s) }"#,
+    )
+    .unwrap();
+
+    let project = Project::load(&root.join(MANIFEST)).unwrap();
+    let packages = project.package_capabilities().unwrap();
+    let labels: Vec<_> = packages
+        .iter()
+        .map(|package| package.label.as_str())
+        .collect();
+    assert_eq!(labels, ["@lib", "app"]);
+    assert!(packages[1].capabilities.is_empty());
+    let capabilities = &packages[0].capabilities;
+    for expected in [
+        ("clock.now_ms", false),
+        ("io.tcp", true),
+        ("io.journal", true),
+        ("native.math", true),
+    ] {
+        assert!(
+            capabilities.contains(&(expected.0.to_string(), expected.1)),
+            "missing {expected:?}: {capabilities:?}"
+        );
+    }
+    assert!(
+        !capabilities
+            .iter()
+            .any(|(name, _)| name.contains("should") || name.contains("nested"))
+    );
+}
+
+fn package(label: &str, capabilities: &[(&str, bool)]) -> PackageCapabilities {
+    PackageCapabilities {
+        label: label.to_string(),
+        capabilities: capabilities
+            .iter()
+            .map(|(name, asynchronous)| (name.to_string(), *asynchronous))
+            .collect(),
+    }
+}
+
+#[test]
+fn capability_report_attributes_changes_to_packages_and_lists_current_requirements() {
+    let previous = vec![
+        package("app", &[("clock.now_ms", false)]),
+        package("@lib", &[("clock.now_ms", false), ("io.journal", true)]),
+        package("@old", &[("io.journal", true)]),
+    ];
+    let current = vec![
+        package("app", &[("clock.now_ms", false)]),
+        package("@lib", &[("clock.now_ms", false), ("io.tcp", true)]),
+        package("@http", &[("log.json", true)]),
+    ];
+    let lines = capability_report(Some(&previous), &current);
+    assert_eq!(
+        lines,
+        [
+            "+ requires async log.json from @http",
+            "+ requires async io.tcp from @lib",
+            "- requires async io.journal from @lib",
+            "- requires async io.journal from @old",
+        ]
+    );
+    let lines = capability_report(None, &current);
+    assert!(lines[0].contains("cannot compare capabilities"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "  requires sync clock.now_ms from app")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "  requires async io.tcp from @lib")
+    );
+    assert_eq!(
+        capability_report(None, &[package("app", &[])]),
+        [
+            "Previous version unavailable; cannot compare capabilities; current requirements:",
+            "  none"
+        ]
+    );
+}

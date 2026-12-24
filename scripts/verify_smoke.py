@@ -637,7 +637,9 @@ def verify_fault_call_stack(compiler, runtime, parent):
 
 def verify_standard(compiler, runtime, parent):
     examples = aot.ROOT / "examples"
-    aot.command([compiler, "check", examples / "standard"])
+    aot.command([compiler, "check", "--deny-warnings", examples / "standard"])
+    for source in sorted(examples.glob("*.wings")):
+        aot.command([compiler, "check", "--deny-warnings", source])
     private = parent / "private-template"
     aot.command([compiler, "init", private, "--lib"])
     library = private / "src/lib.wings"
@@ -648,7 +650,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     if "M012" not in aot.command([compiler, "check", private], expected=1).stderr:
         raise ValueError("private payload escaped through an exported template")
     library.write_text("pub " + library.read_text())
-    aot.command([compiler, "check", private])
+    aot.command([compiler, "check", "--deny-warnings", private])
 
     suite = examples / "stdlib-tests.wings"
     aot.command([compiler, "fmt", "--check", suite])
@@ -1003,6 +1005,31 @@ def verify_executable(compiler, parent):
         raise ValueError(f"standalone counter replies differ: {result.stdout}")
     if list(deployed.iterdir()) != [binary]:
         raise ValueError("standalone executable left files next to the binary")
+
+    journal_project = parent / "journal-trim"
+    aot.command([compiler, "init", journal_project])
+    manifest_path = journal_project / "wings.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("rpc", None)
+    manifest_path.write_text(json.dumps(manifest))
+    (journal_project / "src/main.wings").write_text('''actor Unused {
+  state pending: req? = null
+  on start { pending = hostcall_async("io.journal", b"", 1s, then: done) }
+  on reply done(id: req, res: Reply<bytes>) {}
+}
+actor Main {
+  pub on ping -> int => 1
+}
+''')
+    journal_binary = parent / "journal-trim-exe"
+    explained = aot.command([compiler, "build-exe", "--explain", journal_project, "-o", journal_binary])
+    for expected in ("entry: Main", "actor Unused", "reason: not reachable",
+                     "capabilities: async io.journal", "linked drivers: none"):
+        if expected not in explained.stdout:
+            raise ValueError(f"missing build explanation {expected!r}: {explained.stdout}")
+    journal_error = aot.command([journal_binary, "--journal-dir", parent], expected=1)
+    if "io.journal not linked" not in journal_error.stderr:
+        raise ValueError(f"trimmed journal driver was linked: {journal_error.stderr}")
 
     server = parent / "probe-server"
     aot.command([compiler, "build-exe", verify_http.PROBE, "--listen", "http", "-o", server])

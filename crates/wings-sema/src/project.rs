@@ -1,4 +1,5 @@
 pub mod archive;
+mod capabilities;
 mod manifest;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -7,6 +8,7 @@ use std::sync::Arc;
 
 use crate::module_support::resolve_import_path;
 pub use crate::module_support::{normalize_path, read_source_bounded};
+pub use capabilities::PackageCapabilities;
 pub use manifest::{Dependency, MANIFEST, Manifest, PackageKind};
 
 const MAX_PACKAGES: usize = 128;
@@ -30,7 +32,7 @@ pub enum Target {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Package {
-    requires: Vec<String>,
+    name: String,
     archive: Option<Arc<archive::Archive>>,
     entry: PathBuf,
     exports: BTreeMap<String, PathBuf>,
@@ -146,10 +148,63 @@ impl Project {
         })
     }
 
-    pub fn requirements(&self) -> impl Iterator<Item = &str> {
-        self.packages
-            .values()
-            .flat_map(|package| package.requires.iter().map(String::as_str))
+    /// Scans every `.wings` source in each resolved package for host capability
+    /// calls (`hostcall`, `hostcall_async`, `native_async`). Used for dependency
+    /// review because this is independent of application reachability pruning.
+    pub fn package_capabilities(&self) -> Result<Vec<PackageCapabilities>, String> {
+        let labels = self.package_labels();
+        let mut packages = Vec::with_capacity(self.packages.len());
+        for (root, package) in &self.packages {
+            let label = labels
+                .get(root)
+                .cloned()
+                .unwrap_or_else(|| package.name.clone());
+            let capabilities = capabilities::scan_package(package, root)
+                .map_err(|err| format!("{label}: {err}"))?;
+            packages.push(PackageCapabilities {
+                label,
+                capabilities,
+            });
+        }
+        packages.sort_by(|left, right| left.label.cmp(&right.label));
+        Ok(packages)
+    }
+
+    fn package_labels(&self) -> BTreeMap<PathBuf, String> {
+        let Some(entry) = self.entry.as_deref() else {
+            return BTreeMap::new();
+        };
+        let by_entry: BTreeMap<_, _> = self
+            .packages
+            .iter()
+            .map(|(root, package)| (package.entry.as_path(), (root.as_path(), package)))
+            .collect();
+        let mut queue = VecDeque::from([(entry, Vec::<String>::new())]);
+        let mut labels = BTreeMap::new();
+        while let Some((entry, aliases)) = queue.pop_front() {
+            let Some(&(root, package)) = by_entry.get(entry) else {
+                continue;
+            };
+            if labels.contains_key(root) {
+                continue;
+            }
+            let label = if aliases.is_empty() {
+                package.name.clone()
+            } else {
+                aliases
+                    .iter()
+                    .map(|alias| format!("@{alias}"))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
+            labels.insert(root.to_path_buf(), label);
+            for (alias, child) in &package.dependencies {
+                let mut path = aliases.clone();
+                path.push(alias.clone());
+                queue.push_back((child.as_path(), path));
+            }
+        }
+        labels
     }
 
     pub fn hashes(&self) -> impl Iterator<Item = &str> {
@@ -164,11 +219,6 @@ impl Project {
     fn owner(&self, path: &Path) -> Option<(&PathBuf, &Package)> {
         path.ancestors()
             .find_map(|root| self.packages.get_key_value(root))
-    }
-
-    pub(crate) fn declared(&self, path: &Path) -> Option<&[String]> {
-        self.owner(path)
-            .map(|(_, package)| package.requires.as_slice())
     }
 
     pub fn is_remote(&self, path: &Path) -> bool {
@@ -438,8 +488,8 @@ impl Graph<'_> {
         self.packages.insert(
             root.to_owned(),
             Package {
+                name: manifest.name,
                 archive,
-                requires: manifest.requires,
                 entry,
                 exports,
                 dependencies,

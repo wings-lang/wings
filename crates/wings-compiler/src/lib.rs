@@ -1,4 +1,5 @@
 mod lower;
+mod plan;
 
 use std::path::Path;
 
@@ -89,6 +90,16 @@ fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_
 }
 
 pub use wings_codegen::Listener;
+
+/// Renders the reachability, capability and driver explanation for
+/// `build-app --explain` or `build-exe --explain` without lowering.
+pub fn explain_build(
+    analysis: &Analysis,
+    action: &str,
+    listener: Option<Listener>,
+) -> Result<String, String> {
+    plan::render(analysis, action, listener)
+}
 
 pub fn build_exe(
     analysis: &Analysis,

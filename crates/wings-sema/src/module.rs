@@ -187,22 +187,6 @@ fn analyze_project(
             module.source,
         );
         let names = editor::DisplayNames::new(module);
-        if let Some(declared) = project.declared(path) {
-            for actor in analysis.actor_tables.iter().take(local_actor_count) {
-                for ((name, _), span) in &actor.capabilities {
-                    if !declared.contains(name) {
-                        state.diagnostics.push(ModuleDiagnostic {
-                            path: path.clone(),
-                            diagnostic: Diagnostic::error(
-                                "M013",
-                                format!("declare '{name}' in this package's wings.json requires"),
-                                *span,
-                            ),
-                        });
-                    }
-                }
-            }
-        }
         for diagnostic in &mut analysis.diagnostics {
             diagnostic.message = names.render(std::mem::take(&mut diagnostic.message));
         }

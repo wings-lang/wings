@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
-use wings_sema::project::{Dependency, MANIFEST, Manifest, Project, archive};
+use wings_sema::project::{Dependency, MANIFEST, Manifest, PackageCapabilities, Project, archive};
 
 use crate::{USAGE, input, package};
 
@@ -109,8 +109,6 @@ fn fetch(
     if vendor {
         vendor_all(root, &archives, &original)?;
     } else if change.is_some() {
-        let old: BTreeSet<_> = previous.iter().flat_map(Project::requirements).collect();
-        let new: BTreeSet<_> = project.requirements().collect();
         let old_hashes: BTreeSet<_> = previous.iter().flat_map(Project::hashes).collect();
         let new_hashes: BTreeSet<_> = project.hashes().collect();
         if previous.is_none() {
@@ -122,8 +120,12 @@ fn fetch(
         for hash in old_hashes.difference(&new_hashes) {
             println!("- {hash}");
         }
-        for capability in new.difference(&old) {
-            println!("+ requires {capability}");
+        let current = project.package_capabilities()?;
+        let old = previous
+            .as_ref()
+            .and_then(|project| project.package_capabilities().ok());
+        for line in capability_report(old.as_deref(), &current) {
+            println!("{line}");
         }
         package::replace(root, &original, &encoded)?;
     }
@@ -224,4 +226,70 @@ fn vendor_all(root: &Path, archives: &Archives, original: &[u8]) -> Result<(), S
     }
     renameat_with(CWD, staging.path(), CWD, target, RenameFlags::EXCHANGE)
         .map_err(|err| err.to_string())
+}
+
+fn mode(asynchronous: bool) -> &'static str {
+    if asynchronous { "async" } else { "sync" }
+}
+
+fn by_label(packages: &[PackageCapabilities]) -> BTreeMap<&str, BTreeSet<(&str, bool)>> {
+    packages
+        .iter()
+        .map(|package| {
+            (
+                package.label.as_str(),
+                package
+                    .capabilities
+                    .iter()
+                    .map(|(name, asynchronous)| (name.as_str(), *asynchronous))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn capability_report(
+    previous: Option<&[PackageCapabilities]>,
+    current: &[PackageCapabilities],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let Some(previous) = previous else {
+        lines.push(
+            "Previous version unavailable; cannot compare capabilities; current requirements:"
+                .to_string(),
+        );
+        let current = by_label(current);
+        if current.values().all(BTreeSet::is_empty) {
+            lines.push("  none".to_string());
+        }
+        for (label, capabilities) in &current {
+            for (name, asynchronous) in capabilities {
+                lines.push(format!(
+                    "  requires {} {name} from {label}",
+                    mode(*asynchronous)
+                ));
+            }
+        }
+        return lines;
+    };
+    let previous = by_label(previous);
+    let current = by_label(current);
+    let labels: BTreeSet<&str> = previous.keys().chain(current.keys()).copied().collect();
+    for label in labels {
+        let old = previous.get(label).cloned().unwrap_or_default();
+        let new = current.get(label).cloned().unwrap_or_default();
+        for (name, asynchronous) in new.difference(&old) {
+            lines.push(format!(
+                "+ requires {} {name} from {label}",
+                mode(*asynchronous)
+            ));
+        }
+        for (name, asynchronous) in old.difference(&new) {
+            lines.push(format!(
+                "- requires {} {name} from {label}",
+                mode(*asynchronous)
+            ));
+        }
+    }
+    lines
 }

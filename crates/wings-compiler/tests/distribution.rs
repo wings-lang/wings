@@ -4,7 +4,7 @@ use std::process::Command;
 
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
-use wings_sema::project::{Manifest, PackageKind, Project, archive};
+use wings_sema::project::{Manifest, Project, archive};
 
 const URL: &str =
     "https://github.com/example/lib/archive/0123456789abcdef0123456789abcdef01234567.tar.gz";
@@ -210,11 +210,8 @@ fn pins_and_capability_contracts_are_checked_before_build() {
         json!({}),
         "actor Main { on run -> bytes => hostcall(\"clock.now_ms\", b\"\", 100ms) }",
     );
-    assert!(cli(root, &["check"], false).contains("M013"));
-    let mut manifest = Manifest::read(&path).unwrap();
-    manifest.requires.push("clock.now_ms".into());
-    let bytes = manifest.encode().unwrap();
-    fs::write(&path, &bytes).unwrap();
+    cli(root, &["check"], true);
+    let bytes = fs::read(&path).unwrap();
     cli(root, &["build", "--frozen"], true);
     let artifact: Value =
         serde_json::from_slice(&fs::read(root.join("target/actor/manifest.json")).unwrap())
@@ -234,7 +231,25 @@ fn pins_and_capability_contracts_are_checked_before_build() {
     )
     .unwrap();
     assert!(cli(root, &["check"], false).contains("literal"));
-    let mut lib = Manifest::new("lib".into(), PackageKind::Lib);
-    lib.requires = vec!["io.echo".into(); 2];
-    assert!(lib.encode().is_err());
+}
+
+#[test]
+fn manifests_reject_the_removed_requires_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("wings.json"),
+        json!({
+            "kind": "app",
+            "name": "app",
+            "start": "Main",
+            "entry": "main.wings",
+            "wings": env!("CARGO_PKG_VERSION"),
+            "requires": ["clock.now_ms"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("main.wings"), "actor Main { on run {} }").unwrap();
+    assert!(cli(root, &["check"], false).contains("unknown field"));
 }

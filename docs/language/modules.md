@@ -29,13 +29,13 @@ An ordinary import stays private. `pub import` also exports the local name, here
 
 From the consuming package root, `wings add math ../arithmetic` adds `"dependencies": {"math": {"path": "../arithmetic"}}`. Only library directories are accepted. `import "@math" { twice }` resolves through the importing package's direct dependencies to the library entry. Ordinary imports are relative to the importing file, may omit `.wings`, and must stay inside the same package. The compiler and editor validate the local graph before loading modules, with limits of 128 packages, 512 edges and depth 32. Cycles are rejected.
 
-The library entry must export the named types used in its public function signatures, fields, enum payloads, actor constructors and public messages (`M012`). Re-export them under any suitable name. Types used only in actor state or local variables can stay private.
+The library entry must export the named types used in its public function signatures, fields, enum payloads, actor constructors and public messages (`M012`). Re-export them under any suitable name. Types used only in actor state or local variables can stay private. Use `wings check --capabilities` on a library package to list the host capabilities its actors derive without building an application.
 
 ## Pin and vendor dependencies
 
 A library may declare named entries with `"exports": {"protocol": "src/protocol.wings"}`. Import `@http/protocol` to load that public API independently of `@http`. Other subpaths are private. Each selected entry must export the types used in its public signatures.
 
-For an app with `start`, `build-app` and `build-exe` retain the start actor, public actor exports, typed PID reply targets, spawned actors, message targets and supervised children transitively. Type checks and package capability checks run before pruning. Unused actors do not contribute host requirements. Loose source files without an explicit start retain all actors.
+For an app with `start`, `build-app` and `build-exe` retain the start actor, public actor exports, typed PID reply targets, spawned actors, message targets and supervised children transitively. Type checks run before pruning. Unused actors do not contribute host requirements. Loose source files without an explicit start retain all actors.
 
 Only `wings fetch` downloads packages. Set `URL` to `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`, replacing `COMMIT` with all 40 hexadecimal digits. The package must be a library with `wings.json` at the repository root. Fetch uses `curl` and its proxy environment to contact the matching HTTPS `codeload.github.com` endpoint directly, without following redirects. It does not run package scripts.
 
@@ -47,7 +47,7 @@ wings check . --frozen
 wings build-exe . --frozen -o service
 ```
 
-For an existing alias, including a `path` dependency, use `wings fetch . --update math "$URL"` instead of `--add`. Both commands accept new bytes explicitly. Review the reported dependency and capability changes before committing `wings.json`. Each pin stores `url` and `hash` (`sha256:` plus 64 lowercase hexadecimal digits over the compressed bytes). A first download does not establish trust. Plain `fetch` restores missing pins, never changes them. Remote libraries may depend only on pinned archives.
+For an existing alias, including a `path` dependency, use `wings fetch . --update math "$URL"` instead of `--add`. Both commands accept new bytes explicitly. Capability changes are derived by scanning every `.wings` source in the old and new dependency packages for `hostcall`, `hostcall_async` and `native_async`, and each change names the package it comes from. If the previous version is unavailable, the command says comparison is impossible and lists the current requirements. Review the reported dependency and capability changes before committing `wings.json`. Each pin stores `url` and `hash` (`sha256:` plus 64 lowercase hexadecimal digits over the compressed bytes). A first download does not establish trust. Plain `fetch` restores missing pins, never changes them. Remote libraries may depend only on pinned archives.
 
 Resolution checks `vendor/sha256/<digest>.tar.gz` first, then `$WINGS_CACHE_DIR/packages/sha256` (default: `$XDG_CACHE_HOME/wings` or `~/.cache/wings` for `WINGS_CACHE_DIR`). A corrupt file is an error, not a cache miss. Commit `vendor/sha256` with the root sources and manifest for offline CI. `--vendor` and `--frozen` reject all `path` dependencies. Frozen checks, runs and all three builds ignore the global cache. Runtime binaries do not use the package graph.
 

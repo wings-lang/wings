@@ -29,13 +29,13 @@ pub import "./model" { Row as SearchRow }
 
 在使用方包根执行 `wings add math ../arithmetic` 会添加 `"dependencies": {"math": {"path": "../arithmetic"}}`，只能依赖库目录。`import "@math" { twice }` 从导入文件所属包的直接依赖中查找库入口。普通导入相对于导入方文件解析，可省略 `.wings`，不可跨包。编译器和编辑器加载模块前检查本地包图，最多 128 个包、512 条依赖边、深度 32，拒绝循环依赖。
 
-库入口必须导出公开函数签名、字段、枚举载荷、Actor 构造参数与公开消息中用到的具名类型（`M012`），转导出时可以改名。只用于 Actor 状态或局部变量的类型可以保持私有。
+库入口必须导出公开函数签名、字段、枚举载荷、Actor 构造参数与公开消息中用到的具名类型（`M012`），转导出时可以改名。只用于 Actor 状态或局部变量的类型可以保持私有。在库包上运行 `wings check --capabilities` 可在不构建应用的情况下列出各 Actor 推导出的宿主能力。
 
 ## 固定依赖与离线镜像
 
 库可以用 `"exports": {"protocol": "src/protocol.wings"}` 声明具名入口。导入 `@http/protocol` 可以单独加载该公开接口，无需导入 `@http`。其他子路径保持私有，每个选中的入口须导出其公开签名所用的类型。
 
-应用指定 `start` 时，`build-app` 和 `build-exe` 从启动 Actor 和公开导出的 Actor 出发，递归保留类型化 PID 回复目标、派生目标、消息目标和受监督子项。类型与包能力检查先于裁剪执行，未使用的 Actor 不增加宿主需求。没有显式入口的散装源码保留全部 Actor。
+应用指定 `start` 时，`build-app` 和 `build-exe` 从启动 Actor 和公开导出的 Actor 出发，递归保留类型化 PID 回复目标、派生目标、消息目标和受监督子项。类型检查先于裁剪执行，未使用的 Actor 不增加宿主需求。没有显式入口的散装源码保留全部 Actor。
 
 只有 `wings fetch` 会下载依赖。将 `URL` 设为 `https://github.com/OWNER/REPO/archive/COMMIT.tar.gz`，其中 `COMMIT` 是完整的 40 位十六进制提交号。仓库根目录必须有库清单 `wings.json`。下载使用 `curl` 及其代理环境变量，直接访问对应的 `codeload.github.com` HTTPS 端点，不跟随重定向，不执行包内脚本。
 
@@ -47,7 +47,7 @@ wings check . --frozen
 wings build-exe . --frozen -o service
 ```
 
-已有别名（包括 `path` 依赖）用 `wings fetch . --update math "$URL"` 替代 `--add`。这两个命令会显式接受新内容，提交 `wings.json` 前请检查输出的依赖和能力变化。每个依赖记录 `url` 和 `hash`（`sha256:` 加压缩文件字节的 64 位小写十六进制摘要）。首次下载不能证明来源可信。普通 `fetch` 只补齐缺失项，不修改摘要。远程库只能依赖固定摘要的归档。
+已有别名（包括 `path` 依赖）用 `wings fetch . --update math "$URL"` 替代 `--add`。这两个命令会显式接受新内容。能力变化通过扫描新旧依赖包中的全部 `.wings` 源码（`hostcall`、`hostcall_async`、`native_async`）推导，并标明来自哪个包；旧版本不可用时会明确提示无法比较并列出当前需求。提交 `wings.json` 前请检查输出的依赖和能力变化。每个依赖记录 `url` 和 `hash`（`sha256:` 加压缩文件字节的 64 位小写十六进制摘要）。首次下载不能证明来源可信。普通 `fetch` 只补齐缺失项，不修改摘要。远程库只能依赖固定摘要的归档。
 
 默认先读 `vendor/sha256/<摘要>.tar.gz`，再读 `$WINGS_CACHE_DIR/packages/sha256`（`WINGS_CACHE_DIR` 默认为 `$XDG_CACHE_HOME/wings` 或 `~/.cache/wings`）。已有文件损坏时报错，不回退。离线 CI 需要一起提交根源码、清单和 `vendor/sha256`。`--vendor` 和 `--frozen` 均拒绝所有 `path` 依赖。检查、运行和三种构建命令加上 `--frozen` 后不读全局缓存。运行时不再使用包图。
 
