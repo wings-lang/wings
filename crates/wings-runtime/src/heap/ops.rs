@@ -385,24 +385,14 @@ impl RecordHeap {
     }
 
     pub fn stats(&self) -> HeapStats {
-        let spare_bytes: u64 = self.spare_buffers.as_deref().map_or(0, |spares| {
-            spares
-                .iter()
-                .map(|buffer| u64::from(buffer.charged_bytes))
-                .sum()
-        });
-        let overflow_bytes = self.overflow.charged_bytes();
+        let charges = self.charge_breakdown();
         HeapStats {
             capacity: self.slots.len(),
             allocated: usize::from(self.allocated),
             retired: usize::from(self.retired),
             layouts: usize::from(self.layout_count),
             collections: u64::from(self.collections),
-            charged_bytes: u64::from(self.table_charged_bytes)
-                + overflow_bytes
-                + u64::from(self.buffer_bytes)
-                + u64::from(self.map_bytes)
-                + spare_bytes,
+            charged_bytes: charges.total_bytes(),
         }
     }
 

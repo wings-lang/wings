@@ -351,6 +351,10 @@ struct Invocation {
 }
 
 impl ScalarProcess {
+    pub fn heap_charge_breakdown(&self) -> Option<crate::HeapChargeBreakdown> {
+        self.heap.as_deref().map(AotHeap::charge_breakdown)
+    }
+
     pub fn start_controlled(
         &mut self,
         name: &str,

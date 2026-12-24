@@ -37,6 +37,39 @@ fn dormant_heap_keeps_state_generation_and_prepaid_quota_until_exit() {
 }
 
 #[test]
+fn charge_breakdown_survives_park_resume_and_release() {
+    let (runtime, mut heap) = fixture(32);
+    let layout = heap.named_layout(0).unwrap();
+    let state = heap.heap.allocate(layout, &[RecordValue::Int(42)]).unwrap();
+    heap.set_committed_ref(Some(state));
+    let before = heap.charge_breakdown();
+    assert_eq!(before.total_bytes(), heap.stats().charged_bytes);
+    assert_eq!(before.table_charged_bytes, heap.stats().charged_bytes);
+    assert_eq!(before.overflow_charged_bytes, 0);
+    assert_eq!(before.buffer_charged_bytes, 0);
+    assert_eq!(before.map_charged_bytes, 0);
+    assert_eq!(before.spare_buffer_charged_bytes, 0);
+
+    let used = runtime.used();
+    for _ in 0..2 {
+        let mut dormant = heap.park().unwrap();
+        let account = heap.account().clone();
+        let layouts = heap.heap.shared_layouts_arc();
+        drop(heap);
+        assert_eq!(runtime.used(), used);
+        heap = AotHeap::resume(&mut dormant, &account, &layouts).unwrap();
+        assert_eq!(heap.charge_breakdown(), before);
+        assert_eq!(heap.stats().charged_bytes, before.total_bytes());
+        assert_eq!(runtime.used(), used);
+    }
+    let account = heap.account().clone();
+    let mut dormant = heap.park().unwrap();
+    dormant.release(&account);
+    drop((heap, dormant));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
 fn slice_reads_preserve_offsets_without_allocating_or_polling() {
     let (runtime, mut heap) = fixture(8);
     let flag = AtomicU32::new(0);

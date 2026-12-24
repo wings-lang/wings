@@ -78,8 +78,8 @@ pub use execution::{
     ScalarExecution, ScalarTask,
 };
 pub use heap::{
-    ByteStateSnapshot, CollectionStats, FieldType, HeapRef, HeapStats, RecordHeap, RecordLayout,
-    RecordValue, RootFrame, ShadowRoots,
+    ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
+    RecordHeap, RecordLayout, RecordValue, RootFrame, ShadowRoots,
 };
 pub use host_values::MessageValue;
 pub use hostcall::{
