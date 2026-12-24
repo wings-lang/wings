@@ -383,6 +383,8 @@ impl RecordHeap {
         };
         self.mark_slot_occupied(index);
         self.allocated += 1;
+        #[cfg(feature = "transfer-probe")]
+        super::slot_probe::record_slow_new_slot(layout.index);
         if usize::from(self.free_hint) == index {
             self.free_hint = (index + 1) as u16;
         }
@@ -437,6 +439,8 @@ impl RecordHeap {
     #[inline]
     pub(crate) fn commit_inline_allocs(&mut self, free_hint: u32, inline_allocs: u32) {
         let cap = self.slots.len() as u16;
+        #[cfg(feature = "transfer-probe")]
+        super::slot_probe::record_inline_commit(&self.slots, free_hint, inline_allocs);
         self.free_hint = (free_hint as u16).min(cap);
         self.allocated = self.allocated.saturating_add(inline_allocs as u16).min(cap);
     }

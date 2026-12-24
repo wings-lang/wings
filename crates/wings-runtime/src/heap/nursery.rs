@@ -344,6 +344,8 @@ impl RecordHeap {
         if reclaimed > 0 {
             self.collections = self.collections.saturating_add(1);
         }
+        #[cfg(feature = "transfer-probe")]
+        super::slot_probe::record_collection(true, before, before - reclaimed, reclaimed);
         Ok(CollectionStats {
             before,
             retained: before - reclaimed,

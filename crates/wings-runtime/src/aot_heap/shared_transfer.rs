@@ -279,8 +279,13 @@ pub(super) unsafe fn import_shared_bytes(
                 heap.heap
                     .allocate_string_chunk_opt(&mut buffer, char_len, &mut cursor, allow_grow)
             } else {
+                let layout = if is_string {
+                    wings_abi::HEAP_LAYOUT_STRING
+                } else {
+                    wings_abi::HEAP_LAYOUT_BYTES
+                };
                 heap.heap
-                    .allocate_bytes_chunk_opt(&mut buffer, &mut cursor, allow_grow)
+                    .allocate_bytes_chunk_opt(&mut buffer, &mut cursor, allow_grow, layout)
             };
             match result {
                 Ok(crate::heap::SlotAlloc::Done(reference)) => return Ok(reference.encoded()),

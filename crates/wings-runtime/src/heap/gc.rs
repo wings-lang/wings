@@ -285,6 +285,13 @@ impl RecordHeap {
                         self.hibernate_needed = true;
                     }
                     self.collections = self.collections.saturating_add(1);
+                    #[cfg(feature = "transfer-probe")]
+                    super::slot_probe::record_collection(
+                        false,
+                        collection.before,
+                        collection.retained,
+                        reclaimed,
+                    );
                     return Some(CollectionStats {
                         before: collection.before,
                         retained: collection.retained,

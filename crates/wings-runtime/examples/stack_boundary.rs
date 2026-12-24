@@ -48,7 +48,7 @@ fn verify(directory: &Path, name: &str, argument: i64, expected: i64) {
                         heap_capacity: 0,
                         heap_free_hint: 0,
                         heap_inline_allocs: 0,
-                        _heap_pad: 0,
+                        heap_inline_reuses: 0,
                         heap_empty_list: 0,
                         effect_call: None,
                         control: &control,

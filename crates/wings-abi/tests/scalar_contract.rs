@@ -251,7 +251,7 @@ fn control_context_layout_matches_the_native_codegen_contract() {
     assert_eq!(offset_of!(ScalarContext, heap_capacity), 88);
     assert_eq!(offset_of!(ScalarContext, heap_free_hint), 92);
     assert_eq!(offset_of!(ScalarContext, heap_inline_allocs), 96);
-    assert_eq!(offset_of!(ScalarContext, _heap_pad), 100);
+    assert_eq!(offset_of!(ScalarContext, heap_inline_reuses), 100);
     assert_eq!(offset_of!(ScalarContext, heap_empty_list), 104);
     assert_eq!(offset_of!(ScalarContext, effect_call), 112);
     assert_eq!(offset_of!(ScalarContext, output), 120);

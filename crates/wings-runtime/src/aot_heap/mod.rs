@@ -520,11 +520,17 @@ impl AotHeap {
         context.heap_capacity = capacity;
         context.heap_free_hint = free_hint;
         context.heap_inline_allocs = 0;
+        context.heap_inline_reuses = 0;
         context.heap_empty_list = self.valid_cached_empty_list().map_or(0, HeapRef::encoded);
     }
 
     #[inline]
     pub(crate) fn sync_from_context(&mut self, context: &mut ScalarContext) {
+        #[cfg(feature = "transfer-probe")]
+        if context.heap_inline_reuses != 0 {
+            crate::heap::slot_probe::record_inplace_reuses(u64::from(context.heap_inline_reuses));
+            context.heap_inline_reuses = 0;
+        }
         if context.heap_inline_allocs != 0 {
             self.heap
                 .commit_inline_allocs(context.heap_free_hint, context.heap_inline_allocs);
@@ -534,9 +540,11 @@ impl AotHeap {
 
     #[inline]
     pub(crate) unsafe fn sync_from_context_ptr(context: &mut ScalarContext) {
-        if context.heap_inline_allocs != 0
-            && let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() }
-        {
+        #[cfg(feature = "transfer-probe")]
+        let pending = context.heap_inline_allocs != 0 || context.heap_inline_reuses != 0;
+        #[cfg(not(feature = "transfer-probe"))]
+        let pending = context.heap_inline_allocs != 0;
+        if pending && let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
             heap.sync_from_context(context);
         }
     }

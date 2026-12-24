@@ -309,12 +309,12 @@ impl RecordHeap {
         allow_grow: bool,
     ) -> Result<SlotAlloc<HeapRef>, String> {
         debug_assert!(len > 0);
-        let outcome = self.allocate_bytes_chunk_opt(buffer, cursor, allow_grow)?;
+        let outcome =
+            self.allocate_bytes_chunk_opt(buffer, cursor, allow_grow, INT_SLICE_LAYOUT)?;
         if let SlotAlloc::Done(reference) = outcome {
             let slot = &mut self.slots[reference.slot as usize];
             let ptr = slot.inline_fields[0];
             slot.inline_fields = [ptr, ((start as u64) << 32) | (len as u64)];
-            slot.layout = INT_SLICE_LAYOUT;
             slot.unique = 0;
         }
         Ok(outcome)
@@ -400,7 +400,7 @@ impl RecordHeap {
         buffer: &mut Option<ByteBuffer>,
         cursor: &mut usize,
     ) -> Result<Option<HeapRef>, String> {
-        match self.allocate_bytes_chunk_opt(buffer, cursor, true)? {
+        match self.allocate_bytes_chunk_opt(buffer, cursor, true, BYTES_LAYOUT)? {
             SlotAlloc::Done(reference) => Ok(Some(reference)),
             SlotAlloc::Yield => Ok(None),
             SlotAlloc::NeedGc => Err(crate::RuntimeError::HeapCapacityExhausted.into()),
@@ -412,6 +412,7 @@ impl RecordHeap {
         buffer: &mut Option<ByteBuffer>,
         cursor: &mut usize,
         allow_grow: bool,
+        layout: u16,
     ) -> Result<SlotAlloc<HeapRef>, String> {
         let data = buffer.as_ref().ok_or("missing byte buffer")?;
         if data.heap != self.identity {
@@ -456,7 +457,7 @@ impl RecordHeap {
             let slot = &mut self.slots[index];
             slot.inline_fields = [data_ptr, data_len];
             slot.extra = SlotExtraHandle::buffer(buf_index);
-            slot.layout = BYTES_LAYOUT;
+            slot.layout = layout;
             slot.occupied = true;
             slot.unique = u8::from(is_owned);
             slot.generation
@@ -464,6 +465,8 @@ impl RecordHeap {
         self.mark_slot_occupied(index);
         self.buffer_bytes += buf_bytes as u32;
         self.allocated += 1;
+        #[cfg(feature = "transfer-probe")]
+        super::slot_probe::record_slow_new_slot(layout);
         if usize::from(self.free_hint) == index {
             self.free_hint = (index + 1) as u16;
         }

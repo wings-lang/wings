@@ -552,6 +552,8 @@ impl RecordHeap {
         self.mark_slot_occupied(index);
         self.map_bytes += charged as u32;
         self.allocated += 1;
+        #[cfg(feature = "transfer-probe")]
+        super::slot_probe::record_slow_new_slot(MAP_LAYOUT);
         if usize::from(self.free_hint) == index {
             self.free_hint = (index + 1) as u16;
         }

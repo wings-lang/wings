@@ -27,7 +27,7 @@ fn make_context(heap: &mut Box<AotHeap>, control: &AtomicU32) -> ScalarContext {
         heap_capacity: 0,
         heap_free_hint: 0,
         heap_inline_allocs: 0,
-        _heap_pad: 0,
+        heap_inline_reuses: 0,
         heap_empty_list: 0,
         effect_call: None,
         output: wings_abi::ScalarOutput::default(),

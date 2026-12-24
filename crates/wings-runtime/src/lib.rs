@@ -79,6 +79,9 @@ pub use execution::{
 };
 #[cfg(feature = "transfer-probe")]
 pub use heap::map_probe::{MapProbeStats, map_probe_stats};
+#[cfg(feature = "transfer-probe")]
+pub use heap::slot_probe::{HeapSlotProbeStats, heap_slot_probe_stats, slot_probe_layout_label};
+pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
     RecordHeap, RecordLayout, RecordValue, RootFrame, ShadowRoots,
