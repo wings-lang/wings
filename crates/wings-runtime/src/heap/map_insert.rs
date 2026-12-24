@@ -1,5 +1,5 @@
 use super::map::{
-    FLAT_MAP_MAX_ENTRIES, HAMT_WIDTH, HamtNodeRef, HamtSlot, MapEntry, NodeKind, bucket, next_shift,
+    FLAT_MAP_MAX_ENTRIES, HAMT_WIDTH, HamtNodeRef, MapEntry, NodeKind, bucket, next_shift,
 };
 use crate::{Reservation, ResourceAccount, Resources};
 
@@ -35,18 +35,19 @@ fn merge_two_entries(
     let b2 = bucket(second.hash, shift);
     if b1 == b2 {
         let sub = merge_two_entries(first, second, next_shift(shift), account, charge)?;
-        HamtNodeRef::new_branch_from_init(1u32 << b1, 1, account, charge, |dst| {
-            dst[0].write(HamtSlot::Sub(sub));
-        })
-    } else if b1 < b2 {
-        HamtNodeRef::new_branch_from_init((1u32 << b1) | (1u32 << b2), 2, account, charge, |dst| {
-            dst[0].write(HamtSlot::Entry(first));
-            dst[1].write(HamtSlot::Entry(second));
+        HamtNodeRef::new_branch_from_init(1u32 << b1, 0, 0, 1, account, charge, |_, children| {
+            children[0].write(sub);
         })
     } else {
-        HamtNodeRef::new_branch_from_init((1u32 << b1) | (1u32 << b2), 2, account, charge, |dst| {
-            dst[0].write(HamtSlot::Entry(second));
-            dst[1].write(HamtSlot::Entry(first));
+        let bitmap = (1u32 << b1) | (1u32 << b2);
+        let (low, high) = if b1 < b2 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        HamtNodeRef::new_branch_from_init(bitmap, bitmap, 2, 0, account, charge, |entries, _| {
+            entries[0].write(low);
+            entries[1].write(high);
         })
     }
 }
@@ -65,16 +66,29 @@ fn build_branch_from_entries(
         bucket_counts[bucket(entry.hash, shift) as usize] += 1;
     }
     let mut bitmap = 0u32;
+    let mut entry_bitmap = 0u32;
+    let mut entry_count = 0usize;
     let mut child_count = 0usize;
     for (slot_idx, &cnt) in bucket_counts.iter().enumerate() {
         if cnt > 0 {
             bitmap |= 1u32 << slot_idx;
-            child_count += 1;
+            if cnt == 1 {
+                entry_bitmap |= 1u32 << slot_idx;
+                entry_count += 1;
+            } else {
+                child_count += 1;
+            }
         }
     }
-    // Build children into a stack buffer (max 32 slots, zero heap allocation for staging).
-    let mut staged: [Option<HamtSlot>; HAMT_WIDTH] = [const { None }; HAMT_WIDTH];
-    let mut out_idx = 0usize;
+    // Build children into stack buffers (max 32 slots, zero heap allocation for staging).
+    let mut staged_entries = [MapEntry {
+        hash: 0,
+        key: 0,
+        value: 0,
+    }; HAMT_WIDTH];
+    let mut staged_children: [Option<HamtNodeRef>; HAMT_WIDTH] = [const { None }; HAMT_WIDTH];
+    let mut entry_idx = 0usize;
+    let mut child_idx = 0usize;
     let mut tmp = [MapEntry {
         hash: 0,
         key: 0,
@@ -92,18 +106,33 @@ fn build_branch_from_entries(
             }
         }
         if len == 1 {
-            staged[out_idx] = Some(HamtSlot::Entry(tmp[0]));
+            staged_entries[entry_idx] = tmp[0];
+            entry_idx += 1;
         } else {
             let sub = build_branch_from_entries(&tmp[..len], next_shift(shift), account, charge)?;
-            staged[out_idx] = Some(HamtSlot::Sub(sub));
+            staged_children[child_idx] = Some(sub);
+            child_idx += 1;
         }
-        out_idx += 1;
     }
-    HamtNodeRef::new_branch_from_init(bitmap, child_count, account, charge, |dst| {
-        for (d, s) in dst.iter_mut().zip(staged.iter_mut().take(child_count)) {
-            d.write(s.take().expect("staged child"));
-        }
-    })
+    HamtNodeRef::new_branch_from_init(
+        bitmap,
+        entry_bitmap,
+        entry_count,
+        child_count,
+        account,
+        charge,
+        |dst_entries, dst_children| {
+            for (target, entry) in dst_entries.iter_mut().zip(&staged_entries[..entry_count]) {
+                target.write(*entry);
+            }
+            for (target, child) in dst_children
+                .iter_mut()
+                .zip(&mut staged_children[..child_count])
+            {
+                target.write(child.take().expect("staged child"));
+            }
+        },
+    )
 }
 
 pub(super) fn insert_into_node(
@@ -142,61 +171,112 @@ pub(super) fn insert_into_node(
         }
         NodeKind::Branch => {
             let bitmap = node.bitmap();
-            let children = node.children();
+            let entry_bitmap = node.entry_bitmap();
+            let child_bitmap = bitmap & !entry_bitmap;
+            let entries = node.branch_entries();
+            let children = node.branch_children();
             let bit = 1u32 << bucket(entry.hash, shift);
-            let idx = (bitmap & (bit - 1)).count_ones() as usize;
             if (bitmap & bit) == 0 {
-                let new_len = children.len() + 1;
+                let entry_idx = (entry_bitmap & (bit - 1)).count_ones() as usize;
                 let built = HamtNodeRef::new_branch_from_init(
                     bitmap | bit,
-                    new_len,
+                    entry_bitmap | bit,
+                    entries.len() + 1,
+                    children.len(),
                     account,
                     charge,
-                    |dst| {
-                        for i in 0..idx {
-                            dst[i].write(children[i].clone());
+                    |dst_entries, dst_children| {
+                        for i in 0..entry_idx {
+                            dst_entries[i].write(entries[i]);
                         }
-                        dst[idx].write(HamtSlot::Entry(entry));
-                        for i in idx..children.len() {
-                            dst[i + 1].write(children[i].clone());
+                        dst_entries[entry_idx].write(entry);
+                        for i in entry_idx..entries.len() {
+                            dst_entries[i + 1].write(entries[i]);
+                        }
+                        for (target, child) in dst_children.iter_mut().zip(children) {
+                            target.write(child.clone());
                         }
                     },
                 )?;
                 return Ok((built, true));
             }
-            let (replacement, added) = match &children[idx] {
-                HamtSlot::Entry(existing) => {
-                    if existing.hash == entry.hash && eq(existing.key, entry.key)? {
-                        (HamtSlot::Entry(entry), false)
-                    } else {
-                        let sub = merge_two_entries(
-                            *existing,
-                            entry,
-                            next_shift(shift),
-                            account,
-                            charge,
-                        )?;
-                        (HamtSlot::Sub(sub), true)
-                    }
+            if entry_bitmap & bit != 0 {
+                let idx = (entry_bitmap & (bit - 1)).count_ones() as usize;
+                let existing = entries[idx];
+                if existing.hash == entry.hash && eq(existing.key, entry.key)? {
+                    let built = HamtNodeRef::new_branch_from_init(
+                        bitmap,
+                        entry_bitmap,
+                        entries.len(),
+                        children.len(),
+                        account,
+                        charge,
+                        |dst_entries, dst_children| {
+                            for (i, &slot) in entries.iter().enumerate() {
+                                dst_entries[i].write(if i == idx { entry } else { slot });
+                            }
+                            for (target, child) in dst_children.iter_mut().zip(children) {
+                                target.write(child.clone());
+                            }
+                        },
+                    )?;
+                    return Ok((built, false));
                 }
-                HamtSlot::Sub(sub) => {
-                    let (new_sub, added) =
-                        insert_into_node(sub, entry, next_shift(shift), account, charge, eq)?;
-                    (HamtSlot::Sub(new_sub), added)
-                }
-            };
+                let sub = merge_two_entries(existing, entry, next_shift(shift), account, charge)?;
+                let child_idx = (child_bitmap & (bit - 1)).count_ones() as usize;
+                let built = HamtNodeRef::new_branch_from_init(
+                    bitmap,
+                    entry_bitmap & !bit,
+                    entries.len() - 1,
+                    children.len() + 1,
+                    account,
+                    charge,
+                    |dst_entries, dst_children| {
+                        let mut e = 0;
+                        for (i, &slot) in entries.iter().enumerate() {
+                            if i != idx {
+                                dst_entries[e].write(slot);
+                                e += 1;
+                            }
+                        }
+                        for i in 0..child_idx {
+                            dst_children[i].write(children[i].clone());
+                        }
+                        dst_children[child_idx].write(sub);
+                        for i in child_idx..children.len() {
+                            dst_children[i + 1].write(children[i].clone());
+                        }
+                    },
+                )?;
+                return Ok((built, true));
+            }
+            let idx = (child_bitmap & (bit - 1)).count_ones() as usize;
+            let (new_sub, added) = insert_into_node(
+                &children[idx],
+                entry,
+                next_shift(shift),
+                account,
+                charge,
+                eq,
+            )?;
+            let mut replacement = Some(new_sub);
             let built = HamtNodeRef::new_branch_from_init(
                 bitmap,
+                entry_bitmap,
+                entries.len(),
                 children.len(),
                 account,
                 charge,
-                |dst| {
-                    for (target, child) in dst[..idx].iter_mut().zip(&children[..idx]) {
-                        target.write(child.clone());
+                |dst_entries, dst_children| {
+                    for (target, &slot) in dst_entries.iter_mut().zip(entries) {
+                        target.write(slot);
                     }
-                    dst[idx].write(replacement);
-                    for (target, child) in dst[idx + 1..].iter_mut().zip(&children[idx + 1..]) {
-                        target.write(child.clone());
+                    for (i, child) in children.iter().enumerate() {
+                        if i == idx {
+                            dst_children[i].write(replacement.take().expect("replacement child"));
+                        } else {
+                            dst_children[i].write(child.clone());
+                        }
                     }
                 },
             )?;

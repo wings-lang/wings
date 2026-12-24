@@ -65,18 +65,6 @@ pub(crate) fn record_branch_node_alloc(bytes: u64, entries: u64, children: u64) 
     record_branch_alloc(entries, children);
 }
 
-pub(super) fn branch_shape(slots: &[super::map::HamtSlot]) -> (u64, u64) {
-    let mut entries = 0u64;
-    let mut children = 0u64;
-    for slot in slots {
-        match slot {
-            super::map::HamtSlot::Entry(_) => entries += 1,
-            super::map::HamtSlot::Sub(_) => children += 1,
-        }
-    }
-    (entries, children)
-}
-
 /// Snapshot the cumulative HAMT probe counters.
 pub fn map_probe_stats() -> MapProbeStats {
     MapProbeStats {
