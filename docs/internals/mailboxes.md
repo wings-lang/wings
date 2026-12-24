@@ -20,6 +20,10 @@ For one-way `send` with up to four scalars, the fast path validates the argument
 
 `send_batch` reserves a contiguous prefix in one chunk, refunds unused quota and publishes from last to first. The consumer cannot pass the first entry until the whole prefix is ready. One wake decision covers the prefix. See [Rust delivery semantics](../applications/rust.md).
 
+## Payload recycling
+
+Boxed envelope payloads (single-shared bytes, byte payloads, list payloads, combined payloads and shared int lists) allocate from bounded per-type recycling pools. Each thread keeps a 64-entry cache that overflows into a capped global pool: 1,024 entries for single-shared bytes and shared int lists, 512 for byte and list payloads, and 256 for combined payloads. Dropping a payload runs its destructor in place before caching, releasing `Arc` handles and quota reservations immediately; only the raw block is retained. When both caches are full the block returns to the allocator. Retained pool memory is process-global, not charged to actor quotas, and bounded by these capacities.
+
 ## Idle memory release
 
 Eligible heaps with at most eight slots store one 64-bit header per slot and only the nonzero inline fields of occupied slots. Failure to reserve temporary storage leaves the active heap intact. Compression reduces allocated memory, not reserved quota.

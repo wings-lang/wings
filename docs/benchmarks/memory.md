@@ -72,16 +72,18 @@ target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 
 
 | Workload | Wall µs/op | Allocations/op | Allocated B/op | Copied B/op |
 |---|---:|---:|---:|---:|
-| Scalar control | 0.842 | 0.25 | 206 | 0 |
-| `bytes`, 64 KiB | 0.922 | 1.38 | 298 | 0 |
-| `str`, 64 KiB | 0.909 | 1.38 | 298 | 0 |
-| `json`, 10 B | 0.909 | 1.26 | 294 | 0 |
-| `json`, 32,770 B | 0.913 | 1.33 | 296 | 0 |
-| `[int]`, iterate 32 elements | 1.070 | 2.26 | 252 | 0 |
-| Local `map` update | 0.276 | 2.12 | 851 | 0 |
-| `map` update with snapshot reads | 0.366 | 2.25 | 906 | 0 |
+| Scalar control | 0.857 | 0.25 | 206 | 0 |
+| `bytes`, 64 KiB | 0.982 | 0.38 | 210 | 0 |
+| `str`, 64 KiB | 0.942 | 0.38 | 210 | 0 |
+| `json`, 10 B | 0.937 | 0.26 | 207 | 0 |
+| `json`, 32,770 B | 0.959 | 0.33 | 209 | 0 |
+| `[int]`, iterate 32 elements | 1.119 | 1.26 | 221 | 0 |
+| Local `map` update | 0.274 | 2.12 | 851 | 0 |
+| `map` update with snapshot reads | 0.361 | 2.25 | 907 | 0 |
 
 The same canonical JSON document is sent repeatedly. The first promotion to immutable shared storage occurs during warm-up. The snapshot case reads the previous value before and after each update and checks it did not change. It includes the cost of both reads.
+
+Boxed envelope payloads recycle raw allocations through 64-entry per-thread caches backed by bounded global pools (1,024 entries for single-shared bytes and shared int lists, 512 for byte/list payloads, 256 for combined payloads). Payload contents are dropped in place before caching, so `Arc` handles and quota reservations are released immediately and only allocation storage is retained. Single-shared `bytes`, `str` and `json` transfers now stay within about 4 B/op of the scalar control; the remaining `[int]` delta is not boxed payload storage.
 
 Wall time is `elapsed_ns / operations`, including acknowledgements and host polling. A separate `transfer-probe` run counts Rust allocations and payload copies, excluding warm-up and network encoding.
 

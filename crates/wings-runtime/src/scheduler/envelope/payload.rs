@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+mod pool;
+
 use crate::Reservation;
 use crate::message_values::{BytePayload, ListPayload, SharedIntList};
+use pool::payload_pool;
 
 /// Compact heap payload for single shared `bytes`/`str` transfers (the common
 /// zero-copy broadcast/forward path), avoiding the ~264 B `Both` allocation.
@@ -13,6 +16,12 @@ pub(crate) struct SingleSharedBytes {
     pub(crate) char_len: Option<u32>,
     pub(crate) _charge: Option<Reservation>,
 }
+
+payload_pool!(single_shared_pool, SingleSharedBytes, 1024);
+payload_pool!(bytes_pool, BytePayload, 512);
+payload_pool!(lists_pool, ListPayload, 512);
+payload_pool!(both_pool, (ListPayload, BytePayload), 256);
+payload_pool!(shared_ints_pool, SharedIntList, 1024);
 
 const TAG_MASK: usize = 7;
 const TAG_SINGLE_SHARED: usize = 0;
@@ -41,22 +50,24 @@ impl Drop for BoxedEnvelopePayload {
         let raw = self.raw.get();
         let ptr = raw & !TAG_MASK;
         match raw & TAG_MASK {
-            TAG_SINGLE_SHARED => unsafe { drop(Box::from_raw(ptr as *mut SingleSharedBytes)) },
-            TAG_BYTES => unsafe { drop(Box::from_raw(ptr as *mut BytePayload)) },
-            TAG_LISTS => unsafe { drop(Box::from_raw(ptr as *mut ListPayload)) },
-            TAG_BOTH => unsafe { drop(Box::from_raw(ptr as *mut (ListPayload, BytePayload))) },
-            TAG_SHARED_INTS => unsafe { drop(Box::from_raw(ptr as *mut SharedIntList)) },
+            TAG_SINGLE_SHARED => unsafe {
+                single_shared_pool::recycle_drop(ptr as *mut SingleSharedBytes)
+            },
+            TAG_BYTES => unsafe { bytes_pool::recycle_drop(ptr as *mut BytePayload) },
+            TAG_LISTS => unsafe { lists_pool::recycle_drop(ptr as *mut ListPayload) },
+            TAG_BOTH => unsafe { both_pool::recycle_drop(ptr as *mut (ListPayload, BytePayload)) },
+            TAG_SHARED_INTS => unsafe { shared_ints_pool::recycle_drop(ptr as *mut SharedIntList) },
             _ => unreachable!(),
         }
     }
 }
 
 impl BoxedEnvelopePayload {
-    fn from_ptr<T>(boxed: Box<T>, tag: usize) -> Self {
-        let ptr = Box::into_raw(boxed) as usize;
+    fn from_raw<T>(ptr: *mut T, tag: usize) -> Self {
+        let ptr = ptr as usize;
         debug_assert_eq!(ptr & TAG_MASK, 0);
         Self {
-            raw: std::num::NonZeroUsize::new(ptr | tag).expect("non-null box"),
+            raw: std::num::NonZeroUsize::new(ptr | tag).expect("non-null payload"),
         }
     }
 
@@ -115,6 +126,8 @@ impl BoxedEnvelopePayload {
             TAG_SINGLE_SHARED => {
                 // Upgrade on demand for the cold non-fast path (`ScalarTask::start_scheduled`).
                 let ptr = (self.raw.get() & !TAG_MASK) as *mut SingleSharedBytes;
+                let value = unsafe { ptr.read() };
+                unsafe { single_shared_pool::recycle_raw(ptr) };
                 let SingleSharedBytes {
                     mask,
                     string_mask,
@@ -122,7 +135,7 @@ impl BoxedEnvelopePayload {
                     shared,
                     char_len,
                     _charge,
-                } = *unsafe { Box::from_raw(ptr) };
+                } = value;
                 let bytes = BytePayload::from_single_shared_raw(
                     mask,
                     string_mask,
@@ -131,22 +144,23 @@ impl BoxedEnvelopePayload {
                     char_len,
                     _charge,
                 );
-                let new_ptr = Box::into_raw(Box::new(bytes)) as usize;
-                debug_assert_eq!(new_ptr & TAG_MASK, 0);
-                self.raw = std::num::NonZeroUsize::new(new_ptr | TAG_BYTES).expect("non-null box");
+                let new_ptr = bytes_pool::alloc(bytes);
+                self.raw = std::num::NonZeroUsize::new(new_ptr as usize | TAG_BYTES)
+                    .expect("non-null payload");
             }
             TAG_SHARED_INTS => {
                 let ptr = (self.raw.get() & !TAG_MASK) as *mut SharedIntList;
-                let shared = *unsafe { Box::from_raw(ptr) };
+                let shared = unsafe { ptr.read() };
+                unsafe { shared_ints_pool::recycle_raw(ptr) };
                 let lists = ListPayload {
                     mask: shared.bit(),
                     values: Default::default(),
                     shared_ints: Some(shared),
                     typed: None,
                 };
-                let new_ptr = Box::into_raw(Box::new(lists)) as usize;
-                debug_assert_eq!(new_ptr & TAG_MASK, 0);
-                self.raw = std::num::NonZeroUsize::new(new_ptr | TAG_LISTS).expect("non-null box");
+                let new_ptr = lists_pool::alloc(lists);
+                self.raw = std::num::NonZeroUsize::new(new_ptr as usize | TAG_LISTS)
+                    .expect("non-null payload");
             }
             _ => {}
         }
@@ -177,35 +191,35 @@ pub(in crate::scheduler) fn box_envelope_payload(
         (false, false) => None,
         (false, true) => match bytes.into_single_shared() {
             Ok((mask, string_mask, shared_mask, shared, char_len, charge)) => {
-                Some(BoxedEnvelopePayload::from_ptr(
-                    Box::new(SingleSharedBytes {
-                        mask,
-                        string_mask,
-                        shared_mask,
-                        shared,
-                        char_len,
-                        _charge: charge,
-                    }),
-                    TAG_SINGLE_SHARED,
-                ))
+                let ptr = single_shared_pool::alloc(SingleSharedBytes {
+                    mask,
+                    string_mask,
+                    shared_mask,
+                    shared,
+                    char_len,
+                    _charge: charge,
+                });
+                Some(BoxedEnvelopePayload::from_raw(ptr, TAG_SINGLE_SHARED))
             }
-            Err(bytes) => Some(BoxedEnvelopePayload::from_ptr(Box::new(bytes), TAG_BYTES)),
+            Err(bytes) => {
+                let ptr = bytes_pool::alloc(bytes);
+                Some(BoxedEnvelopePayload::from_raw(ptr, TAG_BYTES))
+            }
         },
         (true, false) => {
             if lists.is_single_shared_int_only() {
                 let shared = lists.shared_ints.take().expect("shared ints checked");
-                Some(BoxedEnvelopePayload::from_ptr(
-                    Box::new(shared),
-                    TAG_SHARED_INTS,
-                ))
+                let ptr = shared_ints_pool::alloc(shared);
+                Some(BoxedEnvelopePayload::from_raw(ptr, TAG_SHARED_INTS))
             } else {
-                Some(BoxedEnvelopePayload::from_ptr(Box::new(lists), TAG_LISTS))
+                let ptr = lists_pool::alloc(lists);
+                Some(BoxedEnvelopePayload::from_raw(ptr, TAG_LISTS))
             }
         }
-        (true, true) => Some(BoxedEnvelopePayload::from_ptr(
-            Box::new((lists, bytes)),
-            TAG_BOTH,
-        )),
+        (true, true) => {
+            let ptr = both_pool::alloc((lists, bytes));
+            Some(BoxedEnvelopePayload::from_raw(ptr, TAG_BOTH))
+        }
     }
 }
 
@@ -350,5 +364,35 @@ mod tests {
         assert!(payload.bytes_mut().is_some());
         assert!(payload.lists().is_empty());
         drop(payload);
+    }
+
+    #[test]
+    fn pooled_payloads_release_contents_and_reuse_storage() {
+        let account = account();
+        let shared: Arc<[u8]> = Arc::from(&b"pooled"[..]);
+        let make = || {
+            let bytes = BytePayload::from_shared_with_meta(&account, 1, 0, 1, shared.clone(), None)
+                .unwrap();
+            box_envelope_payload(ListPayload::default(), bytes).unwrap()
+        };
+        let first = make();
+        let first_ptr = first.raw.get() & !TAG_MASK;
+        assert_eq!(Arc::strong_count(&shared), 2);
+        drop(first);
+        assert_eq!(Arc::strong_count(&shared), 1);
+        let second = make();
+        assert_eq!(second.raw.get() & !TAG_MASK, first_ptr);
+        assert_eq!(Arc::strong_count(&shared), 2);
+        drop(second);
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    #[test]
+    fn pooled_shared_int_payloads_reuse_storage() {
+        let first = box_envelope_payload(shared_ints(), BytePayload::default()).unwrap();
+        let first_ptr = first.raw.get() & !TAG_MASK;
+        drop(first);
+        let second = box_envelope_payload(shared_ints(), BytePayload::default()).unwrap();
+        assert_eq!(second.raw.get() & !TAG_MASK, first_ptr);
     }
 }
