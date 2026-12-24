@@ -112,6 +112,106 @@ impl Lowerer<'_> {
         )
     }
 
+    /// Lowers `list[index] ?? fallback` for `[int]` lists without building the
+    /// intermediate `int?` record: the list and index are evaluated once, the
+    /// index is walked directly, and only a negative or out-of-range index
+    /// evaluates the right-hand side.
+    pub(super) fn lower_list_index_coalesce(
+        &mut self,
+        list: Register,
+        index: Register,
+        right: &Expr,
+        expected_opt: Option<ValueType>,
+        mutated_keys: &[String],
+    ) -> Result<Register, String> {
+        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        let negative = self.push(
+            ValueType::Bool,
+            Operation::Compare(Comparison::Less, index, zero),
+        )?;
+        self.lower_branch_with(
+            negative,
+            mutated_keys,
+            |this| this.lower_coalesce_fallback(right, expected_opt),
+            |this| {
+                let position_key = this.fresh_temp("position");
+                let found_key = this.fresh_temp("found");
+                let item_key = this.fresh_temp("item");
+                let absent_item = this.push(ValueType::Int, Operation::Constant(0))?;
+                let absent_found = this.push(ValueType::Bool, Operation::Constant(0))?;
+                this.bindings.insert(position_key.clone(), zero);
+                this.bindings.insert(found_key.clone(), absent_found);
+                this.bindings.insert(item_key.clone(), absent_item);
+                this.walk_list(
+                    list,
+                    ValueType::Int,
+                    None,
+                    vec![position_key.clone(), found_key.clone(), item_key.clone()],
+                    |lower, head| {
+                        let offset = lower.bindings[&position_key];
+                        let found = lower.push(
+                            ValueType::Bool,
+                            Operation::Compare(Comparison::Equal, offset, index),
+                        )?;
+                        lower.lower_branch_with(
+                            found,
+                            &[],
+                            |lower| {
+                                let present =
+                                    lower.push(ValueType::Bool, Operation::Constant(1))?;
+                                lower.bindings.insert(found_key.clone(), present);
+                                lower.bindings.insert(item_key.clone(), head);
+                                lower.break_loop(None)
+                            },
+                            |lower| lower.push(ValueType::Unit, Operation::Constant(0)),
+                        )?;
+                        let one = lower.push(ValueType::Int, Operation::Constant(1))?;
+                        let next = lower.push(
+                            ValueType::Int,
+                            Operation::Binary(Operator::Add, offset, one),
+                        )?;
+                        lower.bindings.insert(position_key.clone(), next);
+                        Ok(())
+                    },
+                )?;
+                let found = this
+                    .bindings
+                    .remove(&found_key)
+                    .ok_or("missing list index found")?;
+                let item = this
+                    .bindings
+                    .remove(&item_key)
+                    .ok_or("missing list index item")?;
+                this.bindings.remove(&position_key);
+                this.lower_branch_with(
+                    found,
+                    mutated_keys,
+                    |this| {
+                        if let Some(target_ty) = expected_opt {
+                            this.coerce_value(item, target_ty)
+                        } else {
+                            Ok(item)
+                        }
+                    },
+                    |this| this.lower_coalesce_fallback(right, expected_opt),
+                )
+            },
+        )
+    }
+
+    fn lower_coalesce_fallback(
+        &mut self,
+        right: &Expr,
+        expected_opt: Option<ValueType>,
+    ) -> Result<Register, String> {
+        let rhs = self.expression(right)?;
+        if let Some(target_ty) = expected_opt {
+            self.coerce_value(rhs, target_ty)
+        } else {
+            Ok(rhs)
+        }
+    }
+
     pub(super) fn break_loop(&mut self, label: Option<&Name>) -> Result<Register, String> {
         let (depth, values) = self.collect_loop_jump_values(label)?;
         let reg = self.push(ValueType::Unit, Operation::Break { depth, values })?;

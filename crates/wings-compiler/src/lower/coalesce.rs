@@ -23,11 +23,40 @@ impl Lowerer<'_> {
                 |this| this.expression(right),
             );
         }
+        if let Some((receiver, index)) = direct_index_parts(left)
+            && !self
+                .map_types
+                .is_some_and(|types| types.contains_key(&(self.source, left.span)))
+        {
+            let list = self.expression(receiver)?;
+            let index_reg = self.expression(index)?;
+            if self.instructions[list].ty == ValueType::ListRef {
+                return self.lower_list_index_coalesce(
+                    list,
+                    index_reg,
+                    right,
+                    expected_opt,
+                    &mutated_keys,
+                );
+            }
+            let left_reg = self.lower_subscript(list, index_reg, left.span)?;
+            return self.lower_coalesce_value(left_reg, right, expected_opt, &mutated_keys);
+        }
         let left_reg = self.expression(left)?;
+        self.lower_coalesce_value(left_reg, right, expected_opt, &mutated_keys)
+    }
+
+    fn lower_coalesce_value(
+        &mut self,
+        left_reg: Register,
+        right: &Expr,
+        expected_opt: Option<ValueType>,
+        mutated_keys: &[String],
+    ) -> Result<Register, String> {
         let present = self.lower_opt_is_present(left_reg)?;
         self.lower_branch_with(
             present,
-            &mutated_keys,
+            mutated_keys,
             |this| {
                 if let Some(target_ty) = expected_opt {
                     this.coerce_value(left_reg, target_ty)
@@ -45,4 +74,19 @@ impl Lowerer<'_> {
             },
         )
     }
+}
+
+fn direct_index_parts(expression: &Expr) -> Option<(&Expr, &Expr)> {
+    let ExprKind::MethodCall {
+        receiver,
+        method,
+        arguments,
+    } = &expression.kind
+    else {
+        return None;
+    };
+    if method.text != "$index" || arguments.len() != 1 {
+        return None;
+    }
+    Some((receiver, &arguments[0]))
 }

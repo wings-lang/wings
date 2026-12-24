@@ -370,6 +370,64 @@ fn chained_logical_operators_produce_nested_branch_regions() {
 }
 
 #[test]
+fn list_index_coalesce_skips_the_optional_record() {
+    let program = lower_ok(
+        r#"
+        actor P {
+            on pick(items: [int], index: int) -> int { items[index] ?? -1 }
+        }
+        "#,
+    );
+    assert!(
+        !program
+            .records
+            .iter()
+            .any(|record| record.name == "$Opt$int"),
+        "{:?}",
+        program.records
+    );
+    let function = &handler(&program, "pick").function;
+    assert_eq!(
+        count(function, |op| matches!(op, Operation::RecordNew { .. })),
+        0
+    );
+    assert_eq!(
+        count(function, |op| matches!(op, Operation::RecordField { .. })),
+        0
+    );
+    assert!(count(function, |op| matches!(op, Operation::ListCursor(_, _, _))) > 0);
+}
+
+#[test]
+fn list_index_coalesce_with_optional_fallback_builds_one_optional_record() {
+    let program = lower_ok(
+        r#"
+        actor P {
+            on maybe(items: [int], index: int, fallback: int?) -> int {
+                (items[index] ?? fallback) ?? -5
+            }
+        }
+        "#,
+    );
+    let schema = program
+        .records
+        .iter()
+        .position(|record| record.name == "$Opt$int")
+        .expect("$Opt$int schema");
+    let schema = u16::try_from(schema).unwrap();
+    let function = &handler(&program, "maybe").function;
+    // One optional record reconstructs the optional parameter; the coalesce hit
+    // arm builds one more, while the fallback arm reuses the parameter record.
+    assert_eq!(
+        count(
+            function,
+            |op| matches!(op, Operation::RecordNew { schema: found, .. } if *found == schema)
+        ),
+        2
+    );
+}
+
+#[test]
 fn compound_assignments_lower_to_plain_binary_operations() {
     let program = lower_ok(
         r#"
