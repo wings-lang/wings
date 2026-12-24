@@ -114,8 +114,8 @@ impl Lowerer<'_> {
 
     /// Lowers `list[index] ?? fallback` for `[int]` lists without building the
     /// intermediate `int?` record: the list and index are evaluated once, the
-    /// index is walked directly, and only a negative or out-of-range index
-    /// evaluates the right-hand side.
+    /// index is walked directly, and the fallback expression is lowered once
+    /// and only evaluated for a negative or out-of-range index.
     pub(super) fn lower_list_index_coalesce(
         &mut self,
         list: Register,
@@ -129,73 +129,74 @@ impl Lowerer<'_> {
             ValueType::Bool,
             Operation::Compare(Comparison::Less, index, zero),
         )?;
-        self.lower_branch_with(
+        // A negative index walks an empty list, so the single fallback branch
+        // below serves both negative and out-of-range misses without duplicating
+        // the right-hand side.
+        let cursor = self.lower_branch_with(
             negative,
-            mutated_keys,
-            |this| this.lower_coalesce_fallback(right, expected_opt),
-            |this| {
-                let position_key = this.fresh_temp("position");
-                let found_key = this.fresh_temp("found");
-                let item_key = this.fresh_temp("item");
-                let absent_item = this.push(ValueType::Int, Operation::Constant(0))?;
-                let absent_found = this.push(ValueType::Bool, Operation::Constant(0))?;
-                this.bindings.insert(position_key.clone(), zero);
-                this.bindings.insert(found_key.clone(), absent_found);
-                this.bindings.insert(item_key.clone(), absent_item);
-                this.walk_list(
-                    list,
-                    ValueType::Int,
-                    None,
-                    vec![position_key.clone(), found_key.clone(), item_key.clone()],
-                    |lower, head| {
-                        let offset = lower.bindings[&position_key];
-                        let found = lower.push(
-                            ValueType::Bool,
-                            Operation::Compare(Comparison::Equal, offset, index),
-                        )?;
-                        lower.lower_branch_with(
-                            found,
-                            &[],
-                            |lower| {
-                                let present =
-                                    lower.push(ValueType::Bool, Operation::Constant(1))?;
-                                lower.bindings.insert(found_key.clone(), present);
-                                lower.bindings.insert(item_key.clone(), head);
-                                lower.break_loop(None)
-                            },
-                            |lower| lower.push(ValueType::Unit, Operation::Constant(0)),
-                        )?;
-                        let one = lower.push(ValueType::Int, Operation::Constant(1))?;
-                        let next = lower.push(
-                            ValueType::Int,
-                            Operation::Binary(Operator::Add, offset, one),
-                        )?;
-                        lower.bindings.insert(position_key.clone(), next);
-                        Ok(())
-                    },
+            &[],
+            |this| this.push(ValueType::ListRef, Operation::EmptyInts),
+            |_| Ok(list),
+        )?;
+        let absent_item = self.push(ValueType::Int, Operation::Constant(0))?;
+        let absent_found = self.push(ValueType::Bool, Operation::Constant(0))?;
+        let position_key = self.fresh_temp("position");
+        let found_key = self.fresh_temp("found");
+        let item_key = self.fresh_temp("item");
+        self.bindings.insert(position_key.clone(), zero);
+        self.bindings.insert(found_key.clone(), absent_found);
+        self.bindings.insert(item_key.clone(), absent_item);
+        self.walk_list(
+            cursor,
+            ValueType::Int,
+            None,
+            vec![position_key.clone(), found_key.clone(), item_key.clone()],
+            |lower, head| {
+                let offset = lower.bindings[&position_key];
+                let found = lower.push(
+                    ValueType::Bool,
+                    Operation::Compare(Comparison::Equal, offset, index),
                 )?;
-                let found = this
-                    .bindings
-                    .remove(&found_key)
-                    .ok_or("missing list index found")?;
-                let item = this
-                    .bindings
-                    .remove(&item_key)
-                    .ok_or("missing list index item")?;
-                this.bindings.remove(&position_key);
-                this.lower_branch_with(
+                lower.lower_branch_with(
                     found,
-                    mutated_keys,
-                    |this| {
-                        if let Some(target_ty) = expected_opt {
-                            this.coerce_value(item, target_ty)
-                        } else {
-                            Ok(item)
-                        }
+                    &[],
+                    |lower| {
+                        let present = lower.push(ValueType::Bool, Operation::Constant(1))?;
+                        lower.bindings.insert(found_key.clone(), present);
+                        lower.bindings.insert(item_key.clone(), head);
+                        lower.break_loop(None)
                     },
-                    |this| this.lower_coalesce_fallback(right, expected_opt),
-                )
+                    |lower| lower.push(ValueType::Unit, Operation::Constant(0)),
+                )?;
+                let one = lower.push(ValueType::Int, Operation::Constant(1))?;
+                let next = lower.push(
+                    ValueType::Int,
+                    Operation::Binary(Operator::Add, offset, one),
+                )?;
+                lower.bindings.insert(position_key.clone(), next);
+                Ok(())
             },
+        )?;
+        self.bindings.remove(&position_key);
+        let found = self
+            .bindings
+            .remove(&found_key)
+            .ok_or("missing list index found")?;
+        let item = self
+            .bindings
+            .remove(&item_key)
+            .ok_or("missing list index item")?;
+        self.lower_branch_with(
+            found,
+            mutated_keys,
+            |this| {
+                if let Some(target_ty) = expected_opt {
+                    this.coerce_value(item, target_ty)
+                } else {
+                    Ok(item)
+                }
+            },
+            |this| this.lower_coalesce_fallback(right, expected_opt),
         )
     }
 

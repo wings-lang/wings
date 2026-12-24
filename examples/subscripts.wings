@@ -58,6 +58,21 @@ actor Subscripts {
     escaped ?? -11
   }
 
+  pub on nested(items: [int]) -> int =>
+    items[0] ?? (
+      items[1] ?? (
+        items[2] ?? (
+          items[3] ?? (
+            items[4] ?? (
+              items[5] ?? (
+                items[6] ?? -1
+              )
+            )
+          )
+        )
+      )
+    )
+
   pub on word(index: int) -> str {
     let words = "甲,乙,丙".split(",")
     gc()
