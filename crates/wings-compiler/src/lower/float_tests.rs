@@ -127,6 +127,31 @@ fn guarded_float_match_lowers_without_optional_presence_checks() {
 }
 
 #[test]
+fn float_literal_patterns_lower_to_float_comparisons() {
+    let program =
+        lower_ok("actor P { on f(x: float) -> int => match x { 1.5 => 1, -2.5 => 2, _ => 0 } }");
+    let function = &handler(&program, "f").function;
+    assert!(
+        function.instructions.iter().any(|i| {
+            matches!(i.operation, Operation::Constant(v) if v == 1.5f64.to_bits() as i64)
+                && i.ty == ValueType::Float
+        }),
+        "expected a 1.5 float constant"
+    );
+    assert!(
+        function.instructions.iter().any(|i| {
+            matches!(i.operation, Operation::Constant(v) if v == (-2.5f64).to_bits() as i64)
+                && i.ty == ValueType::Float
+        }),
+        "expected a -2.5 float constant"
+    );
+    let compares = positions(function, |op| {
+        matches!(op, Operation::Compare(Comparison::Equal, ..))
+    });
+    assert_eq!(compares.len(), 2, "expected two float equality tests");
+}
+
+#[test]
 fn float_state_and_constants_lower() {
     let program = lower_ok(
         "const SCALE = 1.5 * 2.0 actor P { state acc: float = 0.0 on f -> float => SCALE + 1.0 }",

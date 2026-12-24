@@ -146,6 +146,7 @@ pub enum MatchPattern {
         span: Span,
     },
     Boolean(bool, Span),
+    Float(f64, Span),
     String(String, Span),
     EmptyList(Span),
     ConsList {
@@ -183,6 +184,7 @@ impl MatchPattern {
             | Self::Integer(_, s)
             | Self::IntRange { span: s, .. }
             | Self::Boolean(_, s)
+            | Self::Float(_, s)
             | Self::String(_, s)
             | Self::EmptyList(s)
             | Self::ConsList { span: s, .. }

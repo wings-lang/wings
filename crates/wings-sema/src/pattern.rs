@@ -232,11 +232,7 @@ impl Checker {
                             self.require(&Type::Bool, scrutinee_ty, name.span);
                         }
                         Some(ConstValue::Float(_)) => {
-                            self.error(
-                                "T005",
-                                "float constants are not supported in match patterns; use a guard",
-                                name.span,
-                            );
+                            self.require(scrutinee_ty, &Type::Float, name.span);
                         }
                         Some(ConstValue::Duration(_)) | Some(ConstValue::Size(_)) => {
                             self.error(
@@ -318,6 +314,9 @@ impl Checker {
             }
             MatchPattern::Boolean(_, pat_span) => {
                 self.require(&Type::Bool, scrutinee_ty, *pat_span);
+            }
+            MatchPattern::Float(_, pat_span) => {
+                self.require(scrutinee_ty, &Type::Float, *pat_span);
             }
             MatchPattern::String(_, pat_span) => {
                 self.require(&Type::String, scrutinee_ty, *pat_span);

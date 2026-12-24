@@ -94,14 +94,9 @@ fn float_literal_overflow_is_a_diagnostic() {
 }
 
 #[test]
-fn float_literals_are_rejected_in_match_patterns() {
-    let parse = parse_program("actor P { on f(x: float) -> int => match x { 1.5 => 1, _ => 0 } }");
-    assert!(
-        parse.diagnostics.iter().any(|d| d.code == "S006"),
-        "{:?}",
-        parse.diagnostics
-    );
-    // the pattern degrades to a wildcard so parsing continues
+fn float_literals_parse_in_match_patterns() {
+    let parse =
+        parse_ok("actor P { on f(x: float) -> int => match x { 1.5 => 1, -2.5 => 2, _ => 0 } }");
     let wings_syntax::ast::Handler { body, .. } = &parse.program.actors[0].handlers[0];
     let Some(expr) = body.tail.as_ref() else {
         panic!("expected tail")
@@ -109,5 +104,7 @@ fn float_literals_are_rejected_in_match_patterns() {
     let ExprKind::Match { arms, .. } = &expr.kind else {
         panic!("expected match")
     };
-    assert!(matches!(arms[0].pattern, MatchPattern::Wildcard(_)));
+    assert!(matches!(arms[0].pattern, MatchPattern::Float(v, _) if v == 1.5));
+    assert!(matches!(arms[1].pattern, MatchPattern::Float(v, _) if v == -2.5));
+    assert!(matches!(arms[2].pattern, MatchPattern::Wildcard(_)));
 }

@@ -87,63 +87,6 @@ impl Lowerer<'_> {
         )
     }
 
-    fn enum_pattern_fields<'p>(
-        &self,
-        scrutinee: Register,
-        enum_name: &str,
-        variant: &str,
-        args: &'p wings_syntax::ast::EnumPatternArgs,
-    ) -> Result<Vec<(usize, ValueType, &'p MatchPattern)>, String> {
-        if matches!(enum_name, "ExitReason" | "Reply") {
-            let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
-                return Err("expected builtin enum record".into());
-            };
-            let mut out = Vec::new();
-            if let wings_syntax::ast::EnumPatternArgs::Tuple(subpats) = args
-                && let Some(subpat) = subpats.first()
-            {
-                let field_idx = match (enum_name, variant) {
-                    ("ExitReason", "Fault") | ("Reply", "Ok") => 1,
-                    ("Reply", "Failed") => 2,
-                    _ => return Err("unexpected binding on unit builtin variant".into()),
-                };
-                let field_ty = self.records[usize::from(schema_idx)].fields[field_idx].1;
-                out.push((field_idx, field_ty, subpat));
-            }
-            return Ok(out);
-        }
-
-        let variant_fields = {
-            let layout = self.enum_layout(enum_name)?;
-            layout
-                .variants
-                .iter()
-                .find(|v| v.name == variant)
-                .ok_or("unknown enum variant in match")?
-                .fields
-                .clone()
-        };
-        let mut out = Vec::new();
-        match args {
-            wings_syntax::ast::EnumPatternArgs::Unit => {}
-            wings_syntax::ast::EnumPatternArgs::Tuple(subpats) => {
-                for (subpat, (_, slot, vty)) in subpats.iter().zip(&variant_fields) {
-                    out.push((*slot, *vty, subpat));
-                }
-            }
-            wings_syntax::ast::EnumPatternArgs::Named(field_pats) => {
-                for (field, subpat) in field_pats {
-                    let (_, slot, vty) = variant_fields
-                        .iter()
-                        .find(|(opt_name, _, _)| opt_name.as_deref() == Some(field.text.as_str()))
-                        .ok_or("unknown enum field in match")?;
-                    out.push((*slot, *vty, subpat));
-                }
-            }
-        }
-        Ok(out)
-    }
-
     pub(super) fn lower_pattern_test(
         &mut self,
         scrutinee: Register,
@@ -184,6 +127,14 @@ impl Lowerer<'_> {
                     wings_sema::ConstValue::Bool(b) => {
                         let target =
                             self.push(ValueType::Bool, Operation::Constant(i64::from(b)))?;
+                        self.push(
+                            ValueType::Bool,
+                            Operation::Compare(Comparison::Equal, scrutinee, target),
+                        )
+                    }
+                    wings_sema::ConstValue::Float(v) => {
+                        let target =
+                            self.push(ValueType::Float, Operation::Constant(v.to_bits() as i64))?;
                         self.push(
                             ValueType::Bool,
                             Operation::Compare(Comparison::Equal, scrutinee, target),
@@ -248,6 +199,14 @@ impl Lowerer<'_> {
             }
             MatchPattern::Boolean(val, _) => {
                 let target = self.push(ValueType::Bool, Operation::Constant(i64::from(*val)))?;
+                self.push(
+                    ValueType::Bool,
+                    Operation::Compare(Comparison::Equal, scrutinee, target),
+                )
+            }
+            MatchPattern::Float(val, _) => {
+                let target =
+                    self.push(ValueType::Float, Operation::Constant(val.to_bits() as i64))?;
                 self.push(
                     ValueType::Bool,
                     Operation::Compare(Comparison::Equal, scrutinee, target),
@@ -481,6 +440,7 @@ impl Lowerer<'_> {
             | MatchPattern::Integer(_, _)
             | MatchPattern::IntRange { .. }
             | MatchPattern::Boolean(_, _)
+            | MatchPattern::Float(_, _)
             | MatchPattern::String(_, _)
             | MatchPattern::EmptyList(_) => Ok(()),
             MatchPattern::Bytes(parts, _) => self.bind_bytes(scrutinee, parts, saved),

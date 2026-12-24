@@ -227,14 +227,10 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             TokenKind::Float => {
                 let span = self.bump();
-                if self.diagnostics.len() < MAX_DIAGNOSTICS {
-                    self.diagnostics.push(Diagnostic::error(
-                        "S006",
-                        "float literals are not supported in match patterns; use a guard",
-                        span,
-                    ));
+                match self.float(&self.text[span.start..span.end], span) {
+                    ExprKind::Float(value) => MatchPattern::Float(value, span),
+                    _ => MatchPattern::Wildcard(span),
                 }
-                MatchPattern::Wildcard(span)
             }
             TokenKind::Minus if self.next_is(TokenKind::Integer) => {
                 let minus = self.bump();
@@ -245,6 +241,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         IntPatternBound::Literal(v, span),
                         MatchPattern::Integer(v, span),
                     ),
+                    _ => MatchPattern::Wildcard(span),
+                }
+            }
+            TokenKind::Minus if self.next_is(TokenKind::Float) => {
+                let minus = self.bump();
+                let num = self.bump();
+                let span = Span::new(minus.start, num.end);
+                match self.float(&format!("-{}", &self.text[num.start..num.end]), span) {
+                    ExprKind::Float(value) => MatchPattern::Float(value, span),
                     _ => MatchPattern::Wildcard(span),
                 }
             }
