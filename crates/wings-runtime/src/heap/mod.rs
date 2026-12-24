@@ -12,10 +12,12 @@ mod gc;
 mod gc_tests;
 pub(crate) mod map;
 mod map_insert;
+mod map_node;
 #[cfg(feature = "transfer-probe")]
 pub(crate) mod map_probe;
 mod map_remove;
 mod map_storage;
+mod map_traverse;
 mod nursery;
 mod ops;
 mod roots;
@@ -23,6 +25,8 @@ mod storage;
 pub(crate) use storage::try_box;
 #[cfg(test)]
 mod charge_tests;
+#[cfg(test)]
+mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
 mod map_probe_tests;

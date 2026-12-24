@@ -1,4 +1,4 @@
-use super::map::{HamtNodeRef, HamtSlot, MapEntry, NodeKind, bucket, next_shift};
+use super::map::{HamtNodeRef, MapEntry, NodeKind, bucket, next_shift};
 use crate::{Reservation, ResourceAccount};
 
 pub(super) enum RemoveOutcome {
@@ -8,56 +8,135 @@ pub(super) enum RemoveOutcome {
     Updated(HamtNodeRef),
 }
 
+enum SlotReplacement {
+    Entry(MapEntry),
+    Sub(HamtNodeRef),
+}
+
 fn drop_branch_slot(
-    bitmap: u32,
+    node: &HamtNodeRef,
     bit: u32,
-    children: &[HamtSlot],
-    idx: usize,
     account: &ResourceAccount,
     charge: &mut Option<Reservation>,
 ) -> Result<RemoveOutcome, u32> {
-    if children.len() == 1 {
+    let bitmap = node.bitmap();
+    let entry_bitmap = node.entry_bitmap();
+    let child_bitmap = bitmap & !entry_bitmap;
+    let entries = node.branch_entries();
+    let children = node.branch_children();
+    let len = bitmap.count_ones() as usize;
+    if len == 1 {
         return Ok(RemoveOutcome::RemovedEmpty);
     }
-    if children.len() == 2 {
-        let other = &children[1 - idx];
-        if let HamtSlot::Entry(sole) = other {
-            return Ok(RemoveOutcome::SingleEntry(*sole));
+    if len == 2 {
+        let other = bitmap & !bit;
+        if entry_bitmap & other != 0 {
+            let index = (entry_bitmap & (other - 1)).count_ones() as usize;
+            return Ok(RemoveOutcome::SingleEntry(entries[index]));
         }
     }
-    let new_len = children.len() - 1;
-    let built =
-        HamtNodeRef::new_branch_from_init(bitmap & !bit, new_len, account, charge, |dst| {
-            for i in 0..idx {
-                dst[i].write(children[i].clone());
+    let removed_entry = entry_bitmap & bit != 0;
+    let entry_index = (entry_bitmap & (bit - 1)).count_ones() as usize;
+    let child_index = (child_bitmap & (bit - 1)).count_ones() as usize;
+    let new_entry_bitmap = if removed_entry {
+        entry_bitmap & !bit
+    } else {
+        entry_bitmap
+    };
+    let built = HamtNodeRef::new_branch_from_init(
+        bitmap & !bit,
+        new_entry_bitmap,
+        entries.len() - usize::from(removed_entry),
+        children.len() - usize::from(!removed_entry),
+        account,
+        charge,
+        |dst_entries, dst_children| {
+            let mut e = 0;
+            for (i, &entry) in entries.iter().enumerate() {
+                if !(removed_entry && i == entry_index) {
+                    dst_entries[e].write(entry);
+                    e += 1;
+                }
             }
-            for i in idx + 1..children.len() {
-                dst[i - 1].write(children[i].clone());
+            let mut c = 0;
+            for (i, child) in children.iter().enumerate() {
+                if !(!removed_entry && i == child_index) {
+                    dst_children[c].write(child.clone());
+                    c += 1;
+                }
             }
-        })?;
+        },
+    )?;
     Ok(RemoveOutcome::Updated(built))
 }
 
 fn replace_branch_slot(
-    bitmap: u32,
-    children: &[HamtSlot],
-    idx: usize,
-    slot: HamtSlot,
+    node: &HamtNodeRef,
+    bit: u32,
+    replacement: SlotReplacement,
     account: &ResourceAccount,
     charge: &mut Option<Reservation>,
 ) -> Result<RemoveOutcome, u32> {
-    let mut slot = Some(slot);
-    let built =
-        HamtNodeRef::new_branch_from_init(bitmap, children.len(), account, charge, |dst| {
-            for (i, child) in children.iter().enumerate() {
-                if i == idx {
-                    dst[i].write(slot.take().unwrap());
-                } else {
-                    dst[i].write(child.clone());
-                }
-            }
-        })?;
-    Ok(RemoveOutcome::Updated(built))
+    let bitmap = node.bitmap();
+    let entry_bitmap = node.entry_bitmap();
+    let child_bitmap = bitmap & !entry_bitmap;
+    let entries = node.branch_entries();
+    let children = node.branch_children();
+    let child_index = (child_bitmap & (bit - 1)).count_ones() as usize;
+    match replacement {
+        SlotReplacement::Entry(sole) => {
+            let entry_index = (entry_bitmap & (bit - 1)).count_ones() as usize;
+            let built = HamtNodeRef::new_branch_from_init(
+                bitmap,
+                entry_bitmap | bit,
+                entries.len() + 1,
+                children.len() - 1,
+                account,
+                charge,
+                |dst_entries, dst_children| {
+                    for i in 0..entry_index {
+                        dst_entries[i].write(entries[i]);
+                    }
+                    dst_entries[entry_index].write(sole);
+                    for i in entry_index..entries.len() {
+                        dst_entries[i + 1].write(entries[i]);
+                    }
+                    let mut c = 0;
+                    for (i, child) in children.iter().enumerate() {
+                        if i != child_index {
+                            dst_children[c].write(child.clone());
+                            c += 1;
+                        }
+                    }
+                },
+            )?;
+            Ok(RemoveOutcome::Updated(built))
+        }
+        SlotReplacement::Sub(sub) => {
+            let mut sub = Some(sub);
+            let built = HamtNodeRef::new_branch_from_init(
+                bitmap,
+                entry_bitmap,
+                entries.len(),
+                children.len(),
+                account,
+                charge,
+                |dst_entries, dst_children| {
+                    for (target, &entry) in dst_entries.iter_mut().zip(entries) {
+                        target.write(entry);
+                    }
+                    for (i, child) in children.iter().enumerate() {
+                        if i == child_index {
+                            dst_children[i].write(sub.take().expect("replacement child"));
+                        } else {
+                            dst_children[i].write(child.clone());
+                        }
+                    }
+                },
+            )?;
+            Ok(RemoveOutcome::Updated(built))
+        }
+    }
 }
 
 pub(super) fn remove_from_node(
@@ -98,46 +177,42 @@ pub(super) fn remove_from_node(
         }
         NodeKind::Branch => {
             let bitmap = node.bitmap();
-            let children = node.children();
+            let entry_bitmap = node.entry_bitmap();
             let bit = 1u32 << bucket(hash, shift);
             if (bitmap & bit) == 0 {
                 return Ok(RemoveOutcome::Unchanged);
             }
-            let idx = (bitmap & (bit - 1)).count_ones() as usize;
-            match &children[idx] {
-                HamtSlot::Entry(existing) => {
-                    if existing.hash != hash || !eq(existing.key, key)? {
-                        return Ok(RemoveOutcome::Unchanged);
-                    }
-                    drop_branch_slot(bitmap, bit, children, idx, account, charge)
+            if entry_bitmap & bit != 0 {
+                let idx = (entry_bitmap & (bit - 1)).count_ones() as usize;
+                let existing = node.branch_entries()[idx];
+                if existing.hash != hash || !eq(existing.key, key)? {
+                    return Ok(RemoveOutcome::Unchanged);
                 }
-                HamtSlot::Sub(sub) => {
-                    match remove_from_node(sub, hash, key, next_shift(shift), account, charge, eq)?
-                    {
-                        RemoveOutcome::Unchanged => Ok(RemoveOutcome::Unchanged),
-                        RemoveOutcome::RemovedEmpty => {
-                            drop_branch_slot(bitmap, bit, children, idx, account, charge)
-                        }
-                        RemoveOutcome::SingleEntry(sole) if children.len() == 1 => {
-                            Ok(RemoveOutcome::SingleEntry(sole))
-                        }
-                        RemoveOutcome::SingleEntry(sole) => replace_branch_slot(
-                            bitmap,
-                            children,
-                            idx,
-                            HamtSlot::Entry(sole),
-                            account,
-                            charge,
-                        ),
-                        RemoveOutcome::Updated(new_sub) => replace_branch_slot(
-                            bitmap,
-                            children,
-                            idx,
-                            HamtSlot::Sub(new_sub),
-                            account,
-                            charge,
-                        ),
+                drop_branch_slot(node, bit, account, charge)
+            } else {
+                let child_bitmap = bitmap & !entry_bitmap;
+                let idx = (child_bitmap & (bit - 1)).count_ones() as usize;
+                let sub = &node.branch_children()[idx];
+                match remove_from_node(sub, hash, key, next_shift(shift), account, charge, eq)? {
+                    RemoveOutcome::Unchanged => Ok(RemoveOutcome::Unchanged),
+                    RemoveOutcome::RemovedEmpty => drop_branch_slot(node, bit, account, charge),
+                    RemoveOutcome::SingleEntry(sole) if bitmap.count_ones() == 1 => {
+                        Ok(RemoveOutcome::SingleEntry(sole))
                     }
+                    RemoveOutcome::SingleEntry(sole) => replace_branch_slot(
+                        node,
+                        bit,
+                        SlotReplacement::Entry(sole),
+                        account,
+                        charge,
+                    ),
+                    RemoveOutcome::Updated(new_sub) => replace_branch_slot(
+                        node,
+                        bit,
+                        SlotReplacement::Sub(new_sub),
+                        account,
+                        charge,
+                    ),
                 }
             }
         }

@@ -1,0 +1,147 @@
+use super::map::{MapEntry, NodeKind, bucket, next_shift};
+use super::map_node::HamtNodeRef;
+
+impl HamtNodeRef {
+    pub(crate) fn lookup(
+        &self,
+        hash: u64,
+        key: u64,
+        shift: u32,
+        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<Option<u64>, u32> {
+        match self.kind() {
+            NodeKind::Flat => {
+                for entry in self.entries() {
+                    if entry.hash == hash && eq(entry.key, key)? {
+                        return Ok(Some(entry.value));
+                    }
+                }
+                Ok(None)
+            }
+            NodeKind::Branch => {
+                let bit = 1u32 << bucket(hash, shift);
+                let bitmap = self.bitmap();
+                if (bitmap & bit) == 0 {
+                    return Ok(None);
+                }
+                let entry_bitmap = self.entry_bitmap();
+                if entry_bitmap & bit != 0 {
+                    let idx = (entry_bitmap & (bit - 1)).count_ones() as usize;
+                    let entry = self.branch_entry_at(idx);
+                    if entry.hash == hash && eq(entry.key, key)? {
+                        Ok(Some(entry.value))
+                    } else {
+                        Ok(None)
+                    }
+                } else {
+                    let child_bitmap = bitmap & !entry_bitmap;
+                    let idx = (child_bitmap & (bit - 1)).count_ones() as usize;
+                    self.branch_child_at(idx)
+                        .lookup(hash, key, next_shift(shift), eq)
+                }
+            }
+            NodeKind::Collision => {
+                if self.collision_hash() != hash {
+                    return Ok(None);
+                }
+                for entry in self.entries() {
+                    if eq(entry.key, key)? {
+                        return Ok(Some(entry.value));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    pub(super) fn visit_window(
+        &self,
+        mut start: usize,
+        mut count: usize,
+        visit: &mut impl FnMut(&MapEntry),
+    ) {
+        match self.kind() {
+            NodeKind::Flat | NodeKind::Collision => {
+                self.entries()
+                    .iter()
+                    .skip(start)
+                    .take(count)
+                    .for_each(visit);
+            }
+            NodeKind::Branch => {
+                let entry_bitmap = self.entry_bitmap();
+                let mut remaining = self.bitmap();
+                let (entries, children) = self.branch_parts();
+                let mut entry_idx = 0usize;
+                let mut child_idx = 0usize;
+                while remaining != 0 && count != 0 {
+                    let bit = 1u32 << remaining.trailing_zeros();
+                    remaining &= remaining - 1;
+                    if entry_bitmap & bit != 0 {
+                        let entry = &entries[entry_idx];
+                        entry_idx += 1;
+                        if start >= 1 {
+                            start -= 1;
+                            continue;
+                        }
+                        visit(entry);
+                        count -= 1;
+                        start = 0;
+                    } else {
+                        let node = &children[child_idx];
+                        child_idx += 1;
+                        let len = node.len();
+                        if start >= len {
+                            start -= len;
+                            continue;
+                        }
+                        let take = count.min(len - start);
+                        node.visit_window(start, take, visit);
+                        count -= take;
+                        start = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn entry_at(&self, mut index: usize) -> Option<MapEntry> {
+        let mut current = self;
+        loop {
+            match current.kind() {
+                NodeKind::Branch => {
+                    let entry_bitmap = current.entry_bitmap();
+                    let mut remaining = current.bitmap();
+                    let (entries, children) = current.branch_parts();
+                    let mut entry_idx = 0usize;
+                    let mut child_idx = 0usize;
+                    let mut found = None;
+                    while remaining != 0 {
+                        let bit = 1u32 << remaining.trailing_zeros();
+                        remaining &= remaining - 1;
+                        if entry_bitmap & bit != 0 {
+                            if index == 0 {
+                                return Some(entries[entry_idx]);
+                            }
+                            index -= 1;
+                            entry_idx += 1;
+                        } else {
+                            let sub = &children[child_idx];
+                            child_idx += 1;
+                            let count = sub.len();
+                            if index < count {
+                                found = Some(sub);
+                                break;
+                            }
+                            index -= count;
+                        }
+                    }
+                    current = found?;
+                }
+                NodeKind::Flat | NodeKind::Collision => {
+                    return current.entries().get(index).copied();
+                }
+            }
+        }
+    }
+}
