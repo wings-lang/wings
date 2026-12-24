@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "transfer-probe")]
+use wings_runtime::{MapProbeStats, map_probe_stats};
 use wings_runtime::{
     RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler, SchedulerConfig,
     WingsAllocator, global_allocator_stats,
@@ -23,6 +25,44 @@ struct Measurement {
     cpu_ns_per_op: f64,
     allocations_per_op: Option<f64>,
     allocated_bytes_per_op: Option<f64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct MapProbeDelta {
+    set_count: u64,
+    inplace_success: u64,
+    root_rebuild: u64,
+    branch_entries: u64,
+    branch_children: u64,
+    node_bytes: u64,
+    root_bytes: u64,
+}
+
+#[cfg(feature = "transfer-probe")]
+impl MapProbeDelta {
+    fn between(before: MapProbeStats, after: MapProbeStats) -> Self {
+        Self {
+            set_count: after.map_set_count.saturating_sub(before.map_set_count),
+            inplace_success: after
+                .map_inplace_success_count
+                .saturating_sub(before.map_inplace_success_count),
+            root_rebuild: after
+                .map_root_rebuild_count
+                .saturating_sub(before.map_root_rebuild_count),
+            branch_entries: after
+                .map_branch_entry_count
+                .saturating_sub(before.map_branch_entry_count),
+            branch_children: after
+                .map_branch_child_count
+                .saturating_sub(before.map_branch_child_count),
+            node_bytes: after
+                .map_node_allocated_bytes
+                .saturating_sub(before.map_node_allocated_bytes),
+            root_bytes: after
+                .map_root_allocated_bytes
+                .saturating_sub(before.map_root_allocated_bytes),
+        }
+    }
 }
 
 fn measure(
@@ -104,6 +144,8 @@ fn measure(
     run_round(1, false)?;
     let previous = handle.metrics().latencies.gc_pause;
     let before = global_allocator_stats();
+    #[cfg(feature = "transfer-probe")]
+    let map_before = map_probe_stats();
     let cpu_start = cpu_ns()?;
     let start = Instant::now();
     for round in 2..=rounds + 1 {
@@ -112,6 +154,10 @@ fn measure(
     let elapsed = start.elapsed();
     let cpu = cpu_ns()? - cpu_start;
     let after = global_allocator_stats();
+    #[cfg(feature = "transfer-probe")]
+    let map_delta = Some(MapProbeDelta::between(map_before, map_probe_stats()));
+    #[cfg(not(feature = "transfer-probe"))]
+    let map_delta: Option<MapProbeDelta> = None;
     let mut pauses = handle.metrics().latencies.gc_pause;
     for (bucket, base) in pauses.buckets.iter_mut().zip(previous.buckets) {
         *bucket -= base;
@@ -158,6 +204,17 @@ fn measure(
         0.0
     };
     let runtime_drop_bytes = used.saturating_sub(idle_used);
+    let map_set_count = map_delta.map(|delta| delta.set_count);
+    let map_inplace_success = map_delta.map(|delta| delta.inplace_success);
+    let map_root_rebuild = map_delta.map(|delta| delta.root_rebuild);
+    let map_branch_entries = map_delta.map(|delta| delta.branch_entries);
+    let map_branch_children = map_delta.map(|delta| delta.branch_children);
+    let map_node_bytes = map_delta.map(|delta| delta.node_bytes);
+    let map_root_bytes = map_delta.map(|delta| delta.root_bytes);
+    let ratio = |num: Option<u64>, den: Option<u64>| match (num, den) {
+        (Some(num), Some(den)) if den > 0 => Some(num as f64 / den as f64),
+        _ => None,
+    };
     println!(
         "{}",
         serde_json::json!({
@@ -173,6 +230,16 @@ fn measure(
             "allocated_bytes_per_op": counters[1],
             "payload_allocated_bytes_per_op": payload_allocated_bytes_per_op,
             "payload_copy_bytes_per_op": counters[2],
+            "map_set_count": map_set_count,
+            "map_inplace_success_count": map_inplace_success,
+            "map_inplace_success_ratio": ratio(map_inplace_success, map_set_count),
+            "map_root_rebuild_count": map_root_rebuild,
+            "map_root_rebuild_ratio": ratio(map_root_rebuild, map_set_count),
+            "map_branch_entry_count": map_branch_entries,
+            "map_branch_child_count": map_branch_children,
+            "map_node_allocated_bytes": map_node_bytes,
+            "map_root_allocated_bytes": map_root_bytes,
+            "map_root_allocated_ratio": ratio(map_root_bytes, map_node_bytes),
             "gc_count": pauses.count, "gc_p99_upper_ns": pauses.quantile_upper_ns(0.99),
             "heap_before_bytes": before.usable_bytes, "heap_after_bytes": after.usable_bytes,
             "heap_idle_bytes": idle.usable_bytes, "heap_drop_bytes": heap_drop_bytes,

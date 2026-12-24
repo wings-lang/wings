@@ -94,6 +94,8 @@ impl PreparedMap {
         match &base.root {
             None => {
                 let root = HamtNodeRef::new_singleton(entry, account, &mut charge)?;
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(root.charged_bytes());
                 Ok(Self {
                     map: StoredMap {
                         root: Some(root),
@@ -109,6 +111,8 @@ impl PreparedMap {
                 if new_len > MAX_MAP_ENTRIES {
                     return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
                 }
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(new_root.charged_bytes());
                 Ok(Self {
                     map: StoredMap {
                         root: Some(new_root),
@@ -150,6 +154,8 @@ impl PreparedMap {
             }),
             RemoveOutcome::SingleEntry(sole) => {
                 let new_root = HamtNodeRef::new_singleton(sole, account, &mut charge)?;
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(new_root.charged_bytes());
                 Ok(Self {
                     map: StoredMap {
                         root: Some(new_root),
@@ -159,14 +165,18 @@ impl PreparedMap {
                     charge,
                 })
             }
-            RemoveOutcome::Updated(new_root) => Ok(Self {
-                map: StoredMap {
-                    root: Some(new_root),
-                    flags: base.flags,
-                    len: base.len - 1,
-                },
-                charge,
-            }),
+            RemoveOutcome::Updated(new_root) => {
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(new_root.charged_bytes());
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(new_root),
+                        flags: base.flags,
+                        len: base.len - 1,
+                    },
+                    charge,
+                })
+            }
         }
     }
 }

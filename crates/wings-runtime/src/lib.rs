@@ -77,6 +77,8 @@ pub use execution::{
     ExecutionFault, ExecutionPhase, ExecutionSnapshot, ExecutionStatus, INVOCATION_OVERHEAD,
     ScalarExecution, ScalarTask,
 };
+#[cfg(feature = "transfer-probe")]
+pub use heap::map_probe::{MapProbeStats, map_probe_stats};
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
     RecordHeap, RecordLayout, RecordValue, RootFrame, ShadowRoots,
