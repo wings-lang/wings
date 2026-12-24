@@ -1,7 +1,18 @@
 use super::map::{HamtNodeRef, MapEntry, RemoveOutcome, insert_into_node, remove_from_node};
+use super::map_node::InplaceReplace;
 use super::storage::{SlotExtraHandle, try_box};
 use super::{HeapRef, MAP_LAYOUT, RecordHeap, Slot, WORK_CHUNK, map::MAX_MAP_ENTRIES};
 use crate::{Reservation, ResourceAccount};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InplaceOutcome {
+    Success,
+    SlotShared,
+    Unsupported,
+    MissingKey,
+    RootShared,
+    ChildShared(u32),
+}
 
 pub(crate) struct StoredMap {
     pub(super) root: Option<HamtNodeRef>,
@@ -408,16 +419,22 @@ impl RecordHeap {
             .ok_or_else(|| "missing occupied map".to_string())
     }
 
-    pub(crate) fn replace_unique_scalar(&mut self, reference: HeapRef, entry: MapEntry) -> bool {
+    #[inline]
+    pub(crate) fn replace_unique_scalar_outcome(
+        &mut self,
+        reference: HeapRef,
+        entry: MapEntry,
+    ) -> InplaceOutcome {
         let Ok(slot) = self.validate(reference) else {
-            return false;
+            return InplaceOutcome::Unsupported;
         };
-        if slot.layout != MAP_LAYOUT || slot.unique == 0 {
-            return false;
+        if slot.layout != MAP_LAYOUT {
+            return InplaceOutcome::Unsupported;
         }
         let Some(index) = slot.extra.map_index() else {
-            return false;
+            return InplaceOutcome::Unsupported;
         };
+        let slot_unique = slot.unique != 0;
         let map = match &mut self.maps {
             MapStorage::One(map) if index == 0 => Some(map),
             MapStorage::Pool(pool) => pool
@@ -426,9 +443,24 @@ impl RecordHeap {
                 .and_then(Option::as_mut),
             _ => None,
         };
-        map.filter(|map| map.flags == 0)
-            .and_then(|map| map.root.as_mut())
-            .is_some_and(|root| root.replace_unique(entry, 0))
+        let Some(map) = map else {
+            return InplaceOutcome::Unsupported;
+        };
+        if map.flags != 0 {
+            return InplaceOutcome::Unsupported;
+        }
+        if !slot_unique {
+            return InplaceOutcome::SlotShared;
+        }
+        let Some(root) = map.root.as_mut() else {
+            return InplaceOutcome::MissingKey;
+        };
+        match root.replace_unique_outcome(entry, 0) {
+            InplaceReplace::Replaced => InplaceOutcome::Success,
+            InplaceReplace::MissingKey => InplaceOutcome::MissingKey,
+            InplaceReplace::Shared(0) => InplaceOutcome::RootShared,
+            InplaceReplace::Shared(depth) => InplaceOutcome::ChildShared(depth),
+        }
     }
 
     pub(crate) fn allocate_map_chunk(

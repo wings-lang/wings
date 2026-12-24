@@ -65,6 +65,38 @@ actor TransferProbe {
       received += index
       return index
     }
+    if kind == 7 {
+      var index = 0
+      while index < 1000 {
+        local = local.set(0, received + index)
+        index += 1
+      }
+      received += index
+      return index
+    }
+    if kind == 8 {
+      let keys = [7, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119]
+      var index = 0
+      while index < 1000 {
+        let key = keys[index % 13] ?? 7
+        local = local.set(key, received + index)
+        index += 1
+      }
+      received += index
+      return index
+    }
+    if kind == 9 {
+      var index = 0
+      var seed = received + 1
+      while index < 1000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let key = (seed / 65536) % 128
+        local = local.set(key, received + index)
+        index += 1
+      }
+      received += index
+      return index
+    }
     for (_, target) in targets {
       if kind == 0 {
         target.tell(take_bytes(self, buffer))

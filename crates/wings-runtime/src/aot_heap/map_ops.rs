@@ -7,7 +7,7 @@ use crate::heap::map::{
     FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
     hash_scalar_key,
 };
-use crate::heap::{PreparedMap, StoredMap};
+use crate::heap::{InplaceOutcome, PreparedMap, StoredMap};
 
 use super::AotHeap;
 use super::collect::collect_managed;
@@ -227,27 +227,44 @@ pub(super) unsafe fn map_call(
     #[cfg(feature = "transfer-probe")]
     if operation == HEAP_MAP_SET {
         crate::heap::map_probe::record_map_set();
+        if !inplace {
+            crate::heap::map_probe::record_inplace_not_requested();
+        }
     }
     if inplace && operation == HEAP_MAP_SET {
         let heap = unsafe { heap_mut(pointer) };
-        let reference = heap
-            .heap
-            .import_reference(map_encoded)
-            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let reference = match heap.heap.import_reference(map_encoded) {
+            Ok(reference) => reference,
+            Err(_) => {
+                #[cfg(feature = "transfer-probe")]
+                crate::heap::map_probe::record_inplace_failure(InplaceOutcome::Unsupported);
+                return Err(STATUS_INVALID_ROOT);
+            }
+        };
         let key = arguments[1] as u64;
         let entry = MapEntry {
             hash: hash_scalar_key(key),
             key,
             value: arguments[2] as u64,
         };
-        if heap.committed != map_encoded && heap.heap.replace_unique_scalar(reference, entry) {
+        if heap.committed == map_encoded {
             #[cfg(feature = "transfer-probe")]
-            crate::heap::map_probe::record_inplace_success();
-            if let Some(cold) = &mut heap.cold {
-                cold.lookup = None;
-                cold.map_iter = None;
+            crate::heap::map_probe::record_inplace_committed();
+        } else {
+            let outcome = heap.heap.replace_unique_scalar_outcome(reference, entry);
+            #[cfg(feature = "transfer-probe")]
+            if outcome != InplaceOutcome::Success {
+                crate::heap::map_probe::record_inplace_failure(outcome);
             }
-            return Ok(map_encoded);
+            if outcome == InplaceOutcome::Success {
+                #[cfg(feature = "transfer-probe")]
+                crate::heap::map_probe::record_inplace_success();
+                if let Some(cold) = &mut heap.cold {
+                    cold.lookup = None;
+                    cold.map_iter = None;
+                }
+                return Ok(map_encoded);
+            }
         }
     }
     if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {

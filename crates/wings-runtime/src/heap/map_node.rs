@@ -493,10 +493,24 @@ impl HamtNodeRef {
         Ok(Self { ptr })
     }
 
-    pub(super) fn replace_unique(&mut self, replacement: MapEntry, shift: u32) -> bool {
+    #[inline]
+    pub(super) fn replace_unique_outcome(
+        &mut self,
+        replacement: MapEntry,
+        shift: u32,
+    ) -> InplaceReplace {
+        self.replace_unique_at(replacement, shift, 0)
+    }
+
+    fn replace_unique_at(
+        &mut self,
+        replacement: MapEntry,
+        shift: u32,
+        depth: u32,
+    ) -> InplaceReplace {
         let header = self.header();
         if header.refs.load(Ordering::Acquire) != 1 {
-            return false;
+            return InplaceReplace::Shared(depth);
         }
         let base = self.ptr.as_ptr().cast::<u8>();
         let matches_key =
@@ -505,7 +519,7 @@ impl HamtNodeRef {
             NodeKind::Branch => {
                 let bit = 1u32 << bucket(replacement.hash, shift);
                 if header.bitmap & bit == 0 {
-                    return false;
+                    return InplaceReplace::MissingKey;
                 }
                 let entry_count = header.entry_bitmap.count_ones() as usize;
                 let child_bitmap = header.bitmap & !header.entry_bitmap;
@@ -516,26 +530,33 @@ impl HamtNodeRef {
                     let entry =
                         unsafe { &mut *base.add(entry_offset).cast::<MapEntry>().add(index) };
                     if !matches_key(entry) {
-                        return false;
+                        return InplaceReplace::MissingKey;
                     }
                     entry
                 } else {
                     let index = (child_bitmap & (bit - 1)).count_ones() as usize;
                     let child =
                         unsafe { &mut *base.add(child_offset).cast::<HamtNodeRef>().add(index) };
-                    return child.replace_unique(replacement, next_shift(shift));
+                    return child.replace_unique_at(replacement, next_shift(shift), depth + 1);
                 }
             }
             NodeKind::Flat | NodeKind::Collision => {
                 let len = usize::from(header.payload_len);
                 let Some(index) = self.entries().iter().position(matches_key) else {
-                    return false;
+                    return InplaceReplace::MissingKey;
                 };
                 let (_, offset) = node_layout_entries(len);
                 unsafe { &mut *base.add(offset).cast::<MapEntry>().add(index) }
             }
         };
         entry.value = replacement.value;
-        true
+        InplaceReplace::Replaced
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InplaceReplace {
+    Replaced,
+    MissingKey,
+    Shared(u32),
 }
