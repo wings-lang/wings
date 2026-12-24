@@ -6,12 +6,25 @@ use crate::{Reservation, ResourceAccount};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InplaceOutcome {
-    Success,
+    FullSuccess,
+    PartialSuccess {
+        reused_ancestors: u32,
+        copied_nodes: u32,
+    },
+    PartialFallback {
+        shared_depth: u32,
+    },
     SlotShared,
     Unsupported,
     MissingKey,
     RootShared,
-    ChildShared(u32),
+}
+
+impl InplaceOutcome {
+    #[inline]
+    pub(crate) fn is_success(self) -> bool {
+        matches!(self, Self::FullSuccess | Self::PartialSuccess { .. })
+    }
 }
 
 pub(crate) struct StoredMap {
@@ -419,48 +432,75 @@ impl RecordHeap {
             .ok_or_else(|| "missing occupied map".to_string())
     }
 
-    #[inline]
     pub(crate) fn replace_unique_scalar_outcome(
         &mut self,
         reference: HeapRef,
         entry: MapEntry,
     ) -> InplaceOutcome {
-        let Ok(slot) = self.validate(reference) else {
-            return InplaceOutcome::Unsupported;
+        let (index, slot_unique) = {
+            let Ok(slot) = self.validate(reference) else {
+                return InplaceOutcome::Unsupported;
+            };
+            if slot.layout != MAP_LAYOUT {
+                return InplaceOutcome::Unsupported;
+            }
+            let Some(index) = slot.extra.map_index() else {
+                return InplaceOutcome::Unsupported;
+            };
+            (index, slot.unique != 0)
         };
-        if slot.layout != MAP_LAYOUT {
-            return InplaceOutcome::Unsupported;
+        let account = &self.account;
+        let mut charge: Option<Reservation> = None;
+        let (outcome, charged) = {
+            let map = match &mut self.maps {
+                MapStorage::One(map) if index == 0 => Some(map),
+                MapStorage::Pool(pool) => pool
+                    .entries
+                    .get_mut(index as usize)
+                    .and_then(Option::as_mut),
+                _ => None,
+            };
+            let Some(map) = map else {
+                return InplaceOutcome::Unsupported;
+            };
+            if map.flags != 0 {
+                return InplaceOutcome::Unsupported;
+            }
+            if !slot_unique {
+                return InplaceOutcome::SlotShared;
+            }
+            let Some(root) = map.root.as_mut() else {
+                return InplaceOutcome::MissingKey;
+            };
+            let outcome = match root.replace_unique_outcome(entry, 0, account, &mut charge) {
+                InplaceReplace::Full => InplaceOutcome::FullSuccess,
+                InplaceReplace::Partial {
+                    reused_ancestors,
+                    copied_nodes,
+                } => InplaceOutcome::PartialSuccess {
+                    reused_ancestors,
+                    copied_nodes,
+                },
+                InplaceReplace::PartialFallback { shared_depth } => {
+                    InplaceOutcome::PartialFallback { shared_depth }
+                }
+                InplaceReplace::MissingKey => InplaceOutcome::MissingKey,
+                InplaceReplace::Shared(0) => InplaceOutcome::RootShared,
+                InplaceReplace::Shared(depth) => InplaceOutcome::PartialFallback {
+                    shared_depth: depth,
+                },
+            };
+            let charged = if outcome.is_success() {
+                charge.take().map_or(0, Reservation::into_raw_bytes)
+            } else {
+                0
+            };
+            (outcome, charged)
+        };
+        if charged != 0 {
+            self.map_bytes += charged as u32;
         }
-        let Some(index) = slot.extra.map_index() else {
-            return InplaceOutcome::Unsupported;
-        };
-        let slot_unique = slot.unique != 0;
-        let map = match &mut self.maps {
-            MapStorage::One(map) if index == 0 => Some(map),
-            MapStorage::Pool(pool) => pool
-                .entries
-                .get_mut(index as usize)
-                .and_then(Option::as_mut),
-            _ => None,
-        };
-        let Some(map) = map else {
-            return InplaceOutcome::Unsupported;
-        };
-        if map.flags != 0 {
-            return InplaceOutcome::Unsupported;
-        }
-        if !slot_unique {
-            return InplaceOutcome::SlotShared;
-        }
-        let Some(root) = map.root.as_mut() else {
-            return InplaceOutcome::MissingKey;
-        };
-        match root.replace_unique_outcome(entry, 0) {
-            InplaceReplace::Replaced => InplaceOutcome::Success,
-            InplaceReplace::MissingKey => InplaceOutcome::MissingKey,
-            InplaceReplace::Shared(0) => InplaceOutcome::RootShared,
-            InplaceReplace::Shared(depth) => InplaceOutcome::ChildShared(depth),
-        }
+        outcome
     }
 
     pub(crate) fn allocate_map_chunk(

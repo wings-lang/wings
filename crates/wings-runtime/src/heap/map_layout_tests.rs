@@ -339,7 +339,7 @@ fn in_place_replacement_updates_split_branch_entries_and_respects_sharing() {
     };
     assert_eq!(
         heap.replace_unique_scalar_outcome(v2, direct),
-        InplaceOutcome::Success
+        InplaceOutcome::FullSuccess
     );
     assert_eq!(lookup(&heap, v2, hash_scalar_key(20), 20), Some(777));
     let missing = MapEntry {
@@ -358,9 +358,12 @@ fn in_place_replacement_updates_split_branch_entries_and_respects_sharing() {
     };
     assert_eq!(
         heap.replace_unique_scalar_outcome(v2, shared),
-        InplaceOutcome::ChildShared(1)
+        InplaceOutcome::PartialSuccess {
+            reused_ancestors: 1,
+            copied_nodes: 1,
+        }
     );
-    assert_eq!(lookup(&heap, v2, hash_scalar_key(3), 3), Some(3));
+    assert_eq!(lookup(&heap, v2, hash_scalar_key(3), 3), Some(333));
     assert_eq!(lookup(&heap, v1, hash_scalar_key(3), 3), Some(3));
     let mut flat = None;
     for key in 100..105u64 {
@@ -374,7 +377,7 @@ fn in_place_replacement_updates_split_branch_entries_and_respects_sharing() {
     };
     assert_eq!(
         heap.replace_unique_scalar_outcome(flat, flat_entry),
-        InplaceOutcome::Success
+        InplaceOutcome::FullSuccess
     );
     assert_eq!(lookup(&heap, flat, hash_scalar_key(100), 100), Some(555));
     drop((heap, current));
@@ -450,7 +453,7 @@ fn in_place_outcome_reports_shared_slot_missing_and_unsupported() {
     drop(snapshot);
     assert_eq!(
         heap.replace_unique_scalar_outcome(map_ref, entry(6)),
-        InplaceOutcome::Success
+        InplaceOutcome::FullSuccess
     );
     heap.pin_shared(map_ref);
     assert_eq!(
@@ -462,6 +465,105 @@ fn in_place_outcome_reports_shared_slot_missing_and_unsupported() {
         heap.replace_unique_scalar_outcome(non_scalar, entry(6)),
         InplaceOutcome::Unsupported
     );
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn partial_reuse_rolls_back_on_quota_failure_and_refunds_after_success() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 64, 2).unwrap();
+    let mut current = None;
+    for key in 0..19u64 {
+        current = Some(insert_key(&mut heap, &account, current, key, key));
+    }
+    let v1 = current.unwrap();
+    let v2 = insert_key(&mut heap, &account, Some(v1), 19, 19);
+    let shared_entry = MapEntry {
+        hash: hash_scalar_key(12),
+        key: 12,
+        value: 1200,
+    };
+    let before = account.used();
+    let stats_before = heap.stats().charged_bytes;
+    let map_before = heap.charge_breakdown().map_charged_bytes;
+    let held = runtime
+        .reserve_bytes(limits.bytes - before.bytes - 1)
+        .unwrap();
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(v2, shared_entry),
+        InplaceOutcome::PartialFallback { shared_depth: 1 }
+    );
+    assert_eq!(lookup(&heap, v2, hash_scalar_key(12), 12), Some(12));
+    assert_eq!(lookup(&heap, v1, hash_scalar_key(12), 12), Some(12));
+    assert_eq!(account.used(), before);
+    assert_eq!(heap.stats().charged_bytes, stats_before);
+    assert_eq!(heap.charge_breakdown().map_charged_bytes, map_before);
+    drop(held);
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(v2, shared_entry),
+        InplaceOutcome::PartialSuccess {
+            reused_ancestors: 1,
+            copied_nodes: 1,
+        }
+    );
+    assert_eq!(lookup(&heap, v2, hash_scalar_key(12), 12), Some(1200));
+    assert_eq!(lookup(&heap, v1, hash_scalar_key(12), 12), Some(12));
+    let charged = account.used().bytes - before.bytes;
+    assert!(charged > 0);
+    assert_eq!(heap.stats().charged_bytes - stats_before, charged);
+    assert_eq!(
+        heap.charge_breakdown().map_charged_bytes - map_before,
+        charged
+    );
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn partial_reuse_reuses_multiple_ancestors_and_ignores_missing_shared_key() {
+    let limits = Resources {
+        bytes: 1 << 22,
+        ..Resources::default()
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 128, 2).unwrap();
+    let keys = [7, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119u64];
+    let mut current = None;
+    for key in keys {
+        current = Some(insert_key(&mut heap, &account, current, key, key));
+    }
+    let map_ref = current.unwrap();
+    let before = account.used();
+    let missing = MapEntry {
+        hash: hash_scalar_key(265),
+        key: 265,
+        value: 1,
+    };
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(map_ref, missing),
+        InplaceOutcome::MissingKey
+    );
+    assert_eq!(account.used(), before);
+    assert_eq!(lookup(&heap, map_ref, hash_scalar_key(265), 265), None);
+    let entry = MapEntry {
+        hash: hash_scalar_key(16),
+        key: 16,
+        value: 1600,
+    };
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(map_ref, entry),
+        InplaceOutcome::PartialSuccess {
+            reused_ancestors: 2,
+            copied_nodes: 1,
+        }
+    );
+    assert_eq!(lookup(&heap, map_ref, hash_scalar_key(16), 16), Some(1600));
+    assert_eq!(lookup(&heap, map_ref, hash_scalar_key(46), 46), Some(46));
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }

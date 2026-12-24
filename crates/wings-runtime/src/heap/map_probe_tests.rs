@@ -43,3 +43,30 @@ fn probe_counts_map_updates_and_node_allocations() {
     drop((heap, current));
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn probe_counts_partial_success_and_fallback_outcomes() {
+    use super::map_probe::record_inplace_outcome;
+    let before = map_probe_stats();
+    assert!(!record_inplace_outcome(InplaceOutcome::PartialFallback {
+        shared_depth: 2,
+    }));
+    assert!(record_inplace_outcome(InplaceOutcome::PartialSuccess {
+        reused_ancestors: 2,
+        copied_nodes: 1,
+    }));
+    let after = map_probe_stats();
+    assert!(
+        after.map_inplace_partial_fallback_count - before.map_inplace_partial_fallback_count >= 1
+    );
+    assert!(
+        after.map_inplace_partial_success_count - before.map_inplace_partial_success_count >= 1
+    );
+    assert!(
+        after.map_inplace_reused_ancestor_count - before.map_inplace_reused_ancestor_count >= 2
+    );
+    assert!(after.map_inplace_copied_node_count - before.map_inplace_copied_node_count >= 1);
+    assert!(after.map_inplace_success_count - before.map_inplace_success_count >= 1);
+    assert!(after.map_inplace_child_shared_count - before.map_inplace_child_shared_count >= 2);
+    assert!(after.map_inplace_shared_depth[2] - before.map_inplace_shared_depth[2] >= 2);
+}

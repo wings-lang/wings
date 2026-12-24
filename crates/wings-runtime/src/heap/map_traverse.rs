@@ -1,5 +1,7 @@
 use super::map::{MapEntry, NodeKind, bucket, next_shift};
-use super::map_node::HamtNodeRef;
+use super::map_insert::replace_shared_path;
+use super::map_node::{HamtNodeRef, InplaceReplace};
+use crate::{Reservation, ResourceAccount};
 
 impl HamtNodeRef {
     pub(crate) fn lookup(
@@ -141,6 +143,114 @@ impl HamtNodeRef {
                 NodeKind::Flat | NodeKind::Collision => {
                     return current.entries().get(index).copied();
                 }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn replace_unique_outcome(
+        &mut self,
+        replacement: MapEntry,
+        shift: u32,
+        account: &ResourceAccount,
+        charge: &mut Option<Reservation>,
+    ) -> InplaceReplace {
+        if !self.is_unique() {
+            return InplaceReplace::Shared(0);
+        }
+        self.replace_exclusive_at(replacement, shift, 0, account, charge)
+    }
+
+    fn replace_exclusive_at(
+        &mut self,
+        replacement: MapEntry,
+        shift: u32,
+        depth: u32,
+        account: &ResourceAccount,
+        charge: &mut Option<Reservation>,
+    ) -> InplaceReplace {
+        debug_assert!(self.is_unique());
+        let matches_key =
+            |entry: &MapEntry| entry.hash == replacement.hash && entry.key == replacement.key;
+        match self.kind() {
+            NodeKind::Branch => {
+                let bit = 1u32 << bucket(replacement.hash, shift);
+                let bitmap = self.bitmap();
+                if bitmap & bit == 0 {
+                    return InplaceReplace::MissingKey;
+                }
+                let entry_bitmap = self.entry_bitmap();
+                if entry_bitmap & bit != 0 {
+                    let index = (entry_bitmap & (bit - 1)).count_ones() as usize;
+                    let entry = self.branch_entry_mut(index);
+                    if !matches_key(entry) {
+                        return InplaceReplace::MissingKey;
+                    }
+                    entry.value = replacement.value;
+                    return InplaceReplace::Full;
+                }
+                let child_bitmap = bitmap & !entry_bitmap;
+                let index = (child_bitmap & (bit - 1)).count_ones() as usize;
+                let child = self.branch_child_mut(index);
+                if child.is_unique() {
+                    return match child.replace_exclusive_at(
+                        replacement,
+                        next_shift(shift),
+                        depth + 1,
+                        account,
+                        charge,
+                    ) {
+                        InplaceReplace::Full => InplaceReplace::Full,
+                        InplaceReplace::Partial {
+                            reused_ancestors,
+                            copied_nodes,
+                        } => InplaceReplace::Partial {
+                            reused_ancestors: reused_ancestors + 1,
+                            copied_nodes,
+                        },
+                        InplaceReplace::PartialFallback { shared_depth } => {
+                            InplaceReplace::PartialFallback { shared_depth }
+                        }
+                        InplaceReplace::MissingKey => InplaceReplace::MissingKey,
+                        InplaceReplace::Shared(_) => InplaceReplace::PartialFallback {
+                            shared_depth: depth + 1,
+                        },
+                    };
+                }
+                match replace_shared_path(child, replacement, next_shift(shift), account, charge) {
+                    Ok(None) => InplaceReplace::MissingKey,
+                    Ok(Some((new_child, copied_nodes))) => {
+                        debug_assert_eq!(
+                            child.len(),
+                            new_child.len(),
+                            "replacement must keep the same subtree size"
+                        );
+                        debug_assert_eq!(
+                            child.subtree_bytes(),
+                            new_child.subtree_bytes(),
+                            "replacement must keep the same subtree bytes"
+                        );
+                        *child = new_child;
+                        InplaceReplace::Partial {
+                            reused_ancestors: 1,
+                            copied_nodes,
+                        }
+                    }
+                    Err(_) => InplaceReplace::PartialFallback {
+                        shared_depth: depth + 1,
+                    },
+                }
+            }
+            NodeKind::Flat | NodeKind::Collision => {
+                let index = {
+                    let entries = self.entries();
+                    let Some(index) = entries.iter().position(matches_key) else {
+                        return InplaceReplace::MissingKey;
+                    };
+                    index
+                };
+                self.entry_mut(index).value = replacement.value;
+                InplaceReplace::Full
             }
         }
     }

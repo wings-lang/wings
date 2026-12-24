@@ -303,3 +303,116 @@ pub(super) fn insert_into_node(
         }
     }
 }
+
+/// Rebuilds the path to an existing key below a shared node without mutating
+/// that node or its descendants. Returns `Ok(None)` when the key is absent so
+/// the caller can fall back without allocating. The second tuple item is the
+/// number of newly allocated nodes.
+pub(super) fn replace_shared_path(
+    node: &HamtNodeRef,
+    replacement: MapEntry,
+    shift: u32,
+    account: &ResourceAccount,
+    charge: &mut Option<Reservation>,
+) -> Result<Option<(HamtNodeRef, u32)>, u32> {
+    let matches_key =
+        |entry: &MapEntry| entry.hash == replacement.hash && entry.key == replacement.key;
+    match node.kind() {
+        NodeKind::Flat => {
+            let entries = node.entries();
+            let Some(index) = entries.iter().position(matches_key) else {
+                return Ok(None);
+            };
+            let mut buf = [MapEntry {
+                hash: 0,
+                key: 0,
+                value: 0,
+            }; FLAT_MAP_MAX_ENTRIES + 1];
+            buf[..entries.len()].copy_from_slice(entries);
+            buf[index] = replacement;
+            let built = HamtNodeRef::new_flat(&buf[..entries.len()], account, charge)?;
+            Ok(Some((built, 1)))
+        }
+        NodeKind::Collision => {
+            let entries = node.entries();
+            let Some(index) = entries.iter().position(matches_key) else {
+                return Ok(None);
+            };
+            let mut next = Vec::with_capacity(entries.len());
+            next.extend_from_slice(entries);
+            next[index] = replacement;
+            let built = HamtNodeRef::new_collision(node.collision_hash(), &next, account, charge)?;
+            Ok(Some((built, 1)))
+        }
+        NodeKind::Branch => {
+            let bitmap = node.bitmap();
+            let entry_bitmap = node.entry_bitmap();
+            let child_bitmap = bitmap & !entry_bitmap;
+            let entries = node.branch_entries();
+            let children = node.branch_children();
+            let bit = 1u32 << bucket(replacement.hash, shift);
+            if bitmap & bit == 0 {
+                return Ok(None);
+            }
+            if entry_bitmap & bit != 0 {
+                let index = (entry_bitmap & (bit - 1)).count_ones() as usize;
+                let existing = entries[index];
+                if existing.hash != replacement.hash || existing.key != replacement.key {
+                    return Ok(None);
+                }
+                let built = HamtNodeRef::new_branch_from_init(
+                    bitmap,
+                    entry_bitmap,
+                    entries.len(),
+                    children.len(),
+                    account,
+                    charge,
+                    |dst_entries, dst_children| {
+                        for (i, &slot) in entries.iter().enumerate() {
+                            dst_entries[i].write(if i == index { replacement } else { slot });
+                        }
+                        for (target, child) in dst_children.iter_mut().zip(children) {
+                            target.write(child.clone());
+                        }
+                    },
+                )?;
+                Ok(Some((built, 1)))
+            } else {
+                let index = (child_bitmap & (bit - 1)).count_ones() as usize;
+                let Some((new_child, copied)) = replace_shared_path(
+                    &children[index],
+                    replacement,
+                    next_shift(shift),
+                    account,
+                    charge,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let mut replacement_child = Some(new_child);
+                let built = HamtNodeRef::new_branch_from_init(
+                    bitmap,
+                    entry_bitmap,
+                    entries.len(),
+                    children.len(),
+                    account,
+                    charge,
+                    |dst_entries, dst_children| {
+                        for (target, &slot) in dst_entries.iter_mut().zip(entries) {
+                            target.write(slot);
+                        }
+                        for (i, child) in children.iter().enumerate() {
+                            if i == index {
+                                dst_children[i]
+                                    .write(replacement_child.take().expect("replacement child"));
+                            } else {
+                                dst_children[i].write(child.clone());
+                            }
+                        }
+                    },
+                )?;
+                Ok(Some((built, copied + 1)))
+            }
+        }
+    }
+}

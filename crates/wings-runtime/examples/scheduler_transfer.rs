@@ -33,6 +33,11 @@ struct Measurement {
 struct MapProbeDelta {
     set_count: u64,
     inplace_success: u64,
+    inplace_full_success: u64,
+    inplace_partial_success: u64,
+    inplace_reused_ancestors: u64,
+    inplace_copied_nodes: u64,
+    inplace_partial_fallback: u64,
     root_rebuild: u64,
     branch_entries: u64,
     branch_children: u64,
@@ -56,6 +61,21 @@ impl MapProbeDelta {
             inplace_success: after
                 .map_inplace_success_count
                 .saturating_sub(before.map_inplace_success_count),
+            inplace_full_success: after
+                .map_inplace_full_success_count
+                .saturating_sub(before.map_inplace_full_success_count),
+            inplace_partial_success: after
+                .map_inplace_partial_success_count
+                .saturating_sub(before.map_inplace_partial_success_count),
+            inplace_reused_ancestors: after
+                .map_inplace_reused_ancestor_count
+                .saturating_sub(before.map_inplace_reused_ancestor_count),
+            inplace_copied_nodes: after
+                .map_inplace_copied_node_count
+                .saturating_sub(before.map_inplace_copied_node_count),
+            inplace_partial_fallback: after
+                .map_inplace_partial_fallback_count
+                .saturating_sub(before.map_inplace_partial_fallback_count),
             root_rebuild: after
                 .map_root_rebuild_count
                 .saturating_sub(before.map_root_rebuild_count),
@@ -241,6 +261,11 @@ fn measure(
     let runtime_drop_bytes = used.saturating_sub(idle_used);
     let map_set_count = map_delta.map(|delta| delta.set_count);
     let map_inplace_success = map_delta.map(|delta| delta.inplace_success);
+    let map_inplace_full_success = map_delta.map(|delta| delta.inplace_full_success);
+    let map_inplace_partial_success = map_delta.map(|delta| delta.inplace_partial_success);
+    let map_inplace_reused_ancestors = map_delta.map(|delta| delta.inplace_reused_ancestors);
+    let map_inplace_copied_nodes = map_delta.map(|delta| delta.inplace_copied_nodes);
+    let map_inplace_partial_fallback = map_delta.map(|delta| delta.inplace_partial_fallback);
     let map_root_rebuild = map_delta.map(|delta| delta.root_rebuild);
     let map_branch_entries = map_delta.map(|delta| delta.branch_entries);
     let map_branch_children = map_delta.map(|delta| delta.branch_children);
@@ -276,6 +301,11 @@ fn measure(
             "map_set_count": map_set_count,
             "map_inplace_success_count": map_inplace_success,
             "map_inplace_success_ratio": ratio(map_inplace_success, map_set_count),
+            "map_inplace_full_success_count": map_inplace_full_success,
+            "map_inplace_partial_success_count": map_inplace_partial_success,
+            "map_inplace_reused_ancestor_count": map_inplace_reused_ancestors,
+            "map_inplace_copied_node_count": map_inplace_copied_nodes,
+            "map_inplace_partial_fallback_count": map_inplace_partial_fallback,
             "map_inplace_not_requested_count": map_inplace_not_requested,
             "map_inplace_committed_count": map_inplace_committed,
             "map_inplace_slot_shared_count": map_inplace_slot_shared,
