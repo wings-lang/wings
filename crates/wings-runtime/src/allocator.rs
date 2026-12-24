@@ -8,6 +8,7 @@ pub struct NativeAllocatorStats {
     pub usable_bytes: u64,
     pub fragmentation_bytes: u64,
     pub peak_usable_bytes: u64,
+    /// Always 0 in regular builds; set only by the test-only limit hooks.
     pub limit_bytes: u64,
     pub rejected_allocations: u64,
     #[cfg(feature = "transfer-probe")]
@@ -18,7 +19,7 @@ pub struct NativeAllocatorStats {
     pub payload_copy_bytes: u64,
 }
 
-/// Global Rust heap ledger and optional hard-ceiling enforcement wrapper over [`System`].
+/// Global Rust heap ledger wrapper over [`System`].
 ///
 /// Tracks exact requested [`Layout`] bytes alongside *measured* allocator-usable bytes
 /// (`usable_bytes - requested_bytes = fragmentation_bytes`). Where the platform libc
@@ -31,6 +32,11 @@ pub struct NativeAllocatorStats {
 ///
 /// Hot-path `alloc`/`dealloc` calls accumulate deltas in thread-local storage and
 /// flush in 64 KiB batches so normal allocations execute zero global atomic RMWs.
+///
+/// The optional hard-ceiling admission path is reachable only through test-only
+/// (`#[cfg(test)]`) setters. Regular builds expose statistics without a global
+/// allocator limit; runtime quotas are enforced by the three-level `Resources`
+/// ledger instead.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WingsAllocator;
 
@@ -99,8 +105,9 @@ const MEASURED: bool = false;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 const MEASURED: bool = true;
 
-// Keep the read-mostly hard limit isolated on its own cache line so hot-path
+// Keep the test-only hard limit isolated on its own cache line so hot-path
 // `alloc` loads stay in MESI Shared state even while other threads flush deltas.
+// Outside `#[cfg(test)]` the limit stays 0 and the admission branch is never taken.
 #[repr(align(64))]
 struct LimitLine(AtomicU64);
 
@@ -157,8 +164,8 @@ pub(crate) fn record_payload_copy(bytes: usize) {
 
 // Deltas are accumulated per thread and flushed in batches so `alloc`/`dealloc`
 // on the hot path pays zero global RMWs. The global ledger lags by at most
-// `FLUSH_AT` bytes per live thread; `global_allocator_stats()` and hard-limit
-// enforcement flush the calling thread first.
+// `FLUSH_AT` bytes per live thread; `global_allocator_stats()` and the test-only
+// hard-limit admission flush the calling thread first.
 const FLUSH_AT: i64 = 1 << 16;
 
 #[derive(Clone, Copy)]
@@ -334,6 +341,8 @@ impl WingsAllocator {
         Self
     }
 
+    /// Test-only hook for exercising hard-limit admission; not available in
+    /// regular builds.
     #[cfg(test)]
     pub fn set_limit_bytes(&self, limit_bytes: u64) {
         set_global_allocator_limit(limit_bytes);
