@@ -77,6 +77,8 @@ pub struct DrainReport {
     pub remaining_queued: usize,
     pub remaining_timers: usize,
     pub remaining_requests: usize,
+    pub remaining_host_io: usize,
+    pub remaining_deferred_replies: usize,
     pub remaining_monitor_notifications: usize,
 }
 

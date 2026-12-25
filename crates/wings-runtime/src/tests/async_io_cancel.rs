@@ -349,3 +349,114 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
     drop((handle, scheduler, module, tenant));
     assert_eq!(runtime.used(), baseline);
 }
+
+#[test]
+fn drain_reports_remaining_host_io_and_completes_once_inflight_exits() {
+    struct GatedCap {
+        entered: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl crate::AsyncHostCapability for GatedCap {
+        fn name(&self) -> &str {
+            "io.gate_drain"
+        }
+
+        fn execute(
+            &self,
+            context: &crate::HostcallContext<'_>,
+            _payload: &[u8],
+        ) -> Result<crate::HostcallResponse, crate::HostcallError> {
+            {
+                let (lock, cv) = &*self.entered;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                let (g, _) = cv.wait_timeout(released, Duration::from_millis(2)).unwrap();
+                released = g;
+                context.check_control()?;
+            }
+            context.respond(b"done")
+        }
+    }
+
+    let runtime = ResourceAccount::runtime(io_quota());
+    let baseline = runtime.used();
+    let tenant = runtime.tenant_accounted(io_quota()).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 8,
+            requests: 8,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let entered = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let release = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    handle.register_async_capability(Arc::new(GatedCap {
+        entered: entered.clone(),
+        release: release.clone(),
+    }));
+    handle.grant_default_capability("io.gate_drain");
+
+    let mut module = super::async_io::completion_module();
+    Arc::get_mut(&mut module.inner)
+        .unwrap()
+        .manifest
+        .capabilities
+        .push(("io.gate_drain".into(), true));
+    let actor = handle.spawn(&module, io_quota()).unwrap();
+    let callback = module.handler("IoDone").unwrap();
+    handle
+        .submit_async_io(
+            actor,
+            &callback,
+            "io.gate_drain",
+            b"x",
+            Duration::from_secs(5),
+            1024,
+        )
+        .unwrap();
+
+    {
+        let (lock, cv) = &*entered;
+        let mut ready = lock.lock().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !*ready {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!rem.is_zero());
+            let (g, _) = cv.wait_timeout(ready, rem).unwrap();
+            ready = g;
+        }
+    }
+
+    let timed_out = handle.drain(Duration::from_millis(20));
+    assert!(!timed_out.drained);
+    assert_eq!(timed_out.remaining_active, 0);
+    assert_eq!(timed_out.remaining_queued, 0);
+    assert_eq!(timed_out.remaining_host_io, 1);
+    assert_eq!(timed_out.remaining_requests, 1);
+    assert_eq!(timed_out.remaining_deferred_replies, 0);
+
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let finished = handle.drain(Duration::from_secs(2));
+    assert!(finished.drained);
+    assert_eq!(finished.remaining_host_io, 0);
+    assert_eq!(finished.remaining_requests, 0);
+    assert_eq!(finished.remaining_deferred_replies, 0);
+    assert_eq!(finished.remaining_active, 0);
+    assert_eq!(finished.remaining_queued, 0);
+
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(runtime.used(), baseline);
+}
