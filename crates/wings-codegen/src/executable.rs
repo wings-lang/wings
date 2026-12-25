@@ -21,7 +21,7 @@ pub fn driver_for(capability: &str, asynchronous: bool) -> Option<&'static str> 
     match (capability, asynchronous) {
         ("io.tcp", true) => Some("outbound"),
         ("io.tcp.listen", true) => Some("inbound"),
-        ("io.journal", true) => Some("journal"),
+        ("io.store", true) => Some("store"),
         ("clock.now_ms" | "clock.monotonic_ms", false) => Some("clock"),
         ("log.json", true) => Some("log"),
         (name, true) if name.starts_with("port.") || name.starts_with("native.") => Some("ports"),

@@ -101,7 +101,7 @@ fn start(
             inbound_max_sockets,
             io_workers,
             host_io,
-            journal_dir,
+            store_dir,
             virtual_time,
         } => {
             serve(
@@ -122,7 +122,7 @@ fn start(
                 *inbound_max_sockets,
                 usize::from(*io_workers),
                 host_io,
-                journal_dir.as_deref().map(Path::new),
+                store_dir.as_deref().map(Path::new),
                 *virtual_time,
                 extensions,
                 drivers,
@@ -151,7 +151,7 @@ fn serve(
     inbound_max_sockets: usize,
     io_workers: usize,
     host_io: &[String],
-    journal_dir: Option<&Path>,
+    store_dir: Option<&Path>,
     virtual_time: bool,
     extensions: &Extensions,
     drivers: crate::Drivers,
@@ -244,9 +244,9 @@ fn serve(
         .manifest()
         .uses_heap
         .then_some(heap_records.unwrap_or(256));
-    let journal = if let Some(path) = journal_dir {
-        let open = drivers.journal.ok_or("io.journal not linked")?;
-        Some(open(path).map_err(|error| format!("--journal-dir: {error}"))?)
+    let store = if let Some(path) = store_dir {
+        let open = drivers.store.ok_or("io.store not linked")?;
+        Some(open(path).map_err(|error| format!("--store-dir: {error}"))?)
     } else {
         None
     };
@@ -258,7 +258,7 @@ fn serve(
                 name,
                 wings_runtime::TCP_IO_CAPABILITY
                     | wings_runtime::TCP_LISTEN_CAPABILITY
-                    | wings_runtime::JOURNAL_CAPABILITY
+                    | wings_runtime::STORE_CAPABILITY
                     | "clock.now_ms"
                     | "clock.monotonic_ms"
                     | crate::LOG_CAPABILITY
@@ -269,9 +269,9 @@ fn serve(
             handle.register_async_capability(extension.clone());
             handle.grant_default_capability(name);
         }
-        if let Some(journal) = journal {
-            handle.register_async_capability(journal);
-            handle.grant_default_capability(wings_runtime::JOURNAL_CAPABILITY);
+        if let Some(store) = store {
+            handle.register_async_capability(store);
+            handle.grant_default_capability(wings_runtime::STORE_CAPABILITY);
         }
         for capability in host_io {
             if capability == crate::LOG_CAPABILITY {

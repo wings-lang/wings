@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub(crate) type NetworkFactory = fn(usize) -> Box<dyn crate::async_driver::NetworkDriver>;
-type JournalFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
+type StoreFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
 type PortFactory = fn(&str, Option<&Path>) -> Result<crate::port::PortConfig, String>;
 type Listener = fn(
     Network,
@@ -31,7 +31,7 @@ type Listener = fn(
 pub struct Drivers {
     pub(crate) network: Option<NetworkFactory>,
     pub(crate) inbound: Option<NetworkFactory>,
-    pub(crate) journal: Option<JournalFactory>,
+    pub(crate) store: Option<StoreFactory>,
     pub(crate) clock: Option<fn() -> HostCapabilityRegistry>,
     pub(crate) log: Option<fn() -> Arc<dyn AsyncHostCapability>>,
     pub(crate) port: Option<PortFactory>,
@@ -62,7 +62,7 @@ impl Drivers {
     }
 
     pub fn storage(&mut self) {
-        self.journal = Some(|path| Ok(Arc::new(crate::JournalCapability::open(path)?)));
+        self.store = Some(|path| Ok(Arc::new(crate::StoreCapability::open(path)?)));
     }
 
     pub fn time(&mut self) {

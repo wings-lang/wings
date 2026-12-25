@@ -29,7 +29,7 @@ macro_rules! installer {
 
 installer!(wings_link_outbound, outbound);
 installer!(wings_link_inbound, inbound);
-installer!(wings_link_journal, storage);
+installer!(wings_link_store, storage);
 installer!(wings_link_clock, time);
 installer!(wings_link_log, logging);
 installer!(wings_link_ports, ports);

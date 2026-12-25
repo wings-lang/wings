@@ -23,7 +23,7 @@ mod heap;
 mod host_values;
 mod hostcall;
 mod ingress_requests;
-mod journal;
+mod store;
 mod latency;
 mod lazy_table;
 mod logging;
@@ -93,7 +93,7 @@ pub use hostcall::{
     HostcallError, HostcallResponse, MAX_HOSTCALL_PAYLOAD_BYTES,
 };
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
-pub use journal::{JOURNAL_CAPABILITY, JournalCapability};
+pub use store::{STORE_CAPABILITY, StoreCapability};
 pub use latency::HistogramSnapshot;
 pub use logging::{LOG_CAPABILITY, LogCapability};
 pub use message_values::TypedListReply;

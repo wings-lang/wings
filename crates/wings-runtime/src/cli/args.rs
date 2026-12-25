@@ -19,7 +19,7 @@ macro_rules! serve_usage {
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
             " [--rpc <handler,...>] [--virtual-time <0|1>]",
-            " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--journal-dir <directory>]",
+            " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--store-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
     };
@@ -85,7 +85,7 @@ pub enum Command {
         inbound_max_sockets: usize,
         io_workers: u8,
         host_io: Vec<String>,
-        journal_dir: Option<OsString>,
+        store_dir: Option<OsString>,
         virtual_time: bool,
     },
 }
@@ -151,7 +151,7 @@ impl Startup {
             let mut route_messages = None;
             let mut listen = None;
             let mut host_io: Vec<String> = Vec::new();
-            let mut journal_dir = None;
+            let mut store_dir = None;
             let mut virtual_time = None;
             for option in options.as_chunks::<2>().0 {
                 match option[0] {
@@ -275,10 +275,10 @@ impl Startup {
                             .ok_or("--http must be an <ip:port> socket address")?;
                         listen = Some(ListenEndpoint::Http(addr));
                     }
-                    b"--journal-dir"
-                        if is_serve && journal_dir.is_none() && !option[1].is_empty() =>
+                    b"--store-dir"
+                        if is_serve && store_dir.is_none() && !option[1].is_empty() =>
                     {
-                        journal_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
+                        store_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
                     }
                     b"--virtual-time" if is_serve && virtual_time.is_none() => {
                         virtual_time = Some(match option[1] {
@@ -404,7 +404,7 @@ impl Startup {
                         .unwrap_or(wings_runtime::DEFAULT_INBOUND_MAX_SOCKETS),
                     io_workers: io_workers.unwrap_or(1) as u8,
                     host_io,
-                    journal_dir,
+                    store_dir,
                     virtual_time: virtual_time.unwrap_or(false),
                 }
             } else {
