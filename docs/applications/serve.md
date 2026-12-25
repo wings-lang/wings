@@ -27,7 +27,7 @@ Declare `"http_route": "rooms:Room:join,leave,members"` in an app's `wings.json`
 With multiple entries, PID routing requires `--http-partition first-int`. You can also use partitioning without PID routes. Set `--entry-instances N` with `N >= 2`. Each request selects entry `key.rem_euclid(N)`, even on a reused connection. For example, `-1` selects entry `N - 1`.
 
 - PID routes use the path key, not the target's arguments. In `/rooms/42/join` the key is `42`, not user `7`.
-- Direct entry calls, including JSON envelopes, require a first parameter declared as `int` and a signed 64-bit integer argument. Missing or invalid keys return HTTP 400. `POST /create` with `[42]` reaches the same entry as `/rooms/42/join`.
+- Direct entry calls, including JSON envelopes, require a first parameter declared as `int` and a signed 64-bit integer argument. Missing or invalid keys return HTTP 400. `POST /create` with `[42, 32]` reaches the same entry as `/rooms/42/join`.
 
 An unavailable partition returns 503 without falling back to another entry. Changing `N` remaps keys and does not migrate state. This selects an actor, not a CPU: the scheduler can move work between workers, and requests to the same actor still run serially.
 

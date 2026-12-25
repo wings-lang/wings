@@ -61,7 +61,7 @@ gateway_pid=$!
 api() { curl -si -H "Authorization: Bearer $WINGS_GATEWAY_TOKEN" "http://127.0.0.1:8080/$1" "${@:2}"; }
 post() { api "$1" -H 'Content-Type: application/json' -d "$2"; }
 api rooms/readyz
-post rooms/create '[1]'
+post rooms/create '[1, 32]'
 post rooms/1/join '[7]'
 post rooms/1/members '[]'
 api agent/readyz

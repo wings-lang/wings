@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
-use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio_rustls::TlsConnector;
 
 use crate::async_driver::{
     AsyncCompletion, AsyncDriver, ConnectionSet, NetworkCompletion, NetworkDriver, NetworkRequest,
@@ -18,18 +16,24 @@ const READ: u8 = 0;
 const CONNECT: u8 = 1;
 const REUSE: u8 = 2;
 const CLOSE: u8 = 3;
+const TLS_CONNECT: u8 = 4;
+const TLS_REUSE: u8 = 5;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
+mod transport;
+use transport::Transport;
 
 struct Network {
+    tls: OnceLock<Result<TlsConnector, String>>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     sockets: Arc<Semaphore>,
 }
 
 pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
     Box::new(Arc::new(Network {
+        tls: OnceLock::new(),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
     }))
@@ -71,7 +75,7 @@ impl std::fmt::Debug for Sessions {
 }
 
 struct Connection {
-    stream: TcpStream,
+    stream: Transport,
     endpoint: String,
     last_read: Instant,
     _permit: OwnedSemaphorePermit,
@@ -133,7 +137,10 @@ impl Sessions {
             return Err(failed("missing TCP operation"));
         };
         if *lane >= LANES
-            || !matches!(*operation, READ | CONNECT | REUSE | CLOSE)
+            || !matches!(
+                *operation,
+                READ | CONNECT | REUSE | CLOSE | TLS_CONNECT | TLS_REUSE
+            )
             || (matches!(*operation, READ | CLOSE) && !rest.is_empty())
         {
             return Err(failed("invalid TCP lane or operation"));
@@ -312,24 +319,27 @@ impl Job {
                         .ok_or_else(|| failed("truncated TCP address"))?,
                 )
                 .map_err(failed)?;
-                let idle = self.connection.take().filter(|connection| {
-                    operation == REUSE
+                let secure = matches!(operation, TLS_CONNECT | TLS_REUSE);
+                let mut idle = self.connection.take().filter(|connection| {
+                    matches!(operation, REUSE | TLS_REUSE)
                         && connection.endpoint == endpoint
+                        && connection.stream.secure() == secure
                         && connection.last_read.elapsed() < IDLE_TIMEOUT
-                        && connection
-                            .stream
-                            .try_read(&mut [0])
-                            .is_err_and(|err| err.kind() == io::ErrorKind::WouldBlock)
                 });
+                if let Some(connection) = &mut idle
+                    && !connection.stream.quiet().await
+                {
+                    idle = None;
+                }
                 let mut connection = match idle {
                     Some(connection) => connection,
                     None => {
                         let permit = self.sockets.clone().try_acquire_owned().map_err(|_| {
                             HostcallError::ResourceExhausted("TCP connection limit".into())
                         })?;
-                        let charge = reserve(&self.account, 4096)?;
-                        let stream = TcpStream::connect(endpoint).await.map_err(failed)?;
-                        stream.set_nodelay(true).map_err(failed)?;
+                        let charge = reserve(&self.account, if secure { 256 << 10 } else { 4096 })?;
+                        let stream =
+                            Transport::open(endpoint, secure, &self.request.sessions.1.tls).await?;
                         Connection {
                             stream,
                             endpoint: endpoint.to_owned(),
@@ -341,20 +351,20 @@ impl Job {
                 };
                 connection
                     .stream
-                    .write_all(&self.payload[end..])
+                    .send(&self.payload[end..])
                     .await
                     .map_err(failed)?;
                 connection
             }
         };
-        loop {
-            connection.stream.readable().await.map_err(failed)?;
+        {
             let mut buffer = [0u8; 16384];
             let limit = self.limit.min(buffer.len());
-            let length = match connection.stream.try_read(&mut buffer[..limit]) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                result => result.map_err(failed)?,
-            };
+            let length = connection
+                .stream
+                .read(&mut buffer[..limit])
+                .await
+                .map_err(failed)?;
             let response =
                 HostcallResponse::from_bytes(&self.account, self.limit, &buffer[..length])?;
             if length != 0 {
@@ -389,7 +399,7 @@ impl Job {
                     .abort_handle(),
                 );
             }
-            return Ok(response);
+            Ok(response)
         }
     }
 }

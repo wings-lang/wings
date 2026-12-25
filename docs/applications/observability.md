@@ -21,6 +21,10 @@ curl -fsS http://127.0.0.1:8080/faults
 
 ## Latency and faults
 
+From `wings-examples`, run `python3 scripts/diagnose.py http://127.0.0.1:8080 --seconds 5`. It takes two read-only snapshots (at most 4 MiB each, 1–60 seconds apart) and ranks up to five actor types and handlers by sampled execution time. For remote access, configure an HTTPS proxy to authenticate `WINGS_METRICS_TOKEN` as a bearer token and permit only `GET /metrics`. Supply the trusted proxy origin instead of the loopback address. The runtime endpoint itself does not authenticate callers. No message bodies or fault payloads are exported by this tool.
+
+Compare changes in scheduling delay and queue depth with routed 503 stages (`entry` or `target`). Check sampled handlers for CPU-heavy work, `gc_pause` for collection time and `fault_reports_recorded` for failures. Confirm restarts with supervisor logs. If `host_io_inflight` stays high while execution times are low, check upstream timing and deadlines. This gauge counts admitted asynchronous jobs, including queued work, not idle sockets. Two samples cannot identify a particular PID or prove an external service was slow.
+
 Each histogram in `latencies` contains `count`, `sum_ns`, the exact `max_ns`, and 28 **non-cumulative** bucket counts. The first upper bound is 256 ns, each subsequent finite bound doubles, and the final bucket is unbounded. A finite bucket's upper bound is an estimate of the quantile, not an exact duration.
 
 | Field | Interval | Samples |

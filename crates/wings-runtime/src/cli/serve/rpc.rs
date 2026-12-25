@@ -70,6 +70,7 @@ pub(super) enum RpcError {
     TargetNotFound,
     BadRequest(String),
     Backpressure(String),
+    RoutePressure(&'static str, String),
     Unavailable,
     TimedOut,
     Cancelled,
@@ -81,7 +82,9 @@ impl RpcError {
         match self {
             Self::UnknownHandler(_) | Self::TargetNotFound => (404, "Not Found"),
             Self::BadRequest(_) => (400, "Bad Request"),
-            Self::Backpressure(_) | Self::Unavailable => (503, "Service Unavailable"),
+            Self::Backpressure(_) | Self::RoutePressure(..) | Self::Unavailable => {
+                (503, "Service Unavailable")
+            }
             Self::TimedOut => (504, "Gateway Timeout"),
             Self::Cancelled | Self::HandlerFailed => (500, "Internal Server Error"),
         }
@@ -94,10 +97,24 @@ impl RpcError {
             Self::UnknownHandler(name) => {
                 std::borrow::Cow::Owned(format!("unknown handler {name}"))
             }
-            Self::BadRequest(msg) | Self::Backpressure(msg) => std::borrow::Cow::Borrowed(msg),
+            Self::BadRequest(msg) | Self::Backpressure(msg) | Self::RoutePressure(_, msg) => {
+                std::borrow::Cow::Borrowed(msg)
+            }
             Self::TimedOut => std::borrow::Cow::Borrowed("request timed out"),
             Self::Cancelled => std::borrow::Cow::Borrowed("request cancelled"),
             Self::HandlerFailed => std::borrow::Cow::Borrowed("managed actor handler failed"),
+        }
+    }
+
+    pub(super) fn at_route(self, stage: &'static str) -> Self {
+        use wings_runtime::{ResourceLevel, RuntimeError};
+        match self {
+            Self::Backpressure(msg)
+                if msg == RuntimeError::ResourceExhausted(ResourceLevel::Process).as_str() =>
+            {
+                Self::RoutePressure(stage, msg)
+            }
+            other => other,
         }
     }
 

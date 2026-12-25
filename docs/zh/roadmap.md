@@ -41,7 +41,9 @@ order: 6
 
 ## 后续验证顺序
 
-1. **TODO：应用持续负载。** 限制 [Rooms](examples/rooms.md) 压测客户端的内存用量，支持 [Agent](examples/agent.md) 会话轮换。在不重启进程的情况下检查[多轮排空后的内存](benchmarks/memory.md)。
+**TODO：独立上手验收。** 请一位未读过编译器源码的开发者在干净机器上给 Rooms 增加人数上限，编写测试、部署并定位一次慢请求。记录需要维护者协助的步骤。示例回归不能替代这项验收。
+
+1. **TODO：应用持续负载。** 使用内存有界的 [Rooms](examples/rooms.md) 压测客户端和 [Agent](examples/agent.md) 会话轮换，在同一进程、相同存活业务量下对比[多轮排空后的内存](benchmarks/memory.md)。
 2. **TODO：长窗口对照。** 在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)，分别报告正确性和性能。这两项验证不需要独占主机。
 3. **TODO：独占硬件验收。** 有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)，再决定是否调整调度器。单独记录物理机上预热 30 秒、采样 60 秒、交替运行 5 对的结果，不与共享环境数据混用。
 

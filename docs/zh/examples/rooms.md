@@ -25,8 +25,8 @@ wings-runtime serve --trusted target/rooms --workers 2 \
 
 ```sh
 post() { curl -sS -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:8080/$1"; }
-post create '[1]'
-post create '[2]'
+post create '[1, 2]'
+post create '[2, 32]'
 post rooms/1/join '[7]'
 post rooms/1/members '[]'
 post rooms/2/members '[]'
@@ -48,7 +48,11 @@ post rooms/1/members '[]'
 
 ## 边界与测试
 
-房间 ID 和用户 ID 均为正整数。JSON 请求体中的非正 ID 会得到 `invalid_id`。使用运行时默认配置时，示例允许创建 128 个房间，每个房间最多 32 人，超出后返回 `full`。人数上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
+`verify_rooms.py` 用定时器占住最后一个消息槽。路由请求返回 HTTP 503 且 `stage: "target"` 时，其他房间仍可访问；`stage: "entry"` 表示这个目录下的房间都要等额度释放，另一个分片不受影响。分别统计这两类拒绝、共享配额不足、HTTP 504 超时与 HTTP 200 的业务回复 `full`。超时的写入可能已经执行。
+
+`create(room_id, capacity)` 接受正整数房间号和 1 到 32 人的容量。容量越界返回 `invalid_capacity`，不分配房间。用不同的合法容量重复创建同一房间会返回 `exists`，原上限不变。JSON 请求体中的非正房间号或用户 ID 返回 `invalid_id`。
+
+每个目录最多容纳 128 个房间。`create` 返回 `full` 表示目录已满，`join` 返回 `full` 表示房间已满。房间先检查成员身份，老成员重试仍返回 `present`。`leave` 成功后释放名额，多人争抢最后一个名额时只有一位新成员能加入。32 人的上限为 `[user_id, ..result]` 构建成员列表预留了堆空间。
 
 要按房间号拆分目录，可启动两个入口和两个 local worker：
 
@@ -60,11 +64,11 @@ wings-runtime serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode loc
 
 偶数房间号由 0 号目录管理，奇数由 1 号目录管理。每个目录最多容纳 128 个房间，独立重启。`--actors` 要同时容纳目录和房间。键分布不均时，一个分片可能已满而另一个仍为空。单个热门房间仍只有一个邮箱。
 
-构建好命令行工具后执行 `python3 scripts/verify_rooms.py`，即可在临时本地端口验证隔离、容量、HTTP 流水线、并发、重连、空闲回收。只有测试副本会缩短空闲窗口。
+构建好命令行工具后执行 `python3 scripts/verify_rooms.py`。脚本在两种 HTTP 模式下分别使用单入口和双入口，让 8 个客户端并发创建同一房间，再争抢最后一个名额，核对存活 Actor 数、返回值和最终成员表。脚本还覆盖隔离、HTTP 流水线、重连和空闲回收。只有测试副本会缩短空闲窗口。
 
 运行 `python3 scripts/soak_rooms.py --seconds 10 --output target/rooms-soak.json`，将混合成员操作的结果与参考模型核对。脚本还会注入入口 Actor 崩溃、直接终止并重启运行时进程，并在并发操作期间验证空闲房间回收。
 
-**TODO：限制压测客户端的内存用量。** 客户端目前保留每次请求的延迟和全部指标样本。进行[数小时长稳测试](../benchmarks/memory.md)前，改用固定容量直方图并定期汇总指标。客户端与运行时的内存分开统计。
+客户端用固定容量直方图估算 P50、P95、P99，单独记录实测最大值。每 200 毫秒采样一次运行时分配器字节数，只保留首值和峰值，与 Python 进程的峰值 RSS 分开报告。仅凭这些数据还不能判断[数小时运行是否稳定](../benchmarks/memory.md)。
 
 ## 对比 HTTP 路径
 
@@ -74,7 +78,8 @@ wings-runtime serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode loc
 
 ```sh
 wings build-exe examples/rooms --listen http -o target/rooms-server
-wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
+cp examples/rooms/src/room.wings target/room.wings
+wings build-exe target/room.wings --listen http -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14

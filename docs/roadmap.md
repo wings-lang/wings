@@ -41,7 +41,9 @@ Deferred beyond MVP: hot code swapping, transparent hibernation compaction, mult
 
 ## Verification priorities
 
-1. **TODO: Sustained application workloads.** Bound the [Rooms](examples/rooms.md) load generator's memory and rotate [Agent](examples/agent.md) sessions. Check [memory after repeated drains](benchmarks/memory.md) without restarting the process.
+**TODO: Independent onboarding.** Ask a developer unfamiliar with the compiler to add and test a Rooms capacity limit on a clean machine, deploy it, then trace a slow request. Record steps that require maintainer help. The example regressions do not substitute for this exercise.
+
+1. **TODO: Sustained application workloads.** Use the bounded [Rooms](examples/rooms.md) driver and [Agent](examples/agent.md) session rotation to compare [memory after repeated drains](benchmarks/memory.md) at the same live workload without restarting the process.
 2. **TODO: Long-window comparisons.** Run the [paired suite](benchmarks/method.md) locally and on quota-limited Linux CI. Report correctness and performance separately. These checks do not require a dedicated host.
 3. **TODO: Dedicated hardware.** When isolated cores are available, repeat the [worker scaling experiment](benchmarks/profiling.md) before tuning the scheduler. Record the 30s/60s, five-pair bare-metal results separately from shared-runner results.
 

@@ -462,6 +462,7 @@ impl SchedulerHandle {
             active_actors: self.shared.run_queues.total_active()
                 + self.shared.suspended_steal_count.load(Ordering::Acquire),
             queued_messages,
+            host_io_inflight: self.shared.async_driver.inflight(),
             completed_messages: self.shared.run_queues.total_completed(),
             failed_messages: self.shared.run_queues.total_failed(),
             rejected_messages: self.shared.run_queues.total_rejected(),
