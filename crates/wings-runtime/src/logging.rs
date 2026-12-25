@@ -23,6 +23,33 @@ fn validate(payload: &[u8]) -> Result<(), HostcallError> {
     Ok(())
 }
 
+fn write_record(
+    context: &HostcallContext<'_>,
+    payload: &[u8],
+    writer: &mut impl Write,
+) -> Result<HostcallResponse, HostcallError> {
+    context.check_control()?;
+    if payload.len() > MAX_LOG_BYTES {
+        return Err(HostcallError::PayloadTooLarge);
+    }
+    let _scratch = context
+        .account
+        .reserve(Resources {
+            bytes: (MAX_LOG_BYTES * 2) as u64,
+            ..Resources::default()
+        })
+        .map_err(HostcallError::ResourceExhausted)?;
+    validate(payload)?;
+    let mut line = [0; MAX_LOG_BYTES + 1];
+    line[..payload.len()].copy_from_slice(payload);
+    line[payload.len()] = b'\n';
+    context.check_control()?;
+    writer
+        .write_all(&line[..=payload.len()])
+        .map_err(|error| HostcallError::ExecutionFailed(error.to_string()))?;
+    context.respond(&[])
+}
+
 impl AsyncHostCapability for LogCapability {
     fn name(&self) -> &str {
         LOG_CAPABILITY
@@ -33,27 +60,8 @@ impl AsyncHostCapability for LogCapability {
         context: &HostcallContext<'_>,
         payload: &[u8],
     ) -> Result<HostcallResponse, HostcallError> {
-        context.check_control()?;
-        if payload.len() > MAX_LOG_BYTES {
-            return Err(HostcallError::PayloadTooLarge);
-        }
-        let _scratch = context
-            .account
-            .reserve(Resources {
-                bytes: (MAX_LOG_BYTES * 2) as u64,
-                ..Resources::default()
-            })
-            .map_err(HostcallError::ResourceExhausted)?;
-        validate(payload)?;
-        let mut line = [0; MAX_LOG_BYTES + 1];
-        line[..payload.len()].copy_from_slice(payload);
-        line[payload.len()] = b'\n';
         let mut writer = std::io::stderr().lock();
-        context.check_control()?;
-        writer
-            .write_all(&line[..=payload.len()])
-            .map_err(|error| HostcallError::ExecutionFailed(error.to_string()))?;
-        context.respond(&[])
+        write_record(context, payload, &mut writer)
     }
 }
 
@@ -160,6 +168,51 @@ mod tests {
             LogCapability.execute(&expired, b"{}").err(),
             Some(HostcallError::Timeout)
         );
+        assert_eq!(account.used(), Resources::default());
+    }
+
+    #[test]
+    fn log_capability_appends_single_newline_rejects_trailing_newline_and_propagates_write_errors() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let account = new_account(1 << 20);
+        let token = CancellationToken::default();
+        let ctx = context(&account, &token);
+        let mut out = Vec::new();
+        let reply = write_record(&ctx, br#"{"level":"info","msg":"a\nb"}"#, &mut out).unwrap();
+        assert!(reply.as_slice().is_empty());
+        assert_eq!(out, b"{\"level\":\"info\",\"msg\":\"a\\nb\"}\n");
+        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
+
+        // Boundary size: exactly MAX_LOG_BYTES succeeds and emits MAX_LOG_BYTES + 1 bytes.
+        let max_payload = format!("{{{}}}", " ".repeat(MAX_LOG_BYTES - 2));
+        out.clear();
+        write_record(&ctx, max_payload.as_bytes(), &mut out).unwrap();
+        assert_eq!(out.len(), MAX_LOG_BYTES + 1);
+        assert_eq!(out.last(), Some(&b'\n'));
+
+        // Trailing newline is rejected without writing.
+        out.clear();
+        assert!(matches!(
+            write_record(&ctx, b"{}\n", &mut out),
+            Err(HostcallError::ExecutionFailed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Write failure returns ExecutionFailed and refunds reservation.
+        assert!(matches!(
+            write_record(&ctx, b"{}", &mut FailingWriter),
+            Err(HostcallError::ExecutionFailed(msg)) if msg.contains("pipe closed")
+        ));
+        drop(reply);
         assert_eq!(account.used(), Resources::default());
     }
 }
