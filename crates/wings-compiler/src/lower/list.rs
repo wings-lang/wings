@@ -1,6 +1,26 @@
 use super::*;
 use wings_ir::ScalarListCursor;
 
+pub(super) enum DirectListIndex {
+    Int { found: Register, item: Register },
+    Value(Register),
+}
+
+pub(super) fn direct_index_parts(expression: &Expr) -> Option<(&Expr, &Expr)> {
+    let ExprKind::MethodCall {
+        receiver,
+        method,
+        arguments,
+    } = &expression.kind
+    else {
+        return None;
+    };
+    if method.text != "$index" || arguments.len() != 1 {
+        return None;
+    }
+    Some((receiver, &arguments[0]))
+}
+
 impl Lowerer<'_> {
     pub(super) fn lower_subscript(
         &mut self,
@@ -112,26 +132,45 @@ impl Lowerer<'_> {
         )
     }
 
-    /// Lowers `list[index] ?? fallback` for `[int]` lists without building the
-    /// intermediate `int?` record: the list and index are evaluated once, the
-    /// index is walked directly, and the fallback expression is lowered once
-    /// and only evaluated for a negative or out-of-range index.
-    pub(super) fn lower_list_index_coalesce(
+    /// Evaluates `expr`, or directly probes `(found, item)` when `expr` is an
+    /// `[int]` list subscript without building an intermediate `$Opt$int` record.
+    pub(super) fn eval_or_probe_int_list_index(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<DirectListIndex, String> {
+        if let Some((receiver, index)) = direct_index_parts(expr)
+            && !self
+                .map_types
+                .is_some_and(|types| types.contains_key(&(self.source, expr.span)))
+        {
+            let list = self.expression(receiver)?;
+            let index_reg = self.expression(index)?;
+            if self.instructions[list].ty == ValueType::ListRef {
+                let (found, item) = self.lower_int_list_index_probe(list, index_reg)?;
+                return Ok(DirectListIndex::Int { found, item });
+            }
+            return Ok(DirectListIndex::Value(
+                self.lower_subscript(list, index_reg, expr.span)?,
+            ));
+        }
+        Ok(DirectListIndex::Value(self.expression(expr)?))
+    }
+
+    /// Walks an `[int]` list for `index` without constructing an `$Opt$int`
+    /// record, returning `(found: Bool, item: Int)`.
+    pub(super) fn lower_int_list_index_probe(
         &mut self,
         list: Register,
         index: Register,
-        right: &Expr,
-        expected_opt: Option<ValueType>,
-        mutated_keys: &[String],
-    ) -> Result<Register, String> {
+    ) -> Result<(Register, Register), String> {
         let zero = self.push(ValueType::Int, Operation::Constant(0))?;
         let negative = self.push(
             ValueType::Bool,
             Operation::Compare(Comparison::Less, index, zero),
         )?;
-        // A negative index walks an empty list, so the single fallback branch
-        // below serves both negative and out-of-range misses without duplicating
-        // the right-hand side.
+        // A negative index walks an empty list, so the single miss branch
+        // serves both negative and out-of-range misses without duplicating
+        // fallback code.
         let cursor = self.lower_branch_with(
             negative,
             &[],
@@ -186,6 +225,22 @@ impl Lowerer<'_> {
             .bindings
             .remove(&item_key)
             .ok_or("missing list index item")?;
+        Ok((found, item))
+    }
+
+    /// Lowers `list[index] ?? fallback` for `[int]` lists without building the
+    /// intermediate `int?` record: the list and index are evaluated once, the
+    /// index is walked directly, and the fallback expression is lowered once
+    /// and only evaluated for a negative or out-of-range index.
+    pub(super) fn lower_list_index_coalesce(
+        &mut self,
+        list: Register,
+        index: Register,
+        right: &Expr,
+        expected_opt: Option<ValueType>,
+        mutated_keys: &[String],
+    ) -> Result<Register, String> {
+        let (found, item) = self.lower_int_list_index_probe(list, index)?;
         self.lower_branch_with(
             found,
             mutated_keys,

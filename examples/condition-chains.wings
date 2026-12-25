@@ -28,4 +28,19 @@ actor Conditions {
     while let item = items[index] && item > 0 { index += 1 }
     index
   }
+
+  pub on pick_if_let(items: [int], index: int) -> int {
+    var calls = 0
+    let res = if let item = items[if true { calls += 1; index } else { 0 }] {
+      item * 10
+    } else {
+      -1
+    }
+    res * 10 + calls
+  }
+
+  pub on pick_let_else(items: [int], i: int, j: int) -> int {
+    let a = items[i] && let b = items[j] && a > b else { return -1 }
+    a - b
+  }
 }

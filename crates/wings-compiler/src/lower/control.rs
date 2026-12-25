@@ -1,4 +1,5 @@
 use super::assigned::collect_pattern_bindings;
+use super::list::DirectListIndex;
 use super::match_ops::expand_or_with_bindings;
 use super::*;
 
@@ -108,7 +109,6 @@ impl Lowerer<'_> {
         rest_statements: &[Statement],
         tail: Option<&Expr>,
     ) -> Result<Register, String> {
-        let val_reg = self.expression(value)?;
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
         collect_pattern_bindings(pattern, &mut shadowed);
@@ -129,9 +129,27 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
+        let branches = super::conditions::Branches::new(
+            self,
+            &rest_block,
+            Some(else_branch),
+            &mutated_keys,
+            None,
+        );
+        if let MatchPattern::Binding(name) = pattern {
+            match self.eval_or_probe_int_list_index(value)? {
+                DirectListIndex::Int { found, item } => {
+                    return branches.direct_int_binding(self, found, item, name, guards);
+                }
+                DirectListIndex::Value(val_reg) => {
+                    let expanded = expand_or_with_bindings(pattern);
+                    return branches.patterns(self, val_reg, &expanded, guards);
+                }
+            }
+        }
+        let val_reg = self.expression(value)?;
         let expanded = expand_or_with_bindings(pattern);
-        super::conditions::Branches::new(self, &rest_block, Some(else_branch), &mutated_keys, None)
-            .patterns(self, val_reg, &expanded, guards)
+        branches.patterns(self, val_reg, &expanded, guards)
     }
 
     pub(super) fn lower_loop_with<FCond, FBody>(

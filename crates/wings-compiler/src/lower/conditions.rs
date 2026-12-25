@@ -1,4 +1,5 @@
 use super::assigned::collect_pattern_bindings;
+use super::list::DirectListIndex;
 use super::match_ops::expand_or_with_bindings;
 use super::*;
 
@@ -23,7 +24,6 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Result<Register, String> {
         let target = self.resolve_branch_target_span(span)?;
-        let input = self.expression(value)?;
         let mut mutated = BTreeSet::new();
         let mut shadowed = BTreeSet::new();
         collect_pattern_bindings(pattern, &mut shadowed);
@@ -41,12 +41,24 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|key| self.bindings.contains_key(key))
             .collect();
-        Branches::new(self, then_branch, else_branch.as_ref(), &keys, target).patterns(
-            self,
-            input,
-            &expand_or_with_bindings(pattern),
-            guards,
-        )
+        let branches = Branches::new(self, then_branch, else_branch.as_ref(), &keys, target);
+        if let MatchPattern::Binding(name) = pattern {
+            match self.eval_or_probe_int_list_index(value)? {
+                DirectListIndex::Int { found, item } => {
+                    return branches.direct_int_binding(self, found, item, name, guards);
+                }
+                DirectListIndex::Value(input) => {
+                    return branches.patterns(
+                        self,
+                        input,
+                        &expand_or_with_bindings(pattern),
+                        guards,
+                    );
+                }
+            }
+        }
+        let input = self.expression(value)?;
+        branches.patterns(self, input, &expand_or_with_bindings(pattern), guards)
     }
 
     pub(super) fn lower_conditions_unit<F>(
@@ -88,6 +100,54 @@ impl Lowerer<'_> {
             self.shadow_scopes.extend(scopes);
             return self.push(ValueType::Unit, Operation::Constant(0));
         };
+        if let Some(MatchPattern::Binding(name)) = pattern {
+            match self.eval_or_probe_int_list_index(value)? {
+                DirectListIndex::Int { found, item } => {
+                    return self.lower_branch_with(
+                        found,
+                        mutated,
+                        |lower| {
+                            let mut saved = BTreeMap::new();
+                            if name.text != "_" && !name.text.is_empty() {
+                                saved.insert(
+                                    name.text.clone(),
+                                    lower.bindings.get(&name.text).copied(),
+                                );
+                                lower.bindings.insert(name.text.clone(), item);
+                            }
+                            lower.shadow_scopes.push(saved);
+                            let res = lower.lower_conditions_step(rest, mutated, depth, on_match);
+                            lower.shadow_scopes.pop();
+                            res
+                        },
+                        |lower| {
+                            let scopes = lower.shadow_scopes.split_off(depth);
+                            for scope in scopes.iter().rev() {
+                                for (name, previous) in scope {
+                                    if let Some(val) = previous {
+                                        lower.bindings.insert(name.clone(), *val);
+                                    } else {
+                                        lower.bindings.remove(name);
+                                    }
+                                }
+                            }
+                            lower.shadow_scopes.extend(scopes);
+                            lower.push(ValueType::Unit, Operation::Constant(0))
+                        },
+                    );
+                }
+                DirectListIndex::Value(test) => {
+                    return self.lower_conditions_patterns(
+                        test,
+                        &expand_or_with_bindings(pattern.as_ref().unwrap()),
+                        rest,
+                        mutated,
+                        depth,
+                        on_match,
+                    );
+                }
+            }
+        }
         let test = self.expression(value)?;
         if let Some(pattern) = pattern {
             return self.lower_conditions_patterns(
@@ -212,6 +272,21 @@ impl<'ast> Branches<'ast> {
         let Some(((pattern, value), rest)) = guards.split_first() else {
             return self.finish(lower, true);
         };
+        if let Some(MatchPattern::Binding(name)) = pattern {
+            match lower.eval_or_probe_int_list_index(value)? {
+                DirectListIndex::Int { found, item } => {
+                    return self.direct_int_binding(lower, found, item, name, rest);
+                }
+                DirectListIndex::Value(test) => {
+                    return self.patterns(
+                        lower,
+                        test,
+                        &expand_or_with_bindings(pattern.as_ref().unwrap()),
+                        rest,
+                    );
+                }
+            }
+        }
         let test = lower.expression(value)?;
         if let Some(pattern) = pattern {
             return self.patterns(lower, test, &expand_or_with_bindings(pattern), rest);
@@ -220,6 +295,32 @@ impl<'ast> Branches<'ast> {
             test,
             self.mutated,
             |lower| self.next(lower, rest),
+            |lower| self.finish(lower, false),
+        )
+    }
+
+    pub(super) fn direct_int_binding(
+        &self,
+        lower: &mut Lowerer<'_>,
+        found: Register,
+        item: Register,
+        name: &Name,
+        guards: &Guards,
+    ) -> Result<Register, String> {
+        lower.lower_branch_with(
+            found,
+            self.mutated,
+            |lower| {
+                let mut saved = BTreeMap::new();
+                if name.text != "_" && !name.text.is_empty() {
+                    saved.insert(name.text.clone(), lower.bindings.get(&name.text).copied());
+                    lower.bindings.insert(name.text.clone(), item);
+                }
+                lower.shadow_scopes.push(saved);
+                let result = self.next(lower, guards);
+                lower.shadow_scopes.pop();
+                result
+            },
             |lower| self.finish(lower, false),
         )
     }
