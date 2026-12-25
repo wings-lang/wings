@@ -4,6 +4,7 @@ use super::*;
 pub(super) const NO_MONITOR: u32 = u32::MAX;
 
 pub(super) struct MonitorEntry {
+    pub(super) id: u64,
     pub(super) owner: SchedulerPid,
     pub(super) target_capability: i64,
     pub(super) handler_index: usize,
@@ -42,6 +43,8 @@ pub(super) struct MonitorArena {
     nodes: Vec<ArenaSlot>,
     watchers_heads: std::collections::HashMap<u32, u32>,
     owned_heads: std::collections::HashMap<u32, u32>,
+    by_id: std::collections::HashMap<u64, u32>,
+    next_id: u64,
     free_head: u32,
     pending_head: u32,
     pending_tail: u32,
@@ -61,6 +64,8 @@ impl MonitorArena {
             nodes: Vec::new(),
             watchers_heads: std::collections::HashMap::new(),
             owned_heads: std::collections::HashMap::new(),
+            by_id: std::collections::HashMap::new(),
+            next_id: 1,
             free_head: NO_MONITOR,
             pending_head: NO_MONITOR,
             pending_tail: NO_MONITOR,
@@ -110,7 +115,10 @@ impl MonitorArena {
         );
         self.free_head = idx;
         match slot {
-            ArenaSlot::Occupied(node) => node,
+            ArenaSlot::Occupied(node) => {
+                self.by_id.remove(&node.entry.id);
+                node
+            }
             ArenaSlot::Vacant { .. } => unreachable!("double-freed monitor node"),
         }
     }
@@ -247,6 +255,12 @@ impl MonitorArena {
         self.pending_len -= 1;
     }
 
+    pub(super) fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        id
+    }
+
     pub(super) fn insert(
         &mut self,
         slots: &mut super::lazy_table::LazyTable<Slot>,
@@ -254,6 +268,7 @@ impl MonitorArena {
         live_target: Option<SchedulerPid>,
     ) {
         let owner_slot = entry.owner.slot as usize;
+        let id = entry.id;
         let idx = self.alloc_node(MonitorNode {
             entry,
             target_slot: NO_MONITOR,
@@ -262,12 +277,35 @@ impl MonitorArena {
             prev_owned: NO_MONITOR,
             next_owned: NO_MONITOR,
         });
+        if id != 0 {
+            self.by_id.insert(id, idx);
+        }
         self.link_owned(slots, owner_slot, idx);
         if let Some(target_pid) = live_target {
             self.link_watcher(slots, target_pid.slot as usize, idx);
         } else {
             self.push_pending_back(idx);
         }
+    }
+
+    pub(super) fn cancel(
+        &mut self,
+        slots: &mut super::lazy_table::LazyTable<Slot>,
+        owner: SchedulerPid,
+        id: u64,
+    ) -> Option<Box<MonitorEntry>> {
+        let &idx = self.by_id.get(&id)?;
+        if self.node(idx).entry.owner != owner {
+            return None;
+        }
+        let target_slot = self.node(idx).target_slot;
+        if target_slot != NO_MONITOR {
+            self.unlink_watcher(slots, target_slot as usize, idx);
+        } else {
+            self.unlink_pending(idx);
+        }
+        self.unlink_owned(slots, owner.slot as usize, idx);
+        Some(self.take_node(idx).entry)
     }
 
     /// Triggers watchers of `pid` and cancels all monitors owned by `pid` in
@@ -336,6 +374,7 @@ impl MonitorArena {
     ) -> Option<Box<MonitorEntry>> {
         self.watchers_heads.clear();
         self.owned_heads.clear();
+        self.by_id.clear();
         let mut head: Option<Box<MonitorEntry>> = None;
         for item in self.nodes.drain(..) {
             if let ArenaSlot::Occupied(mut node) = item {

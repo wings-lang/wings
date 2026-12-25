@@ -11,10 +11,11 @@ pub(super) fn emit_effect_op(
     effect_arguments: Option<Value>,
     function: &Function,
     operation_ir: &Operation,
+    result_ty: wings_abi::ValueType,
     registers: &[Value],
     exit: Block,
 ) -> Result<Value, String> {
-    let (operation, handler, arguments, context_args): (_, _, &[usize], &[usize]) =
+    let (mut operation, handler, arguments, context_args): (_, _, &[usize], &[usize]) =
         match operation_ir {
             Operation::SendSelf { handler, arguments } => {
                 (wings_abi::EFFECT_SEND_SELF, *handler, arguments, &[])
@@ -82,6 +83,15 @@ pub(super) fn emit_effect_op(
                 context,
             ),
             Operation::CancelRequest(_) => (wings_abi::EFFECT_CANCEL_REQUEST, 0, &[], &[]),
+            Operation::CancelTimer(_) => (wings_abi::EFFECT_CANCEL_TIMER, 0, &[], &[]),
+            Operation::Demonitor(_) => (wings_abi::EFFECT_DEMONITOR, 0, &[], &[]),
+            Operation::DeferReply => (wings_abi::EFFECT_DEFER_REPLY, 0, &[], &[]),
+            Operation::CompleteReply { value, .. } => (
+                wings_abi::EFFECT_COMPLETE_REPLY,
+                0,
+                std::slice::from_ref(value),
+                &[],
+            ),
             Operation::SuperviseSpawn {
                 child,
                 actor,
@@ -95,8 +105,35 @@ pub(super) fn emit_effect_op(
             Operation::SuperviseChildPid { child } => {
                 (wings_abi::EFFECT_SUPERVISE_CHILD_PID, *child, &[], &[])
             }
+            Operation::SuperviseStartDynamic { actor, arguments } => (
+                wings_abi::EFFECT_SUPERVISE_START_DYNAMIC,
+                *actor,
+                arguments,
+                &[],
+            ),
+            Operation::SuperviseStopDynamic { .. } => {
+                (wings_abi::EFFECT_SUPERVISE_STOP_DYNAMIC, 0, &[], &[])
+            }
+            Operation::SuperviseDynamicCount => {
+                (wings_abi::EFFECT_SUPERVISE_DYNAMIC_COUNT, 0, &[], &[])
+            }
             _ => unreachable!(),
         };
+    if result_ty == wings_abi::ValueType::Int
+        && matches!(
+            operation,
+            wings_abi::EFFECT_SEND_SELF
+                | wings_abi::EFFECT_SEND
+                | wings_abi::EFFECT_SEND_ACTOR
+                | wings_abi::EFFECT_SEND_AFTER_SELF
+                | wings_abi::EFFECT_SEND_AFTER
+                | wings_abi::EFFECT_SEND_AFTER_ACTOR
+                | wings_abi::EFFECT_REQUEST
+                | wings_abi::EFFECT_REQUEST_ACTOR
+        )
+    {
+        operation |= wings_abi::EFFECT_TRY_FLAG;
+    }
     let total_args = arguments.len() + context_args.len();
     let request = effect_arguments.ok_or("missing effect argument storage")?;
     let list_mask = arguments
@@ -178,7 +215,11 @@ pub(super) fn emit_effect_op(
         | Operation::Monitor { target, .. }
         | Operation::Request { target, .. }
         | Operation::RequestActor { target, .. } => registers[*target],
-        Operation::CancelRequest(target) => registers[*target],
+        Operation::CancelRequest(target)
+        | Operation::CancelTimer(target)
+        | Operation::Demonitor(target)
+        | Operation::CompleteReply { handle: target, .. }
+        | Operation::SuperviseStopDynamic { child: target } => registers[*target],
         _ => builder.ins().iconst(types::I64, 0),
     };
     let count = builder.ins().iconst(pointer_type, total_args as i64);

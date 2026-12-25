@@ -53,6 +53,7 @@ pub(super) struct Lowerer<'program> {
     pub(super) opaque_types: Option<&'program std::collections::HashSet<String>>,
     pub(super) reply_inner_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     pub(super) reply_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
+    pub(super) handle_cancel_kinds: Option<&'program HashMap<(SourceId, Span), u8>>,
     pub(super) records: Vec<wings_abi::RecordSchema>,
     pub(super) list_schemas: Vec<ValueType>,
     pub(super) map_schemas: Vec<wings_abi::MapSchema>,

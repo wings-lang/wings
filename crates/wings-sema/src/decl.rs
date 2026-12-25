@@ -434,7 +434,11 @@ impl Checker {
                 .tail
                 .as_ref()
                 .map_or(handler.body.span, |tail| tail.span);
-            self.require(&actual, &expected_reply, span);
+            if !(expected_reply == Type::Unit && matches!(actual, Type::Timer | Type::Monitor))
+                && !matches!(actual, Type::ReplyTo(_))
+            {
+                self.require(&actual, &expected_reply, span);
+            }
             self.check_handler_effect_faults(&handler.body);
         }
     }

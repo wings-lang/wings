@@ -172,6 +172,7 @@ pub(super) fn emit_pure_scalar(
     match *operation {
         Operation::Constant(value) => builder.ins().iconst(types::I64, value),
         Operation::NullPid | Operation::NullRequestId => builder.ins().iconst(types::I64, 0),
+        Operation::IntToRequestId(value) => registers[value],
         Operation::State => match parameters {
             ScalarParams::Handler { state, .. } => state,
             ScalarParams::Procedure(_) => unreachable!("procedures cannot read actor state"),

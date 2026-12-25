@@ -7,13 +7,19 @@ impl Lowerer<'_> {
                 target,
                 message,
                 arguments,
+                fallible,
             } => {
                 let target_actor = self
                     .target_actors
                     .and_then(|map| map.get(&(self.source, expression.span)))
                     .map(String::as_str)
                     .ok_or("unresolved message target")?;
-                if target_actor == self.actor_name {
+                let result_ty = if *fallible {
+                    ValueType::Int
+                } else {
+                    ValueType::Unit
+                };
+                let raw = if target_actor == self.actor_name {
                     let handler = *self
                         .handlers
                         .get(message.text.as_str())
@@ -25,12 +31,12 @@ impl Lowerer<'_> {
                             .collect::<Result<_, _>>()?;
                         let flattened = self.message_arguments(arg_regs)?;
                         self.push(
-                            ValueType::Unit,
+                            result_ty,
                             Operation::SendSelf {
                                 handler,
                                 arguments: flattened,
                             },
-                        )
+                        )?
                     } else {
                         let target_reg = self.expression(target)?;
                         let arg_regs: Vec<Register> = arguments
@@ -39,13 +45,13 @@ impl Lowerer<'_> {
                             .collect::<Result<_, _>>()?;
                         let flattened = self.message_arguments(arg_regs)?;
                         self.push(
-                            ValueType::Unit,
+                            result_ty,
                             Operation::Send {
                                 target: target_reg,
                                 handler,
                                 arguments: flattened,
                             },
-                        )
+                        )?
                     }
                 } else {
                     let (actor_idx, ext_actor) = self
@@ -66,14 +72,19 @@ impl Lowerer<'_> {
                         .collect::<Result<_, _>>()?;
                     let flattened = self.message_arguments(arg_regs)?;
                     self.push(
-                        ValueType::Unit,
+                        result_ty,
                         Operation::SendActor {
                             target: target_reg,
                             actor: actor_idx,
                             handler,
                             arguments: flattened,
                         },
-                    )
+                    )?
+                };
+                if *fallible {
+                    self.synthesize_submit_from_raw(raw, ValueType::Unit)
+                } else {
+                    Ok(raw)
                 }
             }
             ExprKind::SendAfter {
@@ -81,13 +92,19 @@ impl Lowerer<'_> {
                 delay,
                 message,
                 arguments,
+                fallible,
             } => {
                 let target_actor = self
                     .target_actors
                     .and_then(|map| map.get(&(self.source, expression.span)))
                     .map(String::as_str)
                     .ok_or("unresolved message target")?;
-                if target_actor == self.actor_name {
+                let result_ty = if *fallible {
+                    ValueType::Int
+                } else {
+                    ValueType::RequestId
+                };
+                let raw = if target_actor == self.actor_name {
                     let handler = *self
                         .handlers
                         .get(message.text.as_str())
@@ -100,13 +117,13 @@ impl Lowerer<'_> {
                             .collect::<Result<_, _>>()?;
                         let flattened = self.message_arguments(arg_regs)?;
                         self.push(
-                            ValueType::Unit,
+                            result_ty,
                             Operation::SendAfterSelf {
                                 handler,
                                 delay: delay_reg,
                                 arguments: flattened,
                             },
-                        )
+                        )?
                     } else {
                         let target_reg = self.expression(target)?;
                         let delay_reg = self.expression(delay)?;
@@ -116,14 +133,14 @@ impl Lowerer<'_> {
                             .collect::<Result<_, _>>()?;
                         let flattened = self.message_arguments(arg_regs)?;
                         self.push(
-                            ValueType::Unit,
+                            result_ty,
                             Operation::SendAfter {
                                 target: target_reg,
                                 handler,
                                 delay: delay_reg,
                                 arguments: flattened,
                             },
-                        )
+                        )?
                     }
                 } else {
                     let (actor_idx, ext_actor) = self
@@ -145,7 +162,7 @@ impl Lowerer<'_> {
                         .collect::<Result<_, _>>()?;
                     let flattened = self.message_arguments(arg_regs)?;
                     self.push(
-                        ValueType::Unit,
+                        result_ty,
                         Operation::SendAfterActor {
                             target: target_reg,
                             actor: actor_idx,
@@ -153,7 +170,12 @@ impl Lowerer<'_> {
                             delay: delay_reg,
                             arguments: flattened,
                         },
-                    )
+                    )?
+                };
+                if *fallible {
+                    self.synthesize_submit_from_raw(raw, ValueType::RequestId)
+                } else {
+                    Ok(raw)
                 }
             }
             ExprKind::Monitor { target, handler } => {
@@ -163,7 +185,7 @@ impl Lowerer<'_> {
                     .get(handler.text.as_str())
                     .ok_or("unknown monitor handler")?;
                 self.push(
-                    ValueType::Unit,
+                    ValueType::RequestId,
                     Operation::Monitor {
                         target: target_reg,
                         handler: handler_idx,
@@ -177,6 +199,7 @@ impl Lowerer<'_> {
                 timeout,
                 then,
                 then_args,
+                fallible,
             } => {
                 let target_actor = self
                     .target_actors
@@ -198,13 +221,18 @@ impl Lowerer<'_> {
                     .map(|a| self.expression(a))
                     .collect::<Result<_, _>>()?;
                 let flattened = self.message_arguments(arg_regs)?;
-                if target_actor == self.actor_name {
+                let result_ty = if *fallible {
+                    ValueType::Int
+                } else {
+                    ValueType::RequestId
+                };
+                let raw = if target_actor == self.actor_name {
                     let handler = *self
                         .handlers
                         .get(message.text.as_str())
                         .ok_or("unknown request message")?;
                     self.push(
-                        ValueType::RequestId,
+                        result_ty,
                         Operation::Request {
                             target: target_reg,
                             handler,
@@ -213,7 +241,7 @@ impl Lowerer<'_> {
                             arguments: flattened,
                             context,
                         },
-                    )
+                    )?
                 } else {
                     let (actor_idx, ext_actor) = self
                         .external_actors
@@ -227,7 +255,7 @@ impl Lowerer<'_> {
                         .position(|h| h.name == message.text)
                         .ok_or("unknown external request handler")?;
                     self.push(
-                        ValueType::RequestId,
+                        result_ty,
                         Operation::RequestActor {
                             target: target_reg,
                             actor: actor_idx,
@@ -237,7 +265,12 @@ impl Lowerer<'_> {
                             arguments: flattened,
                             context,
                         },
-                    )
+                    )?
+                };
+                if *fallible {
+                    self.synthesize_submit_from_raw(raw, ValueType::RequestId)
+                } else {
+                    Ok(raw)
                 }
             }
             ExprKind::HostcallAsync {

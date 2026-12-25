@@ -221,7 +221,7 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 &mut init_nodes,
             )?;
         }
-        let handlers = sup
+        let mut handlers: Vec<ExternalHandler> = sup
             .children
             .iter()
             .map(|child| ExternalHandler {
@@ -231,6 +231,76 @@ pub(super) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 reply: Some(ValueType::Pid),
             })
             .collect();
+        if let Some(dyn_schema) = &schema.dynamic {
+            let child_init_params = analysis
+                .parsed
+                .program
+                .actors
+                .iter()
+                .zip(&analysis.actor_tables)
+                .find(|(a, _)| a.name.text == dyn_schema.actor)
+                .map(|(_, t)| t.init_parameters.clone())
+                .or_else(|| {
+                    analysis
+                        .parsed
+                        .program
+                        .supervisors
+                        .iter()
+                        .zip(&analysis.supervisor_schemas)
+                        .find(|(s, _)| s.name.text == dyn_schema.actor)
+                        .map(|(_, s)| s.init_parameters.clone())
+                })
+                .unwrap_or_default();
+            let mut start_params = Vec::new();
+            let start_source: Vec<(String, ValueType)> = child_init_params
+                .iter()
+                .enumerate()
+                .map(|(idx, (name, ty))| {
+                    Ok((
+                        positional_parameter_name(name, idx),
+                        schema::sema_type_to_value_type_mut(
+                            ty,
+                            &mut records,
+                            &mut list_schemas,
+                            &mut map_schemas,
+                            &mut opt_schemas,
+                        )?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let start_expanded = start_source
+                .iter()
+                .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
+            let mut start_nodes = 0usize;
+            for (name, ty) in &start_source {
+                expand_external_param(
+                    *ty,
+                    name,
+                    start_expanded,
+                    &records,
+                    &mut start_params,
+                    &mut start_nodes,
+                )?;
+            }
+            handlers.push(ExternalHandler {
+                name: "start_child".into(),
+                kind: wings_abi::HandlerKind::Request,
+                parameters: start_params,
+                reply: Some(ValueType::Pid),
+            });
+            handlers.push(ExternalHandler {
+                name: "stop_child".into(),
+                kind: wings_abi::HandlerKind::Request,
+                parameters: vec![("child".into(), ValueType::Pid)],
+                reply: Some(ValueType::Bool),
+            });
+            handlers.push(ExternalHandler {
+                name: "child_count".into(),
+                kind: wings_abi::HandlerKind::Request,
+                parameters: Vec::new(),
+                reply: Some(ValueType::Int),
+            });
+        }
         out.push(ExternalActor {
             name: sup.name.text.clone(),
             records,

@@ -54,7 +54,7 @@ impl Function {
                 Some(valid) => valid,
                 None => match instruction.operation {
                     Operation::SendSelf { ref arguments, .. } => {
-                        instruction.ty == ValueType::Unit
+                        matches!(instruction.ty, ValueType::Unit | ValueType::Int)
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
                                 types
@@ -67,8 +67,10 @@ impl Function {
                         ref arguments,
                         ..
                     } => {
-                        instruction.ty == ValueType::Unit
-                            && types.get(delay) == Some(&ValueType::Int)
+                        matches!(
+                            instruction.ty,
+                            ValueType::Unit | ValueType::Int | ValueType::RequestId
+                        ) && types.get(delay) == Some(&ValueType::Int)
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
                                 types
@@ -89,8 +91,12 @@ impl Function {
                             })
                     }
                     Operation::NullRequestId => instruction.ty == ValueType::RequestId,
+                    Operation::IntToRequestId(value) => {
+                        instruction.ty == ValueType::RequestId
+                            && types.get(value) == Some(&ValueType::Int)
+                    }
                     Operation::Monitor { target, .. } => {
-                        instruction.ty == ValueType::Unit
+                        matches!(instruction.ty, ValueType::Unit | ValueType::RequestId)
                             && types.get(target) == Some(&ValueType::Pid)
                     }
                     Operation::Hostcall {
@@ -135,7 +141,7 @@ impl Function {
                         ref context,
                         ..
                     } => {
-                        instruction.ty == ValueType::RequestId
+                        matches!(instruction.ty, ValueType::RequestId | ValueType::Int)
                             && types.get(target) == Some(&ValueType::Pid)
                             && types.get(timeout) == Some(&ValueType::Int)
                             && arguments.len() + context.len() <= MAX_PARAMETERS
@@ -154,6 +160,16 @@ impl Function {
                         instruction.ty == ValueType::Unit
                             && types.get(value) == Some(&ValueType::RequestId)
                     }
+                    Operation::CancelTimer(value) | Operation::Demonitor(value) => {
+                        instruction.ty == ValueType::Bool
+                            && types.get(value) == Some(&ValueType::RequestId)
+                    }
+                    Operation::DeferReply => instruction.ty == ValueType::RequestId,
+                    Operation::CompleteReply { handle, value } => {
+                        instruction.ty == ValueType::Bool
+                            && types.get(handle) == Some(&ValueType::RequestId)
+                            && types.get(value).is_some_and(|ty| ty.is_supported_reply())
+                    }
                     Operation::SuperviseSpawn { ref arguments, .. } => {
                         instruction.ty == ValueType::Unit
                             && arguments.len() <= MAX_PARAMETERS
@@ -164,6 +180,20 @@ impl Function {
                             })
                     }
                     Operation::SuperviseChildPid { .. } => instruction.ty == ValueType::Pid,
+                    Operation::SuperviseStartDynamic { ref arguments, .. } => {
+                        instruction.ty == ValueType::Pid
+                            && arguments.len() <= MAX_PARAMETERS
+                            && arguments.iter().all(|register| {
+                                types
+                                    .get(*register)
+                                    .is_some_and(|ty| is_message_arg_type(*ty))
+                            })
+                    }
+                    Operation::SuperviseStopDynamic { child } => {
+                        instruction.ty == ValueType::Bool
+                            && types.get(child) == Some(&ValueType::Pid)
+                    }
+                    Operation::SuperviseDynamicCount => instruction.ty == ValueType::Int,
                     Operation::Call { ref arguments, .. } => arguments.len() <= MAX_PARAMETERS,
                     Operation::Send {
                         target,
@@ -175,7 +205,7 @@ impl Function {
                         ref arguments,
                         ..
                     } => {
-                        instruction.ty == ValueType::Unit
+                        matches!(instruction.ty, ValueType::Unit | ValueType::Int)
                             && types.get(target) == Some(&ValueType::Pid)
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
@@ -196,8 +226,10 @@ impl Function {
                         ref arguments,
                         ..
                     } => {
-                        instruction.ty == ValueType::Unit
-                            && types.get(target) == Some(&ValueType::Pid)
+                        matches!(
+                            instruction.ty,
+                            ValueType::Unit | ValueType::Int | ValueType::RequestId
+                        ) && types.get(target) == Some(&ValueType::Pid)
                             && types.get(delay) == Some(&ValueType::Int)
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {

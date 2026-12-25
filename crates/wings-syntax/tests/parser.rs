@@ -481,19 +481,18 @@ fn tell_variants_cover_bare_arguments_and_self_targets() {
         target,
         message,
         arguments,
+        ..
     } = expression("p.tell(notify(1, x + 1))").kind
     else {
         panic!("expected tell send")
     };
-    assert!(matches!(target.kind, ExprKind::Name(_)));
-    assert_eq!(message.text, "notify");
-    assert_eq!(arguments.len(), 2);
-
-    let legacy = parse("actor P { on go { self ! ping } }");
     assert!(
-        !legacy.diagnostics.is_empty(),
-        "legacy '!' send should fail"
+        matches!(target.kind, ExprKind::Name(_))
+            && message.text == "notify"
+            && arguments.len() == 2
     );
+    let legacy = parse("actor P { on go { self ! ping } }");
+    assert!(!legacy.diagnostics.is_empty());
 }
 
 #[test]
@@ -503,6 +502,7 @@ fn send_after_receiver_forms_parse_with_delay_and_arguments() {
         delay,
         message,
         arguments,
+        ..
     } = expression("self.send_after(100, tick(1))").kind
     else {
         panic!("expected send_after")

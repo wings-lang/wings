@@ -420,7 +420,7 @@ fn matrix_coverage<'p>(
                 ),
             )
         }
-        Type::Enum(_) | Type::Reply(_) | Type::ExitReason => {
+        Type::Enum(_) | Type::Reply(_) | Type::Submit(_) | Type::ExitReason => {
             let Some(variants) = variant_schemas(ty, ctx.enums) else {
                 return NonExhaustive(Some("_".to_string()));
             };

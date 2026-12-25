@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use wings_syntax::ast::{IntPatternBound, MatchPattern};
 
-use crate::builtin_enums::{EXIT_REASON_VARIANTS, REPLY_VARIANTS};
+use crate::builtin_enums::{EXIT_REASON_VARIANTS, REPLY_VARIANTS, SUBMIT_VARIANTS};
 use crate::{ConstValue, EnumMap, EnumVariantFieldsSchema, Type};
 
 pub(super) type VariantSchema<'a> = (&'a str, Vec<Type>, Option<Vec<&'a str>>);
@@ -32,6 +32,18 @@ pub(super) fn variant_schemas<'a>(
                     let fields = match name {
                         "Ok" => vec![(**inner).clone()],
                         "Failed" => vec![Type::ExitReason],
+                        _ => Vec::new(),
+                    };
+                    (name, fields, None)
+                })
+                .collect(),
+        ),
+        Type::Submit(inner) => Some(
+            SUBMIT_VARIANTS
+                .iter()
+                .map(|&name| {
+                    let fields = match name {
+                        "Ok" => vec![(**inner).clone()],
                         _ => Vec::new(),
                     };
                     (name, fields, None)
@@ -218,6 +230,7 @@ pub(super) fn enum_prefix(ty: &crate::Type) -> &str {
     match ty {
         crate::Type::Enum(name) => name.as_str(),
         crate::Type::Reply(_) => "Reply",
+        crate::Type::Submit(_) => "Submit",
         crate::Type::ExitReason => "ExitReason",
         _ => "",
     }

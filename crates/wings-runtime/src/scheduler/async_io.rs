@@ -319,6 +319,7 @@ impl Shared {
         let Ok(capability) = std::str::from_utf8(cap_raw) else {
             return (wings_abi::STATUS_INVALID_STRING, 0);
         };
+        let is_try = wings_abi::effect_is_try(effect.operation);
         let timeout = Duration::from_millis(effect.timeout_ms as u64);
         match self.submit_async_io(
             pid,
@@ -332,9 +333,19 @@ impl Shared {
             Ok(req_id) => (wings_abi::STATUS_OK, req_id),
             Err(crate::HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, 0),
             Err(crate::HostcallError::ResourceExhausted(_)) => {
-                (wings_abi::STATUS_HEAP_EXHAUSTED, 0)
+                if is_try {
+                    (wings_abi::STATUS_OK, wings_abi::SUBMIT_REJECT_LOCAL_QUOTA)
+                } else {
+                    (wings_abi::STATUS_HEAP_EXHAUSTED, 0)
+                }
             }
-            Err(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, 0),
+            Err(_) => {
+                if is_try {
+                    (wings_abi::STATUS_OK, wings_abi::SUBMIT_REJECT_OTHER)
+                } else {
+                    (wings_abi::STATUS_HOSTCALL_REJECTED, 0)
+                }
+            }
         }
     }
 }

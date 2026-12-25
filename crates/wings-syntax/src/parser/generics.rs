@@ -34,7 +34,10 @@ fn within_depth(ty: &TypeExpr, depth: usize) -> bool {
     }
     match &ty.kind {
         TypeKind::List(inner) => depth < 16 && within_depth(inner, depth + 1),
-        TypeKind::Optional(inner) | TypeKind::Reply(inner) => within_depth(inner, depth + 1),
+        TypeKind::Optional(inner)
+        | TypeKind::Reply(inner)
+        | TypeKind::ReplyTo(inner)
+        | TypeKind::Submit(inner) => within_depth(inner, depth + 1),
         TypeKind::Map(key, value) => within_depth(key, depth + 1) && within_depth(value, depth + 1),
         TypeKind::Tuple(items) => items.iter().all(|item| within_depth(item, depth + 1)),
         TypeKind::Function { parameters, result } => {
@@ -52,6 +55,8 @@ pub fn type_key(ty: &TypeExpr) -> String {
         TypeKind::List(inner) => format!("[{}]", type_key(inner)),
         TypeKind::Optional(inner) => format!("{}?", type_key(inner)),
         TypeKind::Reply(inner) => format!("Reply<{}>", type_key(inner)),
+        TypeKind::ReplyTo(inner) => format!("ReplyTo<{}>", type_key(inner)),
+        TypeKind::Submit(inner) => format!("Submit<{}>", type_key(inner)),
         TypeKind::Map(key, value) => format!("map<{},{}>", type_key(key), type_key(value)),
         TypeKind::Tuple(items) => format!(
             "({})",

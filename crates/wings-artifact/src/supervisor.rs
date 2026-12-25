@@ -47,6 +47,14 @@ pub(crate) fn validate_bundle_supervisors(actors: &[Manifest]) -> Result<(), Str
                 ));
             }
         }
+        if let Some(dyn_spec) = &spec.dynamic
+            && !by_name.contains_key(dyn_spec.actor.as_str())
+        {
+            return Err(format!(
+                "supervisor '{}' references unknown dynamic child actor '{}'",
+                actor.process, dyn_spec.actor
+            ));
+        }
     }
     fn check_tree<'a>(
         name: &'a str,
@@ -70,6 +78,9 @@ pub(crate) fn validate_bundle_supervisors(actors: &[Manifest]) -> Result<(), Str
         }
         for child in &spec.children {
             check_tree(child.actor.as_str(), by_name, visiting, depth + 1)?;
+        }
+        if let Some(dyn_spec) = &spec.dynamic {
+            check_tree(dyn_spec.actor.as_str(), by_name, visiting, depth + 1)?;
         }
         visiting.remove(name);
         Ok(())

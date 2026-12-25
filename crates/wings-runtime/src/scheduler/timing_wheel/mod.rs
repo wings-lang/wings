@@ -52,7 +52,7 @@ impl TimerHub {
         Ok(Self {
             shards: shards.into_boxed_slice(),
             pending: AtomicUsize::new(0),
-            next_seq: AtomicU64::new(0),
+            next_seq: AtomicU64::new(1),
             epoch,
         })
     }
@@ -107,22 +107,27 @@ impl TimerHub {
     }
 
     /// Inserts an already-admitted timer (caller must have succeeded in `try_reserve_slot`).
+    /// Returns `(shard_index, seq)` so the caller can encode a cancellable handle.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn push_admitted(
         &self,
+        owner: SchedulerPid,
         target: SchedulerPid,
         deadline: Instant,
         envelope: Envelope,
         account: ResourceAccount,
         replies: Arc<ReplyTable>,
         node_charge: Reservation,
-    ) {
+    ) -> (usize, u64) {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        let shard = &self.shards[self.shard_index(target)];
+        let shard_idx = self.shard_index(target);
+        let shard = &self.shards[shard_idx];
         let mut wheel = shard
             .wheel
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         wheel.push(TimerEntry(Box::new(ScheduledTimer {
+            owner,
             target,
             deadline,
             seq,
@@ -135,6 +140,33 @@ impl TimerHub {
         shard.len.store(wheel.len(), Ordering::Release);
         let shard_earliest = self.encode_earliest(wheel.next_deadline());
         shard.earliest_ns.store(shard_earliest, Ordering::Release);
+        (shard_idx, seq)
+    }
+
+    pub(super) fn cancel(
+        &self,
+        owner: SchedulerPid,
+        shard_idx: usize,
+        seq: u64,
+    ) -> Option<TimerEntry> {
+        let shard = self.shards.get(shard_idx)?;
+        if shard.len.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut wheel = shard
+            .wheel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = wheel.cancel_by_seq(owner, seq);
+        if removed.is_some() {
+            shard.len.store(wheel.len(), Ordering::Release);
+            shard.earliest_ns.store(
+                self.encode_earliest(wheel.next_deadline()),
+                Ordering::Release,
+            );
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+        }
+        removed
     }
 
     #[inline]
@@ -259,6 +291,7 @@ impl TimerHub {
 }
 
 pub(in crate::scheduler) struct ScheduledTimer {
+    pub(in crate::scheduler) owner: SchedulerPid,
     pub(in crate::scheduler) target: SchedulerPid,
     pub(in crate::scheduler) deadline: Instant,
     pub(in crate::scheduler) seq: u64,

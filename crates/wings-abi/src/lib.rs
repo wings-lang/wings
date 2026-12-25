@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 50;
+pub const SCALAR_ABI_VERSION: u32 = 51;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const MAX_RECORD_FIELDS: usize = 16;
@@ -66,6 +66,31 @@ pub const EFFECT_ASYNC_HOSTCALL: u32 = 14;
 pub const EFFECT_SUPERVISE_SPAWN: u32 = 15;
 pub const EFFECT_SUPERVISE_CHILD_PID: u32 = 16;
 pub const EFFECT_STOP_SELF: u32 = 17;
+pub const EFFECT_SUPERVISE_START_DYNAMIC: u32 = 18;
+pub const EFFECT_SUPERVISE_STOP_DYNAMIC: u32 = 19;
+pub const EFFECT_SUPERVISE_DYNAMIC_COUNT: u32 = 20;
+pub const EFFECT_CANCEL_TIMER: u32 = 21;
+pub const EFFECT_DEMONITOR: u32 = 22;
+pub const EFFECT_DEFER_REPLY: u32 = 23;
+pub const EFFECT_COMPLETE_REPLY: u32 = 24;
+/// Flag bit on `EffectRequest::operation` requesting non-faulting admission
+/// rejection: on admission failure the runtime returns `STATUS_OK` and writes
+/// one of the negative `SUBMIT_REJECT_*` codes into `*output`.
+pub const EFFECT_TRY_FLAG: u32 = 1 << 31;
+pub const SUBMIT_REJECT_TARGET_FULL: i64 = -1;
+pub const SUBMIT_REJECT_TARGET_DEAD: i64 = -2;
+pub const SUBMIT_REJECT_LOCAL_QUOTA: i64 = -3;
+pub const SUBMIT_REJECT_OTHER: i64 = -4;
+
+#[inline]
+pub const fn effect_base_op(operation: u32) -> u32 {
+    operation & !EFFECT_TRY_FLAG
+}
+
+#[inline]
+pub const fn effect_is_try(operation: u32) -> bool {
+    (operation & EFFECT_TRY_FLAG) != 0
+}
 pub const HEAP_COLLECT: u32 = 2;
 pub const HEAP_EMPTY_INTS: u32 = 3;
 pub const HEAP_PREPEND_INT: u32 = 4;
@@ -498,96 +523,5 @@ pub const fn decode_actor_handler(encoded: usize) -> (usize, usize) {
     ((encoded >> 16) & 0xFFFF, encoded & 0xFFFF)
 }
 
-// Capability word layout (always positive as an `i64`):
-//
-// | bits   | actor capability        | request capability       |
-// |--------|-------------------------|--------------------------|
-// | 63     | 0                       | 0                        |
-// | 62     | 0                       | 1                        |
-// | 50..62 | scheduler instance tag  | scheduler instance tag   |
-// | ..50   | generation 29 / slot 21 | generation 36 / slot 14  |
-//
-// Actor slots get 21 bits so one scheduler can address about two million
-// actors; requests keep 14 slot bits and spend the rest on generation, since
-// request slots churn far faster than actor slots. A generation of zero is
-// never minted; the runtime retires a slot permanently when its generation
-// would exceed the field instead of wrapping into reuse.
-const CAPABILITY_REQUEST_BIT: u64 = 1 << 62;
-const CAPABILITY_INSTANCE_SHIFT: u32 = 50;
-const CAPABILITY_INSTANCE_MASK: u64 = 0xFFF;
-pub const ACTOR_CAPABILITY_SLOT_BITS: u32 = 21;
-pub const MAX_ACTOR_SLOTS: u32 = 1 << ACTOR_CAPABILITY_SLOT_BITS;
-pub const MAX_ACTOR_GENERATION: u32 =
-    (1 << (CAPABILITY_INSTANCE_SHIFT - ACTOR_CAPABILITY_SLOT_BITS)) - 1;
-pub const REQUEST_CAPABILITY_SLOT_BITS: u32 = 14;
-pub const MAX_REQUEST_SLOTS: u32 = 1 << REQUEST_CAPABILITY_SLOT_BITS;
-pub const MAX_REQUEST_GENERATION: u64 =
-    (1 << (CAPABILITY_INSTANCE_SHIFT - REQUEST_CAPABILITY_SLOT_BITS)) - 1;
-
-#[inline]
-const fn capability_tag(instance: u64) -> u64 {
-    (instance & CAPABILITY_INSTANCE_MASK) << CAPABILITY_INSTANCE_SHIFT
-}
-
-pub const fn encode_capability(instance: u64, slot: u32, generation: u32) -> Option<i64> {
-    if slot >= MAX_ACTOR_SLOTS || generation == 0 || generation > MAX_ACTOR_GENERATION {
-        return None;
-    }
-    let raw = capability_tag(instance)
-        | ((generation as u64) << ACTOR_CAPABILITY_SLOT_BITS)
-        | (slot as u64);
-    Some(raw as i64)
-}
-
-pub const fn encode_request_capability(instance: u64, slot: u32, generation: u64) -> Option<i64> {
-    if slot >= MAX_REQUEST_SLOTS || generation == 0 || generation > MAX_REQUEST_GENERATION {
-        return None;
-    }
-    let raw = CAPABILITY_REQUEST_BIT
-        | capability_tag(instance)
-        | (generation << REQUEST_CAPABILITY_SLOT_BITS)
-        | (slot as u64);
-    Some(raw as i64)
-}
-
-#[inline]
-const fn capability_matches(instance: u64, raw: u64, request: bool) -> bool {
-    ((raw & CAPABILITY_REQUEST_BIT) != 0) == request
-        && (raw >> CAPABILITY_INSTANCE_SHIFT) & CAPABILITY_INSTANCE_MASK
-            == instance & CAPABILITY_INSTANCE_MASK
-}
-
-pub const fn decode_capability(instance: u64, encoded: i64) -> Option<(usize, u32)> {
-    if encoded <= 0 {
-        return None;
-    }
-    let raw = encoded as u64;
-    if !capability_matches(instance, raw, false) {
-        return None;
-    }
-    let field = raw & ((1 << CAPABILITY_INSTANCE_SHIFT) - 1);
-    let generation = (field >> ACTOR_CAPABILITY_SLOT_BITS) as u32;
-    if generation == 0 {
-        return None;
-    }
-    Some(((field & (MAX_ACTOR_SLOTS as u64 - 1)) as usize, generation))
-}
-
-pub const fn decode_request_capability(instance: u64, encoded: i64) -> Option<(usize, u64)> {
-    if encoded <= 0 {
-        return None;
-    }
-    let raw = encoded as u64;
-    if !capability_matches(instance, raw, true) {
-        return None;
-    }
-    let field = raw & ((1 << CAPABILITY_INSTANCE_SHIFT) - 1);
-    let generation = field >> REQUEST_CAPABILITY_SLOT_BITS;
-    if generation == 0 {
-        return None;
-    }
-    Some((
-        (field & (MAX_REQUEST_SLOTS as u64 - 1)) as usize,
-        generation,
-    ))
-}
+mod capability;
+pub use capability::*;

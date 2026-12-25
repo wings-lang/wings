@@ -41,7 +41,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         (arguments, end)
     }
 
-    pub(super) fn send_after_call(&mut self, receiver: Expr, start: usize) -> Expr {
+    pub(super) fn send_after_call(&mut self, receiver: Expr, start: usize, fallible: bool) -> Expr {
         self.bump(); // '('
         let delay = self.expression(0, true, true);
         self.expect(TokenKind::Comma, "expected ',' after delay in send_after");
@@ -64,12 +64,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 delay: Box::new(delay),
                 message,
                 arguments,
+                fallible,
             },
             span: Span::new(start, close.end),
         }
     }
 
-    fn tell_call(&mut self, receiver: Expr, start: usize) -> Expr {
+    fn tell_call(&mut self, receiver: Expr, start: usize, fallible: bool) -> Expr {
         self.bump(); // '('
         let message = self.name();
         let arguments = if self.at(TokenKind::LeftParen) && !self.line_break() {
@@ -86,6 +87,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 target: Box::new(receiver),
                 message,
                 arguments,
+                fallible,
             },
             span: Span::new(start, close.end),
         }
@@ -192,7 +194,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    fn ask_call(&mut self, receiver: Expr) -> Expr {
+    fn ask_call(&mut self, receiver: Expr, fallible: bool) -> Expr {
         let start = receiver.span.start;
         self.bump(); // '('
         let message = self.name();
@@ -275,8 +277,52 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 timeout: Box::new(timeout),
                 then,
                 then_args,
+                fallible,
             },
             span,
+        }
+    }
+
+    #[inline(never)]
+    fn dot_access(&mut self, left: Expr) -> Expr {
+        self.bump();
+        let name = self.name();
+        if self.at(TokenKind::LeftParen) && !self.line_break() {
+            let start = left.span.start;
+            match name.text.as_str() {
+                "ask" => self.ask_call(left, false),
+                "try_ask" => self.ask_call(left, true),
+                "tell" => self.tell_call(left, start, false),
+                "try_tell" => self.tell_call(left, start, true),
+                "send_after" => self.send_after_call(left, start, false),
+                "try_send_after" => self.send_after_call(left, start, true),
+                "monitor" => self.monitor_call(left, start),
+                _ => {
+                    let closures = matches!(
+                        name.text.as_str(),
+                        "map" | "filter" | "fold" | "find" | "any" | "all"
+                    );
+                    let (arguments, close) = self.arguments(closures);
+                    let span = Span::new(start, close.end);
+                    Expr {
+                        kind: ExprKind::MethodCall {
+                            receiver: Box::new(left),
+                            method: name,
+                            arguments,
+                        },
+                        span,
+                    }
+                }
+            }
+        } else {
+            let span = Span::new(left.span.start, name.span.end);
+            Expr {
+                kind: ExprKind::Field {
+                    value: Box::new(left),
+                    name,
+                },
+                span,
+            }
         }
     }
 
@@ -443,46 +489,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 continue;
             }
             if self.at(TokenKind::Dot) {
-                self.bump();
-                let name = self.name();
-                if self.at(TokenKind::LeftParen) && !self.line_break() {
-                    if name.text == "ask" {
-                        left = self.ask_call(left);
-                    } else if name.text == "tell" {
-                        let start = left.span.start;
-                        left = self.tell_call(left, start);
-                    } else if name.text == "send_after" {
-                        let start = left.span.start;
-                        left = self.send_after_call(left, start);
-                    } else if name.text == "monitor" {
-                        let start = left.span.start;
-                        left = self.monitor_call(left, start);
-                    } else {
-                        let closures = matches!(
-                            name.text.as_str(),
-                            "map" | "filter" | "fold" | "find" | "any" | "all"
-                        );
-                        let (arguments, close) = self.arguments(closures);
-                        let span = Span::new(left.span.start, close.end);
-                        left = Expr {
-                            kind: ExprKind::MethodCall {
-                                receiver: Box::new(left),
-                                method: name,
-                                arguments,
-                            },
-                            span,
-                        };
-                    }
-                } else {
-                    let span = Span::new(left.span.start, name.span.end);
-                    left = Expr {
-                        kind: ExprKind::Field {
-                            value: Box::new(left),
-                            name,
-                        },
-                        span,
-                    };
-                }
+                left = self.dot_access(left);
                 self.expression_nodes += 1;
                 continue;
             }

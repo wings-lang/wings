@@ -263,6 +263,7 @@ fn indexed_timer_wheel_drains_single_target_across_bucket_overflow_and_ready_pre
             })
             .unwrap();
         TimerEntry(Box::new(ScheduledTimer {
+            owner: target,
             target,
             deadline: base + Duration::from_millis(offset_ms),
             seq,

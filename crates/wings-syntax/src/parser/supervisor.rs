@@ -22,6 +22,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut max_restarts = None;
         let mut within = None;
         let mut children = Vec::new();
+        let mut dynamic = None;
 
         while !matches!(
             self.current().kind,
@@ -34,7 +35,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             }
             if !self.at(TokenKind::Identifier) {
                 self.error(
-                    "expected 'strategy', 'max_restarts', 'within' or 'child' inside supervisor",
+                    "expected 'strategy', 'max_restarts', 'within', 'child' or 'dynamic' inside supervisor",
                 );
                 self.bump();
                 continue;
@@ -110,8 +111,66 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                     });
                     self.supervisor_entry_sep();
                 }
+                "dynamic" => {
+                    let dyn_start = self.bump().start;
+                    self.expect(TokenKind::Colon, "expected ':' after 'dynamic'");
+                    let actor = self.name();
+                    let mut dyn_end = actor.span.end;
+                    let mut restart = None;
+                    let mut max_children = None;
+                    loop {
+                        if self.at(TokenKind::Comma) && !self.line_break() {
+                            self.bump();
+                        }
+                        if !self.at(TokenKind::Identifier) || self.line_break() {
+                            break;
+                        }
+                        let opt_span = self.current().span;
+                        match self.current_text() {
+                            "restart" => {
+                                self.bump();
+                                self.expect(TokenKind::Colon, "expected ':' after 'restart'");
+                                let policy = self.name();
+                                dyn_end = policy.span.end.max(dyn_end);
+                                if restart.is_some() {
+                                    self.error_at("duplicate 'restart' in dynamic child", opt_span);
+                                } else {
+                                    restart = Some(policy);
+                                }
+                            }
+                            "max_children" => {
+                                self.bump();
+                                self.expect(TokenKind::Colon, "expected ':' after 'max_children'");
+                                let expr = self.expression(0, true, false);
+                                dyn_end = expr.span.end.max(dyn_end);
+                                if max_children.is_some() {
+                                    self.error_at(
+                                        "duplicate 'max_children' in dynamic child",
+                                        opt_span,
+                                    );
+                                } else {
+                                    max_children = Some((opt_span, expr));
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    if dynamic.is_some() {
+                        self.error_at("duplicate 'dynamic' in supervisor", entry_span);
+                    } else {
+                        dynamic = Some(DynamicChild {
+                            actor,
+                            restart,
+                            max_children,
+                            span: Span::new(dyn_start, dyn_end),
+                        });
+                    }
+                    self.supervisor_entry_sep();
+                }
                 _ => {
-                    self.error("expected 'strategy', 'max_restarts', 'within' or 'child' inside supervisor");
+                    self.error(
+                        "expected 'strategy', 'max_restarts', 'within', 'child' or 'dynamic' inside supervisor",
+                    );
                     self.bump();
                 }
             }
@@ -127,6 +186,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             max_restarts,
             within,
             children,
+            dynamic,
             span: Span::new(start, end),
         }
     }

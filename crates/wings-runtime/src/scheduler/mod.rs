@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod cpu;
+mod deferred_replies;
 mod envelope;
 mod forward;
 mod handler_latency;
@@ -37,6 +38,7 @@ mod ready;
 #[cfg(feature = "transfer-probe")]
 mod retention_probe;
 mod run;
+mod send_after_fast;
 mod shared;
 mod slices;
 mod slot_pool;
@@ -44,6 +46,7 @@ mod spawn;
 mod startup;
 mod state;
 mod sup_tree;
+mod sup_tree_dynamic;
 mod supervisor;
 mod timing_wheel;
 use timing_wheel::{ScheduledTimer, TimerEntry};
@@ -253,6 +256,7 @@ pub(crate) struct Shared {
     run_queues: Arc<ready::RunQueues>,
     timers: timing_wheel::TimerHub,
     requests: Arc<requests::RequestHub>,
+    deferred_replies: deferred_replies::DeferredReplyTable,
     registered_modules: std::sync::RwLock<Option<Arc<[ScalarModule]>>>,
     actor_policies: std::sync::RwLock<Vec<(ScalarModule, ActorSpawnPolicy)>>,
     fast_slots: lazy_table::LazyTable<FastSlot>,
@@ -455,6 +459,7 @@ impl Scheduler {
             run_queues,
             timers,
             requests,
+            deferred_replies: deferred_replies::DeferredReplyTable::new(),
             registered_modules: std::sync::RwLock::new(None),
             actor_policies: std::sync::RwLock::new(Vec::new()),
             fast_slots: lazy_table::LazyTable::new(tenant, config.capacity, FastSlot::default)?,
@@ -565,7 +570,12 @@ impl Drop for Scheduler {
         };
         let sup_nodes = state.sup_tree.drain_all();
         state.requests.clear_all();
+        let mut deferred = self.handle.shared.deferred_replies.drain_all();
         drop(state);
+        for entry in &mut deferred {
+            entry.reply.abandon_external(&self.handle.shared.replies);
+        }
+        drop(deferred);
         drop(sup_nodes);
         clear_timers(&mut timers);
         clear_monitors(&mut monitors);

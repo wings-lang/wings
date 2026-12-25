@@ -176,6 +176,10 @@ impl Lowerer<'_> {
                     let inner_ty = self.resolve_reply_inner_span(expression.span)?;
                     self.lower_reply_construct(&member.text, None, None, inner_ty)
                 }
+                "Submit" => {
+                    let inner_ty = self.resolve_reply_inner_span(expression.span)?;
+                    self.lower_submit_construct(&member.text, None, inner_ty)
+                }
                 _ => self.lower_enum_variant(&namespace.text, &member.text, Vec::new()),
             },
             ExprKind::StaticCall {
@@ -203,6 +207,16 @@ impl Lowerer<'_> {
                             self.lower_reply_construct("Failed", None, Some(arg), inner_ty)
                         }
                         _ => Err("unsupported Reply constructor".into()),
+                    };
+                }
+                if namespace.text == "Submit" {
+                    let arg = self.expression(&arguments[0])?;
+                    return match method.text.as_str() {
+                        "Ok" => {
+                            let inner_ty = self.instructions[arg].ty;
+                            self.lower_submit_construct("Ok", Some(arg), inner_ty)
+                        }
+                        _ => Err("unsupported Submit constructor".into()),
                     };
                 }
                 if self
@@ -374,6 +388,7 @@ impl Lowerer<'_> {
                 }
                 match callee.text.as_str() {
                     "gc" => self.push(ValueType::Unit, Operation::Collect),
+                    "defer_reply" => self.push(ValueType::RequestId, Operation::DeferReply),
                     "fail" => {
                         if arguments.len() > 1 {
                             return Err("fail expects 0 or 1 arguments".into());
@@ -449,6 +464,8 @@ impl Lowerer<'_> {
                         let res = this.block(then_branch)?;
                         if let Some(target_ty) = expected_opt {
                             this.coerce_value(res, target_ty)
+                        } else if else_branch.is_none() {
+                            this.coerce_value(res, ValueType::Unit)
                         } else {
                             Ok(res)
                         }

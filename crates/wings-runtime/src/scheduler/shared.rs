@@ -9,7 +9,9 @@ impl Shared {
         budget: u64,
         _pool: &StackPool,
     ) -> (u32, i64) {
-        if effect.operation == wings_abi::EFFECT_STOP_SELF {
+        let is_try = wings_abi::effect_is_try(effect.operation);
+        let base_op = wings_abi::effect_base_op(effect.operation);
+        if base_op == wings_abi::EFFECT_STOP_SELF && !is_try {
             if !effect.arguments.is_empty() || effect.target != 0 {
                 return (wings_abi::STATUS_INVALID_CONTROL, 0);
             }
@@ -19,7 +21,65 @@ impl Shared {
             }
             return (wings_abi::STATUS_CANCELLED, 0);
         }
-        if effect.operation == wings_abi::EFFECT_SUPERVISE_SPAWN {
+        if base_op == wings_abi::EFFECT_CANCEL_TIMER && !is_try {
+            if !effect.arguments.is_empty() {
+                return (wings_abi::STATUS_INVALID_CONTROL, 0);
+            }
+            if self.run_queues.closed.load(Ordering::Acquire) {
+                return (wings_abi::STATUS_CANCELLED, 0);
+            }
+            let Some((shard_idx, seq)) =
+                wings_abi::decode_timer_handle(self.identity, effect.target)
+            else {
+                return (wings_abi::STATUS_OK, 0);
+            };
+            let cancelled = self.timers.cancel(pid, shard_idx, seq);
+            if let Some(entry) = cancelled {
+                drop(entry);
+                self.publish_next_deadline();
+                return (wings_abi::STATUS_OK, 1);
+            }
+            return (wings_abi::STATUS_OK, 0);
+        }
+        if base_op == wings_abi::EFFECT_SUPERVISE_START_DYNAMIC && !is_try {
+            if self.run_queues.closed.load(Ordering::Acquire) {
+                return (wings_abi::STATUS_CANCELLED, 0);
+            }
+            let parent = self
+                .fast_slots
+                .get(pid.slot as usize)
+                .and_then(|slot| {
+                    slot.with_mailbox(pid.generation, self.fast_slot_contention(), |mailbox| {
+                        (!mailbox.is_stopping() && !mailbox.is_retired()).then(|| mailbox.clone())
+                    })
+                })
+                .flatten();
+            let Some(parent) = parent else {
+                return (wings_abi::STATUS_OK, 0);
+            };
+            return match self.execute_supervise_start_dynamic(
+                pid,
+                &parent,
+                effect.handler,
+                effect.arguments.as_slice(),
+                &effect.lists,
+                &effect.bytes,
+            ) {
+                Ok(cap) => (wings_abi::STATUS_OK, cap),
+                Err(_) => (wings_abi::STATUS_INVALID_CONTROL, 0),
+            };
+        }
+        if base_op == wings_abi::EFFECT_SUPERVISE_STOP_DYNAMIC && !is_try {
+            if !effect.arguments.is_empty() {
+                return (wings_abi::STATUS_INVALID_CONTROL, 0);
+            }
+            if self.run_queues.closed.load(Ordering::Acquire) {
+                return (wings_abi::STATUS_CANCELLED, 0);
+            }
+            let stopped = self.execute_supervise_stop_dynamic(pid, effect.target);
+            return (wings_abi::STATUS_OK, stopped);
+        }
+        if base_op == wings_abi::EFFECT_SUPERVISE_SPAWN && !is_try {
             if self.run_queues.closed.load(Ordering::Acquire) {
                 return (wings_abi::STATUS_SPAWN_REJECTED, 0);
             }
@@ -48,11 +108,22 @@ impl Shared {
             };
         }
         if matches!(
-            effect.operation,
+            base_op,
             wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR
         ) {
+            let spawn_reject = |code: i64| {
+                if is_try {
+                    (wings_abi::STATUS_OK, code)
+                } else {
+                    (wings_abi::STATUS_SPAWN_REJECTED, 0)
+                }
+            };
             if self.run_queues.closed.load(Ordering::Acquire) {
-                return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+                return if is_try {
+                    (wings_abi::STATUS_CANCELLED, 0)
+                } else {
+                    (wings_abi::STATUS_SPAWN_REJECTED, 0)
+                };
             }
             let parent = self
                 .fast_slots
@@ -64,13 +135,13 @@ impl Shared {
                 })
                 .flatten();
             let Some(parent) = parent else {
-                return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+                return spawn_reject(wings_abi::SUBMIT_REJECT_OTHER);
             };
-            let target_mod = if effect.operation == wings_abi::EFFECT_SPAWN_SELF {
+            let target_mod = if base_op == wings_abi::EFFECT_SPAWN_SELF {
                 parent.inner.module.clone()
             } else {
                 let Some(m) = self.registered_module(effect.handler) else {
-                    return (wings_abi::STATUS_SPAWN_REJECTED, 0);
+                    return spawn_reject(wings_abi::SUBMIT_REJECT_OTHER);
                 };
                 m
             };
@@ -82,11 +153,11 @@ impl Shared {
                 &effect.bytes,
             ) {
                 Ok((_, capability)) => (wings_abi::STATUS_OK, capability),
-                Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
+                Err(_) => spawn_reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA),
             };
         }
         if matches!(
-            effect.operation,
+            base_op,
             wings_abi::EFFECT_SEND_AFTER_SELF | wings_abi::EFFECT_SEND_AFTER
         ) && !self.run_queues.closed.load(Ordering::Acquire)
         {
@@ -111,9 +182,11 @@ impl Shared {
                 return Err(crate::RuntimeError::StalePid);
             }
             let module = actor.module().clone();
-            match effect.operation {
-                wings_abi::EFFECT_SELF_PID if effect.arguments.is_empty() => Ok(actor.capability()),
-                wings_abi::EFFECT_SUPERVISE_CHILD_PID if effect.arguments.is_empty() => {
+            match base_op {
+                wings_abi::EFFECT_SELF_PID if !is_try && effect.arguments.is_empty() => {
+                    Ok(actor.capability())
+                }
+                wings_abi::EFFECT_SUPERVISE_CHILD_PID if !is_try && effect.arguments.is_empty() => {
                     let Some(spec) = module.manifest().supervisor.as_ref() else {
                         return Err(crate::RuntimeError::InvalidHandler);
                     };
@@ -125,10 +198,30 @@ impl Shared {
                         .child_capability(pid, effect.handler)
                         .unwrap_or(0))
                 }
+                wings_abi::EFFECT_SUPERVISE_DYNAMIC_COUNT
+                    if !is_try && effect.arguments.is_empty() =>
+                {
+                    let Some(count) = state.sup_tree.dynamic_count(pid) else {
+                        return Err(crate::RuntimeError::InvalidHandler);
+                    };
+                    Ok(count as i64)
+                }
                 wings_abi::EFFECT_CANCEL_REQUEST => {
                     state.cancel(pid, effect.target)?;
                     wake = state.wake_all_parked();
                     Ok(0)
+                }
+                wings_abi::EFFECT_DEMONITOR if !is_try && effect.arguments.is_empty() => {
+                    let Some(mon_id) =
+                        wings_abi::decode_monitor_handle(self.identity, effect.target)
+                    else {
+                        return Ok(0);
+                    };
+                    let st = &mut *state;
+                    let cancelled = st.monitors.cancel(&mut st.slots, pid, mon_id);
+                    let was_cancelled = cancelled.is_some();
+                    drop(cancelled);
+                    Ok(i64::from(was_cancelled))
                 }
                 wings_abi::EFFECT_MONITOR => {
                     if !effect.arguments.is_empty()
@@ -164,7 +257,15 @@ impl Shared {
                         Some(state.lookup_recent_exit(effect.target).unwrap_or(-1))
                     };
                     let fast_eligible = handler.fast_meta().fast_scalar();
+                    let mon_id = state.monitors.alloc_id();
+                    let Some(mon_handle) = wings_abi::encode_monitor_handle(self.identity, mon_id)
+                    else {
+                        return Err(crate::RuntimeError::InvalidArguments(
+                            "monitor handle exhausted",
+                        ));
+                    };
                     let entry = Box::new(MonitorEntry {
+                        id: mon_id,
                         owner: pid,
                         target_capability: effect.target,
                         handler_index: handler.index,
@@ -182,7 +283,7 @@ impl Shared {
                     if reason.is_some() {
                         wake = state.maintain(self.identity);
                     }
-                    Ok(0)
+                    Ok(mon_handle)
                 }
                 wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR => {
                     // Live callers always dispatch via `try_process_request_or_cancel_fast`;
@@ -196,17 +297,17 @@ impl Shared {
                 | wings_abi::EFFECT_SEND_AFTER
                 | wings_abi::EFFECT_SEND_AFTER_ACTOR => {
                     let is_after = matches!(
-                        effect.operation,
+                        base_op,
                         wings_abi::EFFECT_SEND_AFTER_SELF
                             | wings_abi::EFFECT_SEND_AFTER
                             | wings_abi::EFFECT_SEND_AFTER_ACTOR
                     );
                     let is_cross_actor = matches!(
-                        effect.operation,
+                        base_op,
                         wings_abi::EFFECT_SEND_ACTOR | wings_abi::EFFECT_SEND_AFTER_ACTOR
                     );
                     let target = if matches!(
-                        effect.operation,
+                        base_op,
                         wings_abi::EFFECT_SEND_SELF | wings_abi::EFFECT_SEND_AFTER_SELF
                     ) {
                         pid
@@ -287,7 +388,8 @@ impl Shared {
                             .inner
                             .has_scheduled_timer
                             .store(true, Ordering::Release);
-                        self.timers.push_admitted(
+                        let (shard_idx, seq) = self.timers.push_admitted(
+                            pid,
                             target,
                             deadline,
                             message,
@@ -295,13 +397,16 @@ impl Shared {
                             self.replies.clone(),
                             node_charge,
                         );
+                        let timer_handle =
+                            wings_abi::encode_timer_handle(self.identity, shard_idx, seq)
+                                .unwrap_or(0);
                         let inserted_at_head = self.run_queues.publish_earlier_timer(deadline);
                         if effect.timeout_ms == 0 {
                             drain_timers_after = true;
                         } else if inserted_at_head && effect.timeout_ms < 50 {
                             wake = state.wake_all_parked();
                         }
-                        return Ok(0);
+                        return Ok(timer_handle);
                     }
                     if schema.reply.is_some() {
                         return Err(crate::RuntimeError::InvalidHandler);
@@ -334,183 +439,49 @@ impl Shared {
         }
         match result {
             Ok(value) => (wings_abi::STATUS_OK, value),
-            Err(_) => (
-                match effect.operation {
-                    wings_abi::EFFECT_REQUEST
-                    | wings_abi::EFFECT_REQUEST_ACTOR
-                    | wings_abi::EFFECT_CANCEL_REQUEST
-                    | wings_abi::EFFECT_MONITOR => wings_abi::STATUS_REQUEST_REJECTED,
-                    wings_abi::EFFECT_SEND
-                    | wings_abi::EFFECT_SEND_ACTOR
-                    | wings_abi::EFFECT_SEND_SELF
-                    | wings_abi::EFFECT_SEND_AFTER_SELF
-                    | wings_abi::EFFECT_SEND_AFTER
-                    | wings_abi::EFFECT_SEND_AFTER_ACTOR => wings_abi::STATUS_SEND_REJECTED,
-                    _ => wings_abi::STATUS_INVALID_CONTROL,
-                },
-                0,
-            ),
-        }
-    }
-
-    fn execute_send_after_fast(
-        &self,
-        pid: SchedulerPid,
-        mut effect: crate::execution::ProcessEffect,
-        budget: u64,
-    ) -> (u32, i64) {
-        if !(0..=86_400_000).contains(&effect.timeout_ms) {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        }
-        let target = if effect.operation == wings_abi::EFFECT_SEND_AFTER_SELF {
-            pid
-        } else {
-            let Some((slot, generation)) =
-                wings_abi::decode_capability(self.identity, effect.target)
-            else {
-                return (wings_abi::STATUS_SEND_REJECTED, 0);
-            };
-            SchedulerPid {
-                scheduler: self.identity,
-                slot: slot as u32,
-                generation,
+            Err(err) => {
+                if is_try {
+                    let code = match err {
+                        crate::RuntimeError::StalePid | crate::RuntimeError::InvalidCapability => {
+                            wings_abi::SUBMIT_REJECT_TARGET_DEAD
+                        }
+                        crate::RuntimeError::ResourceExhausted(_) => {
+                            if matches!(
+                                base_op,
+                                wings_abi::EFFECT_SEND_AFTER_SELF
+                                    | wings_abi::EFFECT_SEND_AFTER
+                                    | wings_abi::EFFECT_SEND_AFTER_ACTOR
+                                    | wings_abi::EFFECT_MONITOR
+                            ) {
+                                wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
+                            } else {
+                                wings_abi::SUBMIT_REJECT_TARGET_FULL
+                            }
+                        }
+                        crate::RuntimeError::InvalidArguments(msg) if msg.contains("capacity") => {
+                            wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
+                        }
+                        _ => wings_abi::SUBMIT_REJECT_OTHER,
+                    };
+                    return (wings_abi::STATUS_OK, code);
+                }
+                (
+                    match base_op {
+                        wings_abi::EFFECT_REQUEST
+                        | wings_abi::EFFECT_REQUEST_ACTOR
+                        | wings_abi::EFFECT_CANCEL_REQUEST
+                        | wings_abi::EFFECT_MONITOR => wings_abi::STATUS_REQUEST_REJECTED,
+                        wings_abi::EFFECT_SEND
+                        | wings_abi::EFFECT_SEND_ACTOR
+                        | wings_abi::EFFECT_SEND_SELF
+                        | wings_abi::EFFECT_SEND_AFTER_SELF
+                        | wings_abi::EFFECT_SEND_AFTER
+                        | wings_abi::EFFECT_SEND_AFTER_ACTOR => wings_abi::STATUS_SEND_REJECTED,
+                        _ => wings_abi::STATUS_INVALID_CONTROL,
+                    },
+                    0,
+                )
             }
-        };
-        let Some(sender_slot) = self.fast_slots.get(pid.slot as usize) else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let Some(sender_module) =
-            sender_slot.with_mailbox(pid.generation, self.fast_slot_contention(), |mailbox| {
-                (!mailbox.inner.stopping.load(Ordering::Acquire))
-                    .then(|| mailbox.inner.module.clone())
-            })
-        else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let Some(sender_module) = sender_module else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let Ok(handler) = sender_module.handler_by_index(effect.handler) else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let schema = handler.schema();
-        if schema.is_system() || schema.reply.is_some() {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
         }
-        let arguments = effect.arguments.as_slice();
-        if crate::message_values::validate_message_payload_with_schemas(
-            &schema.parameters,
-            arguments,
-            false,
-            true,
-            &effect.lists,
-            &effect.bytes,
-            &sender_module.manifest().records,
-            &sender_module.manifest().list_schemas,
-            &sender_module.manifest().map_schemas,
-        )
-        .is_err()
-        {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        }
-        let Some(deadline) = self
-            .clock
-            .now()
-            .checked_add(Duration::from_millis(effect.timeout_ms as u64))
-        else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let Some(target_slot) = self.fast_slots.get(target.slot as usize) else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let mut lists = std::mem::take(&mut effect.lists);
-        let mut bytes = std::mem::take(&mut effect.bytes);
-        let pushed =
-            target_slot.with_mailbox(target.generation, self.fast_slot_contention(), |mailbox| {
-                if self.run_queues.closed.load(Ordering::Acquire)
-                    || mailbox.inner.stopping.load(Ordering::Acquire)
-                    || mailbox.is_retired()
-                    || !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
-                {
-                    return Err(());
-                }
-                if !self.timers.try_reserve_slot(self.config.max_timers) {
-                    return Err(());
-                }
-                let node_bytes = std::mem::size_of::<ScheduledTimer>()
-                    .saturating_sub(std::mem::size_of::<Envelope>());
-                let node_charge = match mailbox.inner.account.reserve_checked(Resources {
-                    bytes: node_bytes as u64,
-                    ..Resources::default()
-                }) {
-                    Ok(charge) => charge,
-                    Err(_) => {
-                        self.timers.release_slot();
-                        return Err(());
-                    }
-                };
-                let mut local_bytes = std::mem::take(&mut bytes);
-                let local_lists = std::mem::take(&mut lists);
-                if local_bytes
-                    .transfer_checked(&mailbox.inner.account)
-                    .is_err()
-                {
-                    self.timers.release_slot();
-                    return Err(());
-                }
-                let charge_bytes = match mailbox.inner.account.reserve_envelope_raw(
-                    std::mem::size_of::<Envelope>() as u64
-                        + MessageArguments::overflow_bytes(arguments.len())
-                        + local_lists.overflow_bytes(),
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(_) => {
-                        self.timers.release_slot();
-                        return Err(());
-                    }
-                };
-                let fast_eligible = envelope_fast_eligible(&handler, &local_lists, &local_bytes);
-                let Ok(envelope) = Envelope::from_parts(
-                    handler.index as u16,
-                    fast_eligible,
-                    arguments,
-                    budget,
-                    box_envelope_payload(local_lists, local_bytes),
-                    Reply::NONE,
-                    charge_bytes,
-                    true,
-                    false,
-                ) else {
-                    mailbox
-                        .inner
-                        .account
-                        .release_envelope_raw(u64::from(charge_bytes), 1, false);
-                    self.timers.release_slot();
-                    return Err(());
-                };
-                mailbox
-                    .inner
-                    .has_scheduled_timer
-                    .store(true, Ordering::Release);
-                self.timers.push_admitted(
-                    target,
-                    deadline,
-                    envelope,
-                    mailbox.inner.account.clone(),
-                    self.replies.clone(),
-                    node_charge,
-                );
-                Ok(())
-            });
-        let Some(Ok(())) = pushed else {
-            return (wings_abi::STATUS_SEND_REJECTED, 0);
-        };
-        let inserted_at_head = self.run_queues.publish_earlier_timer(deadline);
-        if effect.timeout_ms == 0 {
-            self.drain_due_timers(self.clock.now());
-        } else if inserted_at_head && effect.timeout_ms < 50 {
-            WakeSignal::ALL.fire(&self.run_queues.changed);
-        }
-        (wings_abi::STATUS_OK, 0)
     }
 }

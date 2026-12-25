@@ -467,10 +467,27 @@ pub(super) fn run_fast_claim(
                             }
                             Err(status) => task.acknowledge_effect(status, 0),
                         }
-                    } else if effect.operation == wings_abi::EFFECT_ASYNC_HOSTCALL {
+                    } else if wings_abi::effect_base_op(effect.operation)
+                        == wings_abi::EFFECT_ASYNC_HOSTCALL
+                    {
                         let (status, req_id) =
                             shared.execute_async_hostcall(pid, effect, max_steps);
                         task.acknowledge_effect(status, req_id);
+                    } else if effect.operation == wings_abi::EFFECT_DEFER_REPLY {
+                        let (status, cap) =
+                            shared.defer_active_reply(pid, &mailbox, handler, &mut reply);
+                        task.acknowledge_effect(status, cap);
+                    } else if effect.operation == wings_abi::EFFECT_COMPLETE_REPLY {
+                        let (status, ok) = shared.complete_deferred_reply(
+                            pid,
+                            &mailbox,
+                            Some(index),
+                            effect.target,
+                            effect.arguments.as_slice(),
+                            effect.lists,
+                            effect.bytes,
+                        );
+                        task.acknowledge_effect(status, ok);
                     } else {
                         let (status, value) = shared.effect(pid, effect, max_steps, pool);
                         task.acknowledge_effect(status, value);

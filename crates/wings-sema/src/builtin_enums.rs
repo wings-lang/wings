@@ -5,6 +5,9 @@ pub(super) const EXIT_REASON_VARIANTS: &[&str] =
 
 pub(super) const REPLY_VARIANTS: &[&str] = &["Ok", "Timeout", "Dead", "Failed", "Cancelled"];
 
+pub(super) const SUBMIT_VARIANTS: &[&str] =
+    &["Ok", "TargetFull", "TargetDead", "LocalQuota", "Rejected"];
+
 impl Checker {
     pub(super) fn validate_down_handler(
         &mut self,
@@ -176,6 +179,22 @@ impl Checker {
                 }
                 Some(Type::Reply(Box::new(Type::Unknown)))
             }
+            "Submit" => {
+                match member.text.as_str() {
+                    "TargetFull" | "TargetDead" | "LocalQuota" | "Rejected" => {}
+                    "Ok" => self.error(
+                        "T013",
+                        "enum variant 'Submit::Ok' expects 1 argument(s)",
+                        span,
+                    ),
+                    _ => self.error(
+                        "T012",
+                        format!("unknown variant '{}' on enum 'Submit'", member.text),
+                        member.span,
+                    ),
+                }
+                Some(Type::Submit(Box::new(Type::Unknown)))
+            }
             _ => None,
         }
     }
@@ -272,6 +291,42 @@ impl Checker {
                         method.span,
                     );
                     Some(Type::Reply(Box::new(Type::Unknown)))
+                }
+            },
+            "Submit" => match method.text.as_str() {
+                "Ok" => {
+                    if arguments.len() != 1 {
+                        self.error(
+                            "T013",
+                            format!(
+                                "enum variant 'Submit::Ok' expects 1 argument(s), found {}",
+                                arguments.len()
+                            ),
+                            span,
+                        );
+                        Some(Type::Submit(Box::new(Type::Unknown)))
+                    } else {
+                        Some(Type::Submit(Box::new(arg_types[0].clone())))
+                    }
+                }
+                "TargetFull" | "TargetDead" | "LocalQuota" | "Rejected" => {
+                    self.error(
+                        "T013",
+                        format!(
+                            "unit enum variant 'Submit::{}' takes no arguments",
+                            method.text
+                        ),
+                        span,
+                    );
+                    Some(Type::Submit(Box::new(Type::Unknown)))
+                }
+                _ => {
+                    self.error(
+                        "T012",
+                        format!("unknown variant '{}' on enum 'Submit'", method.text),
+                        method.span,
+                    );
+                    Some(Type::Submit(Box::new(Type::Unknown)))
                 }
             },
             _ => None,
@@ -425,6 +480,68 @@ impl Checker {
                         self.error(
                             "T012",
                             format!("unknown variant '{}' on enum 'Reply'", variant.text),
+                            variant.span,
+                        );
+                    }
+                }
+                true
+            }
+            "Submit" => {
+                let inner_ty = match scrutinee_ty {
+                    Type::Submit(inner) => (**inner).clone(),
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            "T005",
+                            format!("expected Submit<T>, found {other}"),
+                            pat_span,
+                        );
+                        Type::Unknown
+                    }
+                };
+                match (variant.text.as_str(), args) {
+                    (
+                        "TargetFull" | "TargetDead" | "LocalQuota" | "Rejected",
+                        EnumPatternArgs::Unit,
+                    ) => {}
+                    ("TargetFull" | "TargetDead" | "LocalQuota" | "Rejected", _) => {
+                        self.error(
+                            "T013",
+                            format!(
+                                "unit enum variant 'Submit::{}' has no fields to destructure",
+                                variant.text
+                            ),
+                            pat_span,
+                        );
+                    }
+                    ("Ok", EnumPatternArgs::Tuple(bindings)) => {
+                        if bindings.len() != 1 {
+                            self.error(
+                                "T013",
+                                format!(
+                                    "enum variant 'Submit::Ok' expects 1 binding(s), found {}",
+                                    bindings.len()
+                                ),
+                                pat_span,
+                            );
+                        }
+                        if let Some(subpat) = bindings.first() {
+                            self.check_pattern(
+                                subpat, &inner_ty, body_span, false, seen, arm_scope,
+                            );
+                        }
+                    }
+                    ("Ok", _) => {
+                        self.error(
+                            "T013",
+                            "pattern shape does not match variant 'Submit::Ok'",
+                            pat_span,
+                        );
+                    }
+                    _ => {
+                        self.error(
+                            "T012",
+                            format!("unknown variant '{}' on enum 'Submit'", variant.text),
                             variant.span,
                         );
                     }

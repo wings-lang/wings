@@ -417,6 +417,7 @@ fn lower_actor(
             opaque_types: Some(&analysis.opaque_types),
             reply_inner_types: Some(&analysis.reply_inner_types),
             reply_expr_types: Some(&analysis.reply_expr_types),
+            handle_cancel_kinds: Some(&analysis.handle_cancel_kinds),
             functions: functions.clone(),
             records: std::mem::take(&mut records),
             list_schemas: std::mem::take(&mut list_schemas),
@@ -513,7 +514,17 @@ fn lower_actor(
         }
 
         let reply = lowerer.block(&handler.body)?;
-        let reply = lowerer.coerce_value(reply, reply_ty.unwrap_or(ValueType::Unit))?;
+        let reply = if reply_ty.is_none() && lowerer.instructions[reply].ty == ValueType::RequestId
+        {
+            lowerer.push(ValueType::Unit, Operation::Constant(0))?
+        } else if let Some(expected_ty) = reply_ty
+            && lowerer.instructions[reply].ty == ValueType::RequestId
+            && expected_ty != ValueType::RequestId
+        {
+            lowerer.default_value_for(expected_ty)?
+        } else {
+            lowerer.coerce_value(reply, reply_ty.unwrap_or(ValueType::Unit))?
+        };
 
         let final_state = lowerer.build_current_state()?;
         records = lowerer.records;

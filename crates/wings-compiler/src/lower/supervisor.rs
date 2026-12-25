@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use wings_abi::{
-    ChildRestart, HandlerKind, SupervisorChildSpec, SupervisorSpec, SupervisorStrategy, ValueType,
+    ChildRestart, DynamicChildSpec, HandlerKind, SupervisorChildSpec, SupervisorSpec,
+    SupervisorStrategy, ValueType,
 };
 use wings_ir::{ExternalActor, Function, Handler, Operation, Procedure, Program};
 use wings_sema::Analysis;
@@ -396,14 +397,168 @@ pub(super) fn lower_supervisor(
         });
     }
 
+    // 3. Dynamic child handlers (`start_child`, `stop_child`, `child_count`).
+    let dynamic_spec = if let Some(dyn_schema) = &schema.dynamic {
+        let target_actor_idx = external_actors
+            .iter()
+            .position(|ext| ext.name == dyn_schema.actor)
+            .ok_or_else(|| {
+                format!(
+                    "supervisor dynamic child references unknown actor '{}'",
+                    dyn_schema.actor
+                )
+            })?;
+        let ext_init = &external_actors[target_actor_idx].init_parameters;
+        // start_child(args...) -> pid<Child>?
+        {
+            let mut lowerer = Lowerer {
+                records: std::mem::take(&mut records),
+                list_schemas: std::mem::take(&mut list_schemas),
+                map_schemas: std::mem::take(&mut map_schemas),
+                opt_schemas: std::mem::take(&mut opt_schemas),
+                ..Lowerer::default()
+            };
+            lowerer.attach_source(
+                analysis,
+                analysis.sources.supervisors[sup_idx],
+                &source_file_ids,
+            );
+            let raw_state = lowerer.push(state_type, Operation::State)?;
+            let mut params = Vec::with_capacity(ext_init.len());
+            let mut arg_regs = Vec::with_capacity(ext_init.len());
+            for (idx, (pname, pty)) in ext_init.iter().enumerate() {
+                params.push((pname.clone(), *pty));
+                arg_regs.push(lowerer.push(*pty, Operation::Argument(idx))?);
+            }
+            let pid_reg = lowerer.push(
+                ValueType::Pid,
+                Operation::SuperviseStartDynamic {
+                    actor: target_actor_idx,
+                    arguments: arg_regs,
+                },
+            )?;
+            records = lowerer.records;
+            list_schemas = lowerer.list_schemas;
+            map_schemas = lowerer.map_schemas;
+            opt_schemas = lowerer.opt_schemas;
+            handlers.push(Handler {
+                name: "start_child".into(),
+                public: true,
+                source_line: None,
+                kind: HandlerKind::Request,
+                parameters: params,
+                source_parameters: None,
+                reply: Some(ValueType::Pid),
+                completion: None,
+                context: Vec::new(),
+                function: Function {
+                    instructions: lowerer.instructions,
+                    state: raw_state,
+                    reply: pid_reg,
+                },
+            });
+        }
+        // stop_child(child: pid<Child>) -> bool
+        {
+            let mut lowerer = Lowerer {
+                records: std::mem::take(&mut records),
+                list_schemas: std::mem::take(&mut list_schemas),
+                map_schemas: std::mem::take(&mut map_schemas),
+                opt_schemas: std::mem::take(&mut opt_schemas),
+                ..Lowerer::default()
+            };
+            lowerer.attach_source(
+                analysis,
+                analysis.sources.supervisors[sup_idx],
+                &source_file_ids,
+            );
+            let raw_state = lowerer.push(state_type, Operation::State)?;
+            let child_reg = lowerer.push(ValueType::Pid, Operation::Argument(0))?;
+            let stopped = lowerer.push(
+                ValueType::Bool,
+                Operation::SuperviseStopDynamic { child: child_reg },
+            )?;
+            records = lowerer.records;
+            list_schemas = lowerer.list_schemas;
+            map_schemas = lowerer.map_schemas;
+            opt_schemas = lowerer.opt_schemas;
+            handlers.push(Handler {
+                name: "stop_child".into(),
+                public: true,
+                source_line: None,
+                kind: HandlerKind::Request,
+                parameters: vec![("child".into(), ValueType::Pid)],
+                source_parameters: None,
+                reply: Some(ValueType::Bool),
+                completion: None,
+                context: Vec::new(),
+                function: Function {
+                    instructions: lowerer.instructions,
+                    state: raw_state,
+                    reply: stopped,
+                },
+            });
+        }
+        // child_count() -> int
+        {
+            let mut lowerer = Lowerer {
+                records: std::mem::take(&mut records),
+                list_schemas: std::mem::take(&mut list_schemas),
+                map_schemas: std::mem::take(&mut map_schemas),
+                opt_schemas: std::mem::take(&mut opt_schemas),
+                ..Lowerer::default()
+            };
+            lowerer.attach_source(
+                analysis,
+                analysis.sources.supervisors[sup_idx],
+                &source_file_ids,
+            );
+            let raw_state = lowerer.push(state_type, Operation::State)?;
+            let count = lowerer.push(ValueType::Int, Operation::SuperviseDynamicCount)?;
+            records = lowerer.records;
+            list_schemas = lowerer.list_schemas;
+            map_schemas = lowerer.map_schemas;
+            let _ = lowerer.opt_schemas;
+            handlers.push(Handler {
+                name: "child_count".into(),
+                public: true,
+                source_line: None,
+                kind: HandlerKind::Request,
+                parameters: Vec::new(),
+                source_parameters: None,
+                reply: Some(ValueType::Int),
+                completion: None,
+                context: Vec::new(),
+                function: Function {
+                    instructions: lowerer.instructions,
+                    state: raw_state,
+                    reply: count,
+                },
+            });
+        }
+        Some(DynamicChildSpec {
+            actor: dyn_schema.actor.clone(),
+            restart: match dyn_schema.restart {
+                wings_sema::ChildRestart::Permanent => ChildRestart::Permanent,
+                wings_sema::ChildRestart::Transient => ChildRestart::Transient,
+                wings_sema::ChildRestart::Temporary => ChildRestart::Temporary,
+            },
+            max_children: dyn_schema.max_children,
+        })
+    } else {
+        None
+    };
+
     let spec = SupervisorSpec {
         strategy: match schema.strategy {
             wings_sema::SupervisorStrategy::OneForOne => SupervisorStrategy::OneForOne,
             wings_sema::SupervisorStrategy::OneForAll => SupervisorStrategy::OneForAll,
+            wings_sema::SupervisorStrategy::RestForOne => SupervisorStrategy::RestForOne,
         },
         max_restarts: schema.max_restarts,
         within_ms: schema.within_ms,
         children: child_specs,
+        dynamic: dynamic_spec,
     };
 
     let program = Program {

@@ -73,7 +73,7 @@ impl SharedAotLayouts {
         for record in records {
             let mut types = [wings_abi::ValueType::Unit; MAX_RECORD_FIELDS];
             let mut fields = [FieldType::Unit; MAX_RECORD_FIELDS];
-            let allow_request_id = record.name == "$State";
+            let allow_request_id = record.name == "$State" || record.name.starts_with("$Submit$");
             if record.fields.len() > MAX_RECORD_FIELDS
                 || record.fields.iter().any(|(_, ty)| {
                     (*ty == wings_abi::ValueType::RequestId && !allow_request_id)

@@ -351,7 +351,11 @@ impl Program {
                 }
                 if matches!(
                     instruction.operation,
-                    Operation::SuperviseSpawn { .. } | Operation::SuperviseChildPid { .. }
+                    Operation::SuperviseSpawn { .. }
+                        | Operation::SuperviseChildPid { .. }
+                        | Operation::SuperviseStartDynamic { .. }
+                        | Operation::SuperviseStopDynamic { .. }
+                        | Operation::SuperviseDynamicCount
                 ) {
                     self.validate_supervisor_op(handler, &instruction.operation)?;
                 }

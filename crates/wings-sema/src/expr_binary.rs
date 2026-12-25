@@ -86,6 +86,8 @@ impl Checker {
                                     | Type::Enum(_)
                                     | Type::ExitReason
                                     | Type::Reply(_)
+                                    | Type::ReplyTo(_)
+                                    | Type::Submit(_)
                                     | Type::List(_)
                                     | Type::EmptyList
                                     | Type::Map(_, _)

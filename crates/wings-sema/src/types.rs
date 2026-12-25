@@ -11,12 +11,20 @@ pub const BUILTIN_TYPES: &[(&str, Type)] = &[
     ("json", Type::Json),
     ("pid", Type::Pid),
     ("req", Type::RequestId),
+    ("timer", Type::Timer),
+    ("mon", Type::Monitor),
     ("ExitReason", Type::ExitReason),
 ];
 
 pub(super) fn builtin_type(name: &str) -> Option<Type> {
     if name == "Reply" {
         return Some(Type::Reply(Box::new(Type::Unknown)));
+    }
+    if name == "ReplyTo" {
+        return Some(Type::ReplyTo(Box::new(Type::Unknown)));
+    }
+    if name == "Submit" {
+        return Some(Type::Submit(Box::new(Type::Unknown)));
     }
     BUILTIN_TYPES
         .iter()
@@ -32,7 +40,12 @@ pub(crate) fn check_static_function_depths(edges: &[Vec<usize>]) -> Vec<usize> {
 pub(crate) fn is_builtin_callable(name: &str) -> bool {
     matches!(
         name,
-        "gc" | "fail" | "send_after" | "hostcall" | "hostcall_async" | "native_async"
+        "gc" | "fail"
+            | "send_after"
+            | "hostcall"
+            | "hostcall_async"
+            | "native_async"
+            | "defer_reply"
     )
 }
 
@@ -296,6 +309,35 @@ impl Checker {
                     Type::Reply(Box::new(inner))
                 }
             }
+            TypeKind::ReplyTo(inner_expr) => {
+                let inner = self.resolve_type_at(inner_expr, depth + 1);
+                if inner.contains_request_id()
+                    || inner.contains_function()
+                    || matches!(inner, Type::Never)
+                {
+                    self.error(
+                        "T002",
+                        format!("type '{inner}' cannot be inside ReplyTo<T>"),
+                        ty_expr.span,
+                    );
+                    Type::Unknown
+                } else {
+                    Type::ReplyTo(Box::new(inner))
+                }
+            }
+            TypeKind::Submit(inner_expr) => {
+                let inner = self.resolve_type_at(inner_expr, depth + 1);
+                if inner.contains_function() || matches!(inner, Type::Never) {
+                    self.error(
+                        "T002",
+                        format!("type '{inner}' cannot be inside Submit<T>"),
+                        ty_expr.span,
+                    );
+                    Type::Unknown
+                } else {
+                    Type::Submit(Box::new(inner))
+                }
+            }
             TypeKind::Optional(inner_expr) => {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
                 match inner {
@@ -391,6 +433,7 @@ impl Checker {
         }
         match (actual, expected) {
             (Type::ActorPid(_), Type::Pid) => true,
+            (Type::Timer | Type::Monitor, Type::Unit) => true,
             (Type::Null, Type::Optional(_)) => true,
             (Type::EmptyList, Type::List(_)) => true,
             (Type::EmptyMap, Type::Map(_, _)) => true,
@@ -400,6 +443,8 @@ impl Checker {
             (Type::List(a), Type::List(b)) => self.types_compatible(a, b),
             (Type::Optional(a), Type::Optional(b)) => self.types_compatible(a, b),
             (Type::Reply(a), Type::Reply(b)) => self.types_compatible(a, b),
+            (Type::ReplyTo(a), Type::ReplyTo(b)) => self.types_compatible(a, b),
+            (Type::Submit(a), Type::Submit(b)) => self.types_compatible(a, b),
             (
                 Type::Function {
                     parameters: left,
@@ -432,6 +477,15 @@ impl Checker {
         // a branch join of unconstrained constructors, lowering coerces every
         // arm into this annotated layout.
         if let (Type::Reply(inner), Type::Reply(inner2)) = (actual, expected)
+            && matches!(inner.as_ref(), Type::Unknown)
+            && !matches!(inner2.as_ref(), Type::Unknown)
+        {
+            self.reply_inner_types
+                .insert((self.source_id(), span), inner2.as_ref().clone());
+            self.reply_expr_types
+                .insert((self.source_id(), span), expected.clone());
+        }
+        if let (Type::Submit(inner), Type::Submit(inner2)) = (actual, expected)
             && matches!(inner.as_ref(), Type::Unknown)
             && !matches!(inner2.as_ref(), Type::Unknown)
         {
@@ -487,6 +541,12 @@ impl Checker {
             (Type::Reply(a), Type::Reply(b)) => {
                 Type::Reply(Box::new(self.join_branch_types(a, b, span)))
             }
+            (Type::ReplyTo(a), Type::ReplyTo(b)) => {
+                Type::ReplyTo(Box::new(self.join_branch_types(a, b, span)))
+            }
+            (Type::Submit(a), Type::Submit(b)) => {
+                Type::Submit(Box::new(self.join_branch_types(a, b, span)))
+            }
             (Type::Optional(a), b) if self.types_compatible(b, a) => first.clone(),
             (a, Type::Optional(b)) if self.types_compatible(a, b) => second.clone(),
             (Type::Pid, Type::ActorPid(_)) | (Type::ActorPid(_), Type::Pid) => Type::Pid,
@@ -504,85 +564,5 @@ impl Checker {
         } else {
             Type::Optional(Box::new(other.clone()))
         }
-    }
-
-    pub(super) fn check_opaque_raw_method(
-        &mut self,
-        name: &str,
-        repr: OpaqueRepr,
-        method_span: Span,
-        arg_count: usize,
-        call_span: Span,
-    ) -> Type {
-        if let Some(&(_, decl_source, _)) = self.opaque_types.get(name)
-            && decl_source != self.source_id()
-        {
-            self.error(
-                    "T008",
-                    format!(
-                        "opaque type '{name}' can only be unwrapped with '.raw()' inside its defining module"
-                    ),
-                    method_span,
-                );
-        }
-        if arg_count != 0 {
-            self.error(
-                "T013",
-                format!("method 'raw' expects 0 argument(s), found {arg_count}"),
-                call_span,
-            );
-        }
-        match repr {
-            OpaqueRepr::Int => Type::Int,
-            OpaqueRepr::String => Type::String,
-        }
-    }
-
-    pub(super) fn check_opaque_constructor(
-        &mut self,
-        callee: &Name,
-        arguments: &[Expr],
-        arg_types: &[Type],
-        call_span: Span,
-    ) -> Option<Type> {
-        let (sym, decl_source, repr) = self
-            .opaque_types
-            .get(&callee.text)
-            .copied()
-            .filter(|_| self.type_name_visible(&callee.text))?;
-        self.references.push(Reference {
-            source: self.source_id(),
-            span: callee.span,
-            symbol: sym,
-        });
-        if decl_source != self.source_id() {
-            self.error(
-                "T008",
-                format!(
-                    "opaque type '{}' can only be constructed inside its defining module",
-                    callee.text
-                ),
-                callee.span,
-            );
-        }
-        if arguments.len() != 1 {
-            self.error(
-                "T013",
-                format!(
-                    "opaque type '{}' constructor expects 1 argument, found {}",
-                    callee.text,
-                    arguments.len()
-                ),
-                call_span,
-            );
-        }
-        let expected = match repr {
-            OpaqueRepr::Int => Type::Int,
-            OpaqueRepr::String => Type::String,
-        };
-        if let (Some(actual), Some(arg)) = (arg_types.first(), arguments.first()) {
-            self.require(actual, &expected, arg.span);
-        }
-        Some(Type::Opaque(callee.text.clone(), repr))
     }
 }

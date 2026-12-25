@@ -69,6 +69,8 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
         | Operation::SelfPid
         | Operation::StopSelf
         | Operation::SuperviseChildPid { .. }
+        | Operation::SuperviseDynamicCount
+        | Operation::DeferReply
         | Operation::PhiValue(_) => Vec::new(),
         Operation::Negate(a)
         | Operation::If(a)
@@ -103,7 +105,15 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
         | Operation::JsonKeys(a)
         | Operation::RecordField { value: a, .. }
         | Operation::Monitor { target: a, .. }
-        | Operation::CancelRequest(a) => vec![*a],
+        | Operation::CancelRequest(a)
+        | Operation::CancelTimer(a)
+        | Operation::Demonitor(a)
+        | Operation::IntToRequestId(a)
+        | Operation::SuperviseStopDynamic { child: a } => vec![*a],
+        Operation::CompleteReply {
+            handle: a,
+            value: b,
+        } => vec![*a, *b],
         Operation::Fail(opt) => opt.iter().copied().collect(),
         Operation::Binary(_, a, b)
         | Operation::Compare(_, a, b)
@@ -146,6 +156,7 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
         | Operation::SendSelf { arguments, .. }
         | Operation::SpawnSelf { arguments }
         | Operation::SpawnActor { arguments, .. }
+        | Operation::SuperviseStartDynamic { arguments, .. }
         | Operation::SuperviseSpawn { arguments, .. }
         | Operation::Call { arguments, .. }
         | Operation::Else(arguments)

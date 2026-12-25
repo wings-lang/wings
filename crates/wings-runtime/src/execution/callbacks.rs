@@ -109,11 +109,12 @@ pub(crate) unsafe fn copy_effect_payload(
     let count = request.count;
     let context_count = request.context_count;
     let arguments = request.arguments;
+    let base_op = wings_abi::effect_base_op(request.operation);
     if count > 64
         || context_count > count
         || (context_count != 0
             && !matches!(
-                request.operation,
+                base_op,
                 wings_abi::EFFECT_REQUEST
                     | wings_abi::EFFECT_REQUEST_ACTOR
                     | wings_abi::EFFECT_ASYNC_HOSTCALL
@@ -121,7 +122,7 @@ pub(crate) unsafe fn copy_effect_payload(
         || (count != 0 && arguments.is_null())
         || ((request.list_mask | request.bytes_mask | request.string_mask) != 0
             && !matches!(
-                request.operation,
+                base_op,
                 wings_abi::EFFECT_SEND_SELF
                     | wings_abi::EFFECT_SEND_AFTER_SELF
                     | wings_abi::EFFECT_SEND
@@ -133,6 +134,8 @@ pub(crate) unsafe fn copy_effect_payload(
                     | wings_abi::EFFECT_SPAWN_SELF
                     | wings_abi::EFFECT_SPAWN_ACTOR
                     | wings_abi::EFFECT_SUPERVISE_SPAWN
+                    | wings_abi::EFFECT_SUPERVISE_START_DYNAMIC
+                    | wings_abi::EFFECT_COMPLETE_REPLY
                     | wings_abi::EFFECT_HOSTCALL
                     | wings_abi::EFFECT_ASYNC_HOSTCALL
             ))

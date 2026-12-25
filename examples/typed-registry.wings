@@ -1,0 +1,117 @@
+import "./standard/registry" {
+  Registry,
+  RegisterResult,
+  RemoveResult,
+  new_registry,
+  shard_for_int,
+  registry_len,
+  registry_lookup,
+  registry_can_insert,
+  registry_register,
+  registry_unregister_key,
+  registry_on_down,
+}
+
+actor Room(id: int) {
+  state room_id = id
+  state hits = 0
+
+  pub on ping -> int {
+    hits += 1
+    room_id * 100 + hits
+  }
+
+  pub on close {
+    self.stop()
+  }
+}
+
+actor Main {
+  state reg: Registry<int, pid<Room>> = new_registry::<int, pid<Room>>(2)
+  state last_reply = 0
+  state stale_downs = 0
+  state live_downs = 0
+
+  pub on get_or_create(id: int) -> str {
+    if let existing = registry_lookup::<int, pid<Room>>(reg, id) {
+      let _ = existing.ask(ping(), timeout: 1s, then: on_ping)
+      return "existing"
+    }
+    if !registry_can_insert::<int, pid<Room>>(reg, id) {
+      return "full"
+    }
+    let r = spawn Room(id)
+    match registry_register::<int, pid<Room>>(reg, id, r) {
+      RegisterResult::<int, pid<Room>>::Inserted(next, _) => {
+        reg = next
+        r.monitor(on_room_down)
+        let _ = r.ask(ping(), timeout: 1s, then: on_ping)
+        "created"
+      }
+      RegisterResult::<int, pid<Room>>::Existing(same, _) => {
+        reg = same
+        r.tell(close)
+        "existing"
+      }
+      RegisterResult::<int, pid<Room>>::Full(same) => {
+        reg = same
+        r.tell(close)
+        "full"
+      }
+    }
+  }
+
+  pub on close_room(id: int) -> bool {
+    let r = registry_lookup::<int, pid<Room>>(reg, id) else { return false }
+    r.tell(close)
+    true
+  }
+
+  pub on replace_room(id: int) -> bool {
+    match registry_unregister_key::<int, pid<Room>>(reg, id) {
+      RemoveResult::<int, pid<Room>>::Removed(next, _, old_pid) => {
+        reg = next
+        let fresh = spawn Room(id)
+        match registry_register::<int, pid<Room>>(reg, id, fresh) {
+          RegisterResult::<int, pid<Room>>::Inserted(next2, _) => {
+            reg = next2
+            fresh.monitor(on_room_down)
+            old_pid.tell(close)
+            true
+          }
+          _ => {
+            fresh.tell(close)
+            false
+          }
+        }
+      }
+      RemoveResult::<int, pid<Room>>::Ignored(same) => {
+        reg = same
+        false
+      }
+    }
+  }
+
+  on down on_room_down(dead: pid<Room>, _reason: ExitReason) {
+    match registry_on_down::<int, pid<Room>>(reg, dead) {
+      RemoveResult::<int, pid<Room>>::Removed(next, _, _) => {
+        reg = next
+        live_downs += 1
+      }
+      RemoveResult::<int, pid<Room>>::Ignored(same) => {
+        reg = same
+        stale_downs += 1
+      }
+    }
+  }
+
+  on reply on_ping(_id: req, res: Reply<int>) {
+    if let Reply::Ok(v) = res {
+      last_reply = v
+    }
+  }
+
+  pub on count -> int => registry_len::<int, pid<Room>>(reg)
+
+  pub on stats -> str => f"len={registry_len::<int, pid<Room>>(reg)},last={last_reply},live={live_downs},stale={stale_downs},shard={shard_for_int(-3, 4)}"
+}

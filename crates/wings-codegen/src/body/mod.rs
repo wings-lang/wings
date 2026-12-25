@@ -344,8 +344,15 @@ pub(super) fn try_compile_inline_body(
             | Operation::Request { .. }
             | Operation::RequestActor { .. }
             | Operation::CancelRequest(_)
+            | Operation::CancelTimer(_)
+            | Operation::Demonitor(_)
+            | Operation::DeferReply
+            | Operation::CompleteReply { .. }
             | Operation::SuperviseSpawn { .. }
-            | Operation::SuperviseChildPid { .. } => effects::emit_effect_op(
+            | Operation::SuperviseChildPid { .. }
+            | Operation::SuperviseStartDynamic { .. }
+            | Operation::SuperviseStopDynamic { .. }
+            | Operation::SuperviseDynamicCount => effects::emit_effect_op(
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -354,6 +361,7 @@ pub(super) fn try_compile_inline_body(
                 effect_arguments,
                 function,
                 &instruction.operation,
+                instruction.ty,
                 &registers,
                 exit,
             )?,
@@ -444,6 +452,7 @@ pub(super) fn try_compile_inline_body(
             Operation::Constant(_)
             | Operation::NullPid
             | Operation::NullRequestId
+            | Operation::IntToRequestId(_)
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)

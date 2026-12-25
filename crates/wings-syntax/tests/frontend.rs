@@ -178,6 +178,7 @@ fn shape(expression: &Expr) -> String {
             target,
             message,
             arguments,
+            ..
         } => {
             let args: Vec<_> = arguments.iter().map(shape).collect();
             format!(

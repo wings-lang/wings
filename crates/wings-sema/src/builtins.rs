@@ -166,4 +166,158 @@ impl Checker {
         }
         instantiate(entry.result, container)
     }
+
+    pub(super) fn check_opaque_raw_method(
+        &mut self,
+        name: &str,
+        repr: OpaqueRepr,
+        method_span: Span,
+        arg_count: usize,
+        call_span: Span,
+    ) -> Type {
+        if let Some(&(_, decl_source, _)) = self.opaque_types.get(name)
+            && decl_source != self.source_id()
+        {
+            self.error(
+                "T008",
+                format!(
+                    "opaque type '{name}' can only be unwrapped with '.raw()' inside its defining module"
+                ),
+                method_span,
+            );
+        }
+        if arg_count != 0 {
+            self.error(
+                "T013",
+                format!("method 'raw' expects 0 argument(s), found {arg_count}"),
+                call_span,
+            );
+        }
+        match repr {
+            OpaqueRepr::Int => Type::Int,
+            OpaqueRepr::String => Type::String,
+        }
+    }
+
+    pub(super) fn check_opaque_constructor(
+        &mut self,
+        callee: &Name,
+        arguments: &[Expr],
+        arg_types: &[Type],
+        call_span: Span,
+    ) -> Option<Type> {
+        let (sym, decl_source, repr) = self
+            .opaque_types
+            .get(&callee.text)
+            .copied()
+            .filter(|_| self.type_name_visible(&callee.text))?;
+        self.references.push(Reference {
+            source: self.source_id(),
+            span: callee.span,
+            symbol: sym,
+        });
+        if decl_source != self.source_id() {
+            self.error(
+                "T008",
+                format!(
+                    "opaque type '{}' can only be constructed inside its defining module",
+                    callee.text
+                ),
+                callee.span,
+            );
+        }
+        if arguments.len() != 1 {
+            self.error(
+                "T013",
+                format!(
+                    "opaque type '{}' constructor expects 1 argument, found {}",
+                    callee.text,
+                    arguments.len()
+                ),
+                call_span,
+            );
+        }
+        let expected = match repr {
+            OpaqueRepr::Int => Type::Int,
+            OpaqueRepr::String => Type::String,
+        };
+        if let (Some(actual), Some(arg)) = (arg_types.first(), arguments.first()) {
+            self.require(actual, &expected, arg.span);
+        }
+        Some(Type::Opaque(callee.text.clone(), repr))
+    }
+
+    pub(super) fn check_builtin_call(
+        &mut self,
+        callee: &Name,
+        arguments: &[Expr],
+        arg_types: &[Type],
+        expr_span: Span,
+    ) -> Type {
+        match callee.text.as_str() {
+            "gc" => {
+                if !arguments.is_empty() {
+                    self.error("T013", "gc() takes no arguments", expr_span);
+                }
+                Type::Unit
+            }
+            "defer_reply" => {
+                if !self.effects_allowed || self.in_one_way_handler {
+                    self.error(
+                        "T018",
+                        "'defer_reply()' is only supported in request handlers returning '-> T'",
+                        expr_span,
+                    );
+                    return Type::Unknown;
+                }
+                if !arguments.is_empty() {
+                    self.error("T013", "defer_reply() takes no arguments", expr_span);
+                }
+                let reply_ty = self.current_return_type.clone().unwrap_or(Type::Unknown);
+                Type::ReplyTo(Box::new(reply_ty))
+            }
+            "fail" => {
+                if arguments.len() > 1 {
+                    self.error(
+                        "T013",
+                        format!("fail expects 0 or 1 argument(s), found {}", arguments.len()),
+                        expr_span,
+                    );
+                } else if let Some(arg) = arguments.first() {
+                    self.require(&arg_types[0], &Type::String, arg.span);
+                }
+                Type::Never
+            }
+            "hostcall" => {
+                if !self.effects_allowed {
+                    self.error(
+                        "T018",
+                        "'hostcall(...)' is only supported in handlers",
+                        expr_span,
+                    );
+                }
+                if arguments.len() != 3 {
+                    self.error(
+                        "T013",
+                        format!("hostcall expects 3 argument(s), found {}", arguments.len()),
+                        expr_span,
+                    );
+                } else {
+                    self.require(&arg_types[0], &Type::String, arguments[0].span);
+                    self.host_requirement(&arguments[0], false);
+                    self.require(&arg_types[1], &Type::Bytes, arguments[1].span);
+                    self.require(&arg_types[2], &Type::Duration, arguments[2].span);
+                }
+                Type::Bytes
+            }
+            _ => {
+                self.error(
+                    "T012",
+                    format!("unknown function '{}'", callee.text),
+                    callee.span,
+                );
+                Type::Unknown
+            }
+        }
+    }
 }

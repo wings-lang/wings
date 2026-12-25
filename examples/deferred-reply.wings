@@ -1,0 +1,105 @@
+actor Backend {
+  pub on compute(x: int) -> int {
+    x * 10 + 7
+  }
+}
+
+actor Service {
+  state backend: pid<Backend>? = null
+  state pending: ReplyTo<int>? = null
+  state status_hits = 0
+  state reply_ok = false
+  state replay_ok = true
+
+  pub on init_backend -> bool {
+    backend = spawn Backend()
+    true
+  }
+
+  pub on slow_compute(x: int) -> int {
+    let b = backend else { return -1 }
+    let h = defer_reply()
+    pending = h
+    let _ = b.ask(compute(x), timeout: 1s, then: on_backend_done)
+    h
+  }
+
+  on reply on_backend_done(_id: req, res: Reply<int>) {
+    let h = pending else { return }
+    pending = null
+    let val = match res {
+      Reply::Ok(v) => v
+      _ => -999
+    }
+    reply_ok = h.reply(val)
+    replay_ok = h.reply(0)
+  }
+
+  pub on hold_and_crash -> int {
+    let h = defer_reply()
+    pending = h
+    self.send_after(5ms, do_crash)
+    h
+  }
+
+  on do_crash {
+    fail("service crashed while holding deferred reply")
+  }
+
+  pub on ping_status -> int {
+    status_hits += 1
+    status_hits
+  }
+
+  pub on flags -> str => f"ok={reply_ok},replay={replay_ok},hits={status_hits}"
+}
+
+actor Main {
+  state svc: pid<Service>? = null
+  state got_val = 0
+  state got_crash_failed = false
+
+  pub on boot -> bool {
+    let s = spawn Service()
+    svc = s
+    let _ = s.ask(init_backend(), timeout: 1s, then: on_init)
+    true
+  }
+
+  on reply on_init(_id: req, _res: Reply<bool>) {}
+
+  pub on run_compute(x: int) -> bool {
+    let s = svc else { return false }
+    let _ = s.ask(slow_compute(x), timeout: 2s, then: on_compute)
+    true
+  }
+
+  on reply on_compute(_id: req, res: Reply<int>) {
+    if let Reply::Ok(v) = res {
+      got_val = v
+    }
+  }
+
+  pub on check_status -> int {
+    let s = svc else { return -1 }
+    let _ = s.ask(ping_status(), timeout: 1s, then: on_ping)
+    got_val
+  }
+
+  on reply on_ping(_id: req, _res: Reply<int>) {}
+
+  pub on test_crash -> bool {
+    let s = spawn Service()
+    let _ = s.ask(hold_and_crash(), timeout: 5s, then: on_crash_reply)
+    true
+  }
+
+  on reply on_crash_reply(_id: req, res: Reply<int>) {
+    match res {
+      Reply::Failed(_) | Reply::Dead => { got_crash_failed = true }
+      _ => {}
+    }
+  }
+
+  pub on result -> str => f"val={got_val},crash_failed={got_crash_failed}"
+}

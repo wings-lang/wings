@@ -34,8 +34,12 @@ pub enum Type {
     Optional(Box<Type>),
     ExitReason,
     Reply(Box<Type>),
+    ReplyTo(Box<Type>),
+    Submit(Box<Type>),
     Null,
     RequestId,
+    Timer,
+    Monitor,
     Never,
     Function {
         parameters: Vec<(String, Type)>,
@@ -53,11 +57,12 @@ pub enum Type {
 impl Type {
     pub fn contains_request_id(&self) -> bool {
         match self {
-            Self::RequestId => true,
+            Self::RequestId | Self::Timer | Self::Monitor | Self::ReplyTo(_) => true,
             Self::Tuple(items) => items.iter().any(Self::contains_request_id),
-            Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
-                inner.contains_request_id()
-            }
+            Self::Optional(inner)
+            | Self::List(inner)
+            | Self::Reply(inner)
+            | Self::Submit(inner) => inner.contains_request_id(),
             Self::Map(key, value) => key.contains_request_id() || value.contains_request_id(),
             _ => false,
         }
@@ -67,9 +72,11 @@ impl Type {
         match self {
             Self::Function { .. } => true,
             Self::Tuple(items) => items.iter().any(Self::contains_function),
-            Self::Optional(inner) | Self::List(inner) | Self::Reply(inner) => {
-                inner.contains_function()
-            }
+            Self::Optional(inner)
+            | Self::List(inner)
+            | Self::Reply(inner)
+            | Self::ReplyTo(inner)
+            | Self::Submit(inner) => inner.contains_function(),
             Self::Map(key, value) => key.contains_function() || value.contains_function(),
             _ => false,
         }
@@ -109,8 +116,12 @@ impl std::fmt::Display for Type {
             Self::Optional(inner) => write!(formatter, "{inner}?"),
             Self::ExitReason => formatter.write_str("ExitReason"),
             Self::Reply(inner) => write!(formatter, "Reply<{inner}>"),
+            Self::ReplyTo(inner) => write!(formatter, "ReplyTo<{inner}>"),
+            Self::Submit(inner) => write!(formatter, "Submit<{inner}>"),
             Self::Null => formatter.write_str("null"),
             Self::RequestId => formatter.write_str("req"),
+            Self::Timer => formatter.write_str("timer"),
+            Self::Monitor => formatter.write_str("mon"),
             Self::Never => formatter.write_str("!"),
             Self::Function { parameters, result } => {
                 if !parameters.is_empty() && parameters.iter().all(|(name, _)| name == "_") {
@@ -302,6 +313,7 @@ pub struct ActorTables {
 pub enum SupervisorStrategy {
     OneForOne,
     OneForAll,
+    RestForOne,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +330,13 @@ pub struct SupervisorChildSchema {
     pub restart: ChildRestart,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DynamicChildSchema {
+    pub actor: String,
+    pub restart: ChildRestart,
+    pub max_children: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct SupervisorSchema {
     pub strategy: SupervisorStrategy,
@@ -328,6 +347,7 @@ pub struct SupervisorSchema {
     pub enums: Vec<EnumSchema>,
     pub type_order: Vec<TypeDeclKind>,
     pub children: Vec<SupervisorChildSchema>,
+    pub dynamic: Option<DynamicChildSchema>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -337,6 +357,7 @@ pub struct InstanceTypes {
     pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
     pub reply_inner_types: HashMap<(SourceId, Span), Type>,
     pub reply_expr_types: HashMap<(SourceId, Span), Type>,
+    pub handle_cancel_kinds: HashMap<(SourceId, Span), u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -377,6 +398,7 @@ pub struct Analysis {
     /// `optional_expr_types`: lowering coerces every branch of `if`/`match`
     /// expressions into this single record schema.
     pub reply_expr_types: HashMap<(SourceId, Span), Type>,
+    pub handle_cancel_kinds: HashMap<(SourceId, Span), u8>,
 }
 
 impl Analysis {

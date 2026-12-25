@@ -125,10 +125,15 @@ impl Checker {
                     }
                 }
             };
-            if declared == Type::RequestId {
+            if matches!(
+                declared,
+                Type::RequestId | Type::Timer | Type::Monitor | Type::ReplyTo(_)
+            ) {
                 self.error(
                     "T018",
-                    "bare 'req' cannot be stored in actor state; use 'req?' initialized to 'null'",
+                    format!(
+                        "bare '{declared}' cannot be stored in actor state; use '{declared}?' initialized to 'null'"
+                    ),
                     state.ty.as_ref().map_or(state.default.span, |ty| ty.span),
                 );
             }
