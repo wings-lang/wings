@@ -44,6 +44,8 @@ mod map_layout_tests;
 #[cfg(feature = "transfer-probe")]
 mod map_probe_tests;
 #[cfg(test)]
+mod map_shapes_tests;
+#[cfg(test)]
 mod overflow_probe_tests;
 #[cfg(feature = "transfer-probe")]
 pub(crate) mod slot_probe;
