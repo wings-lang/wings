@@ -39,6 +39,7 @@ mod pattern_bytes;
 mod pattern_compound;
 mod pattern_key;
 pub mod project;
+pub mod service_contract;
 mod source_map;
 mod stmt;
 mod supervisor;

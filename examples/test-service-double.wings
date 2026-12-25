@@ -1,0 +1,238 @@
+// Stateful actor service double example & acceptance tests (P0.4).
+// Demonstrates parameterized spawn injection of a stateful MemoryStore actor
+// without real io.store or network grants, covering write-then-read,
+// per-test isolation, timeout, cancellation, and service exit.
+
+pub actor MemoryStore {
+  state data: map<str, str> = #{}
+  state delay_ms = 0
+  state pending: ReplyTo<str>? = null
+
+  pub on set_delay(ms: int) {
+    delay_ms = ms
+  }
+
+  pub on put(key: str, value: str) -> bool {
+    data[key] = value
+    true
+  }
+
+  pub on get(key: str) -> str {
+    let handle = defer_reply()
+    pending = handle
+    let found = data.get(key) ?? "missing"
+    if delay_ms > 0 {
+      let _ = self.send_after(duration::from_ms(delay_ms), finish_get(found))
+    } else {
+      self.tell(finish_get(found))
+    }
+    handle
+  }
+
+  on finish_get(value: str) {
+    let handle = pending else { return }
+    pending = null
+    let _ = handle.reply(value)
+  }
+
+  pub on shutdown {
+    self.stop()
+  }
+}
+
+// Business service actor accepts a stateful store PID via parameterized spawn.
+// Switching between MemoryStore and a real store requires no change to handlers
+// when the module binding or concrete service type matches the contract.
+pub actor UserService(store: pid<MemoryStore>) {
+  state store_pid = store
+  state pending_put: ReplyTo<bool>? = null
+  state pending_get: ReplyTo<str>? = null
+  state last_status = ""
+
+  pub on save_user(id: str, name: str) -> bool {
+    let handle = defer_reply()
+    pending_put = handle
+    let _ = store_pid.ask(put(id, name), timeout: 50ms, then: on_put_done)
+    handle
+  }
+
+  on reply on_put_done(_id: req, res: Reply<bool>) {
+    let handle = pending_put else { return }
+    pending_put = null
+    let ok = match res {
+      Reply::Ok(v) => v,
+      _ => false,
+    }
+    let _ = handle.reply(ok)
+  }
+
+  pub on load_user(id: str, timeout_ms: int, cancel_now: bool) -> str {
+    let handle = defer_reply()
+    pending_get = handle
+    let r = store_pid.ask(get(id), timeout: duration::from_ms(timeout_ms), then: on_get_done)
+    if cancel_now {
+      r.cancel()
+    }
+    handle
+  }
+
+  on reply on_get_done(_id: req, res: Reply<str>) {
+    let handle = pending_get else { return }
+    pending_get = null
+    let out = match res {
+      Reply::Ok(val) => val,
+      Reply::Timeout => "timeout",
+      Reply::Cancelled => "cancelled",
+      Reply::Dead => "dead",
+      Reply::Failed(_) => "failed",
+    }
+    last_status = out
+    let _ = handle.reply(out)
+  }
+}
+
+actor WriteReadScenario {
+  state done: ReplyTo<bool>? = null
+  state svc: pid<UserService>? = null
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    done = handle
+    let store = spawn MemoryStore()
+    let service = spawn UserService(store)
+    svc = service
+    let _ = service.ask(save_user("u1", "alice"), timeout: 100ms, then: after_save)
+    handle
+  }
+
+  on reply after_save(_id: req, res: Reply<bool>) {
+    let ok = match res { Reply::Ok(v) => v, _ => false }
+    if !ok {
+      if let h = done { done = null; let _ = h.reply(false) }
+      return
+    }
+    if let service = svc {
+      let _ = service.ask(load_user("u1", 100, false), timeout: 200ms, then: after_load)
+    }
+  }
+
+  on reply after_load(_id: req, res: Reply<str>) {
+    let h = done else { return }
+    done = null
+    let matched = match res { Reply::Ok(name) => name == "alice", _ => false }
+    let _ = h.reply(matched)
+  }
+}
+
+actor IsolationScenario {
+  state done: ReplyTo<bool>? = null
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    done = handle
+    // Fresh MemoryStore instance is isolated from WriteReadScenario.
+    let store = spawn MemoryStore()
+    let service = spawn UserService(store)
+    let _ = service.ask(load_user("u1", 100, false), timeout: 200ms, then: after_load)
+    handle
+  }
+
+  on reply after_load(_id: req, res: Reply<str>) {
+    let h = done else { return }
+    done = null
+    let matched = match res { Reply::Ok(v) => v == "missing", _ => false }
+    let _ = h.reply(matched)
+  }
+}
+
+actor TimeoutScenario {
+  state done: ReplyTo<bool>? = null
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    done = handle
+    let st = spawn MemoryStore()
+    let service = spawn UserService(st)
+    st.tell(set_delay(40))
+    let _ = service.ask(load_user("u1", 5, false), timeout: 200ms, then: after_timeout)
+    handle
+  }
+
+  on reply after_timeout(_id: req, res: Reply<str>) {
+    let h = done else { return }
+    done = null
+    let ok = match res { Reply::Ok(v) => v == "timeout", _ => false }
+    let _ = h.reply(ok)
+  }
+}
+
+actor CancelScenario {
+  state done: ReplyTo<bool>? = null
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    done = handle
+    let st = spawn MemoryStore()
+    let service = spawn UserService(st)
+    st.tell(set_delay(40))
+    let _ = service.ask(load_user("u1", 100, true), timeout: 200ms, then: after_cancel)
+    handle
+  }
+
+  on reply after_cancel(_id: req, res: Reply<str>) {
+    let h = done else { return }
+    done = null
+    let ok = match res { Reply::Ok(v) => v == "cancelled", _ => false }
+    let _ = h.reply(ok)
+  }
+}
+
+actor ServiceExitScenario {
+  state done: ReplyTo<bool>? = null
+  state store: pid<MemoryStore>? = null
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    done = handle
+    let st = spawn MemoryStore()
+    let service = spawn UserService(st)
+    store = st
+    st.tell(set_delay(40))
+    let _ = service.ask(load_user("u1", 100, false), timeout: 200ms, then: after_dead)
+    let _ = self.send_after(5ms, kill_store)
+    handle
+  }
+
+  on kill_store {
+    if let st = store {
+      st.tell(shutdown)
+    }
+  }
+
+  on reply after_dead(_id: req, res: Reply<str>) {
+    let h = done else { return }
+    done = null
+    let ok = match res { Reply::Ok(v) => v == "failed" || v == "dead", _ => false }
+    let _ = h.reply(ok)
+  }
+}
+
+test "stateful double supports write then read without host grants" {
+  run_actor(WriteReadScenario)
+}
+
+test "separate test cases have isolated store instances" {
+  run_actor(IsolationScenario)
+}
+
+test "stateful double covers timeout" {
+  run_actor(TimeoutScenario)
+}
+
+test "stateful double covers cancellation" {
+  run_actor(CancelScenario)
+}
+
+test "stateful double covers service exit" {
+  run_actor(ServiceExitScenario)
+}
