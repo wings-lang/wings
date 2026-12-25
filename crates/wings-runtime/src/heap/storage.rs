@@ -127,4 +127,7 @@ pub(super) enum OverflowSlabKind {
 }
 
 mod overflow;
+pub use overflow::OverflowSnapshot;
 pub(super) use overflow::OverflowStorage;
+#[cfg(feature = "transfer-probe")]
+pub use overflow::{OverflowProbeStats, overflow_probe_stats};

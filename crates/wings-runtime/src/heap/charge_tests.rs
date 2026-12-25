@@ -112,6 +112,63 @@ fn charge_breakdown_separates_live_buffers_from_spare_pool() {
 }
 
 #[test]
+fn table_breakdown_reconciles_budget_and_materialized_storage() {
+    let limits = Resources {
+        bytes: 4 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let (runtime, account) = process_account(limits);
+
+    // Small heap (capacity <= 64): bitmaps are inline, worklist is unmaterialized.
+    let mut small = RecordHeap::new_elastic(&account, 8, 128, 4).unwrap();
+    let charge_small = assert_breakdown_matches(&small);
+    let tbl_small = small.table_breakdown();
+    assert_eq!(tbl_small.slot_capacity, 8);
+    assert_eq!(tbl_small.slot_table_bytes, 8 * 32);
+    assert_eq!(tbl_small.bitmap_materialized_bytes, 0);
+    assert_eq!(tbl_small.worklist_materialized_bytes, 0);
+    assert_eq!(
+        tbl_small.total_budget_bytes(),
+        charge_small.table_charged_bytes
+    );
+
+    // Grow past 64 slots to 128: bitmaps move to heap, worklist stays lazy until GC with roots.
+    let layout = small.register_layout(&[FieldType::Int]).unwrap();
+    let mut handles = Vec::new();
+    for i in 0..70i64 {
+        handles.push(small.allocate(layout, &[RecordValue::Int(i)]).unwrap());
+    }
+    let charge_grown = assert_breakdown_matches(&small);
+    let tbl_before_gc = small.table_breakdown();
+    assert_eq!(tbl_before_gc.slot_capacity, 128);
+    assert_eq!(tbl_before_gc.slot_table_bytes, 128 * 32);
+    assert_eq!(tbl_before_gc.bitmap_materialized_bytes, 2 * 2 * 8);
+    assert_eq!(tbl_before_gc.worklist_materialized_bytes, 0);
+    assert_eq!(
+        tbl_before_gc.total_budget_bytes(),
+        charge_grown.table_charged_bytes
+    );
+
+    // Full GC with live roots materializes the lazy worklist; dropping worklist clears it.
+    let mut roots = ShadowRoots::new(&small, 4).unwrap();
+    roots.replace(&[Some(handles[0])]);
+    small.collect(&roots).unwrap();
+    let tbl_after_gc = small.table_breakdown();
+    assert_eq!(tbl_after_gc.worklist_materialized_bytes, 128 * 2);
+    assert_eq!(
+        tbl_after_gc.total_budget_bytes(),
+        small.charge_breakdown().table_charged_bytes
+    );
+    small.drop_worklist();
+    assert_eq!(small.table_breakdown().worklist_materialized_bytes, 0);
+
+    drop((roots, small));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
 fn charge_breakdown_tracks_overflow_pool_and_refunds() {
     let limits = Resources {
         bytes: 1 << 20,

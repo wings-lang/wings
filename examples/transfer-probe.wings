@@ -1,3 +1,6 @@
+struct Pair { a: int, b: int }
+enum Tagged { Value(int), Empty }
+
 actor TransferProbe {
   state targets: map<int, pid<TransferProbe>> = #{}
   state forward: pid<TransferProbe>? = null
@@ -7,6 +10,9 @@ actor TransferProbe {
   state numbers: [int] = []
   state document = json::object()
   state local: map<int, int> = #{}
+  state last_opt: int? = null
+  state last_pair: Pair = Pair { a: 0, b: 0 }
+  state last_tag: Tagged = Tagged::Empty
 
   on setup(width: int, kind: int, size: int) -> int {
     local = #{}
@@ -31,8 +37,14 @@ actor TransferProbe {
         numbers = [item, ..numbers]
         item += 1
       }
-    } else if kind == 12 {
+    } else if kind == 12 || kind == 14 || kind == 15 {
       numbers = [7, 16, 21, 37, 46, 56, 60, 69, 93, 94, 101, 110, 119]
+    } else if kind == 16 || kind == 17 || kind == 18 {
+      var item = 0
+      while item < 13 {
+        local = local.set(item, item * 10 + 7)
+        item += 1
+      }
     } else if kind == 3 && size > 10 {
       text = "x"
       while text.len() < size - 2 { text = text + text }
@@ -161,6 +173,125 @@ actor TransferProbe {
       received += index
       return index
     }
+    if kind == 14 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        if let key = numbers[index % 13] {
+          total += key
+        } else {
+          total += 7
+        }
+        index += 1
+      }
+      if total != 63714 { fail("list if-let sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 15 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let opt = numbers[index % 13]
+        last_opt = opt
+        total += opt ?? 7
+        index += 1
+      }
+      if total != 63714 { fail("list opt saved sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 16 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        total += local.get(index % 13) ?? 7
+        index += 1
+      }
+      if total != 66940 { fail("map get coalesce sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 17 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        total += local[index % 13] ?? 7
+        index += 1
+      }
+      if total != 66940 { fail("map index coalesce sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 18 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let opt = local.get(index % 13)
+        last_opt = opt
+        total += opt ?? 7
+        index += 1
+      }
+      if total != 66940 { fail("map get saved sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 19 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let pair = Pair { a: index, b: 7 }
+        total += pair.a + pair.b
+        index += 1
+      }
+      if total != 506500 { fail("record immediate sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 20 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let pair = Pair { a: index, b: 7 }
+        last_pair = pair
+        total += pair.a + pair.b
+        index += 1
+      }
+      if total != 506500 { fail("record saved sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 21 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let tagged = Tagged::Value(index)
+        total += match tagged {
+          Tagged::Value(v) => v,
+          Tagged::Empty => 0
+        }
+        index += 1
+      }
+      if total != 499500 { fail("enum immediate sum mismatch") }
+      received += index
+      return index
+    }
+    if kind == 22 {
+      var index = 0
+      var total = 0
+      while index < 1000 {
+        let tagged = Tagged::Value(index)
+        last_tag = tagged
+        total += match tagged {
+          Tagged::Value(v) => v,
+          Tagged::Empty => 0
+        }
+        index += 1
+      }
+      if total != 499500 { fail("enum saved sum mismatch") }
+      received += index
+      return index
+    }
     for (_, target) in targets {
       if kind == 0 {
         target.tell(take_bytes(self, buffer))
@@ -233,6 +364,9 @@ actor TransferProbe {
     numbers = []
     document = json::object()
     local = #{}
+    last_opt = null
+    last_pair = Pair { a: 0, b: 0 }
+    last_tag = Tagged::Empty
     gc()
     received
   }

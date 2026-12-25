@@ -30,8 +30,12 @@ mod handler_latency;
 pub(crate) mod locks;
 mod mailbox;
 mod monitors;
+#[cfg(feature = "transfer-probe")]
+mod pool_probe;
 mod queue_gauge;
 mod ready;
+#[cfg(feature = "transfer-probe")]
+mod retention_probe;
 mod run;
 mod shared;
 mod slices;
@@ -61,6 +65,19 @@ pub use locks::{
 };
 use mailbox::*;
 use monitors::{MonitorArena, MonitorEntry, clear_monitors};
+#[cfg(feature = "transfer-probe")]
+pub use pool_probe::{MailboxChunkProbeStats, MessagePoolProbeStats, PayloadPoolProbeStats};
+#[cfg(feature = "transfer-probe")]
+pub fn message_pool_probe_stats() -> MessagePoolProbeStats {
+    MessagePoolProbeStats {
+        mailbox_chunks: pool_probe::mailbox_chunk_probe_stats(
+            std::mem::size_of::<mailbox::Chunk>() as u64,
+        ),
+        payload_pools: envelope::payload::payload_pool_probe_stats(),
+    }
+}
+#[cfg(feature = "transfer-probe")]
+pub use retention_probe::SchedulerHeapRetentionSnapshot;
 pub use run::LocalWorker;
 pub use slices::{SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics};
 pub use supervisor::{

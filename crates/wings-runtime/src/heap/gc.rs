@@ -86,6 +86,8 @@ impl RecordHeap {
                     if let Some(spares) = self.spare_buffers.as_deref_mut() {
                         let mut spare_bytes = 0u64;
                         for spare in spares.drain(..) {
+                            #[cfg(feature = "transfer-probe")]
+                            super::spare_probe::record_drain(spare.charged_bytes as usize);
                             spare_bytes += u64::from(spare.charged_bytes);
                         }
                         self.account.refund_bytes(spare_bytes);
@@ -378,6 +380,8 @@ impl RecordHeap {
         if let Some(spares) = self.spare_buffers.take() {
             let mut spare_bytes = 0u64;
             for spare in *spares {
+                #[cfg(feature = "transfer-probe")]
+                super::spare_probe::record_drain(spare.charged_bytes as usize);
                 spare_bytes += u64::from(spare.charged_bytes);
             }
             self.account.refund_bytes(spare_bytes);
@@ -409,8 +413,12 @@ impl RecordHeap {
         if spares.len() == SPARE_BUFFER_SLOTS {
             // Pool is full: evict oldest slot (FIFO) and append the newly recycled buffer.
             let evicted = spares.remove(0);
+            #[cfg(feature = "transfer-probe")]
+            super::spare_probe::record_evict(evicted.charged_bytes as usize);
             self.account.refund_bytes(u64::from(evicted.charged_bytes));
         }
+        #[cfg(feature = "transfer-probe")]
+        super::spare_probe::record_push(buffer.charged_bytes as usize);
         spares.push(buffer);
     }
 

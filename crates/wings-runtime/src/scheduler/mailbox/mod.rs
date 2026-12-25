@@ -254,6 +254,8 @@ impl Drop for SharedMailboxInner {
             cur = next;
         }
         if !spare.is_null() {
+            #[cfg(feature = "transfer-probe")]
+            crate::scheduler::pool_probe::record_chunk_release_spare();
             self.free_chunk(spare);
         }
         debug_assert_eq!(self.queue().chunk_tokens.load(Ordering::Relaxed), 0);

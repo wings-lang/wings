@@ -14,14 +14,22 @@ pub(in crate::scheduler) const LOCAL_CAP: usize = 64;
 
 pub(in crate::scheduler) struct Local<T> {
     pub(in crate::scheduler) entries: Vec<*mut T>,
+    #[cfg(feature = "transfer-probe")]
+    pub(in crate::scheduler) counter: Option<&'static std::sync::atomic::AtomicU64>,
 }
 
 impl<T> Drop for Local<T> {
     fn drop(&mut self) {
+        #[cfg(feature = "transfer-probe")]
+        let dropped = self.entries.len() as u64;
         for ptr in self.entries.drain(..) {
             // Safety: entries are dead allocations created by `Box::new(T)`
             // and their destructors already ran before caching.
             unsafe { std::alloc::dealloc(ptr.cast(), Layout::new::<T>()) };
+        }
+        #[cfg(feature = "transfer-probe")]
+        if let Some(counter) = self.counter {
+            counter.fetch_sub(dropped, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -33,24 +41,77 @@ macro_rules! payload_pool {
             use crate::scheduler::envelope::payload::pool::{LOCAL_CAP, Local};
             use std::cell::RefCell;
             use std::sync::Mutex;
+            #[cfg(feature = "transfer-probe")]
+            use std::sync::atomic::{AtomicU64, Ordering};
 
             const _: () = assert!(std::mem::size_of::<$ty>() > 0);
 
+            #[cfg(feature = "transfer-probe")]
+            static LOCAL_RETAINED: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static ALLOC_CALLS: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static LOCAL_HITS: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static GLOBAL_HITS: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static FRESH_ALLOCS: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static RECYCLE_CALLS: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static LOCAL_PUSHES: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static GLOBAL_PUSHES: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static OVERFLOW_DEALLOCS: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static CROSS_THREAD_RECYCLES: AtomicU64 = AtomicU64::new(0);
+            #[cfg(feature = "transfer-probe")]
+            static OWNERS: std::sync::OnceLock<Mutex<std::collections::HashMap<usize, u64>>> =
+                std::sync::OnceLock::new();
+
+            #[cfg(feature = "transfer-probe")]
+            fn owners() -> &'static Mutex<std::collections::HashMap<usize, u64>> {
+                OWNERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            }
+
             thread_local! {
                 static LOCAL: RefCell<Local<$ty>> =
-                    const { RefCell::new(Local { entries: Vec::new() }) };
+                    const {
+                        RefCell::new(Local {
+                            entries: Vec::new(),
+                            #[cfg(feature = "transfer-probe")]
+                            counter: Some(&LOCAL_RETAINED),
+                        })
+                    };
             }
 
             static GLOBAL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
             pub(super) fn alloc(value: $ty) -> *mut $ty {
-                if let Some(ptr) = pop_local().or_else(pop_global) {
-                    // Safety: the cached block is a dead allocation of `$ty`
-                    // whose destructor already ran.
+                #[cfg(feature = "transfer-probe")]
+                ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+                let ptr = if let Some(ptr) = pop_local() {
+                    #[cfg(feature = "transfer-probe")]
+                    LOCAL_HITS.fetch_add(1, Ordering::Relaxed);
                     unsafe { ptr.write(value) };
-                    return ptr;
+                    ptr
+                } else if let Some(ptr) = pop_global() {
+                    #[cfg(feature = "transfer-probe")]
+                    GLOBAL_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { ptr.write(value) };
+                    ptr
+                } else {
+                    #[cfg(feature = "transfer-probe")]
+                    FRESH_ALLOCS.fetch_add(1, Ordering::Relaxed);
+                    Box::into_raw(Box::new(value))
+                };
+                #[cfg(feature = "transfer-probe")]
+                {
+                    let mut map = owners().lock().unwrap_or_else(|e| e.into_inner());
+                    map.insert(ptr as usize, crate::scheduler::pool_probe::current_tid());
                 }
-                Box::into_raw(Box::new(value))
+                ptr
             }
 
             /// Drops the value in place and retains the allocation for reuse.
@@ -68,18 +129,41 @@ macro_rules! payload_pool {
             /// `ptr` must be an allocation returned by `alloc` and its value
             /// must already have been moved out or dropped.
             pub(super) unsafe fn recycle_raw(ptr: *mut $ty) {
+                #[cfg(feature = "transfer-probe")]
+                {
+                    RECYCLE_CALLS.fetch_add(1, Ordering::Relaxed);
+                    let mut map = owners().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(alloc_tid) = map.remove(&(ptr as usize))
+                        && alloc_tid != crate::scheduler::pool_probe::current_tid()
+                    {
+                        CROSS_THREAD_RECYCLES.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 if push_local(ptr) {
+                    #[cfg(feature = "transfer-probe")]
+                    LOCAL_PUSHES.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 if push_global(ptr) {
+                    #[cfg(feature = "transfer-probe")]
+                    GLOBAL_PUSHES.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
+                #[cfg(feature = "transfer-probe")]
+                OVERFLOW_DEALLOCS.fetch_add(1, Ordering::Relaxed);
                 unsafe { std::alloc::dealloc(ptr.cast(), std::alloc::Layout::new::<$ty>()) };
             }
 
             fn pop_local() -> Option<*mut $ty> {
                 LOCAL
-                    .try_with(|cell| cell.borrow_mut().entries.pop())
+                    .try_with(|cell| {
+                        let popped = cell.borrow_mut().entries.pop();
+                        #[cfg(feature = "transfer-probe")]
+                        if popped.is_some() {
+                            LOCAL_RETAINED.fetch_sub(1, Ordering::Relaxed);
+                        }
+                        popped
+                    })
                     .ok()
                     .flatten()
             }
@@ -92,6 +176,8 @@ macro_rules! payload_pool {
                             return false;
                         }
                         local.entries.push(ptr);
+                        #[cfg(feature = "transfer-probe")]
+                        LOCAL_RETAINED.fetch_add(1, Ordering::Relaxed);
                         true
                     })
                     .unwrap_or(false)
@@ -109,6 +195,31 @@ macro_rules! payload_pool {
                 }
                 global.push(ptr as usize);
                 true
+            }
+
+            #[cfg(feature = "transfer-probe")]
+            #[allow(dead_code)]
+            pub(in crate::scheduler) fn probe_stats()
+            -> crate::scheduler::pool_probe::PayloadPoolProbeStats {
+                let global_retained =
+                    GLOBAL.lock().unwrap_or_else(|err| err.into_inner()).len() as u64;
+                crate::scheduler::pool_probe::PayloadPoolProbeStats {
+                    name: stringify!($name),
+                    entry_bytes: std::mem::size_of::<$ty>() as u64,
+                    local_cap: LOCAL_CAP as u64,
+                    global_cap: $global_cap as u64,
+                    local_retained_entries: LOCAL_RETAINED.load(Ordering::Relaxed),
+                    global_retained_entries: global_retained,
+                    alloc_calls: ALLOC_CALLS.load(Ordering::Relaxed),
+                    local_hits: LOCAL_HITS.load(Ordering::Relaxed),
+                    global_hits: GLOBAL_HITS.load(Ordering::Relaxed),
+                    fresh_allocs: FRESH_ALLOCS.load(Ordering::Relaxed),
+                    recycle_calls: RECYCLE_CALLS.load(Ordering::Relaxed),
+                    local_pushes: LOCAL_PUSHES.load(Ordering::Relaxed),
+                    global_pushes: GLOBAL_PUSHES.load(Ordering::Relaxed),
+                    overflow_deallocs: OVERFLOW_DEALLOCS.load(Ordering::Relaxed),
+                    cross_thread_recycles: CROSS_THREAD_RECYCLES.load(Ordering::Relaxed),
+                }
             }
         }
     };

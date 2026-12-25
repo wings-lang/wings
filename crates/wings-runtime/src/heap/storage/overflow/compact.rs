@@ -2,7 +2,10 @@ use super::super::{
     FULL_OVERFLOW_COUNT, INLINE_RECORD_FIELDS, LARGE_OVERFLOW_BYTES, LARGE_OVERFLOW_COUNT,
     OVERFLOW_FIELD_BYTES, SMALL_OVERFLOW_BYTES, SMALL_OVERFLOW_COUNT, SlotExtraHandle, try_box,
 };
-use super::{OVERFLOW_TAG_MASK, OVERFLOW_TAG_POOL, OVERFLOW_TAG_POOL_LARGE, OverflowStorage};
+use super::{
+    OVERFLOW_TAG_MASK, OVERFLOW_TAG_POOL, OVERFLOW_TAG_POOL_LARGE, OVERFLOW_TAG_POOL_SMALL,
+    OverflowStorage,
+};
 use crate::ResourceAccount;
 use crate::heap::{Schema, Slot};
 
@@ -39,6 +42,8 @@ impl OverflowStorage {
                         if let Ok(entry) = try_box([data[0], data[1]]) {
                             slot.extra = SlotExtraHandle::overflow(0);
                             self.set_one_small(entry);
+                            #[cfg(feature = "transfer-probe")]
+                            super::probe::events::record_compact(SMALL_OVERFLOW_BYTES);
                             let refund = old_charged.saturating_sub(SMALL_OVERFLOW_BYTES);
                             if refund > 0 {
                                 account.refund_bytes(refund);
@@ -51,6 +56,8 @@ impl OverflowStorage {
                         if let Ok(entry) = try_box(entry) {
                             slot.extra = SlotExtraHandle::overflow(0);
                             self.set_one_full(entry);
+                            #[cfg(feature = "transfer-probe")]
+                            super::probe::events::record_compact(OVERFLOW_FIELD_BYTES);
                             let refund = old_charged.saturating_sub(OVERFLOW_FIELD_BYTES);
                             if refund > 0 {
                                 account.refund_bytes(refund);
@@ -63,6 +70,8 @@ impl OverflowStorage {
                         if let Ok(entry) = try_box(entry) {
                             slot.extra = SlotExtraHandle::overflow(0);
                             self.set_one_large(entry);
+                            #[cfg(feature = "transfer-probe")]
+                            super::probe::events::record_compact(LARGE_OVERFLOW_BYTES);
                             let refund = old_charged.saturating_sub(LARGE_OVERFLOW_BYTES);
                             if refund > 0 {
                                 account.refund_bytes(refund);
@@ -94,6 +103,13 @@ impl OverflowStorage {
         max_spare: usize,
     ) {
         match self.raw & OVERFLOW_TAG_MASK {
+            OVERFLOW_TAG_POOL_SMALL => self.compact_pool::<SMALL_OVERFLOW_COUNT>(
+                OVERFLOW_TAG_POOL_SMALL,
+                account,
+                slots,
+                schemas,
+                max_spare,
+            ),
             OVERFLOW_TAG_POOL => self.compact_pool::<FULL_OVERFLOW_COUNT>(
                 OVERFLOW_TAG_POOL,
                 account,

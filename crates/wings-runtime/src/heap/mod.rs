@@ -2,7 +2,7 @@ mod buffer_storage;
 mod byte_view;
 mod bytes_ops;
 mod charge;
-pub use charge::HeapChargeBreakdown;
+pub use charge::{HeapChargeBreakdown, HeapTableBreakdown};
 mod compact;
 mod dormant;
 pub(crate) use dormant::{DormantHeap, InitHeapTemplate};
@@ -22,7 +22,18 @@ mod nursery;
 mod ops;
 mod roots;
 mod storage;
+pub use storage::OverflowSnapshot;
 pub(crate) use storage::try_box;
+#[cfg(feature = "transfer-probe")]
+pub use {
+    map_probe::{MapProbeStats, map_probe_stats},
+    slot_probe::{HeapSlotProbeStats, heap_slot_probe_stats, slot_probe_layout_label},
+    spare_probe::{
+        SPARE_BUFFER_BUCKET_LABELS, SPARE_BUFFER_BUCKETS, SpareBufferProbeStats,
+        spare_buffer_probe_stats,
+    },
+    storage::{OverflowProbeStats, overflow_probe_stats},
+};
 #[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
@@ -32,10 +43,16 @@ mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
 mod map_probe_tests;
+#[cfg(test)]
+mod map_shapes_tests;
+#[cfg(test)]
+mod overflow_probe_tests;
 #[cfg(feature = "transfer-probe")]
 pub(crate) mod slot_probe;
 #[cfg(all(test, feature = "transfer-probe"))]
 mod slot_probe_tests;
+#[cfg(feature = "transfer-probe")]
+pub(crate) mod spare_probe;
 mod string_in_place;
 #[cfg(test)]
 mod tests;

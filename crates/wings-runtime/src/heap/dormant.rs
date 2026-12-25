@@ -62,6 +62,12 @@ impl InitHeapTemplate {
             + (size_of::<AotHeap>() - size_of::<RecordHeap>()) as u64
     }
 
+    #[cfg(feature = "transfer-probe")]
+    #[inline]
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        size_of::<Self>() as u64 + (self.words.len() * size_of::<u64>()) as u64
+    }
+
     pub(crate) fn from_dormant(dormant: &DormantHeap) -> Self {
         let overflow_bytes = if (dormant.flags & FLAG_OVERFLOW_SMALL) != 0 {
             super::storage::SMALL_OVERFLOW_BYTES as u32
@@ -390,6 +396,30 @@ impl RecordHeap {
 }
 
 impl DormantHeap {
+    #[cfg(feature = "transfer-probe")]
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        size_of::<Self>() as u64 + (self.words.len() * size_of::<u64>()) as u64
+    }
+
+    #[cfg(feature = "transfer-probe")]
+    pub(crate) fn charged_bytes(&self) -> u64 {
+        if self.table_bytes == 0 {
+            return 0;
+        }
+        let overflow_bytes = if (self.flags & FLAG_OVERFLOW_SMALL) != 0 {
+            super::storage::SMALL_OVERFLOW_BYTES
+        } else if (self.flags & FLAG_OVERFLOW_FULL) != 0 {
+            super::storage::OVERFLOW_FIELD_BYTES
+        } else if (self.flags & FLAG_OVERFLOW_LARGE) != 0 {
+            super::storage::LARGE_OVERFLOW_BYTES
+        } else {
+            0
+        };
+        u64::from(self.table_bytes)
+            + overflow_bytes
+            + (size_of::<AotHeap>() - size_of::<RecordHeap>()) as u64
+    }
+
     pub(crate) fn disarm_refund(&mut self) {
         self.table_bytes = 0;
     }

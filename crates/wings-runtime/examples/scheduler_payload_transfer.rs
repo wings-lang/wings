@@ -12,6 +12,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+#[cfg(feature = "transfer-probe")]
+use wings_runtime::{MessagePoolProbeStats, message_pool_probe_stats};
 use wings_runtime::{
     MessageValue, RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler,
     SchedulerConfig, WingsAllocator, global_allocator_stats,
@@ -59,7 +61,10 @@ fn run(directory: &Path, payload_bytes: usize, rounds: usize) -> Result<(), Stri
     let payload = "a".repeat(payload_bytes);
 
     // 1. Measure repeated large string delivery & echo reply latencies + allocator delta.
+    let runtime_before_rounds = runtime.used().bytes;
     let alloc_before = global_allocator_stats();
+    #[cfg(feature = "transfer-probe")]
+    let pool_before = message_pool_probe_stats();
     let mut store_ns = Vec::with_capacity(rounds);
     let mut echo_ns = Vec::with_capacity(rounds);
     for _ in 0..rounds {
@@ -93,6 +98,8 @@ fn run(directory: &Path, payload_bytes: usize, rounds: usize) -> Result<(), Stri
     }
     let alloc_after = global_allocator_stats();
     let runtime_after_rounds = runtime.used().bytes;
+    #[cfg(feature = "transfer-probe")]
+    let pool_after = message_pool_probe_stats();
     store_ns.sort_unstable();
     echo_ns.sort_unstable();
 
@@ -111,24 +118,92 @@ fn run(directory: &Path, payload_bytes: usize, rounds: usize) -> Result<(), Stri
     if leaked != 0 {
         return Err(format!("runtime quota leak: {leaked} bytes"));
     }
-    println!(
-        "{}",
-        json!({
-            "payload_bytes": payload_bytes,
-            "rounds": rounds,
-            "store_p50_ns": percentile(&store_ns, 50),
-            "store_p99_ns": percentile(&store_ns, 99),
-            "echo_p50_ns": percentile(&echo_ns, 50),
-            "echo_p99_ns": percentile(&echo_ns, 99),
-            "alloc_usable_delta_bytes": alloc_after.usable_bytes.saturating_sub(alloc_before.usable_bytes),
-            "alloc_peak_bytes": alloc_after.peak_usable_bytes,
-            "runtime_used_after_rounds_bytes": runtime_after_rounds,
-            "json_encode_ns_per_round": json_encode_ns / rounds.max(1) as u64,
-            "json_bytes_per_round": json_bytes_total / rounds.max(1),
-            "exited_runtime_bytes": leaked,
-        })
-    );
+    #[cfg_attr(not(feature = "transfer-probe"), allow(unused_mut))]
+    let mut output = json!({
+        "payload_bytes": payload_bytes,
+        "rounds": rounds,
+        "store_p50_ns": percentile(&store_ns, 50),
+        "store_p99_ns": percentile(&store_ns, 99),
+        "echo_p50_ns": percentile(&echo_ns, 50),
+        "echo_p99_ns": percentile(&echo_ns, 99),
+        "alloc_usable_delta_bytes": alloc_after.usable_bytes.saturating_sub(alloc_before.usable_bytes),
+        "alloc_peak_bytes": alloc_after.peak_usable_bytes,
+        "runtime_used_before_rounds_bytes": runtime_before_rounds,
+        "runtime_used_after_rounds_bytes": runtime_after_rounds,
+        "json_encode_ns_per_round": json_encode_ns / rounds.max(1) as u64,
+        "json_bytes_per_round": json_bytes_total / rounds.max(1),
+        "exited_runtime_bytes": leaked,
+    });
+    #[cfg(feature = "transfer-probe")]
+    {
+        output["message_pools"] = format_pool_delta(pool_before, pool_after);
+    }
+    println!("{output}");
     Ok(())
+}
+
+#[cfg(feature = "transfer-probe")]
+fn format_pool_delta(
+    before: MessagePoolProbeStats,
+    after: MessagePoolProbeStats,
+) -> serde_json::Value {
+    let cb = before.mailbox_chunks;
+    let ca = after.mailbox_chunks;
+    let acq = ca.acquire_attempts.saturating_sub(cb.acquire_attempts);
+    let hits = ca.spare_hits.saturating_sub(cb.spare_hits);
+    let frees = ca.free_total.saturating_sub(cb.free_total);
+    let xfrees = ca.cross_thread_frees.saturating_sub(cb.cross_thread_frees);
+    let mut pools = Vec::new();
+    for (pb, pa) in before.payload_pools.iter().zip(after.payload_pools.iter()) {
+        let allocs = pa.alloc_calls.saturating_sub(pb.alloc_calls);
+        let lhits = pa.local_hits.saturating_sub(pb.local_hits);
+        let ghits = pa.global_hits.saturating_sub(pb.global_hits);
+        let recycles = pa.recycle_calls.saturating_sub(pb.recycle_calls);
+        let xrecycles = pa
+            .cross_thread_recycles
+            .saturating_sub(pb.cross_thread_recycles);
+        if allocs == 0
+            && recycles == 0
+            && pa.local_retained_entries == 0
+            && pa.global_retained_entries == 0
+        {
+            continue;
+        }
+        pools.push(json!({
+            "name": pa.name,
+            "entry_bytes": pa.entry_bytes,
+            "local_retained_entries": pa.local_retained_entries,
+            "local_retained_bytes": pa.local_retained_entries * pa.entry_bytes,
+            "global_retained_entries": pa.global_retained_entries,
+            "global_retained_bytes": pa.global_retained_entries * pa.entry_bytes,
+            "global_saturation": pa.global_retained_entries as f64 / pa.global_cap.max(1) as f64,
+            "alloc_calls": allocs,
+            "local_hits": lhits,
+            "global_hits": ghits,
+            "hit_rate": if allocs > 0 { Some((lhits + ghits) as f64 / allocs as f64) } else { None },
+            "fresh_allocs": pa.fresh_allocs.saturating_sub(pb.fresh_allocs),
+            "overflow_deallocs": pa.overflow_deallocs.saturating_sub(pb.overflow_deallocs),
+            "cross_thread_recycle_ratio": if recycles > 0 { Some(xrecycles as f64 / recycles as f64) } else { None },
+        }));
+    }
+    json!({
+        "mailbox_chunks": {
+            "chunk_bytes": ca.chunk_bytes,
+            "acquire_attempts": acq,
+            "spare_hits": hits,
+            "hit_rate": if acq > 0 { Some(hits as f64 / acq as f64) } else { None },
+            "alloc_new": ca.alloc_new.saturating_sub(cb.alloc_new),
+            "recycle_cached": ca.recycle_cached.saturating_sub(cb.recycle_cached),
+            "recycle_dropped": ca.recycle_dropped.saturating_sub(cb.recycle_dropped),
+            "free_total": frees,
+            "cross_thread_free_ratio": if frees > 0 { Some(xfrees as f64 / frees as f64) } else { None },
+            "current_live_chunks": ca.current_live_chunks,
+            "current_live_bytes": ca.current_live_chunks * ca.chunk_bytes,
+            "current_spare_chunks": ca.current_spare_chunks,
+            "current_spare_bytes": ca.current_spare_chunks * ca.chunk_bytes,
+        },
+        "payload_pools": pools,
+    })
 }
 
 fn main() {

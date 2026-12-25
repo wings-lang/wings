@@ -178,6 +178,18 @@ impl ActorExecState {
     pub(in crate::scheduler) fn record_migration(&mut self) {
         self.migrations = self.migrations.saturating_add(1);
     }
+
+    #[cfg(feature = "transfer-probe")]
+    #[inline]
+    pub(in crate::scheduler) fn is_template_heap(&self) -> bool {
+        (self.flags & EXEC_FLAG_TEMPLATE_HEAP) != 0
+    }
+
+    #[cfg(feature = "transfer-probe")]
+    #[inline]
+    pub(in crate::scheduler) fn dormant_heap(&self) -> Option<&crate::heap::DormantHeap> {
+        self.dormant.as_deref()
+    }
 }
 
 /// Owned per-actor dynamic state moved out of `ActorExecState` on claim

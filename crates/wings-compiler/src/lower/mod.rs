@@ -39,7 +39,8 @@ mod propagate;
 mod reachability;
 #[cfg(test)]
 mod signatures;
-pub(crate) use reachability::{lower_app, retained, retention};
+pub use reachability::lower_app;
+pub(crate) use reachability::{retained, retention};
 mod schema;
 mod sort;
 mod stmt;

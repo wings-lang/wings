@@ -395,11 +395,11 @@ fn wide_leaf_record_recycling_reuses_overflow_fields_and_refunds_cleanly() {
     assert_eq!(heap.stats().allocated, 1);
     assert_eq!(heap.stats().collections, 0);
     // The first 4-field record uses the compact 16 B `OneSmall` overflow slab;
-    // allocating a second live record promotes to a 2-slot `OverflowPool`
-    // (`2 * OVERFLOW_FIELD_BYTES` = 96 B, +80 B over `OneSmall`).
+    // allocating a second live 4-field record promotes to a 2-slot `PoolSmall`
+    // (`2 * SMALL_OVERFLOW_BYTES` = 32 B, +16 B over `OneSmall`).
     assert_eq!(
         heap.stats().charged_bytes,
-        after_first - storage::SMALL_OVERFLOW_BYTES + 2 * OVERFLOW_FIELD_BYTES
+        after_first + storage::SMALL_OVERFLOW_BYTES
     );
     assert_eq!(heap.get(current, 3).unwrap(), RecordValue::Int(131));
     heap.drop_spare_buffer();

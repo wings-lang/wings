@@ -1,6 +1,8 @@
 mod lower;
 mod plan;
 
+pub use lower::{lower, lower_app};
+
 use std::path::Path;
 
 use wings_sema::project::Target;

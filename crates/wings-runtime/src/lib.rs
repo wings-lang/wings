@@ -4,11 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use wings_abi::{
-    DEFAULT_MAX_STEPS, STATUS_BUDGET_EXHAUSTED, STATUS_CANCELLED, STATUS_DIVISION_BY_ZERO,
-    STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT, STATUS_OK, STATUS_OVERFLOW,
-    STATUS_STACK_EXHAUSTED, ScalarOutput, ValueType,
-};
+use wings_abi::{DEFAULT_MAX_STEPS, ScalarOutput, ValueType};
+#[cfg(test)]
+use wings_abi::{STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, STATUS_STACK_EXHAUSTED};
 use wings_artifact::Manifest;
 
 mod allocator;
@@ -78,13 +76,16 @@ pub use execution::{
     ScalarExecution, ScalarTask,
 };
 #[cfg(feature = "transfer-probe")]
-pub use heap::map_probe::{MapProbeStats, map_probe_stats};
-#[cfg(feature = "transfer-probe")]
-pub use heap::slot_probe::{HeapSlotProbeStats, heap_slot_probe_stats, slot_probe_layout_label};
+pub use heap::{
+    HeapSlotProbeStats, MapProbeStats, OverflowProbeStats, SPARE_BUFFER_BUCKET_LABELS,
+    SPARE_BUFFER_BUCKETS, SpareBufferProbeStats, heap_slot_probe_stats, map_probe_stats,
+    overflow_probe_stats, slot_probe_layout_label, spare_buffer_probe_stats,
+};
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
-    RecordHeap, RecordLayout, RecordValue, RootFrame, ShadowRoots,
+    HeapTableBreakdown, OverflowSnapshot, RecordHeap, RecordLayout, RecordValue, RootFrame,
+    ShadowRoots,
 };
 pub use host_values::MessageValue;
 pub use hostcall::{
@@ -111,16 +112,22 @@ pub use request_trace::{
 };
 pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
 pub use scheduler::{
-    ActorSpawnPolicy, DeterministicTrace, MAX_TRACE_EVENTS, Scheduler, SchedulerChildId,
-    SchedulerConfig, SchedulerContentionMetrics, SchedulerContentionStatistics,
-    SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle, SchedulerLockMetrics,
-    SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus, SchedulerSliceOutcome,
-    SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot, SchedulerSupervisor,
-    SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu, SchedulerYieldSample,
-    SchedulerYieldStatistics, TraceEvent, TraceReplayError,
+    ActorSpawnPolicy, DeterministicTrace, HandlerLatencySnapshot, LocalWorker, MAX_TRACE_EVENTS,
+    Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
+    SchedulerContentionStatistics, SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle,
+    SchedulerLockMetrics, SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus,
+    SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot,
+    SchedulerSupervisor, SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu,
+    SchedulerYieldSample, SchedulerYieldStatistics, TraceEvent, TraceReplayError,
 };
-pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
+#[cfg(feature = "transfer-probe")]
+pub use scheduler::{
+    MailboxChunkProbeStats, MessagePoolProbeStats, PayloadPoolProbeStats,
+    SchedulerHeapRetentionSnapshot, message_pool_probe_stats,
+};
 pub use stack_pool::{StackPool, StackPoolStats};
+#[cfg(feature = "transfer-probe")]
+pub use stack_pool::{StackPoolProbeStats, stack_pool_probe_stats};
 pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
@@ -564,6 +571,7 @@ fn commit_state(
 }
 
 fn check_status(status: u32) -> Result<(), String> {
+    use wings_abi::*;
     match status {
         STATUS_OK => Ok(()),
         STATUS_OVERFLOW => Err("managed integer overflow".into()),
@@ -574,31 +582,25 @@ fn check_status(status: u32) -> Result<(), String> {
         STATUS_STACK_EXHAUSTED => Err("managed execution stack exhausted".into()),
         STATUS_HEAP_EXHAUSTED => Err("managed record heap exhausted".into()),
         STATUS_INVALID_ROOT => Err("managed invalid record reference or shadow roots".into()),
-        wings_abi::STATUS_REPLY_REJECTED => Err(
+        STATUS_REPLY_REJECTED => Err(
             "managed reply exceeds 64 nodes/integers or 65536 bytes, or its schema is invalid"
                 .into(),
         ),
-        wings_abi::STATUS_EMPTY_LIST => Err("managed empty IntList access".into()),
-        wings_abi::STATUS_INVALID_BYTES => {
-            Err("managed invalid byte buffer length, value or index".into())
-        }
-        wings_abi::STATUS_INVALID_STRING => {
-            Err("managed invalid UTF-8 string or string length".into())
-        }
-        wings_abi::STATUS_INVALID_STRING_INDEX => {
-            Err("managed string index or slice is out of bounds".into())
-        }
-        wings_abi::STATUS_SEND_REJECTED => Err("managed send rejected by identity or quota".into()),
-        wings_abi::STATUS_SPAWN_REJECTED => {
+        STATUS_EMPTY_LIST => Err("managed empty IntList access".into()),
+        STATUS_INVALID_BYTES => Err("managed invalid byte buffer length, value or index".into()),
+        STATUS_INVALID_STRING => Err("managed invalid UTF-8 string or string length".into()),
+        STATUS_INVALID_STRING_INDEX => Err("managed string index or slice is out of bounds".into()),
+        STATUS_SEND_REJECTED => Err("managed send rejected by identity or quota".into()),
+        STATUS_SPAWN_REJECTED => {
             Err("managed spawn rejected by capacity, initialization or quota".into())
         }
-        wings_abi::STATUS_REQUEST_REJECTED => {
+        STATUS_REQUEST_REJECTED => {
             Err("managed request rejected by protocol, capacity, identity or quota".into())
         }
-        wings_abi::STATUS_HOSTCALL_REJECTED => {
+        STATUS_HOSTCALL_REJECTED => {
             Err("managed hostcall rejected by capability, timeout, payload or quota".into())
         }
-        wings_abi::STATUS_FAILED => Err("managed failure".into()),
+        STATUS_FAILED => Err("managed failure".into()),
         _ => Err(format!("unknown scalar ABI status {status}")),
     }
 }
