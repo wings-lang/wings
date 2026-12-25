@@ -244,6 +244,20 @@ impl Project {
         )
     }
 
+    pub(crate) fn root_exports(&self, entry: &Path) -> Vec<(String, PathBuf)> {
+        if !matches!(self.target, Some(Target::Lib)) || self.entry.as_deref() != Some(entry) {
+            return Vec::new();
+        }
+        let Some((_, package)) = self.owner(entry) else {
+            return Vec::new();
+        };
+        package
+            .exports
+            .iter()
+            .map(|(alias, path)| (alias.clone(), path.clone()))
+            .collect()
+    }
+
     pub(crate) fn library_entries(&self) -> impl Iterator<Item = &Path> {
         self.packages
             .values()

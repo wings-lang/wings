@@ -135,7 +135,12 @@ fn analyze_project(
         diagnostics: Vec::new(),
     };
 
-    state.load_recursive(&entry_path, None, 0, &mut loader);
+    state.load_recursive(&entry_path, LoadOrigin::Entry, 0, &mut loader);
+    if tests.is_none() {
+        for (alias, export_path) in project.root_exports(&entry_path) {
+            state.load_recursive(&export_path, LoadOrigin::Export(&alias), 0, &mut loader);
+        }
+    }
     if let (Some(names), Some(entry)) = (tests, state.modules.get_mut(&entry_path)) {
         testsuite::install(&mut entry.parsed.program, names);
     }
@@ -227,16 +232,25 @@ struct LoaderState<'project> {
     diagnostics: Vec<ModuleDiagnostic>,
 }
 
+#[derive(Clone, Copy)]
+enum LoadOrigin<'a> {
+    Entry,
+    Export(&'a str),
+    Import(&'a Path, &'a str, Span),
+}
+
 impl LoaderState<'_> {
     fn reject_budget(
         &mut self,
-        origin: Option<(&Path, &str, Span)>,
+        origin: LoadOrigin<'_>,
         fallback_path: &Path,
         message: impl Into<String>,
     ) {
         let (path, span) = match origin {
-            Some((from_path, _, span)) => (from_path.to_path_buf(), span),
-            None => (fallback_path.to_path_buf(), Span::new(0, 0)),
+            LoadOrigin::Import(from_path, _, span) => (from_path.to_path_buf(), span),
+            LoadOrigin::Entry | LoadOrigin::Export(_) => {
+                (fallback_path.to_path_buf(), Span::new(0, 0))
+            }
         };
         self.diagnostics.push(ModuleDiagnostic {
             path,
@@ -247,7 +261,7 @@ impl LoaderState<'_> {
     fn load_recursive<F>(
         &mut self,
         path: &Path,
-        origin: Option<(&Path, &str, Span)>,
+        origin: LoadOrigin<'_>,
         depth: usize,
         loader: &mut F,
     ) where
@@ -255,7 +269,7 @@ impl LoaderState<'_> {
     {
         let normalized = normalize_path(path);
         if self.visiting.contains(&normalized) {
-            if let Some((from_path, spec, span)) = origin {
+            if let LoadOrigin::Import(from_path, spec, span) = origin {
                 self.diagnostics.push(ModuleDiagnostic {
                     path: from_path.to_path_buf(),
                     diagnostic: Diagnostic::error(
@@ -295,12 +309,17 @@ impl LoaderState<'_> {
             Ok(text) => text,
             Err(error) => {
                 let (diag_path, span, message) = match origin {
-                    Some((from_path, spec, span)) => (
+                    LoadOrigin::Import(from_path, spec, span) => (
                         from_path.to_path_buf(),
                         span,
                         format!("failed to load module '{spec}': {error}"),
                     ),
-                    None => (
+                    LoadOrigin::Export(alias) => (
+                        normalized.clone(),
+                        Span::new(0, 0),
+                        format!("failed to load exported module '{alias}': {error}"),
+                    ),
+                    LoadOrigin::Entry => (
                         normalized.clone(),
                         Span::new(0, 0),
                         format!("failed to load entry module: {error}"),
@@ -361,7 +380,7 @@ impl LoaderState<'_> {
             };
             self.load_recursive(
                 &target,
-                Some((&normalized, &import.path, import.path_span)),
+                LoadOrigin::Import(&normalized, &import.path, import.path_span),
                 depth + 1,
                 loader,
             );

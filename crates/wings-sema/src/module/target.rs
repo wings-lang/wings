@@ -35,6 +35,7 @@ impl LoaderState<'_> {
             }
         }
         let mut analysis = merge_and_analyze(
+            entry,
             &self.order,
             &self.modules,
             &self.source_paths,

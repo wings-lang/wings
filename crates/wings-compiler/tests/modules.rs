@@ -659,3 +659,87 @@ fn check_file_reports_unreadable_and_missing_entries_without_analysis() {
     assert!(!result.sources.contains_key(&result.entry));
     assert!(result.analysis.is_none() || !result.diagnostics.is_empty());
 }
+
+#[test]
+fn unreferenced_library_exports_are_checked_for_syntax_types_m012_and_capabilities() {
+    let dir = TempDir::new();
+    dir.success(".", &["init", "net", "--lib"]);
+    let manifest_path = dir.0.join("net/wings.json");
+    let mut manifest = Manifest::read(&manifest_path).unwrap();
+    manifest
+        .exports
+        .insert("protocol".into(), "src/protocol.wings".into());
+    fs::write(&manifest_path, manifest.encode().unwrap()).unwrap();
+    fs::write(
+        dir.0.join("net/src/lib.wings"),
+        "pub fn ping() -> int => 1\n",
+    )
+    .unwrap();
+
+    // 1. Syntax error in an export not imported by lib.wings must fail package check.
+    fs::write(
+        dir.0.join("net/src/protocol.wings"),
+        "pub fn broken( -> int => 1\n",
+    )
+    .unwrap();
+    let syntax_fail = dir.cli("net", &["check"]);
+    assert!(!syntax_fail.status.success());
+    assert!(
+        String::from_utf8_lossy(&syntax_fail.stderr).contains("protocol.wings"),
+        "{}",
+        String::from_utf8_lossy(&syntax_fail.stderr)
+    );
+
+    // 2. Type error in an unreferenced export must fail package check.
+    fs::write(
+        dir.0.join("net/src/protocol.wings"),
+        "pub fn bad_type() -> int => \"oops\"\n",
+    )
+    .unwrap();
+    let type_fail = dir.cli("net", &["check"]);
+    assert!(!type_fail.status.success());
+    assert!(
+        String::from_utf8_lossy(&type_fail.stderr).contains("protocol.wings"),
+        "{}",
+        String::from_utf8_lossy(&type_fail.stderr)
+    );
+
+    // 3. M012 public API leakage in an unreferenced export must fail package check.
+    fs::write(
+        dir.0.join("net/src/internal.wings"),
+        "pub struct Secret { id: int }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("net/src/protocol.wings"),
+        "import \"./internal\" { Secret }\npub fn expose(s: Secret) -> int => s.id\n",
+    )
+    .unwrap();
+    let m012_fail = wings_compiler::check_file(&dir.0.join("net"));
+    assert!(
+        m012_fail
+            .diagnostics
+            .iter()
+            .any(|entry| entry.diagnostic.code == "M012"),
+        "{:?}",
+        m012_fail.diagnostics
+    );
+
+    // 4. Valid unreferenced export passes check and contributes to check --capabilities.
+    fs::write(
+        dir.0.join("net/src/protocol.wings"),
+        "pub import \"./internal\" { Secret }\npub fn expose(s: Secret) -> int => s.id\npub actor ExportClient { on now -> bytes => hostcall(\"clock.now_ms\", b\"\", 1s) }\n",
+    )
+    .unwrap();
+    let caps = dir.cli("net", &["check", "--capabilities"]);
+    assert!(
+        caps.status.success(),
+        "{}",
+        String::from_utf8_lossy(&caps.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&caps.stdout).contains("ExportClient requires sync clock.now_ms"),
+        "{}",
+        String::from_utf8_lossy(&caps.stdout)
+    );
+}

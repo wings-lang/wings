@@ -31,16 +31,19 @@ pub(super) const STATUS_WOULD_BLOCK: u8 = 2;
 const MAX_LISTENERS_PER_ACTOR: usize = 16;
 const MAX_CONNS_PER_ACTOR: usize = 1024;
 pub(super) const MAX_READ_CHUNK: usize = 16_384;
+pub(super) const READ_BUFFER_LIMIT: usize = 65_536;
 pub(super) const WRITE_QUEUE_LIMIT: usize = 65_536;
 pub(super) const CONN_BASE_CHARGE: usize = 4096;
 pub(super) const LISTENER_BASE_CHARGE: usize = 2048;
 
 mod ops;
+mod read;
 #[cfg(test)]
 mod tests;
 mod write;
 
 use ops::execute_op;
+use read::ReadState;
 
 pub(super) struct InboundNetwork {
     pub(super) runtime: Mutex<Option<tokio::runtime::Runtime>>,
@@ -114,6 +117,10 @@ impl WriteQueue {
 pub(super) struct ConnEntry {
     pub(super) stream: tokio::net::TcpStream,
     pub(super) read_lock: AsyncMutex<()>,
+    read_state: Mutex<ReadState>,
+    pub(super) read_data_notify: Notify,
+    pub(super) read_space_notify: Notify,
+    pub(super) peer_eof_notify: Notify,
     pub(super) write_queue: Mutex<WriteQueue>,
     writable_notify: Notify,
     pub(super) subscribed: AtomicBool,
@@ -129,8 +136,14 @@ impl ConnEntry {
             if let Ok(mut q) = self.write_queue.lock() {
                 *q = WriteQueue::default();
             }
+            if let Ok(mut r) = self.read_state.lock() {
+                r.release_buffer();
+            }
             self.closed_notify.notify_waiters();
             self.writable_notify.notify_waiters();
+            self.read_data_notify.notify_waiters();
+            self.read_space_notify.notify_waiters();
+            self.peer_eof_notify.notify_waiters();
         }
     }
 
