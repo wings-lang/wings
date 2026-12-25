@@ -2,6 +2,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
+#[cfg(feature = "transfer-probe")]
+use wings_runtime::stack_pool_probe_stats;
 use wings_runtime::{
     IngressRequest, RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler,
     SchedulerConfig, WingsAllocator, global_allocator_stats, sample_process_memory,
@@ -159,21 +161,38 @@ fn run(directory: &Path, count: usize, rounds: usize) -> Result<(), String> {
     } else {
         None
     };
+    #[cfg(feature = "transfer-probe")]
+    let stack_probe = stack_pool_probe_stats();
     drop((handle, scheduler, increment, get, module, tenant));
     if runtime.used() != Resources::default() {
         return Err("sparse scheduler resource leak".into());
     }
-    println!(
-        "{}",
-        json!({"actors": count, "active": 100, "workers": 2, "replies": 600,
+    #[cfg_attr(not(feature = "transfer-probe"), allow(unused_mut))]
+    let mut out = json!({"actors": count, "active": 100, "workers": 2, "replies": 600,
         "empty_bytes": empty_bytes, "populated_bytes": populated_bytes,
         "metric": "logical_reservation_not_rss", "resources_released": true,
         "heap_bytes_per_actor": heap_actor_bytes / count as u64,
         "created_rss_bytes": created_rss,
         "activation_rounds": rounds, "activated_heap_bytes_per_actor": activated_heap,
         "spawn_ns_per_actor": spawn_ns / count as u64,
-        "peak_heap_bytes": global_allocator_stats().peak_usable_bytes})
-    );
+        "peak_heap_bytes": global_allocator_stats().peak_usable_bytes});
+    #[cfg(feature = "transfer-probe")]
+    {
+        out["stack_pool_probe"] = json!({
+            "current_active": stack_probe.current_active,
+            "peak_active": stack_probe.peak_active,
+            "current_cached": stack_probe.current_cached,
+            "peak_cached": stack_probe.peak_cached,
+            "current_reserved_bytes": stack_probe.current_reserved_bytes,
+            "peak_reserved_bytes": stack_probe.peak_reserved_bytes,
+            "cache_hits": stack_probe.cache_hits,
+            "fresh_allocs": stack_probe.fresh_allocs,
+            "evictions": stack_probe.evictions,
+            "page_reclaims": stack_probe.page_reclaims,
+            "page_reclaim_bytes": stack_probe.page_reclaim_bytes,
+        });
+    }
+    println!("{out}");
     Ok(())
 }
 

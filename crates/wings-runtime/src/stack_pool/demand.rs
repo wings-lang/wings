@@ -33,6 +33,8 @@ fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
     unsafe {
         let _ = libc::madvise(start as *mut libc::c_void, end - start, advice);
     }
+    #[cfg(feature = "transfer-probe")]
+    super::probe::record_page_reclaim(end - start);
 }
 
 #[cfg(not(unix))]
@@ -45,6 +47,8 @@ fn push_cached_stack(state: &mut DemandState, stack: CachedStack, page_bytes: us
         reclaim_stack_pages(&prev.mapping, page_bytes);
         prev.reclaimed = true;
     }
+    #[cfg(feature = "transfer-probe")]
+    super::probe::record_cache_push();
     state.cached.push(stack);
 }
 
@@ -177,6 +181,8 @@ impl StackPool {
                 state.cached.push(cached);
                 return Err(err);
             }
+            #[cfg(feature = "transfer-probe")]
+            super::probe::record_cache_hit();
             cached
         } else {
             let charge = process.reserve(Resources {
@@ -188,6 +194,8 @@ impl StackPool {
             if mapping.base().get() - mapping.limit().get() != self.inner.slot_bytes {
                 return Err("unexpected on-demand stack mapping size".into());
             }
+            #[cfg(feature = "transfer-probe")]
+            super::probe::record_fresh_alloc(self.inner.slot_bytes);
             CachedStack {
                 mapping,
                 charge,
@@ -195,6 +203,8 @@ impl StackPool {
             }
         };
         state.active += 1;
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_active_inc();
         Ok((
             FiberStack {
                 mapping,
@@ -216,6 +226,11 @@ impl StackPool {
         charge.transfer(process)?;
         state.parked = state.parked.saturating_sub(1);
         state.active += 1;
+        #[cfg(feature = "transfer-probe")]
+        {
+            super::probe::record_cache_hit();
+            super::probe::record_active_inc();
+        }
         Ok(())
     }
 
@@ -225,13 +240,19 @@ impl StackPool {
         };
         let mut state = lock_unpoisoned(demand);
         state.active = state.active.saturating_sub(1);
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_active_dec();
         if state.cached.len() + state.parked < self.inner.max_cached
             && let Some(accounting) = self.inner.accounting.as_ref()
             && charge.transfer(&accounting.tenant).is_ok()
         {
             state.parked += 1;
+            #[cfg(feature = "transfer-probe")]
+            super::probe::record_cache_push();
             return true;
         }
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_eviction(self.inner.slot_bytes);
         false
     }
 
@@ -239,6 +260,11 @@ impl StackPool {
         if let Some(demand) = self.inner.demand.as_ref() {
             let mut state = lock_unpoisoned(demand);
             state.parked = state.parked.saturating_sub(1);
+            #[cfg(feature = "transfer-probe")]
+            {
+                super::probe::record_cache_hit();
+                super::probe::record_eviction(self.inner.slot_bytes);
+            }
         }
     }
 
@@ -246,6 +272,11 @@ impl StackPool {
         if let Some(demand) = self.inner.demand.as_ref() {
             let mut state = lock_unpoisoned(demand);
             state.active = state.active.saturating_sub(1);
+            #[cfg(feature = "transfer-probe")]
+            {
+                super::probe::record_active_dec();
+                super::probe::record_eviction(self.inner.slot_bytes);
+            }
         }
     }
 
@@ -427,6 +458,8 @@ impl StackPool {
                 state.cached.push(cached);
                 return Err(err);
             }
+            #[cfg(feature = "transfer-probe")]
+            super::probe::record_cache_hit();
             cached
         } else {
             let charge = process.reserve(Resources {
@@ -437,6 +470,8 @@ impl StackPool {
             if mapping.base().get() - mapping.limit().get() != self.inner.slot_bytes {
                 return Err("unexpected on-demand stack mapping size".into());
             }
+            #[cfg(feature = "transfer-probe")]
+            super::probe::record_fresh_alloc(self.inner.slot_bytes);
             CachedStack {
                 mapping,
                 charge,
@@ -444,6 +479,8 @@ impl StackPool {
             }
         };
         state.active += 1;
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_active_inc();
         Ok(PooledStack {
             pool: self.inner.clone(),
             index: 0,
@@ -476,10 +513,16 @@ impl PooledStack {
                 self.pool.page_bytes,
             );
             state.active = state.active.saturating_sub(1);
+            #[cfg(feature = "transfer-probe")]
+            super::probe::record_active_dec();
             return;
         }
         drop(mapping);
         drop(charge);
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_eviction(self.pool.slot_bytes);
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_active_dec();
         state.active = state.active.saturating_sub(1);
     }
 }
@@ -600,6 +643,55 @@ mod tests {
             pool,
             tenant,
         ));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[cfg(feature = "transfer-probe")]
+    #[test]
+    fn demand_stack_pool_probe_records_burst_cache_reclaim_and_reborrow() {
+        let limits = Resources {
+            bytes: 32 << 20,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let process = tenant.process_accounted(limits).unwrap();
+        let pool = StackPool::new_on_demand(&tenant, 64, 2).unwrap();
+        let bound = pool.for_process(&process).unwrap();
+        let before = crate::stack_pool_probe_stats();
+
+        // Cycle 1: burst 8 concurrent stacks, then drop all -> caches 2, evicts 6, reclaims 1 cached stack's pages.
+        let burst: Vec<_> = (0..8).map(|_| bound.acquire().unwrap()).collect();
+        assert_eq!(pool.stats().active, 8);
+        drop(burst);
+        assert_eq!(pool.stats().active, 0);
+        assert_eq!(pool.stats().cached, 2);
+
+        // Cycle 2: re-borrow 2 cached stacks and measure latency.
+        let t0 = std::time::Instant::now();
+        let s1 = bound.acquire().unwrap();
+        let s2 = bound.acquire().unwrap();
+        let reborrow_ns = t0.elapsed().as_nanos();
+        drop((s1, s2));
+
+        let after = crate::stack_pool_probe_stats();
+        assert!(after.peak_active >= 8);
+        assert!(after.cache_hits.saturating_sub(before.cache_hits) >= 2);
+        assert!(after.evictions.saturating_sub(before.evictions) >= 6);
+        assert!(after.page_reclaims.saturating_sub(before.page_reclaims) >= 2);
+        eprintln!(
+            "stack_pool_probe: peak_active={} cached={} reserved={}B hits={} fresh={} evictions={} reclaims={}({}B) reborrow_2_ns={}",
+            after.peak_active,
+            pool.stats().cached,
+            pool.stats().reserved_bytes,
+            after.cache_hits - before.cache_hits,
+            after.fresh_allocs - before.fresh_allocs,
+            after.evictions - before.evictions,
+            after.page_reclaims - before.page_reclaims,
+            after.page_reclaim_bytes - before.page_reclaim_bytes,
+            reborrow_ns,
+        );
+        drop((bound, pool, process, tenant));
         assert_eq!(runtime.used(), Resources::default());
     }
 }

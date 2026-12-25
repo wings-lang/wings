@@ -12,8 +12,12 @@ const MAX_POOL_SLOTS: usize = 2048;
 pub(crate) const MAX_STACK_POOL_SLOTS: usize = 16384;
 
 mod demand;
+#[cfg(feature = "transfer-probe")]
+mod probe;
 use demand::{DemandState, lock_unpoisoned};
 pub(crate) use demand::{DirectStackLease, FiberStack};
+#[cfg(feature = "transfer-probe")]
+pub use probe::{StackPoolProbeStats, stack_pool_probe_stats};
 
 #[derive(Clone)]
 pub struct StackPool {

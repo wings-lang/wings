@@ -126,6 +126,8 @@ pub use scheduler::{
     SchedulerHeapRetentionSnapshot, message_pool_probe_stats,
 };
 pub use stack_pool::{StackPool, StackPoolStats};
+#[cfg(feature = "transfer-probe")]
+pub use stack_pool::{StackPoolProbeStats, stack_pool_probe_stats};
 pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
