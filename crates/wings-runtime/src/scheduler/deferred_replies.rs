@@ -393,4 +393,114 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn holder_drain_fails_pending_preserves_timed_out_or_cancelled_and_refunds_holder() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            requests: 8,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let caller = tenant.process(limits).unwrap();
+        let holder = tenant.process(limits).unwrap();
+        let replies = ReplyTable::new(&tenant, 4).unwrap();
+        let deferred = DeferredReplyTable::new(4);
+        let owner = SchedulerPid {
+            scheduler: 1,
+            slot: 2,
+            generation: 1,
+        };
+        let holder_baseline = [holder.used(), tenant.used(), runtime.used()];
+
+        // 1. Pending request stays open until holder exits.
+        let (mut pending_req, pub_pending) = replies
+            .start(
+                Instant::now() + Duration::from_secs(30),
+                &caller,
+                ValueType::Int,
+            )
+            .unwrap();
+        let pending_reply = Reply::external(pub_pending);
+        let (p_slot, p_gen) = pending_reply.external_parts().unwrap();
+        let (_, p_cancel) = deferred
+            .insert(owner, &holder, pending_reply, ValueType::Int)
+            .unwrap();
+        assert!(replies.attach_deferred(p_slot, p_gen, p_cancel));
+
+        // 2. Request that times out before holder exits.
+        let (mut timeout_req, pub_timeout) = replies
+            .start(Instant::now(), &caller, ValueType::Int)
+            .unwrap();
+        let timeout_reply = Reply::external(pub_timeout);
+        let (t_slot, t_gen) = timeout_reply.external_parts().unwrap();
+        let (_, t_cancel) = deferred
+            .insert(owner, &holder, timeout_reply, ValueType::Int)
+            .unwrap();
+        assert!(replies.attach_deferred(t_slot, t_gen, t_cancel));
+        assert_eq!(
+            timeout_req.try_take().unwrap(),
+            Some(RequestOutcome::TimedOut)
+        );
+
+        // 3. Request that is cancelled before holder exits.
+        let (mut cancel_req, pub_cancel) = replies
+            .start(
+                Instant::now() + Duration::from_secs(30),
+                &caller,
+                ValueType::Int,
+            )
+            .unwrap();
+        let cancel_reply = Reply::external(pub_cancel);
+        let (c_slot, c_gen) = cancel_reply.external_parts().unwrap();
+        let (_, c_cancel) = deferred
+            .insert(owner, &holder, cancel_reply, ValueType::Int)
+            .unwrap();
+        assert!(replies.attach_deferred(c_slot, c_gen, c_cancel));
+        cancel_req.cancel().unwrap();
+        assert_eq!(
+            cancel_req.try_take().unwrap(),
+            Some(RequestOutcome::Cancelled)
+        );
+
+        // Only the still-pending deferred handle remains charged to the holder.
+        assert_eq!(holder.used().requests, 1);
+        assert!(holder.used().bytes > holder_baseline[0].bytes);
+
+        // Holder exits: drain_owner fails only pending entries and releases all holder charges.
+        let drained: Vec<_> = deferred.drain_owner(owner).collect();
+        assert_eq!(drained.len(), 1);
+        for entry in drained {
+            let (slot, generation) = entry.reply.external_parts().unwrap();
+            replies.complete(slot, generation, RequestOutcome::Failed);
+        }
+        assert_eq!(
+            pending_req.try_take().unwrap(),
+            Some(RequestOutcome::Failed)
+        );
+        assert!(timeout_req.try_take().is_err());
+        assert!(cancel_req.try_take().is_err());
+
+        // Holder holds zero deferred request or byte charges; table is empty.
+        assert_eq!(holder.used(), holder_baseline[0]);
+        assert_eq!(holder.used().requests, 0);
+        assert_eq!(holder.used().bytes, 0);
+        {
+            let inner = deferred.inner.lock().unwrap();
+            assert!(inner.by_owner.is_empty());
+            assert_eq!(inner.count, 0);
+        }
+        drop((
+            pending_req,
+            timeout_req,
+            cancel_req,
+            replies,
+            deferred,
+            caller,
+            holder,
+            tenant,
+        ));
+        assert_eq!(runtime.used(), Resources::default());
+    }
 }
