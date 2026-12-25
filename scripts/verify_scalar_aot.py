@@ -1411,12 +1411,24 @@ def verify_list_message_roots(parent):
     return artifact
 
 
+def run_regressions(directory):
+    actor_contracts = directory / "actor-contracts"
+    actor_contracts.mkdir()
+    verify_actor_contracts(actor_contracts)
+    verify_list_message_roots(directory)
+    verify_allocation_pressure(directory)
+    verify_record_pressure(directory)
+
+
 def main():
     print(command([sys.executable, ROOT / "scripts/verify_slice_fairness.py", "--self-test"]).stdout.strip())
     if not COMPILER.is_file() or not RUNTIME.is_file():
         raise SystemExit("Build wings and wings-runtime for the selected WINGS_PROFILE first")
     with tempfile.TemporaryDirectory(prefix="wings-aot-") as temporary:
         parent = Path(temporary)
+        actor_contracts = parent / "actor-contracts"
+        actor_contracts.mkdir()
+        verify_actor_contracts(actor_contracts)
         verify_cli_module_admission(parent)
         counter = parent / "counter"
         command([COMPILER, "build", ROOT / "examples/counter.wings", "-o", counter])
@@ -2299,43 +2311,44 @@ def main():
     print("Scalar AOT verification passed: execution/stack boundaries, live stacks, quota accounting, compiler record roots/GC, worker mailboxes/requests/deadlines, bounded supervision, OS wakeup and artifact rejection")
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["--check-regressions"]:
+def dispatch(argv):
+    if argv == ["--check-regressions"]:
         os.environ["WINGS_PREBUILT_EXAMPLES"] = "1"
         with tempfile.TemporaryDirectory() as directory:
-            verify_actor_contracts(Path(directory))
-            verify_list_message_roots(Path(directory))
-            verify_allocation_pressure(Path(directory))
-            verify_record_pressure(Path(directory))
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-control":
-        verify_control_abi(Path(sys.argv[2]))
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-record-roots":
-        verify_persistent_roots(Path(sys.argv[2]))
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-branch-roots":
-        verify_persistent_roots(Path(sys.argv[2]), branches=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-loop-roots":
-        verify_persistent_roots(Path(sys.argv[2]), loops=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-nested-loop-roots":
-        verify_persistent_roots(Path(sys.argv[2]), loops="nested")
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-record-branch-roots":
-        verify_persistent_roots(Path(sys.argv[2]), record_branches=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-loop-branch-roots":
-        verify_persistent_roots(Path(sys.argv[2]), loops="branch")
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-record-loop-roots":
-        verify_persistent_roots(Path(sys.argv[2]), record_loops=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-function-roots":
-        verify_persistent_roots(Path(sys.argv[2]), functions=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-list-roots":
-        verify_persistent_roots(Path(sys.argv[2]), lists=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-byte-roots":
-        verify_persistent_roots(Path(sys.argv[2]), byte_buffers=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-list-message-roots":
-        verify_persistent_roots(Path(sys.argv[2]), list_messages=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-self-send-roots":
-        verify_persistent_roots(Path(sys.argv[2]), self_send=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-local-process-roots":
-        verify_persistent_roots(Path(sys.argv[2]), local_processes=True)
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-request-roots":
-        verify_persistent_roots(Path(sys.argv[2]), requests=True)
+            run_regressions(Path(directory))
+    elif len(argv) == 2 and argv[0] == "--check-control":
+        verify_control_abi(Path(argv[1]))
+    elif len(argv) == 2 and argv[0] == "--check-record-roots":
+        verify_persistent_roots(Path(argv[1]))
+    elif len(argv) == 2 and argv[0] == "--check-branch-roots":
+        verify_persistent_roots(Path(argv[1]), branches=True)
+    elif len(argv) == 2 and argv[0] == "--check-loop-roots":
+        verify_persistent_roots(Path(argv[1]), loops=True)
+    elif len(argv) == 2 and argv[0] == "--check-nested-loop-roots":
+        verify_persistent_roots(Path(argv[1]), loops="nested")
+    elif len(argv) == 2 and argv[0] == "--check-record-branch-roots":
+        verify_persistent_roots(Path(argv[1]), record_branches=True)
+    elif len(argv) == 2 and argv[0] == "--check-loop-branch-roots":
+        verify_persistent_roots(Path(argv[1]), loops="branch")
+    elif len(argv) == 2 and argv[0] == "--check-record-loop-roots":
+        verify_persistent_roots(Path(argv[1]), record_loops=True)
+    elif len(argv) == 2 and argv[0] == "--check-function-roots":
+        verify_persistent_roots(Path(argv[1]), functions=True)
+    elif len(argv) == 2 and argv[0] == "--check-list-roots":
+        verify_persistent_roots(Path(argv[1]), lists=True)
+    elif len(argv) == 2 and argv[0] == "--check-byte-roots":
+        verify_persistent_roots(Path(argv[1]), byte_buffers=True)
+    elif len(argv) == 2 and argv[0] == "--check-list-message-roots":
+        verify_persistent_roots(Path(argv[1]), list_messages=True)
+    elif len(argv) == 2 and argv[0] == "--check-self-send-roots":
+        verify_persistent_roots(Path(argv[1]), self_send=True)
+    elif len(argv) == 2 and argv[0] == "--check-local-process-roots":
+        verify_persistent_roots(Path(argv[1]), local_processes=True)
+    elif len(argv) == 2 and argv[0] == "--check-request-roots":
+        verify_persistent_roots(Path(argv[1]), requests=True)
     else:
         main()
+
+
+if __name__ == "__main__":
+    dispatch(sys.argv[1:])
