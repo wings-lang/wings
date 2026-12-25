@@ -18,7 +18,7 @@ macro_rules! serve_usage {
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
-            " [--rpc <handler,...>] [--virtual-time <0|1>]",
+            " [--rpc <handler,...>] [--virtual-time <0|1>] [--trace-out <path>] [--trace-capacity <1..=65536>]",
             " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--store-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
@@ -87,6 +87,8 @@ pub enum Command {
         host_io: Vec<String>,
         store_dir: Option<OsString>,
         virtual_time: bool,
+        trace_out: Option<OsString>,
+        trace_capacity: usize,
     },
 }
 
@@ -153,6 +155,8 @@ impl Startup {
             let mut host_io: Vec<String> = Vec::new();
             let mut store_dir = None;
             let mut virtual_time = None;
+            let mut trace_out = None;
+            let mut trace_capacity = None;
             for option in options.as_chunks::<2>().0 {
                 match option[0] {
                     b"--max-steps" if steps.is_none() => {
@@ -285,6 +289,16 @@ impl Startup {
                             _ => return Err("--virtual-time must be 0 or 1".into()),
                         });
                     }
+                    b"--trace-out" if is_serve && trace_out.is_none() && !option[1].is_empty() => {
+                        trace_out = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
+                    }
+                    b"--trace-capacity" if is_serve && trace_capacity.is_none() => {
+                        trace_capacity = Some(parse_bounded(
+                            option[1],
+                            1..=wings_runtime::MAX_TRACE_EVENTS,
+                            "--trace-capacity",
+                        )?);
+                    }
                     b"--native" | b"--port" if is_serve && host_io.len() < 16 => {
                         let spec = std::str::from_utf8(option[1])
                             .map_err(|_| "expected UTF-8 port configuration")?;
@@ -327,6 +341,9 @@ impl Startup {
                     return Err(
                         "--virtual-time requires stdio serving without --tcp or --http".into(),
                     );
+                }
+                if (trace_out.is_some() || trace_capacity.is_some()) && virtual_time != Some(true) {
+                    return Err("--trace-out and --trace-capacity require --virtual-time 1".into());
                 }
                 if http_local.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
                     return Err("--http-mode requires --http".into());
@@ -404,6 +421,8 @@ impl Startup {
                     host_io,
                     store_dir,
                     virtual_time: virtual_time.unwrap_or(false),
+                    trace_out,
+                    trace_capacity: trace_capacity.unwrap_or(0),
                 }
             } else {
                 Command::Run {
@@ -817,167 +836,5 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[test]
-    fn serve_capacity_flags_default_validate_and_bind_entry_instances_to_workers() {
-        let (_, _, account) = accounts();
-        let defaults = parse(
-            &account,
-            &[b"serve", b"--trusted", b"bundle", b"--http", b"127.0.0.1:0"],
-        )
-        .unwrap();
-        let Command::Serve {
-            actors,
-            messages,
-            requests,
-            entry_instances,
-            ..
-        } = defaults.command()
-        else {
-            panic!("expected serve")
-        };
-        assert_eq!(
-            (*actors, *messages, *requests, *entry_instances),
-            (
-                DEFAULT_ACTORS,
-                DEFAULT_ENTRY_MESSAGES,
-                DEFAULT_INGRESS_REQUESTS,
-                1
-            )
-        );
-        drop(defaults);
-
-        let explicit = parse(
-            &account,
-            &[
-                b"serve",
-                b"--trusted",
-                b"bundle",
-                b"--workers",
-                b"4",
-                b"--actors",
-                b"65536",
-                b"--messages",
-                b"256",
-                b"--requests",
-                b"16384",
-                b"--entry-instances",
-                b"4",
-                b"--tcp",
-                b"127.0.0.1:0",
-            ],
-        )
-        .unwrap();
-        assert!(matches!(
-            explicit.command(),
-            Command::Serve {
-                workers: 4,
-                actors: 65536,
-                messages: 256,
-                requests: 16384,
-                entry_instances: 4,
-                ..
-            }
-        ));
-        drop(explicit);
-
-        for (option, values) in [
-            (
-                b"--actors".as_slice(),
-                vec![b"0".as_slice(), b"2097153", b"-1", b"", b"\xff"],
-            ),
-            (
-                b"--messages".as_slice(),
-                vec![b"0".as_slice(), b"16385", b"-1", b"", b"\xff"],
-            ),
-            (b"--requests", vec![b"0".as_slice(), b"16385", b"-1", b""]),
-            (
-                b"--entry-instances",
-                vec![b"0".as_slice(), b"17", b"-1", b""],
-            ),
-        ] {
-            for value in values {
-                let before = account.used();
-                assert!(
-                    parse(
-                        &account,
-                        &[
-                            b"serve",
-                            b"--trusted",
-                            b"bundle",
-                            b"--workers",
-                            b"4",
-                            option,
-                            value
-                        ]
-                    )
-                    .is_err()
-                );
-                assert_eq!(account.used(), before);
-            }
-            assert!(parse(&account, &[b"run", b"--trusted", b"artifact", option, b"1"]).is_err());
-        }
-        for (option, value) in [
-            (b"--actors".as_slice(), b"1024".as_slice()),
-            (b"--messages".as_slice(), b"256".as_slice()),
-            (b"--requests", b"1024"),
-            (b"--entry-instances", b"1"),
-        ] {
-            assert!(
-                parse(
-                    &account,
-                    &[
-                        b"serve",
-                        b"--trusted",
-                        b"bundle",
-                        option,
-                        value,
-                        option,
-                        value
-                    ]
-                )
-                .is_err()
-            );
-        }
-
-        let before = account.used();
-        assert_eq!(
-            parse(
-                &account,
-                &[
-                    b"serve",
-                    b"--trusted",
-                    b"bundle",
-                    b"--workers",
-                    b"2",
-                    b"--entry-instances",
-                    b"3",
-                ]
-            )
-            .err()
-            .unwrap(),
-            "--entry-instances must not exceed --workers"
-        );
-        assert_eq!(
-            parse(
-                &account,
-                &[
-                    b"serve",
-                    b"--trusted",
-                    b"bundle",
-                    b"--workers",
-                    b"4",
-                    b"--actors",
-                    b"2",
-                    b"--entry-instances",
-                    b"3",
-                ]
-            )
-            .err()
-            .unwrap(),
-            "--entry-instances must not exceed --actors"
-        );
-        assert_eq!(account.used(), before);
     }
 }

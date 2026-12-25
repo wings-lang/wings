@@ -3,10 +3,25 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use wings_source::{SourceFile, SourceId};
 
-fn run_case(runtime: &Path, bundle: &Path, message: &str) -> Result<(), String> {
+use crate::test_replay;
+
+const DEFAULT_TRACE_CAPACITY: &str = "4096";
+
+fn run_case(
+    runtime: &Path,
+    bundle: &Path,
+    message: &str,
+    seed: Option<i64>,
+    trace_path: &Path,
+) -> Result<(), String> {
     let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
+    let trace_capacity = std::env::var("WINGS_TEST_TRACE_CAPACITY")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_TRACE_CAPACITY.to_owned());
     let mut child = Command::new(runtime)
         .args(["serve", "--trusted"])
         .arg(bundle)
@@ -19,13 +34,21 @@ fn run_case(runtime: &Path, bundle: &Path, message: &str) -> Result<(), String> 
             "5000000",
             "--virtual-time",
             "1",
+            "--trace-capacity",
+            &trace_capacity,
+            "--trace-out",
         ])
+        .arg(trace_path)
         .stdin(Stdio::piped())
         .stdout(output.try_clone().map_err(|error| error.to_string())?)
         .spawn()
         .map_err(|error| format!("launch wings-runtime: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(15);
-    let request = serde_json::json!({"message": message, "args": []});
+    let args = match seed {
+        Some(value) => serde_json::json!([value]),
+        None => serde_json::json!([]),
+    };
+    let request = serde_json::json!({"message": message, "args": args});
     let result = (|| {
         let mut stdin = child.stdin.take().ok_or("missing test input")?;
         writeln!(stdin, "{request}").map_err(|error| error.to_string())?;
@@ -52,12 +75,9 @@ fn run_case(runtime: &Path, bundle: &Path, message: &str) -> Result<(), String> 
         return Err(format!("runtime exited with {status}"));
     }
     output.rewind().map_err(|error| error.to_string())?;
-    let response: serde_json::Value =
+    let response: Value =
         serde_json::from_reader(output.take(512 << 10)).map_err(|error| error.to_string())?;
-    if let Some(detail) = response
-        .pointer("/reply/string")
-        .and_then(serde_json::Value::as_str)
-    {
+    if let Some(detail) = response.pointer("/reply/string").and_then(Value::as_str) {
         return if detail.is_empty() {
             Ok(())
         } else {
@@ -80,6 +100,7 @@ pub(super) fn run(
     filter: Option<&str>,
     mock_host: Option<&str>,
     reject_host: Option<&str>,
+    seed: i64,
 ) -> Result<ExitCode, String> {
     let inputs = wings_sema::project::Project::local_inputs(path, frozen)?;
     let mut total = 0;
@@ -141,22 +162,45 @@ pub(super) fn run(
                     frozen || mock_host.is_some() || reject_host.is_some(),
                 )?;
             }
+            let trace_path = root.path().join(format!("trace_{index}.json"));
+            let call_seed = case.takes_seed.then_some(seed);
             match run_case(
                 runtime.as_deref().ok_or("missing runtime")?,
                 &bundle,
                 &message,
+                call_seed,
+                &trace_path,
             ) {
                 Ok(()) => println!("ok: {} ({})", case.name.text, result.entry.display()),
                 Err(error) => {
                     failed += 1;
                     let location = file.position(case.name.span.start).unwrap_or_default();
                     eprintln!(
-                        "{}:{}:{}: test {:?} failed: {error}",
+                        "{}:{}:{}: test {:?} failed (seed={seed}): {error}",
                         result.entry.display(),
                         location.line + 1,
                         location.character + 1,
                         case.name.text
                     );
+                    if let Ok(trace) = test_replay::read_trace_file(&trace_path) {
+                        let record = test_replay::ReplayRecord {
+                            input: result.entry.clone(),
+                            case: case.name.text.clone(),
+                            seed,
+                            mock_host: mock_host.map(str::to_owned),
+                            reject_host: reject_host.map(str::to_owned),
+                            frozen,
+                            error: error.clone(),
+                            trace,
+                        };
+                        match test_replay::save_replay(&record) {
+                            Ok(saved) => {
+                                eprintln!("replay saved: {}", saved.display());
+                                eprintln!("re-run with: wings test --replay {}", saved.display());
+                            }
+                            Err(save_err) => eprintln!("warning: {save_err}"),
+                        }
+                    }
                 }
             }
         }
@@ -171,4 +215,90 @@ pub(super) fn run(
     } else {
         ExitCode::FAILURE
     })
+}
+
+pub(super) fn replay(replay_path: &Path) -> Result<ExitCode, String> {
+    let record = test_replay::load_replay(replay_path)?;
+    test_replay::check_trace_complete("expected", &record.trace)?;
+    let (mut result, cases) = wings_sema::module::analyze_tests(
+        &record.input,
+        record.frozen,
+        record.mock_host.as_deref(),
+        record.reject_host.as_deref(),
+    )?;
+    let Some(mut analysis) = result.analysis.take().filter(|_| !result.has_errors()) else {
+        return Err(wings_compiler::render_module_diagnostics(&result));
+    };
+    let Some((index, case)) = cases
+        .iter()
+        .enumerate()
+        .find(|(_, c)| c.name.text == record.case)
+    else {
+        return Err(format!(
+            "replay case {:?} not found in {}",
+            record.case,
+            record.input.display()
+        ));
+    };
+    let runtime = crate::matching_runtime()?;
+    let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let target = case.target();
+    let message = if case.scenario.is_some() {
+        "run".to_owned()
+    } else {
+        format!("case_{index}")
+    };
+    let bundle = root.path().join(target);
+    analysis.target = Some(wings_sema::project::Target::App(target.into()));
+    analysis.rpc = Some(if case.scenario.is_some() {
+        vec!["run".into()]
+    } else {
+        cases
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.scenario.is_none())
+            .map(|(id, _)| format!("case_{id}"))
+            .collect()
+    });
+    crate::cache::build(
+        &result,
+        &analysis,
+        "build-app",
+        &bundle,
+        None,
+        None,
+        record.frozen || record.mock_host.is_some() || record.reject_host.is_some(),
+    )?;
+    let trace_path = root.path().join("replay_trace.json");
+    let call_seed = case.takes_seed.then_some(record.seed);
+    let outcome = run_case(&runtime, &bundle, &message, call_seed, &trace_path);
+    let actual_trace = test_replay::read_trace_file(&trace_path)?;
+    test_replay::check_trace_complete("replay", &actual_trace)?;
+    match outcome {
+        Ok(()) => {
+            println!(
+                "ok (fixed): {} (seed={}, replay={})",
+                record.case,
+                record.seed,
+                replay_path.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(actual_error) => {
+            if let Err(trace_err) = test_replay::verify_trace_replay(&record.trace, &actual_trace) {
+                return Err(format!(
+                    "replay diverged for {:?} (seed={}): {trace_err}\nactual failure: {actual_error}",
+                    record.case, record.seed
+                ));
+            }
+            eprintln!(
+                "replay reproduced {:?} (seed={}): {actual_error}",
+                record.case, record.seed
+            );
+            if !record.error.is_empty() && record.error != actual_error {
+                eprintln!("note: recorded failure was: {}", record.error);
+            }
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }

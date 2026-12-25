@@ -103,6 +103,8 @@ fn start(
             host_io,
             store_dir,
             virtual_time,
+            trace_out,
+            trace_capacity,
         } => {
             serve(
                 &account,
@@ -124,6 +126,8 @@ fn start(
                 host_io,
                 store_dir.as_deref().map(Path::new),
                 *virtual_time,
+                trace_out.as_deref().map(Path::new),
+                *trace_capacity,
                 extensions,
                 drivers,
             )?;
@@ -153,6 +157,8 @@ fn serve(
     host_io: &[String],
     store_dir: Option<&Path>,
     virtual_time: bool,
+    trace_out: Option<&Path>,
+    trace_capacity: usize,
     extensions: &Extensions,
     drivers: crate::Drivers,
 ) -> Result<(), String> {
@@ -209,6 +215,13 @@ fn serve(
             }
         }
     };
+    let effective_trace_capacity = if trace_capacity > 0 {
+        trace_capacity
+    } else if trace_out.is_some() {
+        4096
+    } else {
+        0
+    };
     let config = SchedulerConfig {
         workers,
         max_spin,
@@ -217,6 +230,7 @@ fn serve(
         inbound_max_sockets,
         io_workers,
         virtual_time,
+        trace_capacity: effective_trace_capacity,
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
@@ -337,7 +351,7 @@ fn serve(
             Some(records) => handle.spawn_with_heap(entry_module, actor_limits, records)?,
             None => handle.spawn(entry_module, actor_limits)?,
         };
-        return cli_serve::serve_stdio(
+        let result = cli_serve::serve_stdio(
             cli_account,
             entry_module,
             pid,
@@ -345,6 +359,14 @@ fn serve(
             &handle,
             max_steps,
         );
+        if let Some(path) = trace_out
+            && let Some(trace) = handle.trace_snapshot()
+        {
+            let json = serde_json::to_vec(&trace).map_err(|e| format!("serialize trace: {e}"))?;
+            std::fs::write(path, json)
+                .map_err(|e| format!("write trace {}: {e}", path.display()))?;
+        }
+        return result;
     };
     let run = |supervisor: &mut SchedulerSupervisor,
                local: Option<&mut wings_runtime::LocalWorker>| {

@@ -1,0 +1,256 @@
+import "./request_group" {
+  GroupLimits, GroupPhase, RequestGroup, SubmitResult, NextSlot, GroupEvent,
+  group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group
+}
+
+pub enum GroupAction {
+  Submit(int),
+  Dispatch,
+  ReplyOk(int),
+  ReplyFail(int),
+  Cancel,
+  Expire(int),
+  StaleReply(int, bool),
+}
+
+pub struct RngState {
+  seed: int,
+}
+
+pub struct NextInt {
+  rng: RngState,
+  value: int,
+}
+
+pub fn rng_new(seed: int) -> RngState {
+  let normalized = if seed == 0 { 1 } else { seed }
+  RngState { seed: normalized }
+}
+
+pub fn rng_next(rng: RngState) -> NextInt {
+  let stepped = (rng.seed * 1103515245 + 12345) & 2147483647
+  let mixed = (stepped >> 8) ^ (stepped & 65535)
+  NextInt { rng: RngState { seed: stepped }, value: mixed }
+}
+
+pub fn rng_bound(rng: RngState, upper: int) -> NextInt {
+  let next = rng_next(rng)
+  let v = if upper <= 1 { 0 } else { next.value % upper }
+  NextInt { rng: next.rng, value: v }
+}
+
+pub fn reverse_actions(actions: [GroupAction]) -> [GroupAction] {
+  var out: [GroupAction] = []
+  for item in actions {
+    out = [item, ..out]
+  }
+  out
+}
+
+pub fn actions_len(actions: [GroupAction]) -> int {
+  var count = 0
+  for _ in actions {
+    count += 1
+  }
+  count
+}
+
+pub fn gen_request_group_actions(seed: int, steps: int) -> [GroupAction] {
+  var rng = rng_new(seed)
+  var actions: [GroupAction] = []
+  var gen_hint = 1
+  for _ in 0..steps {
+    let pick = rng_bound(rng, 7)
+    rng = pick.rng
+    let action = match pick.value {
+      0 => {
+        let c = rng_bound(rng, 6)
+        rng = c.rng
+        gen_hint += 1
+        GroupAction::Submit(c.value)
+      }
+      1 => GroupAction::Dispatch,
+      2 => GroupAction::ReplyOk(gen_hint),
+      3 => GroupAction::ReplyFail(gen_hint),
+      4 => GroupAction::Cancel,
+      5 => GroupAction::Expire(gen_hint),
+      _ => {
+        let ok_pick = rng_bound(rng, 2)
+        rng = ok_pick.rng
+        GroupAction::StaleReply(0, ok_pick.value == 0)
+      }
+    }
+    actions = [action, ..actions]
+  }
+  reverse_actions(actions)
+}
+
+pub fn check_group_invariants(group: RequestGroup) -> str {
+  if group.inflight < 0 {
+    return "invariant:negative_inflight"
+  }
+  if group.inflight > group.limits.max_concurrency {
+    return "invariant:inflight_exceeds_max_concurrency"
+  }
+  if group.dispatched > group.total {
+    return "invariant:dispatched_exceeds_total"
+  }
+  if group.succeeded + group.failed > group.dispatched {
+    return "invariant:completed_exceeds_dispatched"
+  }
+  ""
+}
+
+pub fn run_group_sequence(actions: [GroupAction], allow_stale_bug: bool) -> str {
+  var group = new_group(group_limits(2, 4, 500ms))
+  var current_gid = 0
+  for action in actions {
+    match action {
+      GroupAction::Submit(count) => {
+        match begin_all(group, count) {
+          SubmitResult::Admitted(next) => {
+            if next.group_id <= current_gid {
+              return "invariant:group_id_not_monotonic"
+            }
+            current_gid = next.group_id
+            group = next
+          }
+          _ => {}
+        }
+      }
+      GroupAction::Dispatch => {
+        match next_slot(group) {
+          NextSlot::Ready(next, _) => { group = next }
+          NextSlot::Empty => {}
+        }
+      }
+      GroupAction::ReplyOk(_) => {
+        let ev = on_reply(group, group.group_id, true)
+        group = match ev {
+          GroupEvent::Pending(g) => g,
+          GroupEvent::Completed(g) => g,
+          GroupEvent::Failed(g) => g,
+          GroupEvent::Cancelled(g) => g,
+          GroupEvent::Stale(g) => g,
+        }
+      }
+      GroupAction::ReplyFail(_) => {
+        let ev = on_reply(group, group.group_id, false)
+        group = match ev {
+          GroupEvent::Pending(g) => g,
+          GroupEvent::Completed(g) => g,
+          GroupEvent::Failed(g) => g,
+          GroupEvent::Cancelled(g) => g,
+          GroupEvent::Stale(g) => g,
+        }
+      }
+      GroupAction::Cancel => {
+        let ev = cancel_group(group)
+        group = match ev {
+          GroupEvent::Cancelled(g) => g,
+          GroupEvent::Stale(g) => g,
+          GroupEvent::Pending(g) => g,
+          GroupEvent::Completed(g) => g,
+          GroupEvent::Failed(g) => g,
+        }
+      }
+      GroupAction::Expire(_) => {
+        let ev = expire_group(group, group.group_id)
+        group = match ev {
+          GroupEvent::Failed(g) => g,
+          GroupEvent::Stale(g) => g,
+          GroupEvent::Pending(g) => g,
+          GroupEvent::Completed(g) => g,
+          GroupEvent::Cancelled(g) => g,
+        }
+      }
+      GroupAction::StaleReply(stale_gid, ok) => {
+        let before_succeeded = group.succeeded
+        let before_failed = group.failed
+        let before_inflight = group.inflight
+        let gid_to_use = if allow_stale_bug && is_running(group) && group.inflight > 0 {
+          group.group_id
+        } else {
+          stale_gid
+        }
+        let ev = on_reply(group, gid_to_use, ok)
+        let next = match ev {
+          GroupEvent::Pending(g) => g,
+          GroupEvent::Completed(g) => g,
+          GroupEvent::Failed(g) => g,
+          GroupEvent::Cancelled(g) => g,
+          GroupEvent::Stale(g) => g,
+        }
+        if stale_gid != group.group_id {
+          if next.succeeded != before_succeeded || next.failed != before_failed || next.inflight != before_inflight {
+            return "invariant:stale_group_id_accepted"
+          }
+        }
+        group = next
+      }
+    }
+    let err = check_group_invariants(group)
+    if err != "" {
+      return err
+    }
+  }
+  ""
+}
+
+pub fn remove_action_at(actions: [GroupAction], skip: int) -> [GroupAction] {
+  var out: [GroupAction] = []
+  var idx = 0
+  for item in actions {
+    if idx != skip {
+      out = [item, ..out]
+    }
+    idx += 1
+  }
+  reverse_actions(out)
+}
+
+pub fn shrink_group_sequence(actions: [GroupAction], target_err: str, allow_stale_bug: bool, max_replays: int) -> [GroupAction] {
+  var current = actions
+  var replays = 0
+  var changed = true
+  while changed && replays < max_replays {
+    changed = false
+    var idx = 0
+    while idx < actions_len(current) && replays < max_replays {
+      let candidate = remove_action_at(current, idx)
+      replays += 1
+      if run_group_sequence(candidate, allow_stale_bug) == target_err {
+        current = candidate
+        changed = true
+      } else {
+        idx += 1
+      }
+    }
+  }
+  current
+}
+
+pub fn format_action(action: GroupAction) -> str {
+  match action {
+    GroupAction::Submit(n) => f"Submit({n})",
+    GroupAction::Dispatch => "Dispatch",
+    GroupAction::ReplyOk(g) => f"ReplyOk({g})",
+    GroupAction::ReplyFail(g) => f"ReplyFail({g})",
+    GroupAction::Cancel => "Cancel",
+    GroupAction::Expire(g) => f"Expire({g})",
+    GroupAction::StaleReply(g, ok) => f"StaleReply({g},{ok})",
+  }
+}
+
+pub fn format_actions(actions: [GroupAction]) -> str {
+  var out = "["
+  var first = true
+  for a in actions {
+    if !first {
+      out = f"{out}, "
+    }
+    out = f"{out}{format_action(a)}"
+    first = false
+  }
+  f"{out}]"
+}

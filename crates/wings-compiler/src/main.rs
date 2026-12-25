@@ -3,6 +3,7 @@ mod explain;
 mod fetch;
 mod format;
 mod package;
+mod test_replay;
 mod test_runner;
 
 use std::env;
@@ -17,7 +18,7 @@ const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
        wings check [input] [--frozen] [--deny-warnings] [--capabilities]
        wings explain <code>
-       wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>]
+       wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>] [--seed <n>] [--replay <file>]
        wings fmt [input] [--check]
        wings api [input]
        wings run [input] [--frozen] [-- <serve-options>...]
@@ -159,6 +160,8 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             let mut filter = None;
             let mut mock_host = None;
             let mut reject_host = None;
+            let mut seed = None;
+            let mut replay = None;
             let mut arguments = args.iter();
             while let Some(argument) = arguments.next() {
                 match argument.to_str() {
@@ -190,9 +193,39 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                                 .ok_or(USAGE)?,
                         );
                     }
+                    Some("--seed") if seed.is_none() => {
+                        seed = Some(
+                            arguments
+                                .next()
+                                .and_then(|value| value.to_str())
+                                .and_then(|value| value.parse::<i64>().ok())
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    Some("--replay") if replay.is_none() => {
+                        replay = Some(
+                            arguments
+                                .next()
+                                .filter(|value| !value.is_empty())
+                                .map(Path::new)
+                                .ok_or(USAGE)?,
+                        );
+                    }
                     _ if path.is_none() => path = Some(input(std::slice::from_ref(argument))?),
                     _ => return Err(USAGE.into()),
                 }
+            }
+            if let Some(replay_path) = replay {
+                if path.is_some()
+                    || frozen
+                    || filter.is_some()
+                    || mock_host.is_some()
+                    || reject_host.is_some()
+                    || seed.is_some()
+                {
+                    return Err(USAGE.into());
+                }
+                return test_runner::replay(replay_path);
             }
             return test_runner::run(
                 path.unwrap_or(Path::new(".")),
@@ -200,6 +233,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 filter,
                 mock_host,
                 reject_host,
+                seed.unwrap_or(1),
             );
         }
         "fmt" => {

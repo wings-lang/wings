@@ -1,0 +1,79 @@
+import "./standard/pbt" {
+  GroupAction, gen_request_group_actions, run_group_sequence, shrink_group_sequence, format_actions
+}
+
+actor ScriptedWorker {
+  state pending: ReplyTo<bytes>? = null
+
+  pub on request(name: str, payload: bytes) -> bytes {
+    if name != "io.test" { fail("unsupported") }
+    let handle = defer_reply()
+    pending = handle
+    let delay = if payload.len() > 0 { payload.at(0) } else { 1 }
+    self.send_after(duration::from_ms(delay), finish(payload))
+    handle
+  }
+
+  on finish(payload: bytes) {
+    let handle = pending else { return }
+    pending = null
+    let _ = handle.reply(payload)
+  }
+}
+
+actor SeededScenario {
+  state done: ReplyTo<str>? = null
+  state seed_val = 0
+  state host_ok = false
+
+  pub on run(seed: int) -> str {
+    let handle = defer_reply()
+    done = handle
+    seed_val = seed
+    let delay = (seed % 5) + 1
+    let payload = bytes::fill(1, delay)
+    let _ = hostcall_async("io.test", payload, 100ms, then: on_host)
+    handle
+  }
+
+  on reply on_host(_id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(_) => { host_ok = true }
+      _ => { host_ok = false }
+    }
+    let handle = done else { return }
+    done = null
+    if !host_ok {
+      let _ = handle.reply("hostcall_failed")
+      return
+    }
+    let actions = gen_request_group_actions(seed_val, 32)
+    let err = run_group_sequence(actions, false)
+    if err != "" {
+      let shrunk = shrink_group_sequence(actions, err, false, 128)
+      let _ = handle.reply(f"{err} shrunk={format_actions(shrunk)}")
+      return
+    }
+    let _ = handle.reply("")
+  }
+}
+
+test "request group property test respects invariants" {
+  let actions = gen_request_group_actions(test_seed(), 40)
+  let err = run_group_sequence(actions, false)
+  assert_eq(err, "")
+}
+
+test "pinned stale group_id regression passes" {
+  let pinned = [
+    GroupAction::Submit(2),
+    GroupAction::Dispatch,
+    GroupAction::StaleReply(0, true),
+    GroupAction::ReplyOk(1)
+  ]
+  assert_eq(run_group_sequence(pinned, false), "")
+}
+
+test "seeded scenario with virtual time and host double" {
+  run_actor(SeededScenario)
+}

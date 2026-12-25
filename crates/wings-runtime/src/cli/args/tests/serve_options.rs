@@ -62,4 +62,193 @@ fn virtual_time_flag_requires_stdio_and_parses_boolean() {
         )
         .is_err()
     );
+    let traced = parse(
+        &account,
+        &[
+            base,
+            &[
+                b"--virtual-time",
+                b"1",
+                b"--trace-out",
+                b"trace.json",
+                b"--trace-capacity",
+                b"128",
+            ],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        traced.command(),
+        Command::Serve {
+            virtual_time: true,
+            trace_out: Some(_),
+            trace_capacity: 128,
+            ..
+        }
+    ));
+    assert!(parse(&account, &[base, &[b"--trace-out", b"trace.json"]].concat()).is_err());
+    assert!(parse(&account, &[base, &[b"--trace-capacity", b"128"]].concat()).is_err());
+}
+
+#[test]
+fn serve_capacity_flags_default_validate_and_bind_entry_instances_to_workers() {
+    let (_, _, account) = accounts();
+    let defaults = parse(
+        &account,
+        &[b"serve", b"--trusted", b"bundle", b"--http", b"127.0.0.1:0"],
+    )
+    .unwrap();
+    let Command::Serve {
+        actors,
+        messages,
+        requests,
+        entry_instances,
+        ..
+    } = defaults.command()
+    else {
+        panic!("expected serve")
+    };
+    assert_eq!(
+        (*actors, *messages, *requests, *entry_instances),
+        (
+            DEFAULT_ACTORS,
+            DEFAULT_ENTRY_MESSAGES,
+            DEFAULT_INGRESS_REQUESTS,
+            1
+        )
+    );
+    drop(defaults);
+
+    let explicit = parse(
+        &account,
+        &[
+            b"serve",
+            b"--trusted",
+            b"bundle",
+            b"--workers",
+            b"4",
+            b"--actors",
+            b"65536",
+            b"--messages",
+            b"256",
+            b"--requests",
+            b"16384",
+            b"--entry-instances",
+            b"4",
+            b"--tcp",
+            b"127.0.0.1:0",
+        ],
+    )
+    .unwrap();
+    assert!(matches!(
+        explicit.command(),
+        Command::Serve {
+            workers: 4,
+            actors: 65536,
+            messages: 256,
+            requests: 16384,
+            entry_instances: 4,
+            ..
+        }
+    ));
+    drop(explicit);
+
+    for (option, values) in [
+        (
+            b"--actors".as_slice(),
+            vec![b"0".as_slice(), b"2097153", b"-1", b"", b"\xff"],
+        ),
+        (
+            b"--messages".as_slice(),
+            vec![b"0".as_slice(), b"16385", b"-1", b"", b"\xff"],
+        ),
+        (b"--requests", vec![b"0".as_slice(), b"16385", b"-1", b""]),
+        (
+            b"--entry-instances",
+            vec![b"0".as_slice(), b"17", b"-1", b""],
+        ),
+    ] {
+        for value in values {
+            let before = account.used();
+            assert!(
+                parse(
+                    &account,
+                    &[
+                        b"serve",
+                        b"--trusted",
+                        b"bundle",
+                        b"--workers",
+                        b"4",
+                        option,
+                        value
+                    ]
+                )
+                .is_err()
+            );
+            assert_eq!(account.used(), before);
+        }
+        assert!(parse(&account, &[b"run", b"--trusted", b"artifact", option, b"1"]).is_err());
+    }
+    for (option, value) in [
+        (b"--actors".as_slice(), b"1024".as_slice()),
+        (b"--messages".as_slice(), b"256".as_slice()),
+        (b"--requests", b"1024"),
+        (b"--entry-instances", b"1"),
+    ] {
+        assert!(
+            parse(
+                &account,
+                &[
+                    b"serve",
+                    b"--trusted",
+                    b"bundle",
+                    option,
+                    value,
+                    option,
+                    value
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    let before = account.used();
+    assert_eq!(
+        parse(
+            &account,
+            &[
+                b"serve",
+                b"--trusted",
+                b"bundle",
+                b"--workers",
+                b"2",
+                b"--entry-instances",
+                b"3",
+            ]
+        )
+        .err()
+        .unwrap(),
+        "--entry-instances must not exceed --workers"
+    );
+    assert_eq!(
+        parse(
+            &account,
+            &[
+                b"serve",
+                b"--trusted",
+                b"bundle",
+                b"--workers",
+                b"4",
+                b"--actors",
+                b"2",
+                b"--entry-instances",
+                b"3",
+            ]
+        )
+        .err()
+        .unwrap(),
+        "--entry-instances must not exceed --actors"
+    );
+    assert_eq!(account.used(), before);
 }
