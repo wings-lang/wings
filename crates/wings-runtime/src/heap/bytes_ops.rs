@@ -5,6 +5,8 @@ impl RecordHeap {
         if length == 0 {
             return None;
         }
+        #[cfg(feature = "transfer-probe")]
+        super::spare_probe::record_take_attempt(length);
         let wanted_bytes = length as u64;
         let spares = self.spare_buffers.as_deref_mut()?;
         let pos = spares.iter().position(|buf| {
@@ -12,6 +14,8 @@ impl RecordHeap {
         })?;
         let mut buf = spares.remove(pos);
         buf.clear_if_owned();
+        #[cfg(feature = "transfer-probe")]
+        super::spare_probe::record_take_hit(length);
         Some(buf.into_byte_buffer(self.identity, &self.account))
     }
 

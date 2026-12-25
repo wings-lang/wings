@@ -32,6 +32,8 @@ mod mailbox;
 mod monitors;
 mod queue_gauge;
 mod ready;
+#[cfg(feature = "transfer-probe")]
+mod retention_probe;
 mod run;
 mod shared;
 mod slices;
@@ -61,6 +63,8 @@ pub use locks::{
 };
 use mailbox::*;
 use monitors::{MonitorArena, MonitorEntry, clear_monitors};
+#[cfg(feature = "transfer-probe")]
+pub use retention_probe::SchedulerHeapRetentionSnapshot;
 pub use run::LocalWorker;
 pub use slices::{SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics};
 pub use supervisor::{

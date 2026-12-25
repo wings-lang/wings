@@ -4,10 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use wings_abi::{
-    DEFAULT_MAX_STEPS, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, STATUS_STACK_EXHAUSTED,
-    ScalarOutput, ValueType,
-};
+use wings_abi::{DEFAULT_MAX_STEPS, ScalarOutput, ValueType};
+#[cfg(test)]
+use wings_abi::{STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, STATUS_STACK_EXHAUSTED};
 use wings_artifact::Manifest;
 
 mod allocator;
@@ -78,8 +77,9 @@ pub use execution::{
 };
 #[cfg(feature = "transfer-probe")]
 pub use heap::{
-    HeapSlotProbeStats, MapProbeStats, OverflowProbeStats, heap_slot_probe_stats, map_probe_stats,
-    overflow_probe_stats, slot_probe_layout_label,
+    HeapSlotProbeStats, MapProbeStats, OverflowProbeStats, SPARE_BUFFER_BUCKET_LABELS,
+    SPARE_BUFFER_BUCKETS, SpareBufferProbeStats, heap_slot_probe_stats, map_probe_stats,
+    overflow_probe_stats, slot_probe_layout_label, spare_buffer_probe_stats,
 };
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
@@ -110,6 +110,8 @@ pub use request_trace::{
     RequestTraceSnapshot,
 };
 pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
+#[cfg(feature = "transfer-probe")]
+pub use scheduler::SchedulerHeapRetentionSnapshot;
 pub use scheduler::{
     ActorSpawnPolicy, DeterministicTrace, MAX_TRACE_EVENTS, Scheduler, SchedulerChildId,
     SchedulerConfig, SchedulerContentionMetrics, SchedulerContentionStatistics,

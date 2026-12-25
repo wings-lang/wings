@@ -254,6 +254,16 @@ pub(super) enum ShadowRootError {
 }
 
 impl AotHeap {
+    #[cfg(feature = "transfer-probe")]
+    pub(crate) fn overflow_snapshot(&self) -> crate::OverflowSnapshot {
+        self.heap.overflow_snapshot()
+    }
+
+    #[cfg(feature = "transfer-probe")]
+    pub(crate) fn spare_buffer_count(&self) -> usize {
+        self.heap.spare_buffer_count()
+    }
+
     pub(crate) fn park(&mut self) -> Option<Box<crate::heap::DormantHeap>> {
         if self.incoming_mask != 0 || self.cold.is_some() || self.committed == 0 {
             return None;

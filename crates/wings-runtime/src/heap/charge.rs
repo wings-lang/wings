@@ -54,4 +54,9 @@ impl RecordHeap {
     pub fn overflow_snapshot(&self) -> OverflowSnapshot {
         self.overflow.snapshot(&self.slots, self.schemas.as_slice())
     }
+
+    #[cfg(feature = "transfer-probe")]
+    pub(crate) fn spare_buffer_count(&self) -> usize {
+        self.spare_buffers.as_deref().map_or(0, Vec::len)
+    }
 }

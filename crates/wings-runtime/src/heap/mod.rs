@@ -28,6 +28,10 @@ pub(crate) use storage::try_box;
 pub use {
     map_probe::{MapProbeStats, map_probe_stats},
     slot_probe::{HeapSlotProbeStats, heap_slot_probe_stats, slot_probe_layout_label},
+    spare_probe::{
+        SPARE_BUFFER_BUCKET_LABELS, SPARE_BUFFER_BUCKETS, SpareBufferProbeStats,
+        spare_buffer_probe_stats,
+    },
     storage::{OverflowProbeStats, overflow_probe_stats},
 };
 #[cfg(test)]
@@ -45,6 +49,8 @@ mod overflow_probe_tests;
 pub(crate) mod slot_probe;
 #[cfg(all(test, feature = "transfer-probe"))]
 mod slot_probe_tests;
+#[cfg(feature = "transfer-probe")]
+pub(crate) mod spare_probe;
 mod string_in_place;
 #[cfg(test)]
 mod tests;

@@ -207,6 +207,8 @@ impl RecordHeap {
         if let Some(spares) = self.spare_buffers.as_deref_mut() {
             let mut spare_bytes = 0u64;
             for spare in spares.drain(..) {
+                #[cfg(feature = "transfer-probe")]
+                super::spare_probe::record_drain(spare.charged_bytes as usize);
                 spare_bytes += u64::from(spare.charged_bytes);
             }
             self.account.refund_bytes(spare_bytes);
