@@ -27,7 +27,7 @@ target/release/wings build-exe examples/session-service.wings --listen http -o t
 
 程序默认从标准输入读取 JSON Lines。构建时指定 `--listen http` 或 `--listen tcp`，启动时才可传入相应的[监听参数](serve.md)。未编入的监听模式不能在启动时开启。程序只运行内嵌的应用，不接受 `serve`、`--trusted` 或外部应用包路径。通用的 `wings-runtime serve` 仍支持两种监听模式。
 
-链接器按应用和依赖中保留的 Actor 的实际调用选择出站 TCP（`io.tcp`）、入站 TCP（`io.tcp.listen`）、日志、时钟和进程端口。不可达 Actor 不会引入驱动。`--listen` 监听不需要也不授予 `io.tcp` 或 `io.tcp.listen`。链接不等于授权，启动时仍需显式授权，例如 `--host-io io.tcp,clock.now_ms --journal-dir DIR`。自定义静态库须实现配套的 `wings_start_linked` 和所选的 `wings_link_*` 入口。
+链接器按应用和依赖中保留的 Actor 的实际调用选择出站 TCP（`io.tcp`）、入站 TCP（`io.tcp.listen`）、本地存储（`io.store`）、时钟和进程端口。不可达 Actor 不会引入驱动。`--listen` 监听不需要也不授予 `io.tcp` 或 `io.tcp.listen`。链接不等于授权，启动时仍需显式授权，例如 `--host-io io.tcp,clock.now_ms --store-dir DIR`。自定义静态库须实现配套的 `wings_start_linked` 和所选的 `wings_link_*` 入口。
 
 部署时只需可执行文件。程序在内存中装载内嵌的应用包，不解包到磁盘，不依赖 LLVM 或独立运行时。构建目标为宿主平台（macOS AArch64 或使用 glibc 的 Linux x86-64），运行仍需兼容的系统库。不同平台需分别构建。
 

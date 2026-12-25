@@ -128,17 +128,16 @@ An accepted write may still be queued. The driver drains it on readiness even wi
 
 `examples/http-sse-server.wings` shards subscribers by listener, keeps bounded per-connection (`32 KiB`) and per-shard (`256 KiB`) pending buffers with up to eight concurrent writes per shard, pauses only connections that hit status `2`, and disconnects slow consumers that exceed those bounds so healthy subscribers are never blocked. `examples/ws-echo-server.wings` closes timed-out or failed handshakes via callback context, subscribes after the upgrade, and reassembles masked text frames up to 4 KiB across TCP chunks. Its fixed handshake response is for the [local probes](../benchmarks/profiling.md), not a complete WebSocket implementation.
 
-## Local journal: `io.journal`
+## Local atomic store: `io.store`
 
-`serve --journal-dir DIR` enables this asynchronous capability for actors that require it. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.tcp` alone do not grant storage access. Rust hosts can register `JournalCapability::open(path)` and grant `io.journal` separately.
+`serve --store-dir DIR` enables this asynchronous capability for actors that require it. Use an existing, private local directory per trusted application. A second server cannot lock the same directory. `--trusted` and `--host-io io.tcp` alone do not grant storage access. Rust hosts can register `StoreCapability::open(path)` and grant `io.store` separately.
 
-Send JSON bytes with `hostcall_async`. Actors select a stream number (`1..=65535`), never a filesystem path.
+Send JSON bytes with `hostcall_async`. Actors select a key number (`1..=65535`), never a filesystem path.
 
-- Read `{"stream":1}`. A new stream returns `{"revision":0,"snapshot":null,"events":[]}`.
-- Append `{"stream":1,"expected":0,"event":{"delta":2}}`. The revision must match. A successful append increments it by one and replies with the bytes `ok`.
-- Compact and append `{"stream":1,"expected":1,"snapshot":{"total":2},"event":{"delta":3}}`. The snapshot describes revision 1. It replaces the previous snapshot and event list; the new event is the first one to replay. The application defines both formats and applies the events in order.
+- Read `{"key":1}`. A missing key returns `{"revision":0,"value":null}`.
+- Conditional replace `{"key":1,"expected":0,"value":{"total":2}}`. `expected` must match the stored revision and `value` must be non-null. A successful write increments the revision by one and replies with the bytes `ok`.
 
-Each record holds at most 32 events and 64 KiB of JSON including its envelope. An event must be non-null. The driver serializes updates, syncs a checksummed temporary file, renames it over the stream file and syncs the directory. A revision conflict, invalid file or exceeded limit fails the call. A lost acknowledgment or timeout does not establish whether the write committed. Reload before continuing. Do not delete stream files: a missing file means a new stream. This is local application storage, not a backup or an atomic transaction with an HTTP service.
+Each stored record holds at most 64 KiB of JSON including its envelope. Higher-level event journals, snapshots, or compaction policies belong in user-space libraries on top of `io.store`. The driver serializes updates per directory, syncs a checksummed temporary file, renames it over the record file, and syncs the directory. A revision conflict, invalid file, or exceeded limit fails the call. A lost acknowledgment or timeout does not establish whether the write committed; reload before continuing. Do not delete record files manually: a missing file means revision 0. Cancelling an in-flight `hostcall_async` request signals its per-request cancellation token so queued jobs skip execution and cooperative capabilities exit early.
 
 The [AI agent sessions](../examples/agent.md) example uses both capabilities.
 

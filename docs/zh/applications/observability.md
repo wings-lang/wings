@@ -13,7 +13,7 @@ curl -fsS http://127.0.0.1:8080/faults
 
 `wings-runtime serve --http` 提供 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics` 与 `GET /faults`。`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
 
-`queued_messages` 以 O(1) 读取按线程分片的计数器之和。邮箱在推入、弹出、放回和退役时更新计数。快照逐个读取分片，`drain()` 则直接扫描邮箱确认排空。
+`queued_messages` 以 O(1) 读取按线程分片的计数器之和。邮箱在推入、弹出、放回和退役时更新计数。快照逐个读取分片，`drain()` 则直接核对邮箱、活跃 Actor、定时器、在途请求、在途宿主 I/O（`remaining_host_io`）、延迟回复（`remaining_deferred_replies`）与监控通知以确认排空。
 
 `rejected_messages` 统计调度器因排空、请求表已满或资源准入失败而拒绝的外部投递。参数错误和未命中路由不计入。HTTP 503 还可能表示 Actor 暂不可用，排查过载时应同时核对两项计数。
 

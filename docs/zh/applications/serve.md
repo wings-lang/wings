@@ -61,7 +61,7 @@ wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000 --rpc b
 
 ## 本地存储
 
-使用 `--journal-dir DIR` 向所有 Actor 授予[本地日志访问权限](hostcall.md)。应用需显式加载快照并回放事件，参见 [AI Agent 会话](../examples/agent.md)。仅靠入口监督不会恢复业务数据。
+使用 `--store-dir DIR` 向所有 Actor 授予[本地原子存储访问权限](hostcall.md)。应用需显式加载并恢复持久化状态，参见 [AI Agent 会话](../examples/agent.md)。仅靠入口监督不会恢复业务数据。
 
 ## 长连接
 
