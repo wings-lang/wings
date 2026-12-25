@@ -1134,7 +1134,7 @@ def verify_executable(compiler, parent):
     aot.command([binary, "--trusted", parent], expected=2)
     aot.command([binary, "--workers", "0"], expected=2)
     for arguments in [["--tcp", "127.0.0.1:0"], ["--http", "127.0.0.1:0"],
-                      ["--host-io", "io.tcp"], ["--journal-dir", parent]]:
+                      ["--host-io", "io.tcp"], ["--store-dir", parent]]:
         error = aot.command([binary, *arguments], expected=1)
         if "not linked" not in error.stderr:
             raise ValueError(f"unexpected driver error: {error.stderr}")
@@ -1144,30 +1144,30 @@ def verify_executable(compiler, parent):
     if list(deployed.iterdir()) != [binary]:
         raise ValueError("standalone executable left files next to the binary")
 
-    journal_project = parent / "journal-trim"
-    aot.command([compiler, "init", journal_project])
-    manifest_path = journal_project / "wings.json"
+    store_project = parent / "store-trim"
+    aot.command([compiler, "init", store_project])
+    manifest_path = store_project / "wings.json"
     manifest = json.loads(manifest_path.read_text())
     manifest.pop("rpc", None)
     manifest_path.write_text(json.dumps(manifest))
-    (journal_project / "src/main.wings").write_text('''actor Unused {
+    (store_project / "src/main.wings").write_text('''actor Unused {
   state pending: req? = null
-  on start { pending = hostcall_async("io.journal", b"", 1s, then: done) }
+  on start { pending = hostcall_async("io.store", b"", 1s, then: done) }
   on reply done(id: req, res: Reply<bytes>) {}
 }
 actor Main {
   pub on ping -> int => 1
 }
 ''')
-    journal_binary = parent / "journal-trim-exe"
-    explained = aot.command([compiler, "build-exe", "--explain", journal_project, "-o", journal_binary])
+    store_binary = parent / "store-trim-exe"
+    explained = aot.command([compiler, "build-exe", "--explain", store_project, "-o", store_binary])
     for expected in ("entry: Main", "actor Unused", "reason: not reachable",
-                     "capabilities: async io.journal", "linked drivers: none"):
+                     "capabilities: async io.store", "linked drivers: none"):
         if expected not in explained.stdout:
             raise ValueError(f"missing build explanation {expected!r}: {explained.stdout}")
-    journal_error = aot.command([journal_binary, "--journal-dir", parent], expected=1)
-    if "io.journal not linked" not in journal_error.stderr:
-        raise ValueError(f"trimmed journal driver was linked: {journal_error.stderr}")
+    store_error = aot.command([store_binary, "--store-dir", parent], expected=1)
+    if "io.store not linked" not in store_error.stderr:
+        raise ValueError(f"trimmed store driver was linked: {store_error.stderr}")
 
     server = parent / "probe-server"
     aot.command([compiler, "build-exe", verify_http.PROBE, "--listen", "http", "-o", server])

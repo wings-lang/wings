@@ -118,6 +118,13 @@ impl DeferredReplyTable {
         entries.into_values()
     }
 
+    pub(super) fn pending_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .count
+    }
+
     pub(super) fn drain_all(&self) -> impl Iterator<Item = DeferredEntry> {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         inner.count = 0;

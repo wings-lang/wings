@@ -17,7 +17,7 @@ mkdir -p target
 wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
 wings-runtime serve --trusted target/agent --workers 2 \
-  --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
+  --host-io io.tcp,clock.now_ms --store-dir target/agent-store --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result,close
 ```
 
@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 Stop the runtime, repeat the `serve` command with the same directory, then repeat `open` with the same session ID and notes service. Once ready, retry `create` with `[101, "first note"]`. If the original result was committed, the reply is `completed` and `result` returns the original note ID without another POST. A different operation or argument under that ID returns `conflict`. Another session has its own ID space.
 
-The session appends an intent to [`io.journal`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. [wings-journal](https://github.com/wings-lang/wings-journal) encodes conditional writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings) reads typed fields with [wings-json](https://github.com/wings-lang/wings-json) and applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
+The session persists an intent record through [`io.store`](../applications/hostcall.md) before sending HTTP and commits the outcome before publishing it. [wings-journal](https://github.com/wings-lang/wings-journal) builds event-log and snapshot encoding on top of conditional versioned writes and validates the replay record. Each append after four events includes a snapshot of the previous state. [Recovery](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings) reads typed fields with [wings-json](https://github.com/wings-lang/wings-json) and applies only the events after that snapshot. It never replays HTTP calls or restores PIDs, request handles or live lanes.
 
 The [manifest](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json) pins the journal and JSON archives for offline builds. `verify_agent.py` verifies the bundled `wings-http` archive and compares `protocol.wings` and `response.wings` byte for byte. The local `request.wings` adds HTTPS with port 443 by default.
 

@@ -124,7 +124,7 @@ fn dependency_capability_scan_covers_all_sources_and_package_labels() {
         r#"
         actor Extra {
             state pending: req? = null
-            on fire { pending = hostcall_async("io.journal", b"", 1s, then: done) }
+            on fire { pending = hostcall_async("io.store", b"", 1s, then: done) }
             on reply done(id: req, res: Reply<bytes>) {}
         }
         "#,
@@ -166,7 +166,7 @@ fn dependency_capability_scan_covers_all_sources_and_package_labels() {
     for expected in [
         ("clock.now_ms", false),
         ("io.tcp", true),
-        ("io.journal", true),
+        ("io.store", true),
         ("native.math", true),
     ] {
         assert!(
@@ -195,8 +195,8 @@ fn package(label: &str, capabilities: &[(&str, bool)]) -> PackageCapabilities {
 fn capability_report_attributes_changes_to_packages_and_lists_current_requirements() {
     let previous = vec![
         package("app", &[("clock.now_ms", false)]),
-        package("@lib", &[("clock.now_ms", false), ("io.journal", true)]),
-        package("@old", &[("io.journal", true)]),
+        package("@lib", &[("clock.now_ms", false), ("io.store", true)]),
+        package("@old", &[("io.store", true)]),
     ];
     let current = vec![
         package("app", &[("clock.now_ms", false)]),
@@ -209,8 +209,8 @@ fn capability_report_attributes_changes_to_packages_and_lists_current_requiremen
         [
             "+ requires async log.json from @http",
             "+ requires async io.tcp from @lib",
-            "- requires async io.journal from @lib",
-            "- requires async io.journal from @old",
+            "- requires async io.store from @lib",
+            "- requires async io.store from @old",
         ]
     );
     let lines = capability_report(

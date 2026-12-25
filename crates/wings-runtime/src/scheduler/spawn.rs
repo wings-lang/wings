@@ -33,7 +33,7 @@ impl Shared {
             };
             if !registered || !policy.allows(name) {
                 let option = match name.as_str() {
-                    "io.journal" => "--journal-dir <directory>".to_owned(),
+                    crate::STORE_CAPABILITY => "--store-dir <directory>".to_owned(),
                     crate::TCP_IO_CAPABILITY
                     | crate::TCP_LISTEN_CAPABILITY
                     | "clock.now_ms"

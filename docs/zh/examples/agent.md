@@ -17,7 +17,7 @@ mkdir -p target
 wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
 wings-runtime serve --trusted target/agent --workers 2 \
-  --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
+  --host-io io.tcp,clock.now_ms --store-dir target/agent-store --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result,close
 ```
 
@@ -43,7 +43,7 @@ post sessions/1/status '[]'
 
 停止运行时，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
 
-会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。
+会话先通过 [`io.store`](../applications/hostcall.md) 持久化请求意图，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 基于条件版本替换构建事件日志与快照编码，并校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。
 
 [项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json)固定了日志和 JSON 库的离线归档。`verify_agent.py` 校验随附的 `wings-http` 归档摘要，逐字节核对 `protocol.wings` 和 `response.wings`。本地 `request.wings` 增加了 HTTPS，默认端口为 443。
 

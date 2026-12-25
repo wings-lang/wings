@@ -266,7 +266,10 @@ impl AsyncDriver {
         payload: &[u8],
         on_complete: AsyncCompletion,
     ) -> Result<u64, HostcallError> {
-        if self.inner.closed.load(Ordering::Acquire) || cancellation.is_cancelled() {
+        if self.inner.closed.load(Ordering::Acquire)
+            || cancellation.is_cancelled()
+            || CancellationToken::actor_cancellation(account).is_cancelled()
+        {
             return Err(HostcallError::Cancelled);
         }
         if payload.len() > MAX_HOSTCALL_PAYLOAD_BYTES {

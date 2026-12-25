@@ -128,17 +128,16 @@ actor Calculator {
 
 `examples/http-sse-server.wings` 按监听器拆分订阅，按连接维护有界待写缓冲（单连接上限 `32 KiB`、单分片上限 `256 KiB`），每分片至多 8 个在途写；遇到状态 `2` 仅暂停该连接等待可写后按序重试，超限时主动断开慢端，避免单条慢连接阻塞其他正常订阅者。`examples/ws-echo-server.wings` 通过回调上下文在首读、握手写入或订阅失败时回收连接，握手成功后订阅事件并跨 TCP 读块重组不超过 4 KiB 的带掩码文本帧。固定的握手响应仅用于[本地探针](../benchmarks/profiling.md)，不是完整的 WebSocket 实现。
 
-## 本地日志：`io.journal`
+## 本地原子存储：`io.store`
 
-`serve --journal-dir DIR` 为实际需要日志的 Actor 启用这项异步能力。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.tcp` 不授予存储权限。Rust 宿主可注册 `JournalCapability::open(path)`，再单独授权 `io.journal`。
+`serve --store-dir DIR` 为实际需要持久化记录的 Actor 启用这项异步能力。每个可信应用应使用单独的本地私有目录，启动前需先创建目录。第二个服务进程不能同时锁定该目录。单独使用 `--trusted` 和 `--host-io io.tcp` 不授予存储权限。Rust 宿主可注册 `StoreCapability::open(path)`，再单独授权 `io.store`。
 
-通过 `hostcall_async` 发送 JSON 字节。Actor 只指定流编号（`1..=65535`），不传文件路径。
+通过 `hostcall_async` 发送 JSON 字节。Actor 只指定键编号（`1..=65535`），不传文件路径。
 
-- 读取 `{"stream":1}`。新流返回 `{"revision":0,"snapshot":null,"events":[]}`。
-- 追加 `{"stream":1,"expected":0,"event":{"delta":2}}`。版本必须匹配。成功后版本加一，返回字节 `ok`。
-- 压缩并追加 `{"stream":1,"expected":1,"snapshot":{"total":2},"event":{"delta":3}}`。快照表示版本 1 的状态，替换旧快照和事件列表；新事件是恢复时要回放的第一条事件。快照和事件的格式由应用定义，事件按顺序回放。
+- 读取 `{"key":1}`。不存在的键返回 `{"revision":0,"value":null}`。
+- 条件替换 `{"key":1,"expected":0,"value":{"total":2}}`。`expected` 必须与当前版本匹配，且 `value` 不能为 `null`；成功后版本加一并返回字节 `ok`。
 
-每条记录最多保留 32 个事件，含外层字段的 JSON 不超过 64 KiB。事件不能是 `null`。驱动串行写入，先将带校验和的临时文件刷盘，再原子替换流文件并同步目录。版本冲突、文件损坏或超限会导致调用失败。丢失确认或超时不能说明写入是否生效，应重新读取后再继续。不要删除流文件，文件缺失表示新流。本地应用日志不能替代备份，也无法与外部 HTTP 服务组成原子事务。
+单条记录含外层封装的 JSON 不超过 64 KiB。事件日志、快照与压缩等业务策略由上层库基于 `io.store` 自行构建。驱动按目录串行写入，先将带校验和的临时文件刷盘，再原子替换记录文件并同步目录。版本冲突、文件损坏或超限会导致调用失败。丢失确认或超时不能说明写入是否生效，应重新读取后再继续。不要手动删除记录文件，文件缺失视为版本 0。取消在途 `hostcall_async` 请求会触发该请求的独立取消令牌，使排队中的任务直接跳过执行，执行中的协作型能力可尽早退出。
 
 [AI Agent 会话](../examples/agent.md)示例组合使用了这两项能力。
 

@@ -61,7 +61,7 @@ Send a JSON object per line, for example `{"message":"boot","args":[]}`. Omit bo
 
 ## Local storage
 
-Use `--journal-dir DIR` to grant [local journal access](hostcall.md) to all actors. The application must explicitly load its snapshot and replay events, as in [AI agent sessions](../examples/agent.md). Entry supervision alone does not recover business data.
+Use `--store-dir DIR` to grant [local atomic store access](hostcall.md) to all actors. The application must explicitly load and replay its persisted state, as in [AI agent sessions](../examples/agent.md). Entry supervision alone does not recover business data.
 
 ## Persistent connections
 

@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(in crate::scheduler) enum RequestCancel {
+    Async(crate::CancellationToken),
     Deferred(Box<crate::scheduler::DeferredCancel>),
     Port(crate::port::PortRequest),
     Tcp(Arc<dyn crate::async_driver::NetworkRequest>),
@@ -10,6 +11,7 @@ pub(in crate::scheduler) enum RequestCancel {
 impl RequestCancel {
     pub(in crate::scheduler) fn cancel(&self) {
         match self {
+            Self::Async(token) => token.cancel(),
             Self::Deferred(token) => token.cancel(),
             Self::Port(request) => request.cancel(),
             Self::Tcp(request) => request.cancel(),

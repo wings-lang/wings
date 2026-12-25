@@ -506,12 +506,16 @@ impl SchedulerHandle {
             let remaining_monitor_notifications = self.shared.lock().monitors.pending_count();
             let remaining_timers = self.shared.timers.pending_count();
             let remaining_requests = self.shared.requests.pending_count();
+            let remaining_host_io = self.shared.async_driver.inflight();
+            let remaining_deferred_replies = self.shared.deferred_replies.pending_count();
             let remaining_active = self.shared.active_for_drain();
             // The exact mailbox scan is O(live actors), so run it only once
             // every cheaper condition already holds.
             let others_idle = remaining_active == 0
                 && remaining_timers == 0
                 && remaining_requests == 0
+                && remaining_host_io == 0
+                && remaining_deferred_replies == 0
                 && remaining_monitor_notifications == 0;
             let remaining_queued = if others_idle || deadline.is_some_and(|l| Instant::now() >= l) {
                 self.queued_count()
@@ -529,6 +533,8 @@ impl SchedulerHandle {
                     remaining_queued,
                     remaining_timers,
                     remaining_requests,
+                    remaining_host_io,
+                    remaining_deferred_replies,
                     remaining_monitor_notifications,
                 };
             }

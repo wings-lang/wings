@@ -13,7 +13,7 @@ curl -fsS http://127.0.0.1:8080/faults
 
 `wings-runtime serve --http` exposes `GET /healthz` (`503` while draining), [`GET /readyz`](serve.md), `GET /metrics` and `GET /faults`. `GET /metrics` returns the same read-only snapshot as `SchedulerHandle::metrics()` in JSON. It includes workers, drain and shutdown status, actor and message counts, faults, pending timers, `.ask` outcomes, latency samples, `WingsAllocator` requested, usable and slack bytes, and process RSS when available.
 
-`queued_messages` is an O(1) sum of thread-sharded gauges. Mailboxes update them on push, pop, restore and retirement. The snapshot reads shards in sequence, while `drain()` checks the mailboxes directly to confirm completion.
+`queued_messages` is an O(1) sum of thread-sharded gauges. Mailboxes update them on push, pop, restore and retirement. The snapshot reads shards in sequence, while `drain()` checks mailboxes, active actors, timers, pending requests, in-flight host I/O (`remaining_host_io`), deferred replies (`remaining_deferred_replies`), and monitor notifications directly to confirm completion.
 
 `rejected_messages` counts external scheduler submissions refused during drain, on request table exhaustion, or by resource admission. Invalid arguments and unknown routes do not count. HTTP 503 also covers unavailable actors, so compare both counters when investigating overload.
 

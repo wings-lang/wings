@@ -42,6 +42,10 @@ pub struct SchedulerMetrics {
     pub live_actors: usize,
     pub active_actors: usize,
     pub queued_messages: usize,
+    /// Admitted asynchronous host I/O jobs that have not yet exited the driver
+    /// (queued, executing, or cancelled while a native callback is still
+    /// unwinding). Incremented on driver admission and decremented when the
+    /// driver finishes or drops a queued job.
     pub host_io_inflight: usize,
     pub completed_messages: u64,
     pub failed_messages: u64,
@@ -73,6 +77,8 @@ pub struct DrainReport {
     pub remaining_queued: usize,
     pub remaining_timers: usize,
     pub remaining_requests: usize,
+    pub remaining_host_io: usize,
+    pub remaining_deferred_replies: usize,
     pub remaining_monitor_notifications: usize,
 }
 
@@ -216,6 +222,7 @@ mod tests {
         let snapshot = serde_json::to_value(&metrics).unwrap();
         assert_eq!(snapshot["reactor_wake_writes"], 2);
         assert_eq!(snapshot["workers"], 4);
+        assert_eq!(snapshot["host_io_inflight"], 1);
         assert_eq!(snapshot["completed_messages"], 100);
         assert_eq!(snapshot["rejected_messages"], 3);
         assert_eq!(snapshot["requests_active"], 7);

@@ -62,7 +62,7 @@ pub actor Exported {
 
 actor Unused {
     state pending: req? = null
-    on start { pending = hostcall_async("io.journal", b"", 1s, then: done) }
+    on start { pending = hostcall_async("io.store", b"", 1s, then: done) }
     on reply done(id: req, res: Reply<bytes>) {}
 }
 
@@ -116,7 +116,7 @@ fn build_app_explain_lists_retention_reasons_capabilities_and_routes() {
         "actor Main\n    reason: entry Main\n    capabilities: none",
         "actor Child\n    reason: entry Main -> Child (actor reference)\n    capabilities: none",
         "actor Exported\n    reason: export Exported\n    capabilities: none",
-        "trimmed:\n  actor Unused\n    reason: not reachable from the entry or exports\n    capabilities: async io.journal",
+        "trimmed:\n  actor Unused\n    reason: not reachable from the entry or exports\n    capabilities: async io.store",
         "rpc: start",
         "http_route: lookup:Exported:ping",
     ] {

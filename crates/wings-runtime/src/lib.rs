@@ -23,7 +23,6 @@ mod heap;
 mod host_values;
 mod hostcall;
 mod ingress_requests;
-mod journal;
 mod latency;
 mod lazy_table;
 mod logging;
@@ -42,6 +41,7 @@ mod request_trace;
 mod resources;
 mod scheduler;
 mod stack_pool;
+mod store;
 mod supervision;
 mod tcp_io;
 mod tcp_listen;
@@ -93,7 +93,6 @@ pub use hostcall::{
     HostcallError, HostcallResponse, MAX_HOSTCALL_PAYLOAD_BYTES,
 };
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS};
-pub use journal::{JOURNAL_CAPABILITY, JournalCapability};
 pub use latency::HistogramSnapshot;
 pub use logging::{LOG_CAPABILITY, LogCapability};
 pub use message_values::TypedListReply;
@@ -128,6 +127,7 @@ pub use scheduler::{
 pub use stack_pool::{StackPool, StackPoolStats};
 #[cfg(feature = "transfer-probe")]
 pub use stack_pool::{StackPoolProbeStats, stack_pool_probe_stats};
+pub use store::{STORE_CAPABILITY, StoreCapability};
 pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
