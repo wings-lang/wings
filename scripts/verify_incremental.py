@@ -26,6 +26,47 @@ SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "w
 DOC_INPUTS = ("docs/", "README.md", "README.zh-CN.md")
 INSTALL_INPUTS = ("scripts/install_toolchain.sh", "scripts/verify_toolchain.py",
                   "docs/getting-started/install.md", "docs/zh/getting-started/install.md")
+ROOT_CHECK_SELECTORS = (
+    "crates/wings-ir/src/root_plan.rs",
+    "crates/wings-ir/src/validate/",
+    "crates/wings-ir/tests/validation/",
+    "crates/wings-runtime/src/heap/",
+    "crates/wings-runtime/src/aot_heap/",
+    "examples/request-roots.wings",
+    "examples/loops.wings",
+)
+CONTROL_CHECK_SELECTORS = (
+    "crates/wings-abi/",
+    "crates/wings-codegen/src/llvm/",
+    "crates/wings-codegen/src/native.rs",
+    "crates/wings-codegen/src/native/",
+    "crates/wings-codegen/src/emit.rs",
+    "crates/wings-codegen/src/emit_heap.rs",
+    "crates/wings-codegen/src/emit_heap_alloc.rs",
+    "crates/wings-codegen/src/emit_heap_reuse.rs",
+    "crates/wings-codegen/src/emit_list.rs",
+    "crates/wings-codegen/src/emit_string.rs",
+    "crates/wings-codegen/src/emit_json.rs",
+    "crates/wings-codegen/src/emit_float.rs",
+    "crates/wings-codegen/src/direct.rs",
+    "crates/wings-runtime/src/execution/",
+    "crates/wings-runtime/src/control_flag.rs",
+    "crates/wings-runtime/src/preemption.rs",
+    "examples/counter.wings",
+)
+SCHEDULER_ASYNC_SELECTORS = (
+    "crates/wings-runtime/src/scheduler/",
+    "crates/wings-runtime/src/async_driver.rs",
+    "crates/wings-runtime/src/driver.rs",
+    "crates/wings-runtime/src/drivers.rs",
+    "crates/wings-runtime/src/ingress_requests/",
+    "crates/wings-runtime/src/timer/",
+    "crates/wings-runtime/src/tests/async_io.rs",
+    "examples/deferred-lifetime.wings",
+    "examples/try-submit.wings",
+    "examples/deferred-reply.wings",
+    "examples/cancellable-handles.wings",
+)
 
 
 def git(root, *arguments):
@@ -139,8 +180,25 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             seeds.update(graph)
             python = site = smoke = True
             reasons.append(f"unmapped path: {filename}; expanded to all incremental checks")
+    root_hits = sorted(f for f in changes if matches(f, ROOT_CHECK_SELECTORS))
+    control_hits = sorted(f for f in changes if matches(f, CONTROL_CHECK_SELECTORS))
+    scheduler_hits = sorted(f for f in changes if matches(f, SCHEDULER_ASYNC_SELECTORS))
+    check_roots = all_tasks or bool(root_hits)
+    check_control = all_tasks or bool(control_hits)
+    if root_hits:
+        reasons.append(f"targeted aot-roots (request/loop roots) selected for: {', '.join(root_hits)}")
+    if control_hits:
+        reasons.append(f"targeted aot-control (managed ABI) selected for: {', '.join(control_hits)}")
+    if scheduler_hits:
+        seeds.update({"wings-runtime"} & graph.keys())
+        smoke = True
+        reasons.append(
+            "targeted scheduler/async-driver coverage via wings-runtime rust-tests "
+            "and aot-smoke (--check-regressions) for: "
+            + ", ".join(scheduler_hits)
+        )
     packages = sorted(closure(seeds, graph, reverse=True))
-    smoke = smoke or bool(SMOKE_PACKAGES & set(packages))
+    smoke = smoke or check_roots or check_control or bool(SMOKE_PACKAGES & set(packages))
     sources = [directories[name] for name in sorted(closure(set(packages), graph))]
     tasks = []
 
@@ -173,6 +231,23 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             [sys.executable, "scripts/verify_scalar_aot.py", "--check-regressions"],
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
         ], ["rust-tests"] if packages else [])
+    compiler_bin = str(Path("target") / "debug" / ("wings.exe" if os.name == "nt" else "wings"))
+    if check_roots:
+        request_roots = "target/incremental-validation/targeted-request-roots"
+        loops_artifact = "target/incremental-validation/targeted-loops"
+        add("aot-roots", "command", [*directories.values(), "examples/request-roots.wings", "examples/loops.wings"], [
+            [compiler_bin, "build", "examples/request-roots.wings", "-o", request_roots],
+            [sys.executable, "scripts/verify_scalar_aot.py", "--check-request-roots", request_roots],
+            [compiler_bin, "build", "examples/loops.wings", "-o", loops_artifact],
+            [sys.executable, "scripts/verify_scalar_aot.py", "--check-loop-roots", loops_artifact],
+            [sys.executable, "scripts/verify_scalar_aot.py", "--check-nested-loop-roots", loops_artifact],
+        ], ["aot-smoke"])
+    if check_control:
+        counter_artifact = "target/incremental-validation/targeted-counter"
+        add("aot-control", "command", [*directories.values(), "examples/counter.wings"], [
+            [compiler_bin, "build", "examples/counter.wings", "-o", counter_artifact],
+            [sys.executable, "scripts/verify_scalar_aot.py", "--check-control", counter_artifact],
+        ], ["aot-smoke"])
     if all_tasks or set(changes).intersection(INSTALL_INPUTS):
         add("toolchain", "command", [*directories.values(), *INSTALL_INPUTS],
             [[sys.executable, "scripts/verify_toolchain.py"]], ["aot-smoke"] if smoke else [])

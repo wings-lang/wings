@@ -44,6 +44,52 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertEqual(self.plan(["crates/wings-lsp/src/lib.rs"])["packages"], ["wings-lsp"])
         self.assertNotIn("aot-smoke", self.tasks(["crates/wings-lsp/src/lib.rs"]))
 
+    def test_targeted_checks_select_only_for_relevant_paths_with_build_prerequisites_and_dedup(self):
+        # Unrelated docs / LSP changes never trigger targeted native checks.
+        for unrelated in (["docs/benchmarks/method.md"], ["crates/wings-lsp/src/lib.rs"], ["scripts/verify_workspace.py"]):
+            tasks = self.tasks(unrelated)
+            self.assertNotIn("aot-roots", tasks)
+            self.assertNotIn("aot-control", tasks)
+
+        # GC / IR live-root changes trigger aot-roots with build steps, aot-smoke prerequisite, and reasons.
+        root_plan = self.plan(["crates/wings-ir/src/root_plan.rs", "crates/wings-runtime/src/heap/gc.rs"])
+        root_tasks = [task for task in root_plan["tasks"] if task["name"] == "aot-roots"]
+        self.assertEqual(len(root_tasks), 1, "multiple matching paths must deduplicate aot-roots")
+        self.assertEqual(root_tasks[0]["dependencies"], ["aot-smoke"])
+        self.assertNotIn("aot-control", {task["name"] for task in root_plan["tasks"]})
+        self.assertIn("examples/request-roots.wings", root_tasks[0]["inputs"])
+        self.assertIn("examples/loops.wings", root_tasks[0]["inputs"])
+        self.assertEqual(root_tasks[0]["commands"][0][1:3], ["build", "examples/request-roots.wings"])
+        self.assertEqual(root_tasks[0]["commands"][1][1:3], ["scripts/verify_scalar_aot.py", "--check-request-roots"])
+        self.assertEqual(root_tasks[0]["commands"][2][1:3], ["build", "examples/loops.wings"])
+        self.assertEqual(root_tasks[0]["commands"][3][1:3], ["scripts/verify_scalar_aot.py", "--check-loop-roots"])
+        self.assertEqual(root_tasks[0]["commands"][4][1:3], ["scripts/verify_scalar_aot.py", "--check-nested-loop-roots"])
+        self.assertTrue(any("aot-roots" in reason and "root_plan.rs" in reason for reason in root_plan["reasons"]))
+
+        # LLVM / managed ABI changes trigger aot-control with counter build prerequisite.
+        ctrl_plan = self.plan(["crates/wings-abi/src/lib.rs", "crates/wings-codegen/src/llvm/mod.rs"])
+        ctrl_tasks = [task for task in ctrl_plan["tasks"] if task["name"] == "aot-control"]
+        self.assertEqual(len(ctrl_tasks), 1, "multiple matching paths must deduplicate aot-control")
+        self.assertEqual(ctrl_tasks[0]["dependencies"], ["aot-smoke"])
+        self.assertNotIn("aot-roots", {task["name"] for task in ctrl_plan["tasks"]})
+        self.assertIn("examples/counter.wings", ctrl_tasks[0]["inputs"])
+        self.assertEqual(ctrl_tasks[0]["commands"][0][1:3], ["build", "examples/counter.wings"])
+        self.assertEqual(ctrl_tasks[0]["commands"][1][1:3], ["scripts/verify_scalar_aot.py", "--check-control"])
+        self.assertTrue(any("aot-control" in reason and "wings-abi" in reason for reason in ctrl_plan["reasons"]))
+
+        # Combined changes merge both targeted tasks without duplication and record scheduler coverage reason.
+        merged = self.plan([
+            "crates/wings-ir/src/root_plan.rs",
+            "crates/wings-runtime/src/execution/mod.rs",
+            "crates/wings-runtime/src/scheduler/deferred_replies.rs",
+        ])
+        names = [task["name"] for task in merged["tasks"]]
+        self.assertEqual(names.count("aot-roots"), 1)
+        self.assertEqual(names.count("aot-control"), 1)
+        self.assertIn("rust-tests", names)
+        self.assertIn("aot-smoke", names)
+        self.assertTrue(any("scheduler/async-driver" in reason for reason in merged["reasons"]))
+
     def test_abi_changes_cover_compiler_runtime_and_artifacts(self):
         self.assertEqual(set(self.plan(["crates/wings-abi/src/lib.rs"])["packages"]),
                          {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compiler", "wings-runtime"})
@@ -70,10 +116,18 @@ class IncrementalPlanning(unittest.TestCase):
         commands = json.dumps(plan["tasks"])
         for forbidden in ("measure_open_loop", "measure_fairness", "+1.100.1"):
             self.assertNotIn(forbidden, commands)
+        allowed_aot_flags = {
+            "--check-regressions",
+            "--check-control",
+            "--check-request-roots",
+            "--check-loop-roots",
+            "--check-nested-loop-roots",
+        }
         for task in plan["tasks"]:
             for command in task.get("commands", []):
                 if "scripts/verify_scalar_aot.py" in command:
-                    self.assertEqual(command[1:], ["scripts/verify_scalar_aot.py", "--check-regressions"])
+                    self.assertGreaterEqual(len(command), 3, command)
+                    self.assertIn(command[2], allowed_aot_flags)
 
     def test_root_notes_do_not_expand_checks_or_hide_other_inputs(self):
         notes = ["OPTIMIZATION-TODO.md", "notes.MD"]
