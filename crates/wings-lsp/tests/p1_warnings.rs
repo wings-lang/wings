@@ -56,3 +56,21 @@ fn hover_explains_propagate_vs_fail_semantics() {
         "{f_val}"
     );
 }
+
+#[test]
+fn hover_marks_missing_dependency_handlers_as_unknown_not_effect_free() {
+    let mut srv = server();
+    let text = concat!(
+        "import \"./missing_dep\" { helper }\n",
+        "actor Svc {\n",
+        "    pub on check -> int { 1 }\n",
+        "}\n",
+    );
+    open(&mut srv, URI, 1, text);
+    let offset = text.find("check").unwrap();
+    let hover = query_at(&mut srv, "textDocument/hover", text, offset);
+    let val = hover["result"]["contents"]["value"].as_str().unwrap();
+    assert!(val.contains("mode: unknown"), "{val}");
+    assert!(val.contains("unknown(missing-dependencies)"), "{val}");
+    assert!(!val.contains("effects: none"), "{val}");
+}

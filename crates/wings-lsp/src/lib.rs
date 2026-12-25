@@ -229,11 +229,21 @@ impl Server {
                             .map(|(_, entry)| format!("{entry}\n{}", entry.summary))
                             .or_else(|| {
                                 document.analysis.symbol_at(offset).map(|symbol| {
-                                    format!(
+                                    let mut text = format!(
                                         "{}: {}",
                                         symbol.name,
                                         document.analysis.type_detail(symbol)
-                                    )
+                                    );
+                                    if let Some(summary) = document
+                                        .analysis
+                                        .handler_effects
+                                        .iter()
+                                        .find(|s| s.span == symbol.span)
+                                    {
+                                        text.push('\n');
+                                        text.push_str(&summary.format_hover());
+                                    }
+                                    text
                                 })
                             })
                             .or_else(|| builtins::operation_hover(document, offset))

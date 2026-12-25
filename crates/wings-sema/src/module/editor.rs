@@ -13,6 +13,7 @@ pub struct ModuleSymbols {
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
     pub shorthand_spans: HashSet<(usize, usize)>,
+    pub handler_effects: Vec<crate::HandlerEffectSummary>,
     imported: HashSet<usize>,
     names: DisplayNames,
 }
@@ -198,6 +199,11 @@ impl EditorIndex {
         }
         references.sort_by_key(|reference| (reference.span.start, reference.span.end));
         references.dedup_by_key(|reference| (reference.span, reference.symbol));
+        let has_unresolved_imports = module.resolved_imports.iter().any(|imp| imp.is_none());
+        let handler_effects: Vec<_> = crate::summarize_analysis(analysis, has_unresolved_imports)
+            .into_iter()
+            .filter(|summary| summary.source == source)
+            .collect();
         self.files.insert(
             module.path.clone(),
             ModuleSymbols {
@@ -212,6 +218,7 @@ impl EditorIndex {
                 imported,
                 names,
                 shorthand_spans: std::mem::take(&mut analysis.shorthand_spans),
+                handler_effects,
             },
         );
     }

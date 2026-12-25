@@ -16,7 +16,7 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<local-directory>]
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
-       wings check [input] [--frozen] [--deny-warnings] [--capabilities]
+       wings check [input] [--frozen] [--deny-warnings] [--capabilities] [--effects]
        wings explain <code>
        wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>] [--seed <n>] [--replay <file>]
        wings fmt [input] [--check]
@@ -268,6 +268,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             let mut frozen = false;
             let mut deny_warnings = false;
             let mut capabilities = false;
+            let mut effects = false;
             let mut explain = false;
             let mut listener = None;
             let mut output = None;
@@ -281,6 +282,9 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                     }
                     Some("--capabilities") if action == "check" && !capabilities => {
                         capabilities = true;
+                    }
+                    Some("--effects") if action == "check" && !effects => {
+                        effects = true;
                     }
                     Some("--explain")
                         if matches!(action, "build-app" | "build-exe") && !explain =>
@@ -314,6 +318,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                     listener,
                     deny_warnings,
                     capabilities,
+                    effects,
                     explain,
                 },
             );
@@ -328,6 +333,7 @@ struct CompileOptions {
     listener: Option<wings_compiler::Listener>,
     deny_warnings: bool,
     capabilities: bool,
+    effects: bool,
     explain: bool,
 }
 
@@ -367,6 +373,9 @@ fn compile(
             println!("{}: check passed", path.display());
             if flags.capabilities {
                 print_capabilities(analysis, path);
+            }
+            if flags.effects {
+                print_effects(analysis, path);
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -488,5 +497,66 @@ fn print_capabilities(analysis: &wings_sema::Analysis, path: &Path) {
     }
     if !printed {
         println!("{}: no host capabilities", path.display());
+    }
+}
+
+fn print_effects(analysis: &wings_sema::Analysis, path: &Path) {
+    let summaries = wings_sema::summarize_analysis(analysis, false);
+    let mut printed = false;
+    for summary in summaries {
+        if let Some(root_sources) = &analysis.root_sources
+            && !root_sources.contains(&summary.source)
+        {
+            continue;
+        }
+        printed = true;
+        let mode = if summary.has_unknown() {
+            "unknown"
+        } else if summary.is_read_only() {
+            "read-only"
+        } else {
+            "effectful"
+        };
+        let mut eff_parts = Vec::new();
+        for site in &summary.effects {
+            let file = analysis
+                .source_files
+                .get(&site.source)
+                .map(String::as_str)
+                .unwrap_or("<source>");
+            let line = analysis
+                .line_number(site.source, site.span.start)
+                .unwrap_or(0);
+            let chain = if site.chain.is_empty() {
+                String::new()
+            } else {
+                format!(" via {}", site.chain.join("->"))
+            };
+            eff_parts.push(format!("{}@{file}:{line}{chain}", site.kind.label()));
+        }
+        let mut err_parts = Vec::new();
+        for site in &summary.error_paths {
+            let line = analysis
+                .line_number(site.source, site.span.start)
+                .unwrap_or(0);
+            err_parts.push(format!("{}@L{line}", site.kind.label()));
+        }
+        let eff_text = if eff_parts.is_empty() {
+            "none".to_owned()
+        } else {
+            eff_parts.join(", ")
+        };
+        let err_text = if err_parts.is_empty() {
+            "none".to_owned()
+        } else {
+            err_parts.join(", ")
+        };
+        println!(
+            "{}.{} [{mode}] effects: {eff_text} | errors: {err_text}",
+            summary.actor, summary.handler
+        );
+    }
+    if !printed {
+        println!("{}: no actor handlers", path.display());
     }
 }
