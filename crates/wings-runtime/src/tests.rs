@@ -13,7 +13,7 @@ use wings_artifact::{FORMAT_VERSION, Handler, Manifest};
 use crate::module::ModuleData;
 use crate::*;
 
-mod async_io;
+pub(crate) mod async_io;
 mod batch7_runtime;
 mod bytes_replies;
 mod list_replies;

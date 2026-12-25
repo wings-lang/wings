@@ -1,0 +1,70 @@
+actor Holder {
+  state reply: ReplyTo<int>? = null
+  state written = 0
+  state late = true
+
+  pub on hold(mode: int) -> int {
+    let handle = defer_reply()
+    reply = handle
+    if mode == 1 { fail("handler failed") }
+    if mode == 2 { self.send_after(2ms, stop_now) }
+    if mode == 3 { self.send_after(2ms, crash) }
+    if mode == 4 { self.send_after(5ms, write) }
+    handle
+  }
+
+  on stop_now { self.stop() }
+  on crash { fail("holder failed") }
+  on write {
+    written += 1
+    let handle = reply else { return }
+    late = handle.reply(123)
+    reply = null
+  }
+  pub on committed -> bool => written == 1 && !late
+}
+
+actor Lifetime {
+  state pending: ReplyTo<bool>? = null
+  state writer: pid<Holder>? = null
+  state failed = 0
+  state expired = 0
+  state unexpected = 0
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    pending = handle
+    for mode in 1..4 {
+      let peer = spawn Holder()
+      let _ = peer.ask(hold(mode), timeout: 1s, then: completed)
+    }
+    let peer = spawn Holder()
+    writer = peer
+    let _ = peer.ask(hold(4), timeout: 1ms, then: completed)
+    self.send_after(10ms, check_written)
+    handle
+  }
+
+  on reply completed(_id: req, result: Reply<int>) {
+    match result {
+      Reply::Failed(_) => { failed += 1 }
+      Reply::Timeout => { expired += 1 }
+      _ => { unexpected += 1 }
+    }
+  }
+
+  on check_written {
+    let peer = writer else { fail("missing writer") }
+    let _ = peer.ask(committed(), timeout: 1s, then: finish)
+  }
+
+  on reply finish(_id: req, result: Reply<bool>) {
+    let handle = pending else { return }
+    let committed = match result { Reply::Ok(value) => value, _ => false }
+    let _ = handle.reply(committed && failed == 3 && expired == 1 && unexpected == 0)
+  }
+}
+
+test "holder termination and timeout preserve a delivered write" {
+  run_actor(Lifetime)
+}

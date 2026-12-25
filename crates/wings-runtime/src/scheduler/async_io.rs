@@ -6,6 +6,91 @@
 use super::requests::thread_request_hint;
 use super::*;
 
+#[cfg(test)]
+#[test]
+fn driver_rejection_rolls_back_staged_requests_without_a_callback() {
+    use crate::tests::async_io::{BlockingEcho, completion_module};
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 8,
+        messages: 8,
+        requests: 8,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 4,
+            requests: 1,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    handle.register_async_capability(Arc::new(BlockingEcho));
+    handle.grant_default_capability("io.echo");
+    let mut module = completion_module();
+    Arc::get_mut(&mut module.inner)
+        .unwrap()
+        .manifest
+        .capabilities
+        .push(("io.echo".into(), true));
+    let pid = handle.spawn(&module, limits).unwrap();
+    let callback = module.handler("IoDone").unwrap();
+    let guards: Vec<_> = (0..crate::AsyncDriverConfig::default().max_inflight)
+        .map(|_| handle.shared.async_driver.admit_network().unwrap())
+        .collect();
+    let usage = || {
+        [
+            handle.snapshot(pid).unwrap().resources,
+            tenant.used(),
+            runtime.used(),
+        ]
+    };
+    let submit = || {
+        handle.submit_async_io(
+            pid,
+            &callback,
+            "io.echo",
+            b"payload",
+            Duration::from_secs(10),
+            1024,
+        )
+    };
+    let reject = || {
+        assert!(
+            matches!(submit(), Err(crate::HostcallError::ResourceExhausted(reason))
+            if reason.contains("driver inflight limit"))
+        );
+        assert!(handle.shared.requests.test_all_empty());
+        assert!(handle.shared.requests.next_deadline().is_none());
+        let metrics = handle.metrics();
+        assert_eq!(
+            (
+                metrics.queued_messages,
+                metrics.completed_messages,
+                metrics.failed_messages
+            ),
+            (0, 0, 0)
+        );
+    };
+    let before = usage();
+    reject();
+    let warm = usage();
+    for (old, new) in before.iter().zip(warm) {
+        assert_eq!((old.requests, old.messages), (new.requests, new.messages));
+    }
+    assert_eq!(before[0], warm[0]);
+    for _ in 0..8 {
+        reject();
+        assert_eq!(usage(), warm);
+    }
+    drop(guards);
+    submit().unwrap();
+}
+
 impl Shared {
     /// Queues an asynchronous host capability job on the driver pool and arms
     /// a real hub request so the owner actor receives a standard completion
@@ -124,7 +209,7 @@ impl Shared {
                 .tcp
                 .as_ref()
                 .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
-            Some(envelope::IoCancel::Tcp(
+            Some(requests::RequestCancel::Tcp(
                 sessions.clone().prepare(&account, payload)?,
             ))
         } else if capability == crate::TCP_LISTEN_CAPABILITY {
@@ -146,7 +231,7 @@ impl Shared {
                     )
                 })
             });
-            Some(envelope::IoCancel::Tcp(
+            Some(requests::RequestCancel::Tcp(
                 sessions
                     .clone()
                     .prepare_with_sink(&account, payload, sink)?,
@@ -155,7 +240,11 @@ impl Shared {
             grant
                 .ports
                 .get(capability)
-                .map(|port| port.session.request(&account).map(envelope::IoCancel::Port))
+                .map(|port| {
+                    port.session
+                        .request(&account)
+                        .map(requests::RequestCancel::Port)
+                })
                 .transpose()
                 .map_err(crate::HostcallError::ResourceExhausted)?
         };
@@ -238,7 +327,7 @@ impl Shared {
                 shared.complete_async_io(req_index, req_gen, outcome);
             });
         let submitted = match io_cancel {
-            Some(envelope::IoCancel::Tcp(request)) => request.submit(
+            Some(requests::RequestCancel::Tcp(request)) => request.submit(
                 &self.async_driver,
                 &account,
                 deadline,
@@ -250,7 +339,7 @@ impl Shared {
                 &grant,
                 &account,
                 match &other {
-                    Some(envelope::IoCancel::Port(request)) => &request.token,
+                    Some(requests::RequestCancel::Port(request)) => &request.token,
                     _ => &cancellation,
                 },
                 timeout,

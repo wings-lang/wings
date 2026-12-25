@@ -9,6 +9,10 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    if arguments == ["--version"] {
+        println!("wings-lsp {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if !arguments.is_empty() {
         eprintln!("Usage: wings-lsp");
         return ExitCode::from(2);

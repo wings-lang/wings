@@ -55,6 +55,23 @@ For an unpublished library the root manifest can use `{"vendor":"sha256:<digest>
 
 Archives have one enclosing directory, regular files and directories only. Limits are 8 MiB compressed, 32 MiB expanded and 4,096 entries per archive; the graph allows 64 MiB compressed and 128 MiB expanded after digest deduplication. The loader reads verified bytes directly. The LSP returns read-only `wings-pkg:` locations; clients can request `wings/packageSource` with `{ "uri": "..." }` for the text. Use an explicit local alias to rename an import.
 
+## Use the registry
+
+From a new project beside the source checkout, run `wings add standard ../wings/examples/standard` (adjust the relative path). `wings api ../wings/examples/standard` lists public signatures, re-exports and host capabilities. The registry itself needs no host grant.
+
+```wings
+import "@standard" { Registry, new_registry, registry_len }
+
+actor Main {
+  state rooms: Registry<int, int> = new_registry::<int, int>(32)
+  pub on count -> int => registry_len(rooms)
+}
+```
+
+`registry_register` enforces one key per value. Duplicate keys yield `Existing`, duplicate values under another key yield `ValueTaken`, and capacity exhaustion yields `Full`. These outcomes preserve the table. Commit the new table only on `Inserted`. A stale `down` cannot remove the replacement PID. The entry routes shards; `shard_for_int` only computes an index. See the [room directory](../../examples/typed-registry.wings). Queries infer type arguments from a known `Registry<K, V>`; use `::<K, V>` after the function name when inference is ambiguous. Local paths are for development. Frozen builds require a pinned archive as described above.
+
+`registry_can_insert` checks directory capacity, not scheduler slots. A failed `spawn` can terminate the actor that attempted it. If the directory must survive, ask a separate factory to create the room and register only a successful reply. The [four-slot example](../../examples/registry-spawn-failure.wings) runs with `serve --actors 4`: the directory checks both indexes after the factory fails, waits for a spare actor to exit, then retries.
+
 ## Using independent libraries
 
 The [snapshot example](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/src/main.wings) imports libraries from separate repositories. Its [manifest](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/wings.json) pins each archive by commit and digest. From the [wings-examples](https://github.com/wings-lang/wings-examples) checkout, run `wings check examples/packages --frozen` to check the project without a network connection, global cache or sibling checkouts.
@@ -68,5 +85,7 @@ The [snapshot example](https://github.com/wings-lang/wings-examples/blob/main/ex
 ## Editor support
 
 `wings-lsp` follows imports from the configured entry and from open files outside its graph. Without a manifest, open files are the roots. Open text overrides disk until close. Saving or receiving a client file-change notification refreshes disk dependencies. Hover, definition, references, diagnostics, rename, formatting, W002 quick fixes, signature help for direct function calls, type inlay hints for inferred locals, and semantic tokens cover these graphs, including explicit import sites. Completion respects visibility; document symbols stay local. The server does not scan unrelated files for callers.
+
+Save all changed files before comparing diagnostics with `wings check` at the project root. An unsaved library edit can change a caller's diagnostics even through a re-export. Actor-local handles (`req`, `timer`, `mon`) cannot be message parameters; check the highlighted type in the receiving handler.
 
 `wings-lsp` checks the affected module graphs before and after renaming. It rejects edits if a graph has errors or a reference would resolve to a different declaration. Renaming a value used in field shorthand expands it to `field: new_name`.

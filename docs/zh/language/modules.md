@@ -55,6 +55,23 @@ wings build-exe . --frozen -o service
 
 每个归档只允许一个顶层目录，仅接受普通文件和目录。单包上限为压缩 8 MiB、展开 32 MiB、4,096 个条目；按摘要去重后整张图上限为压缩 64 MiB、展开 128 MiB。加载器直接使用校验过的字节。LSP 返回只读的 `wings-pkg:` 位置，客户端可用 `wings/packageSource` 请求和 `{ "uri": "..." }` 参数获取文本。重命名导入时请使用显式本地别名。
 
+## 使用注册表
+
+在源码仓库旁边新建工程后，从工程根目录执行 `wings add standard ../wings/examples/standard`（按实际路径修改）。`wings api ../wings/examples/standard` 列出公开签名、转导出和宿主能力。注册表本身不需要宿主授权。
+
+```wings
+import "@standard" { Registry, new_registry, registry_len }
+
+actor Main {
+  state rooms: Registry<int, int> = new_registry::<int, int>(32)
+  pub on count -> int => registry_len(rooms)
+}
+```
+
+`registry_register` 将键和值一一关联。重复键返回 `Existing`，值已属于其他键时返回 `ValueTaken`，容量不足返回 `Full`；这些分支都保留原表。只在 `Inserted` 后提交新表。旧 PID 的 `down` 不会移除替代者。分片由入口路由，`shard_for_int` 只计算编号。参见[房间目录](../../../examples/typed-registry.wings)。已知 `Registry<K, V>` 时可省略查询调用的类型参数；无法唯一推断时在函数名后写 `::<K, V>`。本地路径用于开发；冻结构建要求使用上节的固定归档。
+
+`registry_can_insert` 只检查目录容量，不预留调度器槽位。`spawn` 失败可能导致发起创建的 Actor 退出。如果目录必须继续服务，可向独立的工厂 Actor 请求创建，仅在收到成功回复后登记。[四槽示例](../../../examples/registry-spawn-failure.wings)使用 `serve --actors 4`：工厂创建失败后，目录核对双向索引，等占位 Actor 退出后再重试。
+
 ## 使用独立库
 
 [指标快照示例](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/src/main.wings)导入来自独立仓库的库。[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/packages/wings.json)按提交和摘要固定每个归档。在 [wings-examples](https://github.com/wings-lang/wings-examples) 仓库根目录执行 `wings check examples/packages --frozen`，无需联网、全局缓存或同级仓库即可检查工程。
@@ -68,5 +85,7 @@ wings build-exe . --frozen -o service
 ## 编辑器支持
 
 `wings-lsp` 从配置入口和图外已打开文件沿导入关系分析。无配置时以已打开文件为入口。打开的文本优先于磁盘内容，关闭后恢复读盘。保存或收到客户端的文件变更通知时刷新磁盘依赖。悬停、跳转、引用查找、诊断、重命名、格式化、W002 快速修复、直接函数调用的签名帮助、推断局部变量的类型内联提示与语义高亮覆盖这些模块图，包括显式导入位置。补全遵循可见性，文档符号只列本文件声明。服务不会扫描无关文件来查找调用方。
+
+与工程根目录的 `wings check` 对照诊断前，请保存所有改动。库中未保存的修改也会影响经转导出引用该库的调用方。Actor 本地句柄（`req`、`timer`、`mon`）不能作为消息参数，请检查接收方处理器中标出的参数类型。
 
 `wings-lsp` 在重命名前后检查受影响的模块图；如果图中有错误，或修改会使引用指向其他声明，则拒绝重命名。重命名字段简写引用的变量时，自动展开为 `field: new_name`。

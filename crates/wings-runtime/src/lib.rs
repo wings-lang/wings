@@ -563,7 +563,7 @@ fn commit_state(
             .ok_or("record state requires an accounted heap")?
             .commit_typed(ty, value)
             .map_err(|error| format!("entry returned an invalid record state: {error}"))
-    } else if ty.accepts(value) || (ty == ValueType::Pid && value >= 0) {
+    } else if ty.accepts_state(value) {
         Ok(())
     } else {
         Err("entry returned an invalid scalar state".into())

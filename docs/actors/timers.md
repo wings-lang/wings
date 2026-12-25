@@ -4,7 +4,7 @@ order: 6
 
 # Timers
 
-`target.send_after(delay_ms, msg(args...))` (or `self.send_after(...)` for self-timers) schedules a delayed one-way message.
+`target.send_after(delay_ms, msg(args...))` (or `self.send_after(...)` for self-timers) schedules a delayed one-way message and returns a `timer`. `handle.cancel()` returns `true` only when it cancels the timer.
 
 ## Schedule one tick
 

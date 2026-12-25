@@ -22,6 +22,7 @@ pub(super) fn parse(text: &str) -> wings_syntax::Parse {
 #[derive(Default)]
 pub(crate) struct Catalog {
     templates: HashMap<String, (Vec<String>, TemplateShape)>,
+    applied: HashMap<String, HashMap<Span, Vec<TypeExpr>>>,
     pub(crate) imported_results: HashMap<String, (String, Vec<TypeExpr>)>,
     functions: HashMap<String, (Vec<Parameter>, Option<TypeExpr>)>,
     records: HashMap<String, Vec<Parameter>>,
@@ -91,6 +92,16 @@ impl Catalog {
         if let (Some((params, _)), Some(shape)) =
             (generics.signature(original), generics.shape(original))
         {
+            if let TemplateShape::Function(parameters, result) = shape {
+                for formal in parameters.iter().map(|param| &param.ty).chain(result) {
+                    if let Some(args) = generics.formal_args(formal.span) {
+                        self.applied
+                            .entry(alias.into())
+                            .or_default()
+                            .insert(formal.span, args.to_vec());
+                    }
+                }
+            }
             self.templates.insert(
                 alias.to_owned(),
                 (

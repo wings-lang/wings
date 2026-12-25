@@ -299,6 +299,8 @@ pub(crate) fn declaration_counts(program: &wings_syntax::ast::Program) -> (usize
 #[derive(Clone, Debug, Default)]
 pub struct ActorTables {
     pub targets: std::collections::BTreeSet<String>,
+    pub mock_host: Option<String>,
+    pub reject_host: Option<String>,
     pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: std::collections::BTreeMap<(String, bool), Span>,
     pub init_parameters: Vec<(String, Type)>,

@@ -236,6 +236,7 @@ impl Server {
                                     )
                                 })
                             })
+                            .or_else(|| builtins::operation_hover(document, offset))
                             .or_else(|| {
                                 hover::hover_error_operator(document.source.text(), offset)
                             });
@@ -326,22 +327,6 @@ impl Server {
                     }
                     _ => {
                         let mut labels: HashMap<String, Value> = HashMap::new();
-                        for (name, detail) in [
-                            ("monitor", "pid.monitor(handler) -> ()"),
-                            ("stop", "self.stop() -> ()"),
-                            ("tell", "pid.tell(msg) -> ()"),
-                            ("send_after", "pid.send_after(duration, msg) -> ()"),
-                            (
-                                "ask",
-                                "pid.ask(msg, timeout: duration, then: handler) -> req",
-                            ),
-                            ("cancel", "req.cancel() -> ()"),
-                        ] {
-                            labels.insert(
-                                name.to_owned(),
-                                json!({ "label": name, "kind": 2, "detail": detail }),
-                            );
-                        }
                         for &(keyword, _) in wings_syntax::KEYWORDS {
                             labels.insert(
                                 keyword.to_owned(),

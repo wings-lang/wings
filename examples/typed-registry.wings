@@ -6,6 +6,7 @@ import "./standard/registry" {
   shard_for_int,
   registry_len,
   registry_lookup,
+  registry_key_of,
   registry_can_insert,
   registry_register,
   registry_unregister_key,
@@ -33,15 +34,15 @@ actor Main {
   state live_downs = 0
 
   pub on get_or_create(id: int) -> str {
-    if let existing = registry_lookup::<int, pid<Room>>(reg, id) {
+    if let existing = registry_lookup(reg, id) {
       let _ = existing.ask(ping(), timeout: 1s, then: on_ping)
       return "existing"
     }
-    if !registry_can_insert::<int, pid<Room>>(reg, id) {
+    if !registry_can_insert(reg, id) {
       return "full"
     }
     let r = spawn Room(id)
-    match registry_register::<int, pid<Room>>(reg, id, r) {
+    match registry_register(reg, id, r) {
       RegisterResult::<int, pid<Room>>::Inserted(next, _) => {
         reg = next
         r.monitor(on_room_down)
@@ -53,6 +54,7 @@ actor Main {
         r.tell(close)
         "existing"
       }
+      RegisterResult::<int, pid<Room>>::ValueTaken(_, _) => "value_taken"
       RegisterResult::<int, pid<Room>>::Full(same) => {
         reg = same
         r.tell(close)
@@ -62,17 +64,16 @@ actor Main {
   }
 
   pub on close_room(id: int) -> bool {
-    let r = registry_lookup::<int, pid<Room>>(reg, id) else { return false }
+    let r = registry_lookup(reg, id) else { return false }
     r.tell(close)
     true
   }
 
   pub on replace_room(id: int) -> bool {
-    match registry_unregister_key::<int, pid<Room>>(reg, id) {
+    match registry_unregister_key(reg, id) {
       RemoveResult::<int, pid<Room>>::Removed(next, _, old_pid) => {
-        reg = next
         let fresh = spawn Room(id)
-        match registry_register::<int, pid<Room>>(reg, id, fresh) {
+        match registry_register::<int, pid<Room>>(next, id, fresh) {
           RegisterResult::<int, pid<Room>>::Inserted(next2, _) => {
             reg = next2
             fresh.monitor(on_room_down)
@@ -93,7 +94,7 @@ actor Main {
   }
 
   on down on_room_down(dead: pid<Room>, _reason: ExitReason) {
-    match registry_on_down::<int, pid<Room>>(reg, dead) {
+    match registry_on_down(reg, dead) {
       RemoveResult::<int, pid<Room>>::Removed(next, _, _) => {
         reg = next
         live_downs += 1
@@ -111,7 +112,20 @@ actor Main {
     }
   }
 
-  pub on count -> int => registry_len::<int, pid<Room>>(reg)
+  pub on count -> int => registry_len(reg)
 
-  pub on stats -> str => f"len={registry_len::<int, pid<Room>>(reg)},last={last_reply},live={live_downs},stale={stale_downs},shard={shard_for_int(-3, 4)}"
+  pub on stats -> str => f"len={registry_len(reg)},last={last_reply},live={live_downs},stale={stale_downs},shard={shard_for_int(-3, 4)}"
+}
+
+test "registry rejects aliases and ignores stale down after replacement" {
+  let empty = new_registry::<int, int>(1)
+  let RegisterResult::<int, int>::Inserted(first, _) = registry_register::<int, int>(empty, 1, 10) else { return false }
+  let RegisterResult::<int, int>::Existing(same, 10) = registry_register::<int, int>(first, 1, 20) else { return false }
+  let RegisterResult::<int, int>::ValueTaken(kept, 1) = registry_register::<int, int>(same, 2, 10) else { return false }
+  let RegisterResult::<int, int>::Full(full) = registry_register::<int, int>(kept, 2, 20) else { return false }
+  let RemoveResult::<int, int>::Removed(free, 1, 10) = registry_unregister_key::<int, int>(full, 1) else { return false }
+  let RegisterResult::<int, int>::Inserted(reused, _) = registry_register::<int, int>(free, 1, 20) else { return false }
+  let RemoveResult::<int, int>::Ignored(live) = registry_on_down::<int, int>(reused, 10) else { return false }
+  let RemoveResult::<int, int>::Removed(done, 1, 20) = registry_on_down::<int, int>(live, 20) else { return false }
+  registry_len::<int, int>(live) == 1 && (registry_lookup::<int, int>(live, 1) ?? 0) == 20 && (registry_key_of::<int, int>(live, 20) ?? 0) == 1 && registry_key_of::<int, int>(live, 10) == null && registry_len::<int, int>(done) == 0
 }

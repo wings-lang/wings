@@ -1,93 +1,129 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use wings_abi::ValueType;
 
 use super::envelope::Reply;
 use super::{SchedulerPid, Shared, SharedMailbox};
-use crate::RequestOutcome;
+use crate::{RequestOutcome, Reservation, ResourceAccount, Resources};
 
 pub(super) struct DeferredEntry {
-    pub(super) owner: SchedulerPid,
     pub(super) reply: Reply,
-    pub(super) reply_type: ValueType,
+    reply_type: ValueType,
+    _charge: Reservation,
 }
 
 struct DeferredInner {
     next_id: u64,
-    entries: HashMap<u64, DeferredEntry>,
-    by_owner: HashMap<SchedulerPid, Vec<u64>>,
+    count: usize,
+    by_owner: HashMap<SchedulerPid, HashMap<u64, DeferredEntry>>,
 }
 
 pub(super) struct DeferredReplyTable {
+    limit: usize,
     inner: Mutex<DeferredInner>,
 }
 
+#[derive(Clone)]
+pub(crate) struct DeferredCancel {
+    table: Arc<DeferredReplyTable>,
+    owner: SchedulerPid,
+    id: u64,
+}
+
+impl DeferredCancel {
+    pub(crate) fn cancel(&self) {
+        self.table.take(self.owner, self.id);
+    }
+}
+
 impl DeferredReplyTable {
-    pub(super) fn new() -> Self {
-        Self {
+    pub(super) fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
             inner: Mutex::new(DeferredInner {
                 next_id: 1,
-                entries: HashMap::new(),
+                count: 0,
                 by_owner: HashMap::new(),
             }),
-        }
+        })
     }
 
     pub(super) fn insert(
-        &self,
+        self: &Arc<Self>,
         owner: SchedulerPid,
+        account: &ResourceAccount,
         reply: Reply,
         reply_type: ValueType,
-    ) -> Option<u64> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    ) -> Option<(i64, DeferredCancel)> {
+        let charge = account
+            .reserve_checked(Resources {
+                requests: 1,
+                bytes: (std::mem::size_of::<DeferredCancel>()
+                    + std::mem::size_of::<(u64, DeferredEntry)>()
+                    + std::mem::size_of::<(SchedulerPid, HashMap<u64, DeferredEntry>)>())
+                    as u64,
+                ..Resources::default()
+            })
+            .ok()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if inner.count >= self.limit {
+            return None;
+        }
         let id = inner.next_id;
-        inner.next_id = inner.next_id.checked_add(1)?;
-        inner.entries.insert(
+        let cap = wings_abi::encode_reply_handle(owner.scheduler, id)?;
+        if let Some(entries) = inner.by_owner.get_mut(&owner) {
+            entries.try_reserve(1).ok()?;
+        } else {
+            let mut entries = HashMap::new();
+            entries.try_reserve(1).ok()?;
+            inner.by_owner.try_reserve(1).ok()?;
+            inner.by_owner.insert(owner, entries);
+        }
+        inner.by_owner.get_mut(&owner)?.insert(
             id,
             DeferredEntry {
-                owner,
                 reply,
                 reply_type,
+                _charge: charge,
             },
         );
-        inner.by_owner.entry(owner).or_default().push(id);
-        Some(id)
+        inner.next_id += 1;
+        inner.count += 1;
+        Some((
+            cap,
+            DeferredCancel {
+                table: self.clone(),
+                owner,
+                id,
+            },
+        ))
     }
 
     pub(super) fn take(&self, owner: SchedulerPid, id: u64) -> Option<DeferredEntry> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.entries.get(&id).is_none_or(|e| e.owner != owner) {
-            return None;
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let entries = inner.by_owner.get_mut(&owner)?;
+        let entry = entries.remove(&id)?;
+        if entries.is_empty() {
+            inner.by_owner.remove(&owner);
         }
-        let entry = inner.entries.remove(&id)?;
-        if let Some(list) = inner.by_owner.get_mut(&owner) {
-            list.retain(|&x| x != id);
-            if list.is_empty() {
-                inner.by_owner.remove(&owner);
-            }
-        }
+        inner.count -= 1;
         Some(entry)
     }
 
-    pub(super) fn drain_owner(&self, owner: SchedulerPid) -> Vec<DeferredEntry> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(ids) = inner.by_owner.remove(&owner) else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(entry) = inner.entries.remove(&id) {
-                out.push(entry);
-            }
-        }
-        out
+    fn drain_owner(&self, owner: SchedulerPid) -> impl Iterator<Item = DeferredEntry> {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let entries = inner.by_owner.remove(&owner).unwrap_or_default();
+        inner.count -= entries.len();
+        entries.into_values()
     }
 
-    pub(super) fn drain_all(&self) -> Vec<DeferredEntry> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.by_owner.clear();
-        inner.entries.drain().map(|(_, entry)| entry).collect()
+    pub(super) fn drain_all(&self) -> impl Iterator<Item = DeferredEntry> {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.count = 0;
+        std::mem::take(&mut inner.by_owner)
+            .into_values()
+            .flat_map(HashMap::into_values)
     }
 }
 
@@ -112,17 +148,25 @@ impl Shared {
         else {
             return (wings_abi::STATUS_REPLY_REJECTED, 0);
         };
-        let taken = std::mem::replace(reply, Reply::NONE);
-        let Some(id) = self.deferred_replies.insert(pid, taken, reply_type) else {
-            *reply = taken;
+        let Some((cap, cancel)) =
+            self.deferred_replies
+                .insert(pid, &mailbox.inner.account, *reply, reply_type)
+        else {
             return (wings_abi::STATUS_REPLY_REJECTED, 0);
         };
-        let Some(cap) = wings_abi::encode_reply_handle(self.identity, id) else {
-            if let Some(entry) = self.deferred_replies.take(pid, id) {
-                *reply = entry.reply;
-            }
-            return (wings_abi::STATUS_REPLY_REJECTED, 0);
+        let mut taken = std::mem::replace(reply, Reply::NONE);
+        let attached = if let Some(key) = taken.take_language() {
+            self.requests.attach_deferred(key, cancel.clone())
+        } else if let Some((slot, generation)) = taken.external_parts() {
+            self.replies
+                .attach_deferred(slot, generation, cancel.clone())
+        } else {
+            false
         };
+        if !attached {
+            cancel.cancel();
+            taken.abandon_external(&self.replies);
+        }
         (wings_abi::STATUS_OK, cap)
     }
 
@@ -207,6 +251,146 @@ impl Shared {
             entry
                 .reply
                 .complete_fast(self, mailbox, None, RequestOutcome::Failed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingress_requests::ReplyTable;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn deferred_replies_keep_the_original_caller_in_either_order() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            requests: 4,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let replies = ReplyTable::new(&tenant, 2).unwrap();
+        let deferred = DeferredReplyTable::new(2);
+        let owner = SchedulerPid {
+            scheduler: 1,
+            slot: 1,
+            generation: 1,
+        };
+        let start = || {
+            let (request, publisher) = replies
+                .start(
+                    Instant::now() + Duration::from_secs(5),
+                    &process,
+                    ValueType::Int,
+                )
+                .unwrap();
+            let reply = Reply::external(publisher);
+            let (slot, generation) = reply.external_parts().unwrap();
+            let (_, token) = deferred
+                .insert(owner, &process, reply, ValueType::Int)
+                .unwrap();
+            let id = token.id;
+            assert!(replies.attach_deferred(slot, generation, token));
+            (request, id)
+        };
+        for order in [[0, 1], [1, 0]] {
+            let mut calls = [start(), start()];
+            for index in order {
+                let id = calls[index].1;
+                assert!(
+                    deferred
+                        .take(
+                            SchedulerPid {
+                                generation: 2,
+                                ..owner
+                            },
+                            id
+                        )
+                        .is_none()
+                );
+                let entry = deferred.take(owner, id).unwrap();
+                let (slot, generation) = entry.reply.external_parts().unwrap();
+                replies.complete(slot, generation, RequestOutcome::Reply(17 + index as i64));
+                assert!(deferred.take(owner, id).is_none());
+            }
+            for (index, (request, _)) in calls.iter_mut().enumerate() {
+                assert_eq!(
+                    request.try_take().unwrap(),
+                    Some(RequestOutcome::Reply(17 + index as i64))
+                );
+            }
+            assert_eq!(runtime.used().requests, 0);
+        }
+    }
+
+    #[test]
+    fn deferred_ingress_reuses_one_slot_and_refunds_all_levels() {
+        let limits = Resources {
+            bytes: 1 << 20,
+            requests: 4,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let replies = ReplyTable::new(&tenant, 1).unwrap();
+        let deferred = DeferredReplyTable::new(1);
+        let owner = SchedulerPid {
+            scheduler: 1,
+            slot: 1,
+            generation: 1,
+        };
+        let usage = || [process.used(), tenant.used(), runtime.used()];
+        let mut previous = None;
+        for round in 0..32 {
+            let deadline =
+                Instant::now() + Duration::from_secs(if round % 4 == 0 { 0 } else { 30 });
+            let (mut request, publisher) =
+                replies.start(deadline, &process, ValueType::Int).unwrap();
+            let reply = Reply::external(publisher);
+            let (slot, generation) = reply.external_parts().unwrap();
+            let baseline = usage();
+            let (cap, cancel) = deferred
+                .insert(owner, &process, reply, ValueType::Int)
+                .unwrap();
+            let id = wings_abi::decode_reply_handle(1, cap).unwrap();
+            if let Some(stale) = previous {
+                assert!(deferred.take(owner, stale).is_none());
+            }
+            previous = Some(id);
+            assert!(
+                deferred
+                    .insert(owner, &process, reply, ValueType::Int)
+                    .is_none()
+            );
+            assert!(replies.attach_deferred(slot, generation, cancel));
+            assert_eq!(runtime.used().requests, 2);
+            match round % 4 {
+                0 => assert_eq!(request.try_take().unwrap(), Some(RequestOutcome::TimedOut)),
+                1 => {
+                    request.cancel().unwrap();
+                    assert_eq!(usage(), baseline);
+                    assert_eq!(request.try_take().unwrap(), Some(RequestOutcome::Cancelled));
+                }
+                2 => drop(request),
+                _ => {
+                    drop(deferred.take(owner, id).unwrap());
+                    replies.complete(slot, generation, RequestOutcome::Reply(round));
+                    assert_eq!(
+                        request.try_take().unwrap(),
+                        Some(RequestOutcome::Reply(round))
+                    );
+                }
+            }
+            let inner = deferred.inner.lock().unwrap();
+            assert!(inner.by_owner.is_empty());
+            assert_eq!(inner.count, 0);
+            for (after, before) in usage().into_iter().zip(baseline) {
+                assert_eq!(after.requests, 0);
+                assert_eq!(after.bytes, before.bytes);
+            }
         }
     }
 }

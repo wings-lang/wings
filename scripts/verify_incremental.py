@@ -24,6 +24,8 @@ GLOBAL_INPUTS = ("Cargo.toml", "Cargo.lock", ".cargo/", "rust-toolchain", "rust-
                  "scripts/", ".github/", "AGENTS.md")
 SMOKE_PACKAGES = {"wings-abi", "wings-ir", "wings-codegen", "wings-artifact", "wings-compiler", "wings-runtime", "wings-stdlib"}
 DOC_INPUTS = ("docs/", "README.md", "README.zh-CN.md")
+INSTALL_INPUTS = ("scripts/install_toolchain.sh", "scripts/verify_toolchain.py",
+                  "docs/getting-started/install.md", "docs/zh/getting-started/install.md")
 
 
 def git(root, *arguments):
@@ -171,6 +173,9 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             [sys.executable, "scripts/verify_scalar_aot.py", "--check-regressions"],
             [sys.executable, "scripts/verify_smoke.py", "--target-dir", "target"],
         ], ["rust-tests"] if packages else [])
+    if all_tasks or set(changes).intersection(INSTALL_INPUTS):
+        add("toolchain", "command", [*directories.values(), *INSTALL_INPUTS],
+            [[sys.executable, "scripts/verify_toolchain.py"]], ["aot-smoke"] if smoke else [])
     if site:
         add("site", "command", ["site/", *DOC_INPUTS],
             [["npm", "--prefix", "site", "ci"], ["npm", "--prefix", "site", "run", "build"]])

@@ -74,7 +74,7 @@ pub(super) fn scan_package(
     Ok(capabilities)
 }
 
-fn local_sources(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+pub(super) fn local_sources(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut stack = vec![root.to_path_buf()];
     let mut paths = Vec::new();
     while let Some(directory) = stack.pop() {

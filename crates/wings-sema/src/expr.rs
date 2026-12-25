@@ -347,7 +347,7 @@ impl Checker {
                                 expression.span,
                             );
                         }
-                        Some((&[], Type::Unit))
+                        Some((&[], operations::STOP.result()))
                     }
                     (Type::RequestId, "cancel") => {
                         if !self.effects_allowed {
@@ -357,7 +357,7 @@ impl Checker {
                                 expression.span,
                             );
                         }
-                        Some((&[], Type::Unit))
+                        Some((&[], operations::CANCEL_REQUEST.result()))
                     }
                     (Type::Timer, "cancel") => {
                         if !self.effects_allowed {
@@ -369,7 +369,7 @@ impl Checker {
                         }
                         self.handle_cancel_kinds
                             .insert((self.source_id(), expression.span), 1);
-                        Some((&[], Type::Bool))
+                        Some((&[], operations::CANCEL_TIMER.result()))
                     }
                     (Type::Monitor, "cancel" | "demonitor") => {
                         if !self.effects_allowed {
@@ -381,7 +381,7 @@ impl Checker {
                         }
                         self.handle_cancel_kinds
                             .insert((self.source_id(), expression.span), 2);
-                        Some((&[], Type::Bool))
+                        Some((&[], operations::CANCEL_MONITOR.result()))
                     }
                     (Type::ReplyTo(inner), "reply") => {
                         if !self.effects_allowed {
@@ -403,7 +403,7 @@ impl Checker {
                         } else {
                             self.require(&arg_types[0], inner, arguments[0].span);
                         }
-                        return Type::Bool;
+                        return operations::REPLY.result();
                     }
                     _ => None,
                 };

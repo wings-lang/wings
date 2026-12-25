@@ -44,6 +44,8 @@ pub(super) type MapTypeTable = HashMap<(SourceId, Span), (Type, Type)>;
 pub(super) struct Lowerer<'program> {
     pub(super) source: SourceId,
     pub(super) actor_name: &'program str,
+    pub(super) mock_host: Option<&'program str>,
+    pub(super) reject_host: Option<&'program str>,
     pub(super) external_actors: &'program [ExternalActor],
     pub(super) target_actors: Option<&'program HashMap<(SourceId, Span), String>>,
     pub(super) optional_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,

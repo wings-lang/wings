@@ -47,9 +47,17 @@ test "a positive total" {
 }
 ```
 
-`wings test [input] [--frozen]` 编译指定文件或包入口里的测试，最多 64 个，名称不能重复。导入规则不变，不执行依赖的测试。测试体必须返回 `bool`，只有 `true` 表示通过。每例使用独立的运行时进程，没有宿主授权，上限为 500 万步和 15 秒。每例运行在测试模式虚拟时间下：调度器空闲时会把逻辑时钟推进到下一个待触发的定时器或请求截止时间，因此 `send_after` 定时器与 `.ask` 超时无需真实休眠即可完成。失败时报告测试名和末尾表达式所在的行列；没有末尾表达式时定位到测试名。测试失败或未找到测试均返回非零退出码。普通构建不包含测试处理器。参见[标准库测试](../../../examples/stdlib-tests.wings)。
+`wings test [input] [--frozen] [--filter <名称>]` 先检查入口，再按路径顺序发现本包的测试，包括未导入的 `.wings` 文件。每个文件最多 64 个测试，文件内名称唯一。`--filter` 精确匹配名称，同名跨文件测试都会运行。指定源文件只运行该文件。依赖包、嵌套包、符号链接、`.git`、`target` 和 `vendor` 不参与目录扫描。没有匹配项或任一测试失败时返回非零。
 
-`wings fmt [input]` 就地格式化指定源文件或包入口，保留注释、字面量和语句换行。`wings fmt --check [input]` 只检查格式，不写文件。`wings api` 输出 Markdown 参考，签名来自编译器和编辑器使用的同一份内置注册表。`wings check --deny-warnings` 保持普通检查的输出，但存在告警时返回非零退出码；`wings explain W001` 和 `wings explain W002` 输出各告警的触发条件、最小示例和修正方法。`wings check --capabilities` 输出所选包 Actor 推导出的宿主能力。
+每例使用独立的运行时进程，无宿主授权，限制为 500 万步和 15 秒。测试末尾可以写布尔表达式，或用 `assert_eq(actual, expected)` 比较 `int`、`float`、`bool` 和 `str`。两侧各计算一次，失败时报告文件、行列、期望值和实际值。普通构建不包含测试处理器。
+
+用 `run_actor(Scenario)` 作为测试的唯一表达式，运行同文件无参 Actor 的 `pub on run -> bool`。空闲时虚拟时钟推进到下一次定时器或请求截止时间。
+
+`wings test examples/test-async-host.wings --mock-host ScriptedHost` 替换测试文件及其导入模块中的 `hostcall_async` 和 `native_async`。在测试文件中声明无参替身 Actor，实现 `pub on request(name: str, payload: bytes) -> bytes`。编译器先检查原始调用，每次调用再交给新建的替身实例。原生调用传入 `native.<库名>` 和编码后的方法名、参数。原超时、回调上下文和取消仍然生效。替身自身不能发起异步宿主调用；同步调用不替换。
+
+延迟回复可测试超时，在替身中使用 `fail` 可模拟**受理后**失败。运行 `wings test examples/test-host-rejection.wings --reject-host io.test` 模拟**受理前**拒绝：提交方处理器在参数求值后于调用点失败，不创建请求，也不产生回调。调用方可观察到 `Reply::Failed`。该选项精确匹配异步能力名，包括 `native.<库名>`，对匹配的能力优先于 `--mock-host`，不会启动真实驱动。见[异步测试](../../../examples/test-async-host.wings)和[标准库测试](../../../examples/stdlib-tests.wings)。
+
+`wings fmt [input]` 在相同扫描范围内就地格式化源文件，保留注释、字面量和语句换行。`wings fmt --check [input]` 只检查格式，不写文件。`wings api` 输出 Markdown 参考，签名来自编译器和编辑器使用的同一份内置注册表。`wings check --deny-warnings` 保持普通检查的输出，但存在告警时返回非零退出码；`wings explain W001` 和 `wings explain W002` 输出各告警的触发条件、最小示例和修正方法。`wings check --capabilities` 输出所选包 Actor 推导出的宿主能力。
 
 ## 启动 HTTP API
 

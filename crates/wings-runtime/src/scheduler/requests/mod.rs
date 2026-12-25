@@ -1,3 +1,4 @@
+mod cancellation;
 mod delivery;
 mod expiry;
 mod fast_effect;
@@ -12,6 +13,8 @@ use std::time::Instant;
 use super::*;
 use crate::RequestOutcome;
 use crate::lazy_table::RequestTable;
+
+pub(super) use cancellation::RequestCancel;
 
 static NEXT_REQ_WORKER_HINT: AtomicUsize = AtomicUsize::new(0);
 
@@ -679,6 +682,108 @@ mod tests {
             completion: None,
             created_ns: 0,
             _charge: account.reserve_bytes(8).unwrap(),
+        }
+    }
+
+    #[test]
+    fn deferred_language_requests_refund_on_cancel_timeout_and_caller_exit() {
+        use crate::scheduler::{
+            deferred_replies::DeferredReplyTable,
+            envelope::{Reply, RequestKey},
+        };
+        let limits = Resources {
+            bytes: 1 << 20,
+            requests: 4,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let hub = super::RequestHub::new(&tenant, 1, 1).unwrap();
+        let table = DeferredReplyTable::new(1);
+        let handler = crate::tests::module().handler("Bump").unwrap();
+        let usage = || [process.used(), tenant.used(), runtime.used()];
+        for round in 0..24 {
+            let (index, generation) = hub.claim_slot(0).unwrap();
+            let key = RequestKey {
+                slot: index as u32,
+                generation,
+            };
+            let baseline = usage();
+            let mut request = pending(&process);
+            let (caller, holder) = (request.owner, request.target);
+            let capability = wings_abi::encode_request_capability(1, key.slot, generation).unwrap();
+            request.capability = capability;
+            request.publisher = true;
+            request.deadline = Instant::now() + std::time::Duration::from_secs(30);
+            let deadline = request.deadline;
+            request.completion = Some(super::Completion {
+                io_cancel: None,
+                owner_account: process.clone(),
+                handler: handler.clone(),
+                max_steps: 32,
+                charge: process.reserve_bytes(8).unwrap(),
+                context: None,
+            });
+            hub.stage_claim(index, request);
+            let (cap, token) = table
+                .insert(
+                    holder,
+                    &process,
+                    Reply::language(key),
+                    wings_abi::ValueType::Int,
+                )
+                .unwrap();
+            assert!(hub.attach_deferred(key, token));
+            assert!(hub.finish_stage(index).is_none());
+            match round % 4 {
+                0 => {
+                    let delivery = hub
+                        .cancel_for_fast_delivery(caller, capability)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(delivery.outcome, RequestOutcome::Cancelled);
+                    hub.finish_fast_delivery(index, generation);
+                }
+                1 => {
+                    let mut batch = [const { None }; super::EXPIRY_BATCH];
+                    hub.pop_expired_for_fast_delivery(deadline, &mut batch);
+                    assert_eq!(batch[0].as_ref().unwrap().outcome, RequestOutcome::TimedOut);
+                    hub.finish_fast_delivery(index, generation);
+                }
+                2 => hub.retire_actor(caller, Instant::now()),
+                _ => {
+                    let start = std::sync::Barrier::new(2);
+                    std::thread::scope(|scope| {
+                        let cancel = scope.spawn(|| {
+                            start.wait();
+                            hub.cancel_for_fast_delivery(caller, capability)
+                                .unwrap()
+                                .map(|delivery| delivery.outcome)
+                        });
+                        let mut batch = [const { None }; super::EXPIRY_BATCH];
+                        start.wait();
+                        hub.pop_expired_for_fast_delivery(deadline, &mut batch);
+                        let mut expired = batch.into_iter().flatten();
+                        let timeout = expired.next().map(|delivery| delivery.outcome);
+                        assert!(expired.next().is_none());
+                        assert!(matches!(
+                            (cancel.join().unwrap(), timeout),
+                            (Some(RequestOutcome::Cancelled), None)
+                                | (None, Some(RequestOutcome::TimedOut))
+                        ));
+                    });
+                    hub.finish_fast_delivery(index, generation);
+                    assert!(hub.next_deadline().is_none());
+                }
+            }
+            assert!(
+                table
+                    .take(holder, wings_abi::decode_reply_handle(1, cap).unwrap())
+                    .is_none()
+            );
+            assert!(hub.test_all_empty());
+            assert_eq!(usage(), baseline);
         }
     }
 

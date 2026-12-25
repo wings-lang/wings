@@ -1,0 +1,58 @@
+actor ScriptedHost {
+  state pending: ReplyTo<bytes>? = null
+
+  pub on request(name: str, payload: bytes) -> bytes {
+    if name != "io.test" || payload.at(0) == 4 { fail("rejected") }
+    let handle = defer_reply()
+    pending = handle
+    self.send_after(duration::from_ms(payload.at(0)), finish(payload))
+    handle
+  }
+
+  on finish(payload: bytes) {
+    let handle = pending else { return }
+    pending = null
+    let _ = handle.reply(payload)
+  }
+}
+
+actor Scenario {
+  state done: ReplyTo<bool>? = null
+  state order = ""
+  state failures = 0
+  state expired = 0
+  state cancelled = 0
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    done = handle
+    let _ = hostcall_async("io.test", b"\x08", 1s, then: completed)
+    let _ = hostcall_async("io.test", b"\x02", 1s, then: completed)
+    let _ = hostcall_async("io.test", b"\x09", 1ms, then: completed)
+    let _ = hostcall_async("io.test", b"\x04", 1s, then: completed)
+    let request = hostcall_async("io.test", b"\x06", 1s, then: completed)
+    request.cancel()
+    self.send_after(20ms, check_result)
+    handle
+  }
+
+  on reply completed(_id: req, result: Reply<bytes>) {
+    match result {
+      Reply::Ok(value) => { order = f"{order}{value.at(0)}" }
+      Reply::Timeout => { expired += 1 }
+      Reply::Cancelled => { cancelled += 1 }
+      Reply::Failed(_) => { failures += 1 }
+      Reply::Dead => { order = "dead" }
+    }
+  }
+
+  on check_result {
+    let handle = done else { return }
+    done = null
+    let _ = handle.reply(order == "28" && failures == 1 && expired == 1 && cancelled == 1)
+  }
+}
+
+test "scripted completion order and terminal outcomes" {
+  run_actor(Scenario)
+}
