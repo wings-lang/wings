@@ -84,7 +84,8 @@ pub use heap::{
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
-    OverflowSnapshot, RecordHeap, RecordLayout, RecordValue, RootFrame, ShadowRoots,
+    HeapTableBreakdown, OverflowSnapshot, RecordHeap, RecordLayout, RecordValue, RootFrame,
+    ShadowRoots,
 };
 pub use host_values::MessageValue;
 pub use hostcall::{
@@ -111,15 +112,14 @@ pub use request_trace::{
 };
 pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
 pub use scheduler::{
-    ActorSpawnPolicy, DeterministicTrace, MAX_TRACE_EVENTS, Scheduler, SchedulerChildId,
-    SchedulerConfig, SchedulerContentionMetrics, SchedulerContentionStatistics,
-    SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle, SchedulerLockMetrics,
-    SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus, SchedulerSliceOutcome,
-    SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot, SchedulerSupervisor,
-    SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu, SchedulerYieldSample,
-    SchedulerYieldStatistics, TraceEvent, TraceReplayError,
+    ActorSpawnPolicy, DeterministicTrace, HandlerLatencySnapshot, LocalWorker, MAX_TRACE_EVENTS,
+    Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
+    SchedulerContentionStatistics, SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle,
+    SchedulerLockMetrics, SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus,
+    SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot,
+    SchedulerSupervisor, SchedulerSupervisorEvent, SchedulerTermination, SchedulerWorkerCpu,
+    SchedulerYieldSample, SchedulerYieldStatistics, TraceEvent, TraceReplayError,
 };
-pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
 #[cfg(feature = "transfer-probe")]
 pub use scheduler::{
     MailboxChunkProbeStats, MessagePoolProbeStats, PayloadPoolProbeStats,

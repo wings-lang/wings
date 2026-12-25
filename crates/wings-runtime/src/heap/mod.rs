@@ -2,7 +2,7 @@ mod buffer_storage;
 mod byte_view;
 mod bytes_ops;
 mod charge;
-pub use charge::HeapChargeBreakdown;
+pub use charge::{HeapChargeBreakdown, HeapTableBreakdown};
 mod compact;
 mod dormant;
 pub(crate) use dormant::{DormantHeap, InitHeapTemplate};
