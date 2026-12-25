@@ -28,6 +28,7 @@ pub(crate) struct OverflowStorage {
     /// - `ptr | 2`: `OneSmall(Box<[u64; SMALL_OVERFLOW_COUNT]>)` (16 B, 3..=4 fields)
     /// - `ptr | 3`: `OneLarge(Box<[u64; LARGE_OVERFLOW_COUNT]>)` (112 B, 9..=16 fields)
     /// - `ptr | 4`: `PoolLarge(Box<OverflowPool<LARGE_OVERFLOW_COUNT>>)`
+    /// - `ptr | 5`: `PoolSmall(Box<OverflowPool<SMALL_OVERFLOW_COUNT>>)`
     ///
     /// Keeping `OverflowStorage` at 8 bytes avoids expanding `RecordHeap` /
     /// `AotHeap` while saving 32 B/actor on common 3–4 field `$State` records
@@ -41,6 +42,7 @@ const OVERFLOW_TAG_POOL: usize = 1;
 const OVERFLOW_TAG_SMALL: usize = 2;
 const OVERFLOW_TAG_LARGE: usize = 3;
 const OVERFLOW_TAG_POOL_LARGE: usize = 4;
+const OVERFLOW_TAG_POOL_SMALL: usize = 5;
 
 unsafe impl Send for OverflowStorage {}
 unsafe impl Sync for OverflowStorage {}
@@ -74,6 +76,13 @@ impl OverflowStorage {
             OVERFLOW_TAG_POOL => {
                 unsafe { drop(Box::from_raw(ptr as *mut OverflowPool<FULL_OVERFLOW_COUNT>)) };
             }
+            OVERFLOW_TAG_POOL_SMALL => {
+                unsafe {
+                    drop(Box::from_raw(
+                        ptr as *mut OverflowPool<SMALL_OVERFLOW_COUNT>,
+                    ))
+                };
+            }
             OVERFLOW_TAG_POOL_LARGE => {
                 unsafe {
                     drop(Box::from_raw(
@@ -86,43 +95,30 @@ impl OverflowStorage {
     }
 
     #[inline]
-    fn as_one_full(&self) -> Option<&[u64; FULL_OVERFLOW_COUNT]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_FULL)
-            .then(|| unsafe { &*(self.raw as *const [u64; FULL_OVERFLOW_COUNT]) })
+    fn as_one<const N: usize>(&self, tag: usize) -> Option<&[u64; N]> {
+        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag)
+            .then(|| unsafe { &*((self.raw & !OVERFLOW_TAG_MASK) as *const [u64; N]) })
+    }
+
+    #[inline]
+    fn as_one_mut<const N: usize>(&mut self, tag: usize) -> Option<&mut [u64; N]> {
+        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag)
+            .then(|| unsafe { &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut [u64; N]) })
     }
 
     #[inline]
     fn as_one_small(&self) -> Option<&[u64; SMALL_OVERFLOW_COUNT]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_SMALL).then(|| unsafe {
-            &*((self.raw & !OVERFLOW_TAG_MASK) as *const [u64; SMALL_OVERFLOW_COUNT])
-        })
+        self.as_one(OVERFLOW_TAG_SMALL)
+    }
+
+    #[inline]
+    fn as_one_full(&self) -> Option<&[u64; FULL_OVERFLOW_COUNT]> {
+        self.as_one(OVERFLOW_TAG_FULL)
     }
 
     #[inline]
     fn as_one_large(&self) -> Option<&[u64; LARGE_OVERFLOW_COUNT]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_LARGE).then(|| unsafe {
-            &*((self.raw & !OVERFLOW_TAG_MASK) as *const [u64; LARGE_OVERFLOW_COUNT])
-        })
-    }
-
-    #[inline]
-    fn as_one_full_mut(&mut self) -> Option<&mut [u64; FULL_OVERFLOW_COUNT]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_FULL)
-            .then(|| unsafe { &mut *(self.raw as *mut [u64; FULL_OVERFLOW_COUNT]) })
-    }
-
-    #[inline]
-    fn as_one_small_mut(&mut self) -> Option<&mut [u64; SMALL_OVERFLOW_COUNT]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_SMALL).then(|| unsafe {
-            &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut [u64; SMALL_OVERFLOW_COUNT])
-        })
-    }
-
-    #[inline]
-    fn as_one_large_mut(&mut self) -> Option<&mut [u64; LARGE_OVERFLOW_COUNT]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_LARGE).then(|| unsafe {
-            &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut [u64; LARGE_OVERFLOW_COUNT])
-        })
+        self.as_one(OVERFLOW_TAG_LARGE)
     }
 
     #[inline]
@@ -138,27 +134,26 @@ impl OverflowStorage {
     }
 
     #[inline]
-    fn set_one_full(&mut self, entry: Box<[u64; FULL_OVERFLOW_COUNT]>) {
+    fn set_one<const N: usize>(&mut self, entry: Box<[u64; N]>, tag: usize) {
         self.clear_without_refund();
         let ptr = Box::into_raw(entry) as usize;
         debug_assert_eq!(ptr & OVERFLOW_TAG_MASK, 0);
-        self.raw = ptr | OVERFLOW_TAG_FULL;
+        self.raw = ptr | tag;
+    }
+
+    #[inline]
+    fn set_one_full(&mut self, entry: Box<[u64; FULL_OVERFLOW_COUNT]>) {
+        self.set_one(entry, OVERFLOW_TAG_FULL);
     }
 
     #[inline]
     fn set_one_small(&mut self, entry: Box<[u64; SMALL_OVERFLOW_COUNT]>) {
-        self.clear_without_refund();
-        let ptr = Box::into_raw(entry) as usize;
-        debug_assert_eq!(ptr & OVERFLOW_TAG_MASK, 0);
-        self.raw = ptr | OVERFLOW_TAG_SMALL;
+        self.set_one(entry, OVERFLOW_TAG_SMALL);
     }
 
     #[inline]
     fn set_one_large(&mut self, entry: Box<[u64; LARGE_OVERFLOW_COUNT]>) {
-        self.clear_without_refund();
-        let ptr = Box::into_raw(entry) as usize;
-        debug_assert_eq!(ptr & OVERFLOW_TAG_MASK, 0);
-        self.raw = ptr | OVERFLOW_TAG_LARGE;
+        self.set_one(entry, OVERFLOW_TAG_LARGE);
     }
 
     #[inline]
@@ -187,40 +182,43 @@ impl OverflowStorage {
         }
     }
 
-    pub(in crate::heap) fn from_small_slice(slice: &[u64]) -> Result<Self, &'static str> {
-        if slice.len() != SMALL_OVERFLOW_COUNT {
-            return Err("invalid dormant small overflow");
+    fn from_slice<const N: usize>(
+        slice: &[u64],
+        tag: usize,
+        err: &'static str,
+    ) -> Result<Self, &'static str> {
+        if slice.len() != N {
+            return Err(err);
         }
-        let mut data = [0u64; SMALL_OVERFLOW_COUNT];
+        let mut data = [0u64; N];
         data.copy_from_slice(slice);
-        let entry = try_box(data)?;
-        let mut out = Self::EMPTY;
-        out.set_one_small(entry);
-        Ok(out)
+        let ptr = Box::into_raw(try_box(data)?) as usize;
+        debug_assert_eq!(ptr & OVERFLOW_TAG_MASK, 0);
+        Ok(Self { raw: ptr | tag })
+    }
+
+    pub(in crate::heap) fn from_small_slice(slice: &[u64]) -> Result<Self, &'static str> {
+        Self::from_slice::<SMALL_OVERFLOW_COUNT>(
+            slice,
+            OVERFLOW_TAG_SMALL,
+            "invalid dormant small overflow",
+        )
     }
 
     pub(in crate::heap) fn from_full_slice(slice: &[u64]) -> Result<Self, &'static str> {
-        if slice.len() != FULL_OVERFLOW_COUNT {
-            return Err("invalid dormant full overflow");
-        }
-        let mut data = [0u64; FULL_OVERFLOW_COUNT];
-        data.copy_from_slice(slice);
-        let entry = try_box(data)?;
-        let mut out = Self::EMPTY;
-        out.set_one_full(entry);
-        Ok(out)
+        Self::from_slice::<FULL_OVERFLOW_COUNT>(
+            slice,
+            OVERFLOW_TAG_FULL,
+            "invalid dormant full overflow",
+        )
     }
 
     pub(in crate::heap) fn from_large_slice(slice: &[u64]) -> Result<Self, &'static str> {
-        if slice.len() != LARGE_OVERFLOW_COUNT {
-            return Err("invalid dormant large overflow");
-        }
-        let mut data = [0u64; LARGE_OVERFLOW_COUNT];
-        data.copy_from_slice(slice);
-        let entry = try_box(data)?;
-        let mut out = Self::EMPTY;
-        out.set_one_large(entry);
-        Ok(out)
+        Self::from_slice::<LARGE_OVERFLOW_COUNT>(
+            slice,
+            OVERFLOW_TAG_LARGE,
+            "invalid dormant large overflow",
+        )
     }
 
     #[inline]
@@ -232,6 +230,10 @@ impl OverflowStorage {
                 OVERFLOW_TAG_FULL => OVERFLOW_FIELD_BYTES,
                 OVERFLOW_TAG_SMALL => SMALL_OVERFLOW_BYTES,
                 OVERFLOW_TAG_LARGE => LARGE_OVERFLOW_BYTES,
+                OVERFLOW_TAG_POOL_SMALL => self
+                    .as_pool_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
+                    .unwrap()
+                    .charged_bytes(),
                 OVERFLOW_TAG_POOL => self
                     .as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
                     .unwrap()
@@ -247,8 +249,11 @@ impl OverflowStorage {
 
     #[inline]
     pub(in crate::heap) fn has_spare(&self) -> bool {
-        self.as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
+        self.as_pool_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
             .is_some_and(|pool| pool.live_count() <= 1 || pool.has_spare())
+            || self
+                .as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
+                .is_some_and(|pool| pool.live_count() <= 1 || pool.has_spare())
             || self
                 .as_pool_ref::<LARGE_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_LARGE)
                 .is_some_and(|pool| pool.live_count() <= 1 || pool.has_spare())
@@ -256,8 +261,11 @@ impl OverflowStorage {
 
     #[inline]
     pub(in crate::heap) fn pool_live_count(&self) -> usize {
-        self.as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
+        self.as_pool_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
             .map_or(0, |pool| pool.live_count())
+            + self
+                .as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
+                .map_or(0, |pool| pool.live_count())
             + self
                 .as_pool_ref::<LARGE_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_LARGE)
                 .map_or(0, |pool| pool.live_count())
@@ -274,6 +282,9 @@ impl OverflowStorage {
         } else if let Some(entry) = self.as_one_large() {
             debug_assert_eq!(index, 0);
             entry
+        } else if let Some(pool) = self.as_pool_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
+        {
+            pool.get(index)
         } else if let Some(pool) = self.as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL) {
             pool.get(index)
         } else {
@@ -289,15 +300,27 @@ impl OverflowStorage {
             match self.raw & OVERFLOW_TAG_MASK {
                 OVERFLOW_TAG_SMALL => {
                     debug_assert_eq!(index, 0);
-                    return self.as_one_small_mut().unwrap();
+                    return self
+                        .as_one_mut::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_SMALL)
+                        .unwrap();
                 }
                 OVERFLOW_TAG_FULL => {
                     debug_assert_eq!(index, 0);
-                    return self.as_one_full_mut().unwrap();
+                    return self
+                        .as_one_mut::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_FULL)
+                        .unwrap();
                 }
                 OVERFLOW_TAG_LARGE => {
                     debug_assert_eq!(index, 0);
-                    return self.as_one_large_mut().unwrap();
+                    return self
+                        .as_one_mut::<LARGE_OVERFLOW_COUNT>(OVERFLOW_TAG_LARGE)
+                        .unwrap();
+                }
+                OVERFLOW_TAG_POOL_SMALL => {
+                    return self
+                        .as_pool_mut_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
+                        .expect("overflow pool initialized")
+                        .get_mut(index);
                 }
                 OVERFLOW_TAG_POOL => {
                     return self
@@ -337,6 +360,13 @@ impl OverflowStorage {
                 debug_assert_eq!(index, 0);
                 self.clear_without_refund();
                 account.refund_bytes(LARGE_OVERFLOW_BYTES);
+            }
+            OVERFLOW_TAG_POOL_SMALL => {
+                if let Some(pool) =
+                    self.as_pool_mut_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
+                {
+                    pool.free_entry(index);
+                }
             }
             OVERFLOW_TAG_POOL => {
                 if let Some(pool) = self.as_pool_mut_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL) {
@@ -382,17 +412,24 @@ impl OverflowStorage {
         Ok(0)
     }
 
-    fn promote_to_full_pool(&mut self, account: &ResourceAccount) -> Result<u32, String> {
+    fn promote_to_pool<const N: usize>(
+        &mut self,
+        account: &ResourceAccount,
+        tag: usize,
+        entry_bytes: u64,
+    ) -> Result<u32, String> {
         let prev_charged = self.charged_bytes();
-        let target_charged = 2 * OVERFLOW_FIELD_BYTES;
+        let target_charged = 2 * entry_bytes;
         let charge = account.reserve_bytes(target_charged - prev_charged)?;
-        let mut entries = allocate_array(2, [0u64; FULL_OVERFLOW_COUNT])?;
+        let mut entries = allocate_array(2, [0u64; N])?;
         if let Some(small) = self.as_one_small() {
             entries[0][..SMALL_OVERFLOW_COUNT].copy_from_slice(small);
         } else if let Some(full) = self.as_one_full() {
-            entries[0] = *full;
+            let len = FULL_OVERFLOW_COUNT.min(N);
+            entries[0][..len].copy_from_slice(&full[..len]);
         } else if let Some(large) = self.as_one_large() {
-            entries[0][..FULL_OVERFLOW_COUNT].copy_from_slice(&large[..FULL_OVERFLOW_COUNT]);
+            let len = LARGE_OVERFLOW_COUNT.min(N);
+            entries[0][..len].copy_from_slice(&large[..len]);
         }
         let pool = try_box(OverflowPool {
             entries,
@@ -403,41 +440,19 @@ impl OverflowStorage {
         let _ = charge.into_raw_bytes();
         #[cfg(feature = "transfer-probe")]
         probe::events::record_upgrade(prev_charged);
-        self.set_pool(pool, OVERFLOW_TAG_POOL);
+        self.set_pool(pool, tag);
         Ok(1)
     }
 
-    fn promote_to_large_pool(&mut self, account: &ResourceAccount) -> Result<u32, String> {
-        let prev_charged = self.charged_bytes();
-        let target_charged = 2 * LARGE_OVERFLOW_BYTES;
-        let charge = account.reserve_bytes(target_charged - prev_charged)?;
-        let mut entries = allocate_array(2, [0u64; LARGE_OVERFLOW_COUNT])?;
-        if let Some(small) = self.as_one_small() {
-            entries[0][..SMALL_OVERFLOW_COUNT].copy_from_slice(small);
-        } else if let Some(full) = self.as_one_full() {
-            entries[0][..FULL_OVERFLOW_COUNT].copy_from_slice(full);
-        } else if let Some(large) = self.as_one_large() {
-            entries[0] = *large;
-        }
-        let pool = try_box(OverflowPool {
-            entries,
-            free: Vec::new(),
-            used: 2,
-            charged_bytes: target_charged as u32,
-        })?;
-        let _ = charge.into_raw_bytes();
-        #[cfg(feature = "transfer-probe")]
-        probe::events::record_upgrade(prev_charged);
-        self.set_pool(pool, OVERFLOW_TAG_POOL_LARGE);
-        Ok(1)
-    }
-
-    fn upgrade_full_pool_to_large(
+    fn upgrade_pool<const FROM: usize, const TO: usize>(
         &mut self,
         account: &ResourceAccount,
         max_capacity: usize,
+        from_tag: usize,
+        to_tag: usize,
+        to_entry_bytes: u64,
     ) -> Result<(), String> {
-        let Some(pool) = self.as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL) else {
+        let Some(pool) = self.as_pool_ref::<FROM>(from_tag) else {
             return Ok(());
         };
         if pool.free.is_empty()
@@ -450,13 +465,13 @@ impl OverflowStorage {
         let old_used = pool.used;
         let old_free = pool.free.clone();
         let old_charged = pool.charged_bytes();
-        let target_charged = old_len as u64 * LARGE_OVERFLOW_BYTES;
+        let target_charged = old_len as u64 * to_entry_bytes;
         let charge = account.reserve_bytes(target_charged - old_charged)?;
-        let mut entries = allocate_array(old_len, [0u64; LARGE_OVERFLOW_COUNT])?;
+        let mut entries = allocate_array(old_len, [0u64; TO])?;
         for (dst, src) in entries.iter_mut().zip(pool.entries.iter()) {
-            dst[..FULL_OVERFLOW_COUNT].copy_from_slice(&src[..FULL_OVERFLOW_COUNT]);
+            dst[..FROM].copy_from_slice(&src[..FROM]);
         }
-        let upgraded = try_box(OverflowPool::<LARGE_OVERFLOW_COUNT> {
+        let upgraded = try_box(OverflowPool::<TO> {
             entries,
             free: old_free,
             used: old_used,
@@ -465,7 +480,7 @@ impl OverflowStorage {
         let _ = charge.into_raw_bytes();
         #[cfg(feature = "transfer-probe")]
         probe::events::record_upgrade(old_charged);
-        self.set_pool(upgraded, OVERFLOW_TAG_POOL_LARGE);
+        self.set_pool(upgraded, to_tag);
         Ok(())
     }
 
@@ -489,21 +504,69 @@ impl OverflowStorage {
             return self.allocate_single(account, needed);
         }
         match self.raw & OVERFLOW_TAG_MASK {
-            OVERFLOW_TAG_SMALL | OVERFLOW_TAG_FULL | OVERFLOW_TAG_LARGE => {
+            tag @ (OVERFLOW_TAG_SMALL | OVERFLOW_TAG_FULL | OVERFLOW_TAG_LARGE) => {
                 if max_capacity < 2 {
                     return Err(crate::RuntimeError::HeapCapacityExhausted.into());
                 }
-                if needed == SlabClass::Large
-                    || (self.raw & OVERFLOW_TAG_MASK) == OVERFLOW_TAG_LARGE
-                {
-                    self.promote_to_large_pool(account)
+                if needed == SlabClass::Large || tag == OVERFLOW_TAG_LARGE {
+                    self.promote_to_pool::<LARGE_OVERFLOW_COUNT>(
+                        account,
+                        OVERFLOW_TAG_POOL_LARGE,
+                        LARGE_OVERFLOW_BYTES,
+                    )
+                } else if needed == SlabClass::Full || tag == OVERFLOW_TAG_FULL {
+                    self.promote_to_pool::<FULL_OVERFLOW_COUNT>(
+                        account,
+                        OVERFLOW_TAG_POOL,
+                        OVERFLOW_FIELD_BYTES,
+                    )
                 } else {
-                    self.promote_to_full_pool(account)
+                    self.promote_to_pool::<SMALL_OVERFLOW_COUNT>(
+                        account,
+                        OVERFLOW_TAG_POOL_SMALL,
+                        SMALL_OVERFLOW_BYTES,
+                    )
                 }
             }
+            OVERFLOW_TAG_POOL_SMALL => match needed {
+                SlabClass::Small => self
+                    .as_pool_mut_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
+                    .expect("overflow pool initialized")
+                    .allocate(account, max_capacity),
+                SlabClass::Full => {
+                    self.upgrade_pool::<SMALL_OVERFLOW_COUNT, FULL_OVERFLOW_COUNT>(
+                        account,
+                        max_capacity,
+                        OVERFLOW_TAG_POOL_SMALL,
+                        OVERFLOW_TAG_POOL,
+                        OVERFLOW_FIELD_BYTES,
+                    )?;
+                    self.as_pool_mut_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
+                        .expect("overflow pool initialized")
+                        .allocate(account, max_capacity)
+                }
+                SlabClass::Large => {
+                    self.upgrade_pool::<SMALL_OVERFLOW_COUNT, LARGE_OVERFLOW_COUNT>(
+                        account,
+                        max_capacity,
+                        OVERFLOW_TAG_POOL_SMALL,
+                        OVERFLOW_TAG_POOL_LARGE,
+                        LARGE_OVERFLOW_BYTES,
+                    )?;
+                    self.as_pool_mut_ref::<LARGE_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_LARGE)
+                        .expect("overflow pool initialized")
+                        .allocate(account, max_capacity)
+                }
+            },
             OVERFLOW_TAG_POOL => {
                 if needed == SlabClass::Large {
-                    self.upgrade_full_pool_to_large(account, max_capacity)?;
+                    self.upgrade_pool::<FULL_OVERFLOW_COUNT, LARGE_OVERFLOW_COUNT>(
+                        account,
+                        max_capacity,
+                        OVERFLOW_TAG_POOL,
+                        OVERFLOW_TAG_POOL_LARGE,
+                        LARGE_OVERFLOW_BYTES,
+                    )?;
                     self.as_pool_mut_ref::<LARGE_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_LARGE)
                         .expect("overflow pool initialized")
                         .allocate(account, max_capacity)

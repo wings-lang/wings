@@ -2,7 +2,10 @@ use super::super::{
     FULL_OVERFLOW_COUNT, INLINE_RECORD_FIELDS, LARGE_OVERFLOW_BYTES, LARGE_OVERFLOW_COUNT,
     OVERFLOW_FIELD_BYTES, SMALL_OVERFLOW_BYTES, SMALL_OVERFLOW_COUNT, SlotExtraHandle, try_box,
 };
-use super::{OVERFLOW_TAG_MASK, OVERFLOW_TAG_POOL, OVERFLOW_TAG_POOL_LARGE, OverflowStorage};
+use super::{
+    OVERFLOW_TAG_MASK, OVERFLOW_TAG_POOL, OVERFLOW_TAG_POOL_LARGE, OVERFLOW_TAG_POOL_SMALL,
+    OverflowStorage,
+};
 use crate::ResourceAccount;
 use crate::heap::{Schema, Slot};
 
@@ -100,6 +103,13 @@ impl OverflowStorage {
         max_spare: usize,
     ) {
         match self.raw & OVERFLOW_TAG_MASK {
+            OVERFLOW_TAG_POOL_SMALL => self.compact_pool::<SMALL_OVERFLOW_COUNT>(
+                OVERFLOW_TAG_POOL_SMALL,
+                account,
+                slots,
+                schemas,
+                max_spare,
+            ),
             OVERFLOW_TAG_POOL => self.compact_pool::<FULL_OVERFLOW_COUNT>(
                 OVERFLOW_TAG_POOL,
                 account,

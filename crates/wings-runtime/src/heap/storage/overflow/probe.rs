@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::{
     OVERFLOW_TAG_FULL, OVERFLOW_TAG_LARGE, OVERFLOW_TAG_MASK, OVERFLOW_TAG_POOL,
-    OVERFLOW_TAG_POOL_LARGE, OVERFLOW_TAG_SMALL, OverflowStorage,
+    OVERFLOW_TAG_POOL_LARGE, OVERFLOW_TAG_POOL_SMALL, OVERFLOW_TAG_SMALL, OverflowStorage,
 };
 use crate::heap::{Schema, Slot};
 
@@ -43,6 +43,12 @@ impl OverflowStorage {
                 OVERFLOW_TAG_SMALL => (SMALL_OVERFLOW_BYTES, 1),
                 OVERFLOW_TAG_FULL => (OVERFLOW_FIELD_BYTES, 1),
                 OVERFLOW_TAG_LARGE => (LARGE_OVERFLOW_BYTES, 1),
+                OVERFLOW_TAG_POOL_SMALL => {
+                    let pool = self
+                        .as_pool_ref::<SMALL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL_SMALL)
+                        .unwrap();
+                    (SMALL_OVERFLOW_BYTES, pool.entries.len())
+                }
                 OVERFLOW_TAG_POOL => {
                     let pool = self
                         .as_pool_ref::<FULL_OVERFLOW_COUNT>(OVERFLOW_TAG_POOL)
