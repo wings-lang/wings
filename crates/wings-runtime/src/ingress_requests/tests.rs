@@ -850,3 +850,94 @@ fn stale_scalar_completion_cannot_overwrite_reused_slot_value() {
     drop((req1, req2, table));
     assert_eq!(account.used(), Resources::default());
 }
+
+#[test]
+fn seeded_request_lifecycle_replay_matches_tla_safety_invariants() {
+    // Deterministic seeded replay of AskLifecycle.tla transitions:
+    // Allocate -> (Publish | Cancel | Timeout | Drop | StalePublish) -> Retire.
+    // Verifies NoStaleOverwrite, AtMostOnceCommit, and QuiescentNoLeaks across
+    // repeated slot generations, and asserts identical outcome sequences on replay.
+    fn run_seed(seed: u64) -> Vec<(u32, u8)> {
+        let limits = Resources {
+            bytes: 1 << 20,
+            requests: 4,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let table = ReplyTable::new(&tenant, 1).unwrap();
+        let mut state = seed;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state >> 32
+        };
+        let mut history = Vec::new();
+        let mut stale: Option<(u16, u32)> = None;
+        for step in 0..64i64 {
+            let action = (next() % 5) as u8;
+            let deadline = if action == 2 {
+                Instant::now()
+            } else {
+                Instant::now() + Duration::from_secs(30)
+            };
+            let (mut req, publisher) = table.start(deadline, &process, ValueType::Int).unwrap();
+            let (slot, generation) = (publisher.slot, publisher.generation);
+            assert_eq!(process.used().requests, 1);
+
+            // Inject stale-generation publication from previous round (NoStaleOverwrite).
+            if let Some((old_slot, old_gen)) = stale {
+                table.complete(old_slot, old_gen, RequestOutcome::Reply(-999));
+            }
+
+            let tag = match action {
+                0 => {
+                    publisher.complete(step);
+                    assert_eq!(req.try_take().unwrap(), Some(RequestOutcome::Reply(step)));
+                    assert!(req.try_take().is_err());
+                    0
+                }
+                1 => {
+                    req.cancel().unwrap();
+                    assert_eq!(req.try_take().unwrap(), Some(RequestOutcome::Cancelled));
+                    publisher.complete(step);
+                    1
+                }
+                2 => {
+                    assert_eq!(req.try_take().unwrap(), Some(RequestOutcome::TimedOut));
+                    drop(publisher);
+                    2
+                }
+                3 => {
+                    drop(publisher);
+                    assert_eq!(req.try_take().unwrap(), Some(RequestOutcome::Failed));
+                    3
+                }
+                _ => {
+                    drop(req);
+                    publisher.complete(step);
+                    4
+                }
+            };
+            history.push((generation, tag));
+            stale = Some((slot, generation));
+            // QuiescentNoLeaks: after both caller and publisher close, charges are zero.
+            assert_eq!(process.used().requests, 0);
+            assert_eq!(runtime.used().requests, 0);
+        }
+        drop((table, process, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+        history
+    }
+
+    let first = run_seed(0x5eed_cafe_1234);
+    let replay = run_seed(0x5eed_cafe_1234);
+    assert_eq!(first, replay, "same seed must replay identical transitions");
+    let other = run_seed(0xdead_beef_5678);
+    assert_ne!(
+        first, other,
+        "distinct seeds must explore distinct schedules"
+    );
+}

@@ -30,25 +30,39 @@ actor Lifetime {
   state failed = 0
   state expired = 0
   state unexpected = 0
+  state mode1_failed = false
+  state mode2_failed = false
+  state mode3_failed = false
+  state mode4_expired = false
 
   pub on run -> bool {
     let handle = defer_reply()
     pending = handle
     for mode in 1..4 {
       let peer = spawn Holder()
-      let _ = peer.ask(hold(mode), timeout: 1s, then: completed)
+      let _ = peer.ask(hold(mode), timeout: 1s, then: completed(mode))
     }
     let peer = spawn Holder()
     writer = peer
-    let _ = peer.ask(hold(4), timeout: 1ms, then: completed)
+    let _ = peer.ask(hold(4), timeout: 1ms, then: completed(4))
     self.send_after(10ms, check_written)
     handle
   }
 
-  on reply completed(_id: req, result: Reply<int>) {
+  on reply completed(_id: req, mode: int, result: Reply<int>) {
     match result {
-      Reply::Failed(_) => { failed += 1 }
-      Reply::Timeout => { expired += 1 }
+      Reply::Failed(_) => {
+        failed += 1
+        if mode == 1 && !mode1_failed { mode1_failed = true }
+        else if mode == 2 && !mode2_failed { mode2_failed = true }
+        else if mode == 3 && !mode3_failed { mode3_failed = true }
+        else { unexpected += 1 }
+      }
+      Reply::Timeout => {
+        expired += 1
+        if mode == 4 && !mode4_expired { mode4_expired = true }
+        else { unexpected += 1 }
+      }
       _ => { unexpected += 1 }
     }
   }
@@ -61,7 +75,8 @@ actor Lifetime {
   on reply finish(_id: req, result: Reply<bool>) {
     let handle = pending else { return }
     let committed = match result { Reply::Ok(value) => value, _ => false }
-    let _ = handle.reply(committed && failed == 3 && expired == 1 && unexpected == 0)
+    let per_request_ok = mode1_failed && mode2_failed && mode3_failed && mode4_expired
+    let _ = handle.reply(committed && per_request_ok && failed == 3 && expired == 1 && unexpected == 0)
   }
 }
 

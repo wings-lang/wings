@@ -323,3 +323,146 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         assert_eq!(root.used(), Resources::default());
     }
 }
+
+#[test]
+fn try_ask_rejection_leaves_no_request_slot_or_quota_reservation() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 8,
+        messages: 16,
+        requests: 4,
+    };
+    let root = ResourceAccount::runtime(limits);
+    let tenant = root.tenant_accounted(limits).unwrap();
+    let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 4,
+            requests: 2,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let module = module();
+    let process_limit = Resources {
+        bytes: 8 << 20,
+        ..limits
+    };
+    let owner = handle.spawn(&module, process_limit).unwrap();
+    let target = handle.spawn(&module, process_limit).unwrap();
+    let dead_target = handle.spawn(&module, process_limit).unwrap();
+
+    let (owner_account, target_account, target_cap, dead_cap) = {
+        let state = handle.shared.lock();
+        let owner_acc = state
+            .actor(handle.shared.identity, owner)
+            .unwrap()
+            .account()
+            .clone();
+        let target_actor = state.actor(handle.shared.identity, target).unwrap();
+        let dead_cap = state
+            .actor(handle.shared.identity, dead_target)
+            .unwrap()
+            .capability();
+        (
+            owner_acc,
+            target_actor.account().clone(),
+            target_actor.capability(),
+            dead_cap,
+        )
+    };
+    handle.stop(dead_target).unwrap();
+    wait_for_actor_retirement(&handle, dead_target);
+
+    let make_try_ask = |cap: i64, timeout_ms: i64| crate::execution::ProcessEffect {
+        operation: wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_TRY_FLAG,
+        target: cap,
+        handler: 3,
+        arguments: MessageArguments::default(),
+        context: None,
+        callback: 0,
+        timeout_ms,
+        lists: ListPayload::default(),
+        bytes: BytePayload::default(),
+    };
+
+    let usage = || {
+        (
+            owner_account.used(),
+            target_account.used(),
+            tenant.used(),
+            root.used(),
+        )
+    };
+    let baseline = usage();
+
+    // 1. TargetDead rejection leaves no request slot or quota reservation.
+    let (status, code) = handle
+        .shared
+        .effect(owner, make_try_ask(dead_cap, 1_000), 32, &pool);
+    assert_eq!(status, wings_abi::STATUS_OK);
+    assert_eq!(code, wings_abi::SUBMIT_REJECT_TARGET_DEAD);
+    assert!(handle.shared.requests.test_all_empty());
+    assert_eq!(usage(), baseline);
+    assert_eq!(handle.snapshot(owner).unwrap().queued, 0);
+
+    // 2. Invalid timeout (SUBMIT_REJECT_OTHER) leaves no reservation.
+    let (status, code) = handle
+        .shared
+        .effect(owner, make_try_ask(target_cap, -1), 32, &pool);
+    assert_eq!(status, wings_abi::STATUS_OK);
+    assert_eq!(code, wings_abi::SUBMIT_REJECT_OTHER);
+    assert!(handle.shared.requests.test_all_empty());
+    assert_eq!(usage(), baseline);
+
+    // 3. LocalQuota rejection when owner request quota is exhausted.
+    let req_guard = owner_account
+        .reserve(Resources {
+            requests: owner_account.limit().requests - owner_account.used().requests,
+            ..Resources::default()
+        })
+        .unwrap();
+    let quota_baseline = usage();
+    let (status, code) = handle
+        .shared
+        .effect(owner, make_try_ask(target_cap, 1_000), 32, &pool);
+    assert_eq!(status, wings_abi::STATUS_OK);
+    assert_eq!(code, wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
+    assert!(handle.shared.requests.test_all_empty());
+    assert_eq!(usage(), quota_baseline);
+    drop(req_guard);
+    assert_eq!(usage(), baseline);
+
+    // 4. TargetFull rejection when target bytes cannot admit the request envelope.
+    let target_bytes_guard = target_account
+        .reserve(Resources {
+            bytes: target_account.limit().bytes - target_account.used().bytes,
+            ..Resources::default()
+        })
+        .unwrap();
+    let full_baseline = usage();
+    let (status, code) = handle
+        .shared
+        .effect(owner, make_try_ask(target_cap, 1_000), 32, &pool);
+    assert_eq!(status, wings_abi::STATUS_OK);
+    assert_eq!(code, wings_abi::SUBMIT_REJECT_TARGET_FULL);
+    assert!(handle.shared.requests.test_all_empty());
+    assert_eq!(usage(), full_baseline);
+    assert_eq!(handle.snapshot(owner).unwrap().queued, 0);
+    drop(target_bytes_guard);
+    assert_eq!(usage(), baseline);
+
+    assert!(handle.drain(Duration::from_secs(5)).drained);
+    drop((
+        owner_account,
+        target_account,
+        pool,
+        handle,
+        scheduler,
+        tenant,
+    ));
+    assert_eq!(root.used(), Resources::default());
+}

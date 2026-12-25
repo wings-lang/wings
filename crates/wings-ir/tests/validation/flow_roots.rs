@@ -626,3 +626,66 @@ fn reference_limit_counts_simultaneously_live_values_not_total_allocations() {
     assert_eq!(program.handlers[0].function.root_plan().capacity, 0);
     program.validate().unwrap();
 }
+
+#[test]
+fn branch_merge_inside_loop_keeps_outer_and_carried_references_across_every_checkpoint() {
+    let mut program = valid_program();
+    program.state = ValueType::RecordRef(0);
+    program.initializer.instructions = vec![
+        instruction(ValueType::Int, Operation::Constant(0)),
+        instruction(ValueType::RecordRef(0), record_int(0)),
+        instruction(ValueType::Unit, Operation::Constant(0)),
+    ];
+    program.initializer.state = 1;
+    program.initializer.reply = 2;
+    let function = &mut program.handlers[0].function;
+    function.instructions = vec![
+        // 0: outer reference preserved across the whole loop (0 or N iterations)
+        instruction(ValueType::RecordRef(0), Operation::State),
+        // 1: initial carried reference
+        instruction(ValueType::Int, Operation::Argument(0)),
+        instruction(ValueType::RecordRef(0), record_int(1)),
+        // 3: loop-carried reference (initialized from 2)
+        instruction(ValueType::RecordRef(0), Operation::Loop(vec![2])),
+        // 4: condition
+        instruction(ValueType::Bool, Operation::Constant(1)),
+        // 5: while header (exit yields 3)
+        instruction(ValueType::Unit, Operation::While(4, vec![3])),
+        // 6: branch inside loop
+        instruction(ValueType::Unit, Operation::If(4)),
+        // 7: then-branch allocates replacement record
+        instruction(ValueType::Int, read_int(3)),
+        instruction(ValueType::RecordRef(0), record_int(7)),
+        // 9: else-branch keeps carried reference 3
+        instruction(ValueType::Unit, Operation::Else(vec![8])),
+        // 10: merge
+        instruction(ValueType::RecordRef(0), Operation::EndIf(vec![3])),
+        // 11: collect inside loop body must root outer 0 and merged 10
+        instruction(ValueType::Unit, Operation::Collect),
+        // 12: backedge feeds merged 10 into loop-carried 3
+        instruction(ValueType::RecordRef(0), Operation::EndLoop(vec![10])),
+        // 13: post-loop collect must root outer 0 and loop result 12
+        instruction(ValueType::Unit, Operation::Collect),
+        instruction(ValueType::Int, read_int(0)),
+        instruction(ValueType::Int, read_int(12)),
+        instruction(ValueType::Int, Operation::Binary(Operator::Add, 14, 15)),
+    ];
+    function.state = 12;
+    function.reply = 16;
+    program.validate().unwrap();
+    let plan = program.handlers[0].function.root_plan();
+    // Before loop entry: outer 0 and initial 2 are live.
+    assert_eq!(plan.at[2], vec![0]);
+    // At loop header and while check: outer 0 and loop-carried 3 are live.
+    assert_eq!(plan.at[3], vec![0, 3]);
+    assert_eq!(plan.at[5], vec![0, 3]);
+    // At allocation inside then-branch: outer 0 is still needed after the loop.
+    assert_eq!(plan.at[8], vec![0]);
+    // At branch merge and in-loop Collect: outer 0 and merged 10 are live.
+    assert_eq!(plan.at[10], vec![0, 10]);
+    assert_eq!(plan.at[11], vec![0, 10]);
+    // At post-loop Collect: outer 0 and loop exit value 12 are live.
+    assert_eq!(plan.at[13], vec![0, 12]);
+    assert_eq!(plan.at[17], vec![12]);
+    assert_eq!(plan.capacity, 2);
+}

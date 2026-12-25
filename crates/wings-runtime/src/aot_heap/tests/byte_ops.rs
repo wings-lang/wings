@@ -457,3 +457,114 @@ fn continuous_deframing_shares_views_keeps_quota_bounded_and_refunds_cleanly() {
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wings_abi::{
+        HEAP_BYTE_AT, HEAP_FILL_BYTES, HEAP_REPLACE_BYTE, STATUS_BUDGET_EXHAUSTED, STATUS_CANCELLED,
+    };
+
+    static RESUME_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static CANCEL_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
+    static LAST_REMAINING: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    unsafe extern "C" fn counting_resume(pointer: *mut ScalarContext) -> u32 {
+        let ctx = unsafe { &mut *pointer };
+        let n = RESUME_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+        let prev = LAST_REMAINING.swap(ctx.remaining_steps as usize, Ordering::SeqCst);
+        assert!(
+            ctx.remaining_steps as usize <= prev,
+            "remaining_steps must never reset or increase across resumes"
+        );
+        if n >= CANCEL_AFTER.load(Ordering::SeqCst) {
+            unsafe { &*ctx.control }.store(wings_abi::CONTROL_CANCELLED, Ordering::SeqCst);
+            return STATUS_CANCELLED;
+        }
+        ctx.slice_remaining = 1;
+        STATUS_OK
+    }
+
+    // 1. Slice exhaustion + resume completes without redoing work or resetting total budget.
+    let (runtime, mut heap) = fixture(4);
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(counting_resume);
+    let (status, original) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [4096, 5, 0]) };
+    assert_eq!(status, STATUS_OK);
+    heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
+        .unwrap();
+    let baseline = runtime.used();
+
+    RESUME_COUNT.store(0, Ordering::SeqCst);
+    CANCEL_AFTER.store(usize::MAX, Ordering::SeqCst);
+    LAST_REMAINING.store(usize::MAX, Ordering::SeqCst);
+    context.remaining_steps = 1024;
+    context.slice_remaining = 1;
+    let (status, replaced) =
+        unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 99]) };
+    assert_eq!(status, STATUS_OK);
+    let resumes = RESUME_COUNT.load(Ordering::SeqCst);
+    let steps_spent = 1024 - context.remaining_steps;
+    assert!(resumes > 1, "expected multi-chunk yields, got {resumes}");
+    assert!(
+        steps_spent >= resumes as u64 && steps_spent <= resumes as u64 + 4,
+        "budget spent ({steps_spent}) must match chunk work ({resumes}) without redoing chunks"
+    );
+    assert_eq!(
+        unsafe { bytes(&mut context, HEAP_BYTE_AT, [replaced as i64, 2048, 0]) },
+        (STATUS_OK, 99)
+    );
+    assert_eq!(
+        unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 2048, 0]) },
+        (STATUS_OK, 5)
+    );
+    // Drop unpublished `replaced` via GC to return to baseline.
+    unsafe { heap.collect(std::ptr::null()) }.unwrap();
+    assert_eq!(runtime.used(), baseline);
+
+    // 2. Total budget exhaustion at first, middle, and last chunk.
+    for budget in [0, 1, steps_spent / 2, steps_spent.saturating_sub(1)] {
+        RESUME_COUNT.store(0, Ordering::SeqCst);
+        CANCEL_AFTER.store(usize::MAX, Ordering::SeqCst);
+        LAST_REMAINING.store(usize::MAX, Ordering::SeqCst);
+        flag.store(0, Ordering::SeqCst);
+        context.remaining_steps = budget;
+        context.slice_remaining = 1;
+        assert_eq!(
+            unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 42],) },
+            (STATUS_BUDGET_EXHAUSTED, 79)
+        );
+        assert_eq!(runtime.used(), baseline);
+        assert_eq!(heap.stats().allocated, 1);
+        assert_eq!(
+            unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 2048, 0]) },
+            (STATUS_OK, 5)
+        );
+    }
+
+    // 3. Active cancellation injected at first, middle, and last chunk.
+    for cancel_at in [1, resumes / 2, resumes] {
+        RESUME_COUNT.store(0, Ordering::SeqCst);
+        CANCEL_AFTER.store(cancel_at, Ordering::SeqCst);
+        LAST_REMAINING.store(usize::MAX, Ordering::SeqCst);
+        flag.store(0, Ordering::SeqCst);
+        context.remaining_steps = 1024;
+        context.slice_remaining = 1;
+        assert_eq!(
+            unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 77],) },
+            (STATUS_CANCELLED, 79)
+        );
+        assert_eq!(RESUME_COUNT.load(Ordering::SeqCst), cancel_at);
+        assert_eq!(runtime.used(), baseline);
+        assert_eq!(heap.stats().allocated, 1);
+        flag.store(0, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 2048, 0]) },
+            (STATUS_OK, 5)
+        );
+    }
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
