@@ -4,7 +4,7 @@ order: 6
 
 # AI agent 会话
 
-[注册表](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/session.wings)。示例固定 `wings-http` 0.0.1 的提交和摘要，随附离线归档，通过协议函数和 [`io.tcp`](../applications/hostcall.md) 访问纯 HTTP 笔记服务。未使用的客户端 Actor 不进入应用包。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
+[注册表](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/main.wings)把每个会话 ID 映射到独立的 [Session Actor](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/session.wings)，通过 [`io.tcp`](../applications/hostcall.md) 访问 HTTP 或 HTTPS 服务。每个会话有两条独立通道，各自复用连接，允许乱序完成。`clock.now_ms` 用于计算分段读取的剩余时间。
 
 如需固定上游地址、查询访问日志和运行并发测试，请参阅[网关部署](../applications/gateway.md)。下方的直连接口只适合可信客户端，`open` 接受调用者提供的服务地址。
 
@@ -18,7 +18,7 @@ wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
 wings-runtime serve --trusted target/agent --workers 2 \
   --host-io io.tcp,clock.now_ms --journal-dir target/agent-journal --http 127.0.0.1:8080 \
-  --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result
+  --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result,close
 ```
 
 打开一个指向该服务的会话，然后按 ID 驱动：
@@ -43,7 +43,13 @@ post sessions/1/status '[]'
 
 停止运行时，用原日志目录重新执行 `serve`，再用相同的会话 ID 和笔记服务执行 `open`。就绪后再次提交 `create`，参数为 `[101, "first note"]`。若原结果已落盘，接口返回 `completed`，`result` 仍能查到原笔记 ID，不会再次发送 POST。复用同一 ID 但改变操作或参数会返回 `conflict`。不同会话的请求 ID 互不影响。
 
-会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json)固定了三个库的提交和 SHA-256，随附归档可离线构建。
+会话先把请求意图写入 [`io.journal`](../applications/hostcall.md)，再发送 HTTP；结果落盘后才对外可见。[wings-journal](https://github.com/wings-lang/wings-journal) 负责编码条件写入请求和校验回放记录。每积累四个事件，下一次追加时同时写入此前状态的快照。[恢复逻辑](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/src/history.wings)通过 [wings-json](https://github.com/wings-lang/wings-json) 按类型读取字段，只回放快照之后的事件，不重发 HTTP，不恢复 PID、请求句柄或在途通道。
+
+[项目清单](https://github.com/wings-lang/wings-examples/blob/main/examples/agent/wings.json)固定了日志和 JSON 库的离线归档。`verify_agent.py` 校验随附的 `wings-http` 归档摘要，逐字节核对 `protocol.wings` 和 `response.wings`。本地 `request.wings` 增加了 HTTPS，默认端口为 443。
+
+先启动上游和日志服务，再开放网关。`/readyz` 检查入口，不检查每个会话的日志。直连 `POST /sessions/1/wait_ready`，请求体为 `[]`，恢复期间最多延迟一个回复：`1` 表示就绪，`0` 表示不可用，`-1` 表示已有等待者。恢复期间写入返回 `recovering`。升级时先在网关停止接单，限时排空两条通道并关闭空闲会话，随后停止运行时，最后停止上游。重启后按请求 ID 核对未完成的写入。
+
+恢复时在内存中迁移无版本快照，下次压缩时写入 `schema: 1`。未知版本拒绝写入。测试覆盖升级后用旧格式读取，不保证任意旧版二进制都可回退。日志流存在期间，去重键永不过期。若恢复了旧备份或丢失日志流，先向上游核对缺失回执，再决定是否补写。
 
 - `pending` 表示请求仍占用通道。`missing` 表示会话没有该请求的记录。
 - `uncertain` 表示恢复时只找到意图，没有结果。上游可能已经执行，应先核对再决定是否使用新 ID。超时、取消和失败也不能撤销外部副作用。重试这些 ID 会返回 `timed_out`、`cancelled` 或 `failed`，不会重发。
@@ -61,8 +67,10 @@ post sessions/1/status '[]'
 
 运行 `python3 scripts/soak_agent.py --seconds 10 --output target/agent-soak.json`，在多个会话中混合执行增删改查。脚本覆盖去重、冲突、超时、取消和注入的上游失败，然后再次检查进程终止后的恢复与损坏日志隔离。
 
-脚本会拒绝超过 2,048 次操作的负载（64 个会话 × 每个会话 32 个请求 ID）。默认 `--rate 20` 时，`--seconds 100` 在容量内，`--seconds 120` 则超限。可降低速率来延长采样时间。
+## 关闭与重开会话
 
-**TODO：通过轮换会话支持[数小时长稳测试](../benchmarks/memory.md)。** 在途操作排空后再结束会话，回收槽位并新建会话，期间不重启运行时。验证恢复后重试旧请求时，原会话的去重记录仍然有效。
+直连服务时执行 `post sessions/1/close '[]'`。任一通道仍被占用时返回 `busy`，包括回执正在落盘时。已就绪的空闲会话返回 `closing`，不再接受新操作。等 `sessions/1/recovery` 返回 HTTP 404 后再重开。网关不开放 `close`。重开后会恢复日志，原有的 32 个去重键仍占用名额。要继续提交新操作，请换用新的会话 ID。
+
+可执行 `python3 scripts/soak_agent.py --sessions 4 --clients 4 --seconds 30 --rate 20`。当每个会话都用满 32 个 ID 且还有操作待提交时，脚本排空并关闭整批会话，重开其中一个，检查重试和冲突不会增加上游调用，再在同一运行时中用新 ID 开下一批。模拟上游按批清理记录。日志目录会随流数量增长，脚本拒绝需要超过 65,535 个流编号的计划。查看报告的 `business` 部分，对比目标 `requested_operations` 和实际 `operations.operations`，核对轮换次数 `rotations`。短测不能代替[数小时长稳测试](../benchmarks/memory.md)。
 
 [预览路线图](../roadmap.md)

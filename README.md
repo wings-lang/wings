@@ -104,7 +104,7 @@ cargo run -p wings-runtime -- run --trusted target/counter-native < examples/cou
 
 ### 2. Multi-Actor Application Bundle & Serving
 
-Use [wings-examples](https://github.com/wings-lang/wings-examples) to try [Wings Rooms](docs/examples/rooms.md) with reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md), or [AI agent sessions](docs/examples/agent.md) with snapshot recovery and request deduplication. [Deploy both behind a gateway](docs/applications/gateway.md), look up requests and run concurrent workloads.
+Use [wings-examples](https://github.com/wings-lang/wings-examples) to try [Wings Rooms](docs/examples/rooms.md) with per-room capacity limits, reconnects, idle cleanup and [HTTP readiness checks](docs/applications/serve.md), or [AI agent sessions](docs/examples/agent.md) with session rotation, snapshot recovery and request deduplication. [Deploy both behind a gateway](docs/applications/gateway.md), look up requests and run concurrent workloads.
 
 ```sh
 # Compile a multi-actor bundle (includes supervision restart and heartbeat timers)

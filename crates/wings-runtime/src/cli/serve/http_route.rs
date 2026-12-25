@@ -162,7 +162,7 @@ impl<'app> HttpRoute<'app> {
         } else {
             handle.request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
         }
-        .map_err(RpcError::from_dispatch_error)?;
+        .map_err(|err| RpcError::from_dispatch_error(err).at_route("entry"))?;
         Ok(Some(PendingResponse {
             request,
             http_close,
@@ -227,7 +227,9 @@ impl PendingRoute {
             args,
             &mut bufs.byte_args,
             &mut bufs.out,
-        )? {
+        )
+        .map_err(|err| err.at_route("target"))?
+        {
             RpcSubmission::Pending(request) => Ok(request),
             RpcSubmission::Immediate => Err(RpcError::HandlerFailed),
         }

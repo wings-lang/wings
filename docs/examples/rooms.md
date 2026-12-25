@@ -25,8 +25,8 @@ In a second terminal, create two rooms and add user 7 to room 1 only:
 
 ```sh
 post() { curl -sS -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:8080/$1"; }
-post create '[1]'
-post create '[2]'
+post create '[1, 2]'
+post create '[2, 32]'
 post rooms/1/join '[7]'
 post rooms/1/members '[]'
 post rooms/2/members '[]'
@@ -48,7 +48,11 @@ Rooms monitor the registry too. When it exits, its rooms stop. Restarting the se
 
 ## Limits and tests
 
-Room and user IDs are positive integers. Nonpositive IDs passed in the JSON body return `invalid_id`. With default runtime settings, the example accepts 128 rooms and 32 users per room. Additional entries return `full`. The user limit leaves heap space to build the list reply with `[user_id, ..result]`.
+`verify_rooms.py` reserves the last message slot with a timer. A routed HTTP 503 with `stage: "target"` leaves other rooms reachable; `stage: "entry"` blocks every room on that registry until the slot is released. A second registry isolates a different shard. Count these responses separately from shared quota failures, HTTP 504 timeouts and the HTTP 200 business reply `full`. A timed-out write may already have run.
+
+`create(room_id, capacity)` takes a positive room ID and a limit of 1 to 32 members. An invalid limit returns `invalid_capacity` without allocating a room. Repeating `create` with a different valid limit returns `exists` and leaves the original limit intact. Nonpositive room or user IDs in the JSON body return `invalid_id`.
+
+Each registry holds up to 128 rooms. `full` on `create` means the registry is full; `full` on `join` means the room is full. The room checks membership first, so a retry still returns `present`. A successful `leave` frees a seat. Only one new member can take the last seat. The ceiling of 32 leaves heap space to build the list reply with `[user_id, ..result]`.
 
 To split the registry by room ID, use two entries and two local workers:
 
@@ -60,11 +64,11 @@ wings-runtime serve --trusted target/rooms --http 127.0.0.1:8080 --http-mode loc
 
 Even IDs use registry 0, odd IDs registry 1. Each registry holds at most 128 rooms and restarts independently. `--actors` must cover the registries and their rooms together. Keys concentrated on one partition can fill it while the other is empty. A single busy room still has one mailbox.
 
-Run `python3 scripts/verify_rooms.py` after building the binaries to check isolation, capacity, pipelining, concurrency, reconnects, and idle cleanup on temporary loopback ports. Only the test copy uses a shorter idle window.
+Run `python3 scripts/verify_rooms.py` after building the binaries. With one and two entries in both HTTP modes, eight clients race to create one room and then race for its last seat. The script checks the live actor count, replies and final roster. It also covers isolation, pipelining, reconnects and idle cleanup. Only the test copy uses a shorter idle window.
 
 Run `python3 scripts/soak_rooms.py --seconds 10 --output target/rooms-soak.json` to check mixed membership operations against a reference model. The script also tests an entry-actor crash, an abrupt runtime restart and idle-room expiry under concurrent activity.
 
-**TODO: Bound the load generator's memory.** The client retains every latency and metrics sample. Use a fixed-size histogram and periodic summaries before [multi-hour runs](../benchmarks/memory.md). Measure client memory separately from runtime memory.
+The driver estimates P50, P95 and P99 with a fixed-size histogram and tracks the observed maximum. It samples runtime allocator bytes every 200 ms, keeping the first value and peak separately from the Python process's peak RSS. These values alone do not establish [multi-hour stability](../benchmarks/memory.md).
 
 ## Compare HTTP paths
 
@@ -74,7 +78,8 @@ Use the [release compiler and runtime archive](../applications/build.md). For th
 
 ```sh
 wings build-exe examples/rooms --listen http -o target/rooms-server
-wings build-exe examples/rooms/src/room.wings --listen http -o target/room-entry
+cp examples/rooms/src/room.wings target/room.wings
+wings build-exe target/room.wings --listen http -o target/room-entry
 python3 scripts/benchmark_rooms.py --concurrency 1 8 14 --repeat 3
 python3 scripts/benchmark_rooms.py --mode entry --concurrency 14
 python3 scripts/benchmark_rooms.py --mode node --concurrency 14

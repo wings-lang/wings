@@ -8,6 +8,8 @@ order: 4
 
 A failed ordinary `ask` submission fails the handler. Use `try_ask` to handle refusal: only `Submit::Ok(req)` schedules a completion callback. A later timeout or cancellation does not undo an already delivered write.
 
+Match `Submit` before recording a pending request. In the [submission example](../../examples/try-submit.wings), `let _ =` deliberately ignores a best-effort stop. Do not ignore admission when a later callback must release a slot. The [Agent](../examples/agent.md) keeps journal transitions separate from I/O: it selects one append action and maps a failed acknowledgement to `unavailable`. A rejected Rooms join instead returns `full` without changing the roster. These errors require different recovery decisions; there is no implicit conversion or blanket warning for explicitly discarded results.
+
 Return the `ReplyTo<T>` from `defer_reply()` to answer later. Reject overlapping requests or track a bounded set by request ID. A `true` from `handle.reply(value)` means the handle was consumed, not that the caller received the value. Repeated, stale or expired and reclaimed handles return `false`. Normal holder exit, a crash or handler failure after deferral resolves outstanding requests as `Failed` unless timeout or cancellation already won. Each handle reserves request and byte quota against the holder and counts toward the scheduler's deferred limit (its request capacity).
 
 ## Submit a request

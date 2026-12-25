@@ -104,7 +104,9 @@ Ports run on the async driver pool. Each actor has a separate lazy child per ali
 
 The `hostcall_async` payload starts with two bytes: an actor-local lane (0 to 15) and an operation. Operations 1 (connect) and 2 (allow reuse) take an eight-byte big-endian address length, UTF-8 `host:port`, and bytes to send. The result is one read of up to 16 KiB after writing. Operation 0 reads more; empty means EOF. Operation 3 closes the lane. Allow one operation per lane. Cancellation, timeout, actor exit or 30 seconds of inactivity release the connection. Each scheduler defaults to 1024 outbound connections. Cancellation cannot retract sent bytes.
 
-The [agent example](../examples/agent.md) includes the protocol sources from `wings-http` 0.0.1. It handles plain HTTP/1.1, connection reuse, Content-Length, chunked and EOF-delimited responses. Limits: 2048 URL bytes, 8 KiB response headers, 48 KiB bodies and 64 KiB total wire data. No TLS, automatic redirects or automatic retries.
+The same explicit `--host-io io.tcp` grant allows TLS. Use operation `4` to connect with TLS or `5` to reuse a TLS connection to the same endpoint. The address and payload layout is unchanged. The host verifies the certificate chain against bundled Web PKI roots and checks the DNS name or IP address before sending application bytes. There is no plaintext fallback. A TLS socket reserves 256 KiB against the actor, tenant and runtime. The original deadline and cancellation cover connect, handshake, write and read. A failed handshake drops the socket; a timeout after writing cannot establish whether the peer processed the request.
+
+The [Agent example](../examples/agent.md) handles HTTP/1.1 over plain TCP or TLS, connection reuse, Content-Length, chunked and EOF-delimited responses. Limits: 2048 URL bytes, 8 KiB response headers, 48 KiB bodies and 64 KiB total wire data. No automatic redirects or retries.
 
 ## Inbound TCP: `io.tcp.listen`
 

@@ -223,6 +223,14 @@ impl AsyncDriver {
         self.inner.config.io_workers
     }
 
+    pub(crate) fn inflight(&self) -> usize {
+        self.inner
+            .queue
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .inflight
+    }
+
     pub(crate) fn admit_network(&self) -> Result<(u64, impl Send + use<>), HostcallError> {
         let mut state = self
             .inner

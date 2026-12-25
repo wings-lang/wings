@@ -104,7 +104,7 @@ cargo run -p wings-runtime -- run --trusted target/counter-native < examples/cou
 
 ### 2. 多 Actor 应用打包与服务化启动
 
-在 [wings-examples](https://github.com/wings-lang/wings-examples) 中，可以试用 [Wings Rooms](docs/zh/examples/rooms.md) 的重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)，或验证 [AI Agent 会话](docs/zh/examples/agent.md)的快照恢复与请求去重。也可以[通过同一网关部署两个应用](docs/zh/applications/gateway.md)，按请求 ID 查日志并运行并发负载测试。
+在 [wings-examples](https://github.com/wings-lang/wings-examples) 中，可以按房间设置 [Wings Rooms](docs/zh/examples/rooms.md) 的人数上限，试用重连、空闲回收和 [HTTP 就绪检查](docs/zh/applications/serve.md)，或验证 [AI Agent 会话](docs/zh/examples/agent.md)的轮换、快照恢复与请求去重。也可以[通过同一网关部署两个应用](docs/zh/applications/gateway.md)，按请求 ID 查日志并运行并发负载测试。
 
 ```sh
 # 编译多 Actor 应用包（含监督重启与定时心跳示例）

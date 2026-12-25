@@ -1,15 +1,143 @@
 use super::*;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 fn sessions() -> Arc<Sessions> {
     Arc::new(Sessions(
         Mutex::default(),
         Arc::new(Network {
+            tls: OnceLock::new(),
             runtime: Mutex::new(None),
             sockets: Arc::new(Semaphore::new(16)),
         }),
     ))
+}
+
+#[tokio::test]
+async fn tls_checks_peer_before_writing_and_reuses_only_verified_connections() {
+    use tokio_rustls::rustls::{
+        RootCertStore, ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer,
+    };
+    for (name, trusted) in [
+        ("wrong.test", true),
+        ("127.0.0.1", false),
+        ("127.0.0.1", true),
+    ] {
+        let (runtime, actor) = accounts();
+        let baseline = runtime.used();
+        let sessions = sessions();
+        let permits = Arc::new(Semaphore::new(1));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut payload = packet(&listener, 4);
+        payload[1] = TLS_REUSE;
+        let cert = rcgen::generate_simple_self_signed(vec![name.into()]).unwrap();
+        let key = PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
+        let der = cert.cert.der().clone();
+        if trusted {
+            let mut roots = RootCertStore::empty();
+            roots.add(der.clone()).unwrap();
+            sessions
+                .1
+                .tls
+                .get_or_init(|| transport::connector(roots))
+                .as_ref()
+                .unwrap();
+        }
+        let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key.into())
+            .unwrap();
+        let valid = trusted && name == "127.0.0.1";
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let incoming = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                .accept(stream)
+                .await;
+            if !valid {
+                assert!(incoming.is_err());
+                return;
+            }
+            let mut stream = incoming.unwrap();
+            for _ in 0..2 {
+                assert_eq!(stream.read_u8().await.unwrap(), 4);
+                stream.write_all(&[42, 43]).await.unwrap();
+                stream.flush().await.unwrap();
+            }
+            stream.shutdown().await.unwrap();
+        });
+        let exchange = |bytes: &[u8]| {
+            let request = sessions.request(&actor, bytes).unwrap();
+            job(request, &actor, bytes, &permits).unwrap()
+        };
+        if valid {
+            for _ in 0..2 {
+                assert_eq!(exchange(&payload).run().await.unwrap().as_slice(), &[42]);
+                assert_eq!(exchange(&[4, READ]).run().await.unwrap().as_slice(), &[43]);
+            }
+            assert!(
+                exchange(&[4, READ])
+                    .run()
+                    .await
+                    .unwrap()
+                    .as_slice()
+                    .is_empty()
+            );
+        } else {
+            assert!(matches!(
+                exchange(&payload).run().await,
+                Err(HostcallError::ExecutionFailed(_))
+            ));
+        }
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(permits.available_permits(), 1);
+        assert_eq!(runtime.used(), baseline);
+    }
+}
+
+#[tokio::test]
+async fn stalled_tls_handshake_releases_lane_and_budget() {
+    let (runtime, actor) = accounts();
+    let baseline = runtime.used();
+    let sessions = sessions();
+    let permits = Arc::new(Semaphore::new(1));
+    for cancel in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut payload = packet(&listener, 0);
+        payload[1] = TLS_CONNECT;
+        let request = sessions.request(&actor, &payload).unwrap();
+        let mut exchange = job(request.clone(), &actor, &payload, &permits).unwrap();
+        if !cancel {
+            exchange.deadline = Instant::now() + Duration::from_millis(250);
+        }
+        let task = tokio::spawn(async move { exchange.run().await });
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), stream.read_u8())
+                .await
+                .unwrap()
+                .unwrap(),
+            22
+        );
+        if cancel {
+            request.cancel();
+        }
+        drop(request);
+        let outcome = task.await.unwrap();
+        assert!(matches!(
+            (cancel, outcome),
+            (true, Err(HostcallError::Cancelled)) | (false, Err(HostcallError::Timeout))
+        ));
+        assert_eq!(permits.available_permits(), 1);
+        assert_eq!(runtime.used(), baseline);
+    }
 }
 
 fn accounts() -> (ResourceAccount, ResourceAccount) {
