@@ -14,6 +14,7 @@ use crate::module::ModuleData;
 use crate::*;
 
 pub(crate) mod async_io;
+mod async_io_cancel;
 mod batch7_runtime;
 mod bytes_replies;
 mod list_replies;

@@ -96,10 +96,11 @@ impl Shared {
     /// a real hub request so the owner actor receives a standard completion
     /// `(req, status, value)` through its `on reply` bridge handler. The
     /// shared request table provides timeout expiry and `req.cancel()`
-    /// cancellation: both retire the slot, so the driver's late completion is
-    /// discarded without re-running the handler. The driver job itself is not
-    /// interruptible; cooperative capabilities observe the caller's
-    /// cancellation token and deadline on their own.
+    /// cancellation: both retire the slot, signal the per-request cancellation
+    /// token so queued jobs skip execution and running cooperative jobs exit
+    /// early, and discard any late driver completion without re-running the
+    /// handler. Actor exit and deadlines remain enforced alongside per-request
+    /// cancellation.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_async_io(
         self: &Arc<Self>,
@@ -237,16 +238,18 @@ impl Shared {
                     .prepare_with_sink(&account, payload, sink)?,
             ))
         } else {
-            grant
-                .ports
-                .get(capability)
-                .map(|port| {
+            match grant.ports.get(capability) {
+                Some(port) => Some(
                     port.session
                         .request(&account)
                         .map(requests::RequestCancel::Port)
-                })
-                .transpose()
-                .map_err(crate::HostcallError::ResourceExhausted)?
+                        .map_err(crate::HostcallError::ResourceExhausted)?,
+                ),
+                None => Some(requests::RequestCancel::Async(
+                    crate::CancellationToken::new_accounted(&account)
+                        .map_err(crate::HostcallError::ResourceExhausted)?,
+                )),
+            }
         };
         let Some((req_index, req_gen)) = self.requests.claim_slot(thread_request_hint()) else {
             return Err(io_denied(crate::HostcallError::ResourceExhausted(
@@ -340,6 +343,7 @@ impl Shared {
                 &account,
                 match &other {
                     Some(requests::RequestCancel::Port(request)) => &request.token,
+                    Some(requests::RequestCancel::Async(token)) => token,
                     _ => &cancellation,
                 },
                 timeout,

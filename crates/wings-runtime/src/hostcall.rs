@@ -200,7 +200,9 @@ pub struct HostcallContext<'a> {
 
 impl<'a> HostcallContext<'a> {
     pub fn check_control(&self) -> Result<(), HostcallError> {
-        if self.cancellation.is_cancelled() {
+        if self.cancellation.is_cancelled()
+            || CancellationToken::actor_cancellation(self.account).is_cancelled()
+        {
             return Err(HostcallError::Cancelled);
         }
         if Instant::now() >= self.deadline {
