@@ -148,7 +148,9 @@ pub(super) fn summarize_direct_function(
                 };
                 base_steps = next;
             }
-            Operation::SendSelf { ref arguments, .. } | Operation::Send { ref arguments, .. } => {
+            Operation::SendSelf { ref arguments, .. } | Operation::Send { ref arguments, .. }
+                if instruction.ty == wings_abi::ValueType::Unit =>
+            {
                 if arguments
                     .iter()
                     .any(|&reg| function.instructions[reg].ty.is_reference())

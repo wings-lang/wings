@@ -25,6 +25,8 @@ pub enum TypeKind {
     },
     ActorPid(Name),
     Reply(Box<TypeExpr>),
+    ReplyTo(Box<TypeExpr>),
+    Submit(Box<TypeExpr>),
     Optional(Box<TypeExpr>),
     Error,
 }
@@ -97,6 +99,7 @@ pub struct Supervisor {
     pub max_restarts: Option<(Span, Expr)>,
     pub within: Option<(Span, Expr)>,
     pub children: Vec<SupervisorChild>,
+    pub dynamic: Option<DynamicChild>,
     pub span: Span,
 }
 
@@ -106,6 +109,14 @@ pub struct SupervisorChild {
     pub actor: Name,
     pub arguments: Vec<Expr>,
     pub restart: Option<Name>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct DynamicChild {
+    pub actor: Name,
+    pub restart: Option<Name>,
+    pub max_children: Option<(Span, Expr)>,
     pub span: Span,
 }
 
@@ -395,12 +406,14 @@ pub enum ExprKind {
         target: Box<Expr>,
         message: Name,
         arguments: Vec<Expr>,
+        fallible: bool,
     },
     SendAfter {
         target: Box<Expr>,
         delay: Box<Expr>,
         message: Name,
         arguments: Vec<Expr>,
+        fallible: bool,
     },
     Monitor {
         target: Box<Expr>,
@@ -413,6 +426,7 @@ pub enum ExprKind {
         timeout: Box<Expr>,
         then: Name,
         then_args: Vec<Expr>,
+        fallible: bool,
     },
     HostcallAsync {
         native: bool,

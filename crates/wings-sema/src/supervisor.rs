@@ -81,11 +81,12 @@ impl Checker {
         let strategy = match &sup.strategy {
             Some(name) if name.text == "one_for_one" => SupervisorStrategy::OneForOne,
             Some(name) if name.text == "one_for_all" => SupervisorStrategy::OneForAll,
+            Some(name) if name.text == "rest_for_one" => SupervisorStrategy::RestForOne,
             Some(name) => {
                 self.error(
                     "T022",
                     format!(
-                        "unknown supervisor strategy '{}'; expected 'one_for_one' or 'one_for_all'",
+                        "unknown supervisor strategy '{}'; expected 'one_for_one', 'one_for_all' or 'rest_for_one'",
                         name.text
                     ),
                     name.span,
@@ -95,7 +96,7 @@ impl Checker {
             None => {
                 self.error(
                     "T022",
-                    "supervisor requires a 'strategy' ('one_for_one' or 'one_for_all')",
+                    "supervisor requires a 'strategy' ('one_for_one', 'one_for_all' or 'rest_for_one')",
                     sup.name.span,
                 );
                 SupervisorStrategy::OneForOne
@@ -195,10 +196,10 @@ impl Checker {
             }
         };
 
-        if sup.children.is_empty() {
+        if sup.children.is_empty() && sup.dynamic.is_none() {
             self.error(
                 "T022",
-                "supervisor must declare at least one child",
+                "supervisor must declare at least one child or a 'dynamic' child spec",
                 sup.name.span,
             );
         } else if sup.children.len() > MAX_SUPERVISOR_CHILDREN {
@@ -294,6 +295,10 @@ impl Checker {
             });
         }
 
+        let dynamic = sup.dynamic.as_ref().map(|dyn_child| {
+            self.check_dynamic_child(dyn_child, sup.span, &mut child_names, &mut handler_map)
+        });
+
         if !sup.name.text.is_empty() && !self.actor_handlers.contains_key(&sup.name.text) {
             self.actor_handlers
                 .insert(sup.name.text.clone(), handler_map);
@@ -308,6 +313,7 @@ impl Checker {
             enums,
             type_order,
             children,
+            dynamic,
         }
     }
 
@@ -479,6 +485,12 @@ impl Checker {
                     self.error("T022", msg, child.actor.span);
                 }
             }
+            if let Some(dyn_child) = &sup.dynamic
+                && let Some(msg) =
+                    check_child_cycle(dyn_child.actor.text.as_str(), &by_name, &mut visiting, 1)
+            {
+                self.error("T022", msg, dyn_child.actor.span);
+            }
         }
     }
 }
@@ -505,6 +517,13 @@ fn check_child_cycle<'a>(
                 visiting.remove(name);
                 return Some(err);
             }
+        }
+        if let Some(dyn_child) = &sup.dynamic
+            && let Some(err) =
+                check_child_cycle(dyn_child.actor.text.as_str(), by_name, visiting, depth + 1)
+        {
+            visiting.remove(name);
+            return Some(err);
         }
     }
     visiting.remove(name);

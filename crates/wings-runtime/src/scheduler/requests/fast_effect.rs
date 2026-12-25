@@ -12,14 +12,17 @@ impl EffectSendTarget {
         output: *mut i64,
         budget: u64,
     ) -> Option<u32> {
-        match request.operation {
+        let base_op = wings_abi::effect_base_op(request.operation);
+        match base_op {
             wings_abi::EFFECT_SEND_ACTOR => {
                 Some(unsafe { self.execute_send_actor_inline(context, request, output, budget) })
             }
             wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR => {
                 Some(unsafe { self.execute_request_inline(context, request, output, budget) })
             }
-            wings_abi::EFFECT_CANCEL_REQUEST => Some(self.execute_cancel_inline(request, output)),
+            wings_abi::EFFECT_CANCEL_REQUEST if !wings_abi::effect_is_try(request.operation) => {
+                Some(self.execute_cancel_inline(request, output))
+            }
             _ => None,
         }
     }
@@ -31,9 +34,13 @@ impl EffectSendTarget {
         output: *mut i64,
         budget: u64,
     ) -> u32 {
-        let reject = || {
+        let is_try = wings_abi::effect_is_try(request.operation);
+        let reject = |code: i64| {
             if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
                 wings_abi::STATUS_CANCELLED
+            } else if is_try {
+                unsafe { output.write(code) };
+                wings_abi::STATUS_OK
             } else {
                 wings_abi::STATUS_SEND_REJECTED
             }
@@ -42,16 +49,16 @@ impl EffectSendTarget {
             || self.mailbox.is_stopping()
             || self.shared.run_queues.closed.load(Ordering::Acquire)
         {
-            return reject();
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
         let (actor_idx, h_idx) = wings_abi::decode_actor_handler(request.handler as usize);
         let Some(reg_mod) = self.shared.registered_module(actor_idx) else {
-            return reject();
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
         let Some((slot, generation)) =
             wings_abi::decode_capability(self.shared.identity, request.target)
         else {
-            return reject();
+            return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
         };
         let mut to_enqueue = None;
         let outcome = self.shared.fast_slots.get(slot).and_then(|entry| {
@@ -65,9 +72,12 @@ impl EffectSendTarget {
                     Err(status) => return status,
                 };
                 let Ok(handler) = reg_mod.handler_by_index(h_idx) else {
-                    return reject();
+                    return reject(wings_abi::SUBMIT_REJECT_OTHER);
                 };
                 let schema = handler.schema();
+                if target.is_stopping() || target.is_retired() {
+                    return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
+                }
                 if handler.fast_meta().is_system()
                     || schema.reply.is_some()
                     || crate::message_values::validate_message_payload_with_schemas(
@@ -82,21 +92,19 @@ impl EffectSendTarget {
                         &reg_mod.manifest().map_schemas,
                     )
                     .is_err()
-                    || target.is_stopping()
-                    || target.is_retired()
                     || !Arc::ptr_eq(&target.inner.module.inner, &reg_mod.inner)
                 {
-                    return reject();
+                    return reject(wings_abi::SUBMIT_REJECT_OTHER);
                 }
                 if bytes.transfer_checked(&target.inner.account).is_err() {
-                    return reject();
+                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
                 }
                 let Ok(charge_bytes) = target.inner.account.reserve_envelope_raw(
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.as_slice().len())
                         + lists.overflow_bytes(),
                 ) else {
-                    return reject();
+                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
                 };
                 let fast_eligible = envelope_fast_eligible(&handler, &lists, &bytes);
                 let Ok(message) = Envelope::from_parts(
@@ -114,7 +122,7 @@ impl EffectSendTarget {
                         .inner
                         .account
                         .release_envelope_raw(u64::from(charge_bytes), 1, false);
-                    return reject();
+                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
                 };
                 match target.try_push_fast(&self.shared.run_queues.closed, message) {
                     Ok(already_active) => {
@@ -124,19 +132,21 @@ impl EffectSendTarget {
                         unsafe { output.write(0) };
                         wings_abi::STATUS_OK
                     }
-                    Err(FastPushError::ResourceExhausted) => reject(),
+                    Err(FastPushError::ResourceExhausted) => {
+                        reject(wings_abi::SUBMIT_REJECT_TARGET_FULL)
+                    }
                     Err(FastPushError::ClosedOrStopped) => {
                         if self.shared.run_queues.closed.load(Ordering::Acquire) {
                             wings_abi::STATUS_CANCELLED
                         } else {
-                            reject()
+                            reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD)
                         }
                     }
                 }
             })
         });
         let Some(status) = outcome else {
-            return reject();
+            return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
         };
         if let Some(target) = to_enqueue {
             self.shared
@@ -153,9 +163,13 @@ impl EffectSendTarget {
         output: *mut i64,
         budget: u64,
     ) -> u32 {
+        let is_try = wings_abi::effect_is_try(request.operation);
         let reject = || {
             if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
                 wings_abi::STATUS_CANCELLED
+            } else if is_try {
+                unsafe { output.write(wings_abi::SUBMIT_REJECT_OTHER) };
+                wings_abi::STATUS_OK
             } else {
                 wings_abi::STATUS_REQUEST_REJECTED
             }
@@ -173,12 +187,14 @@ impl EffectSendTarget {
             Ok(p) => p,
             Err(status) => return status,
         };
-        let is_cross = request.operation == wings_abi::EFFECT_REQUEST_ACTOR;
+        let is_cross =
+            wings_abi::effect_base_op(request.operation) == wings_abi::EFFECT_REQUEST_ACTOR;
         let (status, cap) = self.shared.execute_request_fast(
             Some(self.worker_index),
             self.mailbox.inner.pid(),
             &self.mailbox,
             is_cross,
+            is_try,
             request.target,
             request.handler as usize,
             request.callback as usize,
@@ -236,6 +252,7 @@ impl Shared {
         owner_pid: SchedulerPid,
         owner_mb: &SharedMailbox,
         is_cross_actor: bool,
+        is_try: bool,
         target_cap: i64,
         raw_handler: usize,
         callback_idx: usize,
@@ -246,33 +263,40 @@ impl Shared {
         completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
         budget: u64,
     ) -> (u32, i64) {
+        let reject = |code: i64| {
+            if is_try {
+                (wings_abi::STATUS_OK, code)
+            } else {
+                (wings_abi::STATUS_REQUEST_REJECTED, 0)
+            }
+        };
         if !(0..=86_400_000).contains(&timeout_ms) {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
         let owner_module = &owner_mb.inner.module;
         let (target_module, handler_idx) = if is_cross_actor {
             let (actor_idx, h_idx) = wings_abi::decode_actor_handler(raw_handler);
             let Some(reg_mod) = self.registered_module(actor_idx) else {
-                return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+                return reject(wings_abi::SUBMIT_REJECT_OTHER);
             };
             (reg_mod, h_idx)
         } else {
             (owner_module.clone(), raw_handler)
         };
         let Ok(handler) = target_module.handler_by_index(handler_idx) else {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
         let schema = handler.schema();
         if handler.fast_meta().is_system()
             || !schema.reply.is_some_and(|ty| ty.is_supported_reply())
         {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
         let Ok(callback) = owner_module.handler_by_index(callback_idx) else {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
         if !callback.fast_meta().is_completion() {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
         let valid_cb = match (callback.schema().completion_reply(), schema.reply) {
             (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types_with_schemas(
@@ -312,18 +336,18 @@ impl Shared {
             )
             .is_err()
         {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
         let Some(deadline) = self
             .clock
             .now()
             .checked_add(Duration::from_millis(timeout_ms as u64))
         else {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
         let Some((slot, generation)) = wings_abi::decode_capability(self.identity, target_cap)
         else {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
         };
         let target_pid = SchedulerPid {
             scheduler: self.identity,
@@ -331,17 +355,17 @@ impl Shared {
             generation,
         };
         let Some(target_entry) = self.fast_slots.get(slot) else {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
         };
         let hint = worker_index.unwrap_or_else(thread_request_hint);
         let Some((req_index, req_gen)) = self.requests.claim_slot(hint) else {
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let Some(capability) =
             wings_abi::encode_request_capability(self.identity, req_index as u32, req_gen)
         else {
             self.requests.abort_claim(req_index);
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let owner_account = &owner_mb.inner.account;
         let Ok(request_charge) = owner_account.reserve_checked(Resources {
@@ -349,7 +373,7 @@ impl Shared {
             ..Resources::default()
         }) else {
             self.requests.abort_claim(req_index);
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let list_overflow = match callback.schema().completion_reply() {
             Some(wings_abi::ValueType::ListRef)
@@ -367,7 +391,7 @@ impl Shared {
         }) else {
             drop(request_charge);
             self.requests.abort_claim(req_index);
-            return (wings_abi::STATUS_REQUEST_REJECTED, 0);
+            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
 
         let pending = Pending {
@@ -396,17 +420,18 @@ impl Shared {
         let pushed = target_entry.with_mailbox(
             generation,
             self.fast_slot_contention(),
-            |target_mb| -> Result<(), u32> {
+            |target_mb| -> Result<(), (u32, i64)> {
                 if self.run_queues.closed.load(Ordering::Acquire) {
-                    return Err(wings_abi::STATUS_CANCELLED);
+                    return Err((wings_abi::STATUS_CANCELLED, 0));
                 }
-                if target_mb.is_stopping()
-                    || target_mb.is_retired()
-                    || owner_mb.is_stopping()
+                if target_mb.is_stopping() || target_mb.is_retired() {
+                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD));
+                }
+                if owner_mb.is_stopping()
                     || owner_mb.is_retired()
                     || !Arc::ptr_eq(&target_mb.inner.module.inner, &target_module.inner)
                 {
-                    return Err(wings_abi::STATUS_REQUEST_REJECTED);
+                    return Err(reject(wings_abi::SUBMIT_REJECT_OTHER));
                 }
                 let local_lists = std::mem::take(&mut lists);
                 let mut local_bytes = std::mem::take(&mut bytes);
@@ -414,14 +439,14 @@ impl Shared {
                     .transfer_checked(&target_mb.inner.account)
                     .is_err()
                 {
-                    return Err(wings_abi::STATUS_REQUEST_REJECTED);
+                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
                 }
                 let Ok(charge_bytes) = target_mb.inner.account.reserve_envelope_raw(
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.as_slice().len())
                         + local_lists.overflow_bytes(),
                 ) else {
-                    return Err(wings_abi::STATUS_REQUEST_REJECTED);
+                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
                 };
                 let fast_eligible = envelope_fast_eligible(&handler, &local_lists, &local_bytes);
                 let key = RequestKey {
@@ -443,7 +468,7 @@ impl Shared {
                         .inner
                         .account
                         .release_envelope_raw(u64::from(charge_bytes), 1, false);
-                    return Err(wings_abi::STATUS_REQUEST_REJECTED);
+                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
                 };
                 match target_mb.try_push_fast(&self.run_queues.closed, message) {
                     Ok(already_active) => {
@@ -453,13 +478,13 @@ impl Shared {
                         Ok(())
                     }
                     Err(FastPushError::ResourceExhausted) => {
-                        Err(wings_abi::STATUS_REQUEST_REJECTED)
+                        Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL))
                     }
                     Err(FastPushError::ClosedOrStopped) => {
                         if self.run_queues.closed.load(Ordering::Acquire) {
-                            Err(wings_abi::STATUS_CANCELLED)
+                            Err((wings_abi::STATUS_CANCELLED, 0))
                         } else {
-                            Err(wings_abi::STATUS_REQUEST_REJECTED)
+                            Err(reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD))
                         }
                     }
                 }
@@ -486,13 +511,13 @@ impl Shared {
                 }
                 (wings_abi::STATUS_OK, capability)
             }
-            Some(Err(status)) => {
+            Some(Err((status, val))) => {
                 let _ = self.requests.disarm_and_abort(req_index);
-                (status, 0)
+                (status, val)
             }
             None => {
                 let _ = self.requests.disarm_and_abort(req_index);
-                (wings_abi::STATUS_REQUEST_REJECTED, 0)
+                reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD)
             }
         }
     }
@@ -507,8 +532,10 @@ impl Shared {
             return None;
         }
         let op = effect.as_ref()?.operation;
+        let base_op = wings_abi::effect_base_op(op);
+        let is_try = wings_abi::effect_is_try(op);
         if matches!(
-            op,
+            base_op,
             wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR
         ) {
             let owner_mb = self.fast_slots.get(pid.slot as usize).and_then(|entry| {
@@ -523,7 +550,8 @@ impl Shared {
                 None,
                 pid,
                 &owner_mb,
-                eff.operation == wings_abi::EFFECT_REQUEST_ACTOR,
+                base_op == wings_abi::EFFECT_REQUEST_ACTOR,
+                is_try,
                 eff.target,
                 eff.handler,
                 eff.callback,

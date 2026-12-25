@@ -306,6 +306,30 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                         kind: TypeKind::Reply(Box::new(inner)),
                         span: Span::new(start, end),
                     }
+                } else if ident.text == "ReplyTo" && self.at(TokenKind::Less) {
+                    self.bump();
+                    self.type_angle_depth += 1;
+                    let inner = self.parse_type_at(depth + 1);
+                    let end = self
+                        .expect_type_close("expected '>' after type in ReplyTo<T>")
+                        .end;
+                    self.type_angle_depth -= 1;
+                    TypeExpr {
+                        kind: TypeKind::ReplyTo(Box::new(inner)),
+                        span: Span::new(start, end),
+                    }
+                } else if ident.text == "Submit" && self.at(TokenKind::Less) {
+                    self.bump();
+                    self.type_angle_depth += 1;
+                    let inner = self.parse_type_at(depth + 1);
+                    let end = self
+                        .expect_type_close("expected '>' after type in Submit<T>")
+                        .end;
+                    self.type_angle_depth -= 1;
+                    TypeExpr {
+                        kind: TypeKind::Submit(Box::new(inner)),
+                        span: Span::new(start, end),
+                    }
                 } else if ident.text == "map" && self.at(TokenKind::Less) {
                     self.bump();
                     self.type_angle_depth += 1;

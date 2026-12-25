@@ -45,9 +45,11 @@ fn qualify(
         TypeKind::Tuple(items) => items
             .iter_mut()
             .try_for_each(|item| qualify(item, module, names))?,
-        TypeKind::Optional(inner) | TypeKind::List(inner) | TypeKind::Reply(inner) => {
-            qualify(inner, module, names)?
-        }
+        TypeKind::Optional(inner)
+        | TypeKind::List(inner)
+        | TypeKind::Reply(inner)
+        | TypeKind::ReplyTo(inner)
+        | TypeKind::Submit(inner) => qualify(inner, module, names)?,
         TypeKind::Map(key, value) => {
             qualify(key, module, names)?;
             qualify(value, module, names)?;
@@ -367,9 +369,11 @@ fn translate_argument(ty: &mut TypeExpr, visible: &impl Fn(&str) -> Option<Strin
             name.text = local;
             true
         }
-        TypeKind::List(inner) | TypeKind::Reply(inner) | TypeKind::Optional(inner) => {
-            translate_argument(inner, visible)
-        }
+        TypeKind::List(inner)
+        | TypeKind::Reply(inner)
+        | TypeKind::ReplyTo(inner)
+        | TypeKind::Submit(inner)
+        | TypeKind::Optional(inner) => translate_argument(inner, visible),
         TypeKind::Map(key, value) => {
             translate_argument(key, visible) && translate_argument(value, visible)
         }

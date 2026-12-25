@@ -209,7 +209,10 @@ fn inline_expansion(function: &Function) -> Option<usize> {
             | Operation::Break { .. }
             | Operation::Continue { .. }
             | Operation::Return { .. } => return None,
-            Operation::Constant(_) | Operation::NullPid | Operation::NullRequestId => cost += 1,
+            Operation::Constant(_)
+            | Operation::NullPid
+            | Operation::NullRequestId
+            | Operation::IntToRequestId(_) => cost += 1,
             Operation::Binary(wings_ir::Operator::Divide | wings_ir::Operator::Remainder, ..) => {
                 cost += 4
             }
@@ -231,6 +234,7 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         Operation::Constant(value) => Operation::Constant(value),
         Operation::NullPid => Operation::NullPid,
         Operation::NullRequestId => Operation::NullRequestId,
+        Operation::IntToRequestId(value) => Operation::IntToRequestId(map[value]),
         Operation::State => Operation::State,
         Operation::Argument(index) => Operation::Argument(index),
         Operation::Negate(value) => Operation::Negate(map[value]),
@@ -524,6 +528,13 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             context: remap_vec(context, map),
         },
         Operation::CancelRequest(id) => Operation::CancelRequest(map[id]),
+        Operation::CancelTimer(id) => Operation::CancelTimer(map[id]),
+        Operation::Demonitor(id) => Operation::Demonitor(map[id]),
+        Operation::DeferReply => Operation::DeferReply,
+        Operation::CompleteReply { handle, value } => Operation::CompleteReply {
+            handle: map[handle],
+            value: map[value],
+        },
         Operation::SuperviseSpawn {
             child,
             actor,
@@ -534,6 +545,17 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             arguments: remap_vec(arguments, map),
         },
         Operation::SuperviseChildPid { child } => Operation::SuperviseChildPid { child },
+        Operation::SuperviseStartDynamic {
+            actor,
+            ref arguments,
+        } => Operation::SuperviseStartDynamic {
+            actor,
+            arguments: arguments.iter().map(|&r| map[r]).collect(),
+        },
+        Operation::SuperviseStopDynamic { child } => {
+            Operation::SuperviseStopDynamic { child: map[child] }
+        }
+        Operation::SuperviseDynamicCount => Operation::SuperviseDynamicCount,
     }
 }
 

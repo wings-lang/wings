@@ -112,6 +112,17 @@ pub(super) fn reply_tag(variant: &str) -> Result<i64, String> {
     }
 }
 
+pub(super) fn submit_tag(variant: &str) -> Result<i64, String> {
+    match variant {
+        "Ok" => Ok(0),
+        "TargetFull" => Ok(1),
+        "TargetDead" => Ok(2),
+        "LocalQuota" => Ok(3),
+        "Rejected" => Ok(4),
+        _ => Err(format!("unknown Submit variant '{variant}'")),
+    }
+}
+
 impl Lowerer<'_> {
     pub(super) fn lower_exit_reason_construct(
         &mut self,
@@ -161,6 +172,101 @@ impl Lowerer<'_> {
             Operation::RecordNew {
                 schema,
                 arguments: vec![tag, payload, reason],
+            },
+        )
+    }
+
+    pub(super) fn lower_submit_construct(
+        &mut self,
+        variant: &str,
+        ok_val: Option<Register>,
+        inner_ty: ValueType,
+    ) -> Result<Register, String> {
+        let schema = schema::ensure_submit_record(inner_ty, &mut self.records)?;
+        let tag = self.push(ValueType::Int, Operation::Constant(submit_tag(variant)?))?;
+        let payload = match ok_val {
+            Some(r) => self.coerce_value(r, inner_ty)?,
+            None => self.default_value_for(inner_ty)?,
+        };
+        self.push(
+            ValueType::RecordRef(schema),
+            Operation::RecordNew {
+                schema,
+                arguments: vec![tag, payload],
+            },
+        )
+    }
+
+    /// Synthesizes a `Submit<T>` record from a fallible effect's raw `i64`
+    /// result (`>= 0` = admitted payload, negative = `SUBMIT_REJECT_*` code).
+    pub(super) fn synthesize_submit_from_raw(
+        &mut self,
+        raw: Register,
+        inner_ty: ValueType,
+    ) -> Result<Register, String> {
+        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        let is_ok = self.push(
+            ValueType::Bool,
+            Operation::Compare(Comparison::GreaterEqual, raw, zero),
+        )?;
+        self.lower_branch_with(
+            is_ok,
+            &[],
+            |this| {
+                let ok_val = match inner_ty {
+                    ValueType::Unit => this.push(ValueType::Unit, Operation::Constant(0))?,
+                    ValueType::RequestId => {
+                        this.push(ValueType::RequestId, Operation::IntToRequestId(raw))?
+                    }
+                    _ => raw,
+                };
+                this.lower_submit_construct("Ok", Some(ok_val), inner_ty)
+            },
+            |this| {
+                let full = this.push(
+                    ValueType::Int,
+                    Operation::Constant(wings_abi::SUBMIT_REJECT_TARGET_FULL),
+                )?;
+                let is_full = this.push(
+                    ValueType::Bool,
+                    Operation::Compare(Comparison::Equal, raw, full),
+                )?;
+                this.lower_branch_with(
+                    is_full,
+                    &[],
+                    |b| b.lower_submit_construct("TargetFull", None, inner_ty),
+                    |b| {
+                        let dead = b.push(
+                            ValueType::Int,
+                            Operation::Constant(wings_abi::SUBMIT_REJECT_TARGET_DEAD),
+                        )?;
+                        let is_dead = b.push(
+                            ValueType::Bool,
+                            Operation::Compare(Comparison::Equal, raw, dead),
+                        )?;
+                        b.lower_branch_with(
+                            is_dead,
+                            &[],
+                            |c| c.lower_submit_construct("TargetDead", None, inner_ty),
+                            |c| {
+                                let quota = c.push(
+                                    ValueType::Int,
+                                    Operation::Constant(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA),
+                                )?;
+                                let is_quota = c.push(
+                                    ValueType::Bool,
+                                    Operation::Compare(Comparison::Equal, raw, quota),
+                                )?;
+                                c.lower_branch_with(
+                                    is_quota,
+                                    &[],
+                                    |d| d.lower_submit_construct("LocalQuota", None, inner_ty),
+                                    |d| d.lower_submit_construct("Rejected", None, inner_ty),
+                                )
+                            },
+                        )
+                    },
+                )
             },
         )
     }

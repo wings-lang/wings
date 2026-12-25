@@ -264,6 +264,7 @@ impl<'ast> Branches<'ast> {
         lower.shadow_scopes.extend(scopes);
         match self.target {
             Some(ty) => lower.coerce_value(result, ty),
+            None if self.fallback.is_none() => lower.coerce_value(result, ValueType::Unit),
             None => Ok(result),
         }
     }

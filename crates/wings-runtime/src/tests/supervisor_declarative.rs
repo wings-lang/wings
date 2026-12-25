@@ -305,6 +305,7 @@ fn make_supervisor(
             max_restarts,
             within_ms,
             children: specs,
+            dynamic: None,
         }),
         functions: Vec::new(),
     };

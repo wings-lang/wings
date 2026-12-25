@@ -1,0 +1,115 @@
+pub enum Registry<K, V> {
+  Table(int, int, map<K, V>, map<V, K>),
+}
+
+pub enum RegisterResult<K, V> {
+  Inserted(Registry<K, V>, V),
+  Existing(Registry<K, V>, V),
+  Full(Registry<K, V>),
+}
+
+pub enum RemoveResult<K, V> {
+  Removed(Registry<K, V>, K, V),
+  Ignored(Registry<K, V>),
+}
+
+pub fn new_registry<K, V>(capacity: int) -> Registry<K, V> {
+  if capacity < 1 {
+    fail("invalid registry capacity")
+  }
+  let by_key: map<K, V> = #{}
+  let by_val: map<V, K> = #{}
+  Registry::Table(capacity, 1, by_key, by_val)
+}
+
+pub fn new_sharded_registry<K, V>(capacity: int, shards: int) -> Registry<K, V> {
+  if capacity < 1 || shards < 1 {
+    fail("invalid sharded registry config")
+  }
+  let by_key: map<K, V> = #{}
+  let by_val: map<V, K> = #{}
+  Registry::Table(capacity, shards, by_key, by_val)
+}
+
+pub fn shard_for_int(key: int, shards: int) -> int {
+  if shards <= 1 {
+    return 0
+  }
+  let rem = key % shards
+  if rem < 0 { rem + shards } else { rem }
+}
+
+pub fn registry_len<K, V>(reg: Registry<K, V>) -> int {
+  match reg {
+    Registry::Table(_, _, by_key, _) => by_key.len()
+  }
+}
+
+pub fn registry_capacity<K, V>(reg: Registry<K, V>) -> int {
+  match reg {
+    Registry::Table(capacity, _, _, _) => capacity
+  }
+}
+
+pub fn registry_lookup<K, V>(reg: Registry<K, V>, key: K) -> V? {
+  match reg {
+    Registry::Table(_, _, by_key, _) => by_key.get(key)
+  }
+}
+
+pub fn registry_key_of<K, V>(reg: Registry<K, V>, val: V) -> K? {
+  match reg {
+    Registry::Table(_, _, _, by_val) => by_val.get(val)
+  }
+}
+
+pub fn registry_can_insert<K, V>(reg: Registry<K, V>, key: K) -> bool {
+  match reg {
+    Registry::Table(capacity, _, by_key, _) => !by_key.contains(key) && by_key.len() < capacity
+  }
+}
+
+pub fn registry_register<K, V>(reg: Registry<K, V>, key: K, val: V) -> RegisterResult<K, V> {
+  match reg {
+    Registry::Table(capacity, shards, by_key, by_val) => {
+      if let existing = by_key.get(key) {
+        return RegisterResult::Existing(Registry::Table(capacity, shards, by_key, by_val), existing)
+      }
+      if by_key.len() >= capacity {
+        return RegisterResult::Full(Registry::Table(capacity, shards, by_key, by_val))
+      }
+      let next = Registry::Table(capacity, shards, by_key.set(key, val), by_val.set(val, key))
+      RegisterResult::Inserted(next, val)
+    }
+  }
+}
+
+pub fn registry_unregister_key<K, V>(reg: Registry<K, V>, key: K) -> RemoveResult<K, V> {
+  match reg {
+    Registry::Table(capacity, shards, by_key, by_val) => {
+      let val = by_key.get(key) else {
+        return RemoveResult::Ignored(Registry::Table(capacity, shards, by_key, by_val))
+      }
+      let next = Registry::Table(capacity, shards, by_key.remove(key), by_val.remove(val))
+      RemoveResult::Removed(next, key, val)
+    }
+  }
+}
+
+pub fn registry_on_down<K, V>(reg: Registry<K, V>, dead: V) -> RemoveResult<K, V> {
+  match reg {
+    Registry::Table(capacity, shards, by_key, by_val) => {
+      let key = by_val.get(dead) else {
+        return RemoveResult::Ignored(Registry::Table(capacity, shards, by_key, by_val))
+      }
+      let next_val = by_val.remove(dead)
+      if let current = by_key.get(key) {
+        if current == dead {
+          let next = Registry::Table(capacity, shards, by_key.remove(key), next_val)
+          return RemoveResult::Removed(next, key, dead)
+        }
+      }
+      RemoveResult::Ignored(Registry::Table(capacity, shards, by_key, next_val))
+    }
+  }
+}

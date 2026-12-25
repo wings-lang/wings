@@ -183,6 +183,7 @@ pub enum Operation {
     },
     NullPid,
     NullRequestId,
+    IntToRequestId(Register),
     SelfPid,
     StopSelf,
     SpawnSelf {
@@ -248,6 +249,13 @@ pub enum Operation {
         context: Vec<Register>,
     },
     CancelRequest(Register),
+    CancelTimer(Register),
+    Demonitor(Register),
+    DeferReply,
+    CompleteReply {
+        handle: Register,
+        value: Register,
+    },
     SuperviseSpawn {
         child: usize,
         actor: usize,
@@ -256,6 +264,14 @@ pub enum Operation {
     SuperviseChildPid {
         child: usize,
     },
+    SuperviseStartDynamic {
+        actor: usize,
+        arguments: Vec<Register>,
+    },
+    SuperviseStopDynamic {
+        child: Register,
+    },
+    SuperviseDynamicCount,
     Call {
         function: usize,
         arguments: Vec<Register>,
@@ -303,8 +319,15 @@ impl Operation {
                 | Self::Request { .. }
                 | Self::RequestActor { .. }
                 | Self::CancelRequest(_)
+                | Self::CancelTimer(_)
+                | Self::Demonitor(_)
+                | Self::DeferReply
+                | Self::CompleteReply { .. }
                 | Self::SuperviseSpawn { .. }
                 | Self::SuperviseChildPid { .. }
+                | Self::SuperviseStartDynamic { .. }
+                | Self::SuperviseStopDynamic { .. }
+                | Self::SuperviseDynamicCount
         )
     }
 }

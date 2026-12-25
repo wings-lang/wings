@@ -72,7 +72,9 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         Operation::SendSelf { ref arguments, .. }
         | Operation::SpawnSelf { ref arguments }
         | Operation::SpawnActor { ref arguments, .. }
-        | Operation::SuperviseSpawn { ref arguments, .. } => ([None, None], arguments, &[]),
+        | Operation::SuperviseSpawn { ref arguments, .. }
+        | Operation::SuperviseStartDynamic { ref arguments, .. } => ([None, None], arguments, &[]),
+        Operation::SuperviseStopDynamic { child } => ([Some(child), None], &[], &[]),
         Operation::SendAfterSelf {
             delay,
             ref arguments,
@@ -133,7 +135,11 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             ref context,
             ..
         } => ([Some(target), Some(timeout)], arguments, context),
-        Operation::CancelRequest(value) => ([Some(value), None], &[], &[]),
+        Operation::CancelRequest(value)
+        | Operation::CancelTimer(value)
+        | Operation::Demonitor(value)
+        | Operation::IntToRequestId(value) => ([Some(value), None], &[], &[]),
+        Operation::CompleteReply { handle, value } => ([Some(handle), Some(value)], &[], &[]),
         Operation::Fail(message) => ([message, None], &[], &[]),
         _ => ([None, None], &[], &[]),
     };

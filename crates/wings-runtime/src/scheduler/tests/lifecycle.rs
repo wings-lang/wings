@@ -310,6 +310,7 @@ fn monitor_arena_retires_watchers_and_owned_monitors_without_leaking_pending_or_
                 })
                 .unwrap();
             Box::new(MonitorEntry {
+                id: 0,
                 owner,
                 target_capability: cap,
                 handler_index: 0,

@@ -111,6 +111,25 @@ pub(super) fn ensure_reply_record(
     Ok(schema)
 }
 
+pub(super) fn ensure_submit_record(
+    inner: ValueType,
+    records: &mut Vec<wings_abi::RecordSchema>,
+) -> Result<u16, String> {
+    let name = format!("$Submit${}", value_type_key(inner));
+    if let Some(pos) = records.iter().position(|r| r.name == name) {
+        return Ok(pos as u16);
+    }
+    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
+    records.push(wings_abi::RecordSchema {
+        name,
+        fields: vec![
+            ("$tag".to_owned(), ValueType::Int),
+            ("$p0".to_owned(), inner),
+        ],
+    });
+    Ok(schema)
+}
+
 pub(super) fn abi_handler_kind(kind: wings_sema::HandlerKind) -> wings_abi::HandlerKind {
     match kind {
         wings_sema::HandlerKind::Message => wings_abi::HandlerKind::Message,
@@ -341,7 +360,9 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::String | Type::Opaque(_, wings_sema::OpaqueRepr::String) => Ok(ValueType::StringRef),
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
-        Type::RequestId => Ok(ValueType::RequestId),
+        Type::RequestId | Type::Timer | Type::Monitor | Type::ReplyTo(_) => {
+            Ok(ValueType::RequestId)
+        }
         Type::Function { parameters, result } => {
             let parameters = parameters
                 .iter()
@@ -384,10 +405,25 @@ pub(super) fn sema_type_to_value_type_mut(
                 inner_vty, records,
             )?))
         }
+        Type::Submit(inner) => {
+            let inner_vty = sema_type_to_value_type_mut(
+                inner,
+                records,
+                list_schemas,
+                map_schemas,
+                opt_schemas,
+            )?;
+            Ok(ValueType::RecordRef(ensure_submit_record(
+                inner_vty, records,
+            )?))
+        }
         Type::Optional(inner) => {
             if matches!(inner.as_ref(), Type::Pid | Type::ActorPid(_)) {
                 Ok(ValueType::Pid)
-            } else if matches!(inner.as_ref(), Type::RequestId) {
+            } else if matches!(
+                inner.as_ref(),
+                Type::RequestId | Type::Timer | Type::Monitor | Type::ReplyTo(_)
+            ) {
                 Ok(ValueType::RequestId)
             } else {
                 let inner_vty = sema_type_to_value_type_mut(

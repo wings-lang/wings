@@ -105,6 +105,9 @@ fn edges(analysis: &Analysis) -> BTreeMap<String, Vec<(String, EdgeKind)>> {
         for child in &schema.children {
             targets.push((child.actor.clone(), EdgeKind::Child));
         }
+        if let Some(dyn_child) = &schema.dynamic {
+            targets.push((dyn_child.actor.clone(), EdgeKind::Child));
+        }
     }
     edges
 }

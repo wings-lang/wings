@@ -40,6 +40,7 @@ pub mod project;
 mod source_map;
 mod stmt;
 mod supervisor;
+mod supervisor_dynamic;
 mod types;
 
 pub const MAX_RECORD_FIELDS: usize = 16;
@@ -52,10 +53,10 @@ pub use types::BUILTIN_TYPES;
 pub use wings_stdlib as stdlib;
 
 pub use model::{
-    ActorTables, Analysis, ChildRestart, ConstValue, EnumSchema, EnumVariantFieldsSchema,
-    EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature, OpaqueRepr, Reference,
-    StructSchema, SupervisorChildSchema, SupervisorSchema, SupervisorStrategy, Symbol, SymbolKind,
-    Type, TypeDeclKind,
+    ActorTables, Analysis, ChildRestart, ConstValue, DynamicChildSchema, EnumSchema,
+    EnumVariantFieldsSchema, EnumVariantSchema, FunctionSignature, HandlerKind, HandlerSignature,
+    OpaqueRepr, Reference, StructSchema, SupervisorChildSchema, SupervisorSchema,
+    SupervisorStrategy, Symbol, SymbolKind, Type, TypeDeclKind,
 };
 type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 
@@ -170,6 +171,7 @@ fn analyze_parsed_with_context(
         opaque_types: HashMap::new(),
         reply_inner_types: HashMap::new(),
         reply_expr_types: HashMap::new(),
+        handle_cancel_kinds: HashMap::new(),
         current_actor: String::new(),
         capabilities: Default::default(),
         native: Default::default(),
@@ -513,6 +515,7 @@ fn analyze_parsed_with_context(
         opaque_types: checker.opaque_types.keys().cloned().collect(),
         reply_inner_types: checker.reply_inner_types,
         reply_expr_types: checker.reply_expr_types,
+        handle_cancel_kinds: checker.handle_cancel_kinds,
     }
 }
 
@@ -552,6 +555,7 @@ struct Checker {
     opaque_types: HashMap<String, (usize, SourceId, OpaqueRepr)>,
     reply_inner_types: HashMap<(SourceId, Span), Type>,
     reply_expr_types: HashMap<(SourceId, Span), Type>,
+    handle_cancel_kinds: HashMap<(SourceId, Span), u8>,
     current_actor: String,
     capabilities: std::collections::BTreeMap<(String, bool), Span>,
     native: HashMap<(String, String), Vec<Type>>,

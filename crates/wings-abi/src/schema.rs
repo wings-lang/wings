@@ -302,7 +302,7 @@ pub fn validate_schemas(
         {
             return Err("invalid or duplicate record schema name or field count".into());
         }
-        let allow_request_id = record.name == "$State";
+        let allow_request_id = record.name == "$State" || record.name.starts_with("$Submit$");
         let mut fields = std::collections::HashSet::new();
         for (name, ty) in &record.fields {
             if !valid_name(name)

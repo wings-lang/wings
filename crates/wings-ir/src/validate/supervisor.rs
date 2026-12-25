@@ -82,6 +82,51 @@ impl Program {
                     return Err("SuperviseChildPid child index out of range".into());
                 }
             }
+            Operation::SuperviseStartDynamic { actor, arguments } => {
+                let Some(spec) = &self.supervisor else {
+                    return Err("SuperviseStartDynamic requires a supervisor program".into());
+                };
+                let Some(dyn_spec) = &spec.dynamic else {
+                    return Err("SuperviseStartDynamic requires a dynamic child spec".into());
+                };
+                let ext = self
+                    .external_actors
+                    .get(*actor)
+                    .ok_or("invalid external actor index in SuperviseStartDynamic")?;
+                if ext.name != dyn_spec.actor {
+                    return Err("SuperviseStartDynamic actor does not match dynamic spec".into());
+                }
+                if ext.init_parameters.len() != arguments.len()
+                    || arguments
+                        .iter()
+                        .zip(&ext.init_parameters)
+                        .any(|(register, (_, ty))| {
+                            !wings_abi::equivalent_types_with_schemas(
+                                &self.records,
+                                &self.list_schemas,
+                                &self.map_schemas,
+                                handler.function.instructions[*register].ty,
+                                &ext.records,
+                                &ext.list_schemas,
+                                &ext.map_schemas,
+                                *ty,
+                            )
+                        })
+                {
+                    return Err(
+                        "SuperviseStartDynamic requires matching child initializer parameters"
+                            .into(),
+                    );
+                }
+            }
+            Operation::SuperviseStopDynamic { .. } | Operation::SuperviseDynamicCount => {
+                let Some(spec) = &self.supervisor else {
+                    return Err("dynamic supervisor op requires a supervisor program".into());
+                };
+                if spec.dynamic.is_none() {
+                    return Err("dynamic supervisor op requires a dynamic child spec".into());
+                }
+            }
             _ => {}
         }
         Ok(())

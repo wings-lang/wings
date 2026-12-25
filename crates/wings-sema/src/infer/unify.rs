@@ -9,9 +9,11 @@ pub(super) fn substitute(ty: &TypeExpr, args: &Scope) -> TypeExpr {
                     *ty = bound.clone();
                 }
             }
-            TypeKind::Optional(item) | TypeKind::List(item) | TypeKind::Reply(item) => {
-                visit(item, args)
-            }
+            TypeKind::Optional(item)
+            | TypeKind::List(item)
+            | TypeKind::Reply(item)
+            | TypeKind::ReplyTo(item)
+            | TypeKind::Submit(item) => visit(item, args),
             TypeKind::Map(key, value) => {
                 visit(key, args);
                 visit(value, args);
@@ -39,7 +41,9 @@ fn collect(formal: &TypeExpr, actual: &TypeExpr, names: &[String], args: &mut Sc
         },
         (TypeKind::Optional(left), TypeKind::Optional(right))
         | (TypeKind::List(left), TypeKind::List(right))
-        | (TypeKind::Reply(left), TypeKind::Reply(right)) => collect(left, right, names, args),
+        | (TypeKind::Reply(left), TypeKind::Reply(right))
+        | (TypeKind::ReplyTo(left), TypeKind::ReplyTo(right))
+        | (TypeKind::Submit(left), TypeKind::Submit(right)) => collect(left, right, names, args),
         (TypeKind::Optional(inner), _) => collect(inner, actual, names, args),
         (TypeKind::Map(left, right), TypeKind::Map(key, value)) => {
             collect(left, key, names, args) && collect(right, value, names, args)

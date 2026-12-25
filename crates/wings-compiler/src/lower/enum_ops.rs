@@ -227,6 +227,12 @@ impl Lowerer<'_> {
             .starts_with("$Reply$")
     }
 
+    pub(super) fn is_submit_schema(&self, schema: u16) -> bool {
+        self.records[usize::from(schema)]
+            .name
+            .starts_with("$Submit$")
+    }
+
     pub(super) fn coerce_value(
         &mut self,
         reg: Register,
@@ -239,6 +245,9 @@ impl Lowerer<'_> {
         let actual_ty = self.instructions[reg].ty;
         if actual_ty == target_ty {
             return Ok(reg);
+        }
+        if actual_ty == ValueType::RequestId && target_ty == ValueType::Unit {
+            return self.push(ValueType::Unit, Operation::Constant(0));
         }
         if actual_ty == ValueType::ListRef
             && matches!(target_ty, ValueType::TypedListRef(_))
@@ -287,6 +296,28 @@ impl Lowerer<'_> {
                 Operation::RecordNew {
                     schema: target_schema,
                     arguments: vec![tag, payload, reason],
+                },
+            );
+        }
+        if let (ValueType::RecordRef(actual_schema), ValueType::RecordRef(target_schema)) =
+            (actual_ty, target_ty)
+            && self.is_submit_schema(actual_schema)
+            && self.is_submit_schema(target_schema)
+        {
+            let tag = self.push(
+                ValueType::Int,
+                Operation::RecordField {
+                    value: reg,
+                    field: 0,
+                },
+            )?;
+            let payload_ty = self.records[usize::from(target_schema)].fields[1].1;
+            let payload = self.default_value_for(payload_ty)?;
+            return self.push(
+                target_ty,
+                Operation::RecordNew {
+                    schema: target_schema,
+                    arguments: vec![tag, payload],
                 },
             );
         }

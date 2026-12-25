@@ -15,8 +15,8 @@ mod supervisor;
 mod tuple;
 
 use crate::ast::{
-    Actor, AssignTarget, BinaryOperator, Block, ConstDecl, EnumDecl, EnumPatternArgs, EnumVariant,
-    EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, IntPatternBound,
+    Actor, AssignTarget, BinaryOperator, Block, ConstDecl, DynamicChild, EnumDecl, EnumPatternArgs,
+    EnumVariant, EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, IntPatternBound,
     InterpolatedPart, MatchArm, MatchPattern, Name, Parameter, Program, State, Statement,
     StructDecl, Supervisor, SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
 };

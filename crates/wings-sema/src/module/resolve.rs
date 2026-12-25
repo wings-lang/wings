@@ -82,6 +82,12 @@ pub(super) fn resolve_program(program: &mut Program, bindings: &HashMap<String, 
             resolver.name(&mut child.actor);
             resolver.arguments(&mut child.arguments);
         }
+        if let Some(dyn_child) = &mut supervisor.dynamic {
+            resolver.name(&mut dyn_child.actor);
+            if let Some((_, expr)) = &mut dyn_child.max_children {
+                resolver.expr(expr);
+            }
+        }
         resolver.locals.clear();
     }
 }
@@ -141,9 +147,11 @@ impl Resolver<'_> {
         match &mut ty.kind {
             TypeKind::Named(name) | TypeKind::ActorPid(name) => self.name(name),
             TypeKind::Tuple(items) => items.iter_mut().for_each(|item| self.ty(item)),
-            TypeKind::List(inner) | TypeKind::Reply(inner) | TypeKind::Optional(inner) => {
-                self.ty(inner)
-            }
+            TypeKind::List(inner)
+            | TypeKind::Reply(inner)
+            | TypeKind::ReplyTo(inner)
+            | TypeKind::Submit(inner)
+            | TypeKind::Optional(inner) => self.ty(inner),
             TypeKind::Map(key, value) => {
                 self.ty(key);
                 self.ty(value);

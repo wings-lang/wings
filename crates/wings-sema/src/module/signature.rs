@@ -119,6 +119,9 @@ impl LoadedModule {
                 deps.fields(&supervisor.parameters);
                 deps.names
                     .extend(supervisor.children.iter().map(|child| &child.actor));
+                if let Some(dyn_child) = &supervisor.dynamic {
+                    deps.names.push(&dyn_child.actor);
+                }
             }
         }
         deps.names
@@ -190,9 +193,11 @@ impl<'source> Dependencies<'source> {
         match &ty.kind {
             TypeKind::Named(name) | TypeKind::ActorPid(name) => self.names.push(name),
             TypeKind::Tuple(items) => items.iter().for_each(|item| self.ty(item)),
-            TypeKind::List(inner) | TypeKind::Optional(inner) | TypeKind::Reply(inner) => {
-                self.ty(inner)
-            }
+            TypeKind::List(inner)
+            | TypeKind::Optional(inner)
+            | TypeKind::Reply(inner)
+            | TypeKind::ReplyTo(inner)
+            | TypeKind::Submit(inner) => self.ty(inner),
             TypeKind::Map(key, value) => {
                 self.ty(key);
                 self.ty(value);

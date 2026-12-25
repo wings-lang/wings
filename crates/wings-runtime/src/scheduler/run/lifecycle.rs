@@ -536,6 +536,7 @@ pub(super) fn finish_claimed_process(
         }
         clear_timers(&mut retired.timers);
         clear_monitors(&mut retired.monitors);
+        shared.fail_deferred_for_owner(pid, &retired.actor.mailbox);
         let sup_cleanup = retired.sup_cleanup;
         drop(retired.actor);
         shared.process_supervisor_cleanup(sup_cleanup);

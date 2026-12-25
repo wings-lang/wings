@@ -1,0 +1,66 @@
+actor Worker {
+  pub on close {
+    self.stop()
+  }
+}
+
+actor Main {
+  state idle_timer: timer? = null
+  state mon_handle: mon? = null
+  state w1: pid<Worker>? = null
+  state w2: pid<Worker>? = null
+  state ticks = 0
+  state downs = 0
+
+  pub on test_timer_cancel -> str {
+    let t = self.send_after(50ms, on_tick)
+    let first = t.cancel()
+    let second = t.cancel()
+    f"{first}:{second}"
+  }
+
+  pub on churn_timers(n: int) -> int {
+    var i = 0
+    var cancelled = 0
+    while i < n {
+      if let prev = idle_timer {
+        if prev.cancel() {
+          cancelled += 1
+        }
+      }
+      idle_timer = self.send_after(10s, on_tick)
+      i += 1
+    }
+    if let last = idle_timer {
+      if last.cancel() {
+        cancelled += 1
+      }
+      idle_timer = null
+    }
+    cancelled
+  }
+
+  pub on test_demonitor -> str {
+    let a = spawn Worker()
+    let b = spawn Worker()
+    w1 = a
+    w2 = b
+    let m1 = a.monitor(on_worker_down)
+    let _ = b.monitor(on_worker_down)
+    let d1 = m1.demonitor()
+    let d2 = m1.demonitor()
+    a.tell(close)
+    b.tell(close)
+    f"{d1}:{d2}"
+  }
+
+  on on_tick {
+    ticks += 1
+  }
+
+  on down on_worker_down(_dead: pid<Worker>, _reason: ExitReason) {
+    downs += 1
+  }
+
+  pub on stats -> str => f"ticks={ticks},downs={downs}"
+}

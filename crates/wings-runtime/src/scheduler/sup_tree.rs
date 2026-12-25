@@ -14,6 +14,7 @@ pub(super) struct SupervisorNode {
     spec: SupervisorSpec,
     history: RestartHistory,
     children: Vec<Option<(SchedulerPid, i64)>>,
+    dynamic_children: Vec<(SchedulerPid, i64)>,
     _charge: Reservation,
 }
 
@@ -45,6 +46,7 @@ impl SupervisorCleanup {
 pub(super) struct SupTree {
     supervisors: HashMap<SchedulerPid, SupervisorNode>,
     child_to_parent: HashMap<SchedulerPid, (SchedulerPid, usize)>,
+    dynamic_to_parent: HashMap<SchedulerPid, SchedulerPid>,
     escalating: HashSet<SchedulerPid>,
 }
 
@@ -82,6 +84,7 @@ impl SupTree {
             spec: spec.clone(),
             history,
             children,
+            dynamic_children: Vec::new(),
             _charge: charge,
         })
     }
@@ -126,6 +129,55 @@ impl SupTree {
             .and_then(|slot| slot.map(|(_, cap)| cap))
     }
 
+    pub(super) fn dynamic_count(&self, sup_pid: SchedulerPid) -> Option<usize> {
+        self.supervisors
+            .get(&sup_pid)
+            .map(|node| node.dynamic_children.len())
+    }
+
+    pub(super) fn has_dynamic_capacity(&self, sup_pid: SchedulerPid) -> bool {
+        self.supervisors.get(&sup_pid).is_some_and(|node| {
+            node.spec.dynamic.as_ref().is_some_and(|dyn_spec| {
+                node.dynamic_children.len() < dyn_spec.max_children as usize
+            })
+        })
+    }
+
+    pub(super) fn attach_dynamic_child(
+        &mut self,
+        sup_pid: SchedulerPid,
+        child_pid: SchedulerPid,
+        child_cap: i64,
+    ) -> Result<(), ()> {
+        let Some(node) = self.supervisors.get_mut(&sup_pid) else {
+            return Err(());
+        };
+        let Some(dyn_spec) = &node.spec.dynamic else {
+            return Err(());
+        };
+        if node.dynamic_children.len() >= dyn_spec.max_children as usize {
+            return Err(());
+        }
+        node.dynamic_children.push((child_pid, child_cap));
+        self.dynamic_to_parent.insert(child_pid, sup_pid);
+        Ok(())
+    }
+
+    pub(super) fn detach_dynamic_child(
+        &mut self,
+        sup_pid: SchedulerPid,
+        child_pid: SchedulerPid,
+    ) -> bool {
+        if self.dynamic_to_parent.get(&child_pid) != Some(&sup_pid) {
+            return false;
+        }
+        self.dynamic_to_parent.remove(&child_pid);
+        if let Some(node) = self.supervisors.get_mut(&sup_pid) {
+            node.dynamic_children.retain(|(p, _)| *p != child_pid);
+        }
+        true
+    }
+
     pub(super) fn on_actor_retire(
         &mut self,
         pid: SchedulerPid,
@@ -137,11 +189,35 @@ impl SupTree {
         self.escalating.remove(&pid);
 
         if let Some(mut node) = self.supervisors.remove(&pid) {
-            for (child_pid, _) in node.children.drain(..).flatten() {
+            for (child_pid, _) in node.dynamic_children.drain(..).rev() {
+                self.dynamic_to_parent.remove(&child_pid);
+                cleanup.children_to_stop.push(child_pid);
+            }
+            for (child_pid, _) in node.children.drain(..).rev().flatten() {
                 self.child_to_parent.remove(&child_pid);
                 cleanup.children_to_stop.push(child_pid);
             }
             cleanup.dropped_nodes.push(node);
+        }
+
+        if let Some(parent_pid) = self.dynamic_to_parent.remove(&pid)
+            && let Some(parent) = self.supervisors.get_mut(&parent_pid)
+        {
+            parent.dynamic_children.retain(|(p, _)| *p != pid);
+            if !closed && let Some(dyn_spec) = &parent.spec.dynamic {
+                let counts_as_failure = match dyn_spec.restart {
+                    ChildRestart::Temporary => false,
+                    ChildRestart::Transient => exit_reason != 0,
+                    ChildRestart::Permanent => true,
+                };
+                if counts_as_failure {
+                    if parent.history.admit(now) {
+                        parent.history.record(now);
+                    } else {
+                        cleanup.escalate_supervisors.push(parent_pid);
+                    }
+                }
+            }
         }
 
         if let Some((parent_pid, child_idx)) = self.child_to_parent.remove(&pid)
@@ -178,7 +254,7 @@ impl SupTree {
                     }
                     SupervisorStrategy::OneForAll => {
                         let mut siblings_to_stop = Vec::new();
-                        for slot in &mut parent.children {
+                        for slot in parent.children.iter_mut().rev() {
                             if let Some((sib_pid, _)) = slot.take() {
                                 self.child_to_parent.remove(&sib_pid);
                                 siblings_to_stop.push(sib_pid);
@@ -197,6 +273,28 @@ impl SupTree {
                             start_handlers,
                         });
                     }
+                    SupervisorStrategy::RestForOne => {
+                        let mut siblings_to_stop = Vec::new();
+                        for slot in parent.children[child_idx + 1..].iter_mut().rev() {
+                            if let Some((sib_pid, _)) = slot.take() {
+                                self.child_to_parent.remove(&sib_pid);
+                                siblings_to_stop.push(sib_pid);
+                            }
+                        }
+                        let start_handlers = parent.spec.children[child_idx..]
+                            .iter()
+                            .enumerate()
+                            .filter(|(offset, c)| {
+                                *offset == 0 || c.restart != ChildRestart::Temporary
+                            })
+                            .map(|(_, c)| c.start_handler)
+                            .collect();
+                        cleanup.restarts.push(SupervisorRestart {
+                            supervisor: parent_pid,
+                            siblings_to_stop,
+                            start_handlers,
+                        });
+                    }
                 }
             } else {
                 cleanup.escalate_supervisors.push(parent_pid);
@@ -208,6 +306,7 @@ impl SupTree {
 
     pub(super) fn drain_all(&mut self) -> Vec<SupervisorNode> {
         self.child_to_parent.clear();
+        self.dynamic_to_parent.clear();
         self.escalating.clear();
         self.supervisors.drain().map(|(_, node)| node).collect()
     }
@@ -486,114 +585,5 @@ impl Shared {
                 }
             }
         }
-    }
-
-    pub(super) fn stop_actor_internal(
-        &self,
-        pid: SchedulerPid,
-        exit_reason: i64,
-        escalating: bool,
-    ) -> Option<SupervisorCleanup> {
-        let mut state = self.lock();
-        if state.closed {
-            return None;
-        }
-        let Ok(actor) = state.actor_mut(self.identity, pid) else {
-            return None;
-        };
-        actor.mailbox.mark_stopping();
-        actor.mailbox.inner.cancel();
-        let detached = self.fast_slots[pid.slot as usize].detach();
-        let unowned = {
-            let mut exec = actor.mailbox.exec_lock();
-            if exec.owner().is_none() {
-                exec.set_retired(true);
-                true
-            } else {
-                false
-            }
-        };
-        let retired = if unowned {
-            state.retire_with_reason(self.identity, pid, exit_reason)
-        } else {
-            if escalating {
-                state.sup_tree.mark_escalating(pid);
-            }
-            None
-        };
-        let wake = state
-            .maintain(self.identity)
-            .combine(state.wake_all_parked());
-        self.publish_signal(&mut state);
-        drop(state);
-        if let Some(detached) = detached {
-            detached.reclaim(self.fast_slot_contention());
-        }
-        let sup_cleanup = if let Some(mut retired) = retired {
-            let had_timers = retired
-                .actor
-                .mailbox
-                .inner
-                .has_scheduled_timer
-                .load(Ordering::Acquire);
-            retired.actor.mailbox.retire_clear();
-            if had_timers {
-                self.timers.drain_for_target(pid, &mut retired.timers);
-                if !retired.timers.is_empty() {
-                    self.publish_next_deadline();
-                }
-            }
-            clear_timers(&mut retired.timers);
-            clear_monitors(&mut retired.monitors);
-            drop(retired.actor);
-            Some(retired.sup_cleanup)
-        } else {
-            None
-        };
-        wake.fire(&self.run_queues.changed);
-        sup_cleanup
-    }
-
-    fn enqueue_supervisor_start(&self, sup_pid: SchedulerPid, start_handler: u16) -> bool {
-        let mut state = self.lock();
-        if state.closed {
-            return true;
-        }
-        let Ok(actor) = state.actor_mut(self.identity, sup_pid) else {
-            return true;
-        };
-        if actor.mailbox.is_stopping() {
-            return true;
-        }
-        let Ok(charge_bytes) = actor
-            .account()
-            .reserve_envelope_raw(std::mem::size_of::<Envelope>() as u64)
-        else {
-            return false;
-        };
-        let Ok(message) = Envelope::from_parts(
-            start_handler,
-            false,
-            &[],
-            wings_abi::DEFAULT_MAX_STEPS,
-            None,
-            Reply::NONE,
-            charge_bytes,
-            true,
-            false,
-        ) else {
-            actor
-                .account()
-                .release_envelope_raw(u64::from(charge_bytes), 1, false);
-            return false;
-        };
-        if actor.mailbox.push(message).is_err() {
-            return false;
-        }
-        let wake = state.enqueue(sup_pid);
-        self.publish_signal(&mut state);
-        drop(state);
-        wake.fire(&self.run_queues.changed);
-        true
     }
 }

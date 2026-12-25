@@ -53,6 +53,7 @@ impl Checker {
                 | Type::Enum(_)
                 | Type::ExitReason
                 | Type::Reply(_)
+                | Type::Submit(_)
                 | Type::Optional(_)
                 | Type::Null
                 | Type::Pid

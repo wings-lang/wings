@@ -57,7 +57,8 @@ impl Checker {
         // concrete `Reply<T>` arm with an unconstrained constructor like
         // `Reply::Timeout` need the joined schema at lowering time so every
         // arm can be coerced into one consistent record layout.
-        if matches!(&ty, Type::Reply(inner) if !matches!(inner.as_ref(), Type::Unknown)) {
+        if matches!(&ty, Type::Reply(inner) | Type::Submit(inner) if !matches!(inner.as_ref(), Type::Unknown))
+        {
             self.reply_expr_types
                 .insert((self.source_id(), expression.span), ty.clone());
         }
@@ -358,6 +359,52 @@ impl Checker {
                         }
                         Some((&[], Type::Unit))
                     }
+                    (Type::Timer, "cancel") => {
+                        if !self.effects_allowed {
+                            self.error(
+                                "T018",
+                                "'cancel()' is only supported in handlers",
+                                expression.span,
+                            );
+                        }
+                        self.handle_cancel_kinds
+                            .insert((self.source_id(), expression.span), 1);
+                        Some((&[], Type::Bool))
+                    }
+                    (Type::Monitor, "cancel" | "demonitor") => {
+                        if !self.effects_allowed {
+                            self.error(
+                                "T018",
+                                "'demonitor()' is only supported in handlers",
+                                expression.span,
+                            );
+                        }
+                        self.handle_cancel_kinds
+                            .insert((self.source_id(), expression.span), 2);
+                        Some((&[], Type::Bool))
+                    }
+                    (Type::ReplyTo(inner), "reply") => {
+                        if !self.effects_allowed {
+                            self.error(
+                                "T018",
+                                "'reply()' is only supported in handlers",
+                                expression.span,
+                            );
+                        }
+                        if arguments.len() != 1 {
+                            self.error(
+                                "T013",
+                                format!(
+                                    "method 'reply' expects 1 argument(s), found {}",
+                                    arguments.len()
+                                ),
+                                expression.span,
+                            );
+                        } else {
+                            self.require(&arg_types[0], inner, arguments[0].span);
+                        }
+                        return Type::Bool;
+                    }
                     _ => None,
                 };
                 let Some((expected_args, ret_ty)) = signature else {
@@ -489,62 +536,7 @@ impl Checker {
                     return *result;
                 }
 
-                match callee.text.as_str() {
-                    "gc" => {
-                        if !arguments.is_empty() {
-                            self.error("T013", "gc() takes no arguments", expression.span);
-                        }
-                        Type::Unit
-                    }
-                    "fail" => {
-                        if arguments.len() > 1 {
-                            self.error(
-                                "T013",
-                                format!(
-                                    "fail expects 0 or 1 argument(s), found {}",
-                                    arguments.len()
-                                ),
-                                expression.span,
-                            );
-                        } else if let Some(arg) = arguments.first() {
-                            self.require(&arg_types[0], &Type::String, arg.span);
-                        }
-                        Type::Never
-                    }
-                    "hostcall" => {
-                        if !self.effects_allowed {
-                            self.error(
-                                "T018",
-                                "'hostcall(...)' is only supported in handlers",
-                                expression.span,
-                            );
-                        }
-                        if arguments.len() != 3 {
-                            self.error(
-                                "T013",
-                                format!(
-                                    "hostcall expects 3 argument(s), found {}",
-                                    arguments.len()
-                                ),
-                                expression.span,
-                            );
-                        } else {
-                            self.require(&arg_types[0], &Type::String, arguments[0].span);
-                            self.host_requirement(&arguments[0], false);
-                            self.require(&arg_types[1], &Type::Bytes, arguments[1].span);
-                            self.require(&arg_types[2], &Type::Duration, arguments[2].span);
-                        }
-                        Type::Bytes
-                    }
-                    _ => {
-                        self.error(
-                            "T012",
-                            format!("unknown function '{}'", callee.text),
-                            callee.span,
-                        );
-                        Type::Unknown
-                    }
-                }
+                self.check_builtin_call(callee, arguments, &arg_types, expression.span)
             }
             ExprKind::If { .. } | ExprKind::IfLet { .. } => self.check_if_chain(expression, scope),
             ExprKind::Match { scrutinee, arms } => {

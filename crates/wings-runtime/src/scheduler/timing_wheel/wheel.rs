@@ -185,6 +185,7 @@ pub(in crate::scheduler) struct TimerWheel {
     nodes: Vec<ArenaSlot>,
     free_head: u32,
     target_heads: TargetHashMap<(u32, u32), u32>,
+    by_seq: HashMap<u64, u32>,
     slots: [Vec<u32>; WHEEL_SLOTS],
     overflow: IndexedMinHeap,
     ready: IndexedMinHeap,
@@ -211,6 +212,7 @@ impl TimerWheel {
             nodes: Vec::new(),
             free_head: NO_TIMER,
             target_heads: TargetHashMap::default(),
+            by_seq: HashMap::new(),
             slots: std::array::from_fn(|_| Vec::new()),
             overflow: IndexedMinHeap::default(),
             ready: IndexedMinHeap::default(),
@@ -238,6 +240,7 @@ impl TimerWheel {
     }
 
     fn alloc_node(&mut self, entry: TimerEntry, loc: TimerLoc) -> u32 {
+        let seq = entry.0.seq;
         let target = entry.0.target;
         let key = (target.slot, target.generation);
         let old_head = self.target_heads.get(&key).copied().unwrap_or(NO_TIMER);
@@ -264,6 +267,7 @@ impl TimerWheel {
             node_mut(&mut self.nodes, old_head).prev_target = id;
         }
         self.target_heads.insert(key, id);
+        self.by_seq.insert(seq, id);
         id
     }
 
@@ -293,7 +297,10 @@ impl TimerWheel {
         );
         self.free_head = id;
         match slot {
-            ArenaSlot::Occupied(node) => node.entry,
+            ArenaSlot::Occupied(node) => {
+                self.by_seq.remove(&node.entry.0.seq);
+                node.entry
+            }
             ArenaSlot::Vacant { .. } => unreachable!("double-freed timer node"),
         }
     }
@@ -415,6 +422,42 @@ impl TimerWheel {
         } else if need_refresh {
             self.refresh_earliest();
         }
+    }
+
+    pub(in crate::scheduler) fn cancel_by_seq(
+        &mut self,
+        owner: SchedulerPid,
+        seq: u64,
+    ) -> Option<TimerEntry> {
+        let &id = self.by_seq.get(&seq)?;
+        if node_ref(&self.nodes, id).entry.0.owner != owner {
+            return None;
+        }
+        let loc = node_ref(&self.nodes, id).loc;
+        let deadline = node_ref(&self.nodes, id).entry.0.deadline;
+        let need_refresh = self.earliest == Some(deadline);
+        match loc {
+            TimerLoc::Bucket { slot, pos } => {
+                self.remove_from_bucket(slot as usize, pos as usize);
+            }
+            TimerLoc::Overflow { pos } => {
+                self.overflow
+                    .remove_at(&mut self.nodes, pos as usize, HeapKind::Overflow);
+            }
+            TimerLoc::Ready { pos } => {
+                self.ready
+                    .remove_at(&mut self.nodes, pos as usize, HeapKind::Ready);
+            }
+        }
+        self.unlink_target(id);
+        let entry = self.free_node(id);
+        self.len -= 1;
+        if self.len == 0 {
+            self.earliest = None;
+        } else if need_refresh {
+            self.refresh_earliest();
+        }
+        Some(entry)
     }
 
     fn harvest_due(&mut self, now: Instant) {
@@ -540,6 +583,7 @@ impl TimerWheel {
             self.slots[idx].clear();
         }
         self.target_heads.clear();
+        self.by_seq.clear();
         for item in self.nodes.drain(..) {
             if let ArenaSlot::Occupied(node) = item {
                 out.push(node.entry);

@@ -88,6 +88,12 @@ impl Checker {
                         return false;
                     }
                 }
+                Type::Submit(inner) => {
+                    *nodes += 2;
+                    if !visit(structs, enums, inner, nodes) {
+                        return false;
+                    }
+                }
                 Type::Optional(inner)
                     if !matches!(inner.as_ref(), Type::Pid | Type::ActorPid(_)) =>
                 {
@@ -115,7 +121,11 @@ impl Checker {
             }
             return;
         }
-        if let Type::Optional(inner) | Type::Reply(inner) | Type::List(inner) = ty {
+        if let Type::Optional(inner)
+        | Type::Reply(inner)
+        | Type::Submit(inner)
+        | Type::List(inner) = ty
+        {
             self.check_cross_actor_struct(target_actor, inner, span);
             return;
         }

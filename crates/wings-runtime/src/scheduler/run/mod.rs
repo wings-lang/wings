@@ -346,10 +346,31 @@ fn run_active_slice(
                             }
                             Err(status) => active.task.acknowledge_effect(status, 0),
                         }
-                    } else if effect.operation == wings_abi::EFFECT_ASYNC_HOSTCALL {
+                    } else if wings_abi::effect_base_op(effect.operation)
+                        == wings_abi::EFFECT_ASYNC_HOSTCALL
+                    {
                         let (status, req_id) =
                             shared.execute_async_hostcall(active.pid, effect, active.max_steps);
                         active.task.acknowledge_effect(status, req_id);
+                    } else if effect.operation == wings_abi::EFFECT_DEFER_REPLY {
+                        let (status, cap) = shared.defer_active_reply(
+                            active.pid,
+                            &active.mailbox,
+                            active.handler,
+                            &mut active.reply,
+                        );
+                        active.task.acknowledge_effect(status, cap);
+                    } else if effect.operation == wings_abi::EFFECT_COMPLETE_REPLY {
+                        let (status, ok) = shared.complete_deferred_reply(
+                            active.pid,
+                            &active.mailbox,
+                            Some(index),
+                            effect.target,
+                            effect.arguments.as_slice(),
+                            effect.lists,
+                            effect.bytes,
+                        );
+                        active.task.acknowledge_effect(status, ok);
                     } else {
                         let (status, value) =
                             shared.effect(active.pid, effect, active.max_steps, pool);

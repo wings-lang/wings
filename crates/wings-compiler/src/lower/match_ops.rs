@@ -309,6 +309,7 @@ impl Lowerer<'_> {
                 let tag_val = match enum_name.text.as_str() {
                     "ExitReason" => builtin_enums::exit_reason_tag(&variant.text)?,
                     "Reply" => builtin_enums::reply_tag(&variant.text)?,
+                    "Submit" => builtin_enums::submit_tag(&variant.text)?,
                     _ => {
                         let layout = self.enum_layout(&enum_name.text)?;
                         layout

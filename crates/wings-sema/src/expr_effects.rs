@@ -89,6 +89,7 @@ impl Checker {
                 target,
                 message,
                 arguments,
+                fallible,
             } => {
                 if !self.effects_allowed {
                     self.error(
@@ -174,13 +175,18 @@ impl Checker {
                         );
                     }
                 }
-                Type::Unit
+                if *fallible {
+                    Type::Submit(Box::new(Type::Unit))
+                } else {
+                    Type::Unit
+                }
             }
             ExprKind::SendAfter {
                 target,
                 delay,
                 message,
                 arguments,
+                fallible,
             } => {
                 if !self.effects_allowed {
                     self.error(
@@ -268,7 +274,11 @@ impl Checker {
                         );
                     }
                 }
-                Type::Unit
+                if *fallible {
+                    Type::Submit(Box::new(Type::Timer))
+                } else {
+                    Type::Timer
+                }
             }
             ExprKind::Monitor { target, handler } => {
                 if !self.effects_allowed {
@@ -316,7 +326,7 @@ impl Checker {
                         handler.span,
                     );
                 }
-                Type::Unit
+                Type::Monitor
             }
             ExprKind::Ask {
                 target,
@@ -325,6 +335,7 @@ impl Checker {
                 timeout,
                 then,
                 then_args,
+                fallible,
             } => {
                 if !self.effects_allowed {
                     self.error(
@@ -473,7 +484,11 @@ impl Checker {
                         then.span,
                     );
                 }
-                Type::RequestId
+                if *fallible {
+                    Type::Submit(Box::new(Type::RequestId))
+                } else {
+                    Type::RequestId
+                }
             }
             ExprKind::HostcallAsync {
                 native,

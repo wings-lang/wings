@@ -221,8 +221,26 @@ impl Lowerer<'_> {
             let key = self.expression(&arguments[0])?;
             return self.lower_subscript(recv, key, expression.span);
         }
-        if recv_ty == ValueType::RequestId && method.text == "cancel" {
-            return self.push(ValueType::Unit, Operation::CancelRequest(recv));
+        if recv_ty == ValueType::RequestId && method.text == "reply" {
+            let val = self.expression(&arguments[0])?;
+            return self.push(
+                ValueType::Bool,
+                Operation::CompleteReply {
+                    handle: recv,
+                    value: val,
+                },
+            );
+        }
+        if recv_ty == ValueType::RequestId && matches!(method.text.as_str(), "cancel" | "demonitor")
+        {
+            return match self
+                .handle_cancel_kinds
+                .and_then(|map| map.get(&(self.source, expression.span)).copied())
+            {
+                Some(1) => self.push(ValueType::Bool, Operation::CancelTimer(recv)),
+                Some(2) => self.push(ValueType::Bool, Operation::Demonitor(recv)),
+                _ => self.push(ValueType::Unit, Operation::CancelRequest(recv)),
+            };
         }
         if method.text == "raw" && matches!(recv_ty, ValueType::Int | ValueType::StringRef) {
             return Ok(recv);

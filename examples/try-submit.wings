@@ -1,0 +1,116 @@
+actor Room {
+  state count = 0
+
+  pub on ping(v: int) {
+    count += v
+  }
+
+  pub on slow_spin(n: int) -> int {
+    var i = 0
+    var acc = 0
+    while i < n {
+      acc += i
+      i += 1
+    }
+    count += 1
+    acc
+  }
+
+  pub on stop_now {
+    self.stop()
+  }
+
+  pub on read -> int => count
+}
+
+actor Main {
+  state room: pid<Room>? = null
+  state ok_tells = 0
+  state full_tells = 0
+  state dead_tells = 0
+  state ok_asks = 0
+  state full_asks = 0
+  state dead_asks = 0
+  state completed_asks = 0
+  state last_reply = 0
+
+  pub on boot -> bool {
+    let r = spawn Room()
+    room = r
+    true
+  }
+
+  pub on flood_tell(n: int) -> int {
+    let r = room else { return -1 }
+    var i = 0
+    while i < n {
+      match r.try_tell(ping(1)) {
+        Submit::Ok(_) => { ok_tells += 1 }
+        Submit::TargetFull => { full_tells += 1 }
+        Submit::TargetDead => { dead_tells += 1 }
+        Submit::LocalQuota => {}
+        Submit::Rejected => {}
+      }
+      i += 1
+    }
+    full_tells
+  }
+
+  pub on flood_ask(n: int) -> int {
+    let r = room else { return -1 }
+    var i = 0
+    while i < n {
+      match r.try_ask(slow_spin(500), timeout: 1s, then: on_spin) {
+        Submit::Ok(_) => { ok_asks += 1 }
+        Submit::TargetFull => { full_asks += 1 }
+        Submit::TargetDead => { dead_asks += 1 }
+        Submit::LocalQuota => {}
+        Submit::Rejected => {}
+      }
+      i += 1
+    }
+    full_asks
+  }
+
+  pub on stop_room {
+    let r = room else { return }
+    let _ = r.try_tell(stop_now)
+  }
+
+  pub on send_to_dead -> str {
+    let r = room else { return "none" }
+    let t = match r.try_tell(ping(1)) {
+      Submit::Ok(_) => "ok"
+      Submit::TargetFull => "full"
+      Submit::TargetDead => "dead"
+      Submit::LocalQuota => "quota"
+      Submit::Rejected => "rejected"
+    }
+    let a = match r.try_ask(read(), timeout: 1s, then: on_spin) {
+      Submit::Ok(_) => "ok"
+      Submit::TargetFull => "full"
+      Submit::TargetDead => "dead"
+      Submit::LocalQuota => "quota"
+      Submit::Rejected => "rejected"
+    }
+    f"{t}:{a}"
+  }
+
+  pub on try_timer -> bool {
+    match self.try_send_after(1ms, on_tick) {
+      Submit::Ok(_) => true
+      _ => false
+    }
+  }
+
+  on on_tick {}
+
+  on reply on_spin(_id: req, res: Reply<int>) {
+    completed_asks += 1
+    if let Reply::Ok(v) = res {
+      last_reply = v
+    }
+  }
+
+  pub on stats -> str => f"ok_t={ok_tells},full_t={full_tells},ok_a={ok_asks},full_a={full_asks},done_a={completed_asks}"
+}

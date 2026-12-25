@@ -235,7 +235,7 @@ impl Lowerer<'_> {
         variant: &str,
         args: &'p wings_syntax::ast::EnumPatternArgs,
     ) -> Result<Vec<(usize, ValueType, &'p MatchPattern)>, String> {
-        if matches!(enum_name, "ExitReason" | "Reply") {
+        if matches!(enum_name, "ExitReason" | "Reply" | "Submit") {
             let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
                 return Err("expected builtin enum record".into());
             };
@@ -244,7 +244,7 @@ impl Lowerer<'_> {
                 && let Some(subpat) = subpats.first()
             {
                 let field_idx = match (enum_name, variant) {
-                    ("ExitReason", "Fault") | ("Reply", "Ok") => 1,
+                    ("ExitReason", "Fault") | ("Reply", "Ok") | ("Submit", "Ok") => 1,
                     ("Reply", "Failed") => 2,
                     _ => return Err("unexpected binding on unit builtin variant".into()),
                 };
