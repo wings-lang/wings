@@ -22,7 +22,14 @@ mod nursery;
 mod ops;
 mod roots;
 mod storage;
+pub use storage::OverflowSnapshot;
 pub(crate) use storage::try_box;
+#[cfg(feature = "transfer-probe")]
+pub use {
+    map_probe::{MapProbeStats, map_probe_stats},
+    slot_probe::{HeapSlotProbeStats, heap_slot_probe_stats, slot_probe_layout_label},
+    storage::{OverflowProbeStats, overflow_probe_stats},
+};
 #[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
@@ -32,6 +39,8 @@ mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
 mod map_probe_tests;
+#[cfg(test)]
+mod overflow_probe_tests;
 #[cfg(feature = "transfer-probe")]
 pub(crate) mod slot_probe;
 #[cfg(all(test, feature = "transfer-probe"))]

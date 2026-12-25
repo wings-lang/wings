@@ -49,4 +49,9 @@ impl RecordHeap {
             spare_buffer_charged_bytes,
         }
     }
+
+    /// Snapshot of current overflow slab/pool width, occupancy, and waste.
+    pub fn overflow_snapshot(&self) -> OverflowSnapshot {
+        self.overflow.snapshot(&self.slots, self.schemas.as_slice())
+    }
 }

@@ -1,5 +1,10 @@
 mod compact;
 mod pool;
+mod probe;
+
+pub use probe::OverflowSnapshot;
+#[cfg(feature = "transfer-probe")]
+pub use probe::events::{OverflowProbeStats, overflow_probe_stats};
 
 use super::{
     FULL_OVERFLOW_COUNT, LARGE_OVERFLOW_BYTES, LARGE_OVERFLOW_COUNT, OVERFLOW_FIELD_BYTES,
@@ -396,6 +401,8 @@ impl OverflowStorage {
             charged_bytes: target_charged as u32,
         })?;
         let _ = charge.into_raw_bytes();
+        #[cfg(feature = "transfer-probe")]
+        probe::events::record_upgrade(prev_charged);
         self.set_pool(pool, OVERFLOW_TAG_POOL);
         Ok(1)
     }
@@ -419,6 +426,8 @@ impl OverflowStorage {
             charged_bytes: target_charged as u32,
         })?;
         let _ = charge.into_raw_bytes();
+        #[cfg(feature = "transfer-probe")]
+        probe::events::record_upgrade(prev_charged);
         self.set_pool(pool, OVERFLOW_TAG_POOL_LARGE);
         Ok(1)
     }
@@ -454,6 +463,8 @@ impl OverflowStorage {
             charged_bytes: target_charged as u32,
         })?;
         let _ = charge.into_raw_bytes();
+        #[cfg(feature = "transfer-probe")]
+        probe::events::record_upgrade(old_charged);
         self.set_pool(upgraded, OVERFLOW_TAG_POOL_LARGE);
         Ok(())
     }

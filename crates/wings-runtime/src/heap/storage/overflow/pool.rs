@@ -76,6 +76,8 @@ impl<const N: usize> OverflowPool<N> {
         };
         let mut new_entries = allocate_array(target_cap, [0u64; N])?;
         new_entries[..old_cap].copy_from_slice(&self.entries);
+        #[cfg(feature = "transfer-probe")]
+        super::probe::events::record_grow(old_cap as u64 * entry_bytes);
         self.entries = new_entries;
         self.charged_bytes +=
             u32::try_from(delta_charge.into_raw_bytes()).expect("overflow pool charge fits in u32");
@@ -117,6 +119,8 @@ impl<const N: usize> OverflowPool<N> {
             }
         }
         debug_assert_eq!(next_idx as usize, live);
+        #[cfg(feature = "transfer-probe")]
+        super::probe::events::record_compact(live as u64 * std::mem::size_of::<[u64; N]>() as u64);
         self.entries = new_entries;
         self.used = live as u16;
         self.free.clear();

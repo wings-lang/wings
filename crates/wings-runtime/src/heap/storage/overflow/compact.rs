@@ -39,6 +39,8 @@ impl OverflowStorage {
                         if let Ok(entry) = try_box([data[0], data[1]]) {
                             slot.extra = SlotExtraHandle::overflow(0);
                             self.set_one_small(entry);
+                            #[cfg(feature = "transfer-probe")]
+                            super::probe::events::record_compact(SMALL_OVERFLOW_BYTES);
                             let refund = old_charged.saturating_sub(SMALL_OVERFLOW_BYTES);
                             if refund > 0 {
                                 account.refund_bytes(refund);
@@ -51,6 +53,8 @@ impl OverflowStorage {
                         if let Ok(entry) = try_box(entry) {
                             slot.extra = SlotExtraHandle::overflow(0);
                             self.set_one_full(entry);
+                            #[cfg(feature = "transfer-probe")]
+                            super::probe::events::record_compact(OVERFLOW_FIELD_BYTES);
                             let refund = old_charged.saturating_sub(OVERFLOW_FIELD_BYTES);
                             if refund > 0 {
                                 account.refund_bytes(refund);
@@ -63,6 +67,8 @@ impl OverflowStorage {
                         if let Ok(entry) = try_box(entry) {
                             slot.extra = SlotExtraHandle::overflow(0);
                             self.set_one_large(entry);
+                            #[cfg(feature = "transfer-probe")]
+                            super::probe::events::record_compact(LARGE_OVERFLOW_BYTES);
                             let refund = old_charged.saturating_sub(LARGE_OVERFLOW_BYTES);
                             if refund > 0 {
                                 account.refund_bytes(refund);
