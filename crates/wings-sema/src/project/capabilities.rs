@@ -22,12 +22,44 @@ pub(super) fn scan_package(
 ) -> Result<BTreeSet<(String, bool)>, String> {
     let mut capabilities = BTreeSet::new();
     if let Some(archive) = &package.archive {
+        let nested_roots: Vec<&Path> = archive
+            .files
+            .keys()
+            .filter(|path| path.file_name().is_some_and(|name| name == MANIFEST))
+            .filter_map(|path| {
+                path.parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+            })
+            .collect();
+        let mut file_count = 0usize;
+        let mut total_bytes = 0usize;
         for (path, data) in &archive.files {
             if path.extension().is_none_or(|ext| ext != "wings") {
                 continue;
             }
+            if path.parent().is_some_and(|parent| {
+                parent.components().any(|component| {
+                    matches!(
+                        component.as_os_str().to_str(),
+                        Some("vendor" | "target" | ".git")
+                    )
+                })
+            }) {
+                continue;
+            }
+            if nested_roots.iter().any(|nested| path.starts_with(nested)) {
+                continue;
+            }
+            file_count += 1;
+            if file_count > MAX_SCAN_FILES {
+                return Err(format!("package exceeds {MAX_SCAN_FILES} source files"));
+            }
             if data.len() > MAX_SOURCE_BYTES {
                 return Err(format!("{}: source exceeds size limit", path.display()));
+            }
+            total_bytes = total_bytes.saturating_add(data.len());
+            if total_bytes > MAX_SCAN_BYTES {
+                return Err(format!("package sources exceed {MAX_SCAN_BYTES} bytes"));
             }
             let text =
                 std::str::from_utf8(data).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -113,10 +145,16 @@ fn scan_text(text: &str, capabilities: &mut BTreeSet<(String, bool)>) -> Result<
 }
 
 fn record(expr: &Expr, asynchronous: bool, capabilities: &mut BTreeSet<(String, bool)>) {
-    if let ExprKind::String(name) = &expr.kind
-        && valid_capability(name)
-    {
-        capabilities.insert((name.clone(), asynchronous));
+    match &expr.kind {
+        ExprKind::String(name) if valid_capability(name) => {
+            capabilities.insert((name.clone(), asynchronous));
+        }
+        ExprKind::String(_) => {
+            capabilities.insert(("<invalid>".to_string(), asynchronous));
+        }
+        _ => {
+            capabilities.insert(("<unknown>".to_string(), asynchronous));
+        }
     }
 }
 
@@ -243,10 +281,13 @@ fn scan_exprs(exprs: &[Expr], capabilities: &mut BTreeSet<(String, bool)>) {
 fn scan_expr(expr: &Expr, capabilities: &mut BTreeSet<(String, bool)>) {
     match &expr.kind {
         ExprKind::Call { callee, arguments } => {
-            if callee.text == "hostcall"
-                && let Some(capability) = arguments.first()
-            {
-                record(capability, false, capabilities);
+            if callee.text == "hostcall" {
+                match arguments.first() {
+                    Some(capability) => record(capability, false, capabilities),
+                    None => {
+                        capabilities.insert(("<unknown>".to_string(), false));
+                    }
+                }
             }
             scan_exprs(arguments, capabilities);
         }

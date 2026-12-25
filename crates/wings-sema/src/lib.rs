@@ -491,6 +491,7 @@ fn analyze_parsed_with_context(
             .unwrap_or_else(|| ProgramSources::local(&parsed.program, SourceId(0))),
         source_lines: HashMap::new(),
         source_files: HashMap::new(),
+        root_sources: None,
         target: None,
         http_route: None,
         rpc: None,

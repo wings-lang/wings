@@ -43,7 +43,7 @@ fn fetch(
     let (mut manifest, original) = Manifest::snapshot(&path)?;
     let mut archives = Archives::new();
     let mut pending = BTreeSet::new();
-    let mut previous = None;
+    let mut previous: Option<Result<Project, String>> = None;
     if let Some((update, alias, url)) = change {
         if manifest.dependencies.contains_key(alias) != update {
             return Err(format!(
@@ -55,7 +55,7 @@ fn fetch(
                 }
             ));
         }
-        previous = Project::from_manifest(&path, manifest.clone()).ok();
+        previous = Some(Project::from_manifest(&path, manifest.clone()));
         let endpoint = archive::endpoint(url)?;
         let old = manifest.dependencies.insert(
             alias.into(),
@@ -109,11 +109,19 @@ fn fetch(
     if vendor {
         vendor_all(root, &archives, &original)?;
     } else if change.is_some() {
-        let old_hashes: BTreeSet<_> = previous.iter().flat_map(Project::hashes).collect();
+        let previous_project = match &previous {
+            Some(Ok(project)) => Some(project),
+            Some(Err(err)) => {
+                println!("Previous graph could not be loaded: {err}; showing all resolved inputs");
+                None
+            }
+            None => {
+                println!("Previous graph unavailable; showing all resolved inputs");
+                None
+            }
+        };
+        let old_hashes: BTreeSet<_> = previous_project.iter().flat_map(|p| p.hashes()).collect();
         let new_hashes: BTreeSet<_> = project.hashes().collect();
-        if previous.is_none() {
-            println!("Previous graph unavailable; showing all resolved inputs");
-        }
         for hash in new_hashes.difference(&old_hashes) {
             println!("+ {hash}");
         }
@@ -121,10 +129,15 @@ fn fetch(
             println!("- {hash}");
         }
         let current = project.package_capabilities()?;
-        let old = previous
-            .as_ref()
-            .and_then(|project| project.package_capabilities().ok());
-        for line in capability_report(old.as_deref(), &current) {
+        let old = match &previous {
+            Some(Ok(project)) => match project.package_capabilities() {
+                Ok(caps) => Ok(caps),
+                Err(err) => Err(format!("Previous capabilities could not be scanned: {err}")),
+            },
+            Some(Err(err)) => Err(format!("Previous graph could not be loaded: {err}")),
+            None => Err("Previous version unavailable".to_string()),
+        };
+        for line in capability_report(old.as_deref().map_err(String::as_str), &current) {
             println!("{line}");
         }
         package::replace(root, &original, &encoded)?;
@@ -249,28 +262,30 @@ fn by_label(packages: &[PackageCapabilities]) -> BTreeMap<&str, BTreeSet<(&str, 
 }
 
 fn capability_report(
-    previous: Option<&[PackageCapabilities]>,
+    previous: Result<&[PackageCapabilities], &str>,
     current: &[PackageCapabilities],
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    let Some(previous) = previous else {
-        lines.push(
-            "Previous version unavailable; cannot compare capabilities; current requirements:"
-                .to_string(),
-        );
-        let current = by_label(current);
-        if current.values().all(BTreeSet::is_empty) {
-            lines.push("  none".to_string());
-        }
-        for (label, capabilities) in &current {
-            for (name, asynchronous) in capabilities {
-                lines.push(format!(
-                    "  requires {} {name} from {label}",
-                    mode(*asynchronous)
-                ));
+    let previous = match previous {
+        Ok(previous) => previous,
+        Err(reason) => {
+            lines.push(format!(
+                "{reason}; cannot compare capabilities; current requirements:"
+            ));
+            let current = by_label(current);
+            if current.values().all(BTreeSet::is_empty) {
+                lines.push("  none".to_string());
             }
+            for (label, capabilities) in &current {
+                for (name, asynchronous) in capabilities {
+                    lines.push(format!(
+                        "  requires {} {name} from {label}",
+                        mode(*asynchronous)
+                    ));
+                }
+            }
+            return lines;
         }
-        return lines;
     };
     let previous = by_label(previous);
     let current = by_label(current);

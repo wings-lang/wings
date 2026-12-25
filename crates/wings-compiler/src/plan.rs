@@ -70,20 +70,6 @@ fn kinds(analysis: &Analysis) -> BTreeMap<String, ItemKind> {
     kinds
 }
 
-fn exports(analysis: &Analysis, entry: Option<&str>) -> Vec<(String, String)> {
-    let mut exports = analysis.actor_exports.clone();
-    if let Some(entry) = entry
-        && !exports
-            .iter()
-            .any(|(name, actor)| name == entry && actor == entry)
-    {
-        exports.push((entry.to_string(), entry.to_string()));
-    }
-    exports.sort();
-    exports.dedup();
-    exports
-}
-
 fn format_exports(exports: &[(String, String)]) -> String {
     if exports.is_empty() {
         return "none".to_string();
@@ -106,7 +92,7 @@ pub(crate) fn render(
     action: &str,
     listener: Option<Listener>,
 ) -> Result<String, String> {
-    let entry = match &analysis.target {
+    let configured_start = match &analysis.target {
         Some(Target::App(start)) => Some(start.as_str()),
         Some(Target::Lib) => {
             return Err("cannot build a library as an application; use wings check".into());
@@ -117,9 +103,26 @@ pub(crate) fn render(
         None => None,
     };
     let retention = retention(analysis);
+    let live_names: Vec<&str> = analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .map(|actor| actor.name.text.as_str())
+        .chain(
+            analysis
+                .parsed
+                .program
+                .supervisors
+                .iter()
+                .map(|supervisor| supervisor.name.text.as_str()),
+        )
+        .filter(|name| retention.live.contains(*name))
+        .collect();
+    let entry = configured_start.or_else(|| wings_codegen::resolve_bundle_entry(live_names, None));
     let capabilities = capabilities(analysis);
     let kinds = kinds(analysis);
-    let exports = exports(analysis, entry);
+    let exports = wings_codegen::resolve_bundle_exports(&analysis.actor_exports, entry);
     let mut output = String::new();
     output.push_str(&format!("entry: {}\n", entry.unwrap_or("(none)")));
     output.push_str(&format!("exports: {}\n", format_exports(&exports)));

@@ -216,6 +216,10 @@ impl Project {
         })
     }
 
+    pub(crate) fn owner_root(&self, path: &Path) -> Option<&Path> {
+        self.owner(path).map(|(root, _)| root.as_path())
+    }
+
     fn owner(&self, path: &Path) -> Option<(&PathBuf, &Package)> {
         path.ancestors()
             .find_map(|root| self.packages.get_key_value(root))

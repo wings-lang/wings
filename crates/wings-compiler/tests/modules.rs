@@ -743,3 +743,106 @@ fn unreferenced_library_exports_are_checked_for_syntax_types_m012_and_capabiliti
         String::from_utf8_lossy(&caps.stdout)
     );
 }
+
+#[test]
+fn check_capabilities_excludes_nested_vendored_and_sibling_dependencies() {
+    let dir = TempDir::new();
+    dir.success(".", &["init", "app"]);
+    dir.success(".", &["init", "sibling", "--lib"]);
+    dir.success("app", &["init", "nested", "--lib"]);
+
+    // Sibling path dependency (outside app root) with an unused actor requiring clock.now_ms.
+    fs::write(
+        dir.0.join("sibling/src/lib.wings"),
+        "pub fn sibling_val() -> int => 1\npub actor SiblingActor { on read -> bytes => hostcall(\"clock.now_ms\", b\"\", 1s) }\n",
+    )
+    .unwrap();
+    // Nested path dependency (inside app root) with an unused actor requiring log.json.
+    fs::write(
+        dir.0.join("app/nested/src/lib.wings"),
+        "pub fn nested_val() -> int => 2\npub actor NestedActor { on read -> bytes => hostcall(\"log.json\", b\"\", 1s) }\n",
+    )
+    .unwrap();
+
+    // Vendored remote dependency under app/vendor/sha256/ with an unused actor requiring io.tcp.
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let vendored_manifest = Manifest::new("vendored".into(), wings_sema::project::PackageKind::Lib)
+        .encode()
+        .unwrap();
+    let vendored_src = b"pub fn vendored_val() -> int => 3\npub actor VendoredActor { state p: req? = null on run { p = hostcall_async(\"io.tcp\", b\"\", 1s, then: done) } on reply done(id: req, res: Reply<bytes>) {} }\n";
+    for (name, content) in [
+        ("vendored/wings.json", vendored_manifest.as_slice()),
+        ("vendored/src/lib.wings", vendored_src.as_slice()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        tar.append_data(&mut header, name, content).unwrap();
+    }
+    let archive_bytes = tar.into_inner().unwrap().finish().unwrap();
+    let hash = wings_sema::project::archive::hash(&archive_bytes);
+    let digest = wings_sema::project::archive::digest(&hash).unwrap();
+    let vendor_dir = dir.0.join("app/vendor/sha256");
+    fs::create_dir_all(&vendor_dir).unwrap();
+    fs::write(vendor_dir.join(format!("{digest}.tar.gz")), &archive_bytes).unwrap();
+
+    let app_manifest_path = dir.0.join("app/wings.json");
+    let mut app_manifest = Manifest::read(&app_manifest_path).unwrap();
+    app_manifest.rpc = None;
+    app_manifest.dependencies.insert(
+        "sibling".into(),
+        wings_sema::project::Dependency::Local {
+            path: "../sibling".into(),
+        },
+    );
+    app_manifest.dependencies.insert(
+        "nested".into(),
+        wings_sema::project::Dependency::Local {
+            path: "nested".into(),
+        },
+    );
+    app_manifest.dependencies.insert(
+        "vendored".into(),
+        wings_sema::project::Dependency::Vendored { vendor: hash },
+    );
+    fs::write(&app_manifest_path, app_manifest.encode().unwrap()).unwrap();
+
+    // Root package imports pure functions from all 3 dependencies, and has no host calls itself.
+    fs::write(
+        dir.0.join("app/src/main.wings"),
+        "import \"@sibling\" { sibling_val }\nimport \"@nested\" { nested_val }\nimport \"@vendored\" { vendored_val }\nactor Main { on total -> int => sibling_val() + nested_val() + vendored_val() }\n",
+    )
+    .unwrap();
+    let caps = dir.cli("app", &["check", "--capabilities"]);
+    let stdout = String::from_utf8_lossy(&caps.stdout);
+    let stderr = String::from_utf8_lossy(&caps.stderr);
+    assert!(caps.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    assert!(stdout.contains("no host capabilities"), "{stdout}");
+    assert!(!stdout.contains("SiblingActor"), "{stdout}");
+    assert!(!stdout.contains("NestedActor"), "{stdout}");
+    assert!(!stdout.contains("VendoredActor"), "{stdout}");
+
+    // When root package adds its own source file with a host call, only the root actor is listed.
+    fs::write(
+        dir.0.join("app/src/helper.wings"),
+        "pub actor RootHelper { on now -> bytes => hostcall(\"clock.monotonic_ms\", b\"\", 1s) }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("app/src/main.wings"),
+        "import \"@sibling\" { sibling_val }\nimport \"@nested\" { nested_val }\nimport \"@vendored\" { vendored_val }\nimport \"./helper\" { RootHelper }\nactor Main { on total -> int { let _ = spawn RootHelper()\n sibling_val() + nested_val() + vendored_val() } }\n",
+    )
+    .unwrap();
+    let caps = dir.cli("app", &["check", "--capabilities"]);
+    let stdout = String::from_utf8_lossy(&caps.stdout);
+    let stderr = String::from_utf8_lossy(&caps.stderr);
+    assert!(caps.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stdout.contains("RootHelper requires sync clock.monotonic_ms"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("NestedActor"), "{stdout}");
+    assert!(!stdout.contains("VendoredActor"), "{stdout}");
+}

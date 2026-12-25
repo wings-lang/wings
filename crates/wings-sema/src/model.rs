@@ -350,6 +350,8 @@ pub struct Analysis {
     pub source_lines: HashMap<SourceId, Vec<usize>>,
     /// Source file paths keyed by [`SourceId`], used for debug line tables.
     pub source_files: HashMap<SourceId, String>,
+    /// Source files owned by the root package (excluding all dependency packages).
+    pub root_sources: Option<std::collections::HashSet<SourceId>>,
     pub actor_exports: Vec<(String, String)>,
     pub target: Option<crate::project::Target>,
     pub parsed: Parse,

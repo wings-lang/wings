@@ -117,7 +117,7 @@ pub(crate) fn retention(analysis: &Analysis) -> Retention {
             live: declared.clone(),
             origins: BTreeMap::new(),
             all_retained: true,
-            all_reason: "no application entry; all actors and supervisors are retained",
+            all_reason: "no configured start; all actors and supervisors are retained",
             declared,
         };
     };
