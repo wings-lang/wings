@@ -172,11 +172,15 @@ mod tests {
     }
 
     #[test]
-    fn log_capability_appends_single_newline_rejects_trailing_newline_and_propagates_write_errors() {
+    fn log_capability_appends_single_newline_rejects_trailing_newline_and_propagates_write_errors()
+    {
         struct FailingWriter;
         impl Write for FailingWriter {
             fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed"))
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "pipe closed",
+                ))
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())

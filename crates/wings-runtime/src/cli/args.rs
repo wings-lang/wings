@@ -275,9 +275,7 @@ impl Startup {
                             .ok_or("--http must be an <ip:port> socket address")?;
                         listen = Some(ListenEndpoint::Http(addr));
                     }
-                    b"--store-dir"
-                        if is_serve && store_dir.is_none() && !option[1].is_empty() =>
-                    {
+                    b"--store-dir" if is_serve && store_dir.is_none() && !option[1].is_empty() => {
                         store_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
                     }
                     b"--virtual-time" if is_serve && virtual_time.is_none() => {

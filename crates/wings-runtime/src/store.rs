@@ -211,8 +211,7 @@ mod tests {
     }
 
     fn fixture(name: &str) -> (Directory, ResourceAccount) {
-        let root =
-            std::env::temp_dir().join(format!("wings-store-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("wings-store-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let limits = Resources {
             bytes: 1 << 20,
@@ -248,8 +247,7 @@ mod tests {
             call(&store, &account, read).unwrap(),
             r#"{"revision":0,"value":null}"#
         );
-        let first =
-            r#"{"key":1,"expected":0,"value":{"snapshot":null,"events":[{"z":1,"a":2}]}}"#;
+        let first = r#"{"key":1,"expected":0,"value":{"snapshot":null,"events":[{"z":1,"a":2}]}}"#;
         assert_eq!(call(&store, &account, first).unwrap(), "ok");
         assert!(call(&store, &account, first).is_err());
         assert_eq!(
@@ -341,9 +339,7 @@ mod tests {
         let mut original = fs::read(&path).unwrap();
         let too_big = "x".repeat(MAX_BYTES);
         assert_eq!(
-            run(&format!(
-                r#"{{"key":1,"expected":1,"value":"{too_big}"}}"#
-            )),
+            run(&format!(r#"{{"key":1,"expected":1,"value":"{too_big}"}}"#)),
             Err(HostcallError::PayloadTooLarge)
         );
         assert_eq!(fs::read(&path).unwrap(), original);

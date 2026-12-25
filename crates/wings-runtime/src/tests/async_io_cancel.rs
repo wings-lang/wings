@@ -98,7 +98,11 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
             return STATUS_OK;
         }
         let cap_bytes = b"io.coop";
-        let cap_scratch = [cap_bytes.as_ptr() as usize as i64, cap_bytes.len() as i64, 0];
+        let cap_scratch = [
+            cap_bytes.as_ptr() as usize as i64,
+            cap_bytes.len() as i64,
+            0,
+        ];
         let mut cap_ref = 0u64;
         let status = unsafe {
             heap_call(
@@ -223,7 +227,10 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
             source_line: None,
             name: "Action".into(),
             kind: wings_abi::HandlerKind::Message,
-            parameters: vec![("mode".into(), ValueType::Int), ("arg".into(), ValueType::Int)],
+            parameters: vec![
+                ("mode".into(), ValueType::Int),
+                ("arg".into(), ValueType::Int),
+            ],
             reply: None,
             source_parameters: None,
             context: Vec::new(),
