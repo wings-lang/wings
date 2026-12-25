@@ -23,6 +23,18 @@ payload_pool!(lists_pool, ListPayload, 512);
 payload_pool!(both_pool, (ListPayload, BytePayload), 256);
 payload_pool!(shared_ints_pool, SharedIntList, 1024);
 
+#[cfg(feature = "transfer-probe")]
+pub(in crate::scheduler) fn payload_pool_probe_stats()
+-> [crate::scheduler::pool_probe::PayloadPoolProbeStats; 5] {
+    [
+        single_shared_pool::probe_stats(),
+        bytes_pool::probe_stats(),
+        lists_pool::probe_stats(),
+        both_pool::probe_stats(),
+        shared_ints_pool::probe_stats(),
+    ]
+}
+
 const TAG_MASK: usize = 7;
 const TAG_SINGLE_SHARED: usize = 0;
 const TAG_BYTES: usize = 1;

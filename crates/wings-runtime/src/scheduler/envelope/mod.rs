@@ -1,4 +1,4 @@
-mod payload;
+pub(in crate::scheduler) mod payload;
 pub(super) use payload::box_envelope_payload;
 pub(crate) use payload::{BoxedEnvelopePayload, SingleSharedBytes};
 

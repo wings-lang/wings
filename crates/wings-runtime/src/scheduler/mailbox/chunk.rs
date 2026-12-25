@@ -40,7 +40,7 @@ impl SharedMailbox {
         }
     }
 
-    fn detach_empty_tail(&self, recycle: bool) -> bool {
+    pub(super) fn detach_empty_tail(&self, recycle: bool) -> bool {
         let inner = &self.inner;
         let Some(queue) = inner.active.get() else {
             return false;
@@ -72,14 +72,31 @@ impl SharedMailbox {
             .store(std::ptr::null_mut(), Ordering::Relaxed);
         let released = if recycle {
             debug_assert_eq!(pos & MAILBOX_CHUNK_MASK, 0);
-            inner.queue().spare_chunk.store(chunk, Ordering::Release);
+            let prev = inner.queue().spare_chunk.swap(chunk, Ordering::AcqRel);
+            #[cfg(feature = "transfer-probe")]
+            {
+                if !prev.is_null() {
+                    crate::scheduler::pool_probe::record_chunk_release_spare();
+                }
+                if !chunk.is_null() {
+                    crate::scheduler::pool_probe::record_chunk_recycle_cached();
+                }
+            }
+            if !prev.is_null() {
+                inner.free_chunk(prev);
+            }
             !chunk.is_null()
         } else {
             let detached = if chunk.is_null() {
-                inner
+                let spare = inner
                     .queue()
                     .spare_chunk
-                    .swap(std::ptr::null_mut(), Ordering::AcqRel)
+                    .swap(std::ptr::null_mut(), Ordering::AcqRel);
+                #[cfg(feature = "transfer-probe")]
+                if !spare.is_null() {
+                    crate::scheduler::pool_probe::record_chunk_release_spare();
+                }
+                spare
             } else {
                 chunk
             };
@@ -150,12 +167,16 @@ impl SharedMailboxInner {
     /// Acquires a chunk initialized for `base`, reusing `spare_chunk` first and
     /// otherwise allocating and charging a fresh chunk.
     pub(super) fn acquire_chunk(&self, base: usize) -> *mut Chunk {
+        #[cfg(feature = "transfer-probe")]
+        crate::scheduler::pool_probe::record_chunk_acquire_attempt();
         if !self.queue().spare_chunk.load(Ordering::Relaxed).is_null() {
             let spare = self
                 .queue()
                 .spare_chunk
                 .swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !spare.is_null() {
+                #[cfg(feature = "transfer-probe")]
+                crate::scheduler::pool_probe::record_chunk_spare_hit();
                 unsafe {
                     Self::reset_chunk(spare, base);
                 }
@@ -198,6 +219,8 @@ impl SharedMailboxInner {
             unsafe {
                 Self::init_chunk(raw, base);
             }
+            #[cfg(feature = "transfer-probe")]
+            crate::scheduler::pool_probe::record_chunk_alloc(raw as usize);
             return raw;
         }
         // Dynamic path: reserve bytes before incrementing `chunk_tokens` so any
@@ -220,6 +243,8 @@ impl SharedMailboxInner {
         }
         // If `prev == 0`, the pre-paid slot freed up while we were reserving;
         // dropping `charge` immediately refunds the dynamic reservation.
+        #[cfg(feature = "transfer-probe")]
+        crate::scheduler::pool_probe::record_chunk_alloc(raw as usize);
         raw
     }
 
@@ -252,7 +277,12 @@ impl SharedMailboxInner {
             )
             .is_err()
         {
+            #[cfg(feature = "transfer-probe")]
+            crate::scheduler::pool_probe::record_chunk_recycle_dropped();
             self.free_chunk(chunk);
+        } else {
+            #[cfg(feature = "transfer-probe")]
+            crate::scheduler::pool_probe::record_chunk_recycle_cached();
         }
     }
 
@@ -267,6 +297,8 @@ impl SharedMailboxInner {
             .spare_chunk
             .swap(std::ptr::null_mut(), Ordering::AcqRel);
         if !spare.is_null() {
+            #[cfg(feature = "transfer-probe")]
+            crate::scheduler::pool_probe::record_chunk_release_spare();
             self.free_chunk(spare);
         }
     }
@@ -274,6 +306,8 @@ impl SharedMailboxInner {
     #[cold]
     #[inline(never)]
     pub(super) fn free_chunk(&self, chunk: *mut Chunk) {
+        #[cfg(feature = "transfer-probe")]
+        crate::scheduler::pool_probe::record_chunk_free(chunk as usize);
         let layout = std::alloc::Layout::new::<Chunk>();
         unsafe {
             std::alloc::dealloc(chunk.cast::<u8>(), layout);

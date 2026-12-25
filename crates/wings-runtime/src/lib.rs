@@ -110,8 +110,6 @@ pub use request_trace::{
     RequestTraceSnapshot,
 };
 pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
-#[cfg(feature = "transfer-probe")]
-pub use scheduler::SchedulerHeapRetentionSnapshot;
 pub use scheduler::{
     ActorSpawnPolicy, DeterministicTrace, MAX_TRACE_EVENTS, Scheduler, SchedulerChildId,
     SchedulerConfig, SchedulerContentionMetrics, SchedulerContentionStatistics,
@@ -122,6 +120,11 @@ pub use scheduler::{
     SchedulerYieldStatistics, TraceEvent, TraceReplayError,
 };
 pub use scheduler::{HandlerLatencySnapshot, LocalWorker};
+#[cfg(feature = "transfer-probe")]
+pub use scheduler::{
+    MailboxChunkProbeStats, MessagePoolProbeStats, PayloadPoolProbeStats,
+    SchedulerHeapRetentionSnapshot, message_pool_probe_stats,
+};
 pub use stack_pool::{StackPool, StackPoolStats};
 pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
