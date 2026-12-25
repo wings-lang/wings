@@ -469,3 +469,93 @@ fn spawn_child_clamps_defaults_and_honors_actor_spawn_policy() {
     drop((parent_mailbox, handle, scheduler, module, tenant));
     assert_eq!(root.used(), Resources::default());
 }
+
+#[test]
+fn repeated_actor_spawn_and_exit_keeps_accounts_handles_and_ledger_bounded() {
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 128,
+        messages: 512,
+        requests: 128,
+    };
+    let root = ResourceAccount::runtime(limits);
+    let tenant = root.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 2,
+            capacity: 64,
+            requests: 32,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let module = crate::tests::module();
+    let bump = module.handler("Bump").unwrap();
+    let get = module.handler("Get").unwrap();
+
+    let mut max_steady_bytes = 0u64;
+    let mut after_warmup_bytes = None;
+
+    for round in 0..10 {
+        let mut pids = Vec::with_capacity(16);
+        for _ in 0..16 {
+            let pid = handle.spawn(&module, limits).unwrap();
+            let mut bump_req = handle
+                .request(pid, &bump, &[1], 64, Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(
+                bump_req.wait(Duration::from_secs(3)).unwrap(),
+                Some(RequestOutcome::Reply(1))
+            );
+            let mut req = handle
+                .request(pid, &get, &[], 64, Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(
+                req.wait(Duration::from_secs(3)).unwrap(),
+                Some(RequestOutcome::Reply(1))
+            );
+            pids.push(pid);
+        }
+        for pid in pids {
+            handle.stop(pid).unwrap();
+            wait_for_actor_retirement(&handle, pid);
+        }
+        let metrics = handle.metrics();
+        assert_eq!(metrics.live_actors, 0, "round {round}: live actors leaked");
+        assert_eq!(
+            metrics.queued_messages, 0,
+            "round {round}: queued messages leaked"
+        );
+        let t_used = tenant.used();
+        let r_used = root.used();
+        let ledger = crate::native_memory_ledger(&root);
+        assert_eq!(t_used.processes, 0, "round {round}: processes leaked");
+        assert_eq!(t_used.messages, 0, "round {round}: messages leaked");
+        assert_eq!(t_used.requests, 0, "round {round}: requests leaked");
+        assert_eq!(
+            r_used.processes, 0,
+            "round {round}: runtime processes leaked"
+        );
+        assert_eq!(r_used.messages, 0, "round {round}: runtime messages leaked");
+        assert_eq!(r_used.requests, 0, "round {round}: runtime requests leaked");
+        assert_eq!(ledger.runtime_ledger_bytes, r_used.bytes);
+        max_steady_bytes = max_steady_bytes.max(t_used.bytes);
+        // Shared worker stack pool warms lazily across the first few rounds,
+        // then must stay bounded well below tenant limits without per-round growth.
+        if round == 4 {
+            after_warmup_bytes = Some(max_steady_bytes);
+        } else if let Some(warmup_peak) = after_warmup_bytes {
+            assert!(
+                t_used.bytes <= warmup_peak + (512 << 10),
+                "round {round}: tenant bytes grew unexpectedly past warmup peak ({} > {})",
+                t_used.bytes,
+                warmup_peak + (512 << 10)
+            );
+        }
+    }
+
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(root.used(), Resources::default());
+}

@@ -110,9 +110,18 @@ impl Drop for Actor {
         // `exec`/`cancellation` reservations) BEFORE refunding the actor's
         // process charge.
         self.mailbox.retire_clear();
+        debug_assert!(
+            self.mailbox.is_retired(),
+            "actor_slot::Actor::drop: mailbox must be retired before refunding actor quota"
+        );
         let charge_bytes = u64::from(self.mailbox.inner.actor_charge_bytes);
         let account = self.mailbox.inner.account.clone();
         unsafe { std::mem::ManuallyDrop::drop(&mut self.mailbox.0) };
         account.refund_actor(charge_bytes);
+        debug_assert_eq!(
+            account.used().processes,
+            0,
+            "actor_slot::Actor::drop: process slot charge must return to zero after refund_actor"
+        );
     }
 }

@@ -552,6 +552,7 @@ impl ReplyTable {
                 outcome
             });
         }
+        pending.deferred = None;
         pending.publisher = false;
         let shard = self.slots[index].reactor_shard.load(Ordering::Relaxed);
         self.slots[index].gen_phase.store(
@@ -579,7 +580,20 @@ fn retire(slot_ref: &ReplySlot, slot: &mut SlotState) -> (Option<Reservation>, b
         .as_ref()
         .is_some_and(|pending| !pending.caller && !pending.publisher)
     {
-        let charge = slot.pending.take().map(|pending| pending.charge);
+        let pending = slot.pending.take().expect("checked pending");
+        debug_assert!(
+            pending.deferred.is_none(),
+            "ingress_requests::retire: retired request slot must not retain an active deferred cancel token"
+        );
+        debug_assert!(
+            slot.waiter.is_none(),
+            "ingress_requests::retire: retired request slot must not retain a parked waiter"
+        );
+        debug_assert!(
+            !pending.caller && !pending.publisher,
+            "ingress_requests::retire: both caller and publisher must be closed before retirement"
+        );
+        let charge = Some(pending.charge);
         slot.generation = slot.generation.checked_add(1).unwrap_or(0);
         // Publish the generation bump atomically in the packed word so
         // publisher-side compare-exchanges stop matching this generation at
