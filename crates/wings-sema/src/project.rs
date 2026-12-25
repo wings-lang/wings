@@ -72,6 +72,36 @@ impl Project {
         Ok((entry, project))
     }
 
+    pub fn local_inputs(input: &Path, frozen: bool) -> Result<Vec<(PathBuf, String)>, String> {
+        let (entry, project) = Self::input(input, frozen)?;
+        if project.is_remote(&entry) || entry.extension().is_none_or(|ext| ext != "wings") {
+            return Err("expected a local .wings source".into());
+        }
+        if !input.is_dir() && input.file_name().is_none_or(|name| name != MANIFEST) {
+            if !entry.symlink_metadata().is_ok_and(|info| info.is_file()) {
+                return Err(format!(
+                    "{}: expected a regular file, not a symlink",
+                    entry.display()
+                ));
+            }
+            let source = read_source_bounded(&entry)?;
+            return Ok(vec![(entry, source)]);
+        }
+        let root = project.owner_root(&entry).ok_or("missing package root")?;
+        let mut sources = capabilities::local_sources(root)?;
+        let position = sources
+            .iter()
+            .position(|(path, _)| *path == entry)
+            .ok_or_else(|| {
+                format!(
+                    "package entry {} is missing or excluded from source discovery",
+                    entry.display()
+                )
+            })?;
+        sources[..=position].rotate_right(1);
+        Ok(sources)
+    }
+
     pub fn discover(source: &Path) -> Result<Self, String> {
         Self::discover_with(source, false)
     }

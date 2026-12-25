@@ -11,6 +11,7 @@ pub struct Generics {
     parameters: Vec<TypeParameter>,
     substitutions: HashMap<String, TypeExpr>,
     collecting: bool,
+    formal_args: HashMap<Span, Vec<TypeExpr>>,
     pub instances: Vec<(Name, Vec<TypeExpr>, String)>,
     names: HashMap<(String, Vec<String>), String>,
 }
@@ -253,7 +254,11 @@ impl Parser<'_, '_> {
             .expect_type_close("expected '>' after type arguments")
             .end;
         self.type_angle_depth -= 1;
-        if self.generic.collecting || !self.diagnostics.is_empty() {
+        if self.generic.collecting {
+            self.generic.formal_args.insert(name.span, args);
+            return;
+        }
+        if !self.diagnostics.is_empty() {
             return;
         }
         if let Err(diagnostic) = self.generic.register(name, args) {
@@ -263,6 +268,10 @@ impl Parser<'_, '_> {
 }
 
 impl Generics {
+    pub fn formal_args(&self, span: Span) -> Option<&[TypeExpr]> {
+        self.formal_args.get(&span).map(Vec::as_slice)
+    }
+
     pub fn shape(&self, name: &str) -> Option<&TemplateShape> {
         self.templates.get(name).map(|template| &template.shape)
     }

@@ -29,6 +29,30 @@ impl ReplySlot {
     }
 }
 
+impl ReplyTable {
+    #[inline]
+    pub(crate) fn attach_deferred(
+        &self,
+        index: u16,
+        generation: u32,
+        token: crate::scheduler::DeferredCancel,
+    ) -> bool {
+        let mut slot = self.slots[usize::from(index)].lock();
+        if slot.generation != generation {
+            return false;
+        }
+        let Some(pending) = slot
+            .pending
+            .as_mut()
+            .filter(|pending| pending.caller && pending.publisher && pending.outcome.is_none())
+        else {
+            return false;
+        };
+        pending.deferred = Some(token);
+        true
+    }
+}
+
 impl IngressRequest {
     pub fn reply_type(&self) -> ValueType {
         self.reply_type
@@ -120,6 +144,7 @@ impl IngressRequest {
             return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
         };
         if pending.outcome.is_none() && *now.get_or_insert_with(Instant::now) >= pending.deadline {
+            pending.cancel_deferred();
             pending.outcome = Some(RequestOutcome::TimedOut);
         }
         let outcome = if !pending.publisher {
@@ -264,6 +289,7 @@ impl IngressRequest {
             return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
         };
         if pending.outcome.is_none() {
+            pending.cancel_deferred();
             pending.outcome = Some(if Instant::now() >= pending.deadline {
                 RequestOutcome::TimedOut
             } else {
@@ -312,6 +338,7 @@ impl Drop for IngressRequest {
         if let Some(pending) = &mut slot.pending {
             pending.caller = false;
             if pending.outcome.is_none() {
+                pending.cancel_deferred();
                 pending.outcome = Some(RequestOutcome::Cancelled);
             }
         }
@@ -343,5 +370,14 @@ impl Drop for ReplyPublisher<'_> {
     fn drop(&mut self) {
         self.table
             .finish(self.slot as usize, self.generation, RequestOutcome::Failed);
+    }
+}
+
+impl Pending {
+    fn cancel_deferred(&mut self) {
+        if let Some(token) = self.deferred.take() {
+            token.cancel();
+            self.publisher = false;
+        }
     }
 }

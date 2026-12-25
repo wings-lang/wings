@@ -17,9 +17,9 @@ const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
        wings check [input] [--frozen] [--deny-warnings] [--capabilities]
        wings explain <code>
-       wings test [input] [--frozen]
+       wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>]
        wings fmt [input] [--check]
-       wings api
+       wings api [input]
        wings run [input] [--frozen] [-- <serve-options>...]
        wings build [input] [--frozen] [-o <new-directory>]
        wings build-app [input] [--frozen] [--explain] [-o <new-directory>]
@@ -33,7 +33,14 @@ Run compiles trusted source and serves it with the adjacent wings-runtime.";
 
 fn runtime_archive() -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("WINGS_RUNTIME_LIB") {
-        return Ok(path.into());
+        let archive = PathBuf::from(path);
+        if !archive.is_file() {
+            return Err(format!(
+                "missing runtime archive at WINGS_RUNTIME_LIB={}; point it at the matching libwings_runtime.a",
+                archive.display()
+            ));
+        }
+        return Ok(archive);
     }
     let compiler = env::current_exe().map_err(|error| error.to_string())?;
     let directory = compiler
@@ -45,7 +52,37 @@ fn runtime_archive() -> Result<PathBuf, String> {
             return Ok(path);
         }
     }
-    Err("missing libwings_runtime.a; build with `cargo build -p wings-runtime --example wings_runtime` or set WINGS_RUNTIME_LIB".into())
+    Err(format!(
+        "missing libwings_runtime.a in {} or {}; run `sh scripts/install_toolchain.sh <new-bin-directory>` from the matching source tree or set WINGS_RUNTIME_LIB",
+        directory.display(),
+        directory.join("examples").display()
+    ))
+}
+
+fn matching_runtime() -> Result<PathBuf, String> {
+    let path = env::current_exe()
+        .map_err(|error| error.to_string())?
+        .with_file_name("wings-runtime");
+    let expected = concat!("wings-runtime ", env!("CARGO_PKG_VERSION"));
+    let error = |detail: &str| {
+        format!(
+            "expected {expected} at {} ({detail}); install the compiler and runtime from the same build in one directory",
+            path.display()
+        )
+    };
+    let output = Command::new(&path)
+        .arg("--version")
+        .output()
+        .map_err(|cause| error(&cause.to_string()))?;
+    let actual = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || actual.trim() != expected {
+        return Err(error(if actual.trim().is_empty() {
+            "version unavailable"
+        } else {
+            actual.trim()
+        }));
+    }
+    Ok(path)
 }
 
 fn main() -> ExitCode {
@@ -81,9 +118,25 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "--version" | "-V" if args.is_empty() => println!("wings {}", env!("CARGO_PKG_VERSION")),
         "api" if args.is_empty() => {
             println!("# Wings standard library\n");
+            for operation in wings_sema::operations::OPERATIONS {
+                println!("- `{operation}`");
+            }
+            println!("- `{}`", wings_sema::operations::DEFER_REPLY);
             for entry in wings_sema::stdlib::BUILTINS {
                 println!("- `{entry}`: {}", entry.summary);
             }
+        }
+        "api" => {
+            let path = input(args)?;
+            let (result, signatures) = wings_sema::module::public_api(path)?;
+            let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
+                return Err(wings_compiler::render_module_diagnostics(&result));
+            };
+            println!("# Public API: {}\n", result.entry.display());
+            for signature in signatures {
+                println!("- `{signature}`");
+            }
+            print_capabilities(analysis, path);
         }
         "explain" => {
             let [code] = args else {
@@ -100,21 +153,61 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 }
             }
         }
-        "test" | "fmt" => {
-            let flag = if action == "test" {
-                "--frozen"
-            } else {
-                "--check"
-            };
+        "test" => {
+            let mut path = None;
+            let mut frozen = false;
+            let mut filter = None;
+            let mut mock_host = None;
+            let mut reject_host = None;
+            let mut arguments = args.iter();
+            while let Some(argument) = arguments.next() {
+                match argument.to_str() {
+                    Some("--frozen") if !frozen => frozen = true,
+                    Some("--reject-host") if reject_host.is_none() => {
+                        reject_host = Some(
+                            arguments
+                                .next()
+                                .and_then(|value| value.to_str())
+                                .filter(|name| wings_sema::project::valid_capability(name))
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    Some("--mock-host") if mock_host.is_none() => {
+                        mock_host = Some(
+                            arguments
+                                .next()
+                                .and_then(|value| value.to_str())
+                                .filter(|name| wings_syntax::is_valid_identifier(name))
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    Some("--filter") if filter.is_none() => {
+                        filter = Some(
+                            arguments
+                                .next()
+                                .and_then(|value| value.to_str())
+                                .filter(|name| !name.is_empty())
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    _ if path.is_none() => path = Some(input(std::slice::from_ref(argument))?),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            return test_runner::run(
+                path.unwrap_or(Path::new(".")),
+                frozen,
+                filter,
+                mock_host,
+                reject_host,
+            );
+        }
+        "fmt" => {
             let (paths, enabled) = match args {
-                [option, paths @ ..] | [paths @ .., option] if option == flag => (paths, true),
+                [option, paths @ ..] | [paths @ .., option] if option == "--check" => (paths, true),
                 _ => (args, false),
             };
-            let path = input(paths)?;
-            if action == "test" {
-                return test_runner::run(path, enabled);
-            }
-            format::file(path, enabled)?;
+            format::file(input(paths)?, enabled)?;
         }
         "init" => {
             let (paths, template) = match args {
@@ -315,15 +408,7 @@ fn run(
     options: &[OsString],
     frozen: bool,
 ) -> Result<ExitCode, String> {
-    let runtime = env::current_exe()
-        .map_err(|err| err.to_string())?
-        .with_file_name("wings-runtime");
-    if !runtime.is_file() {
-        return Err(format!(
-            "wings run requires the matching runtime at {}",
-            runtime.display()
-        ));
-    }
+    let runtime = matching_runtime()?;
     let root = env::temp_dir().join(format!("wings-run-{}", std::process::id()));
     fs::DirBuilder::new()
         .mode(0o700)

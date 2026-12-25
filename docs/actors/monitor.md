@@ -4,7 +4,7 @@ order: 7
 
 # Lifecycle and monitor
 
-`target.monitor(on_down_handler)` returns `()`, watches a target actor, and delivers `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` once if the target has already exited or terminates later. Both `on reply` and `on down` are system-only callbacks and cannot be targeted by `.tell`, `.ask`, `.send_after`, or host calls.
+`target.monitor(on_down_handler)` returns `mon` (cancel with `handle.demonitor() -> bool`), watches a target actor, and delivers `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` once if the target has already exited or terminates later. Both `on reply` and `on down` are system-only callbacks and cannot be targeted by `.tell`, `.ask`, `.send_after`, or host calls.
 
 ## Handle termination
 

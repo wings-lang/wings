@@ -4,7 +4,7 @@ order: 7
 
 # 生命周期与 Monitor
 
-`target.monitor(on_down_handler)` 返回 `()`，监控目标 Actor 生命周期；若目标已退出或后续异常/正常终止，向当前 Actor 投递一次 `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` 通知。`on reply` 与 `on down` 均属系统回调，不能作为 `.tell`、`.ask`、`.send_after` 或宿主投递的目标。
+`target.monitor(on_down_handler)` 返回 `mon`，可用 `handle.demonitor() -> bool` 取消，监控目标 Actor 生命周期；若目标已退出或后续异常/正常终止，向当前 Actor 投递一次 `on down on_down_handler(dead: pid<TargetActor>, reason: ExitReason)` 通知。`on reply` 与 `on down` 均属系统回调，不能作为 `.tell`、`.ask`、`.send_after` 或宿主投递的目标。
 
 ## 处理退出
 

@@ -397,3 +397,79 @@ fn disk_uris_percent_encode_unicode_and_spaces_and_report_transitive_errors() {
     let fixed = open(&mut server, &library, 1, LIB);
     assert_eq!(diagnostics(&fixed, &project.uri("base.wings")), &json!([]));
 }
+
+#[test]
+fn reexported_generic_and_callback_track_unsaved_library_signatures() {
+    let project = Project::new();
+    fs::create_dir(project.0.join("lib")).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    project.write("wings.json", &json!({"name":"demo", "kind":"app", "wings":version, "entry":"main.wings", "start":"Main", "dependencies":{"tools":{"path":"lib"}}}).to_string());
+    project.write(
+        "lib/wings.json",
+        &json!({"name":"tools", "kind":"lib", "wings":version,"entry":"lib.wings"}).to_string(),
+    );
+    project.write(
+        "lib/lib.wings",
+        "pub import \"./worker\" { identity, Worker }",
+    );
+    let source =
+        "pub fn identity<T>(value: T) -> T => value\npub actor Worker { pub on read -> int => 1 }";
+    let text = "import \"@tools\" { identity, Worker }\nactor Main { on get -> int => identity(3)\non boot { let worker = spawn Worker()\nlet _ = worker.ask(read(), timeout: 1s, then: done) }\non reply done(_id: req, _result: Reply<int>) {} }";
+    project.write("main.wings", text);
+    project.write("lib/worker.wings", source);
+    let entry = project.uri("main.wings");
+    let lib = project.uri("lib/worker.wings");
+    let mut server = server();
+    assert_eq!(
+        diagnostics(&open(&mut server, &entry, 1, text), &entry),
+        &json!([])
+    );
+    let position = text.lines().nth(1).unwrap().find("identity").unwrap() as u32;
+    let definition = query(&mut server, "textDocument/definition", &entry, 1, position);
+    assert_eq!(definition["result"]["uri"], lib, "{definition}");
+    let edit = rename(&mut server, &entry, text, "identity", "same");
+    for path in [&entry, &project.uri("lib/lib.wings"), &lib] {
+        assert!(edit["result"]["changes"][path].is_array(), "{edit}");
+    }
+    let changed = source.replace("-> int => 1", "-> bool => true");
+    let messages = open(&mut server, &lib, 2, &changed);
+    let errors = diagnostics(&messages, &entry);
+    assert!(!errors.as_array().unwrap().is_empty(), "{messages:?}");
+    assert_eq!(errors[0]["range"]["start"]["line"], 3);
+    project.write("lib/worker.wings", &changed);
+    let saved = server.handle(&notification(
+        "textDocument/didSave",
+        json!({"textDocument":{"uri":lib}}),
+    ));
+    let published = saved
+        .iter()
+        .find(|message| message["params"]["uri"] == entry)
+        .map_or(errors, |message| &message["params"]["diagnostics"]);
+    let checked = wings_sema::module::analyze_input(&project.0, false);
+    let expected: Vec<_> = checked.diagnostics.iter().filter(|item| item.path == checked.entry).map(|item| {
+        let diagnostic = &item.diagnostic;
+        json!({
+            "code": diagnostic.code,
+            "severity": if diagnostic.is_error() { 1 } else { 2 },
+            "message": diagnostic.message,
+            "range": {"start":position_json(text,diagnostic.span.start),"end":position_json(text,diagnostic.span.end)},
+            "source":"wings"
+        })
+    }).collect();
+    assert_eq!(published, &json!(expected));
+    project.write("lib/worker.wings", source);
+    let fixed = server.handle(&notification(
+        "textDocument/didChange",
+        json!({
+            "textDocument":{"uri":lib,"version":3},"contentChanges":[{"text":source}]
+        }),
+    ));
+    assert_eq!(diagnostics(&fixed, &entry), &json!([]));
+    let saved = server.handle(&notification(
+        "textDocument/didSave",
+        json!({"textDocument":{"uri":lib}}),
+    ));
+    assert!(saved.iter().all(|message| message["params"]["uri"] != entry
+        || message["params"]["diagnostics"] == json!([])));
+    assert!(!wings_sema::module::analyze_input(&project.0, false).has_errors());
+}

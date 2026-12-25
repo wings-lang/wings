@@ -32,6 +32,7 @@ pub mod module;
 mod module_support;
 mod names;
 mod native;
+pub mod operations;
 mod pattern;
 mod pattern_bytes;
 mod pattern_compound;

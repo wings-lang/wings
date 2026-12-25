@@ -1,8 +1,14 @@
+fn increment(current: int, by: int) -> int => current + by
+
+test "counter increments" {
+  increment(2, 3) == 5
+}
+
 actor Main {
   state count = 0
 
   pub on inc(by: int) -> int {
-    count += by
+    count = increment(count, by)
     count
   }
 

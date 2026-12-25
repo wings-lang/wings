@@ -1,0 +1,58 @@
+import "./standard/registry" {
+  Registry, RegisterResult, new_registry, registry_can_insert, registry_key_of,
+  registry_len, registry_lookup, registry_register,
+}
+
+actor Room {
+  pub on close { self.stop() }
+}
+
+actor Factory {
+  pub on create -> pid<Room> => spawn Room()
+}
+
+actor Main {
+  state reg: Registry<int, pid<Room>> = new_registry::<int, pid<Room>>(2)
+  state pending: ReplyTo<bool>? = null
+  state spare: pid<Room>? = null
+  state original: pid<Room>? = null
+
+  pub on run -> bool {
+    let first = spawn Room()
+    let RegisterResult::<int, pid<Room>>::Inserted(next, _) = registry_register(reg, 1, first) else { return false }
+    reg = next
+    original = first
+    spare = spawn Room()
+    let factory = spawn Factory()
+    let handle = defer_reply()
+    pending = handle
+    let _ = factory.ask(create(), timeout: 1s, then: attempted)
+    handle
+  }
+
+  on reply attempted(_id: req, result: Reply<pid<Room>>) {
+    let Reply::Failed(_) = result else { fail("expected spawn failure at the actor limit") }
+    let first = original else { fail("missing original") }
+    let found = registry_lookup(reg, 1) else { fail("lost original") }
+    if found != first || (registry_key_of(reg, first) ?? 0) != 1 || registry_len(reg) != 1 || registry_lookup(reg, 2) != null || !registry_can_insert(reg, 2) {
+      fail("failed creation changed the directory")
+    }
+    let blocker = spare else { fail("missing spare") }
+    blocker.monitor(released)
+    blocker.tell(close)
+  }
+
+  on down released(_dead: pid<Room>, _reason: ExitReason) {
+    let factory = spawn Factory()
+    let _ = factory.ask(create(), timeout: 1s, then: retried)
+  }
+
+  on reply retried(_id: req, result: Reply<pid<Room>>) {
+    let Reply::Ok(room) = result else { fail("retry failed") }
+    let RegisterResult::<int, pid<Room>>::Inserted(next, _) = registry_register(reg, 2, room) else { fail("capacity not reusable") }
+    reg = next
+    let handle = pending else { fail("missing reply") }
+    pending = null
+    let _ = handle.reply(registry_len(reg) == 2 && (registry_key_of(reg, room) ?? 0) == 2 && !registry_can_insert(reg, 3))
+  }
+}

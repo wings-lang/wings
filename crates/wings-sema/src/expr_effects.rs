@@ -176,9 +176,9 @@ impl Checker {
                     }
                 }
                 if *fallible {
-                    Type::Submit(Box::new(Type::Unit))
+                    operations::TRY_TELL.result()
                 } else {
-                    Type::Unit
+                    operations::TELL.result()
                 }
             }
             ExprKind::SendAfter {
@@ -275,9 +275,9 @@ impl Checker {
                     }
                 }
                 if *fallible {
-                    Type::Submit(Box::new(Type::Timer))
+                    operations::TRY_SEND_AFTER.result()
                 } else {
-                    Type::Timer
+                    operations::SEND_AFTER.result()
                 }
             }
             ExprKind::Monitor { target, handler } => {
@@ -326,7 +326,7 @@ impl Checker {
                         handler.span,
                     );
                 }
-                Type::Monitor
+                operations::MONITOR.result()
             }
             ExprKind::Ask {
                 target,
@@ -485,9 +485,9 @@ impl Checker {
                     );
                 }
                 if *fallible {
-                    Type::Submit(Box::new(Type::RequestId))
+                    operations::TRY_ASK.result()
                 } else {
-                    Type::RequestId
+                    operations::ASK.result()
                 }
             }
             ExprKind::HostcallAsync {

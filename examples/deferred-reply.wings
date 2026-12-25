@@ -6,6 +6,7 @@ actor Backend {
 
 actor Service {
   state backend: pid<Backend>? = null
+  state active: req? = null
   state pending: ReplyTo<int>? = null
   state status_hits = 0
   state reply_ok = false
@@ -17,14 +18,17 @@ actor Service {
   }
 
   pub on slow_compute(x: int) -> int {
+    if pending != null { return -2 }
     let b = backend else { return -1 }
     let h = defer_reply()
     pending = h
-    let _ = b.ask(compute(x), timeout: 1s, then: on_backend_done)
+    active = b.ask(compute(x), timeout: 1s, then: on_backend_done)
     h
   }
 
-  on reply on_backend_done(_id: req, res: Reply<int>) {
+  on reply on_backend_done(id: req, res: Reply<int>) {
+    let current = active && current == id else { return }
+    active = null
     let h = pending else { return }
     pending = null
     let val = match res {
@@ -36,6 +40,7 @@ actor Service {
   }
 
   pub on hold_and_crash -> int {
+    if pending != null { return -2 }
     let h = defer_reply()
     pending = h
     self.send_after(5ms, do_crash)
@@ -96,7 +101,7 @@ actor Main {
 
   on reply on_crash_reply(_id: req, res: Reply<int>) {
     match res {
-      Reply::Failed(_) | Reply::Dead => { got_crash_failed = true }
+      Reply::Failed(_) => { got_crash_failed = true }
       _ => {}
     }
   }

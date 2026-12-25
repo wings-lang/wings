@@ -25,6 +25,7 @@ use crate::{
 
 mod cpu;
 mod deferred_replies;
+pub(crate) use deferred_replies::DeferredCancel;
 mod envelope;
 mod forward;
 mod handler_latency;
@@ -256,7 +257,7 @@ pub(crate) struct Shared {
     run_queues: Arc<ready::RunQueues>,
     timers: timing_wheel::TimerHub,
     requests: Arc<requests::RequestHub>,
-    deferred_replies: deferred_replies::DeferredReplyTable,
+    deferred_replies: Arc<deferred_replies::DeferredReplyTable>,
     registered_modules: std::sync::RwLock<Option<Arc<[ScalarModule]>>>,
     actor_policies: std::sync::RwLock<Vec<(ScalarModule, ActorSpawnPolicy)>>,
     fast_slots: lazy_table::LazyTable<FastSlot>,
@@ -459,7 +460,7 @@ impl Scheduler {
             run_queues,
             timers,
             requests,
-            deferred_replies: deferred_replies::DeferredReplyTable::new(),
+            deferred_replies: deferred_replies::DeferredReplyTable::new(config.requests),
             registered_modules: std::sync::RwLock::new(None),
             actor_policies: std::sync::RwLock::new(Vec::new()),
             fast_slots: lazy_table::LazyTable::new(tenant, config.capacity, FastSlot::default)?,
@@ -570,12 +571,11 @@ impl Drop for Scheduler {
         };
         let sup_nodes = state.sup_tree.drain_all();
         state.requests.clear_all();
-        let mut deferred = self.handle.shared.deferred_replies.drain_all();
+        let deferred = self.handle.shared.deferred_replies.drain_all();
         drop(state);
-        for entry in &mut deferred {
+        for mut entry in deferred {
             entry.reply.abandon_external(&self.handle.shared.replies);
         }
-        drop(deferred);
         drop(sup_nodes);
         clear_timers(&mut timers);
         clear_monitors(&mut monitors);

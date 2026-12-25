@@ -1,3 +1,5 @@
+mod api;
+pub use api::public_api;
 mod editor;
 mod generics;
 mod resolve;
@@ -6,7 +8,7 @@ mod signature;
 pub(crate) use signature::order_specializations;
 mod target;
 mod testsuite;
-pub use testsuite::analyze_tests;
+pub use testsuite::{TestCaseInfo, analyze_tests};
 mod visibility;
 
 pub use editor::{EditorIndex, ModuleSymbols};
@@ -112,7 +114,7 @@ pub fn analyze_project_with<F>(
 where
     F: FnMut(&Path) -> Result<String, String>,
 {
-    analyze_project(entry, project, loader, index, None)
+    analyze_project(entry, project, loader, index, None, None)
 }
 
 fn analyze_project(
@@ -120,7 +122,8 @@ fn analyze_project(
     project: &Project,
     mut loader: impl FnMut(&Path) -> Result<String, String>,
     mut index: Option<&mut EditorIndex>,
-    tests: Option<&mut Vec<wings_syntax::ast::Name>>,
+    tests: Option<testsuite::TestOptions<'_>>,
+    signatures: Option<&mut Vec<String>>,
 ) -> ModuleAnalysis {
     let entry_path = normalize_path(entry);
     let mut state = LoaderState {
@@ -141,8 +144,8 @@ fn analyze_project(
             state.load_recursive(&export_path, LoadOrigin::Export(&alias), 0, &mut loader);
         }
     }
-    if let (Some(names), Some(entry)) = (tests, state.modules.get_mut(&entry_path)) {
-        testsuite::install(&mut entry.parsed.program, names);
+    if let (Some(options), Some(entry)) = (tests, state.modules.get_mut(&entry_path)) {
+        testsuite::install(&mut entry.parsed.program, options);
     }
     let definitions = state.resolve_scopes(&entry_path);
     if let Some(index) = index.as_deref_mut() {
@@ -208,6 +211,11 @@ fn analyze_project(
         state.check_library_interfaces(&definitions);
     }
     let analysis = state.analyze_target(&entry_path);
+    if analysis.is_some()
+        && let Some(output) = signatures
+    {
+        *output = state.public_signatures(&entry_path);
+    }
     ModuleAnalysis {
         entry: entry_path,
         sources: state

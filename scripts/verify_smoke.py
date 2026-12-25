@@ -665,6 +665,30 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     if ("// retained" not in failures.read_text() or 'assertions.wings:2:3: test "bad"' not in result.stderr
             or "1 passed; 1 failed" not in result.stdout):
         raise ValueError(f"test diagnostic or formatting mismatch: {result}")
+    package = parent / "test-discovery"
+    aot.command([compiler, "init", package])
+    other = package / "src/extra.wings"
+    other.write_text('test "other"{\n  assert_eq(2 + 3, 7)\n}\n')
+    for subtree in ("target", "vendor", "dependency"):
+        directory = package / subtree
+        directory.mkdir()
+        (directory / "skip.wings").write_text('test "ignored"{false}')
+    (package / "dependency/wings.json").write_text("{}")
+    dirty = aot.command([compiler, "fmt", "--check", package], expected=1)
+    assert "extra.wings" in dirty.stderr, dirty
+    aot.command([compiler, "fmt", package])
+    aot.command([compiler, "fmt", "--check", package / "wings.json"])
+    assert (package / "dependency/skip.wings").read_text() == 'test "ignored"{false}'
+    result = aot.command([compiler, "test", package], expected=1)
+    assert "1 passed; 1 failed" in result.stdout and "extra.wings:2:3" in result.stderr and "expected 7, got 5" in result.stderr, result
+    result = aot.command([compiler, "test", "--filter", "counter increments", package])
+    assert "1 passed; 0 failed" in result.stdout, result
+    aot.command([compiler, "test", package, "--filter", "absent"], expected=1)
+    other.write_text('actor Invalid { pub on run -> str => "" }\ntest "reject wrong return" { run_actor(Invalid) }\n')
+    invalid = aot.command([compiler, "test", other], expected=1)
+    assert "pub on run -> bool" in invalid.stderr, invalid
+    exported = aot.command([compiler, "api", examples / "standard"]).stdout
+    assert "fn registry_lookup<K, V>" in exported and "ValueTaken" in exported and "new_sharded_registry" not in exported, exported
     reference = aot.command([compiler, "api"]).stdout
     if "bytes::from_base64(str) -> bytes?" not in reference or "str.trim() -> str" not in reference:
         raise ValueError("missing built-in API signatures")

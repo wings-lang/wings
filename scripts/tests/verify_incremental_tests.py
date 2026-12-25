@@ -53,6 +53,8 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertEqual(self.tasks(["site/src/components/HomePage.astro"]), {"python", "file-sizes", "site"})
         self.assertEqual(self.tasks(["scripts/verify_workspace.py"]), {"python"})
         self.assertEqual(self.tasks(["scripts/verify_file_sizes.py"]), {"python", "file-sizes"})
+        self.assertEqual(self.tasks(["scripts/install_toolchain.sh"]), {"python", "toolchain"})
+        self.assertEqual(self.tasks(["docs/zh/getting-started/install.md"]), {"python", "site", "toolchain"})
         self.assertEqual(self.tasks(["scripts/tests/verify_incremental_tests.py"]), {"python"})
         self.assertEqual(self.tasks([]), set())
         plan = self.plan([], all_tasks=True)

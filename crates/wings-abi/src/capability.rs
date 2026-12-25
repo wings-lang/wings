@@ -39,6 +39,10 @@ pub const fn encode_capability(instance: u64, slot: u32, generation: u32) -> Opt
     Some(raw as i64)
 }
 
+pub const fn is_request_handle(value: i64) -> bool {
+    value > 0 && (value as u64 & CAPABILITY_REQUEST_BIT) != 0
+}
+
 pub const fn encode_request_capability(instance: u64, slot: u32, generation: u64) -> Option<i64> {
     if slot >= MAX_REQUEST_SLOTS || generation == 0 || generation > MAX_REQUEST_GENERATION {
         return None;

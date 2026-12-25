@@ -85,6 +85,8 @@ echo '{"message":"inc","args":[3]}' | wings run demo
 
 Expect `{"reply":3}`. The app and library (`--lib`) templates work offline. See [Create a project](docs/getting-started/project.md) for local dependencies, testing, formatting and the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
 
+The `0.0.6` template has no tests. For a release example and the matching standalone archive, follow [Installation](docs/getting-started/install.md). In a development checkout, `sh scripts/install_toolchain.sh <new-directory>` installs the tools and archive together. Use that toolchain to create a fresh `demo`, run `wings test demo` and inspect `wings api examples/standard`.
+
 For the examples below, run the commands from the [source tree](docs/getting-started/install.md).
 
 ### 1. Static Check & Single-Actor Execution

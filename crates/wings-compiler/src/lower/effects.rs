@@ -296,15 +296,49 @@ impl Lowerer<'_> {
                     .handlers
                     .get(then.text.as_str())
                     .ok_or("unknown completion handler")?;
-                self.push(
-                    ValueType::RequestId,
+                if let ExprKind::String(name) = &capability.kind
+                    && self.reject_host == Some(name.as_str())
+                {
+                    return self.push(ValueType::RequestId, Operation::Fail(None));
+                }
+                let arguments = vec![cap_reg, payload_reg];
+                let operation = if let Some(mock) = self.mock_host {
+                    let (actor, external) = self
+                        .external_actors
+                        .iter()
+                        .enumerate()
+                        .find(|(_, actor)| actor.name == mock)
+                        .ok_or("missing mock host actor")?;
+                    let handler = external
+                        .handlers
+                        .iter()
+                        .position(|handler| handler.name == "request")
+                        .ok_or("missing mock host request handler")?;
+                    let target = self.push(
+                        ValueType::Pid,
+                        Operation::SpawnActor {
+                            actor,
+                            arguments: Vec::new(),
+                        },
+                    )?;
+                    Operation::RequestActor {
+                        target,
+                        actor,
+                        handler,
+                        callback,
+                        timeout: timeout_reg,
+                        arguments,
+                        context,
+                    }
+                } else {
                     Operation::AsyncHostcall {
                         callback,
                         timeout: timeout_reg,
-                        arguments: vec![cap_reg, payload_reg],
+                        arguments,
                         context,
-                    },
-                )
+                    }
+                };
+                self.push(ValueType::RequestId, operation)
             }
             _ => unreachable!("non-effect expression passed to lower_effect_expr"),
         }

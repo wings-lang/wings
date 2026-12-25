@@ -408,6 +408,8 @@ fn lower_actor(
         let mut lowerer = Lowerer {
             source: analysis.sources.actors[actor_idx],
             actor_name: actor.name.text.as_str(),
+            mock_host: tables.mock_host.as_deref(),
+            reject_host: tables.reject_host.as_deref(),
             external_actors,
             target_actors: Some(&analysis.target_actors),
             optional_expr_types: Some(&analysis.optional_expr_types),

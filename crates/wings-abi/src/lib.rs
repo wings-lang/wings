@@ -231,6 +231,14 @@ impl ValueType {
         }
     }
 
+    pub fn accepts_state(self, value: i64) -> bool {
+        match self {
+            Self::Pid => value >= 0,
+            Self::RequestId => value == 0 || is_request_handle(value),
+            _ => self.accepts(value),
+        }
+    }
+
     pub fn is_reference(self) -> bool {
         matches!(
             self,

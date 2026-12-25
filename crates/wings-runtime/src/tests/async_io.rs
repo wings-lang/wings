@@ -12,7 +12,7 @@ fn io_quota() -> Resources {
     }
 }
 
-fn completion_module() -> ScalarModule {
+pub(crate) fn completion_module() -> ScalarModule {
     let mut module = module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
     data.manifest.handlers.push(Handler {
@@ -180,7 +180,7 @@ fn shutdown_completes_a_queued_async_job_exactly_once_without_leaking() {
     assert_eq!(runtime.used(), baseline);
 }
 
-struct BlockingEcho;
+pub(crate) struct BlockingEcho;
 
 impl crate::AsyncHostCapability for BlockingEcho {
     fn name(&self) -> &str {

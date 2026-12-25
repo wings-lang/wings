@@ -31,6 +31,120 @@ from aot_support import (
 )
 
 
+def verify_actor_contracts(directory):
+    command([COMPILER, "test", ROOT / "examples/typed-registry.wings"])
+    registry = directory / "registry-spawn-failure"
+    command([COMPILER, "build-app", ROOT / "examples/registry-spawn-failure.wings", "-o", registry])
+    result = command([RUNTIME, "serve", "--trusted", registry, "--actors", 4, "--workers", 1,
+                      "--virtual-time", 1, "--rpc", "run"], json.dumps(message("run")) + "\n")
+    assert json.loads(result.stdout) == {"reply": True}, result
+    command([COMPILER, "test", ROOT / "examples/deferred-lifetime.wings"])
+    host = ROOT / "examples/test-async-host.wings"
+    command([COMPILER, "test", host, "--mock-host", "ScriptedHost"])
+    assert "io.test" in command([COMPILER, "test", host], expected=1).stderr
+    verify_imported_mock(directory)
+    rejection = ROOT / "examples/test-host-rejection.wings"
+    command([COMPILER, "test", rejection, "--reject-host", "io.test"])
+    refused = command([COMPILER, "test", rejection, "--mock-host", "Accepted"], expected=1)
+    assert "expected true, got false" in refused.stderr, refused
+    barrier = """
+  state barrier: ReplyTo<bool>? = null
+  pub on settle -> bool {
+    let handle = defer_reply()
+    barrier = handle
+    self.send_after(100ms, settled)
+    handle
+  }
+  on settled {
+    let handle = barrier else { return }
+    barrier = null
+    let _ = handle.reply(true)
+  }
+"""
+    def check(name, steps):
+        source = directory / f"{name}.wings"
+        original = (ROOT / "examples" / source.name).read_text()
+        source.write_text(original.replace("actor Main {", "actor Main {" + barrier, 1))
+        bundle = directory / name
+        command([COMPILER, "build-app", source, "-o", bundle])
+        inputs = "".join(json.dumps(message(*call)) + "\n" for call, _ in steps)
+        methods = ",".join(dict.fromkeys(call[0] for call, _ in steps))
+        result = command([RUNTIME, "serve", "--trusted", bundle, "--workers", 1, "--virtual-time", 1, "--rpc", methods], inputs)
+        replies = [json.loads(line) for line in result.stdout.splitlines()]
+        assert len(replies) == len(steps), (name, replies)
+        for (call, expected), reply in zip(steps, replies):
+            value = {"string": expected} if isinstance(expected, str) else expected
+            response = {"accepted": True} if expected is None else {"reply": value}
+            assert reply == response, (name, call, response, reply)
+
+    settle = (("settle",), True)
+    boot = (("boot",), True)
+    check("cancellable-handles", [(("test_timer_cancel",), "true:false"), (("churn_timers", 24), 24),
+          (("test_demonitor",), "true:false"), settle, (("stats",), "ticks=0,downs=1")])
+    check("try-submit", [boot, (("stop_room",), None), settle, (("send_to_dead",), "dead:dead"),
+          settle, (("stats",), "ok_t=0,full_t=0,ok_a=0,full_a=0,done_a=0")])
+    check("deferred-reply", [boot, settle, (("run_compute", 4), True), settle, (("test_crash",), True),
+          settle, (("result",), "val=47,crash_failed=true")])
+    check("dynamic-supervisor", [boot, settle, (("test_dynamic",), True), settle,
+          (("dyn_status",), "d3_null=true,stopped=false,count=2"), (("stop_first_dyn",), True),
+          settle, (("dyn_status",), "d3_null=true,stopped=true,count=1")])
+
+
+def verify_imported_mock(directory):
+    worker = directory / "worker.wings"
+    worker.write_text('''pub actor Worker {
+  native strings(c, string) { fn length(str) -> int = strlen }
+  state pending: ReplyTo<bool>? = null
+  pub on start -> bool {
+    let handle = defer_reply()
+    pending = handle
+    let _ = hostcall_async("io.test", b"hi", 1s, then: first(42))
+    handle
+  }
+  on reply first(_id: req, tag: int, result: Reply<bytes>) {
+    let Reply::Ok(data) = result else { fail("missing mock") }
+    let _ = native_async(strings::length(data.to_str()), 1s, then: second(tag))
+  }
+  on reply second(_id: req, tag: int, result: Reply<bytes>) {
+    let Reply::Ok(data) = result else { fail("missing native mock") }
+    let handle = pending else { return }
+    let _ = handle.reply(tag == 42 && data.to_str() == "done")
+  }
+}''')
+    suite = directory / "host-suite.wings"
+    suite.write_text('''import "./worker" { Worker }
+actor Mock {
+  pub on request(name: str, payload: bytes) -> bytes {
+    if name == "io.test" && payload.to_str() == "hi" { return b"hello" }
+    if name == "native.strings" && payload.at(0) == 108 && payload.i64_at(7) == 5 && payload.at(15) == 104 { return b"done" }
+    fail("unexpected frame")
+  }
+}
+actor Scenario {
+  state pending: ReplyTo<bool>? = null
+  pub on run -> bool {
+    let handle = defer_reply()
+    pending = handle
+    let worker = spawn Worker()
+    let _ = worker.ask(start(), timeout: 3s, then: done)
+    handle
+  }
+  on reply done(_id: req, result: Reply<bool>) {
+    let handle = pending else { return }
+    let _ = handle.reply(match result { Reply::Ok(ok) => ok, _ => false })
+  }
+}
+test "mock imported host and native calls" { run_actor(Scenario) }
+''')
+    command([COMPILER, "test", suite, "--mock-host", "Mock"])
+    rejected = command([COMPILER, "test", suite, "--mock-host", "Mock", "--reject-host", "native.strings"], expected=1)
+    assert "expected true, got false" in rejected.stderr, rejected
+    assert "T006" in command([COMPILER, "test", suite, "--mock-host", "Scenario"], expected=1).stderr
+    worker.write_text(worker.read_text().replace("strings::length(data.to_str())", "strings::length(42)"))
+    invalid = command([COMPILER, "test", suite, "--mock-host", "Mock"], expected=1)
+    assert "worker.wings:" in invalid.stderr and "str" in invalid.stderr, invalid
+
+
 def verify_cli_record_replies(directory):
     arguments = [RUNTIME, "run", "--trusted", directory, "--heap-records", 16]
     requests = [message("value", -(2**63)), message("read"), message("value", 2**63 - 2),
@@ -2189,6 +2303,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--check-regressions"]:
         os.environ["WINGS_PREBUILT_EXAMPLES"] = "1"
         with tempfile.TemporaryDirectory() as directory:
+            verify_actor_contracts(Path(directory))
             verify_list_message_roots(Path(directory))
             verify_allocation_pressure(Path(directory))
             verify_record_pressure(Path(directory))

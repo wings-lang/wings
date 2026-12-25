@@ -1,12 +1,32 @@
 use super::{ModuleAnalysis, Project, analyze_project, read_source_bounded};
-use crate::project::Target;
+use crate::Type;
 use std::path::Path;
 use wings_source::Span;
 use wings_syntax::ast::*;
 
 const SUITE: &str = "WingsTestSuite";
 
-pub fn analyze_tests(path: &Path, frozen: bool) -> Result<(ModuleAnalysis, Vec<Name>), String> {
+pub struct TestCaseInfo {
+    pub name: Name,
+    pub scenario: Option<String>,
+}
+
+impl TestCaseInfo {
+    pub fn target(&self) -> &str {
+        self.scenario.as_deref().unwrap_or(SUITE)
+    }
+}
+
+pub(super) struct TestOptions<'test> {
+    cases: &'test mut Vec<TestCaseInfo>,
+}
+
+pub fn analyze_tests(
+    path: &Path,
+    frozen: bool,
+    mock_host: Option<&str>,
+    reject_host: Option<&str>,
+) -> Result<(ModuleAnalysis, Vec<TestCaseInfo>), String> {
     let (entry, project) = Project::input(path, frozen)?;
     let mut cases = Vec::new();
     let mut result = analyze_project(
@@ -14,32 +34,84 @@ pub fn analyze_tests(path: &Path, frozen: bool) -> Result<(ModuleAnalysis, Vec<N
         &project,
         read_source_bounded,
         None,
-        Some(&mut cases),
+        Some(TestOptions { cases: &mut cases }),
+        None,
     );
     if let Some(analysis) = &mut result.analysis {
-        analysis.target = Some(Target::App(SUITE.into()));
         analysis.http_route = None;
-        analysis.rpc = Some(
-            (0..cases.len())
-                .map(|index| format!("case_{index}"))
-                .collect(),
-        );
         analysis.actor_exports.clear();
+        if let Some(name) = reject_host {
+            for table in &mut analysis.actor_tables {
+                if table.capabilities.remove(&(name.into(), true)).is_some() {
+                    table.reject_host = Some(name.into());
+                    if let Some(library) = name.strip_prefix("native.") {
+                        table.native.retain(|item| item.name != library);
+                    }
+                }
+            }
+        }
+        if let Some(mock) = mock_host.filter(|_| !cases.is_empty())
+            && let Err(message) = install_mock(analysis, mock)
+        {
+            result.diagnostics.push(super::ModuleDiagnostic {
+                path: result.entry.clone(),
+                diagnostic: wings_source::Diagnostic::error("T006", message, cases[0].name.span),
+            });
+        }
+        for case in &cases {
+            let Some(target) = case.scenario.as_deref() else {
+                continue;
+            };
+            let valid = analysis
+                .parsed
+                .program
+                .actors
+                .iter()
+                .enumerate()
+                .any(|(index, actor)| {
+                    actor.name.text == target
+                        && actor.parameters.is_empty()
+                        && analysis.sources.actors[index] == wings_source::SourceId(0)
+                        && actor
+                            .handlers
+                            .iter()
+                            .zip(&analysis.actor_tables[index].handlers)
+                            .any(|(handler, signature)| {
+                                handler.name.text == "run"
+                                    && handler.is_pub
+                                    && signature.parameters.is_empty()
+                                    && signature.reply == Some(Type::Bool)
+                            })
+                });
+            if !valid {
+                result.diagnostics.push(super::ModuleDiagnostic { path: result.entry.clone(), diagnostic: wings_source::Diagnostic::error("T005", format!("run_actor requires a local parameterless actor '{target}' with pub on run -> bool"), case.name.span) });
+            }
+        }
     }
     Ok((result, cases))
 }
 
-pub(super) fn install(program: &mut Program, names: &mut Vec<Name>) {
+pub(super) fn install(program: &mut Program, options: TestOptions<'_>) {
     if program.tests.is_empty() {
         return;
     }
     let mut handlers = Vec::new();
-    for (index, case) in program.tests.drain(..).enumerate() {
+    let names = options.cases;
+    for (index, mut case) in program.tests.drain(..).enumerate() {
+        let scenario = scenario(&case.body);
+        let is_scenario = scenario.is_some();
+        let reply = assertion(&mut case.body);
         let span = case.name.span;
-        names.push(Name {
-            text: case.name.text,
-            span: case.body.tail.as_ref().map_or(span, |tail| tail.span),
+        names.push(TestCaseInfo {
+            scenario,
+            name: Name {
+                text: case.name.text,
+                span: case.body.tail.as_ref().map_or(span, |tail| tail.span),
+            },
         });
+        if is_scenario {
+            continue;
+        }
         program.functions.extend(case.functions);
         handlers.push(Handler {
             is_pub: true,
@@ -51,7 +123,7 @@ pub(super) fn install(program: &mut Program, names: &mut Vec<Name>) {
             parameters: Vec::new(),
             reply_type: Some(TypeExpr {
                 kind: TypeKind::Named(Name {
-                    text: "bool".into(),
+                    text: reply.into(),
                     span,
                 }),
                 span,
@@ -60,23 +132,158 @@ pub(super) fn install(program: &mut Program, names: &mut Vec<Name>) {
             body: case.body,
         });
     }
-    let span = Span::new(
-        handlers[0].span.start,
-        handlers[handlers.len() - 1].span.end,
-    );
-    program.actors.push(Actor {
-        name: Name {
-            text: SUITE.into(),
+    if !handlers.is_empty() {
+        let span = Span::new(
+            handlers[0].span.start,
+            handlers[handlers.len() - 1].span.end,
+        );
+        program.actors.push(Actor {
+            name: Name {
+                text: SUITE.into(),
+                span,
+            },
+            is_pub: false,
+            native: Vec::new(),
+            parameters: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            states: Vec::new(),
+            handlers,
+            functions: Vec::new(),
             span,
-        },
-        is_pub: false,
-        native: Vec::new(),
-        parameters: Vec::new(),
-        structs: Vec::new(),
-        enums: Vec::new(),
-        states: Vec::new(),
-        handlers,
-        functions: Vec::new(),
+        });
+    }
+}
+
+fn assertion(body: &mut Block) -> &'static str {
+    let Some(tail) = body.tail.as_mut() else {
+        return "bool";
+    };
+    let ExprKind::Call { callee, arguments } = &mut tail.kind else {
+        return "bool";
+    };
+    if callee.text != "assert_eq" || arguments.len() != 2 {
+        return "bool";
+    }
+    let span = tail.span;
+    let mut capture = |text: &str, value: Expr| {
+        let name = Name {
+            text: text.into(),
+            span: value.span,
+        };
+        body.statements.push(Statement::Let {
+            mutable: false,
+            name: name.clone(),
+            ty: None,
+            value,
+        });
+        Expr {
+            span: name.span,
+            kind: ExprKind::Name(name),
+        }
+    };
+    let actual = capture("$actual", arguments.remove(0));
+    let expected = capture("$expected", arguments.remove(0));
+    let branch = |kind| Block {
+        statements: Vec::new(),
+        tail: Some(Box::new(Expr { kind, span })),
         span,
+    };
+    tail.kind = ExprKind::If {
+        condition: Box::new(Expr {
+            kind: ExprKind::Binary {
+                operator: BinaryOperator::Equal,
+                left: Box::new(actual.clone()),
+                right: Box::new(expected.clone()),
+            },
+            span,
+        }),
+        then_branch: branch(ExprKind::String(String::new())),
+        else_branch: Some(branch(ExprKind::InterpolatedString(vec![
+            InterpolatedPart::Literal("expected ".into()),
+            InterpolatedPart::Expr(expected),
+            InterpolatedPart::Literal(", got ".into()),
+            InterpolatedPart::Expr(actual),
+        ]))),
+    };
+    "str"
+}
+
+fn scenario(body: &Block) -> Option<String> {
+    if !body.statements.is_empty() {
+        return None;
+    }
+    let tail = body.tail.as_ref()?;
+    let ExprKind::Call { callee, arguments } = &tail.kind else {
+        return None;
+    };
+    let [
+        Expr {
+            kind: ExprKind::Name(actor),
+            ..
+        },
+    ] = arguments.as_slice()
+    else {
+        return None;
+    };
+    if callee.text != "run_actor" {
+        return None;
+    }
+    Some(actor.text.clone())
+}
+
+fn install_mock(analysis: &mut crate::Analysis, mock: &str) -> Result<(), String> {
+    if !analysis.actor_tables.iter().any(|table| {
+        table
+            .capabilities
+            .keys()
+            .any(|(_, asynchronous)| *asynchronous)
+    }) {
+        return Ok(());
+    }
+    let actors = &analysis.parsed.program.actors;
+    let valid = actors.iter().enumerate().any(|(index, actor)| {
+        actor.name.text == mock
+            && actor.parameters.is_empty()
+            && analysis.sources.actors[index] == wings_source::SourceId(0)
+            && actor
+                .handlers
+                .iter()
+                .zip(&analysis.actor_tables[index].handlers)
+                .any(|(handler, signature)| {
+                    handler.name.text == "request"
+                        && signature.is_pub
+                        && signature.kind == HandlerKind::Request
+                        && matches!(
+                            signature.parameters.as_slice(),
+                            [(_, Type::String), (_, Type::Bytes)]
+                        )
+                        && signature.reply == Some(Type::Bytes)
+                })
     });
+    if !valid {
+        return Err(format!(
+            "--mock-host requires a local parameterless actor '{mock}' with pub on request(name: str, payload: bytes) -> bytes"
+        ));
+    }
+    for (actor, table) in actors.iter().zip(&mut analysis.actor_tables) {
+        if table
+            .capabilities
+            .keys()
+            .any(|(_, asynchronous)| *asynchronous)
+        {
+            if actor.name.text == mock {
+                return Err(format!(
+                    "--mock-host actor '{mock}' cannot issue async host calls"
+                ));
+            }
+            table
+                .capabilities
+                .retain(|(_, asynchronous), _| !asynchronous);
+            table.native.clear();
+            table.targets.insert(mock.into());
+            table.mock_host = Some(mock.into());
+        }
+    }
+    Ok(())
 }

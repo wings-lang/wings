@@ -253,3 +253,46 @@ fn manifests_reject_the_removed_requires_field() {
     fs::write(root.join("main.wings"), "actor Main { on run {} }").unwrap();
     assert!(cli(root, &["check"], false).contains("unknown field"));
 }
+
+#[test]
+fn frozen_application_imports_registry_through_the_vendored_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/standard");
+    let mut files = fs::read_dir(source)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            (
+                path.file_name().unwrap().to_str().unwrap().to_owned(),
+                fs::read(path).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let bytes = library(
+        &files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect::<Vec<_>>(),
+    );
+    let hash = archive::hash(&bytes);
+    let vendor = root.join("vendor/sha256");
+    fs::create_dir_all(&vendor).unwrap();
+    fs::write(
+        vendor.join(format!("{}.tar.gz", archive::digest(&hash).unwrap())),
+        bytes,
+    )
+    .unwrap();
+    app(
+        root,
+        json!({"standard":{"vendor":hash}}),
+        r#"import "@standard" { Registry, new_registry, registry_len }
+actor Main {
+  state rooms: Registry<int, int> = new_registry::<int, int>(32)
+  pub on count -> int => registry_len(rooms)
+}"#,
+    );
+    cli(root, &["check", "--frozen"], true);
+    cli(root, &["build-app", "--frozen"], true);
+}

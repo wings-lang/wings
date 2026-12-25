@@ -100,9 +100,31 @@ impl Pass<'_, '_> {
         if let Some((_, types, _)) = explicit {
             args.extend(params.iter().cloned().zip(types.iter().cloned()));
         } else {
+            let unify = |formal: &TypeExpr, ty: &TypeExpr, args: &mut Scope| {
+                if let Some(formals) = self
+                    .catalog
+                    .applied
+                    .get(base)
+                    .and_then(|types| types.get(&formal.span))
+                {
+                    let TypeKind::Named(expected) = &formal.kind else {
+                        return false;
+                    };
+                    let Some((actual, types)) = self.instance(ty) else {
+                        return true;
+                    };
+                    return actual == expected.text
+                        && types.len() == formals.len()
+                        && formals
+                            .iter()
+                            .zip(types)
+                            .all(|(param, value)| collect(param, value, params, args));
+                }
+                collect(formal, ty, params, args)
+            };
             let mut constrain = |index: usize, formal: &TypeExpr| {
                 if let Some((_, Some(ty))) = actual.get(index) {
-                    valid &= collect(formal, ty, params, &mut args);
+                    valid &= unify(formal, ty, &mut args);
                 }
             };
             match shape {
@@ -113,7 +135,7 @@ impl Pass<'_, '_> {
                     if let (Some(formal), Some(ty)) = (result, expected)
                         && args.len() < params.len()
                     {
-                        valid &= collect(formal, ty, params, &mut args);
+                        valid &= unify(formal, ty, &mut args);
                     }
                 }
                 TemplateShape::Enum(variants) => {

@@ -1,0 +1,37 @@
+actor Accepted {
+  pub on request(_name: str, payload: bytes) -> bytes => payload
+}
+
+actor Client {
+  pub on submit -> bool {
+    let _ = hostcall_async("io.test", b"request", 1s, then: completed)
+    true
+  }
+
+  on reply completed(_id: req, _result: Reply<bytes>) {}
+}
+
+actor Scenario {
+  state pending: ReplyTo<bool>? = null
+
+  pub on run -> bool {
+    let handle = defer_reply()
+    pending = handle
+    let client = spawn Client()
+    let _ = client.ask(submit(), timeout: 2s, then: submitted)
+    handle
+  }
+
+  on reply submitted(_id: req, result: Reply<bool>) {
+    let handle = pending else { return }
+    pending = null
+    let _ = handle.reply(match result {
+      Reply::Failed(_) => true
+      _ => false
+    })
+  }
+}
+
+test "host refusal fails the submitting handler" {
+  run_actor(Scenario)
+}
