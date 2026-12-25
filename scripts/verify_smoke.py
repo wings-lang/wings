@@ -736,7 +736,11 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                          ("price", ['{}', 0], -2), ("price", ['!', 0], -3)])
     check("condition-chains", [("lookup", [1], 8), ("lookup", [2], -1), ("lookup", [3], -1),
                                ("lookup", [4], -1), ("collect", [[]], 0), ("collect", [[1, 0, 2, 99, 5]], 3),
-                               ("collect", [[2, -1, 4]], 2), ("repeat", [[1, 2, 0, 1]], 2), ("repeat", [[1]], 1)])
+                               ("collect", [[2, -1, 4]], 2), ("repeat", [[1, 2, 0, 1]], 2), ("repeat", [[1]], 1),
+                               ("pick_if_let", [[10, 20], 1], 2001), ("pick_if_let", [[10, 20], -1], -9),
+                               ("pick_if_let", [[10, 20], 2], -9), ("pick_if_let", [[], 0], -9),
+                               ("pick_let_else", [[9, 4], 0, 1], 5), ("pick_let_else", [[4, 9], 0, 1], -1),
+                               ("pick_let_else", [[9, 4], 0, 5], -1), ("pick_let_else", [[9, 4], -1, 1], -1)])
     check("collection-callbacks", [("pipeline", [[], 3], 0), ("pipeline", [[2, 3, -4], 5], 15),
                                    ("search", [[10, 4, 0]], 4), ("search", [[8, 9]], -1),
                                    ("empty", [[]], True), ("stats", [[]], 2100),

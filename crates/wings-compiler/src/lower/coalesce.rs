@@ -23,7 +23,7 @@ impl Lowerer<'_> {
                 |this| this.expression(right),
             );
         }
-        if let Some((receiver, index)) = direct_index_parts(left)
+        if let Some((receiver, index)) = super::list::direct_index_parts(left)
             && !self
                 .map_types
                 .is_some_and(|types| types.contains_key(&(self.source, left.span)))
@@ -74,19 +74,4 @@ impl Lowerer<'_> {
             },
         )
     }
-}
-
-fn direct_index_parts(expression: &Expr) -> Option<(&Expr, &Expr)> {
-    let ExprKind::MethodCall {
-        receiver,
-        method,
-        arguments,
-    } = &expression.kind
-    else {
-        return None;
-    };
-    if method.text != "$index" || arguments.len() != 1 {
-        return None;
-    }
-    Some((receiver, &arguments[0]))
 }

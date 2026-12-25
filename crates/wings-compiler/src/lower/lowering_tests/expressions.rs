@@ -473,6 +473,60 @@ fn nested_list_index_coalesce_stays_linear() {
 }
 
 #[test]
+fn list_index_if_let_and_let_else_avoid_optional_records() {
+    let program = lower_ok(
+        r#"
+        actor P {
+            on branch(items: [int], index: int) -> int {
+                if let value = items[index] { value + 1 } else { -1 }
+            }
+            on guard_chain(items: [int], i: int, j: int) -> int {
+                if let a = items[i] && let b = items[j] && a > b { a - b } else { 0 }
+            }
+            on early(items: [int], index: int) -> int {
+                let value = items[index] else { return -1 }
+                value * 2
+            }
+            on loop_let(items: [int]) -> int {
+                var i = 0
+                var sum = 0
+                while let v = items[i] && v > 0 {
+                    sum += v
+                    i += 1
+                }
+                sum
+            }
+        }
+        "#,
+    );
+    assert!(
+        !program
+            .records
+            .iter()
+            .any(|record| record.name == "$Opt$int"),
+        "{:?}",
+        program.records
+    );
+    for name in ["branch", "guard_chain", "early", "loop_let"] {
+        let function = &handler(&program, name).function;
+        assert_eq!(
+            count(function, |op| matches!(op, Operation::RecordNew { .. })),
+            0,
+            "{name} built a temporary record"
+        );
+        assert_eq!(
+            count(function, |op| matches!(op, Operation::RecordField { .. })),
+            0,
+            "{name} read a temporary record field"
+        );
+        assert!(
+            count(function, |op| matches!(op, Operation::ListCursor(_, _, _))) > 0,
+            "{name} should walk list directly"
+        );
+    }
+}
+
+#[test]
 fn compound_assignments_lower_to_plain_binary_operations() {
     let program = lower_ok(
         r#"
