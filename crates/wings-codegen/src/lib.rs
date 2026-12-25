@@ -65,6 +65,35 @@ pub struct BundleOptions<'app> {
     pub pid_replies: Vec<(&'app str, &'app str, &'app str)>,
 }
 
+pub fn resolve_bundle_entry<'a, I>(names: I, start: Option<&str>) -> Option<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+    I::IntoIter: DoubleEndedIterator + Clone,
+{
+    let iter = names.into_iter();
+    let target = start.unwrap_or("Main");
+    iter.clone()
+        .find(|name| *name == target)
+        .or_else(|| iter.last().filter(|_| start.is_none()))
+}
+
+pub fn resolve_bundle_exports(
+    exports: &[(String, String)],
+    entry: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut resolved = exports.to_vec();
+    if let Some(entry) = entry
+        && !resolved
+            .iter()
+            .any(|(name, actor)| name == entry && actor == entry)
+    {
+        resolved.push((entry.to_owned(), entry.to_owned()));
+    }
+    resolved.sort();
+    resolved.dedup();
+    resolved
+}
+
 fn compile_app(
     programs: &[Program],
     options: BundleOptions<'_>,
@@ -80,20 +109,10 @@ fn compile_app(
         .collect::<Result<Vec<_>, _>>()?;
     let bytes = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
     let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
-    let entry = manifests
-        .iter()
-        .find(|m| m.process.as_str() == start.unwrap_or("Main"))
-        .or_else(|| manifests.last().filter(|_| start.is_none()))
-        .map(|m| m.process.clone())
+    let entry = resolve_bundle_entry(manifests.iter().map(|m| m.process.as_str()), start)
+        .map(str::to_owned)
         .ok_or_else(|| "start actor not found in application bundle".to_string())?;
-    let mut exports = options.exports.to_vec();
-    if !exports
-        .iter()
-        .any(|(name, actor)| *name == entry && *actor == entry)
-    {
-        exports.push((entry.clone(), entry.clone()));
-    }
-    exports.sort();
+    let exports = resolve_bundle_exports(options.exports, Some(entry.as_str()));
     let pid_targets = options
         .pid_replies
         .into_iter()

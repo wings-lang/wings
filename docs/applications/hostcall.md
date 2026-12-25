@@ -8,7 +8,13 @@ Actors invoke explicitly granted host capabilities via `hostcall(capability, pay
 
 ## Grant a capability
 
-Use literal names for both hostcall forms. The compiler derives capabilities from each actor's source; there is no manifest declaration list. `wings check --capabilities` prints the derived host calls for the selected package, which helps library authors and auditors inspect them without building an application. Each actor records its own names and driver modes; `build`, `build-app` and `build-exe` report requirements of retained actors, and `--explain` shows them together with retention paths. Derived requirements grant nothing: the runtime still requires an explicit grant.
+Use literal names for both hostcall forms. The compiler derives capabilities from each actor's source; there is no manifest declaration list. Three views cover different scopes:
+
+- **Package audit (`wings fetch --add/--update`)**: scans `.wings` sources inside each resolved package (including unreachable actors and tests, skipping `vendor`, `target`, `.git`, and nested packages with their own `wings.json`), and flags non-literal or invalid capability expressions as `<unknown>` / `<invalid>` instead of omitting them.
+- **Package check (`wings check --capabilities`)**: prints host capabilities derived from actors owned by the selected package (including declared library `exports`, excluding dependency packages).
+- **Build artifact (`build`, `build-app`, `build-exe`, `--explain`)**: reports only the capabilities and linked drivers of retained actors after reachability pruning, together with retention paths.
+
+Derived requirements grant nothing: the runtime still requires an explicit grant.
 
 Before spawning, register the driver and set the scheduler policy. The CLI checks every bundled actor before serving. Spawn and restart bind only the target actor's requirements. Use `--host-io clock.now_ms` with `serve`, `wings run . --` or a standalone binary. The scalar `wings-runtime run` command has no driver grants.
 

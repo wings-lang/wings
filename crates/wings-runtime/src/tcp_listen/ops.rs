@@ -1,13 +1,14 @@
+use super::read::{op_read, op_wait_close};
 use super::*;
 
-fn parse_handle_arg(payload: &[u8]) -> Result<u64, HostcallError> {
+pub(super) fn parse_handle_arg(payload: &[u8]) -> Result<u64, HostcallError> {
     let raw = payload
         .get(1..9)
         .ok_or_else(|| failed("missing inbound TCP handle"))?;
     Ok(u64::from_be_bytes(raw.try_into().map_err(failed)?))
 }
 
-fn status_with_handle(
+pub(super) fn status_with_handle(
     account: &ResourceAccount,
     limit: usize,
     status: u8,
@@ -190,6 +191,10 @@ async fn op_accept(
     let entry = Arc::new(ConnEntry {
         stream,
         read_lock: AsyncMutex::new(()),
+        read_state: Mutex::new(ReadState::default()),
+        read_data_notify: Notify::new(),
+        read_space_notify: Notify::new(),
+        peer_eof_notify: Notify::new(),
         write_queue: Mutex::new(WriteQueue::default()),
         writable_notify: Notify::new(),
         subscribed: AtomicBool::new(false),
@@ -202,133 +207,6 @@ async fn op_accept(
     HostcallResponse::from_bytes(account, limit, &conn_handle.to_be_bytes()).inspect_err(|_| {
         sessions.close_conn(conn_handle);
     })
-}
-
-async fn op_read(
-    sessions: &Arc<InboundSessions>,
-    account: &ResourceAccount,
-    payload: &[u8],
-    limit: usize,
-) -> Result<HostcallResponse, HostcallError> {
-    let handle = parse_handle_arg(payload)?;
-    let max_bytes = payload
-        .get(9..13)
-        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
-        .unwrap_or(MAX_READ_CHUNK);
-    let Some(conn) = sessions.get_conn(handle) else {
-        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-    };
-    if conn.is_closed() {
-        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-    }
-    let read_cap = max_bytes.min(MAX_READ_CHUNK).min(limit.saturating_sub(9));
-    if read_cap == 0 {
-        return Err(HostcallError::PayloadTooLarge);
-    }
-    let buf_len = read_cap + 9;
-    let _read_guard = conn.read_lock.lock().await;
-    if conn.is_closed() {
-        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-    }
-    let mut buf_charge = reserve(account, buf_len)?;
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(buf_len)
-        .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
-    let extra_cap = buf.capacity().saturating_sub(buf_len);
-    if extra_cap > 0 {
-        buf_charge.merge(reserve(account, extra_cap)?);
-    }
-    buf.resize(buf_len, 0);
-    buf[0] = STATUS_OK;
-    buf[1..9].copy_from_slice(&handle.to_be_bytes());
-    loop {
-        if conn.is_closed() {
-            drop(buf);
-            drop(buf_charge);
-            return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-        }
-        tokio::select! {
-            biased;
-            _ = conn.closed_notify.notified() => {
-                drop(buf);
-                drop(buf_charge);
-                return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-            }
-            ready = conn.stream.readable() => {
-                if ready.is_err() {
-                    conn.mark_closed();
-                    drop(buf);
-                    drop(buf_charge);
-                    return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-                }
-            }
-        }
-        match conn.stream.try_read(&mut buf[9..]) {
-            Ok(0) => {
-                conn.mark_closed();
-                drop(buf);
-                drop(buf_charge);
-                return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-            }
-            Ok(n) => {
-                buf.truncate(9 + n);
-                return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
-            }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
-            Err(_) => {
-                conn.mark_closed();
-                drop(buf);
-                drop(buf_charge);
-                return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-            }
-        }
-    }
-}
-
-async fn op_wait_close(
-    sessions: &Arc<InboundSessions>,
-    account: &ResourceAccount,
-    payload: &[u8],
-    limit: usize,
-) -> Result<HostcallResponse, HostcallError> {
-    let handle = parse_handle_arg(payload)?;
-    let Some(conn) = sessions.get_conn(handle) else {
-        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-    };
-    if conn.is_closed() {
-        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-    }
-    let _read_guard = conn.read_lock.lock().await;
-    let mut peek = [0u8; 1];
-    loop {
-        if conn.is_closed() {
-            return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-        }
-        tokio::select! {
-            biased;
-            _ = conn.closed_notify.notified() => {
-                return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-            }
-            ready = conn.stream.readable() => {
-                if ready.is_err() {
-                    conn.mark_closed();
-                    return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-                }
-                match conn.stream.try_read(&mut peek) {
-                    Ok(0) => {
-                        conn.mark_closed();
-                        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-                    }
-                    Ok(_) => continue,
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(_) => {
-                        conn.mark_closed();
-                        return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
-                    }
-                }
-            }
-        }
-    }
 }
 
 async fn push_event_with_backpressure(sink: &EventSink, frame: &[u8]) -> bool {
@@ -428,7 +306,22 @@ fn start_subscribe(
         close_frame[1..9].copy_from_slice(&handle.to_be_bytes());
         loop {
             let closed = conn.closed_notify.notified();
+            tokio::pin!(closed);
+            closed.as_mut().enable();
             if conn.is_closed() {
+                break;
+            }
+            let mut buf = [0u8; 4096 + 9];
+            buf[0] = STATUS_OK;
+            buf[1..9].copy_from_slice(&handle.to_be_bytes());
+            let (taken, eof) = conn.take_buffered(&mut buf[9..9 + read_cap.min(4096)]);
+            if taken > 0 {
+                if !push_event_with_backpressure(&sink, &buf[..9 + taken]).await {
+                    break;
+                }
+                continue;
+            }
+            if eof {
                 break;
             }
             tokio::select! {

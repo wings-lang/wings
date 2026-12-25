@@ -160,35 +160,74 @@ fn build_app_explain_matches_between_first_build_and_cache_hit() {
 }
 
 #[test]
-fn build_explain_without_entry_retains_all_actors() {
+fn build_explain_without_entry_matches_implicit_bundle_entry_and_exports() {
     let directory = std::env::temp_dir().join(format!(
         "wings-explain-loose-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&directory).unwrap();
-    let source = directory.join("loose.wings");
-    fs::write(&source, "actor A { on ping {} }\nactor B { on pong {} }\n").unwrap();
+
+    // Case 1: no Main actor -> selects last item (B) and implicitly exports it.
+    let source_no_main = directory.join("loose.wings");
+    fs::write(
+        &source_no_main,
+        "actor A { on ping {} }\nactor B { on pong {} }\n",
+    )
+    .unwrap();
+    let out_no_main = directory.join("out-no-main");
     let output = Command::new(env!("CARGO_BIN_EXE_wings"))
         .args([
             "build-app",
             "--explain",
-            source.to_str().unwrap(),
+            source_no_main.to_str().unwrap(),
             "-o",
-            directory.join("out").to_str().unwrap(),
+            out_no_main.to_str().unwrap(),
         ])
         .output()
         .unwrap();
     let stdout = assert_success(&output);
-    let _ = fs::remove_dir_all(&directory);
-    assert!(stdout.contains("entry: (none)"), "{stdout}");
+    let bundle: serde_json::Value =
+        serde_json::from_slice(&fs::read(out_no_main.join("bundle.json")).unwrap()).unwrap();
+    assert_eq!(bundle["entry"], "B");
+    assert_eq!(bundle["exports"], json!([["B", "B"]]));
+    assert!(stdout.contains("entry: B\n"), "{stdout}");
+    assert!(stdout.contains("exports: B\n"), "{stdout}");
     assert!(
-        stdout.contains("note: no application entry; all actors and supervisors are retained"),
+        stdout.contains("note: no configured start; all actors and supervisors are retained"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("reason: no application entry; all actors and supervisors are retained")
+        stdout.contains("reason: no configured start; all actors and supervisors are retained")
     );
+    assert!(stdout.contains("trimmed:\n  none"), "{stdout}");
+
+    // Case 2: Main actor present (even not last) -> prefers Main and exports it.
+    let source_with_main = directory.join("with_main.wings");
+    fs::write(
+        &source_with_main,
+        "actor Main { on ping {} }\nactor Worker { on pong {} }\n",
+    )
+    .unwrap();
+    let out_with_main = directory.join("out-with-main");
+    let output = Command::new(env!("CARGO_BIN_EXE_wings"))
+        .args([
+            "build-app",
+            "--explain",
+            source_with_main.to_str().unwrap(),
+            "-o",
+            out_with_main.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = assert_success(&output);
+    let bundle: serde_json::Value =
+        serde_json::from_slice(&fs::read(out_with_main.join("bundle.json")).unwrap()).unwrap();
+    let _ = fs::remove_dir_all(&directory);
+    assert_eq!(bundle["entry"], "Main");
+    assert_eq!(bundle["exports"], json!([["Main", "Main"]]));
+    assert!(stdout.contains("entry: Main\n"), "{stdout}");
+    assert!(stdout.contains("exports: Main\n"), "{stdout}");
     assert!(stdout.contains("trimmed:\n  none"), "{stdout}");
 }
 

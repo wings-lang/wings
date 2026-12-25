@@ -35,6 +35,7 @@ impl LoaderState<'_> {
             }
         }
         let mut analysis = merge_and_analyze(
+            entry,
             &self.order,
             &self.modules,
             &self.source_paths,
@@ -45,6 +46,13 @@ impl LoaderState<'_> {
             .target
             .as_ref()
             .map(|_| target.cloned().unwrap_or(Target::Internal));
+        analysis.root_sources = self.project.owner_root(entry).map(|root| {
+            self.modules
+                .values()
+                .filter(|module| self.project.owner_root(&module.path) == Some(root))
+                .map(|module| module.source)
+                .collect()
+        });
         analysis.actor_exports = self.modules[entry]
             .bindings
             .iter()

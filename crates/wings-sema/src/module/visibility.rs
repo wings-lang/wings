@@ -65,6 +65,7 @@ pub(super) fn build_visible_program(
 }
 
 pub(super) fn merge_and_analyze(
+    entry: &Path,
     order: &[PathBuf],
     modules: &HashMap<PathBuf, LoadedModule>,
     source_paths: &[PathBuf],
@@ -98,14 +99,14 @@ pub(super) fn merge_and_analyze(
                 .map(|actor| vec![module.source; actor.functions.len()]),
         );
     }
-    let entry = order.last()?;
+    let entry_module = modules.get(entry)?;
     let mut analysis = analyze_merged_parsed(
         Parse {
             program: merged,
             diagnostics: Vec::new(),
         },
         sources,
-        modules[entry].source,
+        entry_module.source,
     );
     for module in modules.values() {
         analysis

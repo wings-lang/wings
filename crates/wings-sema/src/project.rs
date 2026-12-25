@@ -216,6 +216,10 @@ impl Project {
         })
     }
 
+    pub(crate) fn owner_root(&self, path: &Path) -> Option<&Path> {
+        self.owner(path).map(|(root, _)| root.as_path())
+    }
+
     fn owner(&self, path: &Path) -> Option<(&PathBuf, &Package)> {
         path.ancestors()
             .find_map(|root| self.packages.get_key_value(root))
@@ -242,6 +246,20 @@ impl Project {
                     String::from_utf8(data.clone()).map_err(|err| err.to_string())
                 }),
         )
+    }
+
+    pub(crate) fn root_exports(&self, entry: &Path) -> Vec<(String, PathBuf)> {
+        if !matches!(self.target, Some(Target::Lib)) || self.entry.as_deref() != Some(entry) {
+            return Vec::new();
+        }
+        let Some((_, package)) = self.owner(entry) else {
+            return Vec::new();
+        };
+        package
+            .exports
+            .iter()
+            .map(|(alias, path)| (alias.clone(), path.clone()))
+            .collect()
     }
 
     pub(crate) fn library_entries(&self) -> impl Iterator<Item = &Path> {

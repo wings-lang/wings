@@ -8,7 +8,13 @@ Actor 通过 `hostcall(capability, payload, timeout_ms) -> bytes`（`EFFECT_HOST
 
 ## 授权能力
 
-两种宿主调用都使用字符串字面量指定能力。编译器从每个 Actor 的源码推导能力，清单中不再声明能力列表。`wings check --capabilities` 输出所选包推导出的宿主调用，便于库作者和审计方在不构建应用的情况下检查。每个 Actor 记录自己的能力名和驱动类型；`build`、`build-app` 和 `build-exe` 报告保留 Actor 的需求，`--explain` 同时给出保留路径。推导结果不授予权限，运行时仍须显式授权。
+两种宿主调用都使用字符串字面量指定能力。编译器从每个 Actor 的源码推导能力，清单中不再声明能力列表。不同命令对应三种审计口径：
+
+- **包审计视图（`wings fetch --add/--update`）**：扫描各已解析包内的 `.wings` 源码（包含不可达 Actor 和测试，跳过 `vendor`、`target`、`.git` 及含独立 `wings.json` 的嵌套包）；无法静态确定或非法的字面量能力名会显式记为 `<unknown>` / `<invalid>`，不会静默忽略。
+- **包检查视图（`wings check --capabilities`）**：输出所选包自身 Actor 推导出的宿主调用（库包包含所有声明的 `exports`，不含依赖包），便于在不构建应用时检查。
+- **产物视图（`build`、`build-app`、`build-exe`、`--explain`）**：仅报告可达性裁剪后保留 Actor 的能力需求、保留路径与对应链接驱动。
+
+推导结果不授予权限，运行时仍须显式授权。
 
 派生前先注册驱动并配置调度器策略。CLI 在开始服务前检查包内所有 Actor，派生和重启只绑定目标 Actor 所需的能力。在 `serve`、`wings run . --` 或独立程序后加 `--host-io clock.now_ms` 即可允许使用时钟。标量 `wings-runtime run` 不提供驱动授权。
 

@@ -239,7 +239,7 @@ fn compile(
             }
             println!("{}: check passed", path.display());
             if flags.capabilities {
-                print_capabilities(analysis, package_root(path).as_deref(), path);
+                print_capabilities(analysis, path);
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -343,29 +343,7 @@ fn run(
     Ok(ExitCode::from(status?.code().unwrap_or(1) as u8))
 }
 
-fn package_root(path: &Path) -> Option<PathBuf> {
-    let absolute = wings_sema::project::normalize_path(&std::path::absolute(path).ok()?);
-    if absolute.is_dir() {
-        return absolute
-            .join(wings_sema::project::MANIFEST)
-            .is_file()
-            .then_some(absolute);
-    }
-    if absolute
-        .file_name()
-        .is_some_and(|name| name == wings_sema::project::MANIFEST)
-    {
-        return Some(absolute.parent()?.to_path_buf());
-    }
-    for directory in absolute.ancestors().skip(1) {
-        if directory.join(wings_sema::project::MANIFEST).is_file() {
-            return Some(directory.to_path_buf());
-        }
-    }
-    None
-}
-
-fn print_capabilities(analysis: &wings_sema::Analysis, root: Option<&Path>, path: &Path) {
+fn print_capabilities(analysis: &wings_sema::Analysis, path: &Path) {
     let mut printed = false;
     for (index, (actor, table)) in analysis
         .parsed
@@ -375,16 +353,11 @@ fn print_capabilities(analysis: &wings_sema::Analysis, root: Option<&Path>, path
         .zip(&analysis.actor_tables)
         .enumerate()
     {
-        if let Some(root) = root {
-            let Some(owner) = analysis
-                .sources
-                .actors
-                .get(index)
-                .and_then(|source| analysis.source_files.get(source))
-            else {
+        if let Some(root_sources) = &analysis.root_sources {
+            let Some(source) = analysis.sources.actors.get(index) else {
                 continue;
             };
-            if !Path::new(owner).starts_with(root) {
+            if !root_sources.contains(source) {
                 continue;
             }
         }

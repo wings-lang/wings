@@ -3,6 +3,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod pressure;
+mod wait_close;
 
 fn accounts_all(bytes: u64) -> (ResourceAccount, ResourceAccount, ResourceAccount) {
     let limits = Resources {

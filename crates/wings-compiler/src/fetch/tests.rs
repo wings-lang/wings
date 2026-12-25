@@ -203,7 +203,7 @@ fn capability_report_attributes_changes_to_packages_and_lists_current_requiremen
         package("@lib", &[("clock.now_ms", false), ("io.tcp", true)]),
         package("@http", &[("log.json", true)]),
     ];
-    let lines = capability_report(Some(&previous), &current);
+    let lines = capability_report(Ok(&previous), &current);
     assert_eq!(
         lines,
         [
@@ -213,8 +213,14 @@ fn capability_report_attributes_changes_to_packages_and_lists_current_requiremen
             "- requires async io.journal from @old",
         ]
     );
-    let lines = capability_report(None, &current);
-    assert!(lines[0].contains("cannot compare capabilities"));
+    let lines = capability_report(
+        Err("Previous graph could not be loaded: missing archive"),
+        &current,
+    );
+    assert_eq!(
+        lines[0],
+        "Previous graph could not be loaded: missing archive; cannot compare capabilities; current requirements:"
+    );
     assert!(
         lines
             .iter()
@@ -226,10 +232,93 @@ fn capability_report_attributes_changes_to_packages_and_lists_current_requiremen
             .any(|line| line == "  requires async io.tcp from @lib")
     );
     assert_eq!(
-        capability_report(None, &[package("app", &[])]),
+        capability_report(
+            Err("Previous capabilities could not be scanned: bad.wings: syntax error"),
+            &[package("app", &[])]
+        ),
         [
-            "Previous version unavailable; cannot compare capabilities; current requirements:",
+            "Previous capabilities could not be scanned: bad.wings: syntax error; cannot compare capabilities; current requirements:",
             "  none"
         ]
+    );
+}
+
+#[test]
+fn remote_archive_scan_skips_nested_packages_and_vendor_and_flags_dynamic_capabilities() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let lib_manifest = Manifest::new("remote_lib".into(), wings_sema::project::PackageKind::Lib)
+        .encode()
+        .unwrap();
+    let nested_manifest = Manifest::new("nested".into(), wings_sema::project::PackageKind::Lib)
+        .encode()
+        .unwrap();
+    let main_src = br#"
+        actor Client {
+            state pending: req? = null
+            on read(cap: str) -> bytes => hostcall(cap, b"", 1s)
+            on bad -> bytes => hostcall("bad cap!", b"", 1s)
+            on fire(cap: str) { pending = hostcall_async(cap, b"", 1s, then: done) }
+            on reply done(id: req, res: Reply<bytes>) {}
+        }
+    "#;
+    for (name, content) in [
+        ("remote_lib/wings.json", lib_manifest.as_slice()),
+        ("remote_lib/src/lib.wings", main_src.as_slice()),
+        (
+            "remote_lib/vendor/broken.wings",
+            b"actor Broken( -> int {}".as_slice(),
+        ),
+        ("remote_lib/nested/wings.json", nested_manifest.as_slice()),
+        (
+            "remote_lib/nested/src/lib.wings",
+            b"actor Nested { on read -> bytes => hostcall(\"nested.cap\", b\"\", 1s) }".as_slice(),
+        ),
+        (
+            "remote_lib/target/generated.wings",
+            b"actor Gen { on read -> bytes => hostcall(\"target.cap\", b\"\", 1s) }".as_slice(),
+        ),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        tar.append_data(&mut header, name, content).unwrap();
+    }
+    let data = tar.into_inner().unwrap().finish().unwrap();
+    let hash = archive::hash(&data);
+    publish(&root.join("vendor/sha256"), &hash, &data).unwrap();
+
+    fs::write(
+        root.join(MANIFEST),
+        serde_json::json!({
+            "name": "app",
+            "kind": "app",
+            "wings": env!("CARGO_PKG_VERSION"),
+            "entry": "main.wings",
+            "start": "Main",
+            "dependencies": {"remote": {"vendor": hash}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("main.wings"), "actor Main { on run {} }").unwrap();
+
+    let project = Project::load(&root.join(MANIFEST)).unwrap();
+    let packages = project.package_capabilities().unwrap();
+    let remote = packages
+        .iter()
+        .find(|pkg| pkg.label == "@remote")
+        .expect("@remote package");
+    assert!(remote.capabilities.contains(&("<unknown>".into(), false)));
+    assert!(remote.capabilities.contains(&("<invalid>".into(), false)));
+    assert!(remote.capabilities.contains(&("<unknown>".into(), true)));
+    assert!(
+        !remote
+            .capabilities
+            .iter()
+            .any(|(name, _)| name.contains("nested") || name.contains("target"))
     );
 }
