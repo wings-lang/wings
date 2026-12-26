@@ -440,6 +440,7 @@ impl Checker {
                 self.require(&actual, &expected_reply, span);
             }
             self.check_handler_effect_faults(&handler.body);
+            self.check_handler_resource_handles(&handler.body);
         }
     }
 }

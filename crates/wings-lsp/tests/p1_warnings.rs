@@ -74,3 +74,35 @@ fn hover_marks_missing_dependency_handlers_as_unknown_not_effect_free() {
     assert!(val.contains("unknown(missing-dependencies)"), "{val}");
     assert!(!val.contains("effects: none"), "{val}");
 }
+
+#[test]
+fn publishes_resource_handle_warnings_with_related_information() {
+    let mut srv = server();
+    let text = r#"
+actor Peer {
+    pub on work -> int => 1
+}
+actor Bad {
+    pub on dup -> int {
+        let h = defer_reply()
+        let _ = h.reply(1)
+        let _ = h.reply(2)
+        h
+    }
+    pub on overwrite(p: pid<Peer>) {
+        var r = p.ask(work, timeout: 1s, then: done)
+        r = p.ask(work, timeout: 1s, then: done)
+        let _ = r.cancel()
+    }
+    on reply done(_id: req, _res: Reply<int>) {}
+}
+"#;
+    let responses = open(&mut srv, URI, 1, text);
+    let diags = responses[0]["params"]["diagnostics"].as_array().unwrap();
+    let w003 = diags.iter().find(|d| d["code"] == "W003").unwrap();
+    assert_eq!(w003["severity"], 2);
+    assert_eq!(w003["relatedInformation"].as_array().unwrap().len(), 1);
+    let w004 = diags.iter().find(|d| d["code"] == "W004").unwrap();
+    assert_eq!(w004["severity"], 2);
+    assert_eq!(w004["relatedInformation"].as_array().unwrap().len(), 1);
+}

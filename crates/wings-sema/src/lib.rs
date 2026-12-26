@@ -24,6 +24,7 @@ mod expr_effects;
 mod expr_enum;
 mod expr_list;
 mod expr_map;
+mod handle_diagnostics;
 mod infer;
 mod init;
 mod loop_labels;
