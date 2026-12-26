@@ -30,16 +30,26 @@ fn pbt_shrink_replay_divergence_and_fix_roundtrip() {
     let root = repo_root();
     let pbt_path = root.join("examples/standard/pbt.wings");
     let temp = tempfile::tempdir().unwrap();
+    let cache_dir = temp.path().join("cache");
     let replay_dir = temp.path().join("replays");
     let test_file = temp.path().join("pbt_buggy.wings");
 
+    // When test_replay_input() is non-empty, pass an unrelated seed (999999) and steps=1
+    // so replay proves it uses saved shrunk_events while reusing the cached native artifact.
     let buggy_src = format!(
         r#"import "{pbt}" {{
   run_or_replay_group, decode_replay_actions
 }}
 
 test "stale group id shrinks and replays" {{
-  let err = run_or_replay_group(test_seed(), test_replay_input(), 40, true, ["io.test:ok"])
+  let replay_in = test_replay_input()
+  let err = if replay_in != "" {{
+    let saved = decode_replay_actions(replay_in)
+    if saved == null {{ fail("missing saved replay events") }}
+    run_or_replay_group(999999, replay_in, 1, true, ["io.test:ok"])
+  }} else {{
+    run_or_replay_group(test_seed(), replay_in, 40, true, ["io.test:ok"])
+  }}
   assert_eq(err, "")
 }}
 "#,
@@ -50,6 +60,7 @@ test "stale group id shrinks and replays" {{
     // 1. Run buggy test with a seed that triggers invariant:stale_group_id_accepted
     let fail_run = Command::new(wings_bin())
         .args(["test", test_file.to_str().unwrap(), "--seed", "4"])
+        .env("WINGS_CACHE_DIR", &cache_dir)
         .env("WINGS_REPLAY_DIR", &replay_dir)
         .output()
         .unwrap();
@@ -90,25 +101,10 @@ test "stale group id shrinks and replays" {{
     );
     assert_eq!(record["host_results"], serde_json::json!(["io.test:ok"]));
 
-    // 2. Mutate the seed in the test file to prove replay uses saved shrunk_events, NOT seed regeneration
-    let seed_ignored_buggy = format!(
-        r#"import "{pbt}" {{
-  run_or_replay_group, decode_replay_actions
-}}
-
-test "stale group id shrinks and replays" {{
-  let saved = decode_replay_actions(test_replay_input())
-  if saved == null {{ fail("missing saved replay events") }}
-  let err = run_or_replay_group(999999, test_replay_input(), 1, true, ["io.test:ok"])
-  assert_eq(err, "")
-}}
-"#,
-        pbt = pbt_path.display()
-    );
-    fs::write(&test_file, &seed_ignored_buggy).unwrap();
-
+    // 2. Replay uses saved shrunk_events (and hits the warm artifact cache)
     let replay_repro = Command::new(wings_bin())
         .args(["test", "--replay", replay_file.to_str().unwrap()])
+        .env("WINGS_CACHE_DIR", &cache_dir)
         .output()
         .unwrap();
     assert!(
@@ -122,23 +118,18 @@ test "stale group id shrinks and replays" {{
         "expected replay reproduction message: {repro_stderr}"
     );
 
-    // 3. Inject a different error to verify replay reports divergence explicitly
-    let diverged_src = format!(
-        r#"import "{pbt}" {{
-  run_or_replay_group
-}}
-
-test "stale group id shrinks and replays" {{
-  let _ = run_or_replay_group(test_seed(), test_replay_input(), 40, false, [])
+    // 3. Inject a different error (minimal source without importing pbt.wings) to verify divergence reporting
+    let diverged_src = r#"test "stale group id shrinks and replays" {
+  let _ = test_seed()
+  let _ = test_replay_input()
   assert_eq("invariant:different_error", "")
-}}
-"#,
-        pbt = pbt_path.display()
-    );
-    fs::write(&test_file, &diverged_src).unwrap();
+}
+"#;
+    fs::write(&test_file, diverged_src).unwrap();
 
     let replay_diverged = Command::new(wings_bin())
         .args(["test", "--replay", replay_file.to_str().unwrap()])
+        .env("WINGS_CACHE_DIR", &cache_dir)
         .output()
         .unwrap();
     assert!(!replay_diverged.status.success());
@@ -165,6 +156,7 @@ test "stale group id shrinks and replays" {{
 
     let replay_fixed = Command::new(wings_bin())
         .args(["test", "--replay", replay_file.to_str().unwrap()])
+        .env("WINGS_CACHE_DIR", &cache_dir)
         .output()
         .unwrap();
     assert!(
