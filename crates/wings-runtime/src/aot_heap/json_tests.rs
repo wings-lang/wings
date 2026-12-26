@@ -181,6 +181,29 @@ fn canonicalize_surrogate_pairs() {
 }
 
 #[test]
+fn canonicalize_utf8_across_chunk_boundary_and_rejects_invalid_utf8() {
+    // Place 3-byte Chinese characters across the 256-byte poll boundary.
+    let mut valid = String::from("\"");
+    for _ in 0..250 {
+        valid.push('a');
+    }
+    for _ in 0..40 {
+        valid.push('中');
+    }
+    valid.push_str("\\n尾\"");
+    assert_eq!(canon(&valid), valid);
+
+    // Invalid UTF-8 bytes inside a string must be rejected.
+    assert!(canonicalize(b"\"abc\xffdef\"").is_err());
+    assert!(canonicalize(b"\"abc\xe4\xb8def\"").is_err());
+    // Long run of invalid continuation bytes must still fail cleanly.
+    let mut bad = vec![b'"'];
+    bad.extend(std::iter::repeat_n(0x80u8, 300));
+    bad.push(b'"');
+    assert!(canonicalize(&bad).is_err());
+}
+
+#[test]
 fn canonicalize_rejects_invalid_json() {
     for bad in [
         "",
