@@ -44,7 +44,7 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            if ty.contains_request_id() || ty.contains_function() {
+            if ty.contains_request_id() || ty.contains_function() || ty.contains_service_pid() {
                 self.error(
                     "T011",
                     format!("{ty} is not supported in supervisor constructor parameters"),

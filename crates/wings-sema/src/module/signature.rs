@@ -93,6 +93,15 @@ impl LoadedModule {
             ExportKind::TypeAlias(index) => deps.ty(&program.type_aliases[index].target),
             ExportKind::Struct(index) => deps.fields(&program.structs[index].fields),
             ExportKind::Enum(index) => deps.variants(&program.enums[index]),
+            ExportKind::Service(index) => {
+                let service = &program.services[index];
+                for message in &service.messages {
+                    deps.fields(&message.parameters);
+                    if let Some(reply) = &message.reply_type {
+                        deps.ty(reply);
+                    }
+                }
+            }
             ExportKind::Function(index) => {
                 let function = &program.functions[index];
                 deps.fields(&function.parameters);
@@ -103,6 +112,9 @@ impl LoadedModule {
             ExportKind::Actor(index) => {
                 let actor = &program.actors[index];
                 deps.fields(&actor.parameters);
+                for service in &actor.implements {
+                    deps.names.push(service);
+                }
                 for handler in &actor.handlers {
                     if public_api && matches!(handler.kind, HandlerKind::Reply | HandlerKind::Down)
                     {

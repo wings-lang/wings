@@ -108,6 +108,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let start = self.bump().start;
         let name = self.name();
         let parameters = self.parameter_list();
+        let mut implements = Vec::new();
+        if self.at(TokenKind::Identifier) && self.current_text() == "impl" {
+            self.bump();
+            implements.push(self.name());
+            while self.at(TokenKind::Comma) {
+                self.bump();
+                implements.push(self.name());
+            }
+        }
         self.expect(TokenKind::LeftBrace, "expected '{' after actor name");
         let mut native = Vec::new();
         let mut states = Vec::new();
@@ -173,6 +182,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             name,
             native,
             parameters,
+            implements,
             structs,
             enums,
             states,
@@ -430,7 +440,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         }
     }
 
-    fn state(&mut self) -> State {
+    pub(super) fn state(&mut self) -> State {
         self.bump();
         let name = self.name();
         let ty = if self.at(TokenKind::Colon) {

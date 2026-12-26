@@ -7,6 +7,7 @@ use wings_syntax::MAX_SOURCE_BYTES;
 pub(crate) struct ModuleVisibility {
     pub(crate) local_struct_count: usize,
     pub(crate) local_enum_count: usize,
+    pub(crate) local_service_count: usize,
     pub(crate) local_const_count: usize,
     pub(crate) local_type_alias_count: usize,
     pub(crate) layout_only_names: std::collections::HashSet<String>,

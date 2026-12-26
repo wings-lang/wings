@@ -77,6 +77,7 @@ impl LoaderState<'_> {
                     }
                 }
                 ExportKind::Actor(_) => format!("actor {name}"),
+                ExportKind::Service(_) => format!("service {name}"),
                 ExportKind::Supervisor(_) => format!("supervisor {name}"),
                 ExportKind::TypeAlias(_) => format!("type {name}"),
                 ExportKind::Struct(_) => format!("struct {name}"),

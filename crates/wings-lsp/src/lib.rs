@@ -378,6 +378,7 @@ impl Server {
                             }
                             let kind = match symbol.kind {
                                 SymbolKind::Actor
+                                | SymbolKind::Service
                                 | SymbolKind::Struct
                                 | SymbolKind::Enum
                                 | SymbolKind::TypeAlias => 7,

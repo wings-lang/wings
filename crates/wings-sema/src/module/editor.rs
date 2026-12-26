@@ -48,7 +48,8 @@ impl ModuleSymbols {
             .enumerate()
             .filter_map(move |(index, symbol)| {
                 let visible = if symbol.source == self.source {
-                    symbol.kind == SymbolKind::Actor || symbol.scope.contains(offset)
+                    matches!(symbol.kind, SymbolKind::Actor | SymbolKind::Service)
+                        || symbol.scope.contains(offset)
                 } else {
                     self.imported.contains(&index)
                 };

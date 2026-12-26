@@ -39,6 +39,7 @@ pub(super) struct LoopContext {
 }
 
 pub(super) type MapTypeTable = HashMap<(SourceId, Span), (Type, Type)>;
+pub(super) type ServiceInjectionTable = HashMap<(SourceId, Span), (String, String)>;
 
 #[derive(Default)]
 pub(super) struct Lowerer<'program> {
@@ -48,6 +49,9 @@ pub(super) struct Lowerer<'program> {
     pub(super) reject_host: Option<&'program str>,
     pub(super) external_actors: &'program [ExternalActor],
     pub(super) target_actors: Option<&'program HashMap<(SourceId, Span), String>>,
+    pub(super) target_services: Option<&'program HashMap<(SourceId, Span), String>>,
+    pub(super) service_injections: Option<&'program ServiceInjectionTable>,
+    pub(super) service_plan: Option<&'program super::services::ServicePlan>,
     pub(super) optional_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     pub(super) list_elem_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     pub(super) map_types: Option<&'program MapTypeTable>,

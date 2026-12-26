@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_check::EffectTarget;
 
 impl Checker {
     pub(crate) fn host_requirement(&mut self, capability: &Expr, asynchronous: bool) {
@@ -11,72 +12,6 @@ impl Checker {
             return;
         }
         self.error("T019", "host capability must be a literal name (1..128 ASCII letters, digits, '.', '-' or '_')", capability.span);
-    }
-
-    fn resolve_effect_target(
-        &mut self,
-        target: &Expr,
-        scope: &HashMap<String, usize>,
-        bare_msg: &str,
-    ) -> Option<String> {
-        match self.expression(target, scope) {
-            Type::Pid => {
-                self.error("T018", bare_msg, target.span);
-                None
-            }
-            Type::ActorPid(name) => Some(name),
-            Type::Unknown => None,
-            other => {
-                self.error("T005", format!("expected pid, found {other}"), target.span);
-                None
-            }
-        }
-    }
-
-    fn lookup_target_handler(
-        &mut self,
-        target_actor: &str,
-        name: &str,
-        span: Span,
-    ) -> Option<usize> {
-        self.actor_targets.insert(target_actor.to_owned());
-        self.target_actors
-            .insert((self.source_id(), span), target_actor.to_owned());
-        if target_actor == self.current_actor {
-            self.handlers.get(name).copied()
-        } else {
-            self.actor_handlers
-                .get(target_actor)
-                .and_then(|m| m.get(name))
-                .copied()
-        }
-    }
-
-    fn check_message_args(
-        &mut self,
-        target_actor: &str,
-        message: &Name,
-        parameters: &[(String, Type)],
-        arguments: &[Expr],
-        arg_types: &[Type],
-        expr_span: Span,
-    ) {
-        if arguments.len() != parameters.len() {
-            self.error(
-                "T013",
-                format!(
-                    "message '{}' expects {} argument(s), found {}",
-                    message.text,
-                    parameters.len(),
-                    arguments.len()
-                ),
-                expr_span,
-            );
-        }
-        for ((actual, (_, expected)), arg) in arg_types.iter().zip(parameters).zip(arguments) {
-            self.require(actual, expected, arg.span);
-            self.check_cross_actor_struct(target_actor, expected, arg.span);
-        }
     }
 
     pub(super) fn check_effect_expr(
@@ -168,11 +103,16 @@ impl Checker {
                             );
                         }
                     } else if !message.text.is_empty() {
-                        self.error(
-                            "T018",
-                            format!("unknown message handler '{}'", message.text),
-                            message.span,
-                        );
+                        let msg = match &target_actor {
+                            EffectTarget::Service(service) => format!(
+                                "message '{}' is not declared on service '{service}'",
+                                message.text
+                            ),
+                            EffectTarget::Actor(_) => {
+                                format!("unknown message handler '{}'", message.text)
+                            }
+                        };
+                        self.error("T018", msg, message.span);
                     }
                 }
                 if *fallible {
@@ -207,71 +147,84 @@ impl Checker {
                     .map(|arg| self.expression(arg, scope))
                     .collect();
                 if let Some(target_actor) = resolved_target {
-                    let msg_sym =
-                        self.lookup_target_handler(&target_actor, &message.text, expression.span);
-                    if let Some(sym) = msg_sym {
-                        self.references.push(Reference {
-                            source: self.source_id(),
-                            span: message.span,
-                            symbol: sym,
-                        });
-                        if let Type::Message {
-                            parameters,
-                            kind,
-                            is_pub,
-                            ..
-                        } = self.symbols[sym].ty.clone()
-                        {
-                            match kind {
-                                HandlerKind::Reply => {
-                                    self.error(
-                                        "T018",
-                                        "'on reply' completion handlers cannot be scheduled with send_after",
-                                        message.span,
-                                    );
-                                }
-                                HandlerKind::Down => {
-                                    self.error(
-                                        "T018",
-                                        "'on down' monitor handlers cannot be scheduled with send_after",
-                                        message.span,
-                                    );
-                                }
-                                HandlerKind::Request => {
-                                    self.error(
-                                        "T018",
-                                        "'send_after' requires a one-way handler",
-                                        message.span,
-                                    );
-                                }
-                                HandlerKind::Message => {
-                                    if !is_pub && !matches!(target.kind, ExprKind::SelfPid) {
+                    if let EffectTarget::Service(ref service) = target_actor {
+                        self.error(
+                            "T018",
+                            format!(
+                                "'send_after' is not supported on service pid 'pid<{service}>'"
+                            ),
+                            target.span,
+                        );
+                    } else {
+                        let msg_sym = self.lookup_target_handler(
+                            &target_actor,
+                            &message.text,
+                            expression.span,
+                        );
+                        if let Some(sym) = msg_sym {
+                            self.references.push(Reference {
+                                source: self.source_id(),
+                                span: message.span,
+                                symbol: sym,
+                            });
+                            if let Type::Message {
+                                parameters,
+                                kind,
+                                is_pub,
+                                ..
+                            } = self.symbols[sym].ty.clone()
+                            {
+                                match kind {
+                                    HandlerKind::Reply => {
                                         self.error(
                                             "T018",
-                                            format!(
-                                                "message handler '{}' is private; mark it 'pub on' to allow scheduling from outside 'self'",
-                                                message.text
-                                            ),
+                                            "'on reply' completion handlers cannot be scheduled with send_after",
                                             message.span,
                                         );
                                     }
+                                    HandlerKind::Down => {
+                                        self.error(
+                                            "T018",
+                                            "'on down' monitor handlers cannot be scheduled with send_after",
+                                            message.span,
+                                        );
+                                    }
+                                    HandlerKind::Request => {
+                                        self.error(
+                                            "T018",
+                                            "'send_after' requires a one-way handler",
+                                            message.span,
+                                        );
+                                    }
+                                    HandlerKind::Message => {
+                                        if !is_pub && !matches!(target.kind, ExprKind::SelfPid) {
+                                            self.error(
+                                                "T018",
+                                                format!(
+                                                    "message handler '{}' is private; mark it 'pub on' to allow scheduling from outside 'self'",
+                                                    message.text
+                                                ),
+                                                message.span,
+                                            );
+                                        }
+                                    }
                                 }
+                                self.check_message_args(
+                                    &target_actor,
+                                    message,
+                                    &parameters,
+                                    arguments,
+                                    &arg_types,
+                                    expression.span,
+                                );
                             }
-                            self.check_message_args(
-                                &target_actor,
-                                message,
-                                &parameters,
-                                arguments,
-                                &arg_types,
-                                expression.span,
+                        } else if !message.text.is_empty() {
+                            self.error(
+                                "T018",
+                                format!("unknown message handler '{}'", message.text),
+                                message.span,
                             );
                         }
-                    } else if !message.text.is_empty() {
-                        self.error(
-                            "T018",
-                            format!("unknown message handler '{}'", message.text),
-                            message.span,
-                        );
                     }
                 }
                 if *fallible {
@@ -394,12 +347,10 @@ impl Checker {
                                         message.span,
                                     );
                                 }
-                                if let Some(ref rep_ty) = reply {
-                                    self.check_cross_actor_struct(
-                                        &target_actor,
-                                        rep_ty,
-                                        message.span,
-                                    );
+                                if let Some(ref rep_ty) = reply
+                                    && let EffectTarget::Actor(ref actor_name) = target_actor
+                                {
+                                    self.check_cross_actor_struct(actor_name, rep_ty, message.span);
                                 }
                                 target_reply = reply.map(|b| *b);
                             }
@@ -413,11 +364,16 @@ impl Checker {
                             );
                         }
                     } else if !message.text.is_empty() {
-                        self.error(
-                            "T018",
-                            format!("unknown request message '{}'", message.text),
-                            message.span,
-                        );
+                        let msg = match &target_actor {
+                            EffectTarget::Service(service) => format!(
+                                "message '{}' is not declared on service '{service}'",
+                                message.text
+                            ),
+                            EffectTarget::Actor(_) => {
+                                format!("unknown request message '{}'", message.text)
+                            }
+                        };
+                        self.error("T018", msg, message.span);
                     }
                 }
 

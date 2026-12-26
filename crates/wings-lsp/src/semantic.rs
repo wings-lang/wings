@@ -103,6 +103,7 @@ fn classify_identifier(document: &Document, span: wings_source::Span) -> Option<
         }
         let (token_type, modifiers) = match symbol.kind {
             SymbolKind::Actor => (CLASS, 0),
+            SymbolKind::Service => (TYPE, 0),
             SymbolKind::Struct => (STRUCT, 0),
             SymbolKind::Enum => (ENUM, 0),
             SymbolKind::EnumVariant => (ENUM_MEMBER, 0),

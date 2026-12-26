@@ -10,6 +10,7 @@ pub struct ProgramSources {
     pub type_aliases: Vec<SourceId>,
     pub structs: Vec<SourceId>,
     pub enums: Vec<SourceId>,
+    pub services: Vec<SourceId>,
     pub functions: Vec<SourceId>,
     pub actors: Vec<SourceId>,
     pub supervisors: Vec<SourceId>,
@@ -24,6 +25,7 @@ impl ProgramSources {
             type_aliases: vec![source; program.type_aliases.len()],
             structs: vec![source; program.structs.len()],
             enums: vec![source; program.enums.len()],
+            services: vec![source; program.services.len()],
             functions: vec![source; program.functions.len()],
             actors: vec![source; program.actors.len()],
             supervisors: vec![source; program.supervisors.len()],
@@ -57,6 +59,13 @@ impl Checker {
 
     pub(super) fn source_id(&self) -> SourceId {
         self.current_source.unwrap_or(SourceId(0))
+    }
+
+    pub(super) fn set_service_source(&mut self, index: usize) {
+        self.current_source = self
+            .source_map
+            .as_ref()
+            .and_then(|sources| sources.services.get(index).copied());
     }
 
     pub(super) fn set_actor_source(&mut self, index: usize) {

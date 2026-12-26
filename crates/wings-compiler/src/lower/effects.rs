@@ -9,35 +9,82 @@ impl Lowerer<'_> {
                 arguments,
                 fallible,
             } => {
-                let target_actor = self
-                    .target_actors
-                    .and_then(|map| map.get(&(self.source, expression.span)))
-                    .map(String::as_str)
-                    .ok_or("unresolved message target")?;
                 let result_ty = if *fallible {
                     ValueType::Int
                 } else {
                     ValueType::Unit
                 };
-                let raw = if target_actor == self.actor_name {
-                    let handler = *self
-                        .handlers
-                        .get(message.text.as_str())
-                        .ok_or("unknown send target")?;
-                    if matches!(target.kind, ExprKind::SelfPid) {
-                        let arg_regs: Vec<Register> = arguments
-                            .iter()
-                            .map(|a| self.expression(a))
-                            .collect::<Result<_, _>>()?;
-                        let flattened = self.message_arguments(arg_regs)?;
-                        self.push(
-                            result_ty,
-                            Operation::SendSelf {
-                                handler,
-                                arguments: flattened,
-                            },
-                        )?
+                let raw = if let Some(service_name) = self
+                    .target_services
+                    .and_then(|map| map.get(&(self.source, expression.span)))
+                    .cloned()
+                {
+                    let target_reg = self.expression(target)?;
+                    let arg_regs: Vec<Register> = arguments
+                        .iter()
+                        .map(|a| self.expression(a))
+                        .collect::<Result<_, _>>()?;
+                    let flattened = self.message_arguments(arg_regs)?;
+                    self.lower_service_send(
+                        &service_name,
+                        expression.span,
+                        target_reg,
+                        &message.text,
+                        &flattened,
+                        result_ty,
+                    )?
+                } else {
+                    let target_actor = self
+                        .target_actors
+                        .and_then(|map| map.get(&(self.source, expression.span)))
+                        .map(String::as_str)
+                        .ok_or("unresolved message target")?;
+                    if target_actor == self.actor_name {
+                        let handler = *self
+                            .handlers
+                            .get(message.text.as_str())
+                            .ok_or("unknown send target")?;
+                        if matches!(target.kind, ExprKind::SelfPid) {
+                            let arg_regs: Vec<Register> = arguments
+                                .iter()
+                                .map(|a| self.expression(a))
+                                .collect::<Result<_, _>>()?;
+                            let flattened = self.message_arguments(arg_regs)?;
+                            self.push(
+                                result_ty,
+                                Operation::SendSelf {
+                                    handler,
+                                    arguments: flattened,
+                                },
+                            )?
+                        } else {
+                            let target_reg = self.expression(target)?;
+                            let arg_regs: Vec<Register> = arguments
+                                .iter()
+                                .map(|a| self.expression(a))
+                                .collect::<Result<_, _>>()?;
+                            let flattened = self.message_arguments(arg_regs)?;
+                            self.push(
+                                result_ty,
+                                Operation::Send {
+                                    target: target_reg,
+                                    handler,
+                                    arguments: flattened,
+                                },
+                            )?
+                        }
                     } else {
+                        let (actor_idx, ext_actor) = self
+                            .external_actors
+                            .iter()
+                            .enumerate()
+                            .find(|(_, ext)| ext.name == target_actor)
+                            .ok_or("unknown external send actor")?;
+                        let handler = ext_actor
+                            .handlers
+                            .iter()
+                            .position(|h| h.name == message.text)
+                            .ok_or("unknown external send handler")?;
                         let target_reg = self.expression(target)?;
                         let arg_regs: Vec<Register> = arguments
                             .iter()
@@ -46,40 +93,14 @@ impl Lowerer<'_> {
                         let flattened = self.message_arguments(arg_regs)?;
                         self.push(
                             result_ty,
-                            Operation::Send {
+                            Operation::SendActor {
                                 target: target_reg,
+                                actor: actor_idx,
                                 handler,
                                 arguments: flattened,
                             },
                         )?
                     }
-                } else {
-                    let (actor_idx, ext_actor) = self
-                        .external_actors
-                        .iter()
-                        .enumerate()
-                        .find(|(_, ext)| ext.name == target_actor)
-                        .ok_or("unknown external send actor")?;
-                    let handler = ext_actor
-                        .handlers
-                        .iter()
-                        .position(|h| h.name == message.text)
-                        .ok_or("unknown external send handler")?;
-                    let target_reg = self.expression(target)?;
-                    let arg_regs: Vec<Register> = arguments
-                        .iter()
-                        .map(|a| self.expression(a))
-                        .collect::<Result<_, _>>()?;
-                    let flattened = self.message_arguments(arg_regs)?;
-                    self.push(
-                        result_ty,
-                        Operation::SendActor {
-                            target: target_reg,
-                            actor: actor_idx,
-                            handler,
-                            arguments: flattened,
-                        },
-                    )?
                 };
                 if *fallible {
                     self.synthesize_submit_from_raw(raw, ValueType::Unit)
@@ -201,11 +222,6 @@ impl Lowerer<'_> {
                 then_args,
                 fallible,
             } => {
-                let target_actor = self
-                    .target_actors
-                    .and_then(|map| map.get(&(self.source, expression.span)))
-                    .map(String::as_str)
-                    .ok_or("unresolved message target")?;
                 let target_reg = self.expression(target)?;
                 let callback = *self
                     .handlers
@@ -226,46 +242,69 @@ impl Lowerer<'_> {
                 } else {
                     ValueType::RequestId
                 };
-                let raw = if target_actor == self.actor_name {
-                    let handler = *self
-                        .handlers
-                        .get(message.text.as_str())
-                        .ok_or("unknown request message")?;
-                    self.push(
+                let raw = if let Some(service_name) = self
+                    .target_services
+                    .and_then(|map| map.get(&(self.source, expression.span)))
+                    .cloned()
+                {
+                    self.lower_service_ask(
+                        &service_name,
+                        expression.span,
+                        target_reg,
+                        &message.text,
+                        callback,
+                        timeout_reg,
+                        &flattened,
+                        &context,
                         result_ty,
-                        Operation::Request {
-                            target: target_reg,
-                            handler,
-                            callback,
-                            timeout: timeout_reg,
-                            arguments: flattened,
-                            context,
-                        },
                     )?
                 } else {
-                    let (actor_idx, ext_actor) = self
-                        .external_actors
-                        .iter()
-                        .enumerate()
-                        .find(|(_, ext)| ext.name == target_actor)
-                        .ok_or("unknown external request actor")?;
-                    let handler = ext_actor
-                        .handlers
-                        .iter()
-                        .position(|h| h.name == message.text)
-                        .ok_or("unknown external request handler")?;
-                    self.push(
-                        result_ty,
-                        Operation::RequestActor {
-                            target: target_reg,
-                            actor: actor_idx,
-                            handler,
-                            callback,
-                            timeout: timeout_reg,
-                            arguments: flattened,
-                            context,
-                        },
-                    )?
+                    let target_actor = self
+                        .target_actors
+                        .and_then(|map| map.get(&(self.source, expression.span)))
+                        .map(String::as_str)
+                        .ok_or("unresolved message target")?;
+                    if target_actor == self.actor_name {
+                        let handler = *self
+                            .handlers
+                            .get(message.text.as_str())
+                            .ok_or("unknown request message")?;
+                        self.push(
+                            result_ty,
+                            Operation::Request {
+                                target: target_reg,
+                                handler,
+                                callback,
+                                timeout: timeout_reg,
+                                arguments: flattened,
+                                context,
+                            },
+                        )?
+                    } else {
+                        let (actor_idx, ext_actor) = self
+                            .external_actors
+                            .iter()
+                            .enumerate()
+                            .find(|(_, ext)| ext.name == target_actor)
+                            .ok_or("unknown external request actor")?;
+                        let handler = ext_actor
+                            .handlers
+                            .iter()
+                            .position(|h| h.name == message.text)
+                            .ok_or("unknown external request handler")?;
+                        self.push(
+                            result_ty,
+                            Operation::RequestActor {
+                                target: target_reg,
+                                actor: actor_idx,
+                                handler,
+                                callback,
+                                timeout: timeout_reg,
+                                arguments: flattened,
+                                context,
+                            },
+                        )?
+                    }
                 };
                 if *fallible {
                     self.synthesize_submit_from_raw(raw, ValueType::RequestId)

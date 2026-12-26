@@ -6,7 +6,8 @@
 
 use wings_source::Span;
 
-use crate::{Analysis, HandlerKind, Type};
+use crate::{Analysis, Checker, HandlerKind, Reference, SymbolKind, Type, is_pascal_case};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageSignature {
@@ -14,11 +15,13 @@ pub struct MessageSignature {
     pub kind: HandlerKind,
     pub parameters: Vec<Type>,
     pub reply: Option<Type>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceContract {
     pub name: String,
+    pub span: Span,
     pub messages: Vec<MessageSignature>,
 }
 
@@ -55,9 +58,14 @@ pub enum ContractViolation {
     },
 }
 
-fn is_cross_actor_transferable(ty: &Type) -> bool {
+pub fn is_cross_actor_transferable(ty: &Type) -> bool {
     match ty {
-        Type::RequestId | Type::ReplyTo(_) | Type::Function { .. } => false,
+        Type::RequestId
+        | Type::Timer
+        | Type::Monitor
+        | Type::ReplyTo(_)
+        | Type::Function { .. }
+        | Type::ServicePid(_) => false,
         Type::Optional(inner) | Type::List(inner) | Type::Reply(inner) | Type::Submit(inner) => {
             is_cross_actor_transferable(inner)
         }
@@ -166,6 +174,121 @@ pub fn check_actor_contract(
     violations
 }
 
+impl Checker {
+    pub(crate) fn register_actor_and_service_symbols(
+        &mut self,
+        program: &wings_syntax::ast::Program,
+        file_span: Span,
+    ) {
+        let mut actor_names = HashMap::new();
+        for (actor_index, actor) in program.actors.iter().enumerate() {
+            self.set_actor_source(actor_index);
+            if !actor.name.text.is_empty() && !is_pascal_case(&actor.name.text) {
+                self.error("T020", "actor names must use PascalCase", actor.name.span);
+            }
+            let before = self.symbols.len();
+            self.bind(
+                &actor.name,
+                SymbolKind::Actor,
+                Type::ActorPid(actor.name.text.clone()),
+                file_span,
+                &mut actor_names,
+            );
+            if self.symbols.len() != before {
+                self.actor_symbols.insert(actor.name.text.clone(), before);
+            }
+        }
+        for (sup_index, sup) in program.supervisors.iter().enumerate() {
+            self.set_supervisor_source(sup_index);
+            if !sup.name.text.is_empty() && !is_pascal_case(&sup.name.text) {
+                self.error(
+                    "T020",
+                    "supervisor names must use PascalCase",
+                    sup.name.span,
+                );
+            }
+            let before = self.symbols.len();
+            self.bind(
+                &sup.name,
+                SymbolKind::Actor,
+                Type::ActorPid(sup.name.text.clone()),
+                file_span,
+                &mut actor_names,
+            );
+            if self.symbols.len() != before {
+                self.actor_symbols.insert(sup.name.text.clone(), before);
+            }
+        }
+        for (service_index, service) in program.services.iter().enumerate() {
+            self.set_service_source(service_index);
+            if !service.name.text.is_empty() && !is_pascal_case(&service.name.text) {
+                self.error(
+                    "T020",
+                    "service names must use PascalCase",
+                    service.name.span,
+                );
+            }
+            let before = self.symbols.len();
+            self.bind(
+                &service.name,
+                SymbolKind::Service,
+                Type::ServicePid(service.name.text.clone()),
+                file_span,
+                &mut actor_names,
+            );
+            if self.symbols.len() != before {
+                self.service_symbols
+                    .insert(service.name.text.clone(), before);
+            }
+        }
+    }
+
+    pub(crate) fn resolve_pid_type(&mut self, actor_name: &wings_syntax::ast::Name) -> Type {
+        if actor_name.text.is_empty() {
+            Type::Unknown
+        } else if let Some(&sym) = self
+            .actor_symbols
+            .get(&actor_name.text)
+            .filter(|_| self.type_name_visible(&actor_name.text))
+        {
+            self.references.push(Reference {
+                source: self.source_id(),
+                span: actor_name.span,
+                symbol: sym,
+            });
+            Type::ActorPid(actor_name.text.clone())
+        } else if let Some(&sym) = self
+            .service_symbols
+            .get(&actor_name.text)
+            .filter(|_| self.type_name_visible(&actor_name.text))
+        {
+            self.references.push(Reference {
+                source: self.source_id(),
+                span: actor_name.span,
+                symbol: sym,
+            });
+            Type::ServicePid(actor_name.text.clone())
+        } else {
+            let msg = if self.structs.contains_key(&actor_name.text)
+                || self.enums.contains_key(&actor_name.text)
+                || self.pending_type_aliases.contains_key(&actor_name.text)
+            {
+                format!(
+                    "pid<{}> requires an actor or service, not type '{}'",
+                    actor_name.text, actor_name.text
+                )
+            } else {
+                format!(
+                    "unknown actor '{}' (or service) in pid<{}>",
+                    actor_name.text, actor_name.text
+                )
+            };
+            self.error("T002", msg, actor_name.span);
+            Type::Unknown
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,24 +296,28 @@ mod tests {
     fn user_store_contract() -> ServiceContract {
         ServiceContract {
             name: "UserStore".into(),
+            span: Span::default(),
             messages: vec![
                 MessageSignature {
                     name: "put".into(),
                     kind: HandlerKind::Request,
                     parameters: vec![Type::String, Type::String],
                     reply: Some(Type::Bool),
+                    span: Span::default(),
                 },
                 MessageSignature {
                     name: "get".into(),
                     kind: HandlerKind::Request,
                     parameters: vec![Type::String],
                     reply: Some(Type::Optional(Box::new(Type::String))),
+                    span: Span::default(),
                 },
                 MessageSignature {
                     name: "notify".into(),
                     kind: HandlerKind::Message,
                     parameters: vec![Type::String],
                     reply: None,
+                    span: Span::default(),
                 },
             ],
         }
@@ -259,11 +386,13 @@ actor BadHandleService {
         let analysis = crate::analyze(src);
         let contract = ServiceContract {
             name: "Bad".into(),
+            span: Span::default(),
             messages: vec![MessageSignature {
                 name: "leak".into(),
                 kind: HandlerKind::Message,
                 parameters: vec![Type::RequestId],
                 reply: None,
+                span: Span::default(),
             }],
         };
         let violations = check_actor_contract(&analysis, "BadHandleService", &contract);

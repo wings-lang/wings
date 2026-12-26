@@ -55,6 +55,7 @@ fn encode_type(ty: &Type, tables: &ActorTables, context: &str) -> Result<Value, 
         Type::Enum(name) => Ok(json!({"kind": "enum", "name": name, "nullable": false})),
         Type::Pid
         | Type::ActorPid(_)
+        | Type::ServicePid(_)
         | Type::RequestId
         | Type::Timer
         | Type::Monitor

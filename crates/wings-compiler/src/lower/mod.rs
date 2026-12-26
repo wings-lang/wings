@@ -42,6 +42,8 @@ mod signatures;
 pub use reachability::lower_app;
 pub(crate) use reachability::{retained, retention};
 mod schema;
+mod service_dispatch;
+mod services;
 mod sort;
 mod stmt;
 mod supervisor;
@@ -69,7 +71,15 @@ pub fn lower(analysis: &Analysis) -> Result<Program, String> {
     {
         return Err("single-actor build requires exactly one actor per source file".into());
     }
-    lower_actor(analysis, 0, &[])
+    let live: BTreeSet<String> = analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .map(|a| a.name.text.clone())
+        .collect();
+    let service_plan = services::ServicePlan::build(analysis, &live)?;
+    lower_actor(analysis, 0, &[], &service_plan)
 }
 
 fn positional_parameter_name(name: &str, index: usize) -> String {
@@ -84,6 +94,7 @@ fn lower_actor(
     analysis: &Analysis,
     actor_idx: usize,
     external_actors: &[ExternalActor],
+    service_plan: &services::ServicePlan,
 ) -> Result<Program, String> {
     let actor = &analysis.parsed.program.actors[actor_idx];
     let sources = &analysis.sources;
@@ -412,6 +423,9 @@ fn lower_actor(
             reject_host: tables.reject_host.as_deref(),
             external_actors,
             target_actors: Some(&analysis.target_actors),
+            target_services: Some(&analysis.target_services),
+            service_injections: Some(&analysis.service_injections),
+            service_plan: Some(service_plan),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),
             map_types: Some(&analysis.map_types),

@@ -104,6 +104,13 @@ impl Checker {
                                 ty_expr.span,
                             );
                         }
+                        if ty.contains_service_pid() {
+                            self.error(
+                                "T019",
+                                "service pids cannot be stored in enum variants",
+                                ty_expr.span,
+                            );
+                        }
                         if let Some((_, c)) = variant_type_counts.iter_mut().find(|(t, _)| *t == ty)
                         {
                             *c += 1;
@@ -147,6 +154,13 @@ impl Checker {
                             self.error(
                                 "T019",
                                 "function values cannot be stored in enum variants",
+                                field.ty.span,
+                            );
+                        }
+                        if ty.contains_service_pid() {
+                            self.error(
+                                "T019",
+                                "service pids cannot be stored in enum variants",
                                 field.ty.span,
                             );
                         }

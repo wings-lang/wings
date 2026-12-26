@@ -40,6 +40,7 @@ mod pattern_bytes;
 mod pattern_compound;
 mod pattern_key;
 pub mod project;
+mod service_check;
 pub mod service_contract;
 mod source_map;
 mod stmt;
@@ -160,11 +161,17 @@ fn analyze_parsed_with_context(
         symbols: Vec::new(),
         references: Vec::new(),
         actor_symbols: HashMap::new(),
+        service_symbols: HashMap::new(),
+        service_contracts: std::collections::BTreeMap::new(),
+        service_messages: HashMap::new(),
+        actor_implements: std::collections::BTreeMap::new(),
         actor_init_params: HashMap::new(),
         actor_handlers: HashMap::new(),
         actor_structs: HashMap::new(),
         actor_enums: HashMap::new(),
         target_actors: HashMap::new(),
+        target_services: HashMap::new(),
+        service_injections: HashMap::new(),
         actor_targets: Default::default(),
         optional_expr_types: HashMap::new(),
         builtin_calls: HashMap::new(),
@@ -203,51 +210,12 @@ fn analyze_parsed_with_context(
         source_map,
         current_source,
     };
-    let mut actor_names = HashMap::new();
-    for (actor_index, actor) in parsed.program.actors.iter().enumerate() {
-        checker.set_actor_source(actor_index);
-        if !actor.name.text.is_empty() && !is_pascal_case(&actor.name.text) {
-            checker.error("T020", "actor names must use PascalCase", actor.name.span);
-        }
-        let before = checker.symbols.len();
-        checker.bind(
-            &actor.name,
-            SymbolKind::Actor,
-            Type::ActorPid(actor.name.text.clone()),
-            file_span,
-            &mut actor_names,
-        );
-        if checker.symbols.len() != before {
-            checker
-                .actor_symbols
-                .insert(actor.name.text.clone(), before);
-        }
-    }
-    for (sup_index, sup) in parsed.program.supervisors.iter().enumerate() {
-        checker.set_supervisor_source(sup_index);
-        if !sup.name.text.is_empty() && !is_pascal_case(&sup.name.text) {
-            checker.error(
-                "T020",
-                "supervisor names must use PascalCase",
-                sup.name.span,
-            );
-        }
-        let before = checker.symbols.len();
-        checker.bind(
-            &sup.name,
-            SymbolKind::Actor,
-            Type::ActorPid(sup.name.text.clone()),
-            file_span,
-            &mut actor_names,
-        );
-        if checker.symbols.len() != before {
-            checker.actor_symbols.insert(sup.name.text.clone(), before);
-        }
-    }
+    checker.register_actor_and_service_symbols(&parsed.program, file_span);
 
     checker.register_type_alias_decls(&parsed.program, file_span);
     let top_order = checker.register_top_level_types(&parsed.program, file_span);
     checker.resolve_all_type_aliases(&parsed.program);
+    checker.register_service_decls(&parsed.program, file_span);
     checker.register_consts(&parsed.program, file_span);
     let global_structs = checker.structs.clone();
     let global_enums = checker.enums.clone();
@@ -283,6 +251,7 @@ fn analyze_parsed_with_context(
             checker.register_actor_types(&parsed.program, actor, &global_structs, &global_enums);
 
         let init_params = checker.check_actor_init_params(actor);
+        checker.register_actor_implements(actor);
 
         let mut handler_names = HashMap::new();
         let mut handler_types = Vec::new();
@@ -404,6 +373,7 @@ fn analyze_parsed_with_context(
             handlers,
             ..ActorTables::default()
         });
+        checker.check_actor_service_impls(actor, &actor_tables[actor_index]);
         if actor_index >= local_actor_count {
             checker.diagnostics.truncate(diag_checkpoint);
         }
@@ -514,6 +484,10 @@ fn analyze_parsed_with_context(
         supervisor_schemas,
         functions: top_functions,
         target_actors: checker.target_actors,
+        target_services: checker.target_services,
+        service_injections: checker.service_injections,
+        services: checker.service_contracts,
+        actor_implements: checker.actor_implements,
         optional_expr_types: checker.optional_expr_types,
         builtin_calls: checker.builtin_calls,
         list_elem_types: checker.list_elem_types,
@@ -544,11 +518,17 @@ struct Checker {
     symbols: Vec<Symbol>,
     references: Vec<Reference>,
     actor_symbols: HashMap<String, usize>,
+    service_symbols: HashMap<String, usize>,
+    service_contracts: std::collections::BTreeMap<String, service_contract::ServiceContract>,
+    service_messages: HashMap<String, HashMap<String, usize>>,
+    actor_implements: std::collections::BTreeMap<String, Vec<String>>,
     actor_init_params: HashMap<String, Vec<(String, Type)>>,
     actor_handlers: HashMap<String, HashMap<String, usize>>,
     actor_structs: HashMap<String, StructMap>,
     actor_enums: HashMap<String, EnumMap>,
     target_actors: HashMap<(SourceId, Span), String>,
+    target_services: HashMap<(SourceId, Span), String>,
+    service_injections: HashMap<(SourceId, Span), (String, String)>,
     actor_targets: std::collections::BTreeSet<String>,
     optional_expr_types: HashMap<(SourceId, Span), Type>,
     builtin_calls: HashMap<(SourceId, Span), &'static stdlib::Builtin>,

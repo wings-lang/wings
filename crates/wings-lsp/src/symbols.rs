@@ -15,6 +15,7 @@ pub(super) fn document_symbols(document: &Document) -> Value {
             matches!(
                 symbol.kind,
                 SymbolKind::Actor
+                    | SymbolKind::Service
                     | SymbolKind::Struct
                     | SymbolKind::Enum
                     | SymbolKind::TypeAlias
@@ -27,6 +28,7 @@ pub(super) fn document_symbols(document: &Document) -> Value {
         .map(|symbol| {
             let lsp_kind = match symbol.kind {
                 SymbolKind::Actor => 5,        // Class
+                SymbolKind::Service => 11,     // Interface
                 SymbolKind::Struct => 23,      // Struct
                 SymbolKind::Enum => 10,        // Enum
                 SymbolKind::EnumVariant => 22, // EnumMember

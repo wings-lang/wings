@@ -44,6 +44,7 @@ pub(super) fn edits(
     if matches!(
         symbol.kind,
         SymbolKind::Actor
+            | SymbolKind::Service
             | SymbolKind::Struct
             | SymbolKind::Enum
             | SymbolKind::EnumVariant

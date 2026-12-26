@@ -73,6 +73,23 @@ pub(super) fn ensure_list_schema(
     Ok(ValueType::TypedListRef(idx))
 }
 
+pub(super) fn ensure_service_pid_record(
+    records: &mut Vec<wings_abi::RecordSchema>,
+) -> Result<u16, String> {
+    if let Some(pos) = records.iter().position(|r| r.name == "$ServicePid") {
+        return Ok(pos as u16);
+    }
+    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
+    records.push(wings_abi::RecordSchema {
+        name: "$ServicePid".into(),
+        fields: vec![
+            ("$pid".to_owned(), ValueType::Pid),
+            ("$tag".to_owned(), ValueType::Int),
+        ],
+    });
+    Ok(schema)
+}
+
 pub(super) fn ensure_exit_reason_record(
     records: &mut Vec<wings_abi::RecordSchema>,
 ) -> Result<u16, String> {
@@ -360,6 +377,7 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::String | Type::Opaque(_, wings_sema::OpaqueRepr::String) => Ok(ValueType::StringRef),
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
+        Type::ServicePid(_) => Ok(ValueType::RecordRef(ensure_service_pid_record(records)?)),
         Type::RequestId | Type::Timer | Type::Monitor | Type::ReplyTo(_) => {
             Ok(ValueType::RequestId)
         }
