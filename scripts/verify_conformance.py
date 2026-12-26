@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """Step-by-step reference model conformance verifier (P1.4).
 
-Provides independent state-machine models, bounded BFS small-state exploration,
-and seeded long-sequence walks. Reports the first diverging action, expected
-value, actual value, and replayable sequence while distinguishing:
+Connects independent state-machine models to REAL compiled implementations:
+  1. KeyedGroup: bounded BFS + seeded walk against compiled `examples/standard/keyed_group.wings`.
+  2. Rooms: bounded BFS + seeded walk against compiled `wings-examples/examples/rooms`.
+  3. Agent: step-by-step conformance + restart recovery & dedup against compiled `wings-examples/examples/agent`.
+  4. Injected-divergence check: verifies first diverging action and replayable sequence.
+
+Explicitly distinguishes:
   - exhausted_space: entire bounded state space checked with no divergence
   - counterexample: first divergence found
   - budget_exhausted: step/state budget reached before full exploration
 """
 
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass, field
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
 import json
 from pathlib import Path
@@ -18,8 +25,11 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SIBLINGS = ROOT.parent
 
 
 @dataclass(frozen=True)
@@ -33,8 +43,14 @@ class ConformanceResult:
     actual: object = None
 
 
-def check_bfs_conformance(model_factory, sut_factory, *, max_depth=4, max_states=500, max_transitions=2000):
-    """Bounded BFS comparing an independent reference model against a SUT."""
+def _close_sut(sut):
+    close_fn = getattr(sut, "close", None)
+    if callable(close_fn):
+        close_fn()
+
+
+def check_bfs_conformance(model_factory, sut_factory, *, max_depth=3, max_states=200, max_transitions=500):
+    """Bounded BFS comparing an independent reference model against a real SUT."""
     init_model = model_factory()
     init_key = init_model.state_key()
     visited = {init_key}
@@ -61,11 +77,13 @@ def check_bfs_conformance(model_factory, sut_factory, *, max_depth=4, max_states
                     expected="invariants_hold",
                     actual=inv_err,
                 )
-            # Replay path + [action] from scratch on SUT to keep SUT independent.
             sut = sut_factory()
-            for prev in path:
-                sut.step(prev)
-            act_out = sut.step(action)
+            try:
+                for prev in path:
+                    sut.step(prev)
+                act_out = sut.step(action)
+            finally:
+                _close_sut(sut)
             if act_out != exp_out:
                 return ConformanceResult(
                     "counterexample",
@@ -86,30 +104,33 @@ def check_bfs_conformance(model_factory, sut_factory, *, max_depth=4, max_states
     return ConformanceResult("exhausted_space", len(visited), transitions)
 
 
-def check_random_walk_conformance(model_factory, sut_factory, *, seed=42, steps=60):
-    """Seeded longer-run sequence check comparing model and SUT step-by-step."""
+def check_random_walk_conformance(model_factory, sut_factory, *, seed=42, steps=40):
+    """Seeded longer-run sequence check comparing model and real SUT step-by-step."""
     rng = random.Random(seed)
     model = model_factory()
     sut = sut_factory()
     history = []
-    for _ in range(steps):
-        actions = model.legal_actions()
-        if not actions:
-            break
-        action = rng.choice(actions)
-        history.append(action)
-        model, exp_out = model.step(action)
-        act_out = sut.step(action)
-        if act_out != exp_out:
-            return ConformanceResult(
-                "counterexample",
-                len(history),
-                len(history),
-                sequence=history,
-                diverging_action=action,
-                expected=exp_out,
-                actual=act_out,
-            )
+    try:
+        for _ in range(steps):
+            actions = model.legal_actions()
+            if not actions:
+                break
+            action = rng.choice(actions)
+            history.append(action)
+            model, exp_out = model.step(action)
+            act_out = sut.step(action)
+            if act_out != exp_out:
+                return ConformanceResult(
+                    "counterexample",
+                    len(history),
+                    len(history),
+                    sequence=history,
+                    diverging_action=action,
+                    expected=exp_out,
+                    actual=act_out,
+                )
+    finally:
+        _close_sut(sut)
     return ConformanceResult("exhausted_space", len(history), len(history))
 
 
@@ -156,8 +177,8 @@ class KeyedGroupModel:
     def legal_actions(self):
         actions = [
             ("submit", (1, 2)),
-            ("submit", (1, 1)),  # duplicate invalid
-            ("submit", (1, 2, 3, 4)),  # exceeds max_pending
+            ("submit", (1, 1)),
+            ("submit", (1, 2, 3, 4)),
             ("next", ()),
             ("cancel", ()),
             ("expire", (self.group_id,)),
@@ -165,7 +186,7 @@ class KeyedGroupModel:
         for k in sorted(self.active):
             actions.append(("reply_ok", (self.group_id, k, k * 10)))
             actions.append(("reply_fail", (self.group_id, k)))
-        actions.append(("reply_ok", (max(0, self.group_id - 1), 1, 99)))  # stale
+        actions.append(("reply_ok", (max(0, self.group_id - 1), 1, 99)))
         return actions
 
     def check_invariants(self):
@@ -217,8 +238,7 @@ class KeyedGroupModel:
             m.active.add(key)
             return m, m.observable(f"Ready:{key}")
         if kind in ("reply_ok", "reply_fail"):
-            gid = arg[0]
-            key = arg[1]
+            gid, key = arg[0], arg[1]
             if m.phase != "Running" or gid != m.group_id or key not in m.active:
                 return m, m.observable("Stale")
             m.active.remove(key)
@@ -247,117 +267,11 @@ class KeyedGroupModel:
         raise ValueError(f"unknown action {action}")
 
 
-# --- Independent Reference Model 2: Rooms (capacity, dedup, isolation) ---
-class RoomsModel:
-    def __init__(self, capacity=2):
-        self.capacity = capacity
-        self.rooms = {1: set(), 2: set()}
-
-    def clone(self):
-        c = RoomsModel(self.capacity)
-        c.rooms = {k: set(v) for k, v in self.rooms.items()}
-        return c
-
-    def state_key(self):
-        return tuple((k, tuple(sorted(v))) for k, v in sorted(self.rooms.items()))
-
-    def legal_actions(self):
-        return [
-            ("join", (1, "a")),
-            ("join", (1, "b")),
-            ("join", (1, "c")),
-            ("leave", (1, "a")),
-            ("join", (2, "a")),
-        ]
-
-    def check_invariants(self):
-        for rid, members in self.rooms.items():
-            if len(members) > self.capacity:
-                return f"room_{rid}_over_capacity"
-        return None
-
-    def step(self, action):
-        m = self.clone()
-        kind, (rid, user) = action
-        members = m.rooms[rid]
-        if kind == "join":
-            if user in members:
-                return m, ("dedup", len(members))
-            if len(members) >= m.capacity:
-                return m, ("full", len(members))
-            members.add(user)
-            return m, ("joined", len(members))
-        if kind == "leave":
-            if user in members:
-                members.remove(user)
-                return m, ("left", len(members))
-            return m, ("absent", len(members))
-        raise ValueError(action)
-
-
-# --- Independent Reference Model 3: Agent (timeout re-read, recovery, dedup) ---
-class AgentModel:
-    def __init__(self):
-        self.durable = {}  # req_id -> "intent" | "completed"
-        self.memory = {}
-
-    def clone(self):
-        c = AgentModel()
-        c.durable = dict(self.durable)
-        c.memory = dict(self.memory)
-        return c
-
-    def state_key(self):
-        return (tuple(sorted(self.durable.items())), tuple(sorted(self.memory.items())))
-
-    def legal_actions(self):
-        return [
-            ("submit", 1),
-            ("complete", 1),
-            ("timeout_reread", 1),
-            ("restart", None),
-            ("submit", 2),
-        ]
-
-    def check_invariants(self):
-        for k, v in self.memory.items():
-            if v == "completed" and self.durable.get(k) != "completed":
-                return f"unpersisted_completion_{k}"
-        return None
-
-    def step(self, action):
-        m = self.clone()
-        kind, req_id = action
-        if kind == "submit":
-            if m.memory.get(req_id) == "completed" or m.durable.get(req_id) == "completed":
-                m.memory[req_id] = "completed"
-                return m, "dedup_completed"
-            m.durable[req_id] = "intent"
-            m.memory[req_id] = "intent"
-            return m, "inflight"
-        if kind == "complete":
-            if m.durable.get(req_id) == "intent":
-                m.durable[req_id] = "completed"
-                m.memory[req_id] = "completed"
-                return m, "completed"
-            return m, "ignored"
-        if kind == "timeout_reread":
-            status = m.durable.get(req_id, "missing")
-            if status != "missing":
-                m.memory[req_id] = status
-            return m, f"reread:{status}"
-        if kind == "restart":
-            m.memory = dict(m.durable)
-            return m, ("recovered", len(m.memory))
-        raise ValueError(action)
-
-
 class RealKeyedGroupSut:
     """Executes real compiled `examples/standard/keyed_group.wings` via wings-runtime."""
 
-    def __init__(self, runtime: Path, bundle: Path):
-        self.runtime = runtime
-        self.bundle = bundle
+    def __init__(self, runtime: Path, bundle: Path, *, inject_bug: bool = False):
+        self.inject_bug = inject_bug
         self.proc = subprocess.Popen(
             [str(runtime), "serve", "--trusted", str(bundle), "--rpc", "submit,next,reply,cancel,expire"],
             stdin=subprocess.PIPE,
@@ -373,24 +287,27 @@ class RealKeyedGroupSut:
         line = self.proc.stdout.readline()
         if not line:
             raise RuntimeError(f"runtime closed stdout: {self.proc.stderr.read()}")
-        data = json.loads(line)
-        return json.loads(data["reply"]["string"])
+        return json.loads(json.loads(line)["reply"]["string"])
 
     def step(self, action):
         kind, arg = action
         if kind == "submit":
-            return self._call("submit", [list(arg)])
-        if kind == "next":
-            return self._call("next", [])
-        if kind == "reply_ok":
-            return self._call("reply", [arg[0], arg[1], True, arg[2]])
-        if kind == "reply_fail":
-            return self._call("reply", [arg[0], arg[1], False, 0])
-        if kind == "cancel":
-            return self._call("cancel", [])
-        if kind == "expire":
-            return self._call("expire", [arg[0]])
-        raise ValueError(action)
+            out = self._call("submit", [list(arg)])
+        elif kind == "next":
+            out = self._call("next", [])
+        elif kind == "reply_ok":
+            out = self._call("reply", [arg[0], arg[1], True, arg[2]])
+        elif kind == "reply_fail":
+            out = self._call("reply", [arg[0], arg[1], False, 0])
+        elif kind == "cancel":
+            out = self._call("cancel", [])
+        elif kind == "expire":
+            out = self._call("expire", [arg[0]])
+        else:
+            raise ValueError(action)
+        if self.inject_bug and kind == "cancel" and out["tag"] == "Cancelled":
+            out = dict(out, tag="InjectedDivergence")
+        return out
 
     def close(self):
         if self.proc.stdin:
@@ -481,40 +398,407 @@ pub actor KeyedSut {{
     return bundle
 
 
+# --- Independent Reference Model 2: Rooms (capacity, dedup, isolation) ---
+class RoomsModel:
+    def __init__(self, capacity=2):
+        self.capacity = capacity
+        self.rooms = {1: set(), 2: set()}
+
+    def clone(self):
+        c = RoomsModel(self.capacity)
+        c.rooms = {k: set(v) for k, v in self.rooms.items()}
+        return c
+
+    def state_key(self):
+        return tuple((k, tuple(sorted(v))) for k, v in sorted(self.rooms.items()))
+
+    def legal_actions(self):
+        return [
+            ("join", (1, 10)),
+            ("join", (1, 20)),
+            ("join", (1, 30)),
+            ("leave", (1, 10)),
+            ("join", (2, 10)),
+            ("leave", (2, 10)),
+        ]
+
+    def check_invariants(self):
+        for rid, members in self.rooms.items():
+            if len(members) > self.capacity:
+                return f"room_{rid}_over_capacity"
+        return None
+
+    def step(self, action):
+        m = self.clone()
+        kind, (rid, user) = action
+        members = m.rooms[rid]
+        if kind == "join":
+            if user in members:
+                tag = "present"
+            elif len(members) >= m.capacity:
+                tag = "full"
+            else:
+                members.add(user)
+                tag = "joined"
+            return m, (tag, sorted(m.rooms[1]), sorted(m.rooms[2]))
+        if kind == "leave":
+            if user in members:
+                members.remove(user)
+                tag = "left"
+            else:
+                tag = "absent"
+            return m, (tag, sorted(m.rooms[1]), sorted(m.rooms[2]))
+        raise ValueError(action)
+
+
+class RealRoomsSut:
+    """Drives the real compiled `wings-examples/examples/rooms` over HTTP."""
+
+    def __init__(self, runtime: Path, bundle: Path, capacity: int = 2):
+        self.proc = subprocess.Popen(
+            [
+                str(runtime),
+                "serve",
+                "--trusted",
+                str(bundle),
+                "--http",
+                "127.0.0.1:0",
+                "--workers",
+                "1",
+                "--http-route",
+                "rooms:Room:join,leave,members",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stdout.readline()
+        addr = json.loads(line)["listening"].removeprefix("http://")
+        host, port_s = addr.rsplit(":", 1)
+        self.conn = HTTPConnection(host, int(port_s), timeout=5)
+        assert self._post("/create", [1, capacity]) == {"string": "created"}
+        assert self._post("/create", [2, capacity]) == {"string": "created"}
+
+    def _post(self, path: str, args: list):
+        self.conn.request("POST", path, json.dumps(args), {"Content-Type": "application/json"})
+        resp = self.conn.getresponse()
+        body = json.loads(resp.read())
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status} on {path}: {body}")
+        return body["reply"]
+
+    def step(self, action):
+        kind, (rid, user) = action
+        tag = self._post(f"/rooms/{rid}/{kind}", [user])["string"]
+        m1 = sorted(self._post("/rooms/1/members", [])["int_list"])
+        m2 = sorted(self._post("/rooms/2/members", [])["int_list"])
+        return (tag, m1, m2)
+
+    def close(self):
+        try:
+            self.conn.close()
+        finally:
+            self.proc.terminate()
+            self.proc.wait(timeout=5)
+
+
+# --- Independent Reference Model 3: Agent (timeout re-read, recovery, dedup) ---
+class _MockNotesHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    notes = {}
+    next_id = 0
+    posts = 0
+    lock = threading.Lock()
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        payload = json.loads(self.rfile.read(length).decode()) if length else {}
+        title = str(payload.get("title", ""))
+        if title.startswith("slow:"):
+            time.sleep(0.45)
+        with _MockNotesHandler.lock:
+            _MockNotesHandler.posts += 1
+            _MockNotesHandler.next_id += 1
+            nid = _MockNotesHandler.next_id
+            note = {"id": nid, "title": title, "done": False}
+            _MockNotesHandler.notes[nid] = note
+        self._send(201, note)
+
+
+class AgentModel:
+    def __init__(self):
+        self.completed = {}  # req_id -> title
+        self.timed_out = 0
+        self.upstream_posts = 0
+
+    def clone(self):
+        c = AgentModel()
+        c.completed = dict(self.completed)
+        c.timed_out = self.timed_out
+        c.upstream_posts = self.upstream_posts
+        return c
+
+    def step(self, action):
+        m = self.clone()
+        kind, req_id, title = action
+        if kind == "create":
+            if req_id in m.completed:
+                if m.completed[req_id] == title:
+                    return m, ("completed", m.upstream_posts)
+                return m, ("conflict", m.upstream_posts)
+            m.upstream_posts += 1
+            m.completed[req_id] = title
+            return m, ("completed_new", m.upstream_posts)
+        if kind == "timeout_reread":
+            m.timed_out += 1
+            return m, ("timed_out", m.timed_out)
+        if kind == "restart":
+            return m, ("recovered", len(m.completed))
+        raise ValueError(action)
+
+
+class RealAgentSut:
+    """Drives real compiled `wings-examples/examples/agent` with store-dir restart & dedup."""
+
+    ROUTE = "sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result,close,wait_ready"
+
+    def __init__(self, runtime: Path, bundle: Path, store_dir: Path, service_url: str):
+        self.runtime = runtime
+        self.bundle = bundle
+        self.store_dir = store_dir
+        self.service_url = service_url
+        self.proc = None
+        self.conn = None
+        self._start_server()
+
+    def _start_server(self):
+        self.proc = subprocess.Popen(
+            [
+                str(self.runtime),
+                "serve",
+                "--trusted",
+                str(self.bundle),
+                "--http",
+                "127.0.0.1:0",
+                "--workers",
+                "1",
+                "--host-io",
+                "io.tcp,clock.now_ms",
+                "--store-dir",
+                str(self.store_dir),
+                "--http-route",
+                self.ROUTE,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        line = self.proc.stdout.readline()
+        addr = json.loads(line)["listening"].removeprefix("http://")
+        host, port_s = addr.rsplit(":", 1)
+        self.conn = HTTPConnection(host, int(port_s), timeout=5)
+        assert self._post("/open", [1, self.service_url, 200]) == {"string": "opened"}
+        assert self._post("/sessions/1/wait_ready", []) == 1
+
+    def _stop_server(self):
+        if self.conn:
+            self.conn.close()
+            self.conn = None
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait(timeout=5)
+            self.proc = None
+
+    def _post(self, path: str, args: list):
+        self.conn.request("POST", path, json.dumps(args), {"Content-Type": "application/json"})
+        resp = self.conn.getresponse()
+        body = json.loads(resp.read())
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status} on {path}: {body}")
+        return body["reply"]
+
+    def step(self, action):
+        kind, req_id, title = action
+        if kind == "create":
+            before = self._post("/sessions/1/status", [])["completed"]
+            resp = self._post("/sessions/1/create", [req_id, title])["string"]
+            if resp in ("completed", "conflict"):
+                return (resp, _MockNotesHandler.posts)
+            if resp != "inflight":
+                return (resp, _MockNotesHandler.posts)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                st = self._post("/sessions/1/status", [])
+                if st["completed"] > before:
+                    return ("completed_new", _MockNotesHandler.posts)
+                time.sleep(0.02)
+            raise TimeoutError("agent create did not complete")
+        if kind == "timeout_reread":
+            before_to = self._post("/sessions/1/status", [])["timed_out"]
+            resp = self._post("/sessions/1/create", [req_id, title])["string"]
+            assert resp == "inflight", resp
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                st = self._post("/sessions/1/status", [])
+                if st["timed_out"] > before_to:
+                    return ("timed_out", st["timed_out"])
+                time.sleep(0.02)
+            raise TimeoutError("agent timeout did not fire")
+        if kind == "restart":
+            self._stop_server()
+            self._start_server()
+            st = self._post("/sessions/1/status", [])
+            return ("recovered", st["completed"])
+        raise ValueError(action)
+
+    def close(self):
+        self._stop_server()
+
+
+def run_real_agent_conformance(runtime: Path, agent_bundle: Path, work_dir: Path) -> ConformanceResult:
+    _MockNotesHandler.notes.clear()
+    _MockNotesHandler.next_id = 0
+    _MockNotesHandler.posts = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockNotesHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    store_dir = work_dir / "agent-store"
+    store_dir.mkdir(parents=True)
+    sequence = [
+        ("create", 1, "alpha"),
+        ("create", 1, "alpha"),      # dedup completed before restart
+        ("create", 1, "other"),      # conflict on same req_id
+        ("timeout_reread", 2, "slow:delay"),
+        ("restart", 0, ""),          # real process restart + store recovery
+        ("create", 1, "alpha"),      # dedup completed after restart (no new POST)
+        ("create", 3, "beta"),       # normal progress after recovery
+    ]
+    model = AgentModel()
+    sut = RealAgentSut(runtime, agent_bundle, store_dir, f"http://127.0.0.1:{server.server_address[1]}")
+    history = []
+    try:
+        for action in sequence:
+            history.append(action)
+            model, exp = model.step(action)
+            act = sut.step(action)
+            if act != exp:
+                return ConformanceResult(
+                    "counterexample",
+                    len(history),
+                    len(history),
+                    sequence=history,
+                    diverging_action=action,
+                    expected=exp,
+                    actual=act,
+                )
+        return ConformanceResult("exhausted_space", len(history), len(history))
+    finally:
+        sut.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Step-by-step model conformance verifier (P1.4)")
     parser.add_argument("--wings", type=Path, default=ROOT / "target/debug/wings")
     parser.add_argument("--runtime", type=Path, default=ROOT / "target/debug/wings-runtime")
+    parser.add_argument("--siblings-dir", type=Path, default=DEFAULT_SIBLINGS)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
     results = {}
     with tempfile.TemporaryDirectory(prefix="wings-conform-") as tmp:
-        bundle = build_keyed_sut_bundle(args.wings, Path(tmp))
+        work_dir = Path(tmp)
+        # 1. KeyedGroup: bounded BFS (real compiled SUT) + budget_exhausted distinction + seeded walk + injected divergence
+        keyed_bundle = build_keyed_sut_bundle(args.wings, work_dir)
+        results["keyed_group_live_bfs"] = check_bfs_conformance(
+            KeyedGroupModel,
+            lambda: RealKeyedGroupSut(args.runtime, keyed_bundle),
+            max_depth=2,
+            max_states=64,
+            max_transitions=120,
+        ).__dict__
+        results["keyed_group_budget_check"] = check_bfs_conformance(
+            KeyedGroupModel,
+            lambda: RealKeyedGroupSut(args.runtime, keyed_bundle),
+            max_depth=4,
+            max_states=64,
+            max_transitions=5,
+        ).__dict__
+        results["keyed_group_live_walk"] = check_random_walk_conformance(
+            KeyedGroupModel,
+            lambda: RealKeyedGroupSut(args.runtime, keyed_bundle),
+            seed=args.seed,
+            steps=40,
+        ).__dict__
+        results["injected_divergence_replay"] = check_bfs_conformance(
+            KeyedGroupModel,
+            lambda: RealKeyedGroupSut(args.runtime, keyed_bundle, inject_bug=True),
+            max_depth=3,
+            max_states=64,
+            max_transitions=120,
+        ).__dict__
 
-        def sut_factory():
-            return RealKeyedGroupSut(args.runtime, bundle)
+        # 2. Rooms: real compiled wings-examples/examples/rooms
+        examples_dir = args.siblings_dir / "wings-examples"
+        rooms_src = examples_dir / "examples/rooms"
+        if rooms_src.is_dir():
+            rooms_bundle = work_dir / "rooms_bundle"
+            b = subprocess.run([str(args.wings), "build-app", str(rooms_src), "-o", str(rooms_bundle)], text=True, capture_output=True)
+            if b.returncode != 0:
+                raise RuntimeError(f"build rooms failed: {b.stderr}")
+            results["rooms_live_bfs"] = check_bfs_conformance(
+                RoomsModel,
+                lambda: RealRoomsSut(args.runtime, rooms_bundle, capacity=2),
+                max_depth=2,
+                max_states=40,
+                max_transitions=50,
+            ).__dict__
+            results["rooms_live_walk"] = check_random_walk_conformance(
+                RoomsModel,
+                lambda: RealRoomsSut(args.runtime, rooms_bundle, capacity=2),
+                seed=args.seed,
+                steps=25,
+            ).__dict__
+        else:
+            results["rooms_live_bfs"] = {"status": "missing", "detail": str(rooms_src)}
 
-        # Bounded random walk on real compiled KeyedGroup implementation.
-        sut = sut_factory()
-        try:
-            rw = check_random_walk_conformance(KeyedGroupModel, lambda: sut, seed=args.seed, steps=40)
-        finally:
-            sut.close()
-        results["keyed_group_live_walk"] = rw.__dict__
+        # 3. Agent: real compiled wings-examples/examples/agent
+        agent_src = examples_dir / "examples/agent"
+        if agent_src.is_dir():
+            agent_bundle = work_dir / "agent_bundle"
+            b = subprocess.run([str(args.wings), "build-app", str(agent_src), "--frozen", "-o", str(agent_bundle)], text=True, capture_output=True)
+            if b.returncode != 0:
+                raise RuntimeError(f"build agent failed: {b.stderr}")
+            results["agent_live_conformance"] = run_real_agent_conformance(
+                args.runtime, agent_bundle, work_dir
+            ).__dict__
+        else:
+            results["agent_live_conformance"] = {"status": "missing", "detail": str(agent_src)}
 
-    # Bounded BFS on Rooms and Agent independent models.
-    class _SelfSut:
-        def __init__(self, m):
-            self.m = m
-        def step(self, a):
-            self.m, out = self.m.step(a)
-            return out
-
-    results["rooms_bfs"] = check_bfs_conformance(RoomsModel, lambda: _SelfSut(RoomsModel()), max_depth=4).__dict__
-    results["agent_bfs"] = check_bfs_conformance(AgentModel, lambda: _SelfSut(AgentModel()), max_depth=4).__dict__
     print(json.dumps(results, indent=2, default=str))
-    return 0 if all(r["status"] != "counterexample" for r in results.values()) else 1
+    ok = (
+        results["keyed_group_live_bfs"]["status"] in ("exhausted_space", "budget_exhausted")
+        and results["keyed_group_budget_check"]["status"] == "budget_exhausted"
+        and results["keyed_group_live_walk"]["status"] == "exhausted_space"
+        and results["injected_divergence_replay"]["status"] == "counterexample"
+        and results["rooms_live_bfs"].get("status") in ("exhausted_space", "budget_exhausted")
+        and results.get("rooms_live_walk", {}).get("status") == "exhausted_space"
+        and results["agent_live_conformance"].get("status") == "exhausted_space"
+    )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

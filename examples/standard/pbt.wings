@@ -254,3 +254,115 @@ pub fn format_actions(actions: [GroupAction]) -> str {
   }
   f"{out}]"
 }
+
+pub struct WireAction {
+  kind: str,
+  arg: int,
+  ok: bool,
+}
+
+pub struct WireReplayInput {
+  shrunk_events: [WireAction]?,
+  host_results: [str]?,
+  invariant: str?,
+}
+
+pub struct WireReplayFailure {
+  invariant: str,
+  shrunk_events: [WireAction],
+  host_results: [str],
+}
+
+pub fn action_to_wire(action: GroupAction) -> WireAction {
+  match action {
+    GroupAction::Submit(n) => WireAction { kind: "Submit", arg: n, ok: true },
+    GroupAction::Dispatch => WireAction { kind: "Dispatch", arg: 0, ok: true },
+    GroupAction::ReplyOk(g) => WireAction { kind: "ReplyOk", arg: g, ok: true },
+    GroupAction::ReplyFail(g) => WireAction { kind: "ReplyFail", arg: g, ok: false },
+    GroupAction::Cancel => WireAction { kind: "Cancel", arg: 0, ok: true },
+    GroupAction::Expire(g) => WireAction { kind: "Expire", arg: g, ok: true },
+    GroupAction::StaleReply(g, ok) => WireAction { kind: "StaleReply", arg: g, ok: ok },
+  }
+}
+
+pub fn wire_to_action(wire: WireAction) -> GroupAction {
+  match wire.kind {
+    "Submit" => GroupAction::Submit(wire.arg),
+    "Dispatch" => GroupAction::Dispatch,
+    "ReplyOk" => GroupAction::ReplyOk(wire.arg),
+    "ReplyFail" => GroupAction::ReplyFail(wire.arg),
+    "Cancel" => GroupAction::Cancel,
+    "Expire" => GroupAction::Expire(wire.arg),
+    _ => GroupAction::StaleReply(wire.arg, wire.ok),
+  }
+}
+
+pub fn actions_to_wire(actions: [GroupAction]) -> [WireAction] {
+  var rev: [WireAction] = []
+  for a in actions {
+    rev = [action_to_wire(a), ..rev]
+  }
+  var out: [WireAction] = []
+  for w in rev {
+    out = [w, ..out]
+  }
+  out
+}
+
+pub fn wire_to_actions(wires: [WireAction]) -> [GroupAction] {
+  var rev: [GroupAction] = []
+  for w in wires {
+    rev = [wire_to_action(w), ..rev]
+  }
+  reverse_actions(rev)
+}
+
+pub fn decode_replay_actions(replay_json: str) -> [GroupAction]? {
+  if replay_json == "" {
+    return null
+  }
+  match json::decode::<WireReplayInput>(replay_json) {
+    Result::Ok(parsed) => {
+      let events = parsed.shrunk_events else { return null }
+      wire_to_actions(events)
+    }
+    Result::Err(_) => null,
+  }
+}
+
+pub fn decode_replay_host_results(replay_json: str) -> [str]? {
+  if replay_json == "" {
+    return null
+  }
+  match json::decode::<WireReplayInput>(replay_json) {
+    Result::Ok(parsed) => parsed.host_results,
+    Result::Err(_) => null,
+  }
+}
+
+pub fn format_replay_failure(invariant: str, shrunk: [GroupAction], host_results: [str]) -> str {
+  let payload = WireReplayFailure {
+    invariant: invariant,
+    shrunk_events: actions_to_wire(shrunk),
+    host_results: host_results,
+  }
+  let encoded = json::encode(payload).render()
+  f"{invariant} shrunk={format_actions(shrunk)} WINGS_REPLAY_JSON:{encoded}"
+}
+
+pub fn run_or_replay_group(seed: int, replay_json: str, steps: int, allow_stale_bug: bool, host_results: [str]) -> str {
+  if let saved = decode_replay_actions(replay_json) {
+    let err = run_group_sequence(saved, allow_stale_bug)
+    if err == "" {
+      return ""
+    }
+    return format_replay_failure(err, saved, host_results)
+  }
+  let actions = gen_request_group_actions(seed, steps)
+  let err = run_group_sequence(actions, allow_stale_bug)
+  if err == "" {
+    return ""
+  }
+  let shrunk = shrink_group_sequence(actions, err, allow_stale_bug, 128)
+  format_replay_failure(err, shrunk, host_results)
+}

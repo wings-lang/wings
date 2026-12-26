@@ -8,6 +8,7 @@ mod signature;
 pub(crate) use signature::order_specializations;
 mod target;
 mod testsuite;
+mod testsuite_rewrite;
 pub use testsuite::{TestCaseInfo, analyze_tests};
 mod visibility;
 

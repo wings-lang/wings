@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -20,18 +21,26 @@ class VerifyExternalPackagesTests(unittest.TestCase):
         parsed = ext.assert_json_reply('{"reply":true}\n', {"reply": True}, "demo")
         self.assertEqual(parsed, {"reply": True})
 
-    def test_patch_check_example_exposes_pub_handler_and_rpc_allowlist(self):
+    def test_verify_vendored_archives_detects_good_and_tampered_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp)
-            (app / "src").mkdir()
+            root = Path(tmp)
+            app = root / "examples" / "demo"
+            vendor = app / "vendor" / "sha256"
+            vendor.mkdir(parents=True)
+            payload = b"archive-bytes"
+            digest = hashlib.sha256(payload).hexdigest()
+            (vendor / f"{digest}.tar.gz").write_bytes(payload)
             (app / "wings.json").write_text(
-                json.dumps({"name": "demo", "kind": "app", "entry": "src/main.wings", "start": "Main"})
+                json.dumps({"name": "demo", "dependencies": {"dep": {"hash": f"sha256:{digest}"}}})
             )
-            (app / "src/main.wings").write_text("actor Main {\n  on check -> bool => true\n}\n")
-            ext.patch_check_example(app)
-            manifest = json.loads((app / "wings.json").read_text())
-            self.assertEqual(manifest["rpc"], ["check"])
-            self.assertIn("pub on check", (app / "src/main.wings").read_text())
+            ok = ext.verify_vendored_archives(root)
+            self.assertEqual(ok["status"], "ok")
+            self.assertEqual(ok["verified"], 1)
+
+            (vendor / f"{digest}.tar.gz").write_bytes(b"tampered")
+            bad = ext.verify_vendored_archives(root)
+            self.assertEqual(bad["status"], "archive_mismatch")
+            self.assertEqual(len(bad["errors"]), 1)
 
     def test_pinned_baseline_covers_all_nine_libs_and_examples(self):
         self.assertEqual(len(ext.PINNED_REPOS), 10)

@@ -1,5 +1,5 @@
 import "./standard/pbt" {
-  GroupAction, gen_request_group_actions, run_group_sequence, shrink_group_sequence, format_actions
+  GroupAction, run_group_sequence, run_or_replay_group, decode_replay_host_results
 }
 
 actor ScriptedWorker {
@@ -22,14 +22,18 @@ actor ScriptedWorker {
 }
 
 actor SeededScenario {
-  state done: ReplyTo<bool>? = null
+  state done: ReplyTo<str>? = null
   state seed_val = 0
-  state host_ok = false
+  state replay_val = ""
 
-  pub on run(seed: int) -> bool {
+  pub on run(seed: int, replay_input: str) -> str {
+    if let saved_hosts = decode_replay_host_results(replay_input) {
+      return run_or_replay_group(seed, replay_input, 32, false, saved_hosts)
+    }
     let handle = defer_reply()
     done = handle
     seed_val = seed
+    replay_val = replay_input
     let delay = (seed % 5) + 1
     let payload = bytes::fill(1, delay)
     let _ = hostcall_async("io.test", payload, 100ms, then: on_host)
@@ -37,25 +41,23 @@ actor SeededScenario {
   }
 
   on reply on_host(_id: req, result: Reply<bytes>) {
-    match result {
-      Reply::Ok(_) => { host_ok = true }
-      _ => { host_ok = false }
+    let host_outcome = match result {
+      Reply::Ok(_) => "ok",
+      _ => "err",
     }
     let handle = done else { return }
     done = null
-    if !host_ok {
-      let _ = handle.reply(false)
+    if host_outcome != "ok" {
+      let _ = handle.reply("host_double_failed")
       return
     }
-    let actions = gen_request_group_actions(seed_val, 32)
-    let err = run_group_sequence(actions, false)
-    let _ = handle.reply(err == "")
+    let err = run_or_replay_group(seed_val, replay_val, 32, false, [host_outcome])
+    let _ = handle.reply(err)
   }
 }
 
 test "request group property test respects invariants" {
-  let actions = gen_request_group_actions(test_seed(), 40)
-  let err = run_group_sequence(actions, false)
+  let err = run_or_replay_group(test_seed(), test_replay_input(), 40, false, [])
   assert_eq(err, "")
 }
 

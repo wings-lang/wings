@@ -1,10 +1,275 @@
 import "./standard/request_group" { group_limits, empty_handles, track_handle, release_handle, handle_count }
 import "./standard/coordination" {
-  CoordMode, SettledOutcome, CoordSubmit, CoordSlot, CoordEvent,
+  CoordMode, CoordGroup, SettledOutcome, CoordSubmit, CoordSlot, CoordEvent,
   new_coord_group, begin_coord, next_coord_slot, on_coord_reply, cancel_coord, expire_coord, settled_in_order
 }
 import "./standard/protocol_tools" {
   RetryPolicy, remaining_budget_ms, next_retry_delay_ms, format_sse_event, decode_ws_header
+}
+
+actor WorkActor {
+  state writes = 0
+  state next_job = 0
+  state pending: map<int, ReplyTo<int>> = #{}
+
+  pub on work(delay_ms: int, value: int, should_fail: bool) -> int {
+    writes += 1
+    next_job += 1
+    let jid = next_job
+    let handle = defer_reply()
+    pending = pending.set(jid, handle)
+    self.send_after(duration::from_ms(delay_ms), finish(jid, value, should_fail))
+    handle
+  }
+
+  on finish(jid: int, value: int, should_fail: bool) {
+    let handle = pending.get(jid) else { return }
+    pending = pending.remove(jid)
+    if should_fail {
+      let _ = handle.reply(-1)
+    } else {
+      let _ = handle.reply(value)
+    }
+  }
+
+  pub on write_count -> int => writes
+}
+
+actor CoordDriver {
+  state w0: pid<WorkActor>? = null
+  state w1: pid<WorkActor>? = null
+  state group: CoordGroup = new_coord_group(CoordMode::Race, group_limits(2, 4, 50ms))
+  state handles: map<int, req> = empty_handles()
+  state deadline_timer: timer? = null
+  state caller: ReplyTo<str>? = null
+  state replies_sent = 0
+  state stale_ignored = 0
+  state stage = 0
+  state run_done: ReplyTo<bool>? = null
+
+  on cleanup_and_reply(tag: str) {
+    for (_slot, h) in handles {
+      h.cancel()
+    }
+    handles = empty_handles()
+    if let t = deadline_timer {
+      t.cancel()
+      deadline_timer = null
+    }
+    if let c = caller {
+      caller = null
+      replies_sent += 1
+      let _ = c.reply(tag)
+    }
+  }
+
+  pub on start_group(mode_id: int, d0: int, v0: int, f0: bool, d1: int, v1: int, f1: bool, timeout_ms: int) -> str {
+    let mode = match mode_id {
+      0 => CoordMode::Race,
+      1 => CoordMode::Any,
+      _ => CoordMode::AllSettled,
+    }
+    if group.group_id == 0 {
+      group = new_coord_group(mode, group_limits(2, 4, duration::from_ms(timeout_ms)))
+    } else {
+      group = CoordGroup { mode: mode, limits: group_limits(2, 4, duration::from_ms(timeout_ms)), ..group }
+    }
+    let h = defer_reply()
+    match begin_coord(group, 2) {
+      CoordSubmit::Admitted(g1) => {
+        group = g1
+        replies_sent = 0
+        caller = h
+        deadline_timer = self.send_after(duration::from_ms(timeout_ms), group_timeout(group.group_id))
+        let a0 = w0 ?? spawn WorkActor()
+        let a1 = w1 ?? spawn WorkActor()
+        w0 = a0
+        w1 = a1
+        if let CoordSlot::Ready(g2, s0) = next_coord_slot(group) {
+          group = g2
+          let r0 = a0.ask(work(d0, v0, f0), timeout: 200ms, then: worker_reply(group.group_id, s0))
+          handles = track_handle(handles, s0, r0)
+        }
+        if let CoordSlot::Ready(g3, s1) = next_coord_slot(group) {
+          group = g3
+          let r1 = a1.ask(work(d1, v1, f1), timeout: 200ms, then: worker_reply(group.group_id, s1))
+          handles = track_handle(handles, s1, r1)
+        }
+      }
+      CoordSubmit::RejectedBusy => { let _ = h.reply("rejected_busy") }
+      CoordSubmit::RejectedFull => { let _ = h.reply("rejected_full") }
+      CoordSubmit::RejectedInvalid => { let _ = h.reply("rejected_invalid") }
+    }
+    h
+  }
+
+  on cancel_active {
+    match cancel_coord(group) {
+      CoordEvent::Cancelled(next) => {
+        group = next
+        for (_slot, h) in handles { h.cancel() }
+        handles = empty_handles()
+        if let t = deadline_timer { t.cancel(); deadline_timer = null }
+        if let c = caller { caller = null; replies_sent += 1; let _ = c.reply("cancelled") }
+      }
+      _ => {}
+    }
+  }
+
+  on group_timeout(gid: int) {
+    match expire_coord(group, gid) {
+      CoordEvent::Failed(next) => {
+        group = next
+        for (_slot, h) in handles { h.cancel() }
+        handles = empty_handles()
+        if let t = deadline_timer { t.cancel(); deadline_timer = null }
+        if let c = caller { caller = null; replies_sent += 1; let _ = c.reply("timeout") }
+      }
+      _ => {}
+    }
+  }
+
+  on reply worker_reply(_id: req, gid: int, slot: int, res: Reply<int>) {
+    handles = release_handle(handles, slot)
+    let ok = match res {
+      Reply::Ok(v) => v >= 0,
+      _ => false,
+    }
+    let val = match res {
+      Reply::Ok(v) => v,
+      _ => 0,
+    }
+    let ev = on_coord_reply(group, gid, slot, ok, val, "worker_err")
+    match ev {
+      CoordEvent::Pending(next) => { group = next }
+      CoordEvent::Completed(next) => {
+        group = next
+        for (_s, h) in handles { h.cancel() }
+        handles = empty_handles()
+        if let t = deadline_timer { t.cancel(); deadline_timer = null }
+        if let c = caller { caller = null; replies_sent += 1; let _ = c.reply(f"ok:{next.winner_value}") }
+      }
+      CoordEvent::Failed(next) => {
+        group = next
+        for (_s, h) in handles { h.cancel() }
+        handles = empty_handles()
+        if let t = deadline_timer { t.cancel(); deadline_timer = null }
+        if let c = caller { caller = null; replies_sent += 1; let _ = c.reply(f"err:{next.winner_error}") }
+      }
+      CoordEvent::Cancelled(next) => {
+        group = next
+        for (_s, h) in handles { h.cancel() }
+        handles = empty_handles()
+        if let t = deadline_timer { t.cancel(); deadline_timer = null }
+        if let c = caller { caller = null; replies_sent += 1; let _ = c.reply("cancelled") }
+      }
+      CoordEvent::Stale(_) => { stale_ignored += 1 }
+    }
+  }
+
+  pub on run -> bool {
+    let h = defer_reply()
+    run_done = h
+    stage = 0
+    // Stage 0: Race with simultaneous completion (both 5ms) + busy rejection while running.
+    let _ = self.ask(start_group(0, 5, 11, false, 5, 22, false, 50), timeout: 200ms, then: step_done)
+    let _ = self.ask(start_group(0, 1, 1, false, 1, 2, false, 50), timeout: 200ms, then: busy_done)
+    h
+  }
+
+  on reply busy_done(_id: req, res: Reply<str>) {
+    match res {
+      Reply::Ok(s) => {
+        if s != "rejected_busy" {
+          if let d = run_done { run_done = null; let _ = d.reply(false) }
+        }
+      }
+      _ => { if let d = run_done { run_done = null; let _ = d.reply(false) } }
+    }
+  }
+
+  on reply step_done(_id: req, res: Reply<str>) {
+    let text = match res { Reply::Ok(s) => s, _ => "fail" }
+    if handle_count(handles) != 0 || replies_sent != 1 {
+      if let d = run_done { run_done = null; let _ = d.reply(false) }
+      return
+    }
+    if stage == 0 {
+      // Race simultaneous completion returned one winner.
+      if text != "ok:11" && text != "ok:22" {
+        if let d = run_done { run_done = null; let _ = d.reply(false) }
+        return
+      }
+      stage = 1
+      // Stage 1: Any (first fails at 3ms, second succeeds at 8ms).
+      let _ = self.ask(start_group(1, 3, 0, true, 8, 77, false, 50), timeout: 200ms, then: step_done)
+      return
+    }
+    if stage == 1 {
+      if text != "ok:77" {
+        if let d = run_done { run_done = null; let _ = d.reply(false) }
+        return
+      }
+      stage = 2
+      // Stage 2: AllSettled (both complete out-of-order).
+      let _ = self.ask(start_group(2, 10, 5, false, 2, 0, true, 50), timeout: 200ms, then: step_done)
+      return
+    }
+    if stage == 2 {
+      if text != "ok:0" || group.settled_count != 2 {
+        if let d = run_done { run_done = null; let _ = d.reply(false) }
+        return
+      }
+      stage = 3
+      // Stage 3: Group deadline timeout (workers take 40ms, deadline 10ms).
+      let _ = self.ask(start_group(0, 40, 1, false, 40, 2, false, 10), timeout: 200ms, then: step_done)
+      return
+    }
+    if stage == 3 {
+      if text != "timeout" {
+        if let d = run_done { run_done = null; let _ = d.reply(false) }
+        return
+      }
+      stage = 4
+      // Stage 4: Active cancel after 2ms (workers take 40ms).
+      let _ = self.ask(start_group(0, 40, 1, false, 40, 2, false, 100), timeout: 200ms, then: step_done)
+      let _ = self.send_after(2ms, trigger_cancel)
+      return
+    }
+    if stage == 4 {
+      if text != "cancelled" {
+        if let d = run_done { run_done = null; let _ = d.reply(false) }
+        return
+      }
+      stage = 5
+      // Stage 5: Immediately start next generation so any late replies from stage 3/4 are cross-generation stale.
+      let _ = self.ask(start_group(0, 5, 99, false, 15, 100, false, 50), timeout: 200ms, then: step_done)
+      return
+    }
+    if text != "ok:99" {
+      if let d = run_done { run_done = null; let _ = d.reply(false) }
+      return
+    }
+    // Verify independent WorkActor is still alive and retained all 6 delivered writes.
+    if let a0 = w0 {
+      let _ = a0.ask(write_count, timeout: 100ms, then: check_worker_alive)
+    } else if let d = run_done {
+      run_done = null
+      let _ = d.reply(false)
+    }
+  }
+
+  on trigger_cancel {
+    let _ = self.tell(cancel_active)
+  }
+
+  on reply check_worker_alive(_id: req, res: Reply<int>) {
+    let ok = match res { Reply::Ok(n) => n == 6, _ => false }
+    if let d = run_done {
+      run_done = null
+      let _ = d.reply(ok)
+    }
+  }
 }
 
 test "race adopts first terminal outcome including failure and ignores stale replies" {
@@ -69,4 +334,8 @@ test "protocol tools compute budget, retry backoff, sse framing, and ws headers"
   let ws_ok = if let h = decode_ws_header(b"\x81\x05hello") { h.fin && h.opcode == 1 && !h.masked && h.payload_len == 5 && h.header_bytes == 2 } else { false }
   let handles_ok = handle_count(release_handle(empty_handles(), 0)) == 0
   b1 && r0 && r1 && r2 && r3 && sse && ws_ok && handles_ok
+}
+
+test "real actor drives race, any, all_settled with timeout, cancel, stale isolation, and worker survival" {
+  run_actor(CoordDriver)
 }

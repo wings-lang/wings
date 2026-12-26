@@ -15,6 +15,7 @@ fn run_case(
     bundle: &Path,
     message: &str,
     seed: Option<i64>,
+    replay_input: Option<&str>,
     trace_path: &Path,
 ) -> Result<(), String> {
     let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
@@ -44,11 +45,14 @@ fn run_case(
         .spawn()
         .map_err(|error| format!("launch wings-runtime: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(15);
-    let args = match seed {
-        Some(value) => serde_json::json!([value]),
-        None => serde_json::json!([]),
-    };
-    let request = serde_json::json!({"message": message, "args": args});
+    let mut arg_values = Vec::new();
+    if let Some(value) = seed {
+        arg_values.push(serde_json::json!(value));
+    }
+    if let Some(input) = replay_input {
+        arg_values.push(serde_json::json!(input));
+    }
+    let request = serde_json::json!({"message": message, "args": arg_values});
     let result = (|| {
         let mut stdin = child.stdin.take().ok_or("missing test input")?;
         writeln!(stdin, "{request}").map_err(|error| error.to_string())?;
@@ -204,11 +208,13 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
             }
             let trace_path = root.path().join(format!("trace_{index}.json"));
             let call_seed = case.takes_seed.then_some(seed);
+            let call_replay = case.takes_replay_input.then_some("");
             match run_case(
                 runtime.as_deref().ok_or("missing runtime")?,
                 &bundle,
                 &message,
                 call_seed,
+                call_replay,
                 &trace_path,
             ) {
                 Ok(()) => println!("ok: {} ({})", case.name.text, result.entry.display()),
@@ -223,6 +229,7 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
                         case.name.text
                     );
                     if let Ok(trace) = test_replay::read_trace_file(&trace_path) {
+                        let details = test_replay::extract_failure_details(&error);
                         let record = test_replay::ReplayRecord {
                             input: result.entry.clone(),
                             case: case.name.text.clone(),
@@ -231,6 +238,9 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
                             reject_host: reject_host.map(str::to_owned),
                             frozen,
                             error: error.clone(),
+                            invariant: details.invariant,
+                            shrunk_events: details.shrunk_events,
+                            host_results: details.host_results,
                             trace,
                         };
                         match test_replay::save_replay(&record) {
@@ -311,7 +321,24 @@ pub(super) fn replay(replay_path: &Path) -> Result<ExitCode, String> {
     )?;
     let trace_path = root.path().join("replay_trace.json");
     let call_seed = case.takes_seed.then_some(record.seed);
-    let outcome = run_case(&runtime, &bundle, &message, call_seed, &trace_path);
+    let serialized_replay = if case.takes_replay_input {
+        let payload = serde_json::json!({
+            "shrunk_events": record.shrunk_events,
+            "host_results": record.host_results,
+            "invariant": record.invariant,
+        });
+        Some(serde_json::to_string(&payload).map_err(|e| format!("encode replay input: {e}"))?)
+    } else {
+        None
+    };
+    let outcome = run_case(
+        &runtime,
+        &bundle,
+        &message,
+        call_seed,
+        serialized_replay.as_deref(),
+        &trace_path,
+    );
     let actual_trace = test_replay::read_trace_file(&trace_path)?;
     test_replay::check_trace_complete("replay", &actual_trace)?;
     match outcome {
@@ -325,16 +352,35 @@ pub(super) fn replay(replay_path: &Path) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Err(actual_error) => {
-            if let Err(trace_err) = test_replay::verify_trace_replay(&record.trace, &actual_trace) {
+            if let Err(inv_err) =
+                test_replay::verify_invariant_match(record.invariant.as_deref(), &actual_error)
+            {
+                return Err(format!(
+                    "replay diverged for {:?} (seed={}): {inv_err}\nactual failure: {actual_error}",
+                    record.case, record.seed
+                ));
+            }
+            let used_saved_events = case.takes_replay_input && record.shrunk_events.is_some();
+            if !used_saved_events
+                && let Err(trace_err) =
+                    test_replay::verify_trace_replay(&record.trace, &actual_trace)
+            {
                 return Err(format!(
                     "replay diverged for {:?} (seed={}): {trace_err}\nactual failure: {actual_error}",
                     record.case, record.seed
                 ));
             }
-            eprintln!(
-                "replay reproduced {:?} (seed={}): {actual_error}",
-                record.case, record.seed
-            );
+            if let Some(inv) = &record.invariant {
+                eprintln!(
+                    "replay reproduced {:?} (seed={}, invariant={inv}): {actual_error}",
+                    record.case, record.seed
+                );
+            } else {
+                eprintln!(
+                    "replay reproduced {:?} (seed={}): {actual_error}",
+                    record.case, record.seed
+                );
+            }
             if !record.error.is_empty() && record.error != actual_error {
                 eprintln!("note: recorded failure was: {}", record.error);
             }

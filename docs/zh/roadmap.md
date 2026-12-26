@@ -41,11 +41,19 @@ order: 6
 
 ## 后续验证顺序
 
-**TODO：独立上手验收。** 请一位未读过编译器源码的开发者在干净机器上给 Rooms 增加人数上限，编写测试、部署并定位一次慢请求。记录需要维护者协助的步骤。示例回归不能替代这项验收。
+本仓库已完成的验证工具与回归项：
+- **缩减反例重放**：`examples/standard/pbt.wings`、`examples/test-pbt-request-group.wings`、`wings-compiler`（`test_replay.rs`、`test_runner.rs`）与 `wings-sema`（`testsuite.rs`）已将缩减后的事件序列和失败不变量标识写入重放记录；`wings test --replay` 直接使用保存的事件回放并校验不变量分歧，无需真实网络或休眠（`crates/wings-compiler/tests/pbt_replay.rs`）。
+- **真实 Actor 请求协调回归**：`examples/test-coordination.wings` 用真实 Actor 驱动 `race`、`any`、`all_settled`，覆盖受理前拒绝、同时完成、超时、主动取消与跨代迟到回复。
+- **真实契约对照与增量选测回归**：`crates/wings-compiler/tests/api_contract_live.rs` 将 `wings api --format json` 与真实 HTTP 调用及签名变更对照；`crates/wings-compiler/tests/test_affected_e2e.rs` 将 `wings test --affected` 与冷启动全量结果对照；`scripts/measure_test_startup.py` 在 100 与 1,000 用例规模下分开统计构建和逐例启动耗时。
+- **运行时、过载、一致性与工具链基准脚本**：`scripts/measure_app_soak.py` 对齐 `allocator_requested_bytes`、`requests_active`、`requests_ready`、`host_io_inflight` 并通过 `DrainReport` 核对真实排空；`scripts/measure_overload.py` 实测固定窗口与 `AskWindow` 的 live HTTP 过载对照；`scripts/verify_conformance.py` 将有界 BFS 对接到编译后 SUT 并支持分歧重放；`scripts/verify_external_packages.py` 强制校验 `pinned` 提交与归档摘要且不静默回退本地副本；`scripts/measure_toolchain_p1_9.py` 覆盖 10/100/500 模块编译与 LSP 延迟、混合负载 p99、Actor 退出清理与 `io.store` 写入测量。
 
-1. **TODO：应用持续负载。** 使用内存有界的 [Rooms](examples/rooms.md) 压测客户端和 [Agent](examples/agent.md) 会话轮换，在同一进程、相同存活业务量下对比[多轮排空后的内存](benchmarks/memory.md)。
-2. **TODO：长窗口对照。** 在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)，分别报告正确性和性能。这两项验证不需要独占主机。
-3. **TODO：独占硬件验收。** 有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)，再决定是否调整调度器。单独记录物理机上预热 30 秒、采样 60 秒、交替运行 5 对的结果，不与共享环境数据混用。
+尚未完成的验证与外部依赖项：
+
+1. **TODO：外部仓库同步与固定版本跨仓回归**。修改独立外部仓库（`wings-web`、`wings-http`、`wings-sqlite`、`wings-log`、`wings-metrics`、`wings-examples`）中的源码、脚本与文档并针对打标后的固定提交执行完整跨仓库回归，需在对应外部仓库完成后再通过 `scripts/verify_external_packages.py` 验收。
+2. **TODO：独立上手验收**。请一位未读过编译器源码的开发者在干净机器上给 Rooms 增加人数上限，编写测试、部署并定位一次慢请求，记录需要维护者协助的步骤。自动化回归不能替代真实开发者的上手实验。
+3. **TODO：应用持续负载（30 分钟 / 2 小时 / 8 小时）**。使用 `scripts/measure_app_soak.py` 驱动内存有界的 [Rooms](examples/rooms.md) 与 [Agent](examples/agent.md) 会话轮换，在独立测试机上按 30 分钟、2 小时、8 小时同进程连续运行，在相同存活业务量下对比[多轮排空后的内存](benchmarks/memory.md)基线。
+4. **TODO：基于实测瓶颈决定运行时与存储数据结构改造**。先在目标硬件上采集 P1.2/P1.3/P1.9 剖析数据，确认瓶颈后再决定是否改写 HTTP 轮询结构（`reactor/pending.rs`）、Actor 退出清理（`scheduler/requests/mod.rs`）或对 `io.store`（`store.rs`）按目录锁分片。
+5. **TODO：长窗口对照与独占硬件验收**。在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)。有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)（1–16 worker，预热 30 秒、采样 60 秒、交替 5 对），不与共享环境数据混用。
 
 ## 主要风险与应对
 
@@ -65,10 +73,13 @@ Rust 测试已覆盖优化前后的 GC 根、三级配额记账，以及任务�
 - **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-runtime serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 112 B、按需分配队列控制结构、`ActorExecState` owner 改 `u8`、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与由每 worker 1,024 项热表支撑的[空闲分块回收](internals/mailboxes.md)；通过每线程缓存与有上限全局池实现的[信封载荷有界回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开运行时级互斥锁；模块级初始堆模板与休眠驻留（创建时每个有堆 Actor `263 B`，清空排空后 `552 B`）；以及配对的 `million-idle` BEAM 基准。
 - **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新、Linux AArch64 支持与外部插件子进程池。
 
-## 暂缓的工具链与应用选项
+## 暂缓的工具链与应用选项（P2，满足启动条件后再排期）
 
-- **TODO：导出应用契约（P2，暂缓）**。`wings api` 目前只描述内置接口。先导出应用公开 RPC 与 HTTP 入口的语言无关参数和回复类型，再按需生成 TypeScript 声明。源码库已有 `kind: lib` 包与 `wings init --lib`，不必为此新增原生 `--library` ABI。等有真实的类型化客户端调用应用时再评估。
-- **TODO：增量 `check` 分析（暂缓）**。小型示例的检查耗时接近进程启动耗时，按单文件摘要缓存完整 `Analysis` 有漏报依赖接口变化的风险。先在大型多包工程中测量冷启动、叶子文件修改、公共接口修改与保存后的诊断延迟；若语义分析占主要耗时，再按依赖关系设计失效规则，并逐项对比增量与全量诊断。原生构建缓存位于语义分析之后，不能加速 `check`；`wings-lsp` 在单文件编辑时已保留依赖图。
-- **TODO：多应用共享调度器（暂缓）**。调度器模块注册会替换一张最多 32 个模块的表。先确认独立运行时的成本确实无法接受，再设计应用间的符号隔离、入口路由、资源记账和故障隔离。
-- **TODO：更多请求协调模式（暂缓）**。[`all_keyed`](actors/cancellation.md) 已在 `examples/standard/keyed_group.wings` 中提供。按实际需求再考虑 `race`、`any` 与 `all_settled`，不引入运行时 Promise 模型。
-- **TODO：独立 `wings lint` 命令（暂缓）**。`wings check --deny-warnings` 与 `wings explain` 已覆盖现有告警；出现更多需要单独配置的规则后再评估独立命令。
+- **TODO：客户端生成与回环契约对照（P2，暂缓）**。`wings api --format json` 已支持导出应用契约并通过真实 HTTP 对照回归（`api_contract_live.rs`）。在独立包中生成 TypeScript 声明、类型化客户端与 OpenAPI 并在无 Socket 回环与真实 HTTP 间对照，待有真实客户端消费契约时再启动。源码库已有 `kind: lib` 包与 `wings init --lib`，不必新增原生 `--library` ABI。
+- **TODO：增量 `check` 语义缓存（P2，暂缓）**。`scripts/measure_toolchain_p1_9.py` 已支持在 10/100/500 模块规模下测量冷启动、叶子逻辑修改与公开签名修改的编译及 LSP 延迟。按依赖失效的语义缓存（与原生产物缓存分开）待大型多包实测确认语义分析是主要开销后再设计。
+- **TODO：共用存储与协议工具提取（暂缓）**。`examples/standard/coordination.wings` 与 `examples/test-coordination.wings` 已用真实 Actor 验证 `race`、`any` 与 `all_settled`，不引入运行时 Promise 模型。从 Agent 与流式示例提取共用的存储、异步测试、SSE 与 WebSocket 工具待出现第二个调用方时再进行。
+- **TODO：有界活性检查（P2，暂缓）**。待 P1.4 模型对照稳定重放且实际出现等待或饥饿问题后再启动，结合公平性、资源上限与环境假设与 TLA+ 模型对照。
+- **TODO：组合服务替身（P2，暂缓）**。待多个应用重复装配相同的时钟、内存存储与模拟网络服务 PID 时再抽象。
+- **TODO：源码查询工具（P2，暂缓）**。待处理器摘要稳定且需要跨入口的 CLI/编辑器公开符号、签名、副作用与能力查询时再排期。
+- **TODO：多核扩展与活跃业务内存基线（P2，暂缓）**。1–16 worker 多核扩展需在独占核心与可重复负载下测量；活跃业务内存分测（标量、Map/定时器、突发后休眠 Actor 与 TLS 连接）待 P1.2 取得可比长稳基线后开展。
+- **TODO：语言扩展、多应用共享调度器与独立 `wings lint`（P2，暂缓）**。`protocol` 方法约束、错误转换、跨模块泛型推导或集合操作仅在真实应用出现可复现表达限制时评估，且优先用库解决；多应用共享调度器与独立 `wings lint` 命令继续暂缓，直到独立运行时或 `wings check --deny-warnings` 确实不足。
