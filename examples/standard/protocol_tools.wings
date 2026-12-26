@@ -1,0 +1,62 @@
+// Reusable protocol and resilience helpers (timeout budget, retry backoff, SSE & WS framing).
+
+pub struct RetryPolicy {
+  max_attempts: int,
+  base_delay_ms: int,
+  max_delay_ms: int,
+}
+
+pub fn remaining_budget_ms(deadline_ms: int, now_ms: int) -> int {
+  let diff = deadline_ms - now_ms
+  if diff < 0 { 0 } else { diff }
+}
+
+pub fn next_retry_delay_ms(policy: RetryPolicy, attempt: int) -> int? {
+  if attempt < 0 || attempt >= policy.max_attempts || policy.base_delay_ms <= 0 {
+    return null
+  }
+  var delay = policy.base_delay_ms
+  var step = 0
+  while step < attempt {
+    delay = delay * 2
+    if delay >= policy.max_delay_ms {
+      return policy.max_delay_ms
+    }
+    step += 1
+  }
+  if delay > policy.max_delay_ms { policy.max_delay_ms } else { delay }
+}
+
+pub fn format_sse_event(event: str, id: str, data: str) -> str {
+  var out = ""
+  if id != "" { out = f"{out}id: {id}\n" }
+  if event != "" { out = f"{out}event: {event}\n" }
+  f"{out}data: {data}\n\n"
+}
+
+pub struct WsFrameHeader {
+  fin: bool,
+  opcode: int,
+  masked: bool,
+  payload_len: int,
+  header_bytes: int,
+}
+
+pub fn decode_ws_header(raw: bytes) -> WsFrameHeader? {
+  if raw.len() < 2 { return null }
+  let b0 = raw.at(0)
+  let b1 = raw.at(1)
+  let fin = (b0 & 128) != 0
+  let opcode = b0 & 15
+  let masked = (b1 & 128) != 0
+  let len7 = b1 & 127
+  if len7 < 126 {
+    return WsFrameHeader(fin, opcode, masked, len7, 2 + (if masked { 4 } else { 0 }))
+  }
+  if len7 == 126 {
+    if raw.len() < 4 { return null }
+    let ext = raw.at(2) * 256 + raw.at(3)
+    return WsFrameHeader(fin, opcode, masked, ext, 4 + (if masked { 4 } else { 0 }))
+  }
+  null
+}

@@ -1,0 +1,260 @@
+// Bounded request coordination (`race`, `any`, `all_settled`) built on RequestGroup limits.
+// Pure state-machine transitions; the owning actor performs dispatch, cancellation, and cleanup.
+
+import "./request_group" { GroupLimits, GroupPhase }
+
+pub enum CoordMode {
+  Race,
+  Any,
+  AllSettled,
+}
+
+pub enum SettledOutcome {
+  Ok(int),
+  Err(str),
+}
+
+pub struct CoordGroup {
+  mode: CoordMode,
+  limits: GroupLimits,
+  group_id: int,
+  phase: GroupPhase,
+  total: int,
+  dispatched: int,
+  inflight: int,
+  settled_count: int,
+  winner_slot: int,
+  winner_value: int,
+  winner_error: str,
+  outcomes: map<int, SettledOutcome>,
+  errors: [str],
+}
+
+pub enum CoordSubmit {
+  Admitted(CoordGroup),
+  RejectedBusy,
+  RejectedFull,
+  RejectedInvalid,
+}
+
+pub enum CoordSlot {
+  Ready(CoordGroup, int),
+  Empty,
+}
+
+pub enum CoordEvent {
+  Pending(CoordGroup),
+  Completed(CoordGroup),
+  Failed(CoordGroup),
+  Cancelled(CoordGroup),
+  Stale(CoordGroup),
+}
+
+pub fn new_coord_group(mode: CoordMode, limits: GroupLimits) -> CoordGroup {
+  CoordGroup {
+    mode: mode,
+    limits: limits,
+    group_id: 0,
+    phase: GroupPhase::Idle,
+    total: 0,
+    dispatched: 0,
+    inflight: 0,
+    settled_count: 0,
+    winner_slot: -1,
+    winner_value: 0,
+    winner_error: "",
+    outcomes: #{},
+    errors: [],
+  }
+}
+
+pub fn coord_is_running(group: CoordGroup) -> bool {
+  match group.phase {
+    GroupPhase::Running => true,
+    _ => false,
+  }
+}
+
+pub fn begin_coord(group: CoordGroup, count: int) -> CoordSubmit {
+  if coord_is_running(group) {
+    return CoordSubmit::RejectedBusy
+  }
+  if count <= 0 {
+    return CoordSubmit::RejectedInvalid
+  }
+  if count > group.limits.max_pending {
+    return CoordSubmit::RejectedFull
+  }
+  CoordSubmit::Admitted(CoordGroup {
+    mode: group.mode,
+    limits: group.limits,
+    group_id: group.group_id + 1,
+    phase: GroupPhase::Running,
+    total: count,
+    dispatched: 0,
+    inflight: 0,
+    settled_count: 0,
+    winner_slot: -1,
+    winner_value: 0,
+    winner_error: "",
+    outcomes: #{},
+    errors: [],
+  })
+}
+
+pub fn next_coord_slot(group: CoordGroup) -> CoordSlot {
+  if !coord_is_running(group) {
+    return CoordSlot::Empty
+  }
+  if group.inflight >= group.limits.max_concurrency || group.dispatched >= group.total {
+    return CoordSlot::Empty
+  }
+  let slot = group.dispatched
+  let next = CoordGroup {
+    dispatched: group.dispatched + 1,
+    inflight: group.inflight + 1,
+    ..group
+  }
+  CoordSlot::Ready(next, slot)
+}
+
+pub fn on_coord_reply(
+  group: CoordGroup,
+  reply_group_id: int,
+  slot: int,
+  ok: bool,
+  value: int,
+  err_reason: str,
+) -> CoordEvent {
+  if !coord_is_running(group)
+    || reply_group_id != group.group_id
+    || group.inflight <= 0
+    || group.outcomes.contains(slot)
+  {
+    return CoordEvent::Stale(group)
+  }
+  let remaining_inflight = group.inflight - 1
+  let entry = if ok { SettledOutcome::Ok(value) } else { SettledOutcome::Err(err_reason) }
+  let outcomes = group.outcomes.set(slot, entry)
+  let settled = group.settled_count + 1
+  let errors = if ok { group.errors } else { [err_reason, ..group.errors] }
+
+  match group.mode {
+    CoordMode::Race => {
+      if ok {
+        let next = CoordGroup {
+          phase: GroupPhase::Succeeded,
+          inflight: remaining_inflight,
+          settled_count: settled,
+          winner_slot: slot,
+          winner_value: value,
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Completed(next)
+      } else {
+        let next = CoordGroup {
+          phase: GroupPhase::Failed,
+          inflight: remaining_inflight,
+          settled_count: settled,
+          winner_slot: slot,
+          winner_error: err_reason,
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Failed(next)
+      }
+    }
+    CoordMode::Any => {
+      if ok {
+        let next = CoordGroup {
+          phase: GroupPhase::Succeeded,
+          inflight: remaining_inflight,
+          settled_count: settled,
+          winner_slot: slot,
+          winner_value: value,
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Completed(next)
+      } else if settled >= group.total {
+        let next = CoordGroup {
+          phase: GroupPhase::Failed,
+          inflight: remaining_inflight,
+          settled_count: settled,
+          winner_error: "all_failed",
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Failed(next)
+      } else {
+        let next = CoordGroup {
+          inflight: remaining_inflight,
+          settled_count: settled,
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Pending(next)
+      }
+    }
+    CoordMode::AllSettled => {
+      if settled >= group.total {
+        let next = CoordGroup {
+          phase: GroupPhase::Succeeded,
+          inflight: remaining_inflight,
+          settled_count: settled,
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Completed(next)
+      } else {
+        let next = CoordGroup {
+          inflight: remaining_inflight,
+          settled_count: settled,
+          outcomes: outcomes,
+          errors: errors,
+          ..group
+        }
+        CoordEvent::Pending(next)
+      }
+    }
+  }
+}
+
+pub fn cancel_coord(group: CoordGroup) -> CoordEvent {
+  if !coord_is_running(group) {
+    return CoordEvent::Stale(group)
+  }
+  CoordEvent::Cancelled(CoordGroup {
+    phase: GroupPhase::Cancelled,
+    ..group
+  })
+}
+
+pub fn expire_coord(group: CoordGroup, reply_group_id: int) -> CoordEvent {
+  if !coord_is_running(group) || reply_group_id != group.group_id {
+    return CoordEvent::Stale(group)
+  }
+  CoordEvent::Failed(CoordGroup {
+    phase: GroupPhase::Failed,
+    winner_error: "timeout",
+    ..group
+  })
+}
+
+pub fn settled_in_order(group: CoordGroup) -> [SettledOutcome] {
+  var out: [SettledOutcome] = []
+  var slot = group.total - 1
+  while slot >= 0 {
+    let item = group.outcomes.get(slot) ?? SettledOutcome::Err("missing")
+    out = [item, ..out]
+    slot -= 1
+  }
+  out
+}
