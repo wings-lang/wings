@@ -45,6 +45,8 @@ In a local release comparison of the two paths in `examples/typed-codec.wings`, 
 
 ## Access and update
 
+Import `is_null`, `is_array` and `is_object` from [standard/codec](../../examples/standard/codec.wings) to test a `json` value without comparing numeric tags. For an object, `doc.get(key) == null` means the key is absent. If `if let value = doc.get(key)` succeeds, `is_null(value)` tests for an explicit JSON `null`.
+
 For objects of at least 256 bytes the actor tracks the two most recently queried large objects. Once scans have covered half a document in total, the next lookup tries to build a quota-backed index; if unavailable it keeps scanning. When only the presence and payload of a nullable `int`, `float` or `bool` are read locally, the compiler can keep them in registers and fuse a single-use `get` with the conversion. Escaping results retain their normal representation.
 
 `doc.get(key)` and `doc.at(index)` return `json?` — `null` when the key or index is absent or the document is the wrong container shape. `doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` return nullable primitives (`as_int` rejects float-lexeme numbers, `as_float` widens integers). `.len()` counts object or array entries (0 otherwise), `.kind()` reports a small integer tag (0 null, 1 bool, 2 int, 3 float, 4 string, 5 array, 6 object), and `.keys()` lists object keys in insertion order as `[str]` (empty for non-objects). `doc.set(key, value)` and `doc.push(item)` return new documents — either faults when applied to the wrong container shape. `.render()` yields the canonical text as `str`.

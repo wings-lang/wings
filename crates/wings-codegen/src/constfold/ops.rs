@@ -325,10 +325,9 @@ fn fold_stdlib(
             let second = float_arg(2)?;
             number::float(function, [value, first, second]).map(Folded::Float)
         }
-        Runtime::Trim => {
-            let source = string_arg(0)?;
-            Some(Folded::String(source.trim().to_owned()))
-        }
+        Runtime::Trim => Some(Folded::String(string_arg(0)?.trim().to_owned())),
+        Runtime::TrimStart => Some(Folded::String(string_arg(0)?.trim_start().to_owned())),
+        Runtime::TrimEnd => Some(Folded::String(string_arg(0)?.trim_end().to_owned())),
         Runtime::Lowercase => {
             let source = string_arg(0)?;
             text::convert_case(text::Case::Lower, source, MAX_LITERAL_BYTES).map(Folded::String)

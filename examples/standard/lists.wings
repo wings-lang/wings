@@ -1,0 +1,40 @@
+pub fn reverse<T>(items: [T]) -> [T] {
+  var result: [T] = []
+  for item in items {
+    result = [item, ..result]
+  }
+  result
+}
+
+pub fn take<T>(items: [T], count: int) -> [T] {
+  var prefix: [T] = []
+  var remaining = count
+  for item in items {
+    if remaining <= 0 { return reverse(prefix) }
+    prefix = [item, ..prefix]
+    remaining = remaining - 1
+  }
+  items
+}
+
+pub fn drop<T>(items: [T], count: int) -> [T] {
+  var rest = items
+  var remaining = count
+  while remaining > 0 {
+    rest = match rest {
+      [_, ..tail] => tail,
+      [] => return rest,
+    }
+    remaining = remaining - 1
+  }
+  rest
+}
+
+pub fn concat<T>(left: [T], right: [T]) -> [T] {
+  if right.is_empty() { return left }
+  var result = right
+  for item in reverse(left) {
+    result = [item, ..result]
+  }
+  result
+}

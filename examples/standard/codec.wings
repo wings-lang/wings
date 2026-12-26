@@ -1,14 +1,18 @@
+pub fn is_null(value: json) -> bool => value.kind() == 0
+pub fn is_array(value: json) -> bool => value.kind() == 5
+pub fn is_object(value: json) -> bool => value.kind() == 6
+
 fn problem(parent: json, path: str, key: str, expected: str) -> str {
-  if parent.kind() == 0 { return f"{path}: null" }
-  if parent.kind() != 6 { return f"{path}: expected object" }
+  if is_null(parent) { return f"{path}: null" }
+  if !is_object(parent) { return f"{path}: expected object" }
   let value = parent.get(key) else { return f"{path}.{key}: missing" }
-  if value.kind() == 0 { return f"{path}.{key}: null" }
+  if is_null(value) { return f"{path}.{key}: null" }
   f"{path}.{key}: expected {expected}"
 }
 
 pub fn object_field(parent: json, path: str, key: str) -> Result<json, str> {
   if let value = parent.get(key) {
-    if value.kind() == 6 { return Result::Ok(value) }
+    if is_object(value) { return Result::Ok(value) }
   }
   Result::Err(problem(parent, path, key, "object"))
 }
@@ -29,7 +33,7 @@ pub fn string_field(parent: json, path: str, key: str) -> Result<str, str> {
 
 pub fn nullable_string(parent: json, path: str, key: str) -> Result<str?, str> {
   if let value = parent.get(key) {
-    if value.kind() == 0 { return Result::Ok(null) }
+    if is_null(value) { return Result::Ok(null) }
     if let text = value.as_str() { return Result::Ok(text) }
   }
   Result::Err(problem(parent, path, key, "str"))
