@@ -2,6 +2,9 @@ mod claim;
 mod forward;
 mod handle;
 mod trace;
+mod wake;
+use wake::ReactorWake;
+pub use wake::{MAX_REACTOR_SHARDS, REACTOR_READY_QUEUE_CAP};
 
 use std::cell::{Cell, UnsafeCell};
 use std::ops::{Deref, DerefMut};
@@ -63,20 +66,6 @@ impl Deref for AlignedWord {
     fn deref(&self) -> &Self::Target {
         &self.0
     }
-}
-
-pub const MAX_REACTOR_SHARDS: usize = 16;
-const REACTOR_WAITING: u8 = 0;
-const REACTOR_ACTIVE: u8 = 1;
-const REACTOR_NOTIFIED: u8 = 2;
-
-#[cfg_attr(target_arch = "aarch64", repr(align(128)))]
-#[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
-struct ReactorWake {
-    fd: AtomicI32,
-    state: AtomicU8,
-    writes: AtomicU64,
-    writers: AtomicUsize,
 }
 
 pub(crate) struct ReplyTable {
@@ -256,12 +245,7 @@ impl ReplyTable {
             slots,
             free: free.into_boxed_slice(),
             #[cfg(unix)]
-            reactor_wakes: std::array::from_fn(|_| ReactorWake {
-                fd: AtomicI32::new(-1),
-                state: AtomicU8::new(REACTOR_WAITING),
-                writes: AtomicU64::new(0),
-                writers: AtomicUsize::new(0),
-            }),
+            reactor_wakes: std::array::from_fn(|_| ReactorWake::new()),
             account: account.clone(),
             epoch: Instant::now(),
             request_trace,
@@ -282,84 +266,6 @@ impl ReplyTable {
         }
     }
 
-    pub(crate) fn set_reactor_wake_fd_shard(&self, shard: usize, fd: i32) {
-        if let Some(wake) = self.reactor_wakes.get(shard) {
-            wake.state.store(REACTOR_WAITING, Ordering::Release);
-            wake.fd.store(fd, Ordering::SeqCst);
-            if fd < 0 {
-                // A notifier that registered as a writer before this store
-                // may still be writing to the descriptor the owner is about
-                // to close. Wait for every in-flight writer to finish so the
-                // close cannot race a write into a since-reused descriptor.
-                while wake.writers.load(Ordering::SeqCst) != 0 {
-                    std::hint::spin_loop();
-                }
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn ack_reactor_wake_shard(&self, shard: usize) {
-        if let Some(wake) = self.reactor_wakes.get(shard) {
-            wake.state.swap(REACTOR_ACTIVE, Ordering::AcqRel);
-        }
-    }
-
-    pub(crate) fn arm_reactor_wait(&self, shard: usize) -> bool {
-        self.reactor_wakes.get(shard).is_some_and(|wake| {
-            wake.state
-                .compare_exchange(
-                    REACTOR_ACTIVE,
-                    REACTOR_WAITING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        })
-    }
-
-    pub(crate) fn wake_writes(&self) -> u64 {
-        self.reactor_wakes
-            .iter()
-            .map(|wake| wake.writes.load(Ordering::Relaxed))
-            .sum()
-    }
-
-    #[cfg(unix)]
-    #[inline]
-    pub(crate) fn notify_reactor_shard(&self, shard: usize) {
-        if let Some(wake) = self.reactor_wakes.get(shard)
-            && wake.fd.load(Ordering::Acquire) >= 0
-            && wake.state.swap(REACTOR_NOTIFIED, Ordering::AcqRel) == REACTOR_WAITING
-        {
-            // Register as a writer and revalidate: teardown stores -1
-            // before waiting for this counter to drain, so a writer that
-            // still observes a live descriptor after the revalidation
-            // provably finishes its write before the owner may close it.
-            wake.writers.fetch_add(1, Ordering::SeqCst);
-            let fd = wake.fd.load(Ordering::SeqCst);
-            if fd >= 0 {
-                let byte: u8 = 1;
-                // SAFETY: the write end stays open until this counter drains; EAGAIN is ignored.
-                loop {
-                    if unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) } == 1 {
-                        wake.writes.fetch_add(1, Ordering::Relaxed);
-                        break;
-                    }
-                    if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                        break;
-                    }
-                }
-            }
-            wake.writers.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    #[inline]
-    fn notify_reactor_wake(&self, index: usize) {
-        self.notify_reactor_shard(self.slots[index].reactor_shard.load(Ordering::Relaxed) as usize);
-    }
-
     #[inline]
     fn notify_slot_after_seqcst(&self, index: usize, shard: u8) {
         // Paired with the waiter's `has_waiter.store(true, SeqCst)` followed by
@@ -368,7 +274,8 @@ impl ReplyTable {
         if self.slots[index].has_waiter.load(Ordering::SeqCst) {
             self.wake_slot_waiter(index);
         }
-        self.notify_reactor_shard(usize::from(shard));
+        #[cfg(unix)]
+        self.push_ready_and_notify(usize::from(shard), index);
     }
 
     #[inline]
@@ -570,7 +477,8 @@ impl ReplyTable {
         if let Some(thread) = thread {
             thread.unpark();
         }
-        self.notify_reactor_shard(usize::from(shard));
+        #[cfg(unix)]
+        self.push_ready_and_notify(usize::from(shard), index);
     }
 }
 

@@ -418,6 +418,12 @@ impl RecordHeap {
         (count, count < remaining)
     }
 
+    #[inline]
+    pub(crate) fn is_map(&self, reference: HeapRef) -> bool {
+        self.validate(reference)
+            .is_ok_and(|slot| slot.layout == MAP_LAYOUT && slot.extra.map_index().is_some())
+    }
+
     pub(crate) fn map(&self, reference: HeapRef) -> Result<&StoredMap, String> {
         let slot = self.validate(reference)?;
         if slot.layout != MAP_LAYOUT {
