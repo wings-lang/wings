@@ -1,8 +1,9 @@
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 pub const MAX_TRACE_EVENTS: usize = 65_536;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TraceEvent {
     Schedule {
         worker: usize,
@@ -38,7 +39,7 @@ pub enum TraceEvent {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeterministicTrace {
     events: Vec<TraceEvent>,
     capacity: usize,

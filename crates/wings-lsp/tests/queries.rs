@@ -151,13 +151,19 @@ fn hover_formats_message_types_for_one_way_and_reply_handlers() {
     let text = "actor P { on tick(delta: int) { let x = 1 } on ask_me -> int => 1 on reply done(id: req, res: Reply<int>) { let y = 1 } }";
     open_clean(&mut srv, text);
     let one_way = hover_value(&mut srv, text, text.find("tick").unwrap());
-    assert_eq!(one_way["contents"]["value"], "tick: (delta: int) (one-way)");
+    assert_eq!(
+        one_way["contents"]["value"],
+        "tick: (delta: int) (one-way)\nmode: read-only\neffects: none\nerror paths: none"
+    );
     let request = hover_value(&mut srv, text, text.find("ask_me").unwrap());
-    assert_eq!(request["contents"]["value"], "ask_me: () -> int");
+    assert_eq!(
+        request["contents"]["value"],
+        "ask_me: () -> int\nmode: read-only\neffects: none\nerror paths: none"
+    );
     let reply = hover_value(&mut srv, text, text.find("done").unwrap());
     assert_eq!(
         reply["contents"]["value"],
-        "done: (id: req, res: Reply<int>) (reply)"
+        "done: (id: req, res: Reply<int>) (reply)\nmode: read-only\neffects: none\nerror paths: post_admission_reply"
     );
 }
 

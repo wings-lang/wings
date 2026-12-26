@@ -15,6 +15,7 @@ mod const_eval_ops;
 mod decl;
 mod decl_enum;
 mod effect_diagnostics;
+pub mod effects_summary;
 mod exhaustiveness;
 mod exhaustiveness_int;
 mod expr;
@@ -23,6 +24,7 @@ mod expr_effects;
 mod expr_enum;
 mod expr_list;
 mod expr_map;
+mod handle_diagnostics;
 mod infer;
 mod init;
 mod loop_labels;
@@ -38,6 +40,7 @@ mod pattern_bytes;
 mod pattern_compound;
 mod pattern_key;
 pub mod project;
+pub mod service_contract;
 mod source_map;
 mod stmt;
 mod supervisor;
@@ -46,6 +49,9 @@ mod types;
 
 pub const MAX_RECORD_FIELDS: usize = 16;
 
+pub use effects_summary::{
+    EffectKind, EffectSite, ErrorPathKind, ErrorPathSite, HandlerEffectSummary, summarize_analysis,
+};
 pub use module::{ModuleAnalysis, ModuleDiagnostic, analyze_file, analyze_file_with};
 pub use names::{is_pascal_case, is_snake_case, is_upper_snake_case};
 pub use source_map::ProgramSources;

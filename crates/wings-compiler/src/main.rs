@@ -1,8 +1,11 @@
+mod api_contract;
 mod cache;
 mod explain;
 mod fetch;
 mod format;
 mod package;
+mod test_affected;
+mod test_replay;
 mod test_runner;
 
 use std::env;
@@ -15,11 +18,11 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<local-directory>]
        wings add <alias> <relative-library-directory>
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
-       wings check [input] [--frozen] [--deny-warnings] [--capabilities]
+       wings check [input] [--frozen] [--deny-warnings] [--capabilities] [--effects]
        wings explain <code>
-       wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>]
+       wings test [input] [--frozen] [--affected] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>] [--seed <n>] [--replay <file>]
        wings fmt [input] [--check]
-       wings api [input]
+       wings api [input] [--frozen] [--format json]
        wings run [input] [--frozen] [-- <serve-options>...]
        wings build [input] [--frozen] [-o <new-directory>]
        wings build-app [input] [--frozen] [--explain] [-o <new-directory>]
@@ -127,7 +130,35 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             }
         }
         "api" => {
-            let path = input(args)?;
+            let mut path = None;
+            let mut frozen = false;
+            let mut json_format = false;
+            let mut arguments = args.iter();
+            while let Some(argument) = arguments.next() {
+                match argument.to_str() {
+                    Some("--frozen") if !frozen => frozen = true,
+                    Some("--format") if !json_format => {
+                        match arguments.next().and_then(|v| v.to_str()) {
+                            Some("json") => json_format = true,
+                            _ => return Err(USAGE.into()),
+                        }
+                    }
+                    _ if path.is_none() => path = Some(input(std::slice::from_ref(argument))?),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            let path = path.unwrap_or(Path::new("."));
+            if json_format {
+                let result = wings_sema::module::analyze_input(path, frozen);
+                let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
+                    return Err(wings_compiler::render_module_diagnostics(&result));
+                };
+                let contract = api_contract::derive_contract(analysis, &result.entry)?;
+                let pretty = serde_json::to_string_pretty(&contract)
+                    .map_err(|e| format!("encode contract JSON: {e}"))?;
+                println!("{pretty}");
+                return Ok(ExitCode::SUCCESS);
+            }
             let (result, signatures) = wings_sema::module::public_api(path)?;
             let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
                 return Err(wings_compiler::render_module_diagnostics(&result));
@@ -156,13 +187,17 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "test" => {
             let mut path = None;
             let mut frozen = false;
+            let mut affected = false;
             let mut filter = None;
             let mut mock_host = None;
             let mut reject_host = None;
+            let mut seed = None;
+            let mut replay = None;
             let mut arguments = args.iter();
             while let Some(argument) = arguments.next() {
                 match argument.to_str() {
                     Some("--frozen") if !frozen => frozen = true,
+                    Some("--affected") if !affected => affected = true,
                     Some("--reject-host") if reject_host.is_none() => {
                         reject_host = Some(
                             arguments
@@ -190,16 +225,51 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                                 .ok_or(USAGE)?,
                         );
                     }
+                    Some("--seed") if seed.is_none() => {
+                        seed = Some(
+                            arguments
+                                .next()
+                                .and_then(|value| value.to_str())
+                                .and_then(|value| value.parse::<i64>().ok())
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    Some("--replay") if replay.is_none() => {
+                        replay = Some(
+                            arguments
+                                .next()
+                                .filter(|value| !value.is_empty())
+                                .map(Path::new)
+                                .ok_or(USAGE)?,
+                        );
+                    }
                     _ if path.is_none() => path = Some(input(std::slice::from_ref(argument))?),
                     _ => return Err(USAGE.into()),
                 }
             }
+            if let Some(replay_path) = replay {
+                if path.is_some()
+                    || frozen
+                    || affected
+                    || filter.is_some()
+                    || mock_host.is_some()
+                    || reject_host.is_some()
+                    || seed.is_some()
+                {
+                    return Err(USAGE.into());
+                }
+                return test_runner::replay(replay_path);
+            }
             return test_runner::run(
                 path.unwrap_or(Path::new(".")),
-                frozen,
-                filter,
-                mock_host,
-                reject_host,
+                test_runner::TestRunOptions {
+                    frozen,
+                    filter,
+                    mock_host,
+                    reject_host,
+                    seed: seed.unwrap_or(1),
+                    affected,
+                },
             );
         }
         "fmt" => {
@@ -234,6 +304,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             let mut frozen = false;
             let mut deny_warnings = false;
             let mut capabilities = false;
+            let mut effects = false;
             let mut explain = false;
             let mut listener = None;
             let mut output = None;
@@ -247,6 +318,9 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                     }
                     Some("--capabilities") if action == "check" && !capabilities => {
                         capabilities = true;
+                    }
+                    Some("--effects") if action == "check" && !effects => {
+                        effects = true;
                     }
                     Some("--explain")
                         if matches!(action, "build-app" | "build-exe") && !explain =>
@@ -280,6 +354,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                     listener,
                     deny_warnings,
                     capabilities,
+                    effects,
                     explain,
                 },
             );
@@ -294,6 +369,7 @@ struct CompileOptions {
     listener: Option<wings_compiler::Listener>,
     deny_warnings: bool,
     capabilities: bool,
+    effects: bool,
     explain: bool,
 }
 
@@ -333,6 +409,9 @@ fn compile(
             println!("{}: check passed", path.display());
             if flags.capabilities {
                 print_capabilities(analysis, path);
+            }
+            if flags.effects {
+                print_effects(analysis, path);
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -454,5 +533,66 @@ fn print_capabilities(analysis: &wings_sema::Analysis, path: &Path) {
     }
     if !printed {
         println!("{}: no host capabilities", path.display());
+    }
+}
+
+fn print_effects(analysis: &wings_sema::Analysis, path: &Path) {
+    let summaries = wings_sema::summarize_analysis(analysis, false);
+    let mut printed = false;
+    for summary in summaries {
+        if let Some(root_sources) = &analysis.root_sources
+            && !root_sources.contains(&summary.source)
+        {
+            continue;
+        }
+        printed = true;
+        let mode = if summary.has_unknown() {
+            "unknown"
+        } else if summary.is_read_only() {
+            "read-only"
+        } else {
+            "effectful"
+        };
+        let mut eff_parts = Vec::new();
+        for site in &summary.effects {
+            let file = analysis
+                .source_files
+                .get(&site.source)
+                .map(String::as_str)
+                .unwrap_or("<source>");
+            let line = analysis
+                .line_number(site.source, site.span.start)
+                .unwrap_or(0);
+            let chain = if site.chain.is_empty() {
+                String::new()
+            } else {
+                format!(" via {}", site.chain.join("->"))
+            };
+            eff_parts.push(format!("{}@{file}:{line}{chain}", site.kind.label()));
+        }
+        let mut err_parts = Vec::new();
+        for site in &summary.error_paths {
+            let line = analysis
+                .line_number(site.source, site.span.start)
+                .unwrap_or(0);
+            err_parts.push(format!("{}@L{line}", site.kind.label()));
+        }
+        let eff_text = if eff_parts.is_empty() {
+            "none".to_owned()
+        } else {
+            eff_parts.join(", ")
+        };
+        let err_text = if err_parts.is_empty() {
+            "none".to_owned()
+        } else {
+            err_parts.join(", ")
+        };
+        println!(
+            "{}.{} [{mode}] effects: {eff_text} | errors: {err_text}",
+            summary.actor, summary.handler
+        );
+    }
+    if !printed {
+        println!("{}: no actor handlers", path.display());
     }
 }

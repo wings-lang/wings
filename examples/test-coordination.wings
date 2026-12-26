@@ -1,0 +1,72 @@
+import "./standard/request_group" { group_limits, empty_handles, track_handle, release_handle, handle_count }
+import "./standard/coordination" {
+  CoordMode, SettledOutcome, CoordSubmit, CoordSlot, CoordEvent,
+  new_coord_group, begin_coord, next_coord_slot, on_coord_reply, cancel_coord, expire_coord, settled_in_order
+}
+import "./standard/protocol_tools" {
+  RetryPolicy, remaining_budget_ms, next_retry_delay_ms, format_sse_event, decode_ws_header
+}
+
+test "race adopts first terminal outcome including failure and ignores stale replies" {
+  let limits = group_limits(2, 3, 500ms)
+  let g0 = new_coord_group(CoordMode::Race, limits)
+  let CoordSubmit::Admitted(g1) = begin_coord(g0, 2) else { return false }
+  // Busy rejection before admission.
+  let busy = match begin_coord(g1, 1) { CoordSubmit::RejectedBusy => true, _ => false }
+  let CoordSlot::Ready(g2, s0) = next_coord_slot(g1) else { return false }
+  let CoordSlot::Ready(g3, s1) = next_coord_slot(g2) else { return false }
+  let CoordEvent::Failed(g4) = on_coord_reply(g3, g3.group_id, s0, false, 0, "boom") else { return false }
+  // Second completion and stale generation reply are both ignored.
+  let stale1 = match on_coord_reply(g4, g4.group_id, s1, true, 99, "") { CoordEvent::Stale(_) => true, _ => false }
+  let stale2 = match on_coord_reply(g4, 0, s0, true, 1, "") { CoordEvent::Stale(_) => true, _ => false }
+  busy && stale1 && stale2 && g4.winner_error == "boom"
+}
+
+test "any adopts first success or aggregates errors when all fail" {
+  let limits = group_limits(2, 3, 500ms)
+  let g0 = new_coord_group(CoordMode::Any, limits)
+  let CoordSubmit::Admitted(g1) = begin_coord(g0, 2) else { return false }
+  let CoordSlot::Ready(g2, s0) = next_coord_slot(g1) else { return false }
+  let CoordSlot::Ready(g3, s1) = next_coord_slot(g2) else { return false }
+  let CoordEvent::Pending(g4) = on_coord_reply(g3, g3.group_id, s0, false, 0, "err0") else { return false }
+  let CoordEvent::Completed(g5) = on_coord_reply(g4, g4.group_id, s1, true, 42, "") else { return false }
+  // All-fail case.
+  let CoordSubmit::Admitted(a1) = begin_coord(g5, 2) else { return false }
+  let CoordSlot::Ready(a2, k0) = next_coord_slot(a1) else { return false }
+  let CoordSlot::Ready(a3, k1) = next_coord_slot(a2) else { return false }
+  let CoordEvent::Pending(a4) = on_coord_reply(a3, a3.group_id, k0, false, 0, "e0") else { return false }
+  let CoordEvent::Failed(a5) = on_coord_reply(a4, a4.group_id, k1, false, 0, "e1") else { return false }
+  g5.winner_value == 42 && a5.winner_error == "all_failed"
+}
+
+test "all_settled preserves every outcome in input order and handles cancel and timeout" {
+  let limits = group_limits(2, 4, 500ms)
+  let g0 = new_coord_group(CoordMode::AllSettled, limits)
+  let full = match begin_coord(g0, 5) { CoordSubmit::RejectedFull => true, _ => false }
+  let CoordSubmit::Admitted(g1) = begin_coord(g0, 2) else { return false }
+  let CoordSlot::Ready(g2, s0) = next_coord_slot(g1) else { return false }
+  let CoordSlot::Ready(g3, s1) = next_coord_slot(g2) else { return false }
+  let CoordEvent::Pending(g4) = on_coord_reply(g3, g3.group_id, s1, false, 0, "fail1") else { return false }
+  let CoordEvent::Completed(g5) = on_coord_reply(g4, g4.group_id, s0, true, 7, "") else { return false }
+  let ordered = settled_in_order(g5)
+  let first_ok = match ordered { [SettledOutcome::Ok(7), SettledOutcome::Err(_)] => true, _ => false }
+  // Explicit cancel and group timeout.
+  let CoordSubmit::Admitted(c1) = begin_coord(g5, 1) else { return false }
+  let cancelled = match cancel_coord(c1) { CoordEvent::Cancelled(_) => true, _ => false }
+  let CoordSubmit::Admitted(t1) = begin_coord(g5, 1) else { return false }
+  let expired = match expire_coord(t1, t1.group_id) { CoordEvent::Failed(x) => x.winner_error == "timeout", _ => false }
+  full && first_ok && cancelled && expired
+}
+
+test "protocol tools compute budget, retry backoff, sse framing, and ws headers" {
+  let b1 = remaining_budget_ms(1000, 250) == 750 && remaining_budget_ms(100, 250) == 0
+  let policy = RetryPolicy(3, 10, 25)
+  let r0 = (next_retry_delay_ms(policy, 0) ?? -1) == 10
+  let r1 = (next_retry_delay_ms(policy, 1) ?? -1) == 20
+  let r2 = (next_retry_delay_ms(policy, 2) ?? -1) == 25
+  let r3 = next_retry_delay_ms(policy, 3) == null
+  let sse = format_sse_event("msg", "1", "hi") == "id: 1\nevent: msg\ndata: hi\n\n"
+  let ws_ok = if let h = decode_ws_header(b"\x81\x05hello") { h.fin && h.opcode == 1 && !h.masked && h.payload_len == 5 && h.header_bytes == 2 } else { false }
+  let handles_ok = handle_count(release_handle(empty_handles(), 0)) == 0
+  b1 && r0 && r1 && r2 && r3 && sse && ws_ok && handles_ok
+}
