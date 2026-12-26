@@ -34,6 +34,20 @@ actor Visits {
 
 对 `var` 或 `state` 声明的 Map（或以其为根的结构体字段路径，如 `cfg.counts[id]`），`counts[id] = next` 将根绑定更新为新 Map，`cfg.counts[id] ??= 0` 仅在缺键时初始化并返回 `()`。两种写法都会先对接收者路径和键各求值一次；`??=` 仅在缺键时求值右侧并写回，已有键不写回，旧快照保持不变。`??=` 不适用于普通可空变量，递增计数仍用 `counts[id] = (counts[id] ?? 0) + 1`。删除键仍用 `counts = counts.remove(id)`，不支持写入 `null` 或对下标使用复合赋值。
 
+## 导入列表辅助函数
+
+从 [standard/lists](../../../examples/standard/lists.wings) 导入 `reverse`、`take`、`drop` 和 `concat`。这些泛型函数都保留原列表。
+
+```wings
+import "./standard/lists" { reverse, take, drop, concat }
+
+fn rotate<T>(items: [T], count: int) -> [T] {
+  concat(drop(items, count), take(items, count))
+}
+```
+
+`reverse(items)` 在线性时间内反转顺序。`take(items, count)` 返回前缀，`drop(items, count)` 共享剩余的尾部。两者都将负数视为零，到列表末尾即停止。`concat(left, right)` 按原顺序拼接，复用右侧链表，耗时与左侧列表长度成正比。
+
 ## 同步回调
 
 ```wings
@@ -57,6 +71,8 @@ fn sum_positive(items: [int]) -> int {
 以 `examples/collection-callbacks.wings` 中 `fused`、`staged` 和手写循环的逻辑处理同一组 16 个正整数字面量，本机 release 开启 `transfer-probe`，交替测 5 轮，每批 2,000 次，均返回 136。三者中位耗时分别为 7.24、8.89 和 7.51 ms，每次原生分配 2.016、2.079 和 2.016 次，进程原生堆峰值 44,704、44,720 和 44,704 字节。统计包含调用开销，不是 GC 对象计数。
 
 ## 待评估的设计问题
+
+- **TODO：高阶集合。** `sort_by`、`group_by`、`flat_map` 和 Map 合并先在 Wings 包里验证重复出现的用例。明确排序稳定性、中间分配、键约束和重复键处理规则，结果不能依赖 Map 遍历顺序。
 
 - **TODO：Map 比较与遍历。** 评估值类型可比较时如何支持 `==` 和 `!=`，比较结果不应依赖遍历顺序。另行评估需要稳定输出的应用是否需要显式有序遍历。
 - **TODO：重复索引。** 反复按下标访问列表或对[字符串切片](types.md)可能使线性遍历变成平方级开销。将可索引的持久化序列、Unicode 标量索引分别与顺序遍历对照，计入索引构建时间和常驻内存。

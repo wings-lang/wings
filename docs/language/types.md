@@ -19,13 +19,19 @@ Wings checks message signatures and value types before generating native code.
 | `str` | Immutable UTF-8 string | `0..=64 KiB` per value; supports escapes, `f"..."` interpolation, `+`, equality, Unicode scalar `.len()` / `.at(i)`, `.byte_len()` (UTF-8 byte count without copying), and half-open range slicing `s[start..end]` / `s[..end]` / `s[start..]` (`0 <= start <= end <= len`, O(n) scalar scan) |
 | `json` | Immutable canonical JSON document | See [JSON documents](json.md) |
 
-`text.trim()` removes leading and trailing Unicode whitespace without changing internal whitespace. `"  A B\n".trim().len()` returns `3`. Empty and whitespace-only inputs yield the empty string.
+`text.trim()` removes Unicode whitespace at both ends. `trim_start()` removes it only at the start and `trim_end()` only at the end. All three preserve internal whitespace and return `""` for empty or whitespace-only input. For example, `"  A B\n".trim_start()` returns `"A B\n"`.
+
+`text.strip_prefix(prefix)` and `text.strip_suffix(suffix)` return `str?`. They remove exactly one matching prefix or suffix, without case conversion or normalization. `"abab".strip_prefix("ab")` returns `"ab"`. A mismatch returns `null`, an empty pattern returns the original string, and a full match returns `""`.
 
 `text.contains(part)`, `text.starts_with(prefix)`, `text.ends_with(suffix)`, and `text.index_of(part)` are case-sensitive without Unicode normalization. Empty patterns match (`starts_with("")` / `ends_with("")` / `contains("")` return `true`; `index_of("")` returns `0`). `text.index_of(part)` returns the zero-based Unicode scalar index of the first match (matching `s[start..end]` indexing) or `null` when absent. `text.split(separator)` and `text.replace(part, replacement)` match exact UTF-8 sequences left to right without overlap or Unicode normalization. Splitting preserves empty fields: `",a,,".split(",")` returns `["", "a", "", ""]`. An empty replacement deletes matches. An empty separator or search pattern for these two operations, more than 1,024 fields, or a string result over 65,536 bytes fails the handler. `text.to_lowercase()` and `text.to_uppercase()` map individual Unicode scalars without locale or contextual rules; one scalar may expand into several (for example `ß` to `SS`, `İ` to `i` + `U+0307`, and `ΟΣ` to `οσ`), and expanding over 65,536 bytes fails the handler. See [the standard library example](../../examples/stdlib.wings).
 
 `int::parse(text)` and `float::parse(text)` return `int?` and `float?`. They accept signed decimal text, including a fractional part or exponent for floats. Empty input, whitespace, separators, more than 1,024 UTF-8 bytes, overflow and non-finite values return `null`. Floating-point underflow can round to zero. Use `text.trim()` explicitly for padded inputs. `.to_str()` formats a number without locale-dependent separators.
 
 `value.abs()`, `value.min(other)`, `value.max(other)` and `value.clamp(low, high)` require operands of the same numeric type. Clamping includes both bounds; equal bounds are valid. Reversed bounds, any non-finite operand or taking the absolute value of the minimum integer fail the handler. Min and max retain the receiver on ties, including signed zero. On `float`, `value.is_finite()` returns `true` for finite numbers (including both signed zeros) and `false` for NaN and infinities.
+
+`int::parse_radix(text, base)` accepts an optional `+` or `-` followed by ASCII digits in base 2 through 36. Letters are case-insensitive. `int::parse_radix("-2A", 16)` returns `-42`. Invalid bases, missing or invalid digits, prefixes such as `0x` in hexadecimal, whitespace, separators, inputs over 1,024 bytes and signed 64-bit overflow return `null`.
+
+Use `value.checked_add(other)` or `value.checked_mul(other)` when integer overflow is an expected input error. These return `int?`: the exact result on success and `null` on overflow. Ordinary `+` and `*` still fail the handler on integer overflow.
 
 ## Constants, aliases and opaque types
 

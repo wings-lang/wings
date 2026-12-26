@@ -345,21 +345,62 @@ fn starts_or_ends_with(
     Ok(1)
 }
 
+fn check_optional(heap: &AotHeap, schema: i64, expected: wings_abi::ValueType) -> Result<(), u32> {
+    let schema_idx = usize::try_from(schema).map_err(|_| STATUS_INVALID_ROOT)?;
+    if !heap.named_layouts().get(schema_idx).is_some_and(|layout| {
+        layout.count == 2
+            && layout.types[0] == wings_abi::ValueType::Bool
+            && layout.types[1] == expected
+    }) {
+        return Err(STATUS_INVALID_ROOT);
+    }
+    Ok(())
+}
+
+fn strip_affix(
+    context: &mut ScalarContext,
+    source: Input,
+    pattern: Input,
+    prefix: bool,
+    schema: i64,
+) -> Result<u64, u32> {
+    use super::json_ops::{OptPayload, write_opt};
+    let pointer = context.heap_data.cast();
+    check_optional(
+        unsafe { heap_ref(pointer) },
+        schema,
+        wings_abi::ValueType::StringRef,
+    )?;
+    if starts_or_ends_with(context, source, pattern, prefix)? == 0 {
+        return unsafe { write_opt(context, schema, None) };
+    }
+    let value = if pattern.len == 0 {
+        source.reference
+    } else {
+        let len = source.len - pattern.len;
+        let start = if prefix { pattern.len } else { 0 };
+        let mut buffer = unsafe { acquire_managed_buffer(context, len) }?;
+        let scalars = append(context, &mut buffer, source, start..start + len)?;
+        let encoded = unsafe { commit_string(context, buffer, scalars) }?;
+        unsafe { heap_ref(pointer) }
+            .heap
+            .import_reference(encoded)
+            .map_err(|_| STATUS_INVALID_ROOT)?
+    };
+    unsafe { write_opt(context, schema, Some(OptPayload::String(value))) }
+}
+
 fn string_index_of(
     context: &mut ScalarContext,
     source: Input,
     pattern: Input,
     schema: i64,
 ) -> Result<u64, u32> {
-    let heap = unsafe { heap_ref(context.heap_data.cast()) };
-    let schema_idx = usize::try_from(schema).map_err(|_| STATUS_INVALID_ROOT)?;
-    if !heap.named_layouts().get(schema_idx).is_some_and(|layout| {
-        layout.count == 2
-            && layout.types[0] == wings_abi::ValueType::Bool
-            && layout.types[1] == wings_abi::ValueType::Int
-    }) {
-        return Err(STATUS_INVALID_ROOT);
-    }
+    check_optional(
+        unsafe { heap_ref(context.heap_data.cast()) },
+        schema,
+        wings_abi::ValueType::Int,
+    )?;
     if pattern.len == 0 {
         return unsafe {
             super::json_ops::write_opt(
@@ -431,7 +472,22 @@ pub(super) unsafe fn call(
                 .map(f64::to_bits)
                 .ok_or(wings_abi::STATUS_OVERFLOW)
         }
-        Runtime::ParseInt | Runtime::ParseFloat => {
+        Runtime::IntCheckedAdd | Runtime::IntCheckedMul => {
+            check_optional(
+                unsafe { heap_ref(context.heap_data.cast()) },
+                arguments[2],
+                wings_abi::ValueType::Int,
+            )?;
+            let result = number::integer(function, arguments);
+            unsafe {
+                super::json_ops::write_opt(
+                    context,
+                    arguments[2],
+                    result.map(super::json_ops::OptPayload::Scalar),
+                )
+            }
+        }
+        Runtime::ParseInt | Runtime::ParseRadix | Runtime::ParseFloat => {
             runtime_checkpoint(context, true)?;
             let heap = unsafe { heap_ref(context.heap_data.cast()) };
             let input = Input::load(heap, arguments[0])?.bytes(heap)?;
@@ -442,6 +498,9 @@ pub(super) unsafe fn call(
                 .ok_or(STATUS_INVALID_ROOT)?;
             let number = match (function, layout.types[1]) {
                 (Runtime::ParseInt, wings_abi::ValueType::Int) => number::parse_integer(input),
+                (Runtime::ParseRadix, wings_abi::ValueType::Int) => {
+                    number::parse_radix(input, arguments[1])
+                }
                 (Runtime::ParseFloat, wings_abi::ValueType::Float) => {
                     number::parse_float(input).map(|value| value.to_bits() as i64)
                 }
@@ -456,6 +515,10 @@ pub(super) unsafe fn call(
             }
         }
         Runtime::Trim
+        | Runtime::TrimStart
+        | Runtime::TrimEnd
+        | Runtime::StripPrefix
+        | Runtime::StripSuffix
         | Runtime::Contains
         | Runtime::Lowercase
         | Runtime::Uppercase
@@ -476,7 +539,7 @@ unsafe fn text_call(
     let pointer = context.heap_data.cast();
     let source = Input::load(unsafe { heap_ref(pointer) }, arguments[0])?;
     match function {
-        Runtime::Trim => unsafe {
+        Runtime::Trim | Runtime::TrimStart | Runtime::TrimEnd => unsafe {
             super::strings::string_call(
                 context,
                 wings_abi::HEAP_STDLIB_BASE + function as u32,
@@ -489,6 +552,16 @@ unsafe fn text_call(
         Runtime::StartsWith | Runtime::EndsWith => {
             let pattern = Input::load(unsafe { heap_ref(pointer) }, arguments[1])?;
             starts_or_ends_with(context, source, pattern, function == Runtime::StartsWith)
+        }
+        Runtime::StripPrefix | Runtime::StripSuffix => {
+            let pattern = Input::load(unsafe { heap_ref(pointer) }, arguments[1])?;
+            strip_affix(
+                context,
+                source,
+                pattern,
+                function == Runtime::StripPrefix,
+                arguments[2],
+            )
         }
         Runtime::IndexOf => {
             let pattern = Input::load(unsafe { heap_ref(pointer) }, arguments[1])?;

@@ -34,6 +34,20 @@ actor Visits {
 
 For a `var` or `state` map—or a struct field path rooted at one, such as `cfg.counts[id]`—`counts[id] = next` rebinds the root to the updated map, and `cfg.counts[id] ??= 0` initializes the entry only when the key is missing (evaluating to `()`). In both forms the receiver path and key are evaluated once; for `??=`, the right-hand side is evaluated and written back only when the key is absent, leaving prior snapshots untouched. `??=` is restricted to map subscripts and does not apply to plain nullable variables; incrementing a counter still uses `counts[id] = (counts[id] ?? 0) + 1`. Use `counts = counts.remove(id)` to delete a key; `null` and compound subscript assignments are not supported.
 
+## Importing list helpers
+
+Import `reverse`, `take`, `drop` and `concat` from [standard/lists](../../examples/standard/lists.wings). These generic functions preserve the input lists.
+
+```wings
+import "./standard/lists" { reverse, take, drop, concat }
+
+fn rotate<T>(items: [T], count: int) -> [T] {
+  concat(drop(items, count), take(items, count))
+}
+```
+
+`reverse(items)` reverses the order in linear time. `take(items, count)` returns the prefix and `drop(items, count)` shares the remaining tail. Both treat negative counts as zero and stop at the end of the list. `concat(left, right)` preserves order and shares the right tail; its cost is proportional to the length of `left`.
+
 ## Synchronous callbacks
 
 ```wings
@@ -57,6 +71,8 @@ For `[int]` and `[float]`, `sum()` adds from zero in input order using ordinary 
 For `fused`, `staged` and a direct loop over the same 16 positive integers in `examples/collection-callbacks.wings`, five alternating local release batches of 2,000 calls with `transfer-probe` returned 136 each time. Median times were 7.24, 8.89 and 7.51 ms, native allocations per call 2.016, 2.079 and 2.016, and process native heap peaks 44,704, 44,720 and 44,704 bytes respectively. Inputs were literals; the counts include invocation overhead, not individual GC objects.
 
 ## Open design questions
+
+- **TODO: Higher-order collections.** Before adding `sort_by`, `group_by`, `flat_map` or map merging, test repeated use cases in Wings packages. Specify sort stability, intermediate allocations, key constraints and duplicate-key policy without relying on map iteration order.
 
 - **TODO: Map comparison and traversal.** Evaluate `==` and `!=` for comparable values independently of iteration order. Assess whether applications that need reproducible output require an explicit ordered traversal.
 - **TODO: Repeated indexing.** Repeated list lookups and [string slices](types.md) can turn a linear scan into quadratic work. Compare indexed persistent sequences and Unicode scalar indexes against sequential traversal, including index construction and retained memory.
