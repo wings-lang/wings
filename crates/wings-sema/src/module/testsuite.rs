@@ -84,7 +84,7 @@ pub fn analyze_tests(
                             .find_map(|(handler, signature)| {
                                 if handler.name.text != "run"
                                     || !handler.is_pub
-                                    || !matches!(signature.reply, Some(Type::Bool | Type::String))
+                                    || signature.reply != Some(Type::Bool)
                                 {
                                     return None;
                                 }
@@ -103,7 +103,7 @@ pub fn analyze_tests(
                         diagnostic: wings_source::Diagnostic::error(
                             "T005",
                             format!(
-                                "run_actor requires a local parameterless actor '{target}' with pub on run -> bool|str or pub on run(seed: int) -> bool|str"
+                                "run_actor requires a local parameterless actor '{target}' with pub on run -> bool or pub on run(seed: int) -> bool"
                             ),
                             case.name.span,
                         ),

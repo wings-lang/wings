@@ -22,11 +22,11 @@ actor ScriptedWorker {
 }
 
 actor SeededScenario {
-  state done: ReplyTo<str>? = null
+  state done: ReplyTo<bool>? = null
   state seed_val = 0
   state host_ok = false
 
-  pub on run(seed: int) -> str {
+  pub on run(seed: int) -> bool {
     let handle = defer_reply()
     done = handle
     seed_val = seed
@@ -44,17 +44,12 @@ actor SeededScenario {
     let handle = done else { return }
     done = null
     if !host_ok {
-      let _ = handle.reply("hostcall_failed")
+      let _ = handle.reply(false)
       return
     }
     let actions = gen_request_group_actions(seed_val, 32)
     let err = run_group_sequence(actions, false)
-    if err != "" {
-      let shrunk = shrink_group_sequence(actions, err, false, 128)
-      let _ = handle.reply(f"{err} shrunk={format_actions(shrunk)}")
-      return
-    }
-    let _ = handle.reply("")
+    let _ = handle.reply(err == "")
   }
 }
 
