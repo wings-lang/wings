@@ -19,6 +19,34 @@ fn matches_bytes(
     source: HeapRef,
     pattern: HeapRef,
 ) -> Result<u64, u32> {
+    if matches!(function, Runtime::BytesStarts | Runtime::BytesEnds) {
+        let mut offset = 0usize;
+        loop {
+            runtime_checkpoint(context, true)?;
+            let heap = unsafe { heap_ref(context.heap_data.cast()) };
+            let input = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+            let pat = heap.heap.bytes(pattern).map_err(|_| STATUS_INVALID_ROOT)?;
+            if pat.is_empty() {
+                return Ok(1);
+            }
+            if pat.len() > input.len() {
+                return Ok(0);
+            }
+            let base = if function == Runtime::BytesStarts {
+                0
+            } else {
+                input.len() - pat.len()
+            };
+            let end = (offset + 256).min(pat.len());
+            if input[base + offset..base + end] != pat[offset..end] {
+                return Ok(0);
+            }
+            offset = end;
+            if offset == pat.len() {
+                return Ok(1);
+            }
+        }
+    }
     let mut scan = Matches::default();
     loop {
         runtime_checkpoint(context, true)?;
@@ -31,17 +59,103 @@ fn matches_bytes(
         if pattern.len() > input.len() {
             return Ok(0);
         }
-        let range = match function {
-            Runtime::BytesStarts => &input[..pattern.len()],
-            Runtime::BytesEnds => &input[input.len() - pattern.len()..],
-            _ => input,
-        };
-        match scan.advance(range, pattern) {
+        match scan.advance(input, pattern) {
             Scan::Found(_) => return Ok(1),
             Scan::Done => return Ok(0),
             Scan::Pending => {}
         }
     }
+}
+
+fn bytes_index_of(
+    context: &mut ScalarContext,
+    source: HeapRef,
+    pattern: HeapRef,
+    schema: i64,
+) -> Result<u64, u32> {
+    let heap = unsafe { heap_ref(context.heap_data.cast()) };
+    let schema_idx = usize::try_from(schema).map_err(|_| STATUS_INVALID_ROOT)?;
+    if !heap.named_layouts().get(schema_idx).is_some_and(|layout| {
+        layout.count == 2
+            && layout.types[0] == wings_abi::ValueType::Bool
+            && layout.types[1] == wings_abi::ValueType::Int
+    }) {
+        return Err(STATUS_INVALID_ROOT);
+    }
+    let mut scan = Matches::default();
+    let found = loop {
+        runtime_checkpoint(context, true)?;
+        let heap = unsafe { heap_ref(context.heap_data.cast()) };
+        let input = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+        let pat = heap.heap.bytes(pattern).map_err(|_| STATUS_INVALID_ROOT)?;
+        if pat.is_empty() {
+            break Some(0usize);
+        }
+        if pat.len() > input.len() {
+            break None;
+        }
+        match scan.advance(input, pat) {
+            Scan::Found(offset) => break Some(offset),
+            Scan::Done => break None,
+            Scan::Pending => {}
+        }
+    };
+    unsafe { write_opt(context, schema, found.map(|i| OptPayload::Scalar(i as i64))) }
+}
+
+fn bytes_try_to_str(context: &mut ScalarContext, source: HeapRef, schema: i64) -> Result<u64, u32> {
+    let pointer = context.heap_data.cast::<AotHeap>();
+    let heap = unsafe { heap_ref(pointer) };
+    let schema_idx = usize::try_from(schema).map_err(|_| STATUS_INVALID_ROOT)?;
+    if !heap.named_layouts().get(schema_idx).is_some_and(|layout| {
+        layout.count == 2
+            && layout.types[0] == wings_abi::ValueType::Bool
+            && layout.types[1] == wings_abi::ValueType::StringRef
+    }) {
+        return Err(STATUS_INVALID_ROOT);
+    }
+    let mut offset = 0usize;
+    let mut scalars = 0usize;
+    let total_len = loop {
+        runtime_checkpoint(context, true)?;
+        let heap = unsafe { heap_ref(pointer) };
+        let data = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+        if offset == data.len() {
+            break data.len();
+        }
+        let end = (offset + 256).min(data.len());
+        match super::strings::utf8_chunk_chars(&data[offset..end], end < data.len()) {
+            Ok((valid, chars)) => {
+                scalars += chars;
+                offset += valid.len();
+            }
+            Err(STATUS_INVALID_STRING) => {
+                return unsafe { write_opt(context, schema, None) };
+            }
+            Err(other) => return Err(other),
+        }
+    };
+    if total_len > MAX_BYTES {
+        return Err(STATUS_INVALID_STRING);
+    }
+    let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
+    let mut copied = 0usize;
+    while copied < total_len {
+        let batch_chunks = crate::execution::runtime_checkpoint_batch(
+            context,
+            (total_len - copied).div_ceil(256),
+        )?;
+        let end = copied
+            .saturating_add(batch_chunks.saturating_mul(256))
+            .min(total_len);
+        let heap = unsafe { heap_ref(pointer) };
+        let data = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+        buffer.as_mut_vec().extend_from_slice(&data[copied..end]);
+        copied = end;
+    }
+    let encoded = unsafe { super::strings::commit_string(context, buffer, scalars) }?;
+    let value = reference(unsafe { heap_ref(pointer) }, encoded as i64)?;
+    unsafe { write_opt(context, schema, Some(OptPayload::String(value))) }
 }
 
 fn transcode(
@@ -93,6 +207,17 @@ pub(super) unsafe fn call(
     ) {
         return matches_bytes(context, function, source, reference(heap, arguments[1])?);
     }
+    if function == Runtime::BytesIndexOf {
+        return bytes_index_of(
+            context,
+            source,
+            reference(heap, arguments[1])?,
+            arguments[2],
+        );
+    }
+    if function == Runtime::BytesTryToStr {
+        return bytes_try_to_str(context, source, arguments[2]);
+    }
     let decode = matches!(
         function,
         Runtime::FromHex | Runtime::FromBase64 | Runtime::FromUrl
@@ -107,8 +232,29 @@ pub(super) unsafe fn call(
             return Err(STATUS_INVALID_ROOT);
         }
     }
-    let Some(len) = transcode(context, function, source, decode, |_| {})? else {
-        return unsafe { write_opt(context, arguments[2], None) };
+    let len = if !decode {
+        let input_len = unsafe { heap_ref(pointer) }
+            .heap
+            .bytes(source)
+            .map_err(|_| STATUS_INVALID_ROOT)?
+            .len();
+        if let Some(exact) = wings_stdlib::encoding::exact_encoded_len(function, input_len) {
+            runtime_checkpoint(context, true)?;
+            if exact > MAX_BYTES {
+                return Err(STATUS_INVALID_STRING);
+            }
+            exact
+        } else {
+            let Some(len) = transcode(context, function, source, false, |_| {})? else {
+                return Err(STATUS_INVALID_ROOT);
+            };
+            len
+        }
+    } else {
+        let Some(len) = transcode(context, function, source, true, |_| {})? else {
+            return unsafe { write_opt(context, arguments[2], None) };
+        };
+        len
     };
     let mut buffer = unsafe { acquire_managed_buffer(context, len) }?;
     let actual = transcode(context, function, source, decode, |part| {

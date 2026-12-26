@@ -129,28 +129,34 @@ fn replace(
     unsafe { commit_string(context, result, scalars) }
 }
 
-fn lowercase(context: &mut ScalarContext, source: Input) -> Result<u64, u32> {
+fn convert_case(
+    context: &mut ScalarContext,
+    source: Input,
+    case: wings_stdlib::text::Case,
+) -> Result<u64, u32> {
     let mut len = 0;
     let mut scalars = 0;
+    let mut changed = false;
     source.chunks(context, 0..source.len, |chunk| {
-        for scalar in chunk.chars().flat_map(char::to_lowercase) {
-            len += scalar.len_utf8();
-            scalars += 1;
-        }
+        let (chunk_bytes, chunk_scalars, chunk_changed) =
+            wings_stdlib::text::inspect_case_chunk(case, chunk);
+        len += chunk_bytes;
+        scalars += chunk_scalars;
+        changed |= chunk_changed;
         if len > MAX_BYTES {
             Err(STATUS_INVALID_STRING)
         } else {
             Ok(())
         }
     })?;
+    if !changed {
+        return Ok(source.reference.encoded());
+    }
     let mut buffer = unsafe { acquire_managed_buffer(context, len) }?;
     source.chunks(context, 0..source.len, |chunk| {
-        for scalar in chunk.chars().flat_map(char::to_lowercase) {
-            let mut encoded = [0; 4];
-            buffer
-                .as_mut_vec()
-                .extend_from_slice(scalar.encode_utf8(&mut encoded).as_bytes());
-        }
+        wings_stdlib::text::write_case_chunk(case, chunk, |part| {
+            buffer.as_mut_vec().extend_from_slice(part);
+        });
         Ok(())
     })?;
     unsafe { commit_string(context, buffer, scalars) }
@@ -179,6 +185,219 @@ fn split(context: &mut ScalarContext, source: Input, pattern: Input) -> Result<u
     })
 }
 
+fn copy_bytes_chunked(
+    context: &mut ScalarContext,
+    buffer: &mut ByteBuffer,
+    reference: HeapRef,
+    len: usize,
+) -> Result<(), u32> {
+    let mut offset = 0;
+    while offset < len {
+        let batch_chunks =
+            crate::execution::runtime_checkpoint_batch(context, (len - offset).div_ceil(256))?;
+        let end = offset
+            .saturating_add(batch_chunks.saturating_mul(256))
+            .min(len);
+        let heap = unsafe { heap_ref(context.heap_data.cast()) };
+        let data = heap
+            .heap
+            .string_bytes(reference)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        buffer.as_mut_vec().extend_from_slice(&data[offset..end]);
+        offset = end;
+    }
+    Ok(())
+}
+
+fn join_strings(
+    context: &mut ScalarContext,
+    encoded_list: i64,
+    separator: Input,
+) -> Result<u64, u32> {
+    let pointer = context.heap_data.cast::<AotHeap>();
+    let list_head = unsafe { heap_ref(pointer) }
+        .list_reference(encoded_list as u64)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    let sep_scalars = unsafe { heap_ref(pointer) }
+        .heap
+        .string_view(separator.reference)
+        .map_err(|_| STATUS_INVALID_ROOT)?
+        .1;
+
+    let mut count = 0usize;
+    let mut total_bytes = 0usize;
+    let mut total_scalars = 0usize;
+    let mut first_item: Option<HeapRef> = None;
+    let mut current = list_head;
+    loop {
+        runtime_checkpoint(context, true)?;
+        let heap = unsafe { heap_ref(pointer) };
+        if heap
+            .heap
+            .has_layout(current, heap.heap.layout_for_index(0))
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if !heap
+            .heap
+            .has_layout(current, heap.heap.layout_for_index(2))
+            .unwrap_or(false)
+        {
+            return Err(STATUS_INVALID_ROOT);
+        }
+        let head = match heap.heap.get(current, 0) {
+            Ok(RecordValue::Ref(reference)) => reference,
+            _ => return Err(STATUS_INVALID_ROOT),
+        };
+        let (bytes, scalars) = heap
+            .heap
+            .string_view(head)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        if count == 0 {
+            first_item = Some(head);
+        } else {
+            total_bytes = total_bytes
+                .checked_add(separator.len)
+                .filter(|len| *len <= MAX_BYTES)
+                .ok_or(STATUS_INVALID_STRING)?;
+            total_scalars = total_scalars.saturating_add(sep_scalars);
+        }
+        total_bytes = total_bytes
+            .checked_add(bytes.len())
+            .filter(|len| *len <= MAX_BYTES)
+            .ok_or(STATUS_INVALID_STRING)?;
+        total_scalars = total_scalars.saturating_add(scalars);
+        count += 1;
+        current = match heap.heap.get(current, 1) {
+            Ok(RecordValue::Ref(tail)) => tail,
+            _ => return Err(STATUS_INVALID_ROOT),
+        };
+    }
+
+    if count == 0 {
+        let buffer = unsafe { acquire_managed_buffer(context, 0) }?;
+        return unsafe { commit_string(context, buffer, 0) };
+    }
+    if count == 1 {
+        return Ok(first_item.ok_or(STATUS_INVALID_ROOT)?.encoded());
+    }
+
+    let mut buffer = unsafe { acquire_managed_buffer(context, total_bytes) }?;
+    let mut current = list_head;
+    let mut written = 0usize;
+    while written < count {
+        runtime_checkpoint(context, true)?;
+        if written > 0 && separator.len > 0 {
+            copy_bytes_chunked(context, &mut buffer, separator.reference, separator.len)?;
+        }
+        let (head, item_len, next_node) = {
+            let heap = unsafe { heap_ref(pointer) };
+            let head = match heap.heap.get(current, 0) {
+                Ok(RecordValue::Ref(reference)) => reference,
+                _ => return Err(STATUS_INVALID_ROOT),
+            };
+            let item_len = heap
+                .heap
+                .string_bytes(head)
+                .map_err(|_| STATUS_INVALID_ROOT)?
+                .len();
+            let next_node = match heap.heap.get(current, 1) {
+                Ok(RecordValue::Ref(tail)) => tail,
+                _ => return Err(STATUS_INVALID_ROOT),
+            };
+            (head, item_len, next_node)
+        };
+        if item_len > 0 {
+            copy_bytes_chunked(context, &mut buffer, head, item_len)?;
+        }
+        current = next_node;
+        written += 1;
+    }
+    unsafe { commit_string(context, buffer, total_scalars) }
+}
+
+fn starts_or_ends_with(
+    context: &mut ScalarContext,
+    source: Input,
+    pattern: Input,
+    starts: bool,
+) -> Result<u64, u32> {
+    if pattern.len == 0 {
+        return Ok(1);
+    }
+    if pattern.len > source.len {
+        return Ok(0);
+    }
+    let base = if starts { 0 } else { source.len - pattern.len };
+    let mut offset = 0usize;
+    while offset < pattern.len {
+        runtime_checkpoint(context, true)?;
+        let heap = unsafe { heap_ref(context.heap_data.cast()) };
+        let input = source.bytes(heap)?;
+        let pat = pattern.bytes(heap)?;
+        let end = (offset + 256).min(pattern.len);
+        if input[base + offset..base + end] != pat[offset..end] {
+            return Ok(0);
+        }
+        offset = end;
+    }
+    Ok(1)
+}
+
+fn string_index_of(
+    context: &mut ScalarContext,
+    source: Input,
+    pattern: Input,
+    schema: i64,
+) -> Result<u64, u32> {
+    let heap = unsafe { heap_ref(context.heap_data.cast()) };
+    let schema_idx = usize::try_from(schema).map_err(|_| STATUS_INVALID_ROOT)?;
+    if !heap.named_layouts().get(schema_idx).is_some_and(|layout| {
+        layout.count == 2
+            && layout.types[0] == wings_abi::ValueType::Bool
+            && layout.types[1] == wings_abi::ValueType::Int
+    }) {
+        return Err(STATUS_INVALID_ROOT);
+    }
+    if pattern.len == 0 {
+        return unsafe {
+            super::json_ops::write_opt(
+                context,
+                schema,
+                Some(super::json_ops::OptPayload::Scalar(0)),
+            )
+        };
+    }
+    if pattern.len > source.len {
+        return unsafe { super::json_ops::write_opt(context, schema, None) };
+    }
+    let Some(byte_offset) = next(context, source, pattern, &mut Matches::default())? else {
+        return unsafe { super::json_ops::write_opt(context, schema, None) };
+    };
+    let total_chars = unsafe { heap_ref(context.heap_data.cast()) }
+        .heap
+        .string_char_len(source.reference)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    let scalar_index = if total_chars == source.len {
+        byte_offset
+    } else {
+        let mut count = 0usize;
+        source.chunks(context, 0..byte_offset, |chunk| {
+            count += chunk.chars().count();
+            Ok(())
+        })?;
+        count
+    };
+    unsafe {
+        super::json_ops::write_opt(
+            context,
+            schema,
+            Some(super::json_ops::OptPayload::Scalar(scalar_index as i64)),
+        )
+    }
+}
+
 pub(super) unsafe fn call(
     context: &mut ScalarContext,
     function: Runtime,
@@ -194,7 +413,14 @@ pub(super) unsafe fn call(
         | Runtime::FromUrl
         | Runtime::BytesContains
         | Runtime::BytesStarts
-        | Runtime::BytesEnds => unsafe { super::encoding::call(context, function, arguments) },
+        | Runtime::BytesEnds
+        | Runtime::BytesIndexOf
+        | Runtime::BytesTryToStr => unsafe { super::encoding::call(context, function, arguments) },
+        Runtime::FloatIsFinite => Ok(u64::from(f64::from_bits(arguments[0] as u64).is_finite())),
+        Runtime::Join => {
+            let sep = Input::load(unsafe { heap_ref(context.heap_data.cast()) }, arguments[1])?;
+            join_strings(context, arguments[0], sep)
+        }
         Runtime::IntAbs | Runtime::IntMin | Runtime::IntMax | Runtime::IntClamp => {
             number::integer(function, arguments)
                 .map(|value| value as u64)
@@ -232,6 +458,11 @@ pub(super) unsafe fn call(
         Runtime::Trim
         | Runtime::Contains
         | Runtime::Lowercase
+        | Runtime::Uppercase
+        | Runtime::ByteLen
+        | Runtime::StartsWith
+        | Runtime::EndsWith
+        | Runtime::IndexOf
         | Runtime::Split
         | Runtime::Replace => unsafe { text_call(context, function, arguments) },
     }
@@ -252,7 +483,17 @@ unsafe fn text_call(
                 arguments,
             )
         },
-        Runtime::Lowercase => lowercase(context, source),
+        Runtime::Lowercase => convert_case(context, source, wings_stdlib::text::Case::Lower),
+        Runtime::Uppercase => convert_case(context, source, wings_stdlib::text::Case::Upper),
+        Runtime::ByteLen => Ok(source.len as u64),
+        Runtime::StartsWith | Runtime::EndsWith => {
+            let pattern = Input::load(unsafe { heap_ref(pointer) }, arguments[1])?;
+            starts_or_ends_with(context, source, pattern, function == Runtime::StartsWith)
+        }
+        Runtime::IndexOf => {
+            let pattern = Input::load(unsafe { heap_ref(pointer) }, arguments[1])?;
+            string_index_of(context, source, pattern, arguments[2])
+        }
         Runtime::Contains | Runtime::Replace | Runtime::Split => {
             let pattern = Input::load(unsafe { heap_ref(pointer) }, arguments[1])?;
             if function == Runtime::Contains {

@@ -324,3 +324,102 @@ fn folds_float_integer_conversions_only_inside_the_representable_range() {
         Operation::Constant(value) if value == (i64::MAX as f64).to_bits() as i64
     ));
 }
+
+#[test]
+fn does_not_fold_numeric_stdlib_calls_with_dynamic_operands() {
+    use wings_abi::ValueType::Float;
+    let stdlib = |function: Runtime, arguments: Vec<usize>| Operation::Stdlib {
+        function,
+        arguments,
+    };
+    let mut function = Function {
+        instructions: vec![
+            int(Operation::Argument(0)),                   // 0: dynamic int
+            int(Operation::Constant(5)),                   // 1
+            int(Operation::Constant(1)),                   // 2
+            int(Operation::Constant(9)),                   // 3
+            int(stdlib(Runtime::IntMin, vec![1, 0])),      // 4: dynamic arg1
+            int(stdlib(Runtime::IntMin, vec![0, 1])),      // 5: dynamic recv
+            int(stdlib(Runtime::IntMax, vec![1, 0])),      // 6: dynamic arg1
+            int(stdlib(Runtime::IntClamp, vec![1, 0, 3])), // 7: dynamic low
+            int(stdlib(Runtime::IntClamp, vec![1, 2, 0])), // 8: dynamic high
+            int(stdlib(Runtime::IntClamp, vec![0, 2, 3])), // 9: dynamic recv
+            int(stdlib(Runtime::IntClamp, vec![1, 3, 2])), // 10: reversed bounds
+            inst(Float, Operation::Argument(1)),           // 11: dynamic float
+            inst(Float, Operation::Constant(5.0f64.to_bits() as i64)), // 12
+            inst(Float, Operation::Constant(1.0f64.to_bits() as i64)), // 13
+            inst(Float, Operation::Constant(9.0f64.to_bits() as i64)), // 14
+            inst(Float, stdlib(Runtime::FloatMin, vec![12, 11])), // 15
+            inst(Float, stdlib(Runtime::FloatMax, vec![11, 12])), // 16
+            inst(Float, stdlib(Runtime::FloatClamp, vec![12, 11, 14])), // 17
+            inst(Float, stdlib(Runtime::FloatClamp, vec![12, 13, 11])), // 18
+            inst(Float, stdlib(Runtime::FloatClamp, vec![11, 13, 14])), // 19
+            inst(Float, stdlib(Runtime::FloatClamp, vec![12, 14, 13])), // 20: reversed bounds
+            inst(Float, Operation::Constant((-0.0f64).to_bits() as i64)), // 21: -0.0
+            inst(Float, Operation::Constant(0.0f64.to_bits() as i64)), // 22: +0.0
+            inst(Float, stdlib(Runtime::FloatMin, vec![21, 22])), // 23: -0.0
+            inst(Float, stdlib(Runtime::FloatMax, vec![21, 22])), // 24: -0.0
+            inst(Float, stdlib(Runtime::FloatMin, vec![22, 21])), // 25: +0.0
+        ],
+        state: 0,
+        reply: 0,
+    };
+    fold_constants(&mut function);
+    for index in [4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19, 20] {
+        assert!(
+            matches!(
+                function.instructions[index].operation,
+                Operation::Stdlib { .. }
+            ),
+            "instruction {index} should not fold: {:?}",
+            function.instructions[index].operation
+        );
+    }
+    assert!(matches!(
+        function.instructions[23].operation,
+        Operation::Constant(bits) if bits == (-0.0f64).to_bits() as i64
+    ));
+    assert!(matches!(
+        function.instructions[24].operation,
+        Operation::Constant(bits) if bits == (-0.0f64).to_bits() as i64
+    ));
+    assert!(matches!(
+        function.instructions[25].operation,
+        Operation::Constant(bits) if bits == 0.0f64.to_bits() as i64
+    ));
+}
+
+#[test]
+fn folds_lowercase_per_scalar_and_preserves_overflow() {
+    use wings_abi::ValueType::StringRef;
+    let stdlib = |function: Runtime, arguments: Vec<usize>| Operation::Stdlib {
+        function,
+        arguments,
+    };
+    let mut function = Function {
+        instructions: vec![
+            inst(StringRef, Operation::StringLiteral("ΟΣ".into())),
+            inst(StringRef, stdlib(Runtime::Lowercase, vec![0])),
+            inst(StringRef, Operation::StringLiteral("İ".into())),
+            inst(StringRef, stdlib(Runtime::Lowercase, vec![2])),
+            inst(StringRef, Operation::StringLiteral("İ".repeat(32768))),
+            inst(StringRef, stdlib(Runtime::Lowercase, vec![4])),
+        ],
+        state: 0,
+        reply: 0,
+    };
+    fold_constants(&mut function);
+    assert!(
+        matches!(&function.instructions[1].operation, Operation::StringLiteral(text) if text == "οσ")
+    );
+    assert!(
+        matches!(&function.instructions[3].operation, Operation::StringLiteral(text) if text == "i\u{307}")
+    );
+    assert!(matches!(
+        function.instructions[5].operation,
+        Operation::Stdlib {
+            function: Runtime::Lowercase,
+            ..
+        }
+    ));
+}

@@ -386,6 +386,7 @@ pub(super) fn pure_operation_valid(
 
 pub(super) fn validate_builtin_layout(
     program: &Program,
+    function: &Function,
     instruction: &Instruction,
 ) -> Result<(), String> {
     match &instruction.operation {
@@ -395,12 +396,18 @@ pub(super) fn validate_builtin_layout(
                 | wings_stdlib::Runtime::ParseFloat
                 | wings_stdlib::Runtime::FromHex
                 | wings_stdlib::Runtime::FromBase64
-                | wings_stdlib::Runtime::FromUrl),
+                | wings_stdlib::Runtime::FromUrl
+                | wings_stdlib::Runtime::IndexOf
+                | wings_stdlib::Runtime::BytesIndexOf
+                | wings_stdlib::Runtime::BytesTryToStr),
             ..
         } => {
             let expected = match operation {
-                wings_stdlib::Runtime::ParseInt => ValueType::Int,
+                wings_stdlib::Runtime::ParseInt
+                | wings_stdlib::Runtime::IndexOf
+                | wings_stdlib::Runtime::BytesIndexOf => ValueType::Int,
                 wings_stdlib::Runtime::ParseFloat => ValueType::Float,
+                wings_stdlib::Runtime::BytesTryToStr => ValueType::StringRef,
                 _ => ValueType::BytesRef,
             };
             let ValueType::RecordRef(schema) = instruction.ty else {
@@ -420,6 +427,24 @@ pub(super) fn validate_builtin_layout(
             if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef)) =>
         {
             return Err("expected a list of strings".into());
+        }
+        Operation::Stdlib {
+            function: wings_stdlib::Runtime::Join,
+            arguments,
+        } => {
+            let Some(&list_reg) = arguments.first() else {
+                return Err("join requires a list of strings".into());
+            };
+            let is_str_list = function
+                .instructions
+                .get(list_reg)
+                .map(|inst| inst.ty)
+                .is_some_and(|ty| {
+                    matches!(ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef))
+                });
+            if !is_str_list {
+                return Err("join requires a list of strings".into());
+            }
         }
         _ => {}
     }

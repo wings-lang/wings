@@ -32,24 +32,36 @@ impl Lowerer<'_> {
         let input_ty = self.instructions[input].ty;
         if input_ty.is_map() {
             let types = self.resolve_map_span(receiver.span)?;
-            let values = operation == Collection::Values;
-            let seed = if values {
-                let ty = schema::ensure_list_schema(types.1, &mut self.list_schemas)?;
-                self.push(ty, Operation::EmptyInts)?
-            } else {
-                self.expression(&arguments[0])?
+            let seed = match operation {
+                Collection::Keys => {
+                    let ty = schema::ensure_list_schema(types.0, &mut self.list_schemas)?;
+                    self.push(ty, Operation::EmptyInts)?
+                }
+                Collection::Values => {
+                    let ty = schema::ensure_list_schema(types.1, &mut self.list_schemas)?;
+                    self.push(ty, Operation::EmptyInts)?
+                }
+                _ => self.expression(&arguments[0])?,
             };
             let key = self.fresh_temp("acc");
             self.bindings.insert(key.clone(), seed);
             self.walk_map(input, None, vec![key.clone()], |lower, cursor| {
-                let value = lower.push(types.1, Operation::MapValAt(input, cursor))?;
                 let previous = lower.bindings[&key];
-                let updated = if values {
-                    lower.prepend(value, previous)?
-                } else {
-                    let index = lower.push(types.0, Operation::MapKeyAt(input, cursor))?;
-                    let next = lower.callback(&arguments[1], &[previous, index, value])?;
-                    lower.coerce_value(next, lower.instructions[seed].ty)?
+                let updated = match operation {
+                    Collection::Keys => {
+                        let index = lower.push(types.0, Operation::MapKeyAt(input, cursor))?;
+                        lower.prepend(index, previous)?
+                    }
+                    Collection::Values => {
+                        let value = lower.push(types.1, Operation::MapValAt(input, cursor))?;
+                        lower.prepend(value, previous)?
+                    }
+                    _ => {
+                        let index = lower.push(types.0, Operation::MapKeyAt(input, cursor))?;
+                        let value = lower.push(types.1, Operation::MapValAt(input, cursor))?;
+                        let next = lower.callback(&arguments[1], &[previous, index, value])?;
+                        lower.coerce_value(next, lower.instructions[seed].ty)?
+                    }
                 };
                 lower.bindings.insert(key.clone(), updated);
                 Ok(())
@@ -65,6 +77,13 @@ impl Lowerer<'_> {
             Collection::Find | Collection::Any | Collection::All => {
                 return self.search_list(input, item, operation, &arguments[0]);
             }
+            Collection::ListLen => {
+                let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+                let one = self.push(ValueType::Int, Operation::Constant(1))?;
+                return self.reduce_list(input, item, zero, |lower, acc, _| {
+                    lower.push(ValueType::Int, Operation::Binary(Operator::Add, acc, one))
+                });
+            }
             Collection::Sum => {
                 let zero = self.push(item, Operation::Constant(0))?;
                 return self.reduce_list(input, item, zero, |lower, acc, value| {
@@ -75,7 +94,9 @@ impl Lowerer<'_> {
                 return self.extreme(input, item, operation == Collection::Min);
             }
             Collection::MapItems | Collection::Filter | Collection::Fold => {}
-            Collection::Values | Collection::MapFold => return Err("expected a map".into()),
+            Collection::Keys | Collection::Values | Collection::MapFold => {
+                return Err("expected a map".into());
+            }
         }
         let (closure, rest) = arguments
             .split_last()

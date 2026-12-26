@@ -1,21 +1,26 @@
 use super::*;
 use wings_sema::stdlib::{self, Kind, Lowering, Method, Static};
 
-fn receiver_kind(ty: ValueType) -> Option<Kind> {
-    Some(match ty {
-        ValueType::StringRef => Kind::Str,
-        ValueType::Int => Kind::Int,
-        ValueType::Float => Kind::Float,
-        ValueType::Bool => Kind::Bool,
-        ValueType::BytesRef => Kind::Bytes,
-        ValueType::JsonRef => Kind::Json,
-        ValueType::MapRef(_) => Kind::Map,
-        _ if ty.is_list() => Kind::List,
-        _ => return None,
-    })
-}
-
 impl Lowerer<'_> {
+    fn receiver_kind(&self, ty: ValueType) -> Option<Kind> {
+        Some(match ty {
+            ValueType::StringRef => Kind::Str,
+            ValueType::Int => Kind::Int,
+            ValueType::Float => Kind::Float,
+            ValueType::Bool => Kind::Bool,
+            ValueType::BytesRef => Kind::Bytes,
+            ValueType::JsonRef => Kind::Json,
+            ValueType::MapRef(_) => Kind::Map,
+            ValueType::TypedListRef(index)
+                if self.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef) =>
+            {
+                Kind::Items(&Kind::Str)
+            }
+            _ if ty.is_list() => Kind::List,
+            _ => return None,
+        })
+    }
+
     fn builtin_result(&mut self, kind: Kind, span: Span) -> Result<ValueType, String> {
         Ok(match kind {
             Kind::Str => ValueType::StringRef,
@@ -248,7 +253,8 @@ impl Lowerer<'_> {
         if matches!(method.text.as_str(), "as_ms" | "as_bytes") && recv_ty == ValueType::Int {
             return Ok(recv);
         }
-        let entry = receiver_kind(recv_ty)
+        let entry = self
+            .receiver_kind(recv_ty)
             .and_then(|kind| stdlib::method(kind, &method.text))
             .ok_or_else(|| format!("unsupported method '{}'", method.text))?;
         let method = match entry.lowering {
@@ -281,11 +287,11 @@ impl Lowerer<'_> {
             Method::ListEmpty => Operation::IsEmptyInts(recv),
             Method::BytesLen => Operation::BytesLen(recv),
             Method::StringLen => Operation::StringLen(recv),
-            Method::BytesEmpty | Method::StringEmpty => {
-                let length = if method == Method::BytesEmpty {
-                    Operation::BytesLen(recv)
-                } else {
-                    Operation::StringLen(recv)
+            Method::BytesEmpty | Method::StringEmpty | Method::MapEmpty => {
+                let length = match method {
+                    Method::BytesEmpty => Operation::BytesLen(recv),
+                    Method::StringEmpty => Operation::StringLen(recv),
+                    _ => Operation::MapLen(recv),
                 };
                 let len = self.push(ValueType::Int, length)?;
                 let zero = self.push(ValueType::Int, Operation::Constant(0))?;

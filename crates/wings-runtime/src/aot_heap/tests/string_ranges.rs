@@ -40,7 +40,11 @@ fn byte_encoders_reject_expansion_and_refund_interrupted_buffers() {
             unsafe { bytes(&mut context, operation, [input as i64, 0, 0]) },
             (wings_abi::STATUS_INVALID_STRING, 79)
         );
-        context.remaining_steps = if function == Runtime::Base64 { 25 } else { 68 };
+        context.remaining_steps = match function {
+            Runtime::Base64 => 10,
+            Runtime::Hex => 32,
+            _ => 68,
+        };
         assert_eq!(
             unsafe { bytes(&mut context, operation, [shorter as i64, 0, 0]) },
             (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
@@ -389,6 +393,192 @@ fn string_index_and_slice_reject_bounds_budget_cancel_and_stale_types_without_ou
             (STATUS_INVALID_ROOT, 79)
         );
     }
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
+    let records = [
+        wings_abi::RecordSchema {
+            name: "$Opt$int".into(),
+            fields: vec![
+                ("present".into(), wings_abi::ValueType::Bool),
+                ("value".into(), wings_abi::ValueType::Int),
+            ],
+        },
+        wings_abi::RecordSchema {
+            name: "$Opt$str".into(),
+            fields: vec![
+                ("present".into(), wings_abi::ValueType::Bool),
+                ("value".into(), wings_abi::ValueType::StringRef),
+            ],
+        },
+    ];
+    let (runtime, mut heap) = named_fixture(&records);
+    let opt_int = 0i64;
+    let opt_str = 1i64;
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut context = context(&mut heap, &flag);
+    context.slow_path = Some(resume_one_step);
+
+    let expanding_upper = literal(&mut context, &"ΐ".repeat(16385));
+    let sample_str = literal(&mut context, "甲a");
+    let needle_a = literal(&mut context, "a");
+    let half = literal(&mut context, &"a".repeat(32768));
+    let empty_str = literal(&mut context, "");
+    let one_byte = literal(&mut context, ",");
+    let (status, valid_utf8) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_FILL_BYTES,
+            [1024, b'x' as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let (status, invalid_utf8) =
+        unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [16, 0xff, 0]) };
+    assert_eq!(status, STATUS_OK);
+
+    let empty_layout = heap.heap.layout_for_index(0);
+    let cons_layout = heap.heap.layout_for_index(2);
+    let half_ref = heap.heap.import_reference(half).unwrap();
+    let nil = heap
+        .heap
+        .allocate(empty_layout, &[RecordValue::Unit])
+        .unwrap();
+    let one_node = heap
+        .heap
+        .allocate(
+            cons_layout,
+            &[RecordValue::Ref(half_ref), RecordValue::Ref(nil)],
+        )
+        .unwrap();
+    let two_nodes = heap
+        .heap
+        .allocate(
+            cons_layout,
+            &[RecordValue::Ref(half_ref), RecordValue::Ref(one_node)],
+        )
+        .unwrap();
+
+    let roots = [
+        expanding_upper,
+        sample_str,
+        needle_a,
+        half,
+        empty_str,
+        one_byte,
+        valid_utf8,
+        invalid_utf8,
+        two_nodes.encoded(),
+    ];
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots.as_ptr(),
+        count: roots.len(),
+    };
+    context.roots = &frame;
+
+    // [str].join: exact 65,536 bytes succeeds; 65,537 bytes fails with STATUS_INVALID_STRING.
+    context.remaining_steps = 100000;
+    let (status, joined_exact) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STDLIB_BASE + Runtime::Join as u32,
+            [two_nodes.encoded() as i64, empty_str as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let joined_ref = heap.heap.import_reference(joined_exact).unwrap();
+    assert_eq!(heap.heap.string_bytes(joined_ref).unwrap().len(), 65536);
+
+    context.remaining_steps = 100000;
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_STDLIB_BASE + Runtime::Join as u32,
+                [two_nodes.encoded() as i64, one_byte as i64, 0],
+            )
+        },
+        (wings_abi::STATUS_INVALID_STRING, 79)
+    );
+
+    // Uppercase expansion over 65,536 bytes fails with STATUS_INVALID_STRING.
+    context.remaining_steps = 100000;
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_STDLIB_BASE + Runtime::Uppercase as u32,
+                [expanding_upper as i64, 0, 0],
+            )
+        },
+        (wings_abi::STATUS_INVALID_STRING, 79)
+    );
+
+    // str.index_of returns scalar index 1 for "甲a".index_of("a").
+    context.remaining_steps = 1000;
+    let (status, found) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STDLIB_BASE + Runtime::IndexOf as u32,
+            [sample_str as i64, needle_a as i64, opt_int],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let found_ref = heap.heap.import_reference(found).unwrap();
+    assert_eq!(
+        heap.heap.get(found_ref, 0).unwrap(),
+        RecordValue::Bool(true)
+    );
+    assert_eq!(heap.heap.get(found_ref, 1).unwrap(), RecordValue::Int(1));
+
+    // bytes.try_to_str returns null (present=false) on invalid UTF-8.
+    context.remaining_steps = 1000;
+    let (status, decoded_bad) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STDLIB_BASE + Runtime::BytesTryToStr as u32,
+            [invalid_utf8 as i64, 0, opt_str],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let bad_ref = heap.heap.import_reference(decoded_bad).unwrap();
+    assert_eq!(heap.heap.get(bad_ref, 0).unwrap(), RecordValue::Bool(false));
+
+    unsafe { heap.collect(context.roots) }.unwrap();
+    let baseline = runtime.used();
+
+    // Budget exhaustion and cancellation on bytes.try_to_str must NOT turn into null.
+    context.remaining_steps = 1;
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_STDLIB_BASE + Runtime::BytesTryToStr as u32,
+                [valid_utf8 as i64, 0, opt_str],
+            )
+        },
+        (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
+    );
+    context.remaining_steps = 1000;
+    flag.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut context,
+                wings_abi::HEAP_STDLIB_BASE + Runtime::BytesTryToStr as u32,
+                [valid_utf8 as i64, 0, opt_str],
+            )
+        },
+        (wings_abi::STATUS_CANCELLED, 79)
+    );
+    flag.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    unsafe { heap.collect(context.roots) }.unwrap();
+    assert_eq!(runtime.used(), baseline);
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }

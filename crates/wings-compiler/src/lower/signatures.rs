@@ -19,6 +19,7 @@ fn sample(kind: Kind) -> &'static str {
         Kind::MapStep => "|acc, key, value| acc + key + value",
         Kind::Map => "entries",
         Kind::Items(&Kind::Json) => "documents",
+        Kind::Items(&Kind::Str) => "words",
         _ => panic!("missing argument fixture for {kind}"),
     }
 }
@@ -52,6 +53,7 @@ fn registered_calls_have_checked_lowerings() {
                 let buffer = b"0123456789"
                 let doc = json::object()
                 let documents = [doc]
+                let words = [text]
                 let entries: map<int, int> = #{{1: 2}}
                 let numbers = [number]
                 let result = {callee}({arguments})

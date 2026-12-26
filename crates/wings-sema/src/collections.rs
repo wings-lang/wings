@@ -22,6 +22,8 @@ impl Checker {
             return Type::Unknown;
         }
         match (operation, receiver) {
+            (ListLen, Type::List(_) | Type::EmptyList) => return Type::Int,
+            (Keys, Type::Map(key, _)) => return Type::List(key.clone()),
             (Values, Type::Map(_, value)) => return Type::List(value.clone()),
             (Sum | Min | Max | Sort, Type::List(item))
                 if matches!(**item, Type::Int | Type::Float) =>
@@ -32,7 +34,7 @@ impl Checker {
                     _ => Type::Optional(item.clone()),
                 };
             }
-            (Sum | Min | Max | Sort | Values, _) => {
+            (ListLen | Sum | Min | Max | Sort | Keys | Values, _) => {
                 self.error(
                     "T005",
                     format!("invalid receiver for {entry}: {}", entry.summary),

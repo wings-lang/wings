@@ -43,7 +43,10 @@ fn builtin(kind: Kind, receiver: Option<&TypeExpr>, span: Span) -> Option<TypeEx
 fn receiver_kind(ty: &TypeExpr) -> Option<Kind> {
     match &ty.kind {
         TypeKind::Map(..) => Some(Kind::Map),
-        TypeKind::List(_) => Some(Kind::List),
+        TypeKind::List(inner) => match &inner.kind {
+            TypeKind::Named(name) if name.text == "str" => Some(Kind::Items(&Kind::Str)),
+            _ => Some(Kind::List),
+        },
         TypeKind::Named(name) => match name.text.as_str() {
             "str" => Some(Kind::Str),
             "json" => Some(Kind::Json),

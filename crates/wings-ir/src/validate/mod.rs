@@ -47,7 +47,7 @@ impl Program {
                 }
                 match &instruction.operation {
                     Operation::Stdlib { .. } | Operation::JsonKeys(_) => {
-                        pure_ops::validate_builtin_layout(self, instruction)?
+                        pure_ops::validate_builtin_layout(self, function, instruction)?
                     }
                     Operation::RecordNew { schema, arguments } => {
                         let record = self

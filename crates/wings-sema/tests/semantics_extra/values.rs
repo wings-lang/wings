@@ -80,10 +80,12 @@ fn str_methods_are_strictly_typed() {
 #[test]
 fn int_list_methods_are_strictly_typed() {
     checked(&handler(
-        "let xs = [1, 2]; let e = xs.is_empty(); let ys = [3, ..xs]; match ys { [h, .._] => h, [] => 0 }",
+        "let xs = [1, 2]; let e = xs.is_empty(); let n = xs.len(); let ys = [3, ..xs]; match ys { [h, .._] => h + n, [] => 0 }",
     ));
     assert_error(&handler("[1, ..[\"x\"]]"), "T005", "expected int");
     assert_error(&handler("[1].is_empty(2)"), "T013", "expects 0 argument");
+    assert_error(&handler("[1].len(1)"), "T013", "expected 0 arguments");
+    assert_error(&handler("[1].join(\",\")"), "T012", "unknown method 'join'");
     assert_error(
         &handler("var xs = [1]; xs.push(2); 0"),
         "T012",
@@ -91,7 +93,6 @@ fn int_list_methods_are_strictly_typed() {
     );
     assert_error(&handler("[1].head()"), "T012", "unknown method 'head'");
     assert_error(&handler("[1].tail()"), "T012", "unknown method 'tail'");
-    assert_error(&handler("[1].len()"), "T012", "unknown method 'len'");
     assert_error(&handler("[1].at(0)"), "T012", "unknown method 'at'");
 }
 

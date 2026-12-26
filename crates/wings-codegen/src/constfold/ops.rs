@@ -1,6 +1,6 @@
 use wings_abi::ValueType;
 use wings_ir::{Comparison, Instruction, Operation, Operator};
-use wings_stdlib::{Runtime, encoding, number};
+use wings_stdlib::{Runtime, encoding, number, text};
 
 pub(super) enum Folded {
     Int(i64),
@@ -295,16 +295,34 @@ fn fold_stdlib(
         bytes_literal(instructions, *arguments.get(position)?)
     };
     match function {
-        Runtime::IntAbs | Runtime::IntMin | Runtime::IntMax | Runtime::IntClamp => {
+        Runtime::IntAbs => {
             let value = int_arg(0)?;
-            let first = int_arg(1).unwrap_or(0);
-            let second = int_arg(2).unwrap_or(0);
+            number::integer(function, [value, 0, 0]).map(Folded::Int)
+        }
+        Runtime::IntMin | Runtime::IntMax => {
+            let value = int_arg(0)?;
+            let first = int_arg(1)?;
+            number::integer(function, [value, first, 0]).map(Folded::Int)
+        }
+        Runtime::IntClamp => {
+            let value = int_arg(0)?;
+            let first = int_arg(1)?;
+            let second = int_arg(2)?;
             number::integer(function, [value, first, second]).map(Folded::Int)
         }
-        Runtime::FloatAbs | Runtime::FloatMin | Runtime::FloatMax | Runtime::FloatClamp => {
+        Runtime::FloatAbs => {
             let value = float_arg(0)?;
-            let first = float_arg(1).unwrap_or(0.0);
-            let second = float_arg(2).unwrap_or(0.0);
+            number::float(function, [value, 0.0, 0.0]).map(Folded::Float)
+        }
+        Runtime::FloatMin | Runtime::FloatMax => {
+            let value = float_arg(0)?;
+            let first = float_arg(1)?;
+            number::float(function, [value, first, 0.0]).map(Folded::Float)
+        }
+        Runtime::FloatClamp => {
+            let value = float_arg(0)?;
+            let first = float_arg(1)?;
+            let second = float_arg(2)?;
             number::float(function, [value, first, second]).map(Folded::Float)
         }
         Runtime::Trim => {
@@ -313,8 +331,26 @@ fn fold_stdlib(
         }
         Runtime::Lowercase => {
             let source = string_arg(0)?;
-            let result = source.to_lowercase();
-            (result.len() <= MAX_LITERAL_BYTES).then_some(Folded::String(result))
+            text::convert_case(text::Case::Lower, source, MAX_LITERAL_BYTES).map(Folded::String)
+        }
+        Runtime::Uppercase => {
+            let source = string_arg(0)?;
+            text::convert_case(text::Case::Upper, source, MAX_LITERAL_BYTES).map(Folded::String)
+        }
+        Runtime::ByteLen => string_arg(0).map(|source| Folded::Int(source.len() as i64)),
+        Runtime::StartsWith => {
+            let source = string_arg(0)?;
+            let pattern = string_arg(1)?;
+            Some(Folded::Int(i64::from(source.starts_with(pattern))))
+        }
+        Runtime::EndsWith => {
+            let source = string_arg(0)?;
+            let pattern = string_arg(1)?;
+            Some(Folded::Int(i64::from(source.ends_with(pattern))))
+        }
+        Runtime::FloatIsFinite => {
+            let value = float_arg(0)?;
+            Some(Folded::Int(i64::from(value.is_finite())))
         }
         Runtime::Contains => {
             let source = string_arg(0)?;

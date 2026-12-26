@@ -16,12 +16,41 @@ actor Standard {
   pub on count(text: str) -> int => text.trim().len()
   pub on has(text: str, pattern: str) -> bool => text.contains(pattern)
   pub on fields(text: str, separator: str) -> str {
-    var result = ""
-    for field in text.split(separator) { result = result + "[" + field + "]" }
-    result
+    let parts = text.split(separator)
+    if parts.is_empty() { "" } else { "[" + parts.join("][") + "]" }
   }
   pub on edit(text: str, old: str, replacement: str) -> str => text.replace(old, replacement)
   pub on lower(text: str) -> str => text.to_lowercase()
+  pub on upper(text: str) -> str => text.to_uppercase()
+  pub on lower_literal() -> str => "ΟΣ".to_lowercase()
+  pub on upper_literal() -> str => "ß".to_uppercase()
+  pub on min_dyn(limit: int) -> int => (5).min(limit)
+  pub on clamp_dyn(low: int, high: int) -> int => (5).clamp(low, high)
+  pub on fclamp_dyn(low: float, high: float) -> str => (5.0).clamp(low, high).to_str()
+  pub on fmin_zero(other: float) -> str => (-0.0).min(other).to_str()
+  pub on prefix_suffix(text: str, pre: str, suf: str) -> bool => text.starts_with(pre) && text.ends_with(suf)
+  pub on str_pos(text: str, pat: str) -> int => text.index_of(pat) ?? -1
+  pub on bytes_pos(data: bytes, pat: bytes) -> int => data.index_of(pat) ?? -1
+  pub on byte_size(text: str) -> int => text.byte_len()
+  pub on try_utf8(data: bytes) -> str => data.try_to_str() ?? "invalid"
+  pub on finite_check(a: float, b: float) -> bool => (a / b).is_finite()
+  pub on join_words(kind: int, sep: str) -> str {
+    if kind == 0 {
+      let empty: [str] = []
+      empty.join(sep)
+    } else if kind == 1 {
+      ["only"].join(sep)
+    } else if kind == 2 {
+      ["a", "", "b"].join(sep)
+    } else {
+      ["a", "b"].join(sep)
+    }
+  }
+  pub on list_len(items: [int]) -> int => items.len()
+  pub on map_ops(empty: bool) -> int {
+    let table: map<str, int> = if empty { #{} } else { #{ "a": 1, "b": 2 } }
+    if table.is_empty() { 0 } else { table.keys().len() }
+  }
   pub on integer(text: str) -> str => (int::parse(text) ?? 0).to_str()
   pub on decimal(text: str) -> str => (float::parse(text) ?? 0.0).to_str()
   pub on bounded(text: str) -> int => (int::parse(text) ?? 0).abs().min(100).max(1).clamp(2, 10)

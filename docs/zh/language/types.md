@@ -17,16 +17,16 @@ Wings 在生成原生代码前检查消息签名和值类型。
 
 | `bool` | 布尔值 `true` / `false` | 支持 `!`、短路 `&&` / `\|\|`、`==` / `!=` |
 | `()` | 单元值 `()` | 单向 handler 和单元表达式的结果类型 |
-| `str` | 不可变 UTF-8 字符串 | 单值 `0..=64 KiB`，支持字面量转义、插值 `f"..."`、`+` 拼接、内容相等比较、按 Unicode 标量值 `.len()` / `.at(i)` 与左闭右开范围切片 `s[start..end]` / `s[..end]` / `s[start..]`（要求 `0 <= start <= end <= len`，按标量值 O(n) 扫描） |
+| `str` | 不可变 UTF-8 字符串 | 单值 `0..=64 KiB`，支持字面量转义、插值 `f"..."`、`+` 拼接、内容相等比较、按 Unicode 标量值 `.len()` / `.at(i)`、`.byte_len()`（无拷贝返回 UTF-8 字节数）与左闭右开范围切片 `s[start..end]` / `s[..end]` / `s[start..]`（要求 `0 <= start <= end <= len`，按标量值 O(n) 扫描） |
 | `json` | 不可变规范 JSON 文档 | 见 [JSON 文档](json.md) |
 
 `text.trim()` 去掉两端的 Unicode 空白，保留中间的空白。`"  A B\n".trim().len()` 返回 `3`。空字符串和全空白输入均返回空字符串。
 
-`text.contains(part)` 区分大小写，空子串始终返回 `true`。`text.split(separator)` 和 `text.replace(part, replacement)` 从左到右按 UTF-8 精确匹配，不重叠，也不做 Unicode 规范化。拆分保留空字段：`",a,,".split(",")` 返回 `["", "a", "", ""]`。替换值为空表示删除匹配项。这两个方法的分隔符或查找串为空、拆分超过 1,024 项或字符串结果超过 65,536 字节时，处理器失败。`text.to_lowercase()` 逐个转换 Unicode 标量，不依赖地区或上下文，一个标量可能展开为多个。参见[标准库示例](../../../examples/stdlib.wings)。
+`text.contains(part)`、`text.starts_with(prefix)`、`text.ends_with(suffix)` 和 `text.index_of(part)` 均区分大小写，不做 Unicode 规范化；空模式始终匹配（`starts_with("")` / `ends_with("")` / `contains("")` 返回 `true`，`index_of("")` 返回 `0`）。`text.index_of(part)` 返回首次命中的零基 Unicode 标量下标（可直接用于 `s[start..end]` 切片），未命中返回 `null`。`text.split(separator)` 和 `text.replace(part, replacement)` 从左到右按 UTF-8 精确匹配，不重叠，也不做 Unicode 规范化。拆分保留空字段：`",a,,".split(",")` 返回 `["", "a", "", ""]`。替换值为空表示删除匹配项。这两个方法的分隔符或查找串为空、拆分超过 1,024 项或字符串结果超过 65,536 字节时，处理器失败。`text.to_lowercase()` 和 `text.to_uppercase()` 逐个转换 Unicode 标量，不依赖地区或上下文，一个标量可能展开为多个（如 `ß → SS`、`İ → i` 加 `U+0307`、`ΟΣ → οσ`），展开超过 65,536 字节时处理器失败。参见[标准库示例](../../../examples/stdlib.wings)。
 
 `int::parse(text)` 和 `float::parse(text)` 分别返回 `int?`、`float?`，接受带可选正负号的十进制文本，浮点数也允许小数和指数。空输入、包含空白或分隔符、超过 1,024 个 UTF-8 字节、溢出或非有限值都返回 `null`。浮点下溢可能舍入为零。需要忽略两端空白时先调用 `text.trim()`。`.to_str()` 将数值转成不带地区分隔符的字符串。
 
-`value.abs()`、`value.min(other)`、`value.max(other)` 和 `value.clamp(low, high)` 要求操作数为相同数值类型。`clamp` 包含上下界，允许上下界相等。上下界反向、操作数非有限或对最小整数取绝对值会使处理器失败。`min`、`max` 遇到相等值时保留接收者，包括正负零。
+`value.abs()`、`value.min(other)`、`value.max(other)` 和 `value.clamp(low, high)` 要求操作数为相同数值类型。`clamp` 包含上下界，允许上下界相等。上下界反向、操作数非有限或对最小整数取绝对值会使处理器失败。`min`、`max` 遇到相等值时保留接收者，包括正负零。对 `float`，`value.is_finite()` 在有限值（含正负零）时返回 `true`，在 NaN 或正负无穷时返回 `false`。
 
 ## 常量、别名与不透明类型
 

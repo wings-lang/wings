@@ -55,6 +55,26 @@ impl Display for Kind {
     }
 }
 
+impl Kind {
+    pub const fn as_namespace(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Str => "str",
+            Self::Int => "int",
+            Self::Duration => "duration",
+            Self::Size => "size",
+            Self::Float => "float",
+            Self::Bool => "bool",
+            Self::Bytes => "bytes",
+            Self::Json => "json",
+            _ => return None,
+        })
+    }
+
+    pub fn matches_receiver(self, expected: Self) -> bool {
+        self == expected || (expected == Self::List && matches!(self, Self::Items(_)))
+    }
+}
+
 #[derive(Debug)]
 pub struct Builtin {
     pub is_static: bool,
@@ -108,6 +128,8 @@ pub enum Lowering {
 
 use Kind::*;
 
+const STR_LIST: Kind = Items(&Str);
+
 macro_rules! builtins {
     (@static Static) => { true };
     (@static Runtime static) => { true };
@@ -152,7 +174,9 @@ builtins! {
         Sort, List, "sort", [], List, "Stably sort up to 256 integers or finite floats in ascending order.";
         Min, List, "min", [], Optional(&Element), "Return the smallest integer or finite float, or null if empty.";
         Max, List, "max", [], Optional(&Element), "Return the largest integer or finite float, or null if empty.";
+        ListLen, List, "len", [], Int, "Count list elements in O(n) time.";
         MapFold, Map, "fold", [Accumulator, MapStep], Accumulator, "Reduce a snapshot from the seed in unspecified order.";
+        Keys, Map, "keys", [], Items(&Key), "List snapshot keys in unspecified order.";
         Values, Map, "values", [], Items(&Value), "List snapshot values in unspecified order, retaining duplicates.";
     }
     Method {
@@ -176,6 +200,7 @@ builtins! {
         BoolStr, Bool, "to_str", [], Str, "Format a boolean as true or false.";
         ListEmpty, List, "is_empty", [], Bool, "Check whether the list has no elements.";
         MapLen, Map, "len", [], Int, "Count entries in this snapshot.";
+        MapEmpty, Map, "is_empty", [], Bool, "Check whether this snapshot has no entries.";
         MapContains, Map, "contains", [Key], Bool, "Test key membership.";
         MapGet, Map, "get", [Key], Optional(&Value), "Read a value or return null for an absent key.";
         MapSet, Map, "set", [Key, Value], Map, "Return a snapshot with the entry inserted or replaced.";
@@ -234,18 +259,27 @@ builtins! {
         FromHex = 21, Bytes static, "from_hex", [Str], Optional(&Bytes), "Decode pairs of hexadecimal digits or return null.";
         FromBase64 = 22, Bytes static, "from_base64", [Str], Optional(&Bytes), "Decode canonical padded standard Base64 or return null.";
         FromUrl = 23, Bytes static, "url_decode", [Str], Optional(&Bytes), "Decode percent escapes or return null; plus signs are literal.";
+        Join = 24, STR_LIST, "join", [Str], Str, "Join a list of strings with a separator.";
+        StartsWith = 25, Str, "starts_with", [Str], Bool, "Test whether the string begins with an exact prefix.";
+        EndsWith = 26, Str, "ends_with", [Str], Bool, "Test whether the string ends with an exact suffix.";
+        IndexOf = 27, Str, "index_of", [Str], Optional(&Int), "Return the zero-based Unicode scalar index of the first match, or null.";
+        BytesIndexOf = 28, Bytes, "index_of", [Bytes], Optional(&Int), "Return the zero-based byte index of the first match, or null.";
+        ByteLen = 29, Str, "byte_len", [], Int, "Count UTF-8 bytes without copying.";
+        BytesTryToStr = 30, Bytes, "try_to_str", [], Optional(&Str), "Decode UTF-8 or return null on invalid input.";
+        Uppercase = 31, Str, "to_uppercase", [], Str, "Uppercase each Unicode scalar without locale or context rules.";
+        FloatIsFinite = 32, Float, "is_finite", [], Bool, "Check whether the floating-point number is finite.";
     }
 }
 
 pub fn method(receiver: Kind, name: &str) -> Option<&'static Builtin> {
-    BUILTINS
-        .iter()
-        .find(|entry| entry.receiver == receiver && entry.name == name && !entry.is_static)
+    BUILTINS.iter().find(|entry| {
+        receiver.matches_receiver(entry.receiver) && entry.name == name && !entry.is_static
+    })
 }
 
 pub fn constructor(namespace: &str, name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|entry| {
-        entry.name == name && entry.is_static && entry.receiver.to_string() == namespace
+        entry.is_static && entry.name == name && entry.receiver.as_namespace() == Some(namespace)
     })
 }
 
