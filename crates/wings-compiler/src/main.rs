@@ -4,6 +4,7 @@ mod explain;
 mod fetch;
 mod format;
 mod package;
+mod test_affected;
 mod test_replay;
 mod test_runner;
 
@@ -19,7 +20,7 @@ const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<
        wings fetch [directory] [--add <alias> <url> | --update <alias> <url> | --vendor]
        wings check [input] [--frozen] [--deny-warnings] [--capabilities] [--effects]
        wings explain <code>
-       wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>] [--seed <n>] [--replay <file>]
+       wings test [input] [--frozen] [--affected] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>] [--seed <n>] [--replay <file>]
        wings fmt [input] [--check]
        wings api [input] [--frozen] [--format json]
        wings run [input] [--frozen] [-- <serve-options>...]
@@ -186,6 +187,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
         "test" => {
             let mut path = None;
             let mut frozen = false;
+            let mut affected = false;
             let mut filter = None;
             let mut mock_host = None;
             let mut reject_host = None;
@@ -195,6 +197,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             while let Some(argument) = arguments.next() {
                 match argument.to_str() {
                     Some("--frozen") if !frozen => frozen = true,
+                    Some("--affected") if !affected => affected = true,
                     Some("--reject-host") if reject_host.is_none() => {
                         reject_host = Some(
                             arguments
@@ -247,6 +250,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             if let Some(replay_path) = replay {
                 if path.is_some()
                     || frozen
+                    || affected
                     || filter.is_some()
                     || mock_host.is_some()
                     || reject_host.is_some()
@@ -258,11 +262,14 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             }
             return test_runner::run(
                 path.unwrap_or(Path::new(".")),
-                frozen,
-                filter,
-                mock_host,
-                reject_host,
-                seed.unwrap_or(1),
+                test_runner::TestRunOptions {
+                    frozen,
+                    filter,
+                    mock_host,
+                    reject_host,
+                    seed: seed.unwrap_or(1),
+                    affected,
+                },
             );
         }
         "fmt" => {

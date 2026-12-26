@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use wings_source::{SourceFile, SourceId};
 
-use crate::test_replay;
+use crate::{test_affected, test_replay};
 
 const DEFAULT_TRACE_CAPACITY: &str = "4096";
 
@@ -94,19 +94,59 @@ fn run_case(
     }
 }
 
-pub(super) fn run(
-    path: &Path,
-    frozen: bool,
-    filter: Option<&str>,
-    mock_host: Option<&str>,
-    reject_host: Option<&str>,
-    seed: i64,
-) -> Result<ExitCode, String> {
+pub(super) struct TestRunOptions<'a> {
+    pub(super) frozen: bool,
+    pub(super) filter: Option<&'a str>,
+    pub(super) mock_host: Option<&'a str>,
+    pub(super) reject_host: Option<&'a str>,
+    pub(super) seed: i64,
+    pub(super) affected: bool,
+}
+
+pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, String> {
+    let TestRunOptions {
+        frozen,
+        filter,
+        mock_host,
+        reject_host,
+        seed,
+        affected,
+    } = options;
     let inputs = wings_sema::project::Project::local_inputs(path, frozen)?;
+    let affected_plan = affected.then(|| {
+        let plan = test_affected::select_affected(
+            path,
+            &inputs,
+            mock_host.is_some() || reject_host.is_some(),
+        );
+        if let Some(reason) = &plan.fallback_reason {
+            println!("affected: {reason}");
+        } else {
+            for (selected_path, reason) in &plan.selected {
+                println!("affected: {} ({reason})", selected_path.display());
+            }
+            if !plan.omitted.is_empty() {
+                println!("affected: omitted {} unchanged file(s)", plan.omitted.len());
+            }
+        }
+        plan
+    });
+    if let Some(plan) = &affected_plan
+        && plan.selected.is_empty()
+    {
+        println!("0 affected tests; 0 passed; 0 failed");
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut total = 0;
     let mut failed = 0;
     let mut runtime = None;
     for (index, (source_path, text)) in inputs.into_iter().enumerate() {
+        if let Some(plan) = &affected_plan {
+            let norm = wings_sema::project::normalize_path(&source_path);
+            if !plan.selected.contains_key(&norm) {
+                continue;
+            }
+        }
         if index != 0 {
             let (parsed, _) = wings_syntax::parse_module(&text);
             if parsed.program.tests.is_empty() && parsed.diagnostics.is_empty() {
