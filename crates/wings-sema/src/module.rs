@@ -61,6 +61,7 @@ enum ExportKind {
     TypeAlias(usize),
     Struct(usize),
     Enum(usize),
+    Service(usize),
     Function(usize),
     Actor(usize),
     Supervisor(usize),
@@ -171,6 +172,7 @@ fn analyze_project(
         let local_type_alias_count = module.parsed.program.type_aliases.len();
         let local_struct_count = module.parsed.program.structs.len();
         let local_enum_count = module.parsed.program.enums.len();
+        let local_service_count = module.parsed.program.services.len();
         let local_actor_count = module.parsed.program.actors.len();
         let local_supervisor_count = module.parsed.program.supervisors.len();
         let local_fn_count = module.parsed.program.functions.len();
@@ -187,6 +189,7 @@ fn analyze_project(
             crate::ModuleVisibility {
                 local_struct_count,
                 local_enum_count,
+                local_service_count,
                 local_const_count,
                 local_type_alias_count,
                 layout_only_names,
@@ -446,6 +449,13 @@ fn collect_exports(program: &Program) -> HashMap<String, (ExportKind, bool, Span
     for (index, decl) in program.enums.iter().enumerate() {
         exports.entry(decl.name.text.clone()).or_insert((
             ExportKind::Enum(index),
+            decl.is_pub,
+            decl.name.span,
+        ));
+    }
+    for (index, decl) in program.services.iter().enumerate() {
+        exports.entry(decl.name.text.clone()).or_insert((
+            ExportKind::Service(index),
             decl.is_pub,
             decl.name.span,
         ));

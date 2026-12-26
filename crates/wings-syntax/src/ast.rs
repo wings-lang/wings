@@ -60,6 +60,7 @@ pub struct Program {
     pub type_aliases: Vec<TypeAliasDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub services: Vec<ServiceDecl>,
     pub functions: Vec<Function>,
     pub actors: Vec<Actor>,
     pub supervisors: Vec<Supervisor>,
@@ -121,11 +122,30 @@ pub struct DynamicChild {
 }
 
 #[derive(Clone, Debug)]
+pub struct ServiceDecl {
+    pub is_pub: bool,
+    pub name: Name,
+    pub messages: Vec<ServiceMessage>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServiceMessage {
+    pub is_pub: bool,
+    pub kind: HandlerKind,
+    pub name: Name,
+    pub parameters: Vec<Parameter>,
+    pub reply_type: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct Actor {
     pub is_pub: bool,
     pub name: Name,
     pub native: Vec<NativeLibrary>,
     pub parameters: Vec<Parameter>,
+    pub implements: Vec<Name>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub states: Vec<State>,

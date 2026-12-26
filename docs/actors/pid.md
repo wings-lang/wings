@@ -11,8 +11,32 @@ At most one worker executes an actor at a time. Typed list replies keep their im
 | Type | Description | Bounds & Semantics |
 |---|---|---|
 | `pid` / `pid<Actor>` | Non-null untyped / statically typed process handle | Non-null by default (use `pid<Actor>?` for nullable handles); supports `==` / `!=`; a bare `pid` can be stored, compared and monitored but never messaged |
+| `pid<Service>` | Non-null closed-world service contract handle | Accepts concrete `pid<Actor>` values whose actor declares `impl Service` at `spawn` injection sites; supports `.tell` and `.ask` for contract messages only; single-candidate call sites dispatch directly and multi-candidate sites branch on a compile-time implementation tag |
 
 `==` / `!=` on pid values is symmetric: operands must overlap in either direction (identical types, `null` against any `pid?`, or a typed pid against bare `pid`); pids of two different actors never compare.
+
+## Service contracts
+
+Use `service` (top-level contextual keyword) to declare a message contract (`pub on` signatures without bodies) and `actor Name impl Service` to explicitly satisfy it:
+
+```wings
+pub service UserStore {
+  pub on put(key: str, value: str) -> bool
+  pub on get(key: str) -> str
+}
+
+actor MemoryStore impl UserStore {
+  pub on put(key: str, value: str) -> bool { ... }
+  pub on get(key: str) -> str { ... }
+}
+
+actor UserService(store: pid<UserStore>) {
+  state store_pid = store
+  ...
+}
+```
+
+`service` contracts are matched by resolved declaration identity across modules (`pub service` / `import`), never by name string or structural duck typing. In v1, `pid<Service>` is supported in actor constructor parameters, actor state, constructor forwarding, and `.tell` / `.ask` calls; it cannot be nullable, compared with `==` / `!=`, stored in collections/records, or sent as a message argument or reply.
 
 ## Lifetime
 

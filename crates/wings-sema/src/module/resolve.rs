@@ -32,6 +32,13 @@ pub(super) fn resolve_program(program: &mut Program, bindings: &HashMap<String, 
         resolver.name(&mut decl.name);
         resolver.variants(decl);
     }
+    for decl in &mut program.services {
+        resolver.name(&mut decl.name);
+        for msg in &mut decl.messages {
+            resolver.parameters(&mut msg.parameters);
+            resolver.optional_type(&mut msg.reply_type);
+        }
+    }
     for function in &mut program.functions {
         resolver.name(&mut function.name);
         resolver.function(function);
@@ -39,6 +46,9 @@ pub(super) fn resolve_program(program: &mut Program, bindings: &HashMap<String, 
     for actor in &mut program.actors {
         resolver.name(&mut actor.name);
         resolver.parameters(&mut actor.parameters);
+        for service in &mut actor.implements {
+            resolver.name(service);
+        }
         for decl in &mut actor.structs {
             resolver.parameters(&mut decl.fields);
         }

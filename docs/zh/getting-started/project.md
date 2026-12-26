@@ -55,7 +55,7 @@ test "a positive total" {
 
 `wings test examples/test-async-host.wings --mock-host ScriptedHost` 替换测试文件及其导入模块中的 `hostcall_async` 和 `native_async`。在测试文件中声明无参替身 Actor，实现 `pub on request(name: str, payload: bytes) -> bytes`。编译器先检查原始调用，每次调用再交给新建的替身实例。原生调用传入 `native.<库名>` 和编码后的方法名、参数。原超时、回调上下文和取消仍然生效。替身自身不能发起异步宿主调用；同步调用不替换。
 
-延迟回复可测试超时，在替身中使用 `fail` 可模拟**受理后**失败。运行 `wings test examples/test-host-rejection.wings --reject-host io.test` 模拟**受理前**拒绝：提交方处理器在参数求值后于调用点失败，不创建请求，也不产生回调。调用方可观察到 `Reply::Failed`。该选项精确匹配异步能力名，包括 `native.<库名>`，对匹配的能力优先于 `--mock-host`，不会启动真实驱动。见[异步测试](../../../examples/test-async-host.wings)和[标准库测试](../../../examples/stdlib-tests.wings)。
+延迟回复可测试超时，在替身中使用 `fail` 可模拟**受理后**失败。运行 `wings test examples/test-host-rejection.wings --reject-host io.test` 模拟**受理前**拒绝：提交方处理器在参数求值后于调用点失败，不创建请求，也不产生回调。调用方可观察到 `Reply::Failed`。该选项精确匹配异步能力名，包括 `native.<库名>`，对匹配的能力优先于 `--mock-host`，不会启动真实驱动。若需在单个用例内跨请求复用有状态服务替身且不授予宿主权限，可用 `service` 契约配合参数化 `spawn` 注入 `impl` Actor（见[服务替身测试](../../../examples/test-service-double.wings)和[Actor 与 PID](../actors/pid.md)）。另见[异步测试](../../../examples/test-async-host.wings)和[标准库测试](../../../examples/stdlib-tests.wings)。
 
 `wings fmt [input]` 在相同扫描范围内就地格式化源文件，保留注释、字面量和语句换行。`wings fmt --check [input]` 只检查格式，不写文件。`wings api` 输出 Markdown 参考，签名来自编译器和编辑器使用的同一份内置注册表；`wings api <应用> [--frozen] --format json` 从应用公开的 RPC 放行表和 HTTP 路由导出语言无关的 JSON 契约。`wings check --deny-warnings` 保持普通检查的输出，但存在告警时返回非零退出码；`wings explain <编号>`（`W001`–`W005`）输出各告警的触发条件与修正方法。`wings check --capabilities` 输出推导出的宿主能力，`wings check --effects` 按处理器输出副作用与错误路径摘要。
 

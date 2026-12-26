@@ -134,6 +134,13 @@ impl Checker {
                     field.ty.span,
                 );
             }
+            if ty.contains_service_pid() {
+                self.error(
+                    "T019",
+                    "service pids cannot be stored in struct fields",
+                    field.ty.span,
+                );
+            }
             fields.push((field.name.text.clone(), ty));
         }
         let sym = self.symbols.len();
@@ -164,15 +171,27 @@ impl Checker {
         match &ty_expr.kind {
             TypeKind::Unit => Type::Unit,
             TypeKind::Tuple(items) => {
-                let items = items
+                let items: Vec<Type> = items
                     .iter()
                     .map(|item| self.resolve_type_at(item, depth + 1))
                     .collect();
-                self.tuple_type(items, ty_expr.span)
+                if items.iter().any(Type::contains_service_pid) {
+                    self.error(
+                        "T002",
+                        "service pids cannot be stored in tuples",
+                        ty_expr.span,
+                    );
+                    Type::Unknown
+                } else {
+                    self.tuple_type(items, ty_expr.span)
+                }
             }
             TypeKind::List(inner) => {
                 let elem = self.resolve_type_at(inner, depth + 1);
-                if elem.contains_function() || matches!(elem, Type::Never) {
+                if elem.contains_function()
+                    || elem.contains_service_pid()
+                    || matches!(elem, Type::Never)
+                {
                     self.error(
                         "T002",
                         format!("type '{elem}' cannot be stored in a list"),
@@ -186,7 +205,14 @@ impl Checker {
             TypeKind::Map(key_expr, val_expr) => {
                 let key = self.resolve_type_at(key_expr, depth + 1);
                 let val = self.resolve_type_at(val_expr, depth + 1);
-                if self.validate_map_key_value(&key, &val, ty_expr.span) {
+                if key.contains_service_pid() || val.contains_service_pid() {
+                    self.error(
+                        "T002",
+                        "service pids cannot be used in map types",
+                        ty_expr.span,
+                    );
+                    Type::Unknown
+                } else if self.validate_map_key_value(&key, &val, ty_expr.span) {
                     Type::Map(Box::new(key), Box::new(val))
                 } else {
                     Type::Unknown
@@ -213,32 +239,7 @@ impl Checker {
                     result: Box::new(result),
                 }
             }
-            TypeKind::ActorPid(actor_name) => {
-                if actor_name.text.is_empty() {
-                    Type::Unknown
-                } else if let Some(&sym) = self
-                    .actor_symbols
-                    .get(&actor_name.text)
-                    .filter(|_| self.type_name_visible(&actor_name.text))
-                {
-                    self.references.push(Reference {
-                        source: self.source_id(),
-                        span: actor_name.span,
-                        symbol: sym,
-                    });
-                    Type::ActorPid(actor_name.text.clone())
-                } else {
-                    self.error(
-                        "T002",
-                        format!(
-                            "unknown actor '{}' in pid<{}>",
-                            actor_name.text, actor_name.text
-                        ),
-                        actor_name.span,
-                    );
-                    Type::Unknown
-                }
-            }
+            TypeKind::ActorPid(actor_name) => self.resolve_pid_type(actor_name),
             TypeKind::Named(name) => {
                 if name.text.is_empty() {
                     Type::Unknown
@@ -297,6 +298,7 @@ impl Checker {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
                 if inner.contains_request_id()
                     || inner.contains_function()
+                    || inner.contains_service_pid()
                     || matches!(inner, Type::Never)
                 {
                     self.error(
@@ -313,6 +315,7 @@ impl Checker {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
                 if inner.contains_request_id()
                     || inner.contains_function()
+                    || inner.contains_service_pid()
                     || matches!(inner, Type::Never)
                 {
                     self.error(
@@ -327,7 +330,10 @@ impl Checker {
             }
             TypeKind::Submit(inner_expr) => {
                 let inner = self.resolve_type_at(inner_expr, depth + 1);
-                if inner.contains_function() || matches!(inner, Type::Never) {
+                if inner.contains_function()
+                    || inner.contains_service_pid()
+                    || matches!(inner, Type::Never)
+                {
                     self.error(
                         "T002",
                         format!("type '{inner}' cannot be inside Submit<T>"),
@@ -358,7 +364,7 @@ impl Checker {
                         Type::Unknown
                     }
                     Type::Unknown => Type::Unknown,
-                    other if other.contains_function() => {
+                    other if other.contains_function() || other.contains_service_pid() => {
                         self.error(
                             "T002",
                             format!("type '{other}' cannot be optional"),
@@ -560,6 +566,9 @@ impl Checker {
     fn optional_branch_type(&mut self, other: &Type, span: Span) -> Type {
         if other.contains_function() {
             self.error("T002", "function values cannot be optional", span);
+            Type::Unknown
+        } else if other.contains_service_pid() {
+            self.error("T002", format!("type '{other}' cannot be optional"), span);
             Type::Unknown
         } else {
             Type::Optional(Box::new(other.clone()))

@@ -11,12 +11,13 @@ pub fn lower_app(analysis: &Analysis) -> Result<Vec<Program>, String> {
     if !(1..=32).contains(&live.len()) {
         return Err("application bundle requires 1..=32 actors".into());
     }
+    let service_plan = services::ServicePlan::build(analysis, &live)?;
     let mut external = build_external_actors(analysis)?;
     external.retain(|actor| live.contains(actor.name.as_str()));
     let mut programs = Vec::with_capacity(live.len());
     for (index, actor) in analysis.parsed.program.actors.iter().enumerate() {
         if live.contains(actor.name.text.as_str()) {
-            programs.push(lower_actor(analysis, index, &external)?);
+            programs.push(lower_actor(analysis, index, &external, &service_plan)?);
         }
     }
     for (index, supervisor) in analysis.parsed.program.supervisors.iter().enumerate() {

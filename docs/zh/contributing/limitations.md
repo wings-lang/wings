@@ -16,6 +16,7 @@ order: 5
 | [错误传播](../language/functions.md) | 对 `Result<T, E>` 使用 `?` 时，外层返回类型的错误类型必须同为 `E`。需要转换时用 `match` 显式处理。 |
 | [Map](../language/collections.md) | 值不可为可空类型，不支持 `==` 或 `!=`，遍历顺序不保证。 |
 | [请求句柄](../actors/cancellation.md) | `req` 可存入 Actor 本地列表或作为 Map 的值，不能存入结构体、枚举或元组，也不能跨 Actor 传递。 |
+| [服务契约](../actors/pid.md) | `pid<Service>` 支持构造参数注入、Actor 状态、构造参数转交及契约消息的 `.tell`/`.ask`；暂不支持可空、`==`/`!=`、集合/记录字段，以及作为普通消息参数或回复传递。 |
 
 ## 应用边界
 

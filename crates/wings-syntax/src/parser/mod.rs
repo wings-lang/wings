@@ -9,6 +9,7 @@ mod parameters;
 mod pattern;
 mod primary;
 mod result;
+mod service;
 mod stmt;
 mod sugar;
 mod supervisor;
@@ -17,8 +18,9 @@ mod tuple;
 use crate::ast::{
     Actor, AssignTarget, BinaryOperator, Block, ConstDecl, DynamicChild, EnumDecl, EnumPatternArgs,
     EnumVariant, EnumVariantFields, Expr, ExprKind, Function, Handler, ImportDecl, IntPatternBound,
-    InterpolatedPart, MatchArm, MatchPattern, Name, Parameter, Program, State, Statement,
-    StructDecl, Supervisor, SupervisorChild, TypeAliasDecl, TypeExpr, TypeKind,
+    InterpolatedPart, MatchArm, MatchPattern, Name, Parameter, Program, ServiceDecl,
+    ServiceMessage, State, Statement, StructDecl, Supervisor, SupervisorChild, TypeAliasDecl,
+    TypeExpr, TypeKind,
 };
 use crate::string::RawSegment;
 use crate::{Token, TokenKind};
@@ -87,6 +89,8 @@ pub fn parse(
             }
         } else if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
             parser.protocol(false);
+        } else if parser.at(TokenKind::Identifier) && parser.current_text() == "service" {
+            program.services.push(parser.service_decl());
         } else if parser.is_template() {
             parser.template(false);
         } else if parser.at(TokenKind::Import) {
@@ -97,6 +101,11 @@ pub fn parse(
                 parser.template(true);
             } else if parser.at(TokenKind::Identifier) && parser.current_text() == "protocol" {
                 parser.protocol(true);
+            } else if parser.at(TokenKind::Identifier) && parser.current_text() == "service" {
+                let mut decl = parser.service_decl();
+                decl.is_pub = true;
+                decl.span = Span::new(pub_start, decl.span.end);
+                program.services.push(decl);
             } else if parser.at(TokenKind::Import) {
                 program.imports.push(parser.import_decl(Some(pub_start)));
             } else if parser.at(TokenKind::Actor) {

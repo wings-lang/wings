@@ -103,6 +103,10 @@ impl Checker {
                         return false;
                     }
                 }
+                Type::ServicePid(_) => {
+                    // Tagged service pid record: (pid: Pid, tag: Int) -> 1 record + 2 fields
+                    *nodes += 2;
+                }
                 _ => {}
             }
             true

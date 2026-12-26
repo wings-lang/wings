@@ -3,7 +3,12 @@
 // without real io.store or network grants, covering write-then-read,
 // per-test isolation, timeout, cancellation, and service exit.
 
-pub actor MemoryStore {
+pub service UserStore {
+  pub on put(key: str, value: str) -> bool
+  pub on get(key: str) -> str
+}
+
+pub actor MemoryStore impl UserStore {
   state data: map<str, str> = #{}
   state delay_ms = 0
   state pending: ReplyTo<str>? = null
@@ -40,10 +45,8 @@ pub actor MemoryStore {
   }
 }
 
-// Business service actor accepts a stateful store PID via parameterized spawn.
-// Switching between MemoryStore and a real store requires no change to handlers
-// when the module binding or concrete service type matches the contract.
-pub actor UserService(store: pid<MemoryStore>) {
+// Business service actor accepts any UserStore implementation via service PID.
+pub actor UserService(store: pid<UserStore>) {
   state store_pid = store
   state pending_put: ReplyTo<bool>? = null
   state pending_get: ReplyTo<str>? = null

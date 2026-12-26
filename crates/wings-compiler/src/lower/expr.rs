@@ -49,7 +49,7 @@ impl Lowerer<'_> {
             ExprKind::Spawn { actor, arguments } => {
                 let arg_regs: Vec<Register> = arguments
                     .iter()
-                    .map(|a| self.expression(a))
+                    .map(|a| self.lower_spawn_arg(a))
                     .collect::<Result<_, _>>()?;
                 let mut flattened = self.message_arguments(arg_regs)?;
                 if actor.text == self.actor_name {

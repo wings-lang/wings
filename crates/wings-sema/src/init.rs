@@ -182,11 +182,19 @@ impl Checker {
             .get(&actor_name.text)
             .filter(|_| self.type_name_visible(&actor_name.text))
         else {
-            self.error(
-                "T002",
-                format!("unknown actor '{}'", actor_name.text),
-                actor_name.span,
-            );
+            let msg = if self
+                .service_symbols
+                .get(&actor_name.text)
+                .is_some_and(|_| self.type_name_visible(&actor_name.text))
+            {
+                format!(
+                    "cannot spawn service '{}'; spawn a concrete actor that implements it",
+                    actor_name.text
+                )
+            } else {
+                format!("unknown actor '{}'", actor_name.text)
+            };
+            self.error("T002", msg, actor_name.span);
             return Type::Unknown;
         };
         self.references.push(Reference {
@@ -208,7 +216,37 @@ impl Checker {
                 );
             }
             for ((actual, (_, expected)), arg) in arg_types.iter().zip(&params).zip(arguments) {
-                self.require(actual, expected, arg.span);
+                if let Type::ServicePid(service_name) = expected {
+                    match actual {
+                        Type::ServicePid(actual_service) if actual_service == service_name => {}
+                        Type::ActorPid(concrete_actor) => {
+                            if !self.actor_implements_service(concrete_actor, service_name) {
+                                self.error(
+                                    "T005",
+                                    format!(
+                                        "actor '{concrete_actor}' does not implement service '{service_name}'"
+                                    ),
+                                    arg.span,
+                                );
+                            } else {
+                                self.service_injections.insert(
+                                    (self.source_id(), arg.span),
+                                    (service_name.clone(), concrete_actor.clone()),
+                                );
+                            }
+                        }
+                        Type::Unknown | Type::Never => {}
+                        other => {
+                            self.error(
+                                "T005",
+                                format!("expected {expected}, found {other}"),
+                                arg.span,
+                            );
+                        }
+                    }
+                } else {
+                    self.require(actual, expected, arg.span);
+                }
                 self.check_cross_actor_struct(&actor_name.text, expected, arg.span);
                 if let Type::List(ref elem) = *expected {
                     self.list_elem_types

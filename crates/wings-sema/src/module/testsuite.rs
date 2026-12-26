@@ -189,6 +189,7 @@ pub(super) fn install(program: &mut Program, options: TestOptions<'_>) {
             is_pub: false,
             native: Vec::new(),
             parameters: Vec::new(),
+            implements: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
             states: Vec::new(),

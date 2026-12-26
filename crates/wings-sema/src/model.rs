@@ -31,6 +31,7 @@ pub enum Type {
     Enum(String),
     Pid,
     ActorPid(String),
+    ServicePid(String),
     Optional(Box<Type>),
     ExitReason,
     Reply(Box<Type>),
@@ -81,6 +82,24 @@ impl Type {
             _ => false,
         }
     }
+
+    pub fn contains_service_pid(&self) -> bool {
+        match self {
+            Self::ServicePid(_) => true,
+            Self::Tuple(items) => items.iter().any(Self::contains_service_pid),
+            Self::Optional(inner)
+            | Self::List(inner)
+            | Self::Reply(inner)
+            | Self::ReplyTo(inner)
+            | Self::Submit(inner) => inner.contains_service_pid(),
+            Self::Map(key, value) => key.contains_service_pid() || value.contains_service_pid(),
+            Self::Function { parameters, result } => {
+                parameters.iter().any(|(_, ty)| ty.contains_service_pid())
+                    || result.contains_service_pid()
+            }
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Type {
@@ -112,7 +131,7 @@ impl std::fmt::Display for Type {
                 formatter.write_str(name)
             }
             Self::Pid => formatter.write_str("pid"),
-            Self::ActorPid(name) => write!(formatter, "pid<{name}>"),
+            Self::ActorPid(name) | Self::ServicePid(name) => write!(formatter, "pid<{name}>"),
             Self::Optional(inner) => write!(formatter, "{inner}?"),
             Self::ExitReason => formatter.write_str("ExitReason"),
             Self::Reply(inner) => write!(formatter, "Reply<{inner}>"),
@@ -179,6 +198,7 @@ impl std::fmt::Display for Type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymbolKind {
     Actor,
+    Service,
     Struct,
     Enum,
     EnumVariant,
@@ -387,6 +407,10 @@ pub struct Analysis {
     pub supervisor_schemas: Vec<SupervisorSchema>,
     pub functions: Vec<FunctionSignature>,
     pub target_actors: HashMap<(SourceId, Span), String>,
+    pub target_services: HashMap<(SourceId, Span), String>,
+    pub service_injections: HashMap<(SourceId, Span), (String, String)>,
+    pub services: std::collections::BTreeMap<String, crate::service_contract::ServiceContract>,
+    pub actor_implements: std::collections::BTreeMap<String, Vec<String>>,
     pub optional_expr_types: HashMap<(SourceId, Span), Type>,
     pub list_elem_types: HashMap<(SourceId, Span), Type>,
     pub map_types: HashMap<(SourceId, Span), (Type, Type)>,
@@ -425,8 +449,9 @@ impl Analysis {
     }
 
     pub fn visible_symbols(&self, offset: usize) -> impl Iterator<Item = &Symbol> {
-        self.symbols
-            .iter()
-            .filter(move |symbol| symbol.kind == SymbolKind::Actor || symbol.scope.contains(offset))
+        self.symbols.iter().filter(move |symbol| {
+            matches!(symbol.kind, SymbolKind::Actor | SymbolKind::Service)
+                || symbol.scope.contains(offset)
+        })
     }
 }

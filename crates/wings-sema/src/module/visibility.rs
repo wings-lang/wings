@@ -51,6 +51,7 @@ pub(super) fn build_visible_program(
             ExportKind::TypeAlias(index) => include_decl!(type_aliases, index),
             ExportKind::Struct(index) => include_decl!(structs, index),
             ExportKind::Enum(index) => include_decl!(enums, index),
+            ExportKind::Service(index) => include_decl!(services, index),
             ExportKind::Function(index) => include_decl!(functions, index),
             ExportKind::Actor(index) => {
                 include_decl!(actors, index);
@@ -89,6 +90,7 @@ pub(super) fn merge_and_analyze(
         append!(type_aliases);
         append!(structs);
         append!(enums);
+        append!(services);
         append!(functions);
         append!(actors);
         append!(supervisors);

@@ -23,7 +23,7 @@ fn qualify(
                     .bindings
                     .get(&name.text)
                     .filter(|binding| match binding.id.kind {
-                        ExportKind::Actor(_) => actor,
+                        ExportKind::Actor(_) | ExportKind::Service(_) => actor,
                         ExportKind::TypeAlias(_) | ExportKind::Struct(_) | ExportKind::Enum(_) => {
                             !actor
                         }
