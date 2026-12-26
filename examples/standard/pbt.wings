@@ -47,13 +47,7 @@ pub fn reverse_actions(actions: [GroupAction]) -> [GroupAction] {
   out
 }
 
-pub fn actions_len(actions: [GroupAction]) -> int {
-  var count = 0
-  for _ in actions {
-    count += 1
-  }
-  count
-}
+pub fn actions_len(actions: [GroupAction]) -> int => actions.len()
 
 pub fn gen_request_group_actions(seed: int, steps: int) -> [GroupAction] {
   var rng = rng_new(seed)

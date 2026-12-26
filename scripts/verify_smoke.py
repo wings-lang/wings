@@ -714,6 +714,39 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
                      ("fields", ["", ","], {"string": "[]"}),
                      ("edit", ["aaaaa", "aa", "界"], {"string": "界界a"}),
                      ("lower", ["İßΣ"], {"string": "i\u0307ßσ"}),
+                     ("lower", ["ΟΣ"], {"string": "οσ"}),
+                     ("lower_literal", [], {"string": "οσ"}),
+                     ("upper", ["ßé"], {"string": "SSÉ"}),
+                     ("upper_literal", [], {"string": "SS"}),
+                     ("min_dyn", [3], 3),
+                     ("clamp_dyn", [1, 9], 5),
+                     ("fclamp_dyn", [1.0, 9.0], {"string": "5.0"}),
+                     ("fmin_zero", [0.0], {"string": "-0.0"}),
+                     ("prefix_suffix", ["甲a乙", "甲", "乙"], True),
+                     ("prefix_suffix", ["甲a乙", "", ""], True),
+                     ("prefix_suffix", ["甲a乙", "a", "乙"], False),
+                     ("str_pos", ["甲a", "a"], 1),
+                     ("str_pos", ["甲a", ""], 0),
+                     ("str_pos", ["甲a", "z"], -1),
+                     ("bytes_pos", [{"bytes": list("甲a".encode("utf-8"))}, {"bytes": [ord("a")]}], 3),
+                     ("bytes_pos", [{"bytes": list(b"abc")}, {"bytes": []}], 0),
+                     ("bytes_pos", [{"bytes": list(b"abc")}, {"bytes": [ord("z")]}], -1),
+                     ("byte_size", ["甲a"], 4),
+                     ("try_utf8", [{"bytes": list("甲a".encode("utf-8"))}], {"string": "甲a"}),
+                     ("try_utf8", [{"bytes": []}], {"string": ""}),
+                     ("try_utf8", [{"bytes": [255, 254]}], {"string": "invalid"}),
+                     ("finite_check", [1.0, 2.0], True),
+                     ("finite_check", [0.0, 1.0], True),
+                     ("finite_check", [1.0, 0.0], False),
+                     ("finite_check", [0.0, 0.0], False),
+                     ("join_words", [0, ","], {"string": ""}),
+                     ("join_words", [1, ","], {"string": "only"}),
+                     ("join_words", [2, ","], {"string": "a,,b"}),
+                     ("join_words", [3, ""], {"string": "ab"}),
+                     ("list_len", [[]], 0),
+                     ("list_len", [[10, 20, 30]], 3),
+                     ("map_ops", [True], 0),
+                     ("map_ops", [False], 2),
                      ("integer", ["-9223372036854775808"], {"string": "-9223372036854775808"}),
                      ("integer", ["9223372036854775808"], {"string": "0"}),
                      ("decimal", ["+2.5e-1"], {"string": "0.25"}),
@@ -735,6 +768,18 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     invalid.write_text('actor Invalid { on run -> str => "test".trim(1) }')
     if "T013" not in aot.command([compiler, "check", invalid], expected=1).stderr:
         raise ValueError("trim must reject unexpected arguments")
+    invalid_join = parent / "invalid-join.wings"
+    invalid_join.write_text('actor InvalidJoin { on run(nums: [int]) -> str => nums.join(",") }')
+    if aot.command([compiler, "check", invalid_join], expected=1).returncode != 1:
+        raise ValueError("[int].join must be rejected statically")
+    stdlib_artifact = parent / "stdlib"
+    for bad_msg in [
+        '{"message":"clamp_dyn","args":[9,1]}\n',
+        '{"message":"fclamp_dyn","args":[9.0,1.0]}\n',
+    ]:
+        fail_run = aot.command([runtime, "run", "--trusted", stdlib_artifact], bad_msg, 1)
+        if fail_run.stdout:
+            raise ValueError(f"reversed clamp bounds must fault: {fail_run}")
     check("subscripts", [("lookup", [7], {"string": "Ada"}), ("lookup", [8], {"string": "guest"}),
                          ("bump", [1], 1), ("bump", [1], 12), ("bump", [2], 1), ("ordered", [], 1297),
                          ("word", [1], {"string": "乙"}), ("word", [3], {"string": "missing"}),

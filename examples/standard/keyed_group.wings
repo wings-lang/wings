@@ -59,14 +59,6 @@ pub fn keyed_is_running(group: KeyedGroup) -> bool {
   }
 }
 
-fn key_count(keys: [int]) -> int {
-  var count = 0
-  for _ in keys {
-    count += 1
-  }
-  count
-}
-
 fn unique_keys(keys: [int]) -> bool {
   var seen: map<int, int> = #{}
   for key in keys {
@@ -80,7 +72,7 @@ pub fn begin_all_keyed(group: KeyedGroup, keys: [int]) -> KeyedSubmit {
   if keyed_is_running(group) {
     return KeyedSubmit::RejectedBusy
   }
-  let count = key_count(keys)
+  let count = keys.len()
   if count == 0 || !unique_keys(keys) {
     return KeyedSubmit::RejectedInvalid
   }
@@ -188,6 +180,6 @@ pub fn keyed_results(group: KeyedGroup) -> map<int, int> => group.results
 
 pub fn keyed_failed_key(group: KeyedGroup) -> int? => group.failed_key
 
-pub fn keyed_pending(group: KeyedGroup) -> int => key_count(group.keys)
+pub fn keyed_pending(group: KeyedGroup) -> int => group.keys.len()
 
 pub fn keyed_inflight(group: KeyedGroup) -> int => group.inflight

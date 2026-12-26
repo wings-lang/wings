@@ -47,6 +47,19 @@ fn decode_group(input: &[u8], emit: &mut impl FnMut(&[u8])) -> Option<()> {
     Some(())
 }
 
+pub const fn exact_encoded_len(function: Runtime, input_len: usize) -> Option<usize> {
+    match function {
+        Runtime::Hex => input_len.checked_mul(2),
+        Runtime::Base64 => {
+            let Some(padded) = input_len.checked_add(2) else {
+                return None;
+            };
+            (padded / 3).checked_mul(4)
+        }
+        _ => None,
+    }
+}
+
 pub fn chunk(function: Runtime, mut input: &[u8], mut emit: impl FnMut(&[u8])) -> Option<usize> {
     let initial = input.len();
     for _ in 0..64 {
@@ -159,6 +172,12 @@ mod tests {
         for (encode, decode) in [(Hex, FromHex), (Base64, FromBase64), (Url, FromUrl)] {
             for end in 0..=data.len() {
                 let text = transform(encode, &data[..end]).unwrap();
+                if let Some(exact) = exact_encoded_len(encode, end) {
+                    assert_eq!(exact, text.len());
+                } else {
+                    assert_eq!(encode, Url);
+                }
+                assert_eq!(exact_encoded_len(decode, text.len()), None);
                 assert_eq!(transform(decode, &text).unwrap(), data[..end]);
             }
         }

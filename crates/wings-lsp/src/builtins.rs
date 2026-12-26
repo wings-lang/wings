@@ -36,7 +36,7 @@ pub(super) fn complete(document: &Document, offset: usize, labels: &mut HashMap<
     for entry in BUILTINS {
         let constructor = entry.is_static;
         if receiver.is_some() {
-            if constructor || resolved.is_some_and(|kind| kind != entry.receiver) {
+            if constructor || resolved.is_some_and(|kind| !kind.matches_receiver(entry.receiver)) {
                 continue;
             }
         } else if !constructor && entry.receiver == Kind::Json {

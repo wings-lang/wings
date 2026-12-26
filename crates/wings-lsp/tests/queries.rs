@@ -979,6 +979,7 @@ fn member_completion_distinguishes_lists_from_json_arrays() {
     );
     let items = response["result"]["items"].as_array().unwrap();
     assert!(!items.iter().any(|item| item["label"] == "push"));
+    assert!(!items.iter().any(|item| item["label"] == "join"));
     assert!(
         items
             .iter()

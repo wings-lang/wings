@@ -11,6 +11,7 @@ pub(super) fn receiver_kind(ty: &Type) -> Option<Kind> {
         Type::Bool => Kind::Bool,
         Type::Bytes => Kind::Bytes,
         Type::Json => Kind::Json,
+        Type::List(inner) if matches!(inner.as_ref(), Type::String) => Kind::Items(&Kind::Str),
         Type::List(_) | Type::EmptyList => Kind::List,
         Type::Map(..) | Type::EmptyMap => Kind::Map,
         _ => return None,
@@ -137,7 +138,7 @@ impl Checker {
         let inferred;
         if let Type::EmptyMap = container {
             match entry.lowering {
-                Lowering::Method(Method::MapLen) => {}
+                Lowering::Method(Method::MapLen | Method::MapEmpty) => {}
                 Lowering::Method(Method::MapSet) => {
                     if !self.validate_map_key_value(&types[0], &types[1], span) {
                         return Type::Unknown;

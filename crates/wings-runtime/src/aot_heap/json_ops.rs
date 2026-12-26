@@ -105,6 +105,11 @@ pub(super) unsafe fn write_opt(
         {
             Some(Value::Reference(reference))
         }
+        (Some(OptPayload::String(reference)), true)
+            if payload_ty == wings_abi::ValueType::StringRef =>
+        {
+            Some(Value::Reference(reference))
+        }
         (Some(OptPayload::Text(bytes)), true) => {
             let allocated = unsafe { allocate_short_string(context, bytes) }?;
             let reference = unsafe { heap_ref(pointer) }
@@ -174,6 +179,7 @@ pub(super) unsafe fn write_opt(
 
 pub(super) enum OptPayload<'a> {
     Bytes(HeapRef),
+    String(HeapRef),
     Scalar(i64),
     Text(&'a [u8]),
 }

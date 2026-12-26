@@ -12,8 +12,8 @@ Updates return new values. Bind the result or assign it to a mutable local or st
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; actor-local `req` handles may be stored in lists; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
-| `map<K, V>` | Immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable (actor-local `req` handles are allowed); supports `#{ k: v }`, `.len()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 typed nodes, depth 16, 64 KiB bytes); not comparable with `==`/`!=` |
+| `[T]` | Immutable persistent list | Supports `[a, b, ..tail]`, `.is_empty()`, `.len()` (O(n) traversal), `[str].join(sep)` (O(elements + output bytes), 64 KiB cap), and recursive list pattern destructuring (`[]`, `[a, b, ..rest]`) for scalars, `str`, `bytes`, `struct`, `enum`, `T?`, and nested `[[T]]` with exact GC tracing; actor-local `req` handles may be stored in lists; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 nodes, depth 16, 64 KiB bytes; `[int]` uses a fast scalar payload up to 64 elements) |
+| `map<K, V>` | Immutable persistent map | Bounded to 1,024 entries / 64 KiB; keys are `int`, `str`, or `pid`/`pid<A>`, values cannot be nullable (actor-local `req` handles are allowed); supports `#{ k: v }`, `.len()`, `.is_empty()`, `.keys()`, `.values()`, `.contains(k)`, `.get(k) -> V?`, `.set(k, v)`, `.remove(k)`, and snapshot `for (k, v) in m`; crosses actor message, reply, and `spawn` boundaries recursively (bounded to 1,024 typed nodes, depth 16, 64 KiB bytes); not comparable with `==`/`!=` |
 
 Lists and maps containing [request handles](../actors/cancellation.md) stay in the owning actor. They cannot cross a message, reply or `spawn` boundary.
 
@@ -48,7 +48,7 @@ Inline `|item| expression` callbacks infer parameter and result types. They capt
 
 `find`, `any` and `all` test elements from left to right. `find` returns the first match or `null` (a matching `null` also stops the search). `any` stops on the first true predicate; `all` stops on the first false predicate. On empty lists they return `null`, `false` and `true` respectively.
 
-For `[int]` and `[float]`, `sum()` adds from zero in input order using ordinary `+` rules. `min()` and `max()` return `null` for empty lists and reject non-finite floats. `table.values()` returns a list of snapshot values, including duplicates. Neither map iteration nor `values()` guarantees order.
+For `[int]` and `[float]`, `sum()` adds from zero in input order using ordinary `+` rules. `min()` and `max()` return `null` for empty lists and reject non-finite floats. `items.len()` counts list elements in O(n) time (use `is_empty()` to test emptiness). For `[str]`, `parts.join(sep)` joins strings with `sep` in O(elements + output bytes) time with at most one output buffer (empty list returns `""`, single item is returned as-is, empty items and empty separators are preserved, and results over 65,536 bytes fail). `table.keys()` and `table.values()` return lists of snapshot keys and values (retaining duplicate values). Neither map iteration nor `keys()` / `values()` guarantees order.
 
 `items.sort()` returns an ascending, stable list of at most 256 integers or finite floats. Equal keys retain their original order, including signed zeros. Larger inputs and non-finite values fail. Bottom-up merge sort takes O(n log n) time and O(n) live temporary list space. Runs and output share the actor's managed heap quota; the input snapshot remains unchanged. A tight quota can fail before the item limit.
 
@@ -75,7 +75,7 @@ For `fused`, `staged` and a direct loop over the same 16 positive integers in `e
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` yields `42`.
 
-`data.contains(part)`, `data.starts_with(part)` and `data.ends_with(part)` compare bytes exactly. Empty patterns match. `data.to_hex()` emits lowercase digits; `bytes::from_hex(text)` accepts digit pairs in either case. `data.to_base64()` and `bytes::from_base64(text)` use the standard alphabet with required padding and zero padding bits, without whitespace.
+`data.contains(part)`, `data.starts_with(part)`, `data.ends_with(part)`, and `data.index_of(part)` compare bytes exactly. Empty patterns match (`index_of(b"")` returns `0`, absent returns `null`). `data.try_to_str()` decodes UTF-8 into `str?`, returning `null` on invalid UTF-8 (memory, budget, and cancellation faults still fail the handler) and `""` on empty input. `data.to_hex()` emits lowercase digits; `bytes::from_hex(text)` accepts digit pairs in either case. `data.to_base64()` and `bytes::from_base64(text)` use the standard alphabet with required padding and zero padding bits, without whitespace.
 
 For a URL component, `data.url_encode()` escapes all but ASCII letters, digits and `-._~`. `bytes::url_decode(text)` decodes `%HH`, leaving `+` unchanged. All three decoders return `bytes?`: invalid syntax returns `null`, empty input gives empty bytes, and the result need not be UTF-8. Output over 65,536 bytes fails before allocation. See [encoding examples](../../examples/stdlib.wings).
 
