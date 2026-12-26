@@ -19,16 +19,16 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SIBLINGS = ROOT.parent
 
 PINNED_REPOS = {
-    "wings-http": "3c2b790",
-    "wings-sqlite": "2fb8b82",
-    "wings-journal": "d20ee9d",
-    "wings-log": "b77d686",
-    "wings-metrics": "3149d26",
-    "wings-json": "387dadb",
-    "wings-time": "03f4348",
-    "wings-url": "fb94b35",
-    "wings-web": "e2a3728",
-    "wings-examples": "f31ae57",
+    "wings-http": "3f5dbce",
+    "wings-sqlite": "80f118a",
+    "wings-journal": "cf65489",
+    "wings-log": "5534f2e",
+    "wings-metrics": "d7b75bd",
+    "wings-json": "3578dab",
+    "wings-time": "d68731f",
+    "wings-url": "bf2b385",
+    "wings-web": "ed785c5",
+    "wings-examples": "0b0931a",
 }
 
 SEVEN_CHECK_LIBS = [

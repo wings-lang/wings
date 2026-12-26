@@ -14,6 +14,6 @@ order: 9
 
 ## 失败后仍生效的操作
 
-`spawn`、`.tell`、`.ask`、`.send_after`、`.monitor` 与 `hostcall` 在调用点立即生效并扣费；后续若当前 handler 发生受管失败，已发出的消息或创建的子进程不会撤回（不承诺跨进程事务）。当同一执行路径先发生副作用再显式调用 `fail()` 时，编译器和 `wings-lsp` 会同时标出副作用点与失败点并给出告警（`W001`，互斥分支不报警）；静默丢弃 `Result` 返回值时会给出告警（`W002`，可用 `let _ = ...` 显式忽略）。`wings check --deny-warnings` 会在存在告警时返回非零退出码，`wings explain W001` 或 `wings explain W002` 输出对应规则。
+`spawn`、`.tell`、`.ask`、`.send_after`、`.monitor` 与 `hostcall` 在调用点立即生效并扣费；后续若当前 handler 发生受管失败，已发出的消息或创建的子进程不会撤回（不承诺跨进程事务）。编译器和 `wings-lsp` 提供局部路径告警：`W001`（同路径先发生副作用再显式调用 `fail()`，互斥分支不报警）、`W002`（静默丢弃 `Result` 返回值，可用 `let _ = ...` 忽略）、`W003`（直接丢弃、覆盖、未处理或同路径重复回复本地 `ReplyTo<T>` 句柄）、`W004`（覆盖未取消/未转交的本地 `req` 句柄）与 `W005`（覆盖或取消后误用本地 `timer`/`monitor` 句柄）。`wings check --deny-warnings` 会在存在告警时返回非零退出码，`wings explain <编号>`（`W001`–`W005`）输出规则与修正方法，`wings check --effects` 按处理器列出副作用与错误路径摘要（与 `wings-lsp` 悬停共用）。
 
 > 重启创建新实例，不会自动恢复旧实例的业务状态。
