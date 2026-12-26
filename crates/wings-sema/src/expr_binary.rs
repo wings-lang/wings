@@ -84,6 +84,7 @@ impl Checker {
                                 Type::Struct(_)
                                     | Type::Tuple(_)
                                     | Type::Enum(_)
+                                    | Type::ServicePid(_)
                                     | Type::ExitReason
                                     | Type::Reply(_)
                                     | Type::ReplyTo(_)

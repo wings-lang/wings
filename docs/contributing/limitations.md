@@ -16,6 +16,7 @@ order: 5
 | [Error propagation](../language/functions.md) | For `Result<T, E>`, `?` requires the same error type `E` in the enclosing return type. Use `match` to convert errors explicitly. |
 | [Maps](../language/collections.md) | Values cannot be nullable. Maps do not support `==` or `!=` and do not guarantee iteration order. |
 | [Request handles](../actors/cancellation.md) | `req` can appear in actor-local lists and map values, but not in structs, enums, tuples or cross-actor transfers. |
+| [Service contracts](../actors/pid.md) | `pid<Service>` supports constructor injection, actor state, constructor forwarding, and `.tell`/`.ask` on contract messages. Nullable service PIDs, `==`/`!=`, collections/records, and message parameter/reply transfer are not supported yet. |
 
 ## Application boundaries
 

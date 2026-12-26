@@ -196,7 +196,7 @@ actor UserService(store: pid<UserStore>) {
         "expected pid<MemoryStore>, found pid<UserStore>",
     );
 
-    // Disallowed v1 positions: nullable, list, message param.
+    // Disallowed v1 positions: nullable, list, message param, equality.
     assert_error_contains(
         "service S { pub on ping }\nactor A { state s: pid<S>? = null }",
         "T002",
@@ -211,6 +211,11 @@ actor UserService(store: pid<UserStore>) {
         "service S { pub on ping }\nactor A { pub on take(s: pid<S>) {} }",
         "T011",
         "not supported in message parameters",
+    );
+    assert_error_contains(
+        "service S { pub on ping }\nactor A(a: pid<S>, b: pid<S>) { state sa = a; state sb = b; pub on eq -> bool { sa == sb } }",
+        "T015",
+        "cannot be compared",
     );
 }
 

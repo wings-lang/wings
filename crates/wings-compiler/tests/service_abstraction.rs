@@ -509,3 +509,37 @@ test "multi-impl service dispatch isolates writes reads and call counts" {
         "wings test failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
+
+#[test]
+fn rejects_build_when_service_call_has_no_reachable_candidates() {
+    let src = r#"
+pub service UserStore {
+  pub on get(key: str) -> str
+}
+
+actor UnusedStore impl UserStore {
+  pub on get(key: str) -> str { "unused" }
+}
+
+pub actor UserService(store: pid<UserStore>) {
+  state s = store
+  pub on load(k: str) {
+    let _ = s.ask(get(k), timeout: 50ms, then: done)
+  }
+  on reply done(_id: req, _res: Reply<str>) {}
+}
+
+actor Main {
+  pub on start {}
+}
+"#;
+    let p = Project::new("no-cand", app_manifest(), src);
+    let analysis = wings_compiler::check_file(&p.0.join("main.wings"))
+        .analysis
+        .expect("analysis should succeed");
+    let err = lower_app(&analysis).expect_err("expected lowering error for unresolved candidates");
+    assert!(
+        err.contains("cannot determine candidate implementations for service 'UserStore'"),
+        "unexpected error: {err}"
+    );
+}

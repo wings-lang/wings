@@ -27,5 +27,5 @@ actor Greeter {
 ## 保留字与内置名称
 
 - **全局保留字**：`actor`、`struct`、`enum`、`const`、`type`、`pub`、`import`、`state`、`on`、`fn`、`let`、`var`、`if`、`else`、`while`、`for`、`in`、`match`、`return`、`break`、`continue`、`self`、`spawn`、`null`、`true`、`false`。这些词不能用作标识符。
-- **上下文语法**：`reply` 与 `down` 仅在 `on reply <handler>`、`on down <handler>` 中作为修饰词，`supervisor` / `strategy` / `max_restarts` / `within` / `child` / `restart` 仅在声明式监督语法位置生效，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
+- **上下文语法**：`reply` 与 `down` 仅在 `on reply <handler>`、`on down <handler>` 中作为修饰词，`service`（顶层声明）与 `impl`（Actor 声明头）用于声明与实现服务契约，`supervisor` / `strategy` / `max_restarts` / `within` / `child` / `restart` 仅在声明式监督语法位置生效，其他位置仍可作为标识符。`timeout:` 和 `then:` 是 `.ask` 的参数标签，不是全局保留字。`_` 用于丢弃值或匹配任意值，不创建绑定。
 - **内置名称**：`int`、`bool`、`str`、`bytes`、`pid`、`req`、`map`、`Reply`、`ExitReason` 只在类型命名空间保留；`fail`、`gc`、`hostcall`、`hostcall_async` 是保留的函数名。这些词仍可作为值名称，例如 `let gc = 0` 不改变 `gc()` 调用的含义。`.ask`、`.tell`、`.send_after`、`.monitor`、`.cancel` 等方法名不全局保留。
