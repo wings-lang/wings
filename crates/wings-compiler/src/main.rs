@@ -1,3 +1,4 @@
+mod api_contract;
 mod cache;
 mod explain;
 mod fetch;
@@ -20,7 +21,7 @@ const USAGE: &str = "Usage: wings init [directory] [--lib | --template app|lib|<
        wings explain <code>
        wings test [input] [--frozen] [--filter <name>] [--mock-host <actor>] [--reject-host <capability>] [--seed <n>] [--replay <file>]
        wings fmt [input] [--check]
-       wings api [input]
+       wings api [input] [--frozen] [--format json]
        wings run [input] [--frozen] [-- <serve-options>...]
        wings build [input] [--frozen] [-o <new-directory>]
        wings build-app [input] [--frozen] [--explain] [-o <new-directory>]
@@ -128,7 +129,35 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             }
         }
         "api" => {
-            let path = input(args)?;
+            let mut path = None;
+            let mut frozen = false;
+            let mut json_format = false;
+            let mut arguments = args.iter();
+            while let Some(argument) = arguments.next() {
+                match argument.to_str() {
+                    Some("--frozen") if !frozen => frozen = true,
+                    Some("--format") if !json_format => {
+                        match arguments.next().and_then(|v| v.to_str()) {
+                            Some("json") => json_format = true,
+                            _ => return Err(USAGE.into()),
+                        }
+                    }
+                    _ if path.is_none() => path = Some(input(std::slice::from_ref(argument))?),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            let path = path.unwrap_or(Path::new("."));
+            if json_format {
+                let result = wings_sema::module::analyze_input(path, frozen);
+                let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
+                    return Err(wings_compiler::render_module_diagnostics(&result));
+                };
+                let contract = api_contract::derive_contract(analysis, &result.entry)?;
+                let pretty = serde_json::to_string_pretty(&contract)
+                    .map_err(|e| format!("encode contract JSON: {e}"))?;
+                println!("{pretty}");
+                return Ok(ExitCode::SUCCESS);
+            }
             let (result, signatures) = wings_sema::module::public_api(path)?;
             let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
                 return Err(wings_compiler::render_module_diagnostics(&result));
