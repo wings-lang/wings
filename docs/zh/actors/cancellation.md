@@ -16,6 +16,8 @@ order: 5
 
 需要按键聚合扇出结果时，`examples/standard/keyed_group.wings` 在同一套限制与句柄辅助函数之上提供 `all_keyed` 协调，`examples/request-all-keyed.wings` 给出示例。提交时传入唯一 `int` 键列表，回复按到达顺序无关地写入 `map<int, int>`；空列表、重复键与超限提交在派发前即被拒绝。`begin_all_keyed`、`next_keyed`、`on_keyed_reply`、`cancel_keyed` 与 `expire_keyed` 对应请求组的状态迁移，并通过 `keyed_value`、`keyed_results`、`keyed_failed_key`、`keyed_pending` 与 `keyed_inflight` 读取状态。旧 `group_id` 世代的迟到回复即使键与新组相同也会标记为 `Stale`。取消与超时仍留在处理器中；示例为每个键单独创建 Worker，避免某个处理器失败后继续向已退出的目标派发请求。
 
+在同一套有界上限之上，需要 `race`、`any` 或 `all_settled` 请求协调时，参见 `examples/standard/coordination.wings`（`CoordMode::Race`、`CoordMode::Any`、`CoordMode::AllSettled`）、`examples/standard/protocol_tools.wings`（超时预算、指数退避重试、SSE 格式化与 WebSocket 帧头解码）及 `examples/test-coordination.wings`。
+
 ## 取消在途请求
 
 ```wings

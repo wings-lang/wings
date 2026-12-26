@@ -16,6 +16,8 @@ For reusable bounded `all` coordination with concurrency and pending caps, see `
 
 For keyed fan-out aggregation, `examples/standard/keyed_group.wings` layers `all_keyed` coordination on the same limits and handle helpers, and `examples/request-all-keyed.wings` demonstrates it. Submissions take a list of unique `int` keys and collect replies into `map<int, int>` by key regardless of arrival order; empty, duplicate-key and over-limit submissions are rejected before dispatch. `begin_all_keyed`, `next_keyed`, `on_keyed_reply`, `cancel_keyed` and `expire_keyed` mirror the group transitions and expose `keyed_value`, `keyed_results`, `keyed_failed_key`, `keyed_pending` and `keyed_inflight`. Replies from an older `group_id` generation are `Stale` even when a new group reuses the same keys. Cancellation and timeouts stay in handlers; the example spawns one worker per key so a failed handler cannot strand later dispatches to a retired target.
 
+For `race`, `any`, and `all_settled` coordination over the same bounded limits, see `examples/standard/coordination.wings` (`CoordMode::Race`, `CoordMode::Any`, `CoordMode::AllSettled`), `examples/standard/protocol_tools.wings` (timeout budgets, exponential retry backoff, SSE formatting, and WebSocket frame header decoding), and `examples/test-coordination.wings`.
+
 ## Cancel a pending request
 
 ```wings
