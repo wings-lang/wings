@@ -378,6 +378,11 @@ pub(super) fn serve_reactor_on_listener(
         }
         res?;
         let report = local_report.unwrap_or_else(|| handle.drain(timeout));
+        if let Some(path) = std::env::var_os("WINGS_DRAIN_REPORT_PATH")
+            && let Ok(encoded) = serde_json::to_vec_pretty(&report)
+        {
+            let _ = std::fs::write(path, encoded);
+        }
         if !report.drained {
             eprintln!("wings-runtime: scheduler drain incomplete: {report:?}");
         }

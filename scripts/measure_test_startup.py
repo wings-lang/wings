@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Measure wings test per-case runtime process startup cost (P1.8).
+"""Measure wings test build overhead vs per-case runtime startup cost (P1.8).
 
 Splits generated tests across multiple modules (<=50 tests per file) inside a
-temporary project so 100 and 1,000 cases can be measured directly.
+temporary project so 100 and 1,000 cases can be measured directly, separating:
+  - cold_total_ms: first `wings test` (compile + link + per-case runtime spawns)
+  - warm_total_ms: second `wings test` with warm artifact cache (mostly per-case spawns)
+  - estimated_build_ms: cold_total_ms - warm_total_ms
+  - estimated_per_case_startup_ms: warm_total_ms / cases
 """
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,7 +24,9 @@ TESTS_PER_FILE = 50
 
 def measure_cases(wings: Path, case_count: int) -> dict:
     with tempfile.TemporaryDirectory(prefix="wings-test-startup-") as tmp:
-        proj = Path(tmp) / "app"
+        tmp_path = Path(tmp)
+        proj = tmp_path / "app"
+        cache_dir = tmp_path / "cache"
         src = proj / "src"
         src.mkdir(parents=True)
         (proj / "wings.json").write_text(
@@ -46,27 +53,47 @@ def measure_cases(wings: Path, case_count: int) -> dict:
             (src / f"t{file_idx}.wings").write_text("\n".join(lines) + "\n")
             remaining -= chunk
             file_idx += 1
+
+        env = dict(os.environ)
+        env["WINGS_CACHE_DIR"] = str(cache_dir)
+
         t0 = time.monotonic()
-        res = subprocess.run([str(wings), "test", str(proj)], text=True, capture_output=True)
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
-        if res.returncode != 0:
-            raise RuntimeError(f"wings test failed: {res.stderr}")
+        cold = subprocess.run([str(wings), "test", str(proj)], env=env, text=True, capture_output=True)
+        cold_ms = (time.monotonic() - t0) * 1000.0
+        if cold.returncode != 0:
+            raise RuntimeError(f"cold wings test failed: {cold.stderr}")
+
+        t1 = time.monotonic()
+        warm = subprocess.run([str(wings), "test", str(proj)], env=env, text=True, capture_output=True)
+        warm_ms = (time.monotonic() - t1) * 1000.0
+        if warm.returncode != 0:
+            raise RuntimeError(f"warm wings test failed: {warm.stderr}")
+
+        build_ms = max(0.0, cold_ms - warm_ms)
         return {
             "cases": case_count,
             "files": file_idx,
-            "total_ms": round(elapsed_ms, 2),
-            "ms_per_case": round(elapsed_ms / max(case_count, 1), 3),
+            "cold_total_ms": round(cold_ms, 2),
+            "warm_runtime_total_ms": round(warm_ms, 2),
+            "estimated_build_ms": round(build_ms, 2),
+            "build_share_pct": round((build_ms / max(cold_ms, 0.01)) * 100.0, 1),
+            "per_case_startup_ms": round(warm_ms / max(case_count, 1), 3),
         }
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Measure wings test startup cost (P1.8)")
+    parser = argparse.ArgumentParser(description="Measure wings test build vs startup cost (P1.8)")
     parser.add_argument("--wings", type=Path, default=ROOT / "target/debug/wings")
-    parser.add_argument("--counts", default="10,100")
+    parser.add_argument("--counts", default="100,1000")
+    parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args(argv)
     counts = [int(x.strip()) for x in args.counts.split(",") if x.strip()]
     rows = [measure_cases(args.wings, c) for c in counts]
-    print(json.dumps({"rows": rows}, indent=2))
+    encoded = json.dumps({"rows": rows}, indent=2)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(encoded + "\n")
+    print(encoded)
     return 0
 
 

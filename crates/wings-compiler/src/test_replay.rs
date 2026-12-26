@@ -12,7 +12,64 @@ pub(crate) struct ReplayRecord {
     pub(crate) reject_host: Option<String>,
     pub(crate) frozen: bool,
     pub(crate) error: String,
+    pub(crate) invariant: Option<String>,
+    pub(crate) shrunk_events: Option<Value>,
+    pub(crate) host_results: Option<Value>,
     pub(crate) trace: Value,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailureDetails {
+    pub(crate) invariant: Option<String>,
+    pub(crate) shrunk_events: Option<Value>,
+    pub(crate) host_results: Option<Value>,
+}
+
+pub(crate) const REPLAY_PAYLOAD_MARKER: &str = "WINGS_REPLAY_JSON:";
+
+pub(crate) fn extract_failure_details(error: &str) -> FailureDetails {
+    let mut details = FailureDetails::default();
+    if let Some((_, raw)) = error.split_once(REPLAY_PAYLOAD_MARKER)
+        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw.trim())
+    {
+        details.invariant = obj
+            .get("invariant")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        details.shrunk_events = obj.get("shrunk_events").cloned().filter(|v| !v.is_null());
+        details.host_results = obj.get("host_results").cloned().filter(|v| !v.is_null());
+        return details;
+    }
+    if let Some(pos) = error.find("invariant:") {
+        let token: String = error[pos..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == ':' || *ch == '_' || *ch == '-')
+            .collect();
+        if !token.is_empty() {
+            details.invariant = Some(token);
+        }
+    }
+    details
+}
+
+pub(crate) fn verify_invariant_match(
+    expected_invariant: Option<&str>,
+    actual_error: &str,
+) -> Result<(), String> {
+    let Some(expected) = expected_invariant.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let actual = extract_failure_details(actual_error);
+    match actual.invariant.as_deref() {
+        Some(found) if found == expected => Ok(()),
+        Some(found) => Err(format!(
+            "failure diverged: expected invariant '{expected}', got '{found}'"
+        )),
+        None => Err(format!(
+            "failure diverged: expected invariant '{expected}', got different error: {actual_error}"
+        )),
+    }
 }
 
 pub(crate) fn save_replay(record: &ReplayRecord) -> Result<PathBuf, String> {
@@ -34,7 +91,7 @@ pub(crate) fn save_replay(record: &ReplayRecord) -> Result<PathBuf, String> {
         .collect();
     let file = dir.join(format!("{sanitized}-seed-{}.json", record.seed));
     let payload = json!({
-        "version": 1,
+        "version": 2,
         "input": record.input.display().to_string(),
         "case": record.case,
         "seed": record.seed,
@@ -42,6 +99,9 @@ pub(crate) fn save_replay(record: &ReplayRecord) -> Result<PathBuf, String> {
         "reject_host": record.reject_host,
         "frozen": record.frozen,
         "error": record.error,
+        "invariant": record.invariant,
+        "shrunk_events": record.shrunk_events,
+        "host_results": record.host_results,
         "trace": record.trace,
     });
     let bytes =
@@ -98,6 +158,13 @@ pub(crate) fn load_replay(path: &Path) -> Result<ReplayRecord, String> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     let frozen = obj.get("frozen").and_then(Value::as_bool).unwrap_or(false);
+    let invariant = obj
+        .get("invariant")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let shrunk_events = obj.get("shrunk_events").cloned().filter(|v| !v.is_null());
+    let host_results = obj.get("host_results").cloned().filter(|v| !v.is_null());
     Ok(ReplayRecord {
         input,
         case,
@@ -106,6 +173,9 @@ pub(crate) fn load_replay(path: &Path) -> Result<ReplayRecord, String> {
         reject_host,
         frozen,
         error,
+        invariant,
+        shrunk_events,
+        host_results,
         trace,
     })
 }

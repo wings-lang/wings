@@ -1,3 +1,4 @@
+use super::testsuite_rewrite::rewrite_test_intrinsics_block;
 use super::{ModuleAnalysis, Project, analyze_project, read_source_bounded};
 use crate::Type;
 use std::path::Path;
@@ -10,6 +11,7 @@ pub struct TestCaseInfo {
     pub name: Name,
     pub scenario: Option<String>,
     pub takes_seed: bool,
+    pub takes_replay_input: bool,
 }
 
 impl TestCaseInfo {
@@ -82,28 +84,34 @@ pub fn analyze_tests(
                             .iter()
                             .zip(&analysis.actor_tables[index].handlers)
                             .find_map(|(handler, signature)| {
-                                if handler.name.text != "run"
-                                    || !handler.is_pub
-                                    || signature.reply != Some(Type::Bool)
-                                {
+                                if handler.name.text != "run" || !handler.is_pub {
                                     return None;
                                 }
-                                match signature.parameters.as_slice() {
-                                    [] => Some(false),
-                                    [(_, Type::Int)] => Some(true),
+                                match (signature.parameters.as_slice(), &signature.reply) {
+                                    ([], Some(Type::Bool)) => Some((false, false)),
+                                    ([(_, Type::Int)], Some(Type::Bool | Type::String)) => {
+                                        Some((true, false))
+                                    }
+                                    (
+                                        [(_, Type::Int), (_, Type::String)],
+                                        Some(Type::Bool | Type::String),
+                                    ) => Some((true, true)),
                                     _ => None,
                                 }
                             })
                     });
             match matched {
-                Some(takes_seed) => case.takes_seed = takes_seed,
+                Some((takes_seed, takes_replay_input)) => {
+                    case.takes_seed = takes_seed;
+                    case.takes_replay_input = takes_replay_input;
+                }
                 None => {
                     result.diagnostics.push(super::ModuleDiagnostic {
                         path: result.entry.clone(),
                         diagnostic: wings_source::Diagnostic::error(
                             "T005",
                             format!(
-                                "run_actor requires a local parameterless actor '{target}' with pub on run -> bool or pub on run(seed: int) -> bool"
+                                "run_actor requires a local parameterless actor '{target}' with pub on run -> bool, pub on run(seed: int) -> bool|str, or pub on run(seed: int, replay_input: str) -> bool|str"
                             ),
                             case.name.span,
                         ),
@@ -124,12 +132,17 @@ pub(super) fn install(program: &mut Program, options: TestOptions<'_>) {
     for (index, mut case) in program.tests.drain(..).enumerate() {
         let scenario = scenario(&case.body);
         let is_scenario = scenario.is_some();
-        let takes_seed = !is_scenario && rewrite_test_seed_block(&mut case.body);
+        let (takes_seed, takes_replay_input) = if is_scenario {
+            (false, false)
+        } else {
+            rewrite_test_intrinsics_block(&mut case.body)
+        };
         let reply = assertion(&mut case.body);
         let span = case.name.span;
         names.push(TestCaseInfo {
             scenario,
             takes_seed,
+            takes_replay_input,
             name: Name {
                 text: case.name.text,
                 span: case.body.tail.as_ref().map_or(span, |tail| tail.span),
@@ -139,8 +152,9 @@ pub(super) fn install(program: &mut Program, options: TestOptions<'_>) {
             continue;
         }
         program.functions.extend(case.functions);
-        let parameters = if takes_seed {
-            vec![Parameter {
+        let mut parameters = Vec::new();
+        if takes_seed {
+            parameters.push(Parameter {
                 name: Name {
                     text: "__wings_test_seed".into(),
                     span,
@@ -153,10 +167,24 @@ pub(super) fn install(program: &mut Program, options: TestOptions<'_>) {
                     span,
                 },
                 default: None,
-            }]
-        } else {
-            Vec::new()
-        };
+            });
+        }
+        if takes_replay_input {
+            parameters.push(Parameter {
+                name: Name {
+                    text: "__wings_test_replay_input".into(),
+                    span,
+                },
+                ty: TypeExpr {
+                    kind: TypeKind::Named(Name {
+                        text: "str".into(),
+                        span,
+                    }),
+                    span,
+                },
+                default: None,
+            });
+        }
         handlers.push(Handler {
             is_pub: true,
             kind: HandlerKind::Request,
@@ -331,240 +359,4 @@ fn install_mock(analysis: &mut crate::Analysis, mock: &str) -> Result<(), String
         }
     }
     Ok(())
-}
-
-fn rewrite_test_seed_block(block: &mut Block) -> bool {
-    let mut used = false;
-    for stmt in &mut block.statements {
-        used |= rewrite_test_seed_stmt(stmt);
-    }
-    if let Some(tail) = &mut block.tail {
-        used |= rewrite_test_seed_expr(tail);
-    }
-    used
-}
-
-fn rewrite_test_seed_stmt(stmt: &mut Statement) -> bool {
-    match stmt {
-        Statement::Let { value, .. } | Statement::Assign { value, .. } | Statement::Expr(value) => {
-            rewrite_test_seed_expr(value)
-        }
-        Statement::LetElse {
-            value,
-            guards,
-            else_branch,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(value);
-            for (_, g) in guards {
-                used |= rewrite_test_seed_expr(g);
-            }
-            used |= rewrite_test_seed_block(else_branch);
-            used
-        }
-        Statement::MapAssign { key, value, .. } => {
-            rewrite_test_seed_expr(key) | rewrite_test_seed_expr(value)
-        }
-        Statement::While {
-            condition, body, ..
-        } => rewrite_test_seed_expr(condition) | rewrite_test_seed_block(body),
-        Statement::ForRange {
-            start, end, body, ..
-        } => {
-            rewrite_test_seed_expr(start)
-                | rewrite_test_seed_expr(end)
-                | rewrite_test_seed_block(body)
-        }
-        Statement::ForList { list, body, .. } => {
-            rewrite_test_seed_expr(list) | rewrite_test_seed_block(body)
-        }
-        Statement::ForMap { map, body, .. } => {
-            rewrite_test_seed_expr(map) | rewrite_test_seed_block(body)
-        }
-    }
-}
-
-fn rewrite_test_seed_expr(expr: &mut Expr) -> bool {
-    let span = expr.span;
-    match &mut expr.kind {
-        ExprKind::Call { callee, arguments }
-            if callee.text == "test_seed" && arguments.is_empty() =>
-        {
-            expr.kind = ExprKind::Name(Name {
-                text: "__wings_test_seed".into(),
-                span,
-            });
-            true
-        }
-        ExprKind::Call { arguments, .. }
-        | ExprKind::Spawn { arguments, .. }
-        | ExprKind::StaticCall { arguments, .. } => arguments
-            .iter_mut()
-            .fold(false, |acc, arg| acc | rewrite_test_seed_expr(arg)),
-        ExprKind::NamedStaticCall { fields, .. } => fields
-            .iter_mut()
-            .fold(false, |acc, (_, arg)| acc | rewrite_test_seed_expr(arg)),
-        ExprKind::MethodCall {
-            receiver,
-            arguments,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(receiver);
-            for arg in arguments {
-                used |= rewrite_test_seed_expr(arg);
-            }
-            used
-        }
-        ExprKind::InterpolatedString(parts) => {
-            parts.iter_mut().fold(false, |acc, part| match part {
-                InterpolatedPart::Literal(_) => acc,
-                InterpolatedPart::Expr(inner) => acc | rewrite_test_seed_expr(inner),
-            })
-        }
-        ExprKind::List { elements, tail } => {
-            let mut used = elements
-                .iter_mut()
-                .fold(false, |acc, elem| acc | rewrite_test_seed_expr(elem));
-            if let Some(tail) = tail {
-                used |= rewrite_test_seed_expr(tail);
-            }
-            used
-        }
-        ExprKind::ListComprehension {
-            list,
-            conditions,
-            body,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(list);
-            for (_, cond) in conditions {
-                used |= rewrite_test_seed_expr(cond);
-            }
-            used |= rewrite_test_seed_expr(body);
-            used
-        }
-        ExprKind::Map(entries) => entries.iter_mut().fold(false, |acc, (k, v)| {
-            acc | rewrite_test_seed_expr(k) | rewrite_test_seed_expr(v)
-        }),
-        ExprKind::StructInit { base, fields, .. } => {
-            let mut used = base.as_mut().is_some_and(|b| rewrite_test_seed_expr(b));
-            for (_, value) in fields {
-                used |= rewrite_test_seed_expr(value);
-            }
-            used
-        }
-        ExprKind::Field { value, .. }
-        | ExprKind::Argument { value, .. }
-        | ExprKind::Propagate(value)
-        | ExprKind::Negate(value)
-        | ExprKind::Not(value) => rewrite_test_seed_expr(value),
-        ExprKind::Slice {
-            receiver,
-            start,
-            end,
-        } => {
-            let mut used = rewrite_test_seed_expr(receiver);
-            if let Some(s) = start {
-                used |= rewrite_test_seed_expr(s);
-            }
-            if let Some(e) = end {
-                used |= rewrite_test_seed_expr(e);
-            }
-            used
-        }
-        ExprKind::Send {
-            target, arguments, ..
-        } => {
-            let mut used = rewrite_test_seed_expr(target);
-            for arg in arguments {
-                used |= rewrite_test_seed_expr(arg);
-            }
-            used
-        }
-        ExprKind::SendAfter {
-            target,
-            delay,
-            arguments,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(target) | rewrite_test_seed_expr(delay);
-            for arg in arguments {
-                used |= rewrite_test_seed_expr(arg);
-            }
-            used
-        }
-        ExprKind::Monitor { target, .. } => rewrite_test_seed_expr(target),
-        ExprKind::Ask {
-            target,
-            arguments,
-            timeout,
-            then_args,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(target) | rewrite_test_seed_expr(timeout);
-            for arg in arguments.iter_mut().chain(then_args.iter_mut()) {
-                used |= rewrite_test_seed_expr(arg);
-            }
-            used
-        }
-        ExprKind::HostcallAsync {
-            capability,
-            payload,
-            timeout,
-            then_args,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(capability)
-                | rewrite_test_seed_expr(payload)
-                | rewrite_test_seed_expr(timeout);
-            for arg in then_args {
-                used |= rewrite_test_seed_expr(arg);
-            }
-            used
-        }
-        ExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            let mut used = rewrite_test_seed_expr(condition) | rewrite_test_seed_block(then_branch);
-            if let Some(branch) = else_branch {
-                used |= rewrite_test_seed_block(branch);
-            }
-            used
-        }
-        ExprKind::IfLet {
-            value,
-            guards,
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            let mut used = rewrite_test_seed_expr(value);
-            for (_, g) in guards {
-                used |= rewrite_test_seed_expr(g);
-            }
-            used |= rewrite_test_seed_block(then_branch);
-            if let Some(branch) = else_branch {
-                used |= rewrite_test_seed_block(branch);
-            }
-            used
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            let mut used = rewrite_test_seed_expr(scrutinee);
-            for arm in arms {
-                if let Some(g) = &mut arm.guard {
-                    used |= rewrite_test_seed_expr(g);
-                }
-                used |= rewrite_test_seed_block(&mut arm.body);
-            }
-            used
-        }
-        ExprKind::Closure { body, .. } => rewrite_test_seed_expr(body),
-        ExprKind::Return(Some(value)) => rewrite_test_seed_expr(value),
-        ExprKind::Binary { left, right, .. } => {
-            rewrite_test_seed_expr(left) | rewrite_test_seed_expr(right)
-        }
-        _ => false,
-    }
 }
