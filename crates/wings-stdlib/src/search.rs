@@ -197,8 +197,9 @@ impl Matches {
                     let first = pattern[0];
                     let last = pattern[m - 1];
                     let middle = &pattern[1..m - 1];
-                    while remaining > 0 && pos <= last_start {
-                        let scan_end = (pos + remaining).min(last_start + 1);
+                    while remaining >= m && pos <= last_start {
+                        let scan_budget = remaining - (m - 1);
+                        let scan_end = (pos + scan_budget).min(last_start + 1);
                         let Some(rel) = source[pos..scan_end].iter().position(|&b| b == first)
                         else {
                             let scanned = scan_end - pos;
@@ -209,11 +210,12 @@ impl Matches {
                         };
                         let cand = pos + rel;
                         let scanned = rel + 1;
-                        remaining -= scanned;
+                        remaining -= scanned + 1;
                         self.comparisons += scanned + 1;
                         if source[cand + m - 1] == last {
                             let mid_match =
                                 middle.is_empty() || &source[cand + 1..cand + m - 1] == middle;
+                            remaining -= middle.len();
                             self.comparisons += middle.len();
                             if mid_match {
                                 let next_pos = cand + m;
@@ -227,9 +229,6 @@ impl Matches {
                                 };
                                 return Scan::Found(cand);
                             }
-                            remaining = remaining.saturating_sub(m - 1);
-                        } else {
-                            remaining = remaining.saturating_sub(1);
                         }
                         pos = cand + 1;
                         false_positives = false_positives.saturating_add(1);
@@ -566,7 +565,14 @@ mod tests {
         let mut yields = 0;
         let limit = source.len() * 4 + pattern.len() * 4 + 32;
         for _ in 0..limit {
-            match search.advance(source, pattern) {
+            let before = search.comparisons();
+            let result = search.advance(source, pattern);
+            let spent = search.comparisons() - before;
+            assert!(
+                spent <= STEP_BUDGET,
+                "spent {spent} comparisons on {result:?}"
+            );
+            match result {
                 Scan::Pending => yields += 1,
                 Scan::Found(index) => found.push(index),
                 Scan::Done => return (found, yields),
@@ -577,6 +583,28 @@ mod tests {
             String::from_utf8_lossy(source),
             String::from_utf8_lossy(pattern)
         );
+    }
+
+    #[test]
+    fn short_search_respects_step_budget_at_candidate_boundaries() {
+        for len in (2..=32).rev() {
+            let pattern = vec![b'a'; len];
+            let last_fit = STEP_BUDGET - len;
+            for start in [STEP_BUDGET - 1, last_fit, last_fit + 1] {
+                let mut source = vec![b'x'; start];
+                source.extend_from_slice(&pattern);
+                let (found, yields) = collect_with(Matches::default(), &source, &pattern);
+                assert_eq!(found, vec![start]);
+                assert_eq!(yields, usize::from(start > last_fit));
+
+                for offset in [len - 1, len / 2] {
+                    source[start + offset] = b'x';
+                    let (found, _) = collect_with(Matches::default(), &source, &pattern);
+                    assert!(found.is_empty());
+                    source[start + offset] = b'a';
+                }
+            }
+        }
     }
 
     #[test]
