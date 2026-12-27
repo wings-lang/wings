@@ -1,7 +1,15 @@
+mod float;
+pub(crate) mod heap;
+mod heap_alloc;
+pub(crate) mod heap_reuse;
+mod json;
+mod list;
+mod string;
+
 use super::*;
 use crate::llvm::Variable;
 
-pub(crate) use crate::emit_float::is_pure_scalar;
+pub(crate) use float::is_pure_scalar;
 
 /// Register-resident effective step budget (`min(remaining_steps, slice_remaining)`).
 ///
@@ -195,7 +203,7 @@ pub(super) fn emit_pure_scalar(
         },
         Operation::Negate(value) => {
             if register_types[value] == wings_abi::ValueType::Float {
-                crate::emit_float::negate(builder, registers[value])
+                float::negate(builder, registers[value])
             } else {
                 let zero = builder.ins().iconst(types::I64, 0);
                 let (result, overflow) = builder.ins().ssub_overflow(zero, registers[value]);
@@ -203,12 +211,12 @@ pub(super) fn emit_pure_scalar(
                 result
             }
         }
-        Operation::IntToFloat(value) => crate::emit_float::from_int(builder, registers[value]),
-        Operation::FloatToInt(value) => crate::emit_float::to_int(builder, registers[value], exit),
+        Operation::IntToFloat(value) => float::from_int(builder, registers[value]),
+        Operation::FloatToInt(value) => float::to_int(builder, registers[value], exit),
 
         Operation::Compare(comparison, left, right) => {
             if register_types[left] == wings_abi::ValueType::Float {
-                crate::emit_float::compare(builder, comparison, registers[left], registers[right])
+                float::compare(builder, comparison, registers[left], registers[right])
             } else {
                 let condition = match comparison {
                     Comparison::Equal => IntCC::Equal,
@@ -226,12 +234,7 @@ pub(super) fn emit_pure_scalar(
         }
         Operation::Binary(operator, left, right) => {
             if register_types[left] == wings_abi::ValueType::Float {
-                return crate::emit_float::binary(
-                    builder,
-                    operator,
-                    registers[left],
-                    registers[right],
-                );
+                return float::binary(builder, operator, registers[left], registers[right]);
             }
             let left = registers[left];
             let right = registers[right];
@@ -593,7 +596,7 @@ pub(super) fn remap_pre_loop_roots(
 /// a 32-byte `#[repr(C)]` `RecordHeap::Slot` directly from `ScalarContext::heap_slots`,
 /// falling back to `slow_fallback` on any invalid reference, layout mismatch,
 /// or absent slot table.
-pub(super) use super::emit_heap::{emit_heap_op, is_inline_alloc_op};
+pub(super) use heap::{emit_heap_op, is_inline_alloc_op};
 
 #[cfg(test)]
 mod tests {

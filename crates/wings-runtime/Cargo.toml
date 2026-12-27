@@ -14,7 +14,7 @@ transfer-probe = []
 
 [[example]]
 name = "wings_runtime"
-path = "src/runtime.rs"
+path = "staticlib/runtime.rs"
 crate-type = ["staticlib"]
 
 [dependencies]

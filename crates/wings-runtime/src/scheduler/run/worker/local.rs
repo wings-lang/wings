@@ -83,7 +83,7 @@ impl LocalWorker {
                 index,
                 preemption,
                 timer,
-                crate::native_stack::check_worker_current,
+                crate::native::stack::check_worker_current,
             )?;
             LOCAL_WORKER.set(Some((worker.shared.identity, index)));
             Ok(Self {

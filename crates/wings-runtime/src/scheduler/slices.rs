@@ -87,11 +87,11 @@ impl WorkerSliceObservation {
     pub(super) fn new(tenant: &ResourceAccount, capacity: usize) -> Result<Self, String> {
         let charge = tenant.reserve(Resources {
             bytes: (capacity * std::mem::size_of::<Option<SchedulerSliceSample>>()
-                + crate::native_sync::MUTEX_BYTES) as u64,
+                + crate::native::sync::MUTEX_BYTES) as u64,
             ..Resources::default()
         })?;
         Ok(Self {
-            queue: crate::native_sync::mutex(Queue {
+            queue: crate::native::sync::mutex(Queue {
                 slots: storage(capacity, || None)?,
                 head: 0,
                 statistics: SchedulerSliceStatistics::default(),

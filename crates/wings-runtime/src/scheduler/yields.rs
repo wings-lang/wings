@@ -69,7 +69,7 @@ impl WorkerObservation {
         })?;
         Ok(Self {
             token: PreemptionToken::new_observed(tenant)?,
-            queue: crate::native_sync::mutex(Queue {
+            queue: crate::native::sync::mutex(Queue {
                 slots: storage(capacity, || None)?,
                 head: 0,
                 count: 0,

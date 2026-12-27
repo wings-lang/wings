@@ -223,7 +223,7 @@ impl StackPool {
                 page_bytes,
                 capacity,
                 max_cached,
-                state: crate::native_sync::mutex(PoolState {
+                state: crate::native::sync::mutex(PoolState {
                     free,
                     cached,
                     active: 0,

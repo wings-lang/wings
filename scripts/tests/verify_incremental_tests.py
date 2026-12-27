@@ -67,7 +67,7 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertTrue(any("aot-roots" in reason and "root_plan.rs" in reason for reason in root_plan["reasons"]))
 
         # LLVM / managed ABI changes trigger aot-control with counter build prerequisite.
-        ctrl_plan = self.plan(["crates/wings-abi/src/lib.rs", "crates/wings-codegen/src/llvm/mod.rs"])
+        ctrl_plan = self.plan(["crates/wings-abi/src/lib.rs", "crates/wings-codegen/src/llvm.rs"])
         ctrl_tasks = [task for task in ctrl_plan["tasks"] if task["name"] == "aot-control"]
         self.assertEqual(len(ctrl_tasks), 1, "multiple matching paths must deduplicate aot-control")
         self.assertEqual(ctrl_tasks[0]["dependencies"], ["aot-smoke"])
@@ -80,7 +80,7 @@ class IncrementalPlanning(unittest.TestCase):
         # Combined changes merge both targeted tasks without duplication and record scheduler coverage reason.
         merged = self.plan([
             "crates/wings-ir/src/root_plan.rs",
-            "crates/wings-runtime/src/execution/mod.rs",
+            "crates/wings-runtime/src/execution.rs",
             "crates/wings-runtime/src/scheduler/deferred_replies.rs",
         ])
         names = [task["name"] for task in merged["tasks"]]

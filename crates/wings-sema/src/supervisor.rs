@@ -1,3 +1,5 @@
+mod dynamic;
+
 use std::collections::{HashMap, HashSet};
 
 use wings_syntax::ast::{ExprKind, Supervisor};

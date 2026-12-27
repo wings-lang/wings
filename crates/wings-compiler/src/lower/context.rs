@@ -1,5 +1,5 @@
-use super::dispatch::DispatchTable;
 use super::*;
+use crate::lower::actors::dispatch::DispatchTable;
 
 pub(super) fn source_file_table(analysis: &Analysis) -> (Vec<String>, HashMap<SourceId, u32>) {
     let mut entries: Vec<(SourceId, String)> = analysis
@@ -51,7 +51,7 @@ pub(super) struct Lowerer<'program> {
     pub(super) target_actors: Option<&'program HashMap<(SourceId, Span), String>>,
     pub(super) target_services: Option<&'program HashMap<(SourceId, Span), String>>,
     pub(super) service_injections: Option<&'program ServiceInjectionTable>,
-    pub(super) service_plan: Option<&'program super::services::ServicePlan>,
+    pub(super) service_plan: Option<&'program crate::lower::actors::services::ServicePlan>,
     pub(super) optional_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     pub(super) list_elem_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     pub(super) map_types: Option<&'program MapTypeTable>,

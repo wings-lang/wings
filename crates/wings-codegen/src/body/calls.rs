@@ -226,7 +226,7 @@ pub(super) fn emit_call_op(
         if ref_arg_count >= 2 {
             for &arg_reg in arguments {
                 if function.instructions[arg_reg].ty.is_reference() {
-                    crate::emit_heap_reuse::emit_pin_shared_ref(
+                    crate::emit::heap_reuse::emit_pin_shared_ref(
                         builder,
                         pointer_type,
                         context_ptr,
@@ -257,7 +257,7 @@ pub(super) fn emit_call_op(
     } else {
         for (position, &arg_reg) in arguments.iter().enumerate() {
             if function.instructions[arg_reg].ty.is_reference() && borrowed & (1 << position) == 0 {
-                crate::emit_heap_reuse::emit_pin_shared_ref(
+                crate::emit::heap_reuse::emit_pin_shared_ref(
                     builder,
                     pointer_type,
                     context_ptr,

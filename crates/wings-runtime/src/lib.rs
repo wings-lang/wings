@@ -11,40 +11,26 @@ use wings_artifact::Manifest;
 
 mod allocator;
 mod aot_heap;
-mod async_driver;
 mod cli;
 mod control_flag;
 mod detached;
-mod driver;
-mod drivers;
 mod error;
 mod execution;
 mod heap;
-mod host_values;
-mod hostcall;
+mod host;
 mod ingress_requests;
 mod latency;
 mod lazy_table;
-mod logging;
 mod message_values;
 mod module;
-mod module_image;
-mod module_path;
-mod native_memory;
-mod native_stack;
-mod native_sync;
-mod port;
+mod native;
 mod preemption;
-mod record_reply;
 mod reply;
 mod request_trace;
 mod resources;
 mod scheduler;
 mod stack_pool;
-mod store;
 mod supervision;
-mod tcp_io;
-mod tcp_listen;
 mod telemetry;
 mod timer;
 
@@ -54,22 +40,15 @@ mod timer;
 /// covers hosts that never made a choice (CLI defaults, library fallbacks).
 pub const DEFAULT_HEAP_RECORDS: usize = 64;
 
+// Staticlib entry for `build-exe` lives in `staticlib/runtime.rs`.
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod direct_inline_effect_tests;
 
 pub use allocator::{
     NativeAllocatorStats, WingsAllocator, allocator_usable_size, global_allocator_stats,
 };
-pub use async_driver::{
-    AsyncDriverConfig, AsyncHostCapability, DEFAULT_INBOUND_MAX_SOCKETS, MAX_INBOUND_SOCKETS,
-};
 pub use cli::args::Embedded;
 pub use detached::DetachedProcess;
-pub use driver::{execute, execute_linked};
-pub use drivers::Drivers;
 pub use error::RuntimeError;
 use error::check_status;
 pub use execution::{
@@ -82,29 +61,37 @@ pub use heap::{
     SPARE_BUFFER_BUCKETS, SpareBufferProbeStats, heap_slot_probe_stats, map_probe_stats,
     overflow_probe_stats, slot_probe_layout_label, spare_buffer_probe_stats,
 };
+pub use host::async_driver::{
+    AsyncDriverConfig, AsyncHostCapability, DEFAULT_INBOUND_MAX_SOCKETS, MAX_INBOUND_SOCKETS,
+};
+pub use host::driver::{execute, execute_linked};
+pub use host::drivers::Drivers;
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
     HeapTableBreakdown, OverflowSnapshot, RecordHeap, RecordLayout, RecordValue, RootFrame,
     ShadowRoots,
 };
-pub use host_values::MessageValue;
-pub use hostcall::{
+pub use host::hostcall::{
     CapabilityGrant, ClockCapability, HostCapability, HostCapabilityRegistry, HostcallContext,
     HostcallError, HostcallResponse, MAX_HOSTCALL_PAYLOAD_BYTES,
 };
+pub use host::logging::{LOG_CAPABILITY, LogCapability};
+pub use host::store::{STORE_CAPABILITY, StoreCapability, StoreStats};
+pub use host::tcp_io::{OutboundTcpPolicy, TCP_IO_CAPABILITY};
+pub use host::tcp_listen::TCP_LISTEN_CAPABILITY;
+pub use host::values::MessageValue;
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS, REACTOR_READY_QUEUE_CAP};
 pub use latency::HistogramSnapshot;
-pub use logging::{LOG_CAPABILITY, LogCapability};
 pub use message_values::TypedListReply;
 pub use module::{HandlerId, ScalarModule};
-pub use native_memory::{
+pub use native::memory::{
     NativeMemoryLedger, NativeProcessMemory, native_memory_ledger, sample_process_memory,
 };
 pub use preemption::{
     PreemptionCounters, PreemptionObservation, PreemptionToken, YieldObservation,
 };
-pub use record_reply::{RecordReply, RecordReplyValues};
+pub use reply::record::{RecordReply, RecordReplyValues};
 pub use reply::{BytesReply, IntListReply, ReplyValue, RequestOutcome, StringReply};
 pub use request_trace::{
     RequestTraceConfig, RequestTraceEventSnapshot, RequestTraceRequestSnapshot,
@@ -130,10 +117,7 @@ pub use scheduler::{
 pub use stack_pool::{StackPool, StackPoolStats};
 #[cfg(feature = "transfer-probe")]
 pub use stack_pool::{StackPoolProbeStats, stack_pool_probe_stats};
-pub use store::{STORE_CAPABILITY, StoreCapability, StoreStats};
 pub use supervision::RestartPolicy;
-pub use tcp_io::{OutboundTcpPolicy, TCP_IO_CAPABILITY};
-pub use tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use telemetry::{
     DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, RUNTIME_INFO_SCHEMA_VERSION,
     RejectionMetrics, RuntimeInfoSnapshot, SchedulerLatencies, SchedulerMetrics,

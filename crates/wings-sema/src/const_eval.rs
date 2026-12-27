@@ -1,3 +1,5 @@
+mod ops;
+
 use std::collections::{HashMap, HashSet};
 
 use wings_source::Span;

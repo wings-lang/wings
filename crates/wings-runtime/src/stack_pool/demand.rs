@@ -131,7 +131,7 @@ impl StackPool {
                 page_bytes,
                 capacity,
                 max_cached,
-                state: crate::native_sync::mutex(PoolState {
+                state: crate::native::sync::mutex(PoolState {
                     free: Vec::new(),
                     cached: Vec::new(),
                     active: 0,
@@ -143,7 +143,7 @@ impl StackPool {
                     _metadata: metadata,
                     charged_bytes: metadata_bytes as u64,
                 }),
-                demand: Some(crate::native_sync::mutex(DemandState {
+                demand: Some(crate::native::sync::mutex(DemandState {
                     cached,
                     direct_parked: None,
                     active: 0,

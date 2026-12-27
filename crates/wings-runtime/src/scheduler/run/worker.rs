@@ -40,7 +40,7 @@ impl Worker {
         stack_check: fn(usize) -> Result<(), &'static str>,
     ) -> Result<Self, String> {
         stack_check(THREAD_STACK + 65536)?;
-        let native_stack_limit = crate::native_stack::current_managed_limit()?;
+        let native_stack_limit = crate::native::stack::current_managed_limit()?;
         let pool = StackPool::new_on_demand(
             &shared.tenant,
             shared.config.capacity.min(MAX_SUSPENDED_PER_WORKER),

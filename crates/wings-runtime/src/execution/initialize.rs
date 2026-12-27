@@ -66,7 +66,7 @@ pub(crate) fn initialize_direct_with_args(
     lists: &ListPayload,
     bytes: &BytePayload,
 ) -> Result<(u32, ScalarOutput, Option<Box<AotHeap>>), String> {
-    let stack_limit = crate::native_stack::current_managed_limit()?;
+    let stack_limit = crate::native::stack::current_managed_limit()?;
     let mut owned_args = InvocationArgs::from_slice(arguments, true)?;
     let mut context = ScalarContext {
         control: &super::direct::DIRECT_NEVER_YIELD,

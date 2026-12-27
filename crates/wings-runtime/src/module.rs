@@ -1,16 +1,17 @@
 mod entries;
+pub(crate) mod image;
 mod lease;
 pub(crate) use lease::ModuleLease;
+pub(crate) mod path;
 mod routes;
 
+use image::LoadedCodeImage;
 use routes::ActorRoutes;
 
-use std::path::Path;
-use std::sync::Arc;
-
-use crate::module_image::LoadedCodeImage;
 pub(crate) use entries::{DirectHandlerMeta, HandlerFastMeta};
 use entries::{optional_entry_symbol, required_entry_symbol};
+use std::path::Path;
+use std::sync::Arc;
 use wings_abi::{DirectScalarEntry, ScalarEntry};
 use wings_artifact::{
     BundleManifest, DIRECT_META_SYMBOL, Handler, INITIALIZER_SYMBOL, MAX_LIBRARY_BYTES, Manifest,
@@ -171,7 +172,7 @@ impl ScalarModule {
     ) -> Result<OpenedLibrary, String> {
         let mut lease = runtime.map(ModuleLease::new).transpose()?;
         let directory = if lease.is_some() {
-            crate::module_path::resolve(directory)?
+            crate::module::path::resolve(directory)?
         } else {
             directory
                 .canonicalize()

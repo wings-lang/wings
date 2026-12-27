@@ -1,35 +1,13 @@
+mod bytes;
+mod compound;
+mod key;
+
+use super::exhaustiveness::int::{IntIntervalSet, pattern_int_interval};
 use super::exhaustiveness::{PatternCoverage, patterns_coverage, unreachable_after_prefix};
-use super::exhaustiveness_int::{IntIntervalSet, pattern_int_interval};
-use super::pattern_key::{pattern_case, pattern_key};
 use super::*;
+use key::{pattern_case, pattern_key};
 
 impl Checker {
-    pub(super) fn bind_pattern_name(
-        &mut self,
-        binding: &Name,
-        ty: Type,
-        body_span: Span,
-        seen_bindings: &mut HashSet<String>,
-        arm_scope: &mut HashMap<String, usize>,
-    ) {
-        if binding.text != "_" && !binding.text.is_empty() {
-            if !is_snake_case(&binding.text) {
-                let message = if is_pascal_case(&binding.text) {
-                    "pattern bindings must use snake_case; qualify enum variants as 'Enum::Variant' or use UPPER_SNAKE_CASE for constants"
-                } else {
-                    "pattern bindings must use snake_case"
-                };
-                self.error("T020", message, binding.span);
-            }
-            if !seen_bindings.insert(binding.text.clone()) {
-                self.error("T004", "duplicate pattern binding", binding.span);
-            } else {
-                arm_scope.remove(&binding.text);
-                self.bind(binding, SymbolKind::Local, ty, body_span, arm_scope);
-            }
-        }
-    }
-
     pub(super) fn check_match(
         &mut self,
         scrutinee: &Expr,

@@ -161,7 +161,7 @@ impl Shared {
                 ));
             }
             let event_handler = if capability == crate::TCP_LISTEN_CAPABILITY
-                && payload.first() == Some(&crate::tcp_listen::OP_SUBSCRIBE)
+                && payload.first() == Some(&crate::host::tcp_listen::OP_SUBSCRIBE)
             {
                 let raw_name = payload.get(9..).filter(|s| !s.is_empty()).ok_or_else(|| {
                     crate::HostcallError::ExecutionFailed(
@@ -228,7 +228,7 @@ impl Shared {
                 .tcp_listen
                 .as_ref()
                 .ok_or_else(|| crate::HostcallError::Unauthorized(capability.to_owned()))?;
-            let sink = event_handler.map(|target| -> crate::async_driver::EventSink {
+            let sink = event_handler.map(|target| -> crate::host::async_driver::EventSink {
                 let shared = Arc::downgrade(self);
                 Arc::new(move |frame: &[u8]| {
                     let shared = shared
@@ -320,7 +320,7 @@ impl Shared {
 
         let shared = Arc::clone(self);
         let completion_account = account.clone();
-        let callback: crate::async_driver::AsyncCompletion =
+        let callback: crate::host::async_driver::AsyncCompletion =
             Box::new(move |_job_id, status, response| {
                 let outcome = match status {
                     wings_abi::STATUS_OK => match response {

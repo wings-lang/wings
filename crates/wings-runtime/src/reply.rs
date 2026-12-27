@@ -1,3 +1,5 @@
+pub(crate) mod record;
+
 use std::fmt;
 use std::sync::Arc;
 
