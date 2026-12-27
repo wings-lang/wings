@@ -167,10 +167,15 @@ impl SchedulerHandle {
                     match mailbox.try_push_fast(&self.shared.run_queues.closed, envelope) {
                         Ok(true) => Some(Ok(None)),
                         Ok(false) => Some(Ok(Some(mailbox.clone()))),
-                        Err(FastPushError::ResourceExhausted) => Some(Err(
-                            crate::RuntimeError::ResourceExhausted(mailbox.inner.account.level())
-                                .into(),
-                        )),
+                        Err(FastPushError::ResourceExhausted) => {
+                            Some(Err(crate::RuntimeError::ResourceExhausted(
+                                mailbox.inner.account.exhaustion(
+                                    crate::ResourceDimension::Bytes,
+                                    SharedMailboxInner::CHUNK_BYTES,
+                                ),
+                            )
+                            .into()))
+                        }
                         Err(FastPushError::ClosedOrStopped) => None,
                     }
                 },
@@ -272,10 +277,15 @@ impl SchedulerHandle {
                     match mailbox.try_push_fast(&self.shared.run_queues.closed, envelope) {
                         Ok(true) => Some(Ok((request, None))),
                         Ok(false) => Some(Ok((request, Some(mailbox.clone())))),
-                        Err(FastPushError::ResourceExhausted) => Some(Err(
-                            crate::RuntimeError::ResourceExhausted(mailbox.inner.account.level())
-                                .into(),
-                        )),
+                        Err(FastPushError::ResourceExhausted) => {
+                            Some(Err(crate::RuntimeError::ResourceExhausted(
+                                mailbox.inner.account.exhaustion(
+                                    crate::ResourceDimension::Bytes,
+                                    SharedMailboxInner::CHUNK_BYTES,
+                                ),
+                            )
+                            .into()))
+                        }
                         Err(FastPushError::ClosedOrStopped) => None,
                     }
                 },
@@ -466,6 +476,7 @@ impl SchedulerHandle {
             completed_messages: self.shared.run_queues.total_completed(),
             failed_messages: self.shared.run_queues.total_failed(),
             rejected_messages: self.shared.run_queues.total_rejected(),
+            rejections: self.shared.run_queues.rejection_metrics(),
             requests_active: self.shared.requests.pending_count(),
             requests_ready: self.shared.requests.ready_count(),
             requests_replied: delivered[0],

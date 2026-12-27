@@ -214,11 +214,10 @@ fn execute(directory: &Path, workload: &Workload) -> Result<(i32, Value), String
                     // Retrying this same request preserves per-sender FIFO; a full
                     // queue is not a terminal workload result.
                     Err(error)
-                        if error
-                            == wings_runtime::RuntimeError::ResourceExhausted(
-                                wings_runtime::ResourceLevel::Process,
-                            )
-                            .as_str() =>
+                        if wings_runtime::RuntimeError::is_resource_exhausted_at(
+                            &error,
+                            wings_runtime::ResourceLevel::Process,
+                        ) =>
                     {
                         if Instant::now() >= deadline {
                             return Err("request admission deadline".into());

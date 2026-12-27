@@ -190,7 +190,11 @@ impl SharedMailbox {
             Ok(active) => Ok(Some(active)),
             Err(FastPushError::ClosedOrStopped) => Ok(None),
             Err(FastPushError::ResourceExhausted) => {
-                Err(crate::RuntimeError::ResourceExhausted(account.level()).into())
+                Err(crate::RuntimeError::ResourceExhausted(account.exhaustion(
+                    crate::ResourceDimension::Bytes,
+                    SharedMailboxInner::CHUNK_BYTES,
+                ))
+                .into())
             }
         }
     }
@@ -235,7 +239,10 @@ impl SharedMailbox {
             .map_err(crate::RuntimeError::ResourceExhausted)?;
         let Some((chunk, pos)) = self.reserve_positions::<true>(requested) else {
             account.release_envelope_raw(bytes * requested as u64, requested as u64, false);
-            return Err(crate::RuntimeError::ResourceExhausted(account.level()));
+            return Err(crate::RuntimeError::ResourceExhausted(account.exhaustion(
+                crate::ResourceDimension::Bytes,
+                SharedMailboxInner::CHUNK_BYTES,
+            )));
         };
         let count = prefix_len(pos, requested);
         if count != requested {
@@ -259,7 +266,13 @@ impl SharedMailbox {
             None => Ok(()),
             Some(rejected) => {
                 rejected.discard(&self.inner.account, &self.inner.shared.replies);
-                Err(crate::RuntimeError::ResourceExhausted(self.inner.account.level()).into())
+                Err(
+                    crate::RuntimeError::ResourceExhausted(self.inner.account.exhaustion(
+                        crate::ResourceDimension::Bytes,
+                        SharedMailboxInner::CHUNK_BYTES,
+                    ))
+                    .into(),
+                )
             }
         }
     }
@@ -273,7 +286,10 @@ impl SharedMailbox {
             Some(rejected) => {
                 rejected.discard(&self.inner.account, &self.inner.shared.replies);
                 Err(crate::RuntimeError::ResourceExhausted(
-                    self.inner.account.level(),
+                    self.inner.account.exhaustion(
+                        crate::ResourceDimension::Bytes,
+                        SharedMailboxInner::CHUNK_BYTES,
+                    ),
                 ))
             }
         }

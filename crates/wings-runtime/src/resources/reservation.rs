@@ -1,9 +1,9 @@
 use super::*;
 
 impl ResourceAccount {
-    pub(super) fn try_add_node(&self, amount: Resources) -> bool {
+    pub(super) fn try_add_node(&self, amount: Resources) -> Result<(), ResourceExhaustion> {
         if amount.is_zero() {
-            return true;
+            return Ok(());
         }
         if let Some((index, delta)) = amount.single_dimension() {
             return self.try_add_dim(index, delta);
@@ -17,16 +17,16 @@ impl ResourceAccount {
             if delta == 0 {
                 continue;
             }
-            if !self.try_add_dim(index, delta) {
+            if let Err(exhaustion) = self.try_add_dim(index, delta) {
                 for (rollback, &added) in deltas[..index].iter().enumerate() {
                     if added != 0 {
                         self.sub_dim(rollback, added);
                     }
                 }
-                return false;
+                return Err(exhaustion);
             }
         }
-        true
+        Ok(())
     }
 
     pub(super) fn sub_node(&self, amount: Resources) {
@@ -63,7 +63,7 @@ impl ResourceAccount {
                     ..Resources::default()
                 },
             })
-            .map_err(|level| String::from(crate::RuntimeError::ResourceExhausted(level)))
+            .map_err(|exhaustion| String::from(crate::RuntimeError::ResourceExhausted(exhaustion)))
     }
 
     #[inline]
@@ -99,9 +99,9 @@ impl ResourceAccount {
                     ..Resources::default()
                 },
             }),
-            Err(level) => {
+            Err(exhaustion) => {
                 self.refund_dim_all(1, 1);
-                Err(crate::RuntimeError::ResourceExhausted(level))
+                Err(crate::RuntimeError::ResourceExhausted(exhaustion))
             }
         }
     }
@@ -133,8 +133,9 @@ impl ResourceAccount {
 
     #[inline]
     pub(crate) fn reserve_envelope_raw(&self, bytes: u64) -> Result<u32, crate::RuntimeError> {
-        let compact_bytes = u32::try_from(bytes)
-            .map_err(|_| crate::RuntimeError::ResourceExhausted(self.level()))?;
+        let compact_bytes = u32::try_from(bytes).map_err(|_| {
+            crate::RuntimeError::ResourceExhausted(self.exhaustion(ResourceDimension::Bytes, bytes))
+        })?;
         self.reserve_packed_status(bytes, 1, 0)
             .map_err(crate::RuntimeError::ResourceExhausted)?;
         Ok(compact_bytes)
@@ -148,8 +149,9 @@ impl ResourceAccount {
         &self,
         bytes: u64,
     ) -> Result<(u32, Reservation), crate::RuntimeError> {
-        let compact_bytes = u32::try_from(bytes)
-            .map_err(|_| crate::RuntimeError::ResourceExhausted(self.level()))?;
+        let compact_bytes = u32::try_from(bytes).map_err(|_| {
+            crate::RuntimeError::ResourceExhausted(self.exhaustion(ResourceDimension::Bytes, bytes))
+        })?;
         self.reserve_packed_status(bytes, 1, 1)
             .map_err(crate::RuntimeError::ResourceExhausted)?;
         Ok((
@@ -178,7 +180,7 @@ impl ResourceAccount {
     }
 
     #[inline]
-    pub(crate) fn try_add_bytes_local(&self, bytes: u64) -> bool {
+    pub(crate) fn try_add_bytes_local(&self, bytes: u64) -> Result<(), ResourceExhaustion> {
         self.try_add_packed(bytes, 0)
     }
 
@@ -187,7 +189,10 @@ impl ResourceAccount {
         self.sub_packed(bytes, 0);
     }
 
-    pub(crate) fn reserve_status(&self, amount: Resources) -> Result<Reservation, ResourceLevel> {
+    pub(crate) fn reserve_status(
+        &self,
+        amount: Resources,
+    ) -> Result<Reservation, ResourceExhaustion> {
         if amount.is_zero() {
             return Ok(Reservation {
                 account: self.clone(),
@@ -206,20 +211,18 @@ impl ResourceAccount {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
         });
-        if !self.try_add_node(amount) {
-            return Err(self.level());
-        }
+        self.try_add_node(amount)?;
         if let Some(parent) = self.node.parent.as_ref() {
-            if !parent.try_add_node(amount) {
+            if let Err(exhaustion) = parent.try_add_node(amount) {
                 self.sub_node(amount);
-                return Err(parent.level());
+                return Err(exhaustion);
             }
             if let Some(root) = parent.node.parent.as_ref()
-                && !root.try_add_node(amount)
+                && let Err(exhaustion) = root.try_add_node(amount)
             {
                 parent.sub_node(amount);
                 self.sub_node(amount);
-                return Err(root.level());
+                return Err(exhaustion);
             }
         }
         Ok(Reservation {
@@ -387,7 +390,7 @@ impl Reservation {
         }
         // Keep the shared tenant/runtime charge and the source slot until publication succeeds.
         let tenant = self.account.node.parent.as_ref()?;
-        if !target.is_child_of(tenant) || !target.try_add_node(self.amount) {
+        if !target.is_child_of(tenant) || target.try_add_node(self.amount).is_err() {
             return None;
         }
         let Some(result) = submit() else {
@@ -417,8 +420,8 @@ impl Reservation {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
             });
-            if !target.try_add_node(self.amount) {
-                return Err(crate::RuntimeError::ResourceExhausted(target.level()));
+            if let Err(exhaustion) = target.try_add_node(self.amount) {
+                return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
             }
             drop(guard);
             self.account = target.clone();
@@ -458,8 +461,7 @@ impl Reservation {
         for (depth, node) in target_path.iter().enumerate() {
             if let Some(node) = node {
                 let shared = source_path.iter().flatten().any(|source| node.same(source));
-                if !shared && !node.try_add_node(self.amount) {
-                    let level = node.level();
+                if !shared && let Err(exhaustion) = node.try_add_node(self.amount) {
                     for previous in target_path[..depth].iter().flatten() {
                         if !source_path
                             .iter()
@@ -469,7 +471,7 @@ impl Reservation {
                             previous.sub_node(self.amount);
                         }
                     }
-                    return Err(crate::RuntimeError::ResourceExhausted(level));
+                    return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
                 }
             }
         }

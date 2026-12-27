@@ -71,6 +71,7 @@ pub use detached::DetachedProcess;
 pub use driver::{execute, execute_linked};
 pub use drivers::Drivers;
 pub use error::RuntimeError;
+use error::check_status;
 pub use execution::{
     ExecutionFault, ExecutionPhase, ExecutionSnapshot, ExecutionStatus, INVOCATION_OVERHEAD,
     ScalarExecution, ScalarTask,
@@ -109,7 +110,9 @@ pub use request_trace::{
     RequestTraceConfig, RequestTraceEventSnapshot, RequestTraceRequestSnapshot,
     RequestTraceSnapshot,
 };
-pub use resources::{Reservation, ResourceAccount, ResourceLevel, Resources};
+pub use resources::{
+    Reservation, ResourceAccount, ResourceDimension, ResourceExhaustion, ResourceLevel, Resources,
+};
 pub use scheduler::{
     ActorSpawnPolicy, DeterministicTrace, HandlerLatencySnapshot, LocalWorker, MAX_TRACE_EVENTS,
     Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
@@ -132,7 +135,8 @@ pub use supervision::RestartPolicy;
 pub use tcp_io::TCP_IO_CAPABILITY;
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use telemetry::{
-    DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, SchedulerLatencies, SchedulerMetrics,
+    DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, RejectionMetrics, SchedulerLatencies,
+    SchedulerMetrics,
 };
 
 pub struct ScalarProcess {
@@ -567,40 +571,5 @@ fn commit_state(
         Ok(())
     } else {
         Err("entry returned an invalid scalar state".into())
-    }
-}
-
-fn check_status(status: u32) -> Result<(), String> {
-    use wings_abi::*;
-    match status {
-        STATUS_OK => Ok(()),
-        STATUS_OVERFLOW => Err("managed integer overflow".into()),
-        STATUS_DIVISION_BY_ZERO => Err("managed division by zero".into()),
-        STATUS_CANCELLED => Err("managed execution cancelled".into()),
-        STATUS_BUDGET_EXHAUSTED => Err("managed execution step budget exhausted".into()),
-        STATUS_INVALID_CONTROL => Err("managed execution requires a valid yield callback".into()),
-        STATUS_STACK_EXHAUSTED => Err("managed execution stack exhausted".into()),
-        STATUS_HEAP_EXHAUSTED => Err("managed record heap exhausted".into()),
-        STATUS_INVALID_ROOT => Err("managed invalid record reference or shadow roots".into()),
-        STATUS_REPLY_REJECTED => Err(
-            "managed reply exceeds 64 nodes/integers or 65536 bytes, or its schema is invalid"
-                .into(),
-        ),
-        STATUS_EMPTY_LIST => Err("managed empty IntList access".into()),
-        STATUS_INVALID_BYTES => Err("managed invalid byte buffer length, value or index".into()),
-        STATUS_INVALID_STRING => Err("managed invalid UTF-8 string or string length".into()),
-        STATUS_INVALID_STRING_INDEX => Err("managed string index or slice is out of bounds".into()),
-        STATUS_SEND_REJECTED => Err("managed send rejected by identity or quota".into()),
-        STATUS_SPAWN_REJECTED => {
-            Err("managed spawn rejected by capacity, initialization or quota".into())
-        }
-        STATUS_REQUEST_REJECTED => {
-            Err("managed request rejected by protocol, capacity, identity or quota".into())
-        }
-        STATUS_HOSTCALL_REJECTED => {
-            Err("managed hostcall rejected by capability, timeout, payload or quota".into())
-        }
-        STATUS_FAILED => Err("managed failure".into()),
-        _ => Err(format!("unknown scalar ABI status {status}")),
     }
 }

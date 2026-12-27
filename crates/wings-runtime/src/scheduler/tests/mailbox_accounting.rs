@@ -177,10 +177,12 @@ fn chunked_mailbox_reclaims_burst_chunks_during_drain_and_recovers_from_chunk_qu
                 ..Resources::default()
             })
             .unwrap();
-        assert_eq!(
+        assert!(matches!(
             actor.mailbox.push_checked(ninth),
-            Err(RuntimeError::ResourceExhausted(ResourceLevel::Process))
-        );
+            Err(RuntimeError::ResourceExhausted(detail))
+                if detail.level == ResourceLevel::Process
+                    && detail.dimension == crate::ResourceDimension::Bytes
+        ));
         assert_eq!(actor.mailbox.allocated_chunks(), 1);
 
         // Release the quota pin: the tail lock must be clear and a fresh push

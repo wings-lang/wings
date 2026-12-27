@@ -294,8 +294,8 @@ impl StackPool {
         if state.direct_parked.as_ref().is_some_and(|charge| {
             charge.amount().bytes == required && process.is_child_of(charge.account())
         }) {
-            if !process.try_add_bytes_local(required) {
-                return Err(crate::RuntimeError::ResourceExhausted(process.level()).into());
+            if let Err(exhaustion) = process.try_add_bytes_local(required) {
+                return Err(crate::RuntimeError::ResourceExhausted(exhaustion).into());
             }
             if let Some(tenant_charge) = state.direct_parked.take() {
                 state.active += 1;

@@ -189,8 +189,8 @@ impl WorkerFibers {
                 .is_child_of(charge.account())
                 .then(|| charge.amount().bytes)
         }) {
-            if !process_account.try_add_bytes_local(bytes) {
-                return Err(crate::RuntimeError::ResourceExhausted(process_account.level()).into());
+            if let Err(exhaustion) = process_account.try_add_bytes_local(bytes) {
+                return Err(crate::RuntimeError::ResourceExhausted(exhaustion).into());
             }
             let tenant_charge = self.direct_parked.take().expect("direct_parked checked");
             return Ok(PreparedDirect {

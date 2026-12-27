@@ -381,10 +381,11 @@ fn envelope_creation_stops_at_the_process_message_quota() {
         for _ in 0..QUOTA {
             envelopes.push(build().unwrap());
         }
-        assert_eq!(
+        assert!(matches!(
             build().err(),
-            Some(RuntimeError::ResourceExhausted(ResourceLevel::Process))
-        );
+            Some(RuntimeError::ResourceExhausted(detail))
+                if detail.level == ResourceLevel::Process
+        ));
         for message in envelopes {
             assert!(actor.mailbox.push_checked(message).is_ok());
         }

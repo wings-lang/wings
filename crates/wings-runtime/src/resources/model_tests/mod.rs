@@ -102,7 +102,7 @@ fn map_runtime_error(
     ctx: &str,
 ) -> Result<ModelError, shrink::FailureHit> {
     match err {
-        crate::RuntimeError::ResourceExhausted(level) => Ok(ModelError::Exhausted(level)),
+        crate::RuntimeError::ResourceExhausted(detail) => Ok(ModelError::Exhausted(detail.level)),
         crate::RuntimeError::Other(_) => Ok(ModelError::CrossRuntime),
         other => Err(fail_hit(
             op_kind,

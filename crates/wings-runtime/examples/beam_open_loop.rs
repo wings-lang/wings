@@ -745,11 +745,10 @@ fn execute(directory: &Path, workload: Workload, trace: Option<&Path>) -> Result
                     "pending"
                 }
                 Err(error)
-                    if error
-                        == wings_runtime::RuntimeError::ResourceExhausted(
-                            wings_runtime::ResourceLevel::Process,
-                        )
-                        .as_str() =>
+                    if wings_runtime::RuntimeError::is_resource_exhausted_at(
+                        &error,
+                        wings_runtime::ResourceLevel::Process,
+                    ) =>
                 {
                     "mailbox_full"
                 }

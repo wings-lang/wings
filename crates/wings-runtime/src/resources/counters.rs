@@ -12,7 +12,7 @@ fn retained_credit(total: u64, batch: u64) -> u64 {
 
 impl ResourceAccount {
     #[inline]
-    pub(super) fn try_add_dim(&self, index: usize, delta: u64) -> bool {
+    pub(super) fn try_add_dim(&self, index: usize, delta: u64) -> Result<(), ResourceExhaustion> {
         // Deltas that exceed a field's width are rejected as exhaustion.
         match index {
             0 => self.try_add_packed(delta, 0),
@@ -23,18 +23,31 @@ impl ResourceAccount {
     }
 
     #[inline]
-    fn try_add_processes(&self, delta: u64) -> bool {
-        if delta > COUNT_FIELD_MAX {
-            return false;
-        }
+    fn try_add_processes(&self, delta: u64) -> Result<(), ResourceExhaustion> {
         let counter = &self.node.used[1];
         let limit = counted_processes(self.node.limit_counts);
+        if delta > COUNT_FIELD_MAX {
+            return Err(ResourceExhaustion::new(
+                self.level(),
+                ResourceDimension::Processes,
+                delta,
+                limit,
+                Some(counted_processes(counter.load(Ordering::Relaxed))),
+            ));
+        }
         let mut current = counter.load(Ordering::Relaxed);
         loop {
             // `limit` is at most `COUNT_FIELD_MAX`, so a successful add never
             // carries into the requests half.
-            if counted_processes(current) + delta > limit {
-                return false;
+            let used = counted_processes(current);
+            if used + delta > limit {
+                return Err(ResourceExhaustion::new(
+                    self.level(),
+                    ResourceDimension::Processes,
+                    delta,
+                    limit,
+                    Some(used),
+                ));
             }
             match counter.compare_exchange_weak(
                 current,
@@ -42,20 +55,27 @@ impl ResourceAccount {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return true,
+                Ok(_) => return Ok(()),
                 Err(actual) => current = actual,
             }
         }
     }
 
     #[inline]
-    fn try_add_requests_central(&self, delta: u64) -> bool {
+    fn try_add_requests_central(&self, delta: u64) -> Result<(), ResourceExhaustion> {
         let counter = &self.node.used[1];
         let limit = counted_requests(self.node.limit_counts);
         let mut current = counter.load(Ordering::Relaxed);
         loop {
-            if counted_requests(current) + delta > limit {
-                return false;
+            let used = counted_requests(current);
+            if used + delta > limit {
+                return Err(ResourceExhaustion::new(
+                    self.level(),
+                    ResourceDimension::Requests,
+                    delta,
+                    limit,
+                    Some(used),
+                ));
             }
             match counter.compare_exchange_weak(
                 current,
@@ -63,7 +83,7 @@ impl ResourceAccount {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return true,
+                Ok(_) => return Ok(()),
                 Err(actual) => current = actual,
             }
         }
@@ -78,9 +98,13 @@ impl ResourceAccount {
     /// fast path draws from a thread-sharded credit cache and touches the
     /// central counter only on batch refills or exhaustion.
     #[inline]
-    pub(super) fn try_add_requests(&self, delta: u64, index: Option<usize>) -> bool {
+    pub(super) fn try_add_requests(
+        &self,
+        delta: u64,
+        index: Option<usize>,
+    ) -> Result<(), ResourceExhaustion> {
         if delta > COUNT_FIELD_MAX {
-            return false;
+            return Err(self.exhaustion(ResourceDimension::Requests, delta));
         }
         let Some(shards) = self.credits() else {
             return self.try_add_requests_central(delta);
@@ -94,18 +118,20 @@ impl ResourceAccount {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return true,
+                Ok(_) => return Ok(()),
                 Err(actual) => credit = actual,
             }
         }
         if delta <= CREDIT_BATCH_REQUESTS
-            && self.try_add_requests_central(delta + CREDIT_BATCH_REQUESTS)
+            && self
+                .try_add_requests_central(delta + CREDIT_BATCH_REQUESTS)
+                .is_ok()
         {
             self.deposit_requests_credit(shard, CREDIT_BATCH_REQUESTS);
-            return true;
+            return Ok(());
         }
-        if self.try_add_requests_central(delta) {
-            return true;
+        if self.try_add_requests_central(delta).is_ok() {
+            return Ok(());
         }
         // Reclaim unspent credits across all shards before declaring exhaustion.
         self.drain_credits();
@@ -168,22 +194,37 @@ impl ResourceAccount {
         bytes: u64,
         messages: u64,
         delta: u64,
-    ) -> bool {
+    ) -> Result<(), ResourceExhaustion> {
         let counter = &self.node.used[0];
         let limit_packed = self.node.limit_packed;
         let limit_bytes = packed_bytes(limit_packed);
         let limit_messages = packed_messages(limit_packed);
         let mut current = counter.load(Ordering::Relaxed);
         loop {
-            if packed_bytes(current) + bytes > limit_bytes
-                || packed_messages(current) + messages > limit_messages
-            {
-                return false;
+            let used_bytes = packed_bytes(current);
+            let used_messages = packed_messages(current);
+            if used_bytes + bytes > limit_bytes {
+                return Err(ResourceExhaustion::new(
+                    self.level(),
+                    ResourceDimension::Bytes,
+                    bytes,
+                    limit_bytes,
+                    Some(used_bytes),
+                ));
+            }
+            if used_messages + messages > limit_messages {
+                return Err(ResourceExhaustion::new(
+                    self.level(),
+                    ResourceDimension::Messages,
+                    messages,
+                    limit_messages,
+                    Some(used_messages),
+                ));
             }
             let next = current + delta;
             match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
             {
-                Ok(_) => return true,
+                Ok(_) => return Ok(()),
                 Err(actual) => current = actual,
             }
         }
@@ -221,7 +262,11 @@ impl ResourceAccount {
     /// reservations draw from a thread-sharded local credit cache and only
     /// touch central `used[0]` on batch refills or exhaustion.
     #[inline]
-    pub(super) fn try_add_packed_delta(&self, delta: u64, index: Option<usize>) -> bool {
+    pub(super) fn try_add_packed_delta(
+        &self,
+        delta: u64,
+        index: Option<usize>,
+    ) -> Result<(), ResourceExhaustion> {
         let bytes = packed_bytes(delta);
         let messages = packed_messages(delta);
         let Some(shards) = self.credits() else {
@@ -236,7 +281,7 @@ impl ResourceAccount {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return true,
+                Ok(_) => return Ok(()),
                 Err(actual) => current = actual,
             }
         }
@@ -244,7 +289,12 @@ impl ResourceAccount {
     }
 
     #[cold]
-    fn refill_packed(&self, shard: &CreditShard, current: u64, delta: u64) -> bool {
+    fn refill_packed(
+        &self,
+        shard: &CreditShard,
+        current: u64,
+        delta: u64,
+    ) -> Result<(), ResourceExhaustion> {
         let bytes = packed_bytes(delta);
         let messages = packed_messages(delta);
         // Refill local shard with a bounded batch when the request itself is small.
@@ -262,14 +312,19 @@ impl ResourceAccount {
             let total_b = bytes + refill_b;
             let total_m = messages + refill_m;
             if packed_delta_fits(total_b, total_m)
-                && self.try_add_packed_delta_central(total_b, total_m, packed(total_b, total_m))
+                && self
+                    .try_add_packed_delta_central(total_b, total_m, packed(total_b, total_m))
+                    .is_ok()
             {
                 self.deposit_shard_credit(shard, refill_b, refill_m);
-                return true;
+                return Ok(());
             }
         }
-        if self.try_add_packed_delta_central(bytes, messages, delta) {
-            return true;
+        if self
+            .try_add_packed_delta_central(bytes, messages, delta)
+            .is_ok()
+        {
+            return Ok(());
         }
         // Reclaim unspent credits across all shards before declaring exhaustion.
         self.drain_credits();
@@ -277,9 +332,18 @@ impl ResourceAccount {
     }
 
     #[inline]
-    pub(super) fn try_add_packed(&self, bytes: u64, messages: u64) -> bool {
+    pub(super) fn try_add_packed(
+        &self,
+        bytes: u64,
+        messages: u64,
+    ) -> Result<(), ResourceExhaustion> {
         if !packed_delta_fits(bytes, messages) {
-            return false;
+            let (dimension, requested) = if bytes > BYTES_FIELD_MAX {
+                (ResourceDimension::Bytes, bytes)
+            } else {
+                (ResourceDimension::Messages, messages)
+            };
+            return Err(self.exhaustion(dimension, requested));
         }
         self.try_add_packed_delta(packed(bytes, messages), None)
     }

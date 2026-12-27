@@ -11,7 +11,7 @@ impl SchedulerHandle {
             if error == crate::RuntimeError::SchedulerDraining.as_str()
                 || crate::RuntimeError::is_backpressure(error)
             {
-                self.shared.run_queues.inc_rejected();
+                self.shared.run_queues.inc_rejected_reason(error);
             }
         })
     }

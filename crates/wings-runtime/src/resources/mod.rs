@@ -1,9 +1,12 @@
 mod counters;
 mod envelope_charge;
+mod exhaustion;
 mod reservation;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+pub use exhaustion::{ResourceDimension, ResourceExhaustion, ResourceLevel};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
@@ -87,13 +90,6 @@ impl Resources {
             requests: self.requests - other.requests,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResourceLevel {
-    Runtime,
-    Tenant,
-    Process,
 }
 
 #[derive(Clone)]
@@ -321,7 +317,16 @@ impl ResourceAccount {
             + arc_inner_bytes::<Mutex<()>>()
             + crate::native_sync::MUTEX_BYTES as u64;
         if limit.bytes < bootstrap {
-            return Err("resource_exhausted at Runtime account during bootstrap".into());
+            return Err(
+                crate::RuntimeError::ResourceExhausted(ResourceExhaustion::new(
+                    ResourceLevel::Runtime,
+                    ResourceDimension::Bytes,
+                    bootstrap,
+                    limit.bytes,
+                    Some(0),
+                ))
+                .to_string(),
+            );
         }
         Ok(Self::create(ResourceLevel::Runtime, limit, None, bootstrap))
     }
@@ -390,24 +395,64 @@ impl ResourceAccount {
         }
     }
 
-    pub(super) fn reserve_dim_status(&self, index: usize, delta: u64) -> Result<(), ResourceLevel> {
+    pub(crate) fn limit_dim(&self, dimension: ResourceDimension) -> u64 {
+        match dimension {
+            ResourceDimension::Bytes => packed_bytes(self.node.limit_packed),
+            ResourceDimension::Processes => counted_processes(self.node.limit_counts),
+            ResourceDimension::Messages => packed_messages(self.node.limit_packed),
+            ResourceDimension::Requests => counted_requests(self.node.limit_counts),
+        }
+    }
+
+    pub(crate) fn used_dim_approx(&self, dimension: ResourceDimension) -> u64 {
+        match dimension {
+            ResourceDimension::Bytes => packed_bytes(self.node.used[0].load(Ordering::Relaxed)),
+            ResourceDimension::Processes => {
+                counted_processes(self.node.used[1].load(Ordering::Relaxed))
+            }
+            ResourceDimension::Messages => {
+                packed_messages(self.node.used[0].load(Ordering::Relaxed))
+            }
+            ResourceDimension::Requests => {
+                counted_requests(self.node.used[1].load(Ordering::Relaxed))
+            }
+        }
+    }
+
+    pub(crate) fn exhaustion(
+        &self,
+        dimension: ResourceDimension,
+        requested: u64,
+    ) -> ResourceExhaustion {
+        ResourceExhaustion::new(
+            self.level(),
+            dimension,
+            requested,
+            self.limit_dim(dimension),
+            Some(self.used_dim_approx(dimension)),
+        )
+    }
+
+    pub(super) fn reserve_dim_status(
+        &self,
+        index: usize,
+        delta: u64,
+    ) -> Result<(), ResourceExhaustion> {
         if delta == 0 {
             return Ok(());
         }
-        if !self.try_add_dim(index, delta) {
-            return Err(self.level());
-        }
+        self.try_add_dim(index, delta)?;
         if let Some(parent) = self.node.parent.as_ref() {
-            if !parent.try_add_dim(index, delta) {
+            if let Err(exhaustion) = parent.try_add_dim(index, delta) {
                 self.sub_dim(index, delta);
-                return Err(parent.level());
+                return Err(exhaustion);
             }
             if let Some(root) = parent.node.parent.as_ref()
-                && !root.try_add_dim(index, delta)
+                && let Err(exhaustion) = root.try_add_dim(index, delta)
             {
                 parent.sub_dim(index, delta);
                 self.sub_dim(index, delta);
-                return Err(root.level());
+                return Err(exhaustion);
             }
         }
         Ok(())
@@ -430,17 +475,24 @@ impl ResourceAccount {
     /// first (one CAS), then requests, undoing the packed add if requests are
     /// refused.
     #[inline]
-    fn try_add_level(&self, delta: u64, requests: u64, shard: usize) -> bool {
-        if delta != 0 && !self.try_add_packed_delta(delta, Some(shard)) {
-            return false;
+    fn try_add_level(
+        &self,
+        delta: u64,
+        requests: u64,
+        shard: usize,
+    ) -> Result<(), ResourceExhaustion> {
+        if delta != 0 {
+            self.try_add_packed_delta(delta, Some(shard))?;
         }
-        if requests != 0 && !self.try_add_requests(requests, Some(shard)) {
+        if requests != 0
+            && let Err(exhaustion) = self.try_add_requests(requests, Some(shard))
+        {
             if delta != 0 {
                 self.sub_packed(packed_bytes(delta), packed_messages(delta));
             }
-            return false;
+            return Err(exhaustion);
         }
-        true
+        Ok(())
     }
 
     #[inline]
@@ -461,26 +513,29 @@ impl ResourceAccount {
         bytes: u64,
         messages: u64,
         requests: u64,
-    ) -> Result<(), ResourceLevel> {
+    ) -> Result<(), ResourceExhaustion> {
         if !packed_delta_fits(bytes, messages) {
-            return Err(self.level());
+            let (dimension, requested) = if bytes > BYTES_FIELD_MAX {
+                (ResourceDimension::Bytes, bytes)
+            } else {
+                (ResourceDimension::Messages, messages)
+            };
+            return Err(self.exhaustion(dimension, requested));
         }
         let delta = packed(bytes, messages);
         let shard = thread_credit_shard();
-        if !self.try_add_level(delta, requests, shard) {
-            return Err(self.level());
-        }
+        self.try_add_level(delta, requests, shard)?;
         if let Some(parent) = self.node.parent.as_ref() {
-            if !parent.try_add_level(delta, requests, shard) {
+            if let Err(exhaustion) = parent.try_add_level(delta, requests, shard) {
                 self.sub_level(bytes, messages, requests);
-                return Err(parent.level());
+                return Err(exhaustion);
             }
             if let Some(root) = parent.node.parent.as_ref()
-                && !root.try_add_level(delta, requests, shard)
+                && let Err(exhaustion) = root.try_add_level(delta, requests, shard)
             {
                 parent.sub_level(bytes, messages, requests);
                 self.sub_level(bytes, messages, requests);
-                return Err(root.level());
+                return Err(exhaustion);
             }
         }
         Ok(())

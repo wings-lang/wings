@@ -15,7 +15,7 @@ pub(in crate::scheduler) struct RunQueues {
     timer_epoch: AtomicU64,
     pub(in crate::scheduler) draining: AtomicBool,
     pub(in crate::scheduler) closed: AtomicBool,
-    rejected_messages: CachePadded<AtomicU64>,
+    rejections: RejectionCounters,
     pub(in crate::scheduler) changed: WorkerWakeHub,
     drain_wait: (std::sync::Mutex<()>, std::sync::Condvar),
 }
@@ -51,7 +51,7 @@ impl RunQueues {
             timer_epoch: AtomicU64::new(0),
             draining: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            rejected_messages: CachePadded(AtomicU64::new(0)),
+            rejections: RejectionCounters::default(),
             changed: WorkerWakeHub::new(),
             drain_wait: (std::sync::Mutex::new(()), std::sync::Condvar::new()),
         }))
@@ -72,9 +72,20 @@ impl RunQueues {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     pub(in crate::scheduler) fn inc_rejected(&self) {
-        self.rejected_messages.0.fetch_add(1, Ordering::Relaxed);
+        self.rejections.inc_total();
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn inc_rejected_reason(&self, error: &str) {
+        self.rejections.record(error);
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn rejection_metrics(&self) -> crate::RejectionMetrics {
+        self.rejections.snapshot()
     }
 
     #[inline]
@@ -95,7 +106,7 @@ impl RunQueues {
 
     #[inline]
     pub(in crate::scheduler) fn total_rejected(&self) -> u64 {
-        self.rejected_messages.0.load(Ordering::Relaxed)
+        self.rejections.total()
     }
 
     #[inline]

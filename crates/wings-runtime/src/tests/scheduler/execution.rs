@@ -435,14 +435,14 @@ fn scheduler_large_mailboxes_bound_queued_messages_and_release_full_queues_on_st
         assert_eq!(snapshot.resources.messages, capacity as u64 + 1);
         assert_eq!(snapshot.resources.requests, capacity as u64);
         let baseline = runtime.used();
-        assert_eq!(
-            handle
+        assert!(crate::RuntimeError::is_resource_exhausted_at(
+            &handle
                 .send(busy, &module.handler("Add").unwrap(), &[1], 32)
                 .unwrap_err(),
-            crate::RuntimeError::ResourceExhausted(crate::ResourceLevel::Process).as_str()
-        );
-        assert_eq!(
-            handle
+            crate::ResourceLevel::Process
+        ));
+        assert!(crate::RuntimeError::is_resource_exhausted_at(
+            &handle
                 .request(
                     busy,
                     &module.handler("Get").unwrap(),
@@ -452,8 +452,12 @@ fn scheduler_large_mailboxes_bound_queued_messages_and_release_full_queues_on_st
                 )
                 .err()
                 .unwrap(),
-            crate::RuntimeError::ResourceExhausted(crate::ResourceLevel::Process).as_str()
-        );
+            crate::ResourceLevel::Process
+        ));
+        let m = handle.metrics();
+        assert!(m.rejected_messages >= 2);
+        assert!(m.rejections.process_quota >= 2);
+        assert!(m.rejections.quota_messages >= 2);
         assert_eq!(runtime.used(), baseline);
         if capacity == 256 {
             assert_eq!(
