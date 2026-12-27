@@ -10,8 +10,8 @@ Local Apple M3 Pro, release, two workers, medians of five runs. Heap deltas use 
 
 | Scalar actors | Cold B/actor | Idle after activation, B/actor | Spawn ns/actor |
 |---|---:|---:|---:|
-| 100,000 | 244 | 337 (10 rounds) / 324 (1 round) | 157 |
-| 1,000,000 | 244 | 324 (1 round) | 160 |
+| 100,000 | 228 | 321 (10 rounds) / 308 (1 round) | 157 |
+| 1,000,000 | 228 | 308 (1 round) | 163 |
 
 `scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets.
 
@@ -25,14 +25,14 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 | Runtime | Idle actors | Bytes/actor | Measure |
 |---|---:|---:|---|
-| Wings | 1,000,000 | 244 | `WingsAllocator` heap delta (`scheduler_sparse`) |
+| Wings | 1,000,000 | 228 | `WingsAllocator` heap delta (`scheduler_sparse`) |
 | BEAM, OTP 29 | 1,000,000 | 2,690 | `erlang:memory(total)` delta |
 
 ```bash
 escript scripts/beam_million_idle.escript 1000000
 ```
 
-The Wings process RSS after creation was 265 B/actor. The BEAM figure is the VM total-memory delta. These are single local measurements, not paired acceptance runs.
+The Wings process RSS after creation was 249 B/actor. The BEAM figure is the VM total-memory delta. These are single local measurements, not paired acceptance runs.
 
 ## Capacity under a fixed quota
 
@@ -57,7 +57,7 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
-| 263 B/actor | 2,696 B/actor | 552 B/actor | 88.1% | 14.5 µs |
+| 235 B/actor | 2,675 B/actor | 532 B/actor | 87.8% | 15.9 µs |
 
 Zero-argument heap-bearing actors share a per-module initial heap template until first activation. The created column therefore reflects actor and mailbox metadata plus one shared template; the first activation materializes each actor's private heap from prepaid quota.
 

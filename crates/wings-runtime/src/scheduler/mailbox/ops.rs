@@ -480,7 +480,7 @@ impl SharedMailbox {
 
     #[cfg(test)]
     pub(crate) fn stash_capacity(&self) -> usize {
-        let Some(queue) = self.inner.active.get() else {
+        let Some(queue) = self.inner.active_queue() else {
             return 0;
         };
         unsafe {
@@ -527,7 +527,7 @@ impl SharedMailbox {
 
     #[cfg(test)]
     pub(in crate::scheduler) fn allocated_chunks(&self) -> usize {
-        self.inner.active.get().map_or(0, |queue| {
+        self.inner.active_queue().map_or(0, |queue| {
             queue.chunk_tokens.load(Ordering::Acquire) as usize
         })
     }

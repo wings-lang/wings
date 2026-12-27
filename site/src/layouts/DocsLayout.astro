@@ -49,6 +49,14 @@ const onPage = zh ? '本页内容' : 'On this page';
         {entry.data.todo && <span class="todo">TODO</span>}
       </nav>
       <h1>{title}</h1>
+      {toc.length > 0 && (
+        <details class="mobile-toc">
+          <summary>{onPage} <ChevronRight size={15} /></summary>
+          <nav aria-label={onPage}>
+            {toc.map(heading => <a href={`#${heading.slug}`} class:list={{ nested: heading.depth === 3 }}>{heading.text}</a>)}
+          </nav>
+        </details>
+      )}
       <div class="prose">
         {entry.data.measured && (
           <p>{zh ? '实测日期：' : 'Measured on '}<time datetime={entry.data.measured}>{entry.data.measured}</time></p>

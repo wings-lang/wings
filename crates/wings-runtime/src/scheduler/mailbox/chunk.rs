@@ -14,9 +14,9 @@ impl SharedMailbox {
         if exec.owner().is_some() || exec.queued() || exec.retired() || !self.owner_is_empty() {
             return false;
         }
-        if exec.heap.is_some()
+        if exec.has_live_heap()
             && (explicit
-                || self.inner.active.get().is_some_and(|queue| {
+                || self.inner.active_queue().is_some_and(|queue| {
                     let since = queue.idle_since_us.load(Ordering::Relaxed);
                     since != 0 && crate::latency::monotonic_us32().wrapping_sub(since) >= 1000
                 }))
@@ -42,7 +42,7 @@ impl SharedMailbox {
 
     pub(super) fn detach_empty_tail(&self, recycle: bool) -> bool {
         let inner = &self.inner;
-        let Some(queue) = inner.active.get() else {
+        let Some(queue) = inner.active_queue() else {
             return false;
         };
         let pos = queue.popped.load(Ordering::Relaxed);
@@ -159,7 +159,7 @@ impl SharedMailboxInner {
     /// single chunk pre-paid at spawn time.
     #[cfg(test)]
     pub(in crate::scheduler) fn growth_charged_bytes(&self) -> u64 {
-        self.active.get().map_or(0, |queue| {
+        self.active_queue().map_or(0, |queue| {
             queue.chunk_tokens.load(Ordering::Acquire).saturating_sub(1) as u64 * Self::CHUNK_BYTES
         })
     }

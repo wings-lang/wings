@@ -42,7 +42,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 - O(1) `slot + generation` capability addressing (`Slot <= 24 B`) over lazily segmented process tables and `SlotPool`.
 - Request tables growing in 64-slot segments.
 - Pooled reusable coroutine stacks and zero-stack direct spawn.
-- Chunked lock-free mailboxes with idle chunk reclamation (112 B `SharedMailboxInner`, 64 B `Envelope`).
+- Chunked lock-free mailboxes with idle chunk reclamation (96 B `SharedMailboxInner`, 64 B `Envelope`).
 - Multi-worker preemptive `Scheduler` with zero-allocation intrusive ready lists.
 - Three-level `Runtime -> Tenant -> Process` resource admission (64 B `AccountNode`).
 - Zero-RMW global Rust allocator and OS process memory accounting (`WingsAllocator` / `native_memory_ledger`).
@@ -157,7 +157,7 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 
 | Topic | Guides |
 |---|---|
-| Getting started | [What is Wings?](docs/getting-started/introduction.md) · [Installation](docs/getting-started/install.md) · [Your first actor](docs/getting-started/first-actor.md) · [Create a project](docs/getting-started/project.md) · [Start an HTTP service](docs/getting-started/http.md) |
+| Getting started | [What is Wings?](docs/getting-started/introduction.md) · [Installation](docs/getting-started/install.md) · [Your first actor](docs/getting-started/first-actor.md) · [Create a project](docs/getting-started/project.md) · [Start an HTTP service](docs/getting-started/http.md) · [Common errors & quick reference](docs/getting-started/troubleshooting.md) |
 | Language basics | [Basic syntax](docs/language/syntax.md) · [Data types](docs/language/types.md) · [Variables and state](docs/language/state.md) · [Functions and recursion](docs/language/functions.md) · [Conditions and loops](docs/language/control-flow.md) · [Pattern matching](docs/language/patterns.md) · [Structs and enums](docs/language/records.md) · [Lists, maps and bytes](docs/language/collections.md) · [Nullable types](docs/language/nullable.md) · [JSON documents](docs/language/json.md) · [Modules and imports](docs/language/modules.md) |
 | Actor programming | [Actors and PIDs](docs/actors/pid.md) · [Create an actor](docs/actors/spawn.md) · [Send a message with tell](docs/actors/tell.md) · [Requests and replies with ask](docs/actors/ask.md) · [Timeouts and cancellation](docs/actors/cancellation.md) · [Timers](docs/actors/timers.md) · [Lifecycle and monitor](docs/actors/monitor.md) · [Supervision trees](docs/actors/supervisor.md) · [Errors and effects](docs/actors/errors.md) |
 | Applications | [Project structure](docs/applications/structure.md) · [Build and bundle](docs/applications/build.md) · [HTTP and TCP](docs/applications/serve.md) · [Embed in Rust](docs/applications/rust.md) · [Host capabilities](docs/applications/hostcall.md) · [Metrics and diagnostics](docs/applications/observability.md) · [Configuration and limits](docs/applications/limits.md) · [Gateway and workloads](docs/applications/gateway.md) · [Server-side rendering](docs/applications/ssr.md) |

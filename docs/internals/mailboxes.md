@@ -8,7 +8,7 @@ The mailbox has no capacity of its own. Every envelope reserves one unit of the 
 
 ## Chunk layout
 
-`SharedMailboxInner` fits in 112 B including the 32 B `ActorExecState`. Spawn reserves quota for the queue controls and first chunk, but only the first producer initializes `ActiveMailbox`. Concurrent producers use the same queue. Its head and tail are at least 64 B apart. The controls stay allocated after the first delivery. See [heap use before and after activation](../benchmarks/memory.md).
+`SharedMailboxInner` fits in 96 B including the 24 B `ActorExecState`. Spawn reserves quota for the queue controls and first chunk, but only the first producer initializes `ActiveMailbox`. Concurrent producers use the same queue. Its head and tail are at least 64 B apart. The controls stay allocated after the first delivery. See [heap use before and after activation](../benchmarks/memory.md).
 
 Each 536 B MPSC chunk holds eight 64 B envelopes, eight adjacent publication flags and a 16 B header. Each envelope includes an 8 B `Reply` and Arc-free charges. Spawn prepays the first chunk. Burst chunks are charged on demand. One `spare_chunk` caches consumed storage; excess chunks are freed and refunded immediately. The head and prefetch stash are consumer-private. Queue depth is `tail - popped`.
 

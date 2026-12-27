@@ -294,9 +294,9 @@ impl PostHead {
                 .is_some_and(|rest| rest.starts_with(target))
             || !target.strip_prefix('/').is_some_and(|name| {
                 !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'/' | b'-')
+                    })
             })
         {
             return;

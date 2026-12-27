@@ -9,16 +9,17 @@ const EXEC_FLAG_HAS_COMMITTED_STATE: u8 = 1 << 2;
 const EXEC_FLAG_QUEUED: u8 = 1 << 3;
 const EXEC_FLAG_RETIRED: u8 = 1 << 4;
 const EXEC_FLAG_TEMPLATE_HEAP: u8 = 1 << 5;
+const EXEC_FLAG_DORMANT_HEAP: u8 = 1 << 6;
 
 /// Compact per-actor execution state.
 ///
 /// `module`, `account`, and the cold `execution` snapshot live on
 /// `SharedMailboxInner`, so this struct only stores the per-actor dynamic state
-/// (`state`, optional `heap`) and rebuilds `DetachedProcess` on claim without
-/// duplicating `Arc` clones while idle.
+/// (`state`, optional live or dormant heap) and rebuilds `DetachedProcess` on
+/// claim without duplicating `Arc` clones while idle. Live `AotHeap` and
+/// `DormantHeap` are mutually exclusive and share a single tagged pointer.
 pub(in crate::scheduler) struct ActorExecState {
-    pub(in crate::scheduler) heap: Option<Box<AotHeap>>,
-    dormant: Option<Box<crate::heap::DormantHeap>>,
+    heap_ptr: *mut (),
     pub(in crate::scheduler) state: i64,
     pub(in crate::scheduler) migrations: u32,
     // `u8` with `NO_WORKER` for `None`: a scheduler runs at most 16 workers.
@@ -27,9 +28,89 @@ pub(in crate::scheduler) struct ActorExecState {
     flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<ActorExecState>() == 32);
+const _: () = assert!(std::mem::size_of::<ActorExecState>() == 24);
+
+impl Drop for ActorExecState {
+    fn drop(&mut self) {
+        if !self.heap_ptr.is_null() {
+            let ptr = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
+            if (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0 {
+                self.flags &= !EXEC_FLAG_DORMANT_HEAP;
+                unsafe { drop(Box::from_raw(ptr.cast::<crate::heap::DormantHeap>())) };
+            } else {
+                unsafe { drop(Box::from_raw(ptr.cast::<AotHeap>())) };
+            }
+        }
+    }
+}
 
 impl ActorExecState {
+    #[inline]
+    pub(in crate::scheduler) fn has_live_heap(&self) -> bool {
+        !self.heap_ptr.is_null() && (self.flags & EXEC_FLAG_DORMANT_HEAP) == 0
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn live_heap(&self) -> Option<&AotHeap> {
+        self.has_live_heap()
+            .then(|| unsafe { &*self.heap_ptr.cast::<AotHeap>() })
+    }
+
+    #[inline]
+    fn live_heap_mut(&mut self) -> Option<&mut AotHeap> {
+        self.has_live_heap()
+            .then(|| unsafe { &mut *self.heap_ptr.cast::<AotHeap>() })
+    }
+
+    #[inline]
+    fn take_live_heap(&mut self) -> Option<Box<AotHeap>> {
+        if !self.has_live_heap() {
+            return None;
+        }
+        let ptr = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
+        Some(unsafe { Box::from_raw(ptr.cast::<AotHeap>()) })
+    }
+
+    #[inline]
+    fn take_dormant_heap(&mut self) -> Option<Box<crate::heap::DormantHeap>> {
+        if self.heap_ptr.is_null() || (self.flags & EXEC_FLAG_DORMANT_HEAP) == 0 {
+            return None;
+        }
+        self.flags &= !EXEC_FLAG_DORMANT_HEAP;
+        let ptr = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
+        Some(unsafe { Box::from_raw(ptr.cast::<crate::heap::DormantHeap>()) })
+    }
+
+    #[inline]
+    fn set_live_heap(&mut self, heap: Option<Box<AotHeap>>) {
+        if !self.heap_ptr.is_null() {
+            let prev = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
+            if (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0 {
+                self.flags &= !EXEC_FLAG_DORMANT_HEAP;
+                unsafe { drop(Box::from_raw(prev.cast::<crate::heap::DormantHeap>())) };
+            } else {
+                unsafe { drop(Box::from_raw(prev.cast::<AotHeap>())) };
+            }
+        }
+        if let Some(heap) = heap {
+            self.heap_ptr = Box::into_raw(heap).cast();
+        }
+    }
+
+    #[inline]
+    fn set_dormant_heap(&mut self, dormant: Box<crate::heap::DormantHeap>) {
+        if !self.heap_ptr.is_null() {
+            let prev = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
+            if (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0 {
+                unsafe { drop(Box::from_raw(prev.cast::<crate::heap::DormantHeap>())) };
+            } else {
+                unsafe { drop(Box::from_raw(prev.cast::<AotHeap>())) };
+            }
+        }
+        self.flags |= EXEC_FLAG_DORMANT_HEAP;
+        self.heap_ptr = Box::into_raw(dormant).cast();
+    }
+
     pub(in crate::scheduler) fn new_with_template(
         state: i64,
         committed_state: Option<i64>,
@@ -42,8 +123,7 @@ impl ActorExecState {
             state
         };
         Self {
-            dormant: None,
-            heap: None,
+            heap_ptr: std::ptr::null_mut(),
             state: stored_state,
             migrations: 0,
             owner: NO_WORKER,
@@ -71,8 +151,7 @@ impl ActorExecState {
             state
         };
         let mut result = Self {
-            dormant: None,
-            heap,
+            heap_ptr: heap.map_or(std::ptr::null_mut(), |h| Box::into_raw(h).cast()),
             state: stored_state,
             migrations: 0,
             owner: NO_WORKER,
@@ -84,9 +163,8 @@ impl ActorExecState {
     }
 
     pub(in crate::scheduler) fn park_heap(&mut self) {
-        if let Some(parked) = self.heap.as_deref_mut().and_then(AotHeap::park) {
-            self.dormant = Some(parked);
-            self.heap = None;
+        if let Some(parked) = self.live_heap_mut().and_then(AotHeap::park) {
+            self.set_dormant_heap(parked);
         }
     }
 
@@ -94,7 +172,7 @@ impl ActorExecState {
         if layouts.has_init_template_decision() {
             return;
         }
-        if let Some(mut parked) = self.dormant.take() {
+        if let Some(mut parked) = self.take_dormant_heap() {
             let template = crate::heap::InitHeapTemplate::from_dormant(&parked);
             if layouts.set_init_template(Some(template)) {
                 parked.disarm_refund();
@@ -102,7 +180,7 @@ impl ActorExecState {
             } else {
                 // Another spawn installed a template first; keep this actor's
                 // own dormant heap (and its charge) instead of adopting it.
-                self.dormant = Some(parked);
+                self.set_dormant_heap(parked);
             }
         } else {
             layouts.set_init_template(None);
@@ -178,8 +256,7 @@ impl ActorExecState {
     pub(in crate::scheduler) fn has_clean_scalar_image(&self) -> bool {
         (self.flags & (EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED | EXEC_FLAG_TEMPLATE_HEAP))
             == EXEC_FLAG_HAS_IMAGE
-            && self.heap.is_none()
-            && self.dormant.is_none()
+            && self.heap_ptr.is_null()
     }
 
     #[inline]
@@ -196,7 +273,8 @@ impl ActorExecState {
     #[cfg(feature = "transfer-probe")]
     #[inline]
     pub(in crate::scheduler) fn dormant_heap(&self) -> Option<&crate::heap::DormantHeap> {
-        self.dormant.as_deref()
+        (!self.heap_ptr.is_null() && (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0)
+            .then(|| unsafe { &*self.heap_ptr.cast::<crate::heap::DormantHeap>() })
     }
 }
 
@@ -298,7 +376,7 @@ impl ActorExecState {
                 });
             failed |= restored.is_err();
             restored.ok()
-        } else if let Some(mut parked) = self.dormant.take() {
+        } else if let Some(mut parked) = self.take_dormant_heap() {
             let restored = module
                 .shared_aot_layouts()
                 .map_err(|_| "missing layouts")
@@ -309,7 +387,7 @@ impl ActorExecState {
             }
             restored.ok()
         } else {
-            self.heap.take()
+            self.take_live_heap()
         };
         Some(ClaimedImage {
             state: self.state,
@@ -321,7 +399,7 @@ impl ActorExecState {
     #[inline]
     pub(in crate::scheduler) fn put_claimed_image(&mut self, image: ClaimedImage) {
         self.state = image.state;
-        self.heap = image.heap;
+        self.set_live_heap(image.heap);
         self.flags |= EXEC_FLAG_HAS_IMAGE;
         if image.failed {
             self.flags |= EXEC_FLAG_IMAGE_FAILED;
@@ -335,7 +413,7 @@ impl ActorExecState {
         match image {
             Some(image) => self.put_claimed_image(image),
             None => {
-                self.heap = None;
+                self.set_live_heap(None);
                 self.flags &= !(EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED);
             }
         }
@@ -356,10 +434,10 @@ impl ActorExecState {
                 account.refund_bytes(template.prepaid_bytes());
             }
         }
-        if let Some(mut parked) = self.dormant.take() {
+        if let Some(mut parked) = self.take_dormant_heap() {
             parked.release(account);
         }
-        self.heap.take()
+        self.take_live_heap()
     }
 }
 
@@ -369,7 +447,7 @@ pub(in crate::scheduler) struct ActorExecGuard<'mailbox> {
 
 impl ActorExecGuard<'_> {
     pub(in crate::scheduler) fn record_heap_idle(&self) {
-        if self.heap.is_some() {
+        if self.has_live_heap() {
             self.inner
                 .queue()
                 .idle_since_us
@@ -392,7 +470,7 @@ impl ActorExecGuard<'_> {
     pub(in crate::scheduler) fn execution_snapshot(&self) -> Option<ExecutionSnapshot> {
         // Safety: guarded by `exec_locked`.
         unsafe {
-            (*self.inner.active.get()?.execution.get())
+            (*self.inner.active_queue()?.execution.get())
                 .as_deref()
                 .copied()
         }

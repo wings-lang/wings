@@ -176,6 +176,7 @@ impl LocalWorker {
                 | wings_abi::ValueType::Float
                 | wings_abi::ValueType::Bool
                 | wings_abi::ValueType::Unit
+                | wings_abi::ValueType::Pid
         ) {
             return None;
         }
@@ -280,7 +281,9 @@ impl LocalWorker {
                     );
                 }
                 prepared.release(fibers, &mailbox.inner.account);
-                let ok = status == wings_abi::STATUS_OK && reply_type.accepts(io.output.reply);
+                let ok = status == wings_abi::STATUS_OK
+                    && (reply_type.accepts(io.output.reply)
+                        || (reply_type == wings_abi::ValueType::Pid && io.output.reply >= 0));
                 if ok {
                     exec.state = io.output.state;
                     exec.set_committed_state(Some(io.output.state));

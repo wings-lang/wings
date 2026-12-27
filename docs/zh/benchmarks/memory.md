@@ -10,8 +10,8 @@ order: 4
 
 | 标量 Actor 数 | 刚创建，B/Actor | 激活后休眠，B/Actor | 创建耗时，ns/Actor |
 |---|---:|---:|---:|
-| 100,000 | 244 | 337（10 轮）/ 324（1 轮） | 157 |
-| 1,000,000 | 244 | 324（1 轮） | 160 |
+| 100,000 | 228 | 321（10 轮）/ 308（1 轮） | 157 |
+| 1,000,000 | 228 | 308（1 轮） | 163 |
 
 `scheduler_sparse` 在分配 PID 数组后记录基线。全量激活每轮向所有 Actor 分批发送 `get`，每批 32 个，排空后采样。百万空闲 Actor 不等于百万在线连接。
 
@@ -25,14 +25,14 @@ target/release/examples/scheduler_sparse --trusted target/counter 100000 --activ
 
 | 运行时 | 空闲 Actor 数 | Bytes/Actor | 口径 |
 |---|---:|---:|---|
-| Wings | 1,000,000 | 244 | `WingsAllocator` 堆增量（`scheduler_sparse`） |
+| Wings | 1,000,000 | 228 | `WingsAllocator` 堆增量（`scheduler_sparse`） |
 | BEAM，OTP 29 | 1,000,000 | 2,690 | `erlang:memory(total)` 增量 |
 
 ```bash
 escript scripts/beam_million_idle.escript 1000000
 ```
 
-Wings 创建后的进程 RSS 为 265 B/Actor。BEAM 数值是 VM 总内存增量。以上是单次本机测量，不是配对验收。
+Wings 创建后的进程 RSS 为 249 B/Actor。BEAM 数值是 VM 总内存增量。以上是单次本机测量，不是配对验收。
 
 ## 固定额度下的容量
 
@@ -57,7 +57,7 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
-| 263 B/Actor | 2,696 B/Actor | 552 B/Actor | 88.1% | 14.5 µs |
+| 235 B/Actor | 2,675 B/Actor | 532 B/Actor | 87.8% | 15.9 µs |
 
 无参数的引用状态 Actor 在首次激活前共享模块级初始堆模板。因此“创建时”一列只包含 Actor 与邮箱元数据以及一份共享模板；首次激活时按预留额度为每个 Actor 物化独立堆。
 

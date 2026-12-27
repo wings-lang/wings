@@ -134,7 +134,7 @@ pub(super) fn dispatch_http_frame(
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
-    local: Option<&mut wings_runtime::LocalWorker>,
+    mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
     let unconsumed = &conn.read_buf[conn.read_pos..];
     let address = *conn
@@ -202,15 +202,27 @@ pub(super) fn dispatch_http_frame(
     {
         match route.start(
             entry,
+            conn,
+            adapter,
             path,
             &unconsumed[header_end..total_len],
             handle,
             max_steps,
             close_conn,
+            bufs,
+            local.as_deref_mut(),
         ) {
-            Ok(Some(pending)) => {
-                conn.advance_read(header_end);
-                conn.pending = Some(pending);
+            Ok(http_route::RouteStart::Immediate) => {
+                conn.advance_read(total_len);
+                conn.queue_http_json(200, "OK", &bufs.out, close_conn);
+                return true;
+            }
+            Ok(http_route::RouteStart::Pending {
+                response,
+                consume_body,
+            }) => {
+                conn.advance_read(if consume_body { total_len } else { header_end });
+                conn.pending = Some(response);
                 return true;
             }
             Err(err) => {
@@ -218,7 +230,7 @@ pub(super) fn dispatch_http_frame(
                 conn.queue_rpc_error(ServeProtocol::HTTP, &err, close_conn, &mut bufs.out);
                 return true;
             }
-            Ok(None) => {}
+            Ok(http_route::RouteStart::NotMatched) => {}
         }
     }
     let body = &unconsumed[header_end..total_len];

@@ -231,8 +231,8 @@ pub(super) fn submit_rpc(
                 .map_err(RpcError::BadRequest)?;
             return Ok(RpcSubmission::Immediate);
         }
-        if deadline.is_none()
-            && let Some(worker) = local.as_deref_mut()
+        if let Some(worker) = local.as_deref_mut()
+            && deadline.is_none_or(|end| Instant::now() < end)
         {
             let mut scalar_buf = [0i64; 4];
             let scalar_args: Option<&[i64]> = if values.len() <= 4 {
