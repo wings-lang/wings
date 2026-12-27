@@ -33,6 +33,7 @@ impl FlushQueue {
         poller: &mut ReactorPoller,
         bufs: &mut ReactorBuffers,
         mut local: Option<&mut wings_runtime::LocalWorker>,
+        now: Instant,
     ) {
         if self.tokens.is_empty() {
             return;
@@ -48,7 +49,7 @@ impl FlushQueue {
             };
             conn.set_in_flush_list(false);
             let mut alive = if conn.has_write_pending() {
-                conn.flush_write()
+                conn.flush_write(now)
             } else {
                 !conn.close_after_write()
             };
@@ -68,9 +69,10 @@ impl FlushQueue {
                     max_steps,
                     bufs,
                     local.as_deref_mut(),
+                    now,
                 );
                 if alive && conn.has_write_pending() {
-                    alive = conn.flush_write();
+                    alive = conn.flush_write(now);
                 }
             }
             if alive && conn.eof_seen() && conn.pending.is_none() && !conn.has_write_pending() {

@@ -228,14 +228,14 @@ impl ConnSlab {
         }
     }
 
-    pub(super) fn drain_slot(&mut self, slot: usize, poller: &mut ReactorPoller) {
+    pub(super) fn drain_slot(&mut self, slot: usize, poller: &mut ReactorPoller, now: Instant) {
         let Some(entry) = self.slots.get_mut(slot) else {
             return;
         };
         let keep = match &mut entry.conn {
             State::Vacant => return,
             State::Idle(_) => false,
-            State::Active(conn) if conn.has_write_pending() => conn.flush_write(),
+            State::Active(conn) if conn.has_write_pending() => conn.flush_write(now),
             State::Active(conn) => conn.pending.is_some(),
         };
         if !keep {
@@ -394,7 +394,7 @@ mod tests {
             .on_event(first, &tenant, ServeProtocol::HTTP, &mut poller)
             .unwrap();
         assert!(conn.append_input(b"old input", 32));
-        conn.advance_read(9);
+        conn.advance_read(9, start);
         conn.local_addr.set(None).unwrap();
         let buffer = conn.read_buf.as_ptr();
         let charged = tenant.used();
@@ -478,11 +478,12 @@ mod tests {
         let (_, conn) = slab.get_mut_by_token(first.token).unwrap();
         assert!(conn.evicted());
         assert_eq!(conn.read_buf, b"partial");
-        conn.advance_read(7);
+        let now = Instant::now();
+        conn.advance_read(7, now);
         conn.queue_bytes(&[], b"reply");
         slab.park(0);
         let (_, conn) = slab.get_mut_by_token(first.token).unwrap();
-        assert!(conn.flush_write());
+        assert!(conn.flush_write(now));
         let last = conn.last_activity;
         slab.park(0);
         assert!(slab.get_mut_by_token(first.token).is_none());
@@ -494,7 +495,7 @@ mod tests {
         assert_eq!(conn.read_buf.capacity() + conn.write_buf.capacity(), 0);
         assert_eq!(tickets.load(Ordering::Relaxed), 3);
         for slot in 0..3 {
-            slab.drain_slot(slot, &mut poller);
+            slab.drain_slot(slot, &mut poller, now);
         }
         assert!(slab.is_empty());
         assert_eq!(tickets.load(Ordering::Relaxed), 0);

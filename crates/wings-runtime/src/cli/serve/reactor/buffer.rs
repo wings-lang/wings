@@ -149,6 +149,7 @@ impl ReactorConn {
         text: &str,
         body: &[u8],
         close: bool,
+        now: Instant,
     ) {
         const HEADER_BYTES: usize = 192;
         let mut header = [0u8; HEADER_BYTES];
@@ -182,7 +183,7 @@ impl ReactorConn {
                 }
             }
             if written > 0 {
-                self.last_activity = Instant::now();
+                self.last_activity = now;
             }
             if written < total {
                 self.queue_bytes(&[], &stack[written..total]);

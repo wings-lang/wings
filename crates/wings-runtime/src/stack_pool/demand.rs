@@ -35,6 +35,18 @@ fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
 #[cfg(not(unix))]
 fn reclaim_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
 
+#[cfg(target_os = "macos")]
+fn reuse_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
+    let start = mapping.limit().get().saturating_add(page_bytes);
+    let end = mapping.base().get();
+    if end > start {
+        let _ = crate::native::memory::reuse_pages(start as *mut u8, end - start);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reuse_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
+
 fn push_cached_stack(state: &mut DemandState, stack: CachedStack, page_bytes: usize) {
     if let Some(prev) = state.cached.last_mut()
         && !prev.reclaimed
@@ -189,7 +201,9 @@ impl StackPool {
             return Err(crate::RuntimeError::StackPoolExhausted.into());
         }
         let CachedStack {
-            mapping, charge, ..
+            mapping,
+            charge,
+            reclaimed,
         } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
@@ -216,6 +230,9 @@ impl StackPool {
                 reclaimed: false,
             }
         };
+        if reclaimed {
+            reuse_stack_pages(&mapping, self.inner.page_bytes);
+        }
         state.active += 1;
         #[cfg(feature = "transfer-probe")]
         super::probe::record_active_inc();
@@ -466,7 +483,9 @@ impl StackPool {
             return Err(crate::RuntimeError::StackPoolExhausted.into());
         }
         let CachedStack {
-            mapping, charge, ..
+            mapping,
+            charge,
+            reclaimed,
         } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
@@ -492,6 +511,9 @@ impl StackPool {
                 reclaimed: false,
             }
         };
+        if reclaimed {
+            reuse_stack_pages(&mapping, self.inner.page_bytes);
+        }
         state.active += 1;
         #[cfg(feature = "transfer-probe")]
         super::probe::record_active_inc();

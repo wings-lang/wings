@@ -147,6 +147,7 @@ impl<'app> HttpRoute<'app> {
         http_close: bool,
         bufs: &mut ReactorBuffers,
         local: Option<&mut wings_runtime::LocalWorker>,
+        now: Instant,
     ) -> Result<RouteStart, RpcError> {
         let Some(rest) = path
             .strip_prefix('/')
@@ -185,7 +186,7 @@ impl<'app> HttpRoute<'app> {
                         RouteError::NotFound => RpcError::TargetNotFound,
                     })?;
             bufs.out.clear();
-            let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
+            let deadline = now + SOCKET_IO_TIMEOUT;
             return match submit_rpc(
                 &conn.account,
                 adapter,
@@ -194,7 +195,7 @@ impl<'app> HttpRoute<'app> {
                 entry.allowlist,
                 handle,
                 max_steps,
-                RpcMethod::Routed(target, deadline),
+                RpcMethod::Routed(target, deadline, now),
                 view,
                 args,
                 &mut bufs.byte_args,
@@ -214,7 +215,7 @@ impl<'app> HttpRoute<'app> {
                 }),
             };
         }
-        let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
+        let deadline = now + SOCKET_IO_TIMEOUT;
         let schema = target.schema();
         let request = if schema.parameters.is_empty()
             && schema.source_parameters.as_ref().is_none_or(Vec::is_empty)
@@ -253,6 +254,7 @@ impl PendingRoute {
         handle: &SchedulerHandle,
         max_steps: u64,
         bufs: &mut ReactorBuffers,
+        now: Instant,
     ) -> Result<wings_runtime::IngressRequest, RpcError> {
         let pid = match outcome {
             RequestOutcome::Reply(0) => return Err(RpcError::TargetNotFound),
@@ -287,7 +289,7 @@ impl PendingRoute {
             entry.allowlist,
             handle,
             max_steps,
-            RpcMethod::Routed(handler, self.deadline),
+            RpcMethod::Routed(handler, self.deadline, now),
             view,
             args,
             &mut bufs.byte_args,

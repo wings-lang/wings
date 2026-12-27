@@ -47,7 +47,7 @@ Each histogram in `latencies` contains `count`, `sum_ns`, the exact `max_ns`, an
 
 Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_faults()`). Each report includes `source_line`, the 1-based declaration line of the failing handler recorded in the module manifest, when compiled from source, and `call_stack`, the active managed call frames from innermost to outermost with each function's name and declaration line. The runtime retains the 32 most recent frames in a ring, so deep recursion keeps the innermost frames; inlined leaf calls are attributed to the enclosing frame. To look up an individual Rooms or Agent request, use the [gateway access log](gateway.md). Relocatable objects also contain DWARF line tables with source file and 1-based line per instruction for external debuggers and profilers.
 
-Set `WINGS_PROFILE=1` before starting `wings-runtime` (or call `set_profiler_enabled(true)` when embedding) to emit low-overhead kernel timeline spans (`kdebug_signpost` on macOS, `ftrace` `trace_marker` on Linux) for `WorkerClaim`, `ActorGc`, `SafepointPreempt`, and `ReactorPoll`. When unset, span sites perform only a relaxed atomic load.
+Set `WINGS_PROFILER=1` before starting `wings-runtime` (or call `set_profiler_enabled(true)` when embedding) to emit low-overhead kernel timeline spans (`kdebug_signpost` on macOS, `ftrace` `trace_marker` on Linux) for `WorkerClaim`, `ActorGc`, `SafepointPreempt`, and `ReactorPoll`. When unset, span sites perform only a relaxed atomic load.
 
 ## Prometheus
 

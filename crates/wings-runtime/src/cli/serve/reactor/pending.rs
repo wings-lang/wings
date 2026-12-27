@@ -236,7 +236,7 @@ fn poll_entry_at(
         return false;
     };
     let mut pending = conn.pending.take().expect("polled a pending response");
-    match pending.finish(outcome, entry, conn, adapter, handle, max_steps, bufs) {
+    match pending.finish(outcome, entry, conn, adapter, handle, max_steps, bufs, now) {
         Ok(false) => {
             let next_slot = pending.request.slot();
             let next_deadline = pending.request.deadline();
@@ -247,10 +247,10 @@ fn poll_entry_at(
         Ok(true) => match protocol.http {
             false => conn.queue_bytes(&[], &bufs.out),
             true => {
-                conn.queue_http_json(200, "OK", &bufs.out, pending.http_close);
+                conn.queue_http_json(200, "OK", &bufs.out, pending.http_close, now);
             }
         },
-        Err(err) => conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out),
+        Err(err) => conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out, now),
     }
     conn.set_mute_read_while_pending(false);
     let mut alive = true;
@@ -260,7 +260,7 @@ fn poll_entry_at(
         && conn.has_unconsumed_read()
     {
         alive = drain_buffered_frames(
-            protocol, conn, adapter, entry, handle, max_steps, bufs, None,
+            protocol, conn, adapter, entry, handle, max_steps, bufs, None, now,
         );
     }
     if alive && conn.eof_seen() && conn.pending.is_none() && !conn.has_write_pending() {
@@ -300,11 +300,11 @@ pub(super) fn poll_pending_requests(
     flush_queue: &mut FlushQueue,
     poller: &mut ReactorPoller,
     bufs: &mut ReactorBuffers,
+    now: Instant,
 ) {
     if tracker.is_empty() {
         return;
     }
-    let now = Instant::now();
     let mut full_scan_reason = if draining {
         Some(FullScanReason::Draining)
     } else if !has_reply_wake {

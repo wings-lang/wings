@@ -247,7 +247,7 @@ impl ReactorConn {
     }
 
     #[inline]
-    pub(in crate::cli::serve) fn advance_read(&mut self, n: usize) {
+    pub(in crate::cli::serve) fn advance_read(&mut self, n: usize, now: Instant) {
         let next = (self.read_pos as usize)
             .saturating_add(n)
             .min(self.read_buf.len());
@@ -257,7 +257,7 @@ impl ReactorConn {
             self.read_pos = 0;
             self.frame_started_ms = 0;
         } else {
-            self.frame_started_ms = encode_ms(Instant::now());
+            self.frame_started_ms = encode_ms(now);
         }
     }
 
@@ -328,15 +328,17 @@ impl ReactorConn {
     /// Writes as much of the queued output as the kernel accepts. Returns
     /// false when the connection must close: hard I/O error, zero-progress
     /// EOF, or a write buffer that already exceeds the hard cap.
-    pub(in crate::cli::serve) fn flush_write(&mut self) -> bool {
+    pub(in crate::cli::serve) fn flush_write(&mut self, now: Instant) -> bool {
         if self.write_buf.len() - (self.write_pos as usize) > MAX_REACTOR_WRITE_BUF_BYTES {
             return false;
         }
+        let mut now_ms = 0u32;
         if self.write_pos == 0
             && (self.write_pos as usize) < self.write_buf.len()
             && self.write_progress_ms == 0
         {
-            self.write_progress_ms = encode_ms(Instant::now());
+            now_ms = encode_ms(now);
+            self.write_progress_ms = now_ms;
         }
         while (self.write_pos as usize) < self.write_buf.len() {
             match self
@@ -346,8 +348,11 @@ impl ReactorConn {
                 Ok(0) => return false,
                 Ok(n) => {
                     self.write_pos += n as u32;
-                    self.last_activity = Instant::now();
-                    self.write_progress_ms = encode_ms(self.last_activity);
+                    self.last_activity = now;
+                    if now_ms == 0 {
+                        now_ms = encode_ms(now);
+                    }
+                    self.write_progress_ms = now_ms;
                 }
                 Err(err) if err.kind() == ErrorKind::WouldBlock => return true,
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -413,6 +418,7 @@ impl ReactorConn {
         err: &RpcError,
         close: bool,
         scratch: &mut Vec<u8>,
+        now: Instant,
     ) {
         scratch.clear();
         err.write_json(scratch);
@@ -426,7 +432,7 @@ impl ReactorConn {
             }
             true => {
                 let (code, text) = err.http_status();
-                self.queue_http_json(code, text, scratch, close);
+                self.queue_http_json(code, text, scratch, close, now);
             }
         }
     }
