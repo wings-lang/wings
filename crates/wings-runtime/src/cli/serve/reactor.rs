@@ -13,6 +13,7 @@ use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 mod buffer;
 mod pending;
+pub(super) use pending::pending_scan_stats;
 use pending::{PendingTracker, poll_pending_requests};
 
 pub(super) const REACTOR_READ_CHUNK: usize = 4096;

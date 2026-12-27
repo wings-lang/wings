@@ -1,6 +1,83 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Serialize;
+
 use super::*;
 
 const NONE_POS: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct PendingScanStats {
+    pub ready_queue_polls: u64,
+    pub ready_queue_items: u64,
+    pub full_scan_draining: u64,
+    pub full_scan_draining_items: u64,
+    pub full_scan_no_wake: u64,
+    pub full_scan_no_wake_items: u64,
+    pub full_scan_deadline: u64,
+    pub full_scan_deadline_items: u64,
+    pub full_scan_overflow: u64,
+    pub full_scan_overflow_items: u64,
+}
+
+struct PendingScanCounters {
+    ready_queue_polls: AtomicU64,
+    ready_queue_items: AtomicU64,
+    full_scan_draining: AtomicU64,
+    full_scan_draining_items: AtomicU64,
+    full_scan_no_wake: AtomicU64,
+    full_scan_no_wake_items: AtomicU64,
+    full_scan_deadline: AtomicU64,
+    full_scan_deadline_items: AtomicU64,
+    full_scan_overflow: AtomicU64,
+    full_scan_overflow_items: AtomicU64,
+}
+
+impl PendingScanCounters {
+    const fn new() -> Self {
+        Self {
+            ready_queue_polls: AtomicU64::new(0),
+            ready_queue_items: AtomicU64::new(0),
+            full_scan_draining: AtomicU64::new(0),
+            full_scan_draining_items: AtomicU64::new(0),
+            full_scan_no_wake: AtomicU64::new(0),
+            full_scan_no_wake_items: AtomicU64::new(0),
+            full_scan_deadline: AtomicU64::new(0),
+            full_scan_deadline_items: AtomicU64::new(0),
+            full_scan_overflow: AtomicU64::new(0),
+            full_scan_overflow_items: AtomicU64::new(0),
+        }
+    }
+
+    fn snapshot(&self) -> PendingScanStats {
+        PendingScanStats {
+            ready_queue_polls: self.ready_queue_polls.load(Ordering::Relaxed),
+            ready_queue_items: self.ready_queue_items.load(Ordering::Relaxed),
+            full_scan_draining: self.full_scan_draining.load(Ordering::Relaxed),
+            full_scan_draining_items: self.full_scan_draining_items.load(Ordering::Relaxed),
+            full_scan_no_wake: self.full_scan_no_wake.load(Ordering::Relaxed),
+            full_scan_no_wake_items: self.full_scan_no_wake_items.load(Ordering::Relaxed),
+            full_scan_deadline: self.full_scan_deadline.load(Ordering::Relaxed),
+            full_scan_deadline_items: self.full_scan_deadline_items.load(Ordering::Relaxed),
+            full_scan_overflow: self.full_scan_overflow.load(Ordering::Relaxed),
+            full_scan_overflow_items: self.full_scan_overflow_items.load(Ordering::Relaxed),
+        }
+    }
+}
+
+static PENDING_SCAN_COUNTERS: PendingScanCounters = PendingScanCounters::new();
+
+pub(crate) fn pending_scan_stats() -> PendingScanStats {
+    PENDING_SCAN_COUNTERS.snapshot()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FullScanReason {
+    Draining,
+    NoWake,
+    Deadline,
+    Overflow,
+}
 
 #[derive(Clone, Copy)]
 struct PendingEntry {
@@ -228,21 +305,31 @@ pub(super) fn poll_pending_requests(
         return;
     }
     let now = Instant::now();
-    let mut need_full_scan = draining || !has_reply_wake;
-    if !need_full_scan
-        && let Some(min_dl) = tracker.min_deadline
-        && now >= min_dl
-    {
-        need_full_scan = true;
-    }
+    let mut full_scan_reason = if draining {
+        Some(FullScanReason::Draining)
+    } else if !has_reply_wake {
+        Some(FullScanReason::NoWake)
+    } else if tracker.min_deadline.is_some_and(|min_dl| now >= min_dl) {
+        Some(FullScanReason::Deadline)
+    } else {
+        None
+    };
 
     #[cfg(unix)]
     if has_reply_wake {
         let mut ready = [0u16; wings_runtime::REACTOR_READY_QUEUE_CAP];
         let (count, overflow) = handle.drain_ready_reply_slots(&mut ready);
         if overflow {
-            need_full_scan = true;
-        } else if !need_full_scan {
+            full_scan_reason.get_or_insert(FullScanReason::Overflow);
+        } else if full_scan_reason.is_none() {
+            if count > 0 {
+                PENDING_SCAN_COUNTERS
+                    .ready_queue_polls
+                    .fetch_add(1, Ordering::Relaxed);
+                PENDING_SCAN_COUNTERS
+                    .ready_queue_items
+                    .fetch_add(count as u64, Ordering::Relaxed);
+            }
             for &req_slot in &ready[..count] {
                 if let Some(idx) = tracker.pos_for_slot(req_slot) {
                     poll_entry_at(
@@ -255,13 +342,15 @@ pub(super) fn poll_pending_requests(
         }
     }
 
-    if !need_full_scan {
+    let Some(reason) = full_scan_reason else {
         return;
-    }
+    };
 
+    let mut scanned_items: u64 = 0;
     let mut next_min_deadline: Option<Instant> = None;
     let mut i = 0;
     while i < tracker.entries.items.len() {
+        scanned_items += 1;
         let removed = poll_entry_at(
             i, now, protocol, adapter, entry, handle, storage, max_steps, draining, slab, tracker,
             poller, bufs,
@@ -276,4 +365,38 @@ pub(super) fn poll_pending_requests(
         }
     }
     tracker.min_deadline = next_min_deadline;
+    match reason {
+        FullScanReason::Draining => {
+            PENDING_SCAN_COUNTERS
+                .full_scan_draining
+                .fetch_add(1, Ordering::Relaxed);
+            PENDING_SCAN_COUNTERS
+                .full_scan_draining_items
+                .fetch_add(scanned_items, Ordering::Relaxed);
+        }
+        FullScanReason::NoWake => {
+            PENDING_SCAN_COUNTERS
+                .full_scan_no_wake
+                .fetch_add(1, Ordering::Relaxed);
+            PENDING_SCAN_COUNTERS
+                .full_scan_no_wake_items
+                .fetch_add(scanned_items, Ordering::Relaxed);
+        }
+        FullScanReason::Deadline => {
+            PENDING_SCAN_COUNTERS
+                .full_scan_deadline
+                .fetch_add(1, Ordering::Relaxed);
+            PENDING_SCAN_COUNTERS
+                .full_scan_deadline_items
+                .fetch_add(scanned_items, Ordering::Relaxed);
+        }
+        FullScanReason::Overflow => {
+            PENDING_SCAN_COUNTERS
+                .full_scan_overflow
+                .fetch_add(1, Ordering::Relaxed);
+            PENDING_SCAN_COUNTERS
+                .full_scan_overflow_items
+                .fetch_add(scanned_items, Ordering::Relaxed);
+        }
+    }
 }

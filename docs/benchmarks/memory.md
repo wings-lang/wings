@@ -8,10 +8,10 @@ Local Apple M3 Pro, release, two workers, medians of five runs. Heap deltas use 
 
 ## Idle scalar actors
 
-| Scalar actors | Cold B/actor | After 10 rounds, B/actor | Spawn ns/actor |
+| Scalar actors | Cold B/actor | Idle after activation, B/actor | Spawn ns/actor |
 |---|---:|---:|---:|
-| 100,000 | 244 | 337 | 157 |
-| 1,000,000 | 244 | Not measured | 160 |
+| 100,000 | 244 | 337 (10 rounds) / 324 (1 round) | 157 |
+| 1,000,000 | 244 | 324 (1 round) | 160 |
 
 `scheduler_sparse` takes its baseline after allocating the PID array. Each activation round sends `get` to every actor in batches of 32. The probe samples again after draining. A million idle actors do not represent a million live sockets.
 
