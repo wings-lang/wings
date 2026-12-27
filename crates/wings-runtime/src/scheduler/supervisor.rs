@@ -564,8 +564,12 @@ mod tests {
                     assert_eq!(account.used().processes, 1);
                     assert_eq!(account.used().messages, 2);
                     assert_eq!(account.used().requests, 1);
+                    state
+                        .actor_mut(handle.shared.identity, pid)
+                        .unwrap()
+                        .mailbox
+                        .mark_stopping();
                     let detached = handle.shared.fast_slots[pid.slot as usize].detach();
-                    state.enqueue(pid);
                     let retired = state.retire(handle.shared.identity, pid).unwrap();
                     drop(state);
                     if let Some(detached) = detached {

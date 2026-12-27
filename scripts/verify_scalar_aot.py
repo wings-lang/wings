@@ -1582,7 +1582,7 @@ def main():
             assert 0 < row["allocations"] and row["largest_requested_bytes"] <= 128
             assert row["total_requested_bytes"] <= 1024
             if row["available_bytes"] == 0:
-                assert row["error_prefix"] == "resource_exhausted at Runtime account"
+                assert row["error_prefix"].startswith("resource_exhausted at Runtime account (bytes:")
             elif row["input_bytes"] > 16 << 10:
                 assert row["error_prefix"] == "artifact directory path exceeds 16 KiB"
                 assert row["largest_requested_bytes"] <= 128 and row["total_requested_bytes"] <= 1024
