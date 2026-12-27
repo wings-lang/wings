@@ -321,6 +321,8 @@ fn run_active_slice(
         Ok(()) => {
             let sampled = sampler.sample().then(Instant::now);
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
+            #[cfg(feature = "transfer-probe")]
+            crate::stack_pool::probe::record_fiber_resume();
             let result = active
                 .task
                 .resume_with_fibers(shared.config.slice_steps, fibers);
@@ -350,6 +352,8 @@ fn run_active_slice(
             timer.disarm();
             if matches!(result, Ok(ExecutionStatus::Suspended)) {
                 if let Some(effect) = active.task.take_effect() {
+                    #[cfg(feature = "transfer-probe")]
+                    crate::stack_pool::probe::record_effect_suspend();
                     if effect.operation == wings_abi::EFFECT_HOSTCALL {
                         match shared.execute_hostcall(active.pid, effect) {
                             Ok(bytes) => {
@@ -389,6 +393,9 @@ fn run_active_slice(
                             shared.effect(active.pid, effect, active.max_steps, pool);
                         active.task.acknowledge_effect(status, value);
                     }
+                } else {
+                    #[cfg(feature = "transfer-probe")]
+                    crate::stack_pool::probe::record_preemption_suspend();
                 }
                 let snapshot = active.task.snapshot();
                 active.mailbox.set_live_execution(snapshot);
