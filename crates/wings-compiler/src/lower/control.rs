@@ -1,7 +1,14 @@
-use super::assigned::collect_pattern_bindings;
-use super::list::DirectListIndex;
-use super::match_ops::expand_or_with_bindings;
+pub(super) mod assigned;
+mod coalesce;
+pub(super) mod conditions;
+mod match_expand;
+pub(super) mod match_ops;
+mod propagate;
+
 use super::*;
+use crate::lower::values::list::DirectListIndex;
+use assigned::collect_pattern_bindings;
+use match_ops::expand_or_with_bindings;
 
 impl Lowerer<'_> {
     pub(super) fn resolve_binding_at_depth(&self, key: &str, min_shadow_depth: usize) -> Register {
@@ -129,13 +136,8 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|k| self.bindings.contains_key(k))
             .collect();
-        let branches = super::conditions::Branches::new(
-            self,
-            &rest_block,
-            Some(else_branch),
-            &mutated_keys,
-            None,
-        );
+        let branches =
+            conditions::Branches::new(self, &rest_block, Some(else_branch), &mutated_keys, None);
         if let MatchPattern::Binding(name) = pattern {
             match self.eval_or_probe_int_list_index(value)? {
                 DirectListIndex::Int { found, item } => {

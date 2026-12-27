@@ -1,8 +1,10 @@
-use super::exhaustiveness_int::{
+pub(crate) mod int;
+
+use super::*;
+use int::{
     enum_prefix, format_int_witness, join_witness, partition_intervals, pattern_int_interval,
     split_witness, variant_schemas,
 };
-use super::*;
 
 type StructMap = HashMap<String, (usize, Vec<(String, Type)>)>;
 

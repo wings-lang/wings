@@ -1,4 +1,4 @@
-use crate::module_image::LoadedCodeImage;
+use crate::module::image::LoadedCodeImage;
 use wings_artifact::Handler;
 
 const MANAGED_ENTRY_MIN_BYTES: usize = 4;

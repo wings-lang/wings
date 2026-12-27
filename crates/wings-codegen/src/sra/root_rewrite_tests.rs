@@ -6,7 +6,7 @@ use wings_abi::{MAX_SHADOW_ROOTS, ValueType};
 use wings_ir::{Function, Instruction, Operation, Operator, Register, RootPlan};
 
 use super::RecordAnalysis;
-use crate::sra_alias::resolve;
+use crate::sra::alias::resolve;
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
     Instruction {

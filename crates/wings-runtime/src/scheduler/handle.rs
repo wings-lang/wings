@@ -18,7 +18,10 @@ impl SchedulerPid {
 }
 
 impl SchedulerHandle {
-    pub(crate) fn register_port(&self, config: crate::port::PortConfig) -> Result<(), String> {
+    pub(crate) fn register_port(
+        &self,
+        config: crate::host::port::PortConfig,
+    ) -> Result<(), String> {
         self.shared.async_driver.register_port(config)
     }
 

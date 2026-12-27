@@ -243,7 +243,7 @@ impl ResourceAccount {
         let shared = if level != ResourceLevel::Process {
             Some(Box::new(SharedAccountExtra {
                 credits: std::array::from_fn(|_| CreditShard(AtomicU64::new(0), AtomicU64::new(0))),
-                gate: is_root.then(|| Arc::new(crate::native_sync::mutex(()))),
+                gate: is_root.then(|| Arc::new(crate::native::sync::mutex(()))),
             }))
         } else {
             None

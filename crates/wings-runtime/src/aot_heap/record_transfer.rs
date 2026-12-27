@@ -149,7 +149,7 @@ pub(crate) unsafe fn export_record_reply(
             STATUS_REPLY_REJECTED,
         )
     }?;
-    let payload = crate::host_values::HostMessage {
+    let payload = crate::host::values::HostMessage {
         arguments,
         count,
         lists,

@@ -4,8 +4,8 @@ use super::*;
 pub(in crate::scheduler) enum RequestCancel {
     Async(crate::CancellationToken),
     Deferred(Box<crate::scheduler::DeferredCancel>),
-    Port(crate::port::PortRequest),
-    Tcp(Arc<dyn crate::async_driver::NetworkRequest>),
+    Port(crate::host::port::PortRequest),
+    Tcp(Arc<dyn crate::host::async_driver::NetworkRequest>),
 }
 
 impl RequestCancel {

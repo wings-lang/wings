@@ -51,13 +51,13 @@ impl ExitPublisher {
     fn new(tenant: &ResourceAccount, signal: Arc<AtomicBool>) -> Result<Self, String> {
         let charge = tenant.reserve(Resources {
             bytes: (std::mem::size_of::<ExitTicket>()
-                + 64usize.max(crate::native_sync::shared_bytes(1, 0))) as u64,
+                + 64usize.max(crate::native::sync::shared_bytes(1, 0))) as u64,
             ..Resources::default()
         })?;
         Ok(Self {
             ticket: Arc::new(ExitTicket {
                 published: AtomicBool::new(false),
-                outcome: crate::native_sync::mutex(ExitState {
+                outcome: crate::native::sync::mutex(ExitState {
                     published: false,
                     termination: SchedulerTermination::Stopped,
                 }),
@@ -390,7 +390,7 @@ mod tests {
     #[test]
     fn exit_ticket_checks_native_storage_and_retains_charge_until_last_owner() {
         let cost = (std::mem::size_of::<ExitTicket>()
-            + 64usize.max(crate::native_sync::shared_bytes(1, 0))) as u64;
+            + 64usize.max(crate::native::sync::shared_bytes(1, 0))) as u64;
         for restricted in 0..2 {
             for remaining in [cost - 1, cost] {
                 let limits = Resources {

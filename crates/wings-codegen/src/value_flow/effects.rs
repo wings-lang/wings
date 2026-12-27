@@ -1,5 +1,5 @@
 use super::*;
-use crate::sra_alias::compute_alias_classes;
+use crate::sra::alias::compute_alias_classes;
 use std::sync::Arc;
 use wings_analysis::calls::strongly_connected_components;
 

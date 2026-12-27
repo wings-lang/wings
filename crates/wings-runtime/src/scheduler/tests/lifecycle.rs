@@ -184,7 +184,7 @@ fn one_rejected_native_worker_joins_siblings_and_releases_timer_and_pool_startup
         if std::thread::current().name() == Some("wings-worker-1") {
             Err("injected second worker stack rejection")
         } else {
-            crate::native_stack::check_current(maximum)
+            crate::native::stack::check_current(maximum)
         }
     }
     let limits = Resources {

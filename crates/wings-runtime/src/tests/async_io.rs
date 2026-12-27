@@ -367,7 +367,7 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
         let accepted = await_reply(&handle, &accept);
         let conn = u64::from_be_bytes(accepted[0..8].try_into().unwrap());
 
-        let mut sub = vec![crate::tcp_listen::OP_SUBSCRIBE];
+        let mut sub = vec![crate::host::tcp_listen::OP_SUBSCRIBE];
         sub.extend_from_slice(&conn.to_be_bytes());
         sub.extend_from_slice(b"TcpEvent");
         let sub_reply = await_reply(&handle, &sub);

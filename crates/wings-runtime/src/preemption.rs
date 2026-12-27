@@ -61,7 +61,7 @@ impl PreemptionToken {
         Ok(Self {
             flag: ControlFlag::default(),
             observer: Some(Arc::new(Observer {
-                state: crate::native_sync::mutex(PreemptionObservation::default()),
+                state: crate::native::sync::mutex(PreemptionObservation::default()),
                 _charge: charge,
             })),
         })
@@ -160,7 +160,7 @@ mod tests {
         assert!(
             std::mem::size_of::<Observer>() as u64
                 + ControlFlag::BYTES
-                + crate::native_sync::shared_bytes(1, 0) as u64
+                + crate::native::sync::shared_bytes(1, 0) as u64
                 + 16
                 <= 4096
         );

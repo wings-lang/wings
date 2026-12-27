@@ -38,7 +38,7 @@ fn copied(account: &ResourceAccount) -> RecordReply {
     let records = schemas();
     let lease = RecordReply::reserve(account, 1, &records, None).unwrap();
     let expansion = wings_abi::expand_record_schema(&records, 1).unwrap();
-    let payload = crate::host_values::HostMessage::copy_types(
+    let payload = crate::host::values::HostMessage::copy_types(
         expansion.fields[..expansion.count].iter().copied(),
         &values(),
         account,
@@ -184,7 +184,7 @@ fn named_reply_rejects_mismatched_scalar_and_buffer_leaves_and_releases_leases()
             _ => MessageValue::Bool(true),
         };
         let payload =
-            crate::host_values::HostMessage::copy_types(types.into_iter(), &[value], &account)
+            crate::host::values::HostMessage::copy_types(types.into_iter(), &[value], &account)
                 .unwrap();
         assert!(RecordReply::from_parts(lease, payload).is_err());
         assert_eq!(account.used(), before);

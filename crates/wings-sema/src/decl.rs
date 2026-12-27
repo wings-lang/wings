@@ -1,3 +1,5 @@
+mod enum_decl;
+
 use super::*;
 
 impl Checker {

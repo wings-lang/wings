@@ -169,7 +169,7 @@ fn accounted_root_requires_its_bootstrap_budget_and_keeps_it_without_self_reserv
         arc_inner_bytes::<AccountNode>()
             + SHARD_TABLE_BYTES as u64
             + arc_inner_bytes::<Mutex<()>>()
-            + crate::native_sync::MUTEX_BYTES as u64
+            + crate::native::sync::MUTEX_BYTES as u64
     );
     assert!(bootstrap.bytes > node_bytes());
     assert_eq!(bootstrap, bytes(bootstrap.bytes));

@@ -32,7 +32,7 @@ pub(crate) struct SharedTimerHandle {
 
 impl SharedDeadlineTimer {
     pub(crate) fn new(tenant: &ResourceAccount, workers: usize) -> Result<Self, String> {
-        Self::new_with_stack_check(tenant, workers, crate::native_stack::measured_current)
+        Self::new_with_stack_check(tenant, workers, crate::native::stack::measured_current)
     }
 
     fn new_with_stack_check(
@@ -81,11 +81,11 @@ impl SharedDeadlineTimer {
             base: Instant::now(),
             slots: slots.into_boxed_slice(),
             sleeping_until_ns: AtomicU64::new(0),
-            state: crate::native_sync::mutex(State {
+            state: crate::native::sync::mutex(State {
                 startup: None,
                 stopped: false,
             }),
-            changed: crate::native_sync::condvar(),
+            changed: crate::native::sync::condvar(),
         });
         let shared = control.clone();
         let thread = thread::Builder::new()

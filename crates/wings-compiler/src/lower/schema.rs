@@ -395,7 +395,7 @@ pub(super) fn sema_type_to_value_type_mut(
                 map_schemas,
                 opt_schemas,
             )?;
-            let key = super::dispatch::signature_key(&parameters, result);
+            let key = crate::lower::actors::dispatch::signature_key(&parameters, result);
             let name = format!("$Closure${key}");
             let index = if let Some(index) = records.iter().position(|record| record.name == name) {
                 index

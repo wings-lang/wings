@@ -154,7 +154,7 @@ impl TraceLog {
     pub(crate) fn new(capacity: usize) -> Self {
         let cap = capacity.min(MAX_TRACE_EVENTS);
         Self {
-            inner: crate::native_sync::mutex(TraceBuffer {
+            inner: crate::native::sync::mutex(TraceBuffer {
                 events: Vec::with_capacity(cap.min(1024)),
                 capacity: cap,
                 truncated: false,
