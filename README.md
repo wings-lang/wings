@@ -171,4 +171,6 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 
 The `0.0.10` [developer preview](docs/roadmap.md) includes two independently runnable applications: [Rooms with HTTP workload comparisons](docs/examples/rooms.md) and [Agent with restart recovery](docs/examples/agent.md). This is a source milestone, not a package release.
 
+The [server-side rendering guide](SSR.md) covers full HTML pages (B), htmx + SSE fragments (B+), and stateful LiveViews (C), implemented in `wings-web` and `wings-examples/examples/rooms-ssr`.
+
 Before contributing code or documentation, please review [AGENTS.md](AGENTS.md).
