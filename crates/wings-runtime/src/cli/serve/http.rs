@@ -406,6 +406,31 @@ pub(super) fn write_http_head(
     length: usize,
     close: bool,
 ) -> std::io::Result<()> {
+    if status == 200 && !close {
+        const PREFIX: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ";
+        const SUFFIX: &[u8] = b"\r\nConnection: keep-alive\r\n\r\n";
+        let mut buf = [0u8; PREFIX.len() + 20 + SUFFIX.len()];
+        buf[..PREFIX.len()].copy_from_slice(PREFIX);
+        let mut pos = PREFIX.len();
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        let mut n = length;
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let digits = &tmp[i..];
+        buf[pos..pos + digits.len()].copy_from_slice(digits);
+        pos += digits.len();
+        buf[pos..pos + SUFFIX.len()].copy_from_slice(SUFFIX);
+        pos += SUFFIX.len();
+        return writer.write_all(&buf[..pos]);
+    }
     let conn = if close { "close" } else { "keep-alive" };
     write!(
         writer,

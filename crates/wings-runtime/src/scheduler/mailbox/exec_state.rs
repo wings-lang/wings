@@ -175,6 +175,14 @@ impl ActorExecState {
     }
 
     #[inline]
+    pub(in crate::scheduler) fn has_clean_scalar_image(&self) -> bool {
+        (self.flags & (EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED | EXEC_FLAG_TEMPLATE_HEAP))
+            == EXEC_FLAG_HAS_IMAGE
+            && self.heap.is_none()
+            && self.dormant.is_none()
+    }
+
+    #[inline]
     pub(in crate::scheduler) fn record_migration(&mut self) {
         self.migrations = self.migrations.saturating_add(1);
     }

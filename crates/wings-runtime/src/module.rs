@@ -357,14 +357,16 @@ impl ScalarModule {
     }
 
     pub(crate) fn handler_by_index(&self, index: usize) -> Result<HandlerId, crate::RuntimeError> {
-        let Some(schema) = self.inner.manifest.handlers.get(index) else {
-            return Err(crate::RuntimeError::InvalidHandler);
-        };
-        let meta = HandlerFastMeta::from_schema(schema);
+        let schema = self
+            .inner
+            .manifest
+            .handlers
+            .get(index)
+            .ok_or(crate::RuntimeError::InvalidHandler)?;
         Ok(HandlerId {
             module: self.clone(),
             index,
-            meta,
+            meta: HandlerFastMeta::from_schema(schema),
         })
     }
 

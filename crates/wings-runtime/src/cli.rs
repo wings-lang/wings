@@ -49,22 +49,6 @@ enum Argument {
     InvalidNumber,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Response {
-    Reply { reply: Reply },
-    Accepted { accepted: bool },
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Reply {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Unit(()),
-}
-
 impl Adapter {
     pub fn write_reply_value(
         &self,
@@ -235,22 +219,84 @@ impl Adapter {
         reply_type: Option<ValueType>,
         value: Option<i64>,
     ) -> Result<(), String> {
-        let response = match value {
-            Some(value) => Response::Reply {
-                reply: match reply_type {
-                    Some(ValueType::Int) => Reply::Int(value),
-                    Some(ValueType::Float) => Reply::Float(f64::from_bits(value as u64)),
-                    Some(ValueType::Bool) => Reply::Bool(value != 0),
-                    _ => Reply::Unit(()),
-                },
-            },
-            None => Response::Accepted { accepted: true },
-        };
-        serde_json::to_writer(&mut *writer, &response).map_err(|error| error.to_string())?;
-        writeln!(writer)
-            .and_then(|_| writer.flush())
-            .map_err(|error| error.to_string())
+        match (value, reply_type) {
+            (Some(v), Some(ValueType::Int)) => {
+                let mut buf = [0u8; 32];
+                let mut pos = 0;
+                buf[..9].copy_from_slice(b"{\"reply\":");
+                pos += 9;
+                pos += write_i64_ascii(v, &mut buf[pos..]);
+                buf[pos] = b'}';
+                buf[pos + 1] = b'\n';
+                pos += 2;
+                writer
+                    .write_all(&buf[..pos])
+                    .and_then(|_| writer.flush())
+                    .map_err(|error| error.to_string())
+            }
+            (Some(v), Some(ValueType::Bool)) => {
+                let bytes: &[u8] = if v != 0 {
+                    b"{\"reply\":true}\n"
+                } else {
+                    b"{\"reply\":false}\n"
+                };
+                writer
+                    .write_all(bytes)
+                    .and_then(|_| writer.flush())
+                    .map_err(|error| error.to_string())
+            }
+            (Some(_), None | Some(ValueType::Unit)) => writer
+                .write_all(b"{\"reply\":null}\n")
+                .and_then(|_| writer.flush())
+                .map_err(|error| error.to_string()),
+            (None, _) => writer
+                .write_all(b"{\"accepted\":true}\n")
+                .and_then(|_| writer.flush())
+                .map_err(|error| error.to_string()),
+            (Some(v), Some(ValueType::Float)) => {
+                #[derive(Serialize)]
+                struct FloatResponse {
+                    reply: f64,
+                }
+                let response = FloatResponse {
+                    reply: f64::from_bits(v as u64),
+                };
+                serde_json::to_writer(&mut *writer, &response)
+                    .map_err(|error| error.to_string())?;
+                writeln!(writer)
+                    .and_then(|_| writer.flush())
+                    .map_err(|error| error.to_string())
+            }
+            (Some(_), Some(_)) => writer
+                .write_all(b"{\"reply\":null}\n")
+                .and_then(|_| writer.flush())
+                .map_err(|error| error.to_string()),
+        }
     }
+}
+
+#[inline]
+fn write_i64_ascii(value: i64, dst: &mut [u8]) -> usize {
+    let mut tmp = [0u8; 20];
+    let mut i = tmp.len();
+    let neg = value < 0;
+    let mut mag = value.unsigned_abs();
+    loop {
+        i -= 1;
+        tmp[i] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    let mut out = 0;
+    if neg {
+        dst[0] = b'-';
+        out = 1;
+    }
+    let digits = &tmp[i..];
+    dst[out..out + digits.len()].copy_from_slice(digits);
+    out + digits.len()
 }
 
 impl MessageName {
@@ -484,7 +530,7 @@ mod tests {
         let bytes = 3 * std::mem::size_of::<Request>()
             + std::mem::size_of::<Adapter>()
             + std::mem::size_of::<[i64; MAX_ARGUMENTS]>()
-            + std::mem::size_of::<Response>()
+            + 32
             + self::record::CONTROL_BYTES
             + 64;
         assert!(bytes <= CONTROL_BYTES);

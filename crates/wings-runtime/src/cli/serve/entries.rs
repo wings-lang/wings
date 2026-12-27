@@ -1,4 +1,5 @@
 use std::sync::RwLock;
+use std::sync::atomic::AtomicU64;
 
 use super::*;
 use cli::args::{MAX_ENTRY_INSTANCES, Network};
@@ -10,11 +11,43 @@ const POLICY: RestartPolicy = RestartPolicy::OnFailure {
 };
 
 #[derive(Default)]
-struct EntrySlot(RwLock<Option<SchedulerPid>>);
+struct EntrySlot {
+    pid: RwLock<Option<SchedulerPid>>,
+    fast_cap: AtomicU64,
+    scheduler: AtomicU64,
+}
 
 impl EntrySlot {
+    fn new(pid: Option<SchedulerPid>) -> Self {
+        let slot = Self::default();
+        slot.store(pid);
+        slot
+    }
+
+    fn store(&self, pid: Option<SchedulerPid>) {
+        *self.pid.write().unwrap_or_else(|error| error.into_inner()) = pid;
+        match pid {
+            Some(pid) => {
+                self.scheduler.store(pid.scheduler_id(), Ordering::Relaxed);
+                let cap = pid.encode_capability_raw() as u64;
+                self.fast_cap.store(cap, Ordering::Release);
+            }
+            None => {
+                self.fast_cap.store(0, Ordering::Release);
+            }
+        }
+    }
+
+    #[inline]
     fn pid(&self) -> Option<SchedulerPid> {
-        *self.0.read().unwrap_or_else(|error| error.into_inner())
+        let cap = self.fast_cap.load(Ordering::Acquire);
+        if cap != 0 {
+            let sched = self.scheduler.load(Ordering::Relaxed);
+            if let Some(pid) = SchedulerPid::decode_raw(sched, cap as i64) {
+                return Some(pid);
+            }
+        }
+        *self.pid.read().unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -65,7 +98,7 @@ impl ShardEntry<'_> {
                     SchedulerRestartStatus::Restarted(pid) => Some(pid),
                     _ => None,
                 };
-                *slot.0.write().unwrap_or_else(|error| error.into_inner()) = replacement;
+                slot.store(replacement);
             }
         }
     }
@@ -93,7 +126,7 @@ pub fn serve_network<const HTTP: bool>(
             Some(records) => supervisor.spawn_with_heap(module, limits, records, POLICY)?,
             None => supervisor.spawn(module, limits, POLICY)?,
         };
-        slot.0 = RwLock::new(Some(supervisor.current_pid(child)?));
+        *slot = EntrySlot::new(Some(supervisor.current_pid(child)?));
     }
     let entry = ShardEntry {
         module,

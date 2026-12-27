@@ -15,6 +15,26 @@ impl SchedulerPid {
             generation,
         })
     }
+
+    #[inline]
+    pub fn scheduler_id(&self) -> u64 {
+        self.scheduler
+    }
+
+    #[inline]
+    pub fn encode_capability_raw(&self) -> i64 {
+        wings_abi::encode_capability(self.scheduler, self.slot, self.generation).unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn decode_raw(scheduler: u64, cap: i64) -> Option<Self> {
+        let (slot, generation) = wings_abi::decode_capability(scheduler, cap)?;
+        Some(Self {
+            scheduler,
+            slot: slot as u32,
+            generation,
+        })
+    }
 }
 
 impl SchedulerHandle {
