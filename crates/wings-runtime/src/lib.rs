@@ -132,7 +132,7 @@ pub use stack_pool::{StackPool, StackPoolStats};
 pub use stack_pool::{StackPoolProbeStats, stack_pool_probe_stats};
 pub use store::{STORE_CAPABILITY, StoreCapability};
 pub use supervision::RestartPolicy;
-pub use tcp_io::TCP_IO_CAPABILITY;
+pub use tcp_io::{OutboundTcpPolicy, TCP_IO_CAPABILITY};
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use telemetry::{
     DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, RejectionMetrics, SchedulerLatencies,

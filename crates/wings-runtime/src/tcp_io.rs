@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -20,6 +21,8 @@ const TLS_CONNECT: u8 = 4;
 const TLS_REUSE: u8 = 5;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+mod policy;
+pub use policy::OutboundTcpPolicy;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -29,6 +32,8 @@ struct Network {
     tls: OnceLock<Result<TlsConnector, String>>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     sockets: Arc<Semaphore>,
+    policy: RwLock<Option<OutboundTcpPolicy>>,
+    policy_denied: AtomicU64,
 }
 
 pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
@@ -36,12 +41,24 @@ pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
         tls: OnceLock::new(),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
+        policy: RwLock::new(None),
+        policy_denied: AtomicU64::new(0),
     }))
 }
 
 impl NetworkDriver for Arc<Network> {
     fn bind(&self) -> Arc<dyn ConnectionSet> {
         Arc::new(Sessions(Mutex::default(), self.clone()))
+    }
+
+    fn set_outbound_policy(&self, policy: Option<OutboundTcpPolicy>) {
+        if let Ok(mut guard) = self.policy.write() {
+            *guard = policy;
+        }
+    }
+
+    fn policy_denied_count(&self) -> u64 {
+        self.policy_denied.load(Ordering::Relaxed)
     }
 
     fn shutdown(&self) {
@@ -338,8 +355,22 @@ impl Job {
                             HostcallError::ResourceExhausted("TCP connection limit".into())
                         })?;
                         let charge = reserve(&self.account, if secure { 256 << 10 } else { 4096 })?;
-                        let stream =
-                            Transport::open(endpoint, secure, &self.request.sessions.1.tls).await?;
+                        let policy = self
+                            .request
+                            .sessions
+                            .1
+                            .policy
+                            .read()
+                            .ok()
+                            .and_then(|guard| guard.clone());
+                        let stream = Transport::open(
+                            endpoint,
+                            secure,
+                            &self.request.sessions.1.tls,
+                            policy.as_ref(),
+                            &self.request.sessions.1.policy_denied,
+                        )
+                        .await?;
                         Connection {
                             stream,
                             endpoint: endpoint.to_owned(),

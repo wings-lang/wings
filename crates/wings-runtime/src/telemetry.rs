@@ -61,6 +61,8 @@ pub struct SchedulerMetrics {
     /// unwinding). Incremented on driver admission and decremented when the
     /// driver finishes or drops a queued job.
     pub host_io_inflight: usize,
+    /// Outbound `io.tcp` connections blocked by the configured `OutboundTcpPolicy`.
+    pub outbound_tcp_denied: u64,
     pub completed_messages: u64,
     pub failed_messages: u64,
     pub rejected_messages: u64,
@@ -210,6 +212,7 @@ mod tests {
             active_actors: 2,
             queued_messages: 5,
             host_io_inflight: 1,
+            outbound_tcp_denied: 2,
             completed_messages: 100,
             failed_messages: 1,
             rejected_messages: 3,
@@ -245,6 +248,7 @@ mod tests {
         assert_eq!(snapshot["reactor_wake_writes"], 2);
         assert_eq!(snapshot["workers"], 4);
         assert_eq!(snapshot["host_io_inflight"], 1);
+        assert_eq!(snapshot["outbound_tcp_denied"], 2);
         assert_eq!(snapshot["completed_messages"], 100);
         assert_eq!(snapshot["rejected_messages"], 3);
         assert_eq!(snapshot["rejections"]["draining"], 1);

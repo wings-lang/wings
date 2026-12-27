@@ -6,6 +6,12 @@
 use super::requests::thread_request_hint;
 use super::*;
 
+impl SchedulerHandle {
+    pub fn set_outbound_tcp_policy(&self, policy: Option<crate::OutboundTcpPolicy>) {
+        self.shared.async_driver.set_outbound_tcp_policy(policy);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn driver_rejection_rolls_back_staged_requests_without_a_callback() {

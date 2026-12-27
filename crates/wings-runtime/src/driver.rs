@@ -103,6 +103,7 @@ fn start(
             inbound_max_sockets,
             io_workers,
             host_io,
+            tcp_allow,
             store_dir,
             virtual_time,
             trace_out,
@@ -128,6 +129,7 @@ fn start(
                 *inbound_max_sockets,
                 usize::from(*io_workers),
                 host_io,
+                tcp_allow.as_ref(),
                 store_dir.as_deref().map(Path::new),
                 *virtual_time,
                 trace_out.as_deref().map(Path::new),
@@ -161,6 +163,7 @@ fn serve(
     inbound_max_sockets: usize,
     io_workers: usize,
     host_io: &[String],
+    tcp_allow: Option<&wings_runtime::OutboundTcpPolicy>,
     store_dir: Option<&Path>,
     virtual_time: bool,
     trace_out: Option<&Path>,
@@ -301,6 +304,9 @@ fn serve(
         if let Some(store) = store {
             handle.register_async_capability(store);
             handle.grant_default_capability(wings_runtime::STORE_CAPABILITY);
+        }
+        if let Some(policy) = tcp_allow {
+            handle.set_outbound_tcp_policy(Some(policy.clone()));
         }
         for capability in host_io {
             if capability == crate::LOG_CAPABILITY {
