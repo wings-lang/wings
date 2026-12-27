@@ -268,6 +268,13 @@ builtins! {
         BytesTryToStr = 30, Bytes, "try_to_str", [], Optional(&Str), "Decode UTF-8 or return null on invalid input.";
         Uppercase = 31, Str, "to_uppercase", [], Str, "Uppercase each Unicode scalar without locale or context rules.";
         FloatIsFinite = 32, Float, "is_finite", [], Bool, "Check whether the floating-point number is finite.";
+        TrimStart = 33, Str, "trim_start", [], Str, "Remove leading Unicode whitespace.";
+        TrimEnd = 34, Str, "trim_end", [], Str, "Remove trailing Unicode whitespace.";
+        StripPrefix = 35, Str, "strip_prefix", [Str], Optional(&Str), "Remove one exact prefix or return null if absent.";
+        StripSuffix = 36, Str, "strip_suffix", [Str], Optional(&Str), "Remove one exact suffix or return null if absent.";
+        IntCheckedAdd = 37, Int, "checked_add", [Int], Optional(&Int), "Add two integers or return null on overflow.";
+        IntCheckedMul = 38, Int, "checked_mul", [Int], Optional(&Int), "Multiply two integers or return null on overflow.";
+        ParseRadix = 39, Int static, "parse_radix", [Str, Int], Optional(&Int), "Parse a signed integer of at most 1024 bytes in base 2 through 36, or return null.";
     }
 }
 

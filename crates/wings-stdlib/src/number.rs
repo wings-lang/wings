@@ -3,10 +3,14 @@ use crate::Runtime;
 pub const MAX_NUMBER_BYTES: usize = 1024;
 
 pub fn parse_integer(bytes: &[u8]) -> Option<i64> {
-    if bytes.len() > MAX_NUMBER_BYTES {
+    parse_radix(bytes, 10)
+}
+
+pub fn parse_radix(bytes: &[u8], radix: i64) -> Option<i64> {
+    if bytes.len() > MAX_NUMBER_BYTES || !(2..=36).contains(&radix) {
         return None;
     }
-    std::str::from_utf8(bytes).ok()?.parse().ok()
+    i64::from_str_radix(std::str::from_utf8(bytes).ok()?, radix as u32).ok()
 }
 
 pub fn parse_float(bytes: &[u8]) -> Option<f64> {
@@ -23,6 +27,8 @@ pub fn integer(function: Runtime, [value, first, second]: [i64; 3]) -> Option<i6
         Runtime::IntMin => Some(value.min(first)),
         Runtime::IntMax => Some(value.max(first)),
         Runtime::IntClamp if first <= second => Some(value.clamp(first, second)),
+        Runtime::IntCheckedAdd => value.checked_add(first),
+        Runtime::IntCheckedMul => value.checked_mul(first),
         _ => None,
     }
 }
@@ -109,6 +115,26 @@ pub fn format_f64(value: f64, out: &mut [u8; 40]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radix_and_checked_arithmetic_handle_boundaries() {
+        assert_eq!(parse_radix(b"-8000000000000000", 16), Some(i64::MIN));
+        assert_eq!(parse_radix(b"8000000000000000", 16), None);
+        assert_eq!(parse_radix(b"+Zz", 36), Some(1295));
+        assert_eq!(parse_radix(b"101", 2), Some(5));
+        for radix in [i64::MIN, -1, 0, 1, 37, (1 << 32) + 2, i64::MAX] {
+            assert_eq!(parse_radix(b"1", radix), None);
+        }
+        for invalid in ["", "+", " 1", "0xff", "1_2", "ff ", "１２"] {
+            assert_eq!(parse_radix(invalid.as_bytes(), 16), None);
+        }
+        assert_eq!(parse_radix(&[b'0'; MAX_NUMBER_BYTES], 2), Some(0));
+        assert_eq!(parse_radix(&[b'0'; MAX_NUMBER_BYTES + 1], 2), None);
+        assert_eq!(integer(Runtime::IntCheckedAdd, [i64::MAX, 1, 0]), None);
+        assert_eq!(integer(Runtime::IntCheckedAdd, [i64::MIN, -1, 0]), None);
+        assert_eq!(integer(Runtime::IntCheckedMul, [i64::MIN, -1, 0]), None);
+        assert_eq!(integer(Runtime::IntCheckedMul, [i64::MIN, 0, 0]), Some(0));
+    }
 
     #[test]
     fn bounded_decimal_parsing() {

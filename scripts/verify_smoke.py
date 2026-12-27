@@ -654,7 +654,7 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
 
     suite = examples / "stdlib-tests.wings"
     aot.command([compiler, "fmt", "--check", suite])
-    if "3 passed; 0 failed" not in aot.command([compiler, "test", suite]).stdout:
+    if "8 passed; 0 failed" not in aot.command([compiler, "test", suite]).stdout:
         raise ValueError("standard library tests did not run")
     failures = parent / "assertions.wings"
     failures.write_text('test "bad"{\nfalse // retained\n}\ntest "good"{true}\n')
@@ -690,7 +690,14 @@ pub fn expose() -> Boxed<Secret> => Boxed::<Secret>::Item(Secret { id: 1 })
     exported = aot.command([compiler, "api", examples / "standard"]).stdout
     assert "fn registry_lookup<K, V>" in exported and "ValueTaken" in exported and "new_sharded_registry" not in exported, exported
     reference = aot.command([compiler, "api"]).stdout
-    if "bytes::from_base64(str) -> bytes?" not in reference or "str.trim() -> str" not in reference:
+    signatures = (
+        "bytes::from_base64(str) -> bytes?", "str.trim() -> str",
+        "str.trim_start() -> str", "str.trim_end() -> str",
+        "str.strip_prefix(str) -> str?", "str.strip_suffix(str) -> str?",
+        "int.checked_add(int) -> int?", "int.checked_mul(int) -> int?",
+        "int::parse_radix(str, int) -> int?",
+    )
+    if not all(signature in reference for signature in signatures):
         raise ValueError("missing built-in API signatures")
 
     def check(name, cases, source=None):

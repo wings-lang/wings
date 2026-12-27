@@ -256,7 +256,11 @@ pub(super) unsafe fn string_call(
         }
     }
     let mut result_chars = char_counts[0].saturating_add(char_counts[1]);
-    if operation == wings_abi::HEAP_STDLIB_BASE + wings_stdlib::Runtime::Trim as u32 {
+    use wings_stdlib::Runtime::{Trim, TrimEnd, TrimStart};
+    if let Some(mode @ (Trim | TrimStart | TrimEnd)) = operation
+        .checked_sub(wings_abi::HEAP_STDLIB_BASE)
+        .and_then(wings_stdlib::Runtime::from_id)
+    {
         let mut scan = wings_stdlib::text::Trim::default();
         let mut offset = 0;
         while offset < lengths[0] {
@@ -270,7 +274,11 @@ pub(super) unsafe fn string_call(
             scan.push(chunk);
             offset += chunk.len();
         }
-        let (range, scalars) = scan.finish();
+        let (range, scalars) = match mode {
+            TrimStart => scan.finish_start(),
+            TrimEnd => scan.finish_end(),
+            _ => scan.finish(),
+        };
         ranges[0] = (range.start, range.len());
         lengths[0] = range.len();
         result_chars = scalars;

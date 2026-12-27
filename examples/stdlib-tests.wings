@@ -1,4 +1,6 @@
 import "./standard/datetime" { utc_text, utc_midnight }
+import "./standard/lists" { reverse, take, drop, concat }
+import "./standard/codec" { is_null, is_array, is_object }
 
 test "leap day" {
   let stamp = utc_midnight(2000, 2, 29) else { return false }
@@ -14,4 +16,52 @@ test "binary round trip" {
   let decoded = bytes::from_base64(encoded) else { return false }
   gc()
   decoded.len() == 256 && decoded.at(255) == 255
+}
+
+test "one sided Unicode whitespace" {
+  let text = bytes::fill(255, 32).to_str() + "　甲 乙　"
+  let start = text.trim_start()
+  let end = text.trim_end()
+  let leading = start == "甲 乙　" && start.len() == 4
+  let trailing = end.len() == 259 && end.ends_with("甲 乙")
+  leading && trailing && "　 ".trim_end() == "" && " 甲 ".trim_start() == "甲 "
+}
+
+test "strip exactly one affix" {
+  let prefix = bytes::fill(256, 97).to_str() + "甲"
+  let middle = (prefix + "乙乙").strip_prefix(prefix) else { return false }
+  let single = middle.strip_suffix("乙") else { return false }
+  gc()
+  let empty = (middle.strip_prefix("") ?? "") == middle && (prefix.strip_suffix(prefix) ?? "miss") == ""
+  let misses = middle.strip_suffix("甲") == null && single.strip_prefix(middle) == null
+  single == "乙" && middle.len() == 2 && empty && misses
+}
+
+test "checked integers and signed radix" {
+  let number = int::parse_radix("-2A", 16) else { return false }
+  let sum = number.checked_add(21) else { return false }
+  let overflow = (9223372036854775807).checked_add(1) == null && (-9223372036854775808).checked_mul(-1) == null
+  let invalid = int::parse_radix("2", 2) == null && int::parse_radix("0", 37) == null
+  (sum.checked_mul(-2) ?? 0) == 42 && overflow && invalid
+}
+
+test "persistent list operations" {
+  let words = ["red", "green", "blue"]
+  let parts = concat(take(words, 2), drop(words, 2))
+  let empty: [str] = []
+  let nums = reverse([1, 2, 3])
+  gc()
+  let first = nums[0] else { return false }
+  let ordered = parts.join("-") == "red-green-blue" && reverse(words).join("-") == "blue-green-red"
+  let negative = take(words, -1).is_empty() && drop(words, -1).len() == 3
+  let beyond = take(words, 4).len() == 3 && drop(words, 4).is_empty()
+  ordered && first == 3 && negative && beyond && concat(empty, empty).is_empty()
+}
+
+test "JSON kinds preserve missing and null" {
+  let doc = json::parse("{\"value\":null,\"items\":[]}") else { return false }
+  let value = doc.get("value") else { return false }
+  let items = doc.get("items") else { return false }
+  let missing = doc.get("missing") == null
+  missing && is_object(doc) && is_array(items) && is_null(value) && !is_object(items) && !is_null(items)
 }

@@ -94,7 +94,7 @@ pub fn convert_case(case: Case, input: &str, max_bytes: usize) -> Option<String>
 
 #[derive(Default)]
 pub struct Trim {
-    start: Option<usize>,
+    start: Option<(usize, usize)>,
     end: usize,
     position: usize,
     scalars: usize,
@@ -106,17 +106,27 @@ impl Trim {
         for character in chunk.chars() {
             let next = self.position + character.len_utf8();
             if !character.is_whitespace() {
-                self.start.get_or_insert(self.position);
+                self.start.get_or_insert((self.position, self.scalars));
                 self.end = next;
                 self.kept = self.scalars + 1;
             }
-            self.scalars += usize::from(self.start.is_some());
+            self.scalars += 1;
             self.position = next;
         }
     }
 
-    pub fn finish(self) -> (std::ops::Range<usize>, usize) {
-        (self.start.unwrap_or(0)..self.end, self.kept)
+    pub fn finish(&self) -> (std::ops::Range<usize>, usize) {
+        let (start, skipped) = self.start.unwrap_or_default();
+        (start..self.end, self.kept - skipped)
+    }
+
+    pub fn finish_start(&self) -> (std::ops::Range<usize>, usize) {
+        let (start, skipped) = self.start.unwrap_or((self.position, self.scalars));
+        (start..self.position, self.scalars - skipped)
+    }
+
+    pub fn finish_end(&self) -> (std::ops::Range<usize>, usize) {
+        (0..self.end, self.kept)
     }
 }
 
@@ -137,9 +147,14 @@ mod tests {
                 let mut scan = Trim::default();
                 scan.push(&input[..split]);
                 scan.push(&input[split..]);
-                let (range, scalars) = scan.finish();
-                assert_eq!(&input[range], input.trim());
-                assert_eq!(scalars, input.trim().chars().count());
+                for ((range, scalars), expected) in [
+                    (scan.finish(), input.trim()),
+                    (scan.finish_start(), input.trim_start()),
+                    (scan.finish_end(), input.trim_end()),
+                ] {
+                    assert_eq!(&input[range], expected);
+                    assert_eq!(scalars, expected.chars().count());
+                }
             }
         }
     }

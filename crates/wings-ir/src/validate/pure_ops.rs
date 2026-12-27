@@ -393,6 +393,11 @@ pub(super) fn validate_builtin_layout(
         Operation::Stdlib {
             function:
                 operation @ (wings_stdlib::Runtime::ParseInt
+                | wings_stdlib::Runtime::ParseRadix
+                | wings_stdlib::Runtime::IntCheckedAdd
+                | wings_stdlib::Runtime::IntCheckedMul
+                | wings_stdlib::Runtime::StripPrefix
+                | wings_stdlib::Runtime::StripSuffix
                 | wings_stdlib::Runtime::ParseFloat
                 | wings_stdlib::Runtime::FromHex
                 | wings_stdlib::Runtime::FromBase64
@@ -404,10 +409,15 @@ pub(super) fn validate_builtin_layout(
         } => {
             let expected = match operation {
                 wings_stdlib::Runtime::ParseInt
+                | wings_stdlib::Runtime::ParseRadix
+                | wings_stdlib::Runtime::IntCheckedAdd
+                | wings_stdlib::Runtime::IntCheckedMul
                 | wings_stdlib::Runtime::IndexOf
                 | wings_stdlib::Runtime::BytesIndexOf => ValueType::Int,
                 wings_stdlib::Runtime::ParseFloat => ValueType::Float,
-                wings_stdlib::Runtime::BytesTryToStr => ValueType::StringRef,
+                wings_stdlib::Runtime::BytesTryToStr
+                | wings_stdlib::Runtime::StripPrefix
+                | wings_stdlib::Runtime::StripSuffix => ValueType::StringRef,
                 _ => ValueType::BytesRef,
             };
             let ValueType::RecordRef(schema) = instruction.ty else {

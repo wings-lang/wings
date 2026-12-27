@@ -75,6 +75,9 @@ Rust 测试已覆盖优化前后的 GC 根、三级配额记账，以及任务�
 
 ## 暂缓的工具链与应用选项（P2，满足启动条件后再排期）
 
+- **TODO：文本与编解码。** 多个解析器重复相同操作时，再确定 `split_once` 的返回类型与分隔符缺失行为，以及 `lines` 对 CRLF 和末尾换行的处理。Base64URL 等有实际调用方、填充与规范解码规则明确后再加入，保留标准 Base64 的严格校验。
+- **TODO：数值与通用包。** 扩展数学函数前先明确舍入中点、非有限输入和负数开方的处理。多个应用有相同需求时，优先在 Wings 包中验证单位换算、`Result` 辅助函数、`Set`、`Queue`、日期与重试逻辑。具体协议规则留在包内。
+
 - **TODO：客户端生成与回环契约对照（P2，暂缓）**。`wings api --format json` 已支持导出应用契约并通过真实 HTTP 对照回归（`api_contract_live.rs`）。在独立包中生成 TypeScript 声明、类型化客户端与 OpenAPI 并在无 Socket 回环与真实 HTTP 间对照，待有真实客户端消费契约时再启动。源码库已有 `kind: lib` 包与 `wings init --lib`，不必新增原生 `--library` ABI。
 - **TODO：增量 `check` 语义缓存（P2，暂缓）**。`scripts/measure_toolchain_p1_9.py` 已支持在 10/100/500 模块规模下测量冷启动、叶子逻辑修改与公开签名修改的编译及 LSP 延迟。按依赖失效的语义缓存（与原生产物缓存分开）待大型多包实测确认语义分析是主要开销后再设计。
 - **TODO：共用存储与协议工具提取（暂缓）**。`examples/standard/coordination.wings` 与 `examples/test-coordination.wings` 已用真实 Actor 验证 `race`、`any` 与 `all_settled`，不引入运行时 Promise 模型。从 Agent 与流式示例提取共用的存储、异步测试、SSE 与 WebSocket 工具待出现第二个调用方时再进行。

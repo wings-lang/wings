@@ -1,3 +1,4 @@
+import "./lists" { reverse }
 import "./request_group" {
   GroupLimits, GroupPhase, RequestGroup, SubmitResult, NextSlot, GroupEvent,
   group_limits, new_group, is_running, begin_all, next_slot, on_reply, cancel_group, expire_group
@@ -39,14 +40,6 @@ pub fn rng_bound(rng: RngState, upper: int) -> NextInt {
   NextInt { rng: next.rng, value: v }
 }
 
-pub fn reverse_actions(actions: [GroupAction]) -> [GroupAction] {
-  var out: [GroupAction] = []
-  for item in actions {
-    out = [item, ..out]
-  }
-  out
-}
-
 pub fn actions_len(actions: [GroupAction]) -> int => actions.len()
 
 pub fn gen_request_group_actions(seed: int, steps: int) -> [GroupAction] {
@@ -76,7 +69,7 @@ pub fn gen_request_group_actions(seed: int, steps: int) -> [GroupAction] {
     }
     actions = [action, ..actions]
   }
-  reverse_actions(actions)
+  reverse(actions)
 }
 
 pub fn check_group_invariants(group: RequestGroup) -> str {
@@ -200,7 +193,7 @@ pub fn remove_action_at(actions: [GroupAction], skip: int) -> [GroupAction] {
     }
     idx += 1
   }
-  reverse_actions(out)
+  reverse(out)
 }
 
 pub fn shrink_group_sequence(actions: [GroupAction], target_err: str, allow_stale_bug: bool, max_replays: int) -> [GroupAction] {
@@ -296,11 +289,7 @@ pub fn actions_to_wire(actions: [GroupAction]) -> [WireAction] {
   for a in actions {
     rev = [action_to_wire(a), ..rev]
   }
-  var out: [WireAction] = []
-  for w in rev {
-    out = [w, ..out]
-  }
-  out
+  reverse(rev)
 }
 
 pub fn wire_to_actions(wires: [WireAction]) -> [GroupAction] {
@@ -308,7 +297,7 @@ pub fn wire_to_actions(wires: [WireAction]) -> [GroupAction] {
   for w in wires {
     rev = [wire_to_action(w), ..rev]
   }
-  reverse_actions(rev)
+  reverse(rev)
 }
 
 pub fn decode_replay_actions(replay_json: str) -> [GroupAction]? {
