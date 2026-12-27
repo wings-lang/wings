@@ -47,4 +47,14 @@ impl ReplyTable {
     pub(super) fn release_free_slot(&self, index: usize) {
         self.free[index / 64].fetch_or(1u64 << (index % 64), Ordering::Release);
     }
+
+    /// Approximate count of occupied external ingress reply slots.
+    pub(crate) fn active_count(&self) -> usize {
+        let free: usize = self
+            .free
+            .iter()
+            .map(|word| word.load(Ordering::Relaxed).count_ones() as usize)
+            .sum();
+        self.slots.len().saturating_sub(free)
+    }
 }

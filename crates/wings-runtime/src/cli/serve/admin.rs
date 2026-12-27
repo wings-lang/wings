@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use serde::Serialize;
-use wings_runtime::{FaultReport, SchedulerHandle, SchedulerMetrics};
+use wings_runtime::{RUNTIME_INFO_SCHEMA_VERSION, RuntimeInfoSnapshot, SchedulerHandle};
 
 use super::http::{self, HeadError, RequestHead};
 use super::{ErrorResponse, MAX_HTTP_HEADERS_BYTES};
@@ -22,15 +21,6 @@ pub(crate) struct AdminServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-}
-
-#[derive(Serialize)]
-struct RuntimeInfo {
-    version: &'static str,
-    draining: bool,
-    metrics: SchedulerMetrics,
-    fault_count: usize,
-    recent_faults: Vec<FaultReport>,
 }
 
 impl AdminServer {
@@ -302,11 +292,13 @@ fn handle_admin_conn(
                 (200, "OK")
             }
             "/info" => {
+                let metrics = handle.metrics();
                 let recent_faults = handle.recent_faults();
-                let info = RuntimeInfo {
-                    version: env!("CARGO_PKG_VERSION"),
-                    draining: handle.is_draining(),
-                    metrics: handle.metrics(),
+                let info = RuntimeInfoSnapshot {
+                    schema_version: RUNTIME_INFO_SCHEMA_VERSION,
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    draining: metrics.draining,
+                    metrics,
                     fault_count: recent_faults.len(),
                     recent_faults,
                 };
@@ -432,9 +424,11 @@ mod tests {
             b"GET /info HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
         );
         let (_, info_body) = info.split_once("\r\n\r\n").unwrap();
-        let info_json: serde_json::Value = serde_json::from_str(info_body).unwrap();
-        assert_eq!(info_json["draining"], false);
-        assert!(info_json["version"].is_string());
+        let info_snap: RuntimeInfoSnapshot = serde_json::from_str(info_body).unwrap();
+        info_snap.validate().unwrap();
+        assert_eq!(info_snap.schema_version, RUNTIME_INFO_SCHEMA_VERSION);
+        assert!(!info_snap.draining);
+        assert!(!info_snap.version.is_empty());
 
         let post_not_allowed = exchange(
             addr,

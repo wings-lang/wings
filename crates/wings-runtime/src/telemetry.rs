@@ -2,17 +2,18 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ExecutionFault;
 use crate::latency::HistogramSnapshot;
 
 pub const MAX_FAULT_REPORTS: usize = 64;
+pub const RUNTIME_INFO_SCHEMA_VERSION: u32 = 1;
 
 /// Latency histograms, in power-of-two nanosecond buckets (the first holds
 /// everything up to 256 ns). Execution slices and schedule delays are sampled
 /// (one event in 64 and one in 16); the others record every event.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerLatencies {
     /// A request made by `.ask`, from the call until its completion (reply,
     /// timeout, cancel or failure) is queued for the owner.
@@ -34,7 +35,7 @@ pub struct SchedulerLatencies {
 }
 
 /// Breakdown of `rejected_messages` by admission failure cause.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RejectionMetrics {
     pub draining: u64,
     pub request_table_full: u64,
@@ -47,7 +48,7 @@ pub struct RejectionMetrics {
     pub quota_requests: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerMetrics {
     pub reactor_wake_writes: u64,
     pub workers: usize,
@@ -67,7 +68,10 @@ pub struct SchedulerMetrics {
     pub failed_messages: u64,
     pub rejected_messages: u64,
     pub rejections: RejectionMetrics,
-    /// In-language `.ask` requests currently pending.
+    /// External ingress reply slots currently occupied (`ReplyTable`).
+    /// Distinct from in-language `.ask` slots (`requests_active` / `requests_ready`).
+    pub ingress_replies_active: usize,
+    /// In-language `.ask` requests currently pending (`RequestHub`).
     pub requests_active: usize,
     /// Pending requests whose outcome is set and awaits owner delivery.
     pub requests_ready: usize,
@@ -86,7 +90,7 @@ pub struct SchedulerMetrics {
     pub process_rss_bytes: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrainReport {
     pub drained: bool,
     pub elapsed_ms: u64,
@@ -100,13 +104,13 @@ pub struct DrainReport {
 }
 
 /// One managed call frame in a fault report, innermost first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaultFrame {
     pub function: String,
     pub source_line: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaultReport {
     pub pid_slot: u32,
     pub pid_generation: u32,
@@ -123,6 +127,68 @@ pub struct FaultReport {
     pub heap_allocated: Option<usize>,
     pub heap_collections: Option<u64>,
     pub elapsed_ms: u64,
+}
+
+/// Shared admin `/info` snapshot schema produced by `wings-runtime serve`
+/// and strictly validated by `wings-runtime inspect`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeInfoSnapshot {
+    pub schema_version: u32,
+    pub version: String,
+    pub draining: bool,
+    pub metrics: SchedulerMetrics,
+    pub fault_count: usize,
+    pub recent_faults: Vec<FaultReport>,
+}
+
+impl RuntimeInfoSnapshot {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != RUNTIME_INFO_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported /info schema_version {} (expected {RUNTIME_INFO_SCHEMA_VERSION})",
+                self.schema_version
+            ));
+        }
+        if self.version.trim().is_empty() {
+            return Err("/info snapshot has empty version".into());
+        }
+        if self.draining != self.metrics.draining {
+            return Err(format!(
+                "/info draining ({}) disagrees with metrics.draining ({})",
+                self.draining, self.metrics.draining
+            ));
+        }
+        if self.fault_count != self.recent_faults.len() {
+            return Err(format!(
+                "/info fault_count ({}) does not match recent_faults length ({})",
+                self.fault_count,
+                self.recent_faults.len()
+            ));
+        }
+        for (name, hist) in [
+            ("ask_lifecycle", &self.metrics.latencies.ask_lifecycle),
+            ("ask_timeout_lag", &self.metrics.latencies.ask_timeout_lag),
+            ("execution_slice", &self.metrics.latencies.execution_slice),
+            ("schedule_delay", &self.metrics.latencies.schedule_delay),
+            ("gc_pause", &self.metrics.latencies.gc_pause),
+        ] {
+            if hist.buckets.len() != crate::latency::BUCKETS {
+                return Err(format!(
+                    "/info latency histogram '{name}' has {} buckets (expected {})",
+                    hist.buckets.len(),
+                    crate::latency::BUCKETS
+                ));
+            }
+            let sum: u64 = hist.buckets.iter().copied().sum();
+            if sum != hist.count {
+                return Err(format!(
+                    "/info latency histogram '{name}' bucket sum ({sum}) does not match count ({})",
+                    hist.count
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl FaultReport {
@@ -223,6 +289,7 @@ mod tests {
                 quota_messages: 1,
                 ..RejectionMetrics::default()
             },
+            ingress_replies_active: 3,
             requests_active: 7,
             requests_ready: 1,
             requests_replied: 20,
@@ -255,6 +322,7 @@ mod tests {
         assert_eq!(snapshot["rejections"]["request_table_full"], 1);
         assert_eq!(snapshot["rejections"]["process_quota"], 1);
         assert_eq!(snapshot["rejections"]["quota_messages"], 1);
+        assert_eq!(snapshot["ingress_replies_active"], 3);
         assert_eq!(snapshot["requests_active"], 7);
         assert_eq!(snapshot["requests_timed_out"], 4);
         assert_eq!(snapshot["timers_pending"], 6);

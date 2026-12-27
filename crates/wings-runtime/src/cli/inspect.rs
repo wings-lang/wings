@@ -2,13 +2,14 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use serde_json::Value;
+use wings_runtime::{HistogramSnapshot, RejectionMetrics, RuntimeInfoSnapshot};
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_INSPECT_RESPONSE_BYTES: usize = 4 << 20;
 
 pub fn run(addr: SocketAddr, token: Option<&str>, json_output: bool) -> Result<(), String> {
     let body = fetch_admin_info(addr, token)?;
+    let info = parse_runtime_info(&body)?;
     if json_output {
         let mut stdout = std::io::stdout().lock();
         stdout
@@ -23,14 +24,19 @@ pub fn run(addr: SocketAddr, token: Option<&str>, json_output: bool) -> Result<(
             .flush()
             .map_err(|e| format!("flush inspect output: {e}"));
     }
-    let value: Value =
-        serde_json::from_str(&body).map_err(|e| format!("invalid JSON from admin /info: {e}"))?;
-    let summary = format_summary(addr, &value);
+    let summary = format_summary(addr, &info);
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(summary.as_bytes())
         .and_then(|_| stdout.flush())
         .map_err(|e| format!("write inspect output: {e}"))
+}
+
+pub(crate) fn parse_runtime_info(body: &str) -> Result<RuntimeInfoSnapshot, String> {
+    let info: RuntimeInfoSnapshot =
+        serde_json::from_str(body).map_err(|e| format!("invalid admin /info snapshot: {e}"))?;
+    info.validate()?;
+    Ok(info)
 }
 
 pub(crate) fn fetch_admin_info(addr: SocketAddr, token: Option<&str>) -> Result<String, String> {
@@ -95,25 +101,11 @@ pub(crate) fn fetch_admin_info(addr: SocketAddr, token: Option<&str>) -> Result<
     }
 }
 
-fn estimate_p99_ns(hist: &Value) -> Option<u64> {
-    let count = hist.get("count")?.as_u64()?;
-    if count == 0 {
+fn estimate_p99_ns(hist: &HistogramSnapshot) -> Option<u64> {
+    if hist.count == 0 {
         return None;
     }
-    let buckets = hist.get("buckets")?.as_array()?;
-    let target = (count.saturating_mul(99)).div_ceil(100);
-    let mut cumulative = 0u64;
-    for (idx, bucket) in buckets.iter().enumerate() {
-        cumulative = cumulative.saturating_add(bucket.as_u64().unwrap_or(0));
-        if cumulative >= target {
-            return if idx + 1 == buckets.len() {
-                hist.get("max_ns").and_then(Value::as_u64)
-            } else {
-                Some(256u64.checked_shl(idx as u32).unwrap_or(u64::MAX))
-            };
-        }
-    }
-    hist.get("max_ns").and_then(Value::as_u64)
+    hist.quantile_upper_ns(0.99).or(Some(hist.max_ns))
 }
 
 fn format_ns(ns: u64) -> String {
@@ -138,189 +130,138 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub(crate) fn format_summary(addr: SocketAddr, info: &Value) -> String {
+fn nonzero_rejections(r: RejectionMetrics) -> Vec<String> {
+    let entries = [
+        ("draining", r.draining),
+        ("request_table_full", r.request_table_full),
+        ("runtime_quota", r.runtime_quota),
+        ("tenant_quota", r.tenant_quota),
+        ("process_quota", r.process_quota),
+        ("quota_bytes", r.quota_bytes),
+        ("quota_processes", r.quota_processes),
+        ("quota_messages", r.quota_messages),
+        ("quota_requests", r.quota_requests),
+    ];
+    entries
+        .into_iter()
+        .filter(|&(_, v)| v > 0)
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
+}
+
+pub(crate) fn format_summary(addr: SocketAddr, info: &RuntimeInfoSnapshot) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
-    let version = info
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let m = info.get("metrics").unwrap_or(&Value::Null);
-    let draining = m.get("draining").and_then(Value::as_bool).unwrap_or(false);
-    let closed = m.get("closed").and_then(Value::as_bool).unwrap_or(false);
-    let workers = m.get("workers").and_then(Value::as_u64).unwrap_or(0);
+    let m = &info.metrics;
 
     let _ = writeln!(out, "Wings Runtime Inspect ({addr})");
     let _ = writeln!(
         out,
-        "  version:  {version}  workers: {workers}  draining: {draining}  closed: {closed}"
+        "  version:  {} (schema v{})  workers: {}  draining: {}  closed: {}",
+        info.version, info.schema_version, m.workers, m.draining, m.closed
     );
     let _ = writeln!(
         out,
         "  actors:   live={} active={} queued_messages={} timers_pending={} host_io_inflight={}",
-        m.get("live_actors").and_then(Value::as_u64).unwrap_or(0),
-        m.get("active_actors").and_then(Value::as_u64).unwrap_or(0),
-        m.get("queued_messages")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("timers_pending").and_then(Value::as_u64).unwrap_or(0),
-        m.get("host_io_inflight")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        m.live_actors, m.active_actors, m.queued_messages, m.timers_pending, m.host_io_inflight,
     );
     let _ = writeln!(
         out,
-        "  requests: active={} ready={} replied={} timed_out={} cancelled={} failed={}",
-        m.get("requests_active")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("requests_ready").and_then(Value::as_u64).unwrap_or(0),
-        m.get("requests_replied")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("requests_timed_out")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("requests_cancelled")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("requests_failed")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        "  ingress:  reply_slots_active={} reactor_wake_writes={}",
+        m.ingress_replies_active, m.reactor_wake_writes,
+    );
+    let _ = writeln!(
+        out,
+        "  ask:      active={} ready={} replied={} timed_out={} cancelled={} failed={}",
+        m.requests_active,
+        m.requests_ready,
+        m.requests_replied,
+        m.requests_timed_out,
+        m.requests_cancelled,
+        m.requests_failed,
     );
     let _ = writeln!(
         out,
         "  messages: completed={} failed={} rejected={} outbound_tcp_denied={}",
-        m.get("completed_messages")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("failed_messages")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("rejected_messages")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        m.get("outbound_tcp_denied")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        m.completed_messages, m.failed_messages, m.rejected_messages, m.outbound_tcp_denied,
     );
 
-    if let Some(rej) = m.get("rejections").and_then(Value::as_object) {
-        let nonzero: Vec<String> = rej
-            .iter()
-            .filter_map(|(k, v)| v.as_u64().filter(|&n| n > 0).map(|n| format!("{k}={n}")))
-            .collect();
-        if !nonzero.is_empty() {
-            let _ = writeln!(out, "  rejections: {}", nonzero.join(" "));
-        }
+    let nonzero = nonzero_rejections(m.rejections);
+    if !nonzero.is_empty() {
+        let _ = writeln!(out, "  rejections: {}", nonzero.join(" "));
     }
 
-    let req_bytes = m
-        .get("allocator_requested_bytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let usable_bytes = m
-        .get("allocator_usable_bytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let slack_bytes = m
-        .get("allocator_slack_bytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
     let rss = m
-        .get("process_rss_bytes")
-        .and_then(Value::as_u64)
+        .process_rss_bytes
         .map(format_bytes)
         .unwrap_or_else(|| "n/a".into());
     let _ = writeln!(
         out,
         "  memory:   requested={} usable={} slack={} rss={rss}",
-        format_bytes(req_bytes),
-        format_bytes(usable_bytes),
-        format_bytes(slack_bytes),
+        format_bytes(m.allocator_requested_bytes),
+        format_bytes(m.allocator_usable_bytes),
+        format_bytes(m.allocator_slack_bytes),
     );
 
-    if let Some(lat) = m.get("latencies").and_then(Value::as_object) {
-        let _ = writeln!(out, "  latencies:");
-        for key in [
-            "ask_lifecycle",
-            "ask_timeout_lag",
-            "execution_slice",
-            "schedule_delay",
-            "gc_pause",
-        ] {
-            if let Some(hist) = lat.get(key) {
-                let count = hist.get("count").and_then(Value::as_u64).unwrap_or(0);
-                let max_ns = hist.get("max_ns").and_then(Value::as_u64).unwrap_or(0);
-                let p99 = estimate_p99_ns(hist)
-                    .map(format_ns)
-                    .unwrap_or_else(|| "n/a".into());
-                let _ = writeln!(
-                    out,
-                    "    {key:<16} count={count:<8} p99~={p99:<12} max={}",
-                    format_ns(max_ns)
-                );
-            }
+    let _ = writeln!(out, "  latencies:");
+    for (key, hist) in [
+        ("ask_lifecycle", &m.latencies.ask_lifecycle),
+        ("ask_timeout_lag", &m.latencies.ask_timeout_lag),
+        ("execution_slice", &m.latencies.execution_slice),
+        ("schedule_delay", &m.latencies.schedule_delay),
+        ("gc_pause", &m.latencies.gc_pause),
+    ] {
+        let p99 = estimate_p99_ns(hist)
+            .map(format_ns)
+            .unwrap_or_else(|| "n/a".into());
+        let max_display = if hist.count == 0 {
+            "n/a".to_owned()
+        } else {
+            format_ns(hist.max_ns)
+        };
+        let _ = writeln!(
+            out,
+            "    {key:<16} count={:<8} p99~={p99:<12} max={max_display}",
+            hist.count,
+        );
+    }
+
+    let mut rows: Vec<_> = m.handlers.iter().filter(|row| row.samples > 0).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.sum_ns));
+    if !rows.is_empty() {
+        let _ = writeln!(out, "  top handlers (by sampled total time):");
+        for row in rows.into_iter().take(5) {
+            let mean_ns = row.sum_ns / row.samples;
+            let _ = writeln!(
+                out,
+                "    {}.{:<16} samples={:<6} mean={} max={}",
+                row.actor,
+                row.handler,
+                row.samples,
+                format_ns(mean_ns),
+                format_ns(row.max_ns),
+            );
         }
     }
 
-    if let Some(handlers) = m.get("handlers").and_then(Value::as_array) {
-        let mut rows: Vec<(&str, &str, u64, u64, u64)> = handlers
-            .iter()
-            .filter_map(|row| {
-                let samples = row.get("samples")?.as_u64()?;
-                if samples == 0 {
-                    return None;
-                }
-                Some((
-                    row.get("actor")?.as_str()?,
-                    row.get("handler")?.as_str()?,
-                    samples,
-                    row.get("sum_ns")?.as_u64()?,
-                    row.get("max_ns")?.as_u64()?,
-                ))
-            })
-            .collect();
-        rows.sort_by_key(|a| std::cmp::Reverse(a.3));
-        if !rows.is_empty() {
-            let _ = writeln!(out, "  top handlers (by sampled total time):");
-            for (actor, handler, samples, sum_ns, max_ns) in rows.into_iter().take(5) {
-                let mean_ns = sum_ns / samples;
-                let _ = writeln!(
-                    out,
-                    "    {actor}.{handler:<16} samples={samples:<6} mean={} max={}",
-                    format_ns(mean_ns),
-                    format_ns(max_ns)
-                );
-            }
-        }
-    }
-
-    let fault_total = m
-        .get("fault_reports_recorded")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let recent = info
-        .get("recent_faults")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
     let _ = writeln!(
         out,
-        "  faults:   total={fault_total} recent_buffered={}",
-        recent.len()
+        "  faults:   total={} recent_buffered={}",
+        m.fault_reports_recorded,
+        info.recent_faults.len(),
     );
-    for fault in recent.iter().rev().take(5) {
-        let actor = fault.get("actor").and_then(Value::as_str).unwrap_or("?");
-        let handler = fault.get("handler").and_then(Value::as_str).unwrap_or("-");
-        let reason = fault.get("reason").and_then(Value::as_str).unwrap_or("?");
+    for fault in info.recent_faults.iter().rev().take(5) {
+        let handler = fault.handler.as_deref().unwrap_or("-");
         let line = fault
-            .get("source_line")
-            .and_then(Value::as_u64)
+            .source_line
             .map(|n| format!(":L{n}"))
             .unwrap_or_default();
-        let _ = writeln!(out, "    - {actor}.{handler}{line}: {reason}");
+        let _ = writeln!(
+            out,
+            "    - {}.{handler}{line}: {}",
+            fault.actor, fault.reason
+        );
     }
     out
 }
@@ -330,7 +271,66 @@ mod tests {
     use super::*;
     use crate::cli::args::AdminConfig;
     use crate::cli::serve::AdminServer;
-    use wings_runtime::{ResourceAccount, Resources, Scheduler, SchedulerConfig};
+    use wings_runtime::{
+        RUNTIME_INFO_SCHEMA_VERSION, ResourceAccount, Resources, Scheduler, SchedulerConfig,
+        SchedulerLatencies, SchedulerMetrics,
+    };
+
+    fn zero_metrics(rss: Option<u64>) -> SchedulerMetrics {
+        let empty_hist = || HistogramSnapshot {
+            buckets: vec![0; 28],
+            count: 0,
+            sum_ns: 0,
+            max_ns: 0,
+        };
+        SchedulerMetrics {
+            reactor_wake_writes: 0,
+            workers: 2,
+            draining: false,
+            closed: false,
+            live_actors: 0,
+            active_actors: 0,
+            queued_messages: 0,
+            host_io_inflight: 0,
+            outbound_tcp_denied: 0,
+            completed_messages: 0,
+            failed_messages: 0,
+            rejected_messages: 0,
+            rejections: RejectionMetrics::default(),
+            ingress_replies_active: 0,
+            requests_active: 0,
+            requests_ready: 0,
+            requests_replied: 0,
+            requests_timed_out: 0,
+            requests_cancelled: 0,
+            requests_failed: 0,
+            timers_pending: 0,
+            latencies: SchedulerLatencies {
+                ask_lifecycle: empty_hist(),
+                ask_timeout_lag: empty_hist(),
+                execution_slice: empty_hist(),
+                schedule_delay: empty_hist(),
+                gc_pause: empty_hist(),
+            },
+            handlers: Vec::new(),
+            fault_reports_recorded: 0,
+            allocator_requested_bytes: 0,
+            allocator_usable_bytes: 0,
+            allocator_slack_bytes: 0,
+            process_rss_bytes: rss,
+        }
+    }
+
+    fn zero_info(rss: Option<u64>) -> RuntimeInfoSnapshot {
+        RuntimeInfoSnapshot {
+            schema_version: RUNTIME_INFO_SCHEMA_VERSION,
+            version: "0.0.10".into(),
+            draining: false,
+            metrics: zero_metrics(rss),
+            fault_count: 0,
+            recent_faults: Vec::new(),
+        }
+    }
 
     #[test]
     fn inspect_fetches_authenticated_admin_info_and_renders_summary() {
@@ -367,15 +367,103 @@ mod tests {
         assert!(denied.contains("401 Unauthorized"), "{denied}");
 
         let body = fetch_admin_info(admin.addr(), Some("inspect-secret")).unwrap();
-        let value: Value = serde_json::from_str(&body).unwrap();
-        let summary = format_summary(admin.addr(), &value);
+        let info = parse_runtime_info(&body).unwrap();
+        let summary = format_summary(admin.addr(), &info);
         assert!(summary.contains("Wings Runtime Inspect"), "{summary}");
+        assert!(summary.contains("schema v1"), "{summary}");
         assert!(summary.contains("workers: 1"), "{summary}");
+        assert!(
+            summary.contains("ingress:  reply_slots_active=0"),
+            "{summary}"
+        );
+        assert!(summary.contains("ask:      active=0"), "{summary}");
         assert!(summary.contains("latencies:"), "{summary}");
         assert!(summary.contains("faults:"), "{summary}");
 
         drop(admin);
         drop((handle, scheduler, tenant));
         assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn inspect_distinguishes_real_zero_optional_rss_and_unsampled_latencies() {
+        let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
+
+        let with_zero_rss = zero_info(Some(0));
+        let summary_zero = format_summary(addr, &with_zero_rss);
+        assert!(summary_zero.contains("rss=0 B"), "{summary_zero}");
+        assert!(
+            summary_zero.contains("ask_lifecycle    count=0        p99~=n/a          max=n/a"),
+            "{summary_zero}"
+        );
+
+        let without_rss = zero_info(None);
+        let summary_na = format_summary(addr, &without_rss);
+        assert!(summary_na.contains("rss=n/a"), "{summary_na}");
+
+        let mut sampled = zero_info(Some(4096));
+        sampled.metrics.ingress_replies_active = 4;
+        sampled.metrics.requests_active = 2;
+        sampled.metrics.latencies.ask_lifecycle.buckets[2] = 10;
+        sampled.metrics.latencies.ask_lifecycle.count = 10;
+        sampled.metrics.latencies.ask_lifecycle.sum_ns = 8_000;
+        sampled.metrics.latencies.ask_lifecycle.max_ns = 900;
+        sampled.validate().unwrap();
+        let summary_sampled = format_summary(addr, &sampled);
+        assert!(
+            summary_sampled.contains("ingress:  reply_slots_active=4"),
+            "{summary_sampled}"
+        );
+        assert!(
+            summary_sampled.contains("ask:      active=2"),
+            "{summary_sampled}"
+        );
+        assert!(
+            summary_sampled
+                .contains("ask_lifecycle    count=10       p99~=1.02 us      max=900 ns"),
+            "{summary_sampled}"
+        );
+    }
+
+    #[test]
+    fn inspect_rejects_missing_mistyped_or_inconsistent_snapshots() {
+        let valid_json = serde_json::to_string(&zero_info(None)).unwrap();
+        assert!(parse_runtime_info(&valid_json).is_ok());
+
+        // Missing required field must fail rather than defaulting to 0.
+        let mut missing: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
+        missing["metrics"]
+            .as_object_mut()
+            .unwrap()
+            .remove("live_actors");
+        let err = parse_runtime_info(&missing.to_string()).unwrap_err();
+        assert!(err.contains("live_actors"), "{err}");
+
+        // Wrong type for required field must fail.
+        let mut mistyped: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
+        mistyped["metrics"]["workers"] = serde_json::json!("two");
+        let err = parse_runtime_info(&mistyped.to_string()).unwrap_err();
+        assert!(err.contains("invalid type"), "{err}");
+
+        // Unsupported schema_version must fail.
+        let mut bad_schema: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
+        bad_schema["schema_version"] = serde_json::json!(999);
+        let err = parse_runtime_info(&bad_schema.to_string()).unwrap_err();
+        assert!(err.contains("schema_version"), "{err}");
+
+        // Histogram bucket sum mismatch must fail.
+        let mut bad_hist: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
+        bad_hist["metrics"]["latencies"]["gc_pause"]["count"] = serde_json::json!(5);
+        let err = parse_runtime_info(&bad_hist.to_string()).unwrap_err();
+        assert!(err.contains("bucket sum"), "{err}");
+
+        // Inconsistent draining flag must fail.
+        let mut bad_drain: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
+        bad_drain["draining"] = serde_json::json!(true);
+        let err = parse_runtime_info(&bad_drain.to_string()).unwrap_err();
+        assert!(err.contains("draining"), "{err}");
+
+        // Truncated / empty object must never render as healthy.
+        assert!(parse_runtime_info("{}").is_err());
     }
 }

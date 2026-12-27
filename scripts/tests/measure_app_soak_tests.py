@@ -86,6 +86,64 @@ class MeasureAppSoakTests(unittest.TestCase):
         self.assertTrue(any("allocator_requested_bytes" in i for i in issues), issues)
         self.assertTrue(any("rss_bytes" in i for i in issues), issues)
 
+    def test_non_monotonic_drift_and_low_watermark_catch_masked_leak(self):
+        # Single dip in round 3 must not mask sustained post-warmup growth.
+        baselines = [
+            {"rss_bytes": 10_000_000, "allocator_requested_bytes": 2_000_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 0, "queued_messages": 0},
+            {"rss_bytes": 10_000_000, "allocator_requested_bytes": 2_000_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 0, "queued_messages": 0},
+            {"rss_bytes": 14_000_000, "allocator_requested_bytes": 2_800_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 0, "queued_messages": 0},
+            {"rss_bytes": 13_500_000, "allocator_requested_bytes": 2_700_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 0, "queued_messages": 0},
+            {"rss_bytes": 16_000_000, "allocator_requested_bytes": 3_200_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 0, "queued_messages": 0},
+        ]
+        drift, issues = soak.analyze_memory_drift(baselines, memory_tolerance_ratio=0.25)
+        self.assertGreater(drift["allocator_requested_bytes"]["slope_bytes_per_round"], 0)
+        self.assertGreater(drift["allocator_requested_bytes"]["low_watermark_growth_ratio"], 0.25)
+        self.assertTrue(any("allocator_requested_bytes" in i for i in issues), issues)
+        self.assertTrue(any("rss_bytes" in i for i in issues), issues)
+
+    def test_bounded_histogram_reports_none_when_empty_and_percentiles_when_populated(self):
+        hist = soak.BoundedLatencyHistogram()
+        empty = hist.summary()
+        self.assertEqual(empty["samples"], 0)
+        self.assertIsNone(empty["p50_ms"])
+        self.assertIsNone(empty["p99_ms"])
+        self.assertIsNone(empty["max_ms"])
+
+        for ms in range(1, 101):
+            hist.record_seconds(ms / 1000.0)
+        populated = hist.summary()
+        self.assertEqual(populated["samples"], 100)
+        self.assertIsNotNone(populated["p50_ms"])
+        self.assertIsNotNone(populated["p95_ms"])
+        self.assertIsNotNone(populated["p99_ms"])
+        self.assertGreaterEqual(populated["p99_ms"], populated["p50_ms"])
+        self.assertAlmostEqual(populated["max_ms"], 100.0, places=2)
+
+    def test_summarize_repeat_runs_computes_fluctuation_bands(self):
+        reports = [
+            {
+                "passed": True,
+                "load_rounds": [{"sent": 100, "errors": 0, "latency_ms": {"p99_ms": 1.2}}],
+                "memory_drift": {
+                    "allocator_requested_bytes": {"post_warmup_net_growth_ratio": 0.01},
+                    "rss_bytes": {"post_warmup_net_growth_ratio": 0.02},
+                },
+            },
+            {
+                "passed": True,
+                "load_rounds": [{"sent": 100, "errors": 1, "latency_ms": {"p99_ms": 2.4}}],
+                "memory_drift": {
+                    "allocator_requested_bytes": {"post_warmup_net_growth_ratio": 0.03},
+                    "rss_bytes": {"post_warmup_net_growth_ratio": 0.04},
+                },
+            },
+        ]
+        summary = soak.summarize_repeat_runs(reports)
+        self.assertTrue(summary["all_passed"])
+        self.assertEqual(summary["p99_ms_band"]["min"], 1.2)
+        self.assertEqual(summary["p99_ms_band"]["max"], 2.4)
+        self.assertEqual(summary["error_rate_band"]["max"], 0.01)
+
 
 if __name__ == "__main__":
     unittest.main()
