@@ -13,6 +13,7 @@ macro_rules! serve_usage {
         concat!(
             $prefix,
             " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
+            " [--spawn-heap <Actor=1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
@@ -29,7 +30,7 @@ pub const USAGE: &str = serve_usage!(
     "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 45;
+const MAX_ARGUMENTS: usize = 47;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -74,6 +75,7 @@ pub enum Command {
         max_spin: std::time::Duration,
         max_steps: u64,
         heap_records: Option<usize>,
+        spawn_heaps: Vec<(String, usize)>,
         actors: usize,
         messages: usize,
         requests: usize,
@@ -135,6 +137,7 @@ impl Startup {
             };
             let mut steps = None;
             let mut heap_records = None;
+            let mut spawn_heaps: Vec<(String, usize)> = Vec::new();
             let mut workers = None;
             let mut reactors = None;
             let mut max_connections = None;
@@ -175,6 +178,18 @@ impl Startup {
                                 .filter(|value| (1..=1024).contains(value))
                                 .ok_or("--heap-records must be within 1..=1024")?,
                         );
+                    }
+                    b"--spawn-heap" if is_serve => {
+                        let (actor, raw) = std::str::from_utf8(option[1])
+                            .ok()
+                            .and_then(|spec| spec.split_once('='))
+                            .filter(|(actor, _)| !actor.is_empty())
+                            .ok_or("--spawn-heap requires Actor=records")?;
+                        if spawn_heaps.iter().any(|(name, _)| name == actor) {
+                            return Err(format!("duplicate --spawn-heap for {actor}"));
+                        }
+                        let records = parse_bounded(raw.as_bytes(), 1..=1024, "--spawn-heap")?;
+                        spawn_heaps.push((actor.to_owned(), records));
                     }
                     b"--workers" if is_serve && workers.is_none() => {
                         workers = Some(parse_bounded(option[1], 1..=16, "--workers")?);
@@ -401,6 +416,7 @@ impl Startup {
                     }),
                     max_steps: steps.unwrap_or(DEFAULT_MAX_STEPS),
                     heap_records,
+                    spawn_heaps,
                     actors,
                     messages: messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
                     requests: requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
