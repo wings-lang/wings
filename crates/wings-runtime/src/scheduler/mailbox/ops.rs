@@ -478,7 +478,7 @@ impl SharedMailbox {
         Some(self.pop_with_budget(remaining))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "transfer-probe"))]
     pub(crate) fn stash_capacity(&self) -> usize {
         let Some(queue) = self.inner.active_queue() else {
             return 0;

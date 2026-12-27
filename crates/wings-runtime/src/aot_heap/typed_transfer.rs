@@ -432,7 +432,7 @@ pub(super) unsafe fn import_typed_value(
 unsafe fn import_scalar_list(context: &mut ScalarContext, vals: &[i64]) -> Result<i64, u32> {
     #[cfg(feature = "transfer-probe")]
     if !vals.is_empty() {
-        crate::allocator::record_payload_copy(vals.len() * std::mem::size_of::<i64>());
+        crate::allocator::record_payload_copy(std::mem::size_of_val(vals));
     }
     let empty_layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
         .heap
