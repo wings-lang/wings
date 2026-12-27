@@ -12,6 +12,13 @@ pub struct SchedulerHeapRetentionSnapshot {
     pub materialized_actors: u64,
     pub dormant_actors: u64,
     pub in_flight_actors: u64,
+    pub active_mailbox_count: u64,
+    pub active_mailbox_struct_bytes: u64,
+    pub live_chunk_count: u64,
+    pub spare_chunk_count: u64,
+    pub chunk_bytes: u64,
+    pub prefetch_stash_count: u64,
+    pub prefetch_stash_bytes: u64,
     pub shared_template_retained_bytes: u64,
     pub materialized_table_charged_bytes: u64,
     pub materialized_overflow_charged_bytes: u64,
@@ -41,6 +48,33 @@ impl SchedulerHandle {
             if exec.owner().is_some() {
                 snap.in_flight_actors += 1;
                 return;
+            }
+            if let Some(queue) = actor.mailbox.inner.active_queue() {
+                snap.active_mailbox_count += 1;
+                snap.active_mailbox_struct_bytes +=
+                    super::mailbox::SharedMailboxInner::ACTIVE_BYTES as u64;
+                let total_chunks = queue
+                    .chunk_tokens
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    as u64;
+                let has_spare = !queue
+                    .spare_chunk
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    .is_null();
+                let spare = u64::from(has_spare);
+                let live = total_chunks.saturating_sub(spare);
+                snap.live_chunk_count += live;
+                snap.spare_chunk_count += spare;
+                snap.chunk_bytes +=
+                    total_chunks * super::mailbox::SharedMailboxInner::CHUNK_STRUCT_BYTES as u64;
+                let stash_cap = actor.mailbox.stash_capacity();
+                if stash_cap > 0 {
+                    snap.prefetch_stash_count += 1;
+                    snap.prefetch_stash_bytes +=
+                        (super::mailbox::SharedMailboxInner::PREFETCH_HEADER_BYTES
+                            + stash_cap * super::mailbox::SharedMailboxInner::ENVELOPE_BYTES)
+                            as u64;
+                }
             }
             if exec.is_template_heap() {
                 snap.template_actors += 1;

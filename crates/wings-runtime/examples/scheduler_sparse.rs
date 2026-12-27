@@ -5,8 +5,8 @@ use serde_json::json;
 #[cfg(feature = "transfer-probe")]
 use wings_runtime::stack_pool_probe_stats;
 use wings_runtime::{
-    IngressRequest, RequestOutcome, ResourceAccount, Resources, ScalarModule, Scheduler,
-    SchedulerConfig, WingsAllocator, global_allocator_stats, sample_process_memory,
+    IngressRequest, MessageValue, RequestOutcome, ResourceAccount, Resources, ScalarModule,
+    Scheduler, SchedulerConfig, WingsAllocator, global_allocator_stats, sample_process_memory,
 };
 
 #[global_allocator]
@@ -289,11 +289,252 @@ fn capacity_probe(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn percentile_ns(sorted: &[u64], permille: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = (sorted.len().saturating_sub(1) * permille) / 1000;
+    Some(sorted[idx])
+}
+
+fn breakdown_probe(directory: &Path, count: usize) -> Result<(), String> {
+    if !(100..=1_000_000).contains(&count) {
+        return Err("breakdown count must be in 100..=1_000_000".into());
+    }
+    let lim = Resources {
+        bytes: 1 << 40,
+        processes: count as u64 + 4,
+        messages: 4096,
+        requests: 256,
+    };
+    let runtime = ResourceAccount::runtime(lim);
+    let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
+    let uses_heap = module.manifest().uses_heap;
+    let tenant = runtime.tenant_accounted(lim)?;
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 2,
+            capacity: count + 4,
+            requests: 256,
+            ..SchedulerConfig::default()
+        },
+    )?;
+    let handle = scheduler.handle();
+    let actor_limits = Resources {
+        bytes: 4 << 20,
+        processes: 1,
+        messages: 64,
+        requests: 64,
+    };
+    let mut pids = Vec::with_capacity(count);
+    let heap_empty = global_allocator_stats().usable_bytes;
+    for _ in 0..count {
+        let pid = if uses_heap {
+            handle.spawn_with_heap(&module, actor_limits, 256)?
+        } else {
+            handle.spawn(&module, actor_limits)?
+        };
+        pids.push(pid);
+    }
+
+    let get_or_ping = if uses_heap {
+        module.handler("ping")?
+    } else {
+        module.handler("get")?
+    };
+    let burst = if uses_heap {
+        Some(module.handler("burst")?)
+    } else {
+        None
+    };
+    let clear = if uses_heap {
+        Some(module.handler("clear")?)
+    } else {
+        None
+    };
+
+    let mut previous = 0usize;
+    for percent in [0usize, 1, 10, 50, 100] {
+        let active = count * percent / 100;
+        if active > previous {
+            for group in pids[previous..active].chunks(32) {
+                if let (Some(burst_h), Some(clear_h)) = (burst.as_ref(), clear.as_ref()) {
+                    let mut pending = Vec::with_capacity(group.len());
+                    for &pid in group {
+                        pending.push(handle.request_values(
+                            pid,
+                            burst_h,
+                            &[
+                                MessageValue::Int(1),
+                                MessageValue::String("sparse-breakdown-item"),
+                            ],
+                            200_000,
+                            Duration::from_secs(5),
+                        )?);
+                    }
+                    for mut req in pending {
+                        if !matches!(
+                            req.wait(Duration::from_secs(5))?,
+                            Some(RequestOutcome::Reply(_))
+                        ) {
+                            return Err("breakdown burst failed".into());
+                        }
+                    }
+                    let mut pending = Vec::with_capacity(group.len());
+                    for &pid in group {
+                        pending.push(handle.request(
+                            pid,
+                            clear_h,
+                            &[],
+                            200_000,
+                            Duration::from_secs(5),
+                        )?);
+                    }
+                    for mut req in pending {
+                        if !matches!(
+                            req.wait(Duration::from_secs(5))?,
+                            Some(RequestOutcome::Reply(_))
+                        ) {
+                            return Err("breakdown clear failed".into());
+                        }
+                    }
+                } else {
+                    let mut pending = Vec::with_capacity(group.len());
+                    for &pid in group {
+                        pending.push(handle.request(
+                            pid,
+                            &get_or_ping,
+                            &[],
+                            32,
+                            Duration::from_secs(5),
+                        )?);
+                    }
+                    for req in pending {
+                        reply(req, 0)?;
+                    }
+                }
+            }
+            if !handle.wait_quiescent(Duration::from_secs(5)) {
+                return Err(format!("breakdown quiescent timeout at {percent}%"));
+            }
+            for &pid in &pids[previous..active] {
+                let _ = handle.trim_idle(pid)?;
+            }
+        }
+
+        let alloc = global_allocator_stats();
+        let heap_delta = alloc.usable_bytes.saturating_sub(heap_empty);
+        let rss = sample_process_memory().map(|m| m.resident_bytes);
+        #[cfg(feature = "transfer-probe")]
+        let snap = handle.heap_retention_snapshot()?;
+
+        // Measure re-wakeup latency on a bounded sample of already-activated (trimmed) actors.
+        let rewake_sample_len = active.min(2048);
+        let mut rewake_ns = Vec::with_capacity(rewake_sample_len);
+        if let Some(raw_stride) = active.checked_div(rewake_sample_len) {
+            let stride = raw_stride.max(1);
+            let sample_pids: Vec<_> = (0..rewake_sample_len)
+                .map(|i| pids[(i * stride) % active])
+                .collect();
+            for group in sample_pids.chunks(32) {
+                let mut pending = Vec::with_capacity(group.len());
+                for &pid in group {
+                    let t0 = std::time::Instant::now();
+                    pending.push((
+                        t0,
+                        handle.request(pid, &get_or_ping, &[], 200_000, Duration::from_secs(5))?,
+                    ));
+                }
+                for (t0, mut req) in pending {
+                    if !matches!(
+                        req.wait(Duration::from_secs(5))?,
+                        Some(RequestOutcome::Reply(_))
+                    ) {
+                        return Err("breakdown rewake failed".into());
+                    }
+                    rewake_ns.push(t0.elapsed().as_nanos() as u64);
+                }
+            }
+            rewake_ns.sort_unstable();
+            if !handle.wait_quiescent(Duration::from_secs(5)) {
+                return Err("breakdown post-rewake quiescent timeout".into());
+            }
+            for &pid in &sample_pids {
+                let _ = handle.trim_idle(pid)?;
+            }
+        }
+
+        #[cfg_attr(not(feature = "transfer-probe"), allow(unused_mut))]
+        let mut row = json!({
+            "mode": if uses_heap { "heap" } else { "scalar" },
+            "probe_enabled": cfg!(feature = "transfer-probe"),
+            "actors": count,
+            "percent": percent,
+            "activated": active,
+            "heap_delta_bytes": heap_delta,
+            "heap_bytes_per_actor": heap_delta as f64 / count as f64,
+            "runtime_used_bytes": runtime.used().bytes,
+            "os_rss_bytes": rss,
+            "rewake_samples": rewake_ns.len(),
+            "rewake_p50_ns": percentile_ns(&rewake_ns, 500),
+            "rewake_p99_ns": percentile_ns(&rewake_ns, 990),
+            "rewake_p999_ns": percentile_ns(&rewake_ns, 999),
+        });
+        #[cfg(feature = "transfer-probe")]
+        {
+            let materialized_heap_bytes = snap.materialized_table_charged_bytes
+                + snap.materialized_overflow_charged_bytes
+                + snap.materialized_buffer_charged_bytes
+                + snap.materialized_map_charged_bytes
+                + snap.materialized_spare_buffer_charged_bytes;
+            let private_heap_bytes = materialized_heap_bytes + snap.dormant_retained_bytes;
+            row["retention"] = json!({
+                "active_mailbox_count": snap.active_mailbox_count,
+                "active_mailbox_struct_bytes": snap.active_mailbox_struct_bytes,
+                "live_chunk_count": snap.live_chunk_count,
+                "spare_chunk_count": snap.spare_chunk_count,
+                "chunk_bytes": snap.chunk_bytes,
+                "prefetch_stash_count": snap.prefetch_stash_count,
+                "prefetch_stash_bytes": snap.prefetch_stash_bytes,
+                "template_actors": snap.template_actors,
+                "materialized_actors": snap.materialized_actors,
+                "dormant_actors": snap.dormant_actors,
+                "shared_template_retained_bytes": snap.shared_template_retained_bytes,
+                "materialized_heap_bytes": materialized_heap_bytes,
+                "dormant_retained_bytes": snap.dormant_retained_bytes,
+                "dormant_charged_bytes": snap.dormant_charged_bytes,
+                "private_heap_bytes": private_heap_bytes,
+            });
+        }
+        println!("{row}");
+        previous = active;
+    }
+
+    drop((get_or_ping, burst, clear, handle, scheduler, module, tenant));
+    if runtime.used() != Resources::default() {
+        return Err(format!(
+            "breakdown probe leaked resources: {:?}",
+            runtime.used()
+        ));
+    }
+    Ok(())
+}
+
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     if matches!(arguments.as_slice(), [flag, _, mode] if flag == "--trusted" && mode == "--capacity")
     {
         if let Err(error) = capacity_probe(Path::new(&arguments[1])) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if matches!(arguments.as_slice(), [flag, _, mode, _] if flag == "--trusted" && mode == "--breakdown")
+    {
+        let count = arguments[3].parse().unwrap_or(0);
+        if let Err(error) = breakdown_probe(Path::new(&arguments[1]), count) {
             eprintln!("{error}");
             std::process::exit(1);
         }

@@ -1,0 +1,98 @@
+struct Pair { a: int, b: int }
+
+actor MapFirstWriteProbe {
+  state m_int: map<int, int> = #{}
+  state m_str: map<str, int> = #{}
+  state m_pair: map<int, Pair> = #{}
+  state m_val_str: map<int, str> = #{}
+  state str_keys: [str] = []
+  state str_vals: [str] = []
+  state seq = 0
+
+  on setup(entries: int) -> int {
+    m_int = #{}
+    m_str = #{}
+    m_pair = #{}
+    m_val_str = #{}
+    var keys: [str] = []
+    var vals: [str] = []
+    var i = entries - 1
+    while i >= 0 {
+      let k = "key-" + i.to_str()
+      let v = "val-" + i.to_str()
+      keys = [k, ..keys]
+      vals = [v, ..vals]
+      m_int = m_int.set(i, i)
+      m_str = m_str.set(k, i)
+      m_pair = m_pair.set(i, Pair { a: i, b: 1 })
+      m_val_str = m_val_str.set(i, v)
+      i -= 1
+    }
+    str_keys = keys
+    str_vals = vals
+    seq = 0
+    m_int.len()
+  }
+
+  on update_int(count: int) -> int {
+    var i = 0
+    let base = seq
+    while i < count {
+      let key = (base + i) % 128
+      m_int = m_int.set(key, base + i)
+      i += 1
+    }
+    seq = base + count
+    count
+  }
+
+  on update_str_key(count: int) -> int {
+    var i = 0
+    let base = seq
+    while i < count {
+      let idx = (base + i) % 128
+      let key = str_keys[idx] ?? "key-0"
+      m_str = m_str.set(key, base + i)
+      i += 1
+    }
+    seq = base + count
+    count
+  }
+
+  on update_pair_val(count: int) -> int {
+    var i = 0
+    let base = seq
+    while i < count {
+      let key = (base + i) % 128
+      m_pair = m_pair.set(key, Pair { a: base + i, b: key })
+      i += 1
+    }
+    seq = base + count
+    count
+  }
+
+  on update_str_val(count: int) -> int {
+    var i = 0
+    let base = seq
+    while i < count {
+      let key = (base + i) % 128
+      let val = str_vals[(base + i + 1) % 128] ?? "val-0"
+      m_val_str = m_val_str.set(key, val)
+      i += 1
+    }
+    seq = base + count
+    count
+  }
+
+  on verify(kind: int) -> int {
+    if kind == 0 {
+      m_int.len()
+    } else if kind == 1 {
+      m_str.len()
+    } else if kind == 2 {
+      m_pair.len()
+    } else {
+      m_val_str.len()
+    }
+  }
+}

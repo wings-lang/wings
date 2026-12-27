@@ -15,6 +15,12 @@ pub struct StackPoolProbeStats {
     pub evictions: u64,
     pub page_reclaims: u64,
     pub page_reclaim_bytes: u64,
+    pub quota_rejections: u64,
+    pub direct_runs: u64,
+    pub fiber_runs: u64,
+    pub preemption_suspends: u64,
+    pub effect_suspends: u64,
+    pub fiber_resumes: u64,
 }
 
 struct Probe {
@@ -29,6 +35,12 @@ struct Probe {
     evictions: AtomicU64,
     page_reclaims: AtomicU64,
     page_reclaim_bytes: AtomicU64,
+    quota_rejections: AtomicU64,
+    direct_runs: AtomicU64,
+    fiber_runs: AtomicU64,
+    preemption_suspends: AtomicU64,
+    effect_suspends: AtomicU64,
+    fiber_resumes: AtomicU64,
 }
 
 static PROBE: Probe = Probe {
@@ -43,6 +55,12 @@ static PROBE: Probe = Probe {
     evictions: AtomicU64::new(0),
     page_reclaims: AtomicU64::new(0),
     page_reclaim_bytes: AtomicU64::new(0),
+    quota_rejections: AtomicU64::new(0),
+    direct_runs: AtomicU64::new(0),
+    fiber_runs: AtomicU64::new(0),
+    preemption_suspends: AtomicU64::new(0),
+    effect_suspends: AtomicU64::new(0),
+    fiber_resumes: AtomicU64::new(0),
 };
 
 #[inline]
@@ -105,6 +123,36 @@ pub(super) fn record_page_reclaim(bytes: usize) {
         .fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
+#[inline]
+pub(crate) fn record_quota_rejection() {
+    PROBE.quota_rejections.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_direct_run() {
+    PROBE.direct_runs.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_fiber_run() {
+    PROBE.fiber_runs.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_preemption_suspend() {
+    PROBE.preemption_suspends.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_effect_suspend() {
+    PROBE.effect_suspends.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_fiber_resume() {
+    PROBE.fiber_resumes.fetch_add(1, Ordering::Relaxed);
+}
+
 pub fn stack_pool_probe_stats() -> StackPoolProbeStats {
     StackPoolProbeStats {
         current_active: PROBE.current_active.load(Ordering::Relaxed),
@@ -118,5 +166,11 @@ pub fn stack_pool_probe_stats() -> StackPoolProbeStats {
         evictions: PROBE.evictions.load(Ordering::Relaxed),
         page_reclaims: PROBE.page_reclaims.load(Ordering::Relaxed),
         page_reclaim_bytes: PROBE.page_reclaim_bytes.load(Ordering::Relaxed),
+        quota_rejections: PROBE.quota_rejections.load(Ordering::Relaxed),
+        direct_runs: PROBE.direct_runs.load(Ordering::Relaxed),
+        fiber_runs: PROBE.fiber_runs.load(Ordering::Relaxed),
+        preemption_suspends: PROBE.preemption_suspends.load(Ordering::Relaxed),
+        effect_suspends: PROBE.effect_suspends.load(Ordering::Relaxed),
+        fiber_resumes: PROBE.fiber_resumes.load(Ordering::Relaxed),
     }
 }

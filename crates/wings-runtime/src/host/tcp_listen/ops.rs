@@ -223,6 +223,51 @@ async fn push_event_with_backpressure(sink: &EventSink, frame: &[u8]) -> bool {
     false
 }
 
+enum BufferedSubscribeAction {
+    Empty,
+    Eof,
+    Delivered,
+    Retry(Vec<u8>, Reservation),
+    Closed,
+}
+
+fn try_take_buffered_subscribe_frame(
+    conn: &ConnEntry,
+    handle: u64,
+    read_cap: usize,
+    sink: &EventSink,
+    account: &ResourceAccount,
+) -> BufferedSubscribeAction {
+    let chunk_cap = read_cap.min(4096);
+    let mut buf = [0u8; 4096 + 9];
+    buf[0] = STATUS_OK;
+    buf[1..9].copy_from_slice(&handle.to_be_bytes());
+    let (taken, eof) = conn.take_buffered(&mut buf[9..9 + chunk_cap]);
+    if taken == 0 {
+        return if eof {
+            BufferedSubscribeAction::Eof
+        } else {
+            BufferedSubscribeAction::Empty
+        };
+    }
+    let frame = &buf[..9 + taken];
+    match sink(frame) {
+        Ok(()) => BufferedSubscribeAction::Delivered,
+        Err(err) if err.is_backpressure() => {
+            let Ok(charge) = reserve(account, frame.len()) else {
+                return BufferedSubscribeAction::Closed;
+            };
+            let mut retry = Vec::new();
+            if retry.try_reserve_exact(frame.len()).is_err() {
+                return BufferedSubscribeAction::Closed;
+            }
+            retry.extend_from_slice(frame);
+            BufferedSubscribeAction::Retry(retry, charge)
+        }
+        Err(_) => BufferedSubscribeAction::Closed,
+    }
+}
+
 fn try_read_subscribe_frame(
     stream: &tokio::net::TcpStream,
     handle: u64,
@@ -299,63 +344,81 @@ fn start_subscribe(
         return Err(failed("inbound TCP connection already subscribed"));
     }
     let sessions_bg = Arc::downgrade(sessions);
-    rt.spawn(async move {
-        let _read_guard = conn.read_lock.lock().await;
-        let mut close_frame = [0u8; 9];
-        close_frame[0] = STATUS_DISCONNECTED;
-        close_frame[1..9].copy_from_slice(&handle.to_be_bytes());
-        loop {
-            let closed = conn.closed_notify.notified();
-            tokio::pin!(closed);
-            closed.as_mut().enable();
-            if conn.is_closed() {
-                break;
-            }
-            let mut buf = [0u8; 4096 + 9];
-            buf[0] = STATUS_OK;
-            buf[1..9].copy_from_slice(&handle.to_be_bytes());
-            let (taken, eof) = conn.take_buffered(&mut buf[9..9 + read_cap.min(4096)]);
-            if taken > 0 {
-                if !push_event_with_backpressure(&sink, &buf[..9 + taken]).await {
+    rt.spawn(run_subscribe_loop(
+        sessions_bg,
+        conn,
+        handle,
+        read_cap,
+        sink,
+    ));
+    Ok(response)
+}
+
+pub(super) async fn run_subscribe_loop(
+    sessions_bg: std::sync::Weak<InboundSessions>,
+    conn: Arc<ConnEntry>,
+    handle: u64,
+    read_cap: usize,
+    sink: EventSink,
+) {
+    let _read_guard = conn.read_lock.lock().await;
+    let mut close_frame = [0u8; 9];
+    close_frame[0] = STATUS_DISCONNECTED;
+    close_frame[1..9].copy_from_slice(&handle.to_be_bytes());
+    loop {
+        let closed = conn.closed_notify.notified();
+        tokio::pin!(closed);
+        closed.as_mut().enable();
+        if conn.is_closed() {
+            break;
+        }
+        match try_take_buffered_subscribe_frame(
+            &conn,
+            handle,
+            read_cap,
+            &sink,
+            conn._charge.account(),
+        ) {
+            BufferedSubscribeAction::Delivered => continue,
+            BufferedSubscribeAction::Retry(frame, _charge) => {
+                if !push_event_with_backpressure(&sink, &frame).await {
                     break;
                 }
                 continue;
             }
-            if eof {
-                break;
-            }
-            tokio::select! {
-                biased;
-                _ = closed => break,
-                ready = conn.stream.readable() => {
-                    if ready.is_err() {
-                        break;
-                    }
+            BufferedSubscribeAction::Eof | BufferedSubscribeAction::Closed => break,
+            BufferedSubscribeAction::Empty => {}
+        }
+        tokio::select! {
+            biased;
+            _ = closed => break,
+            ready = conn.stream.readable() => {
+                if ready.is_err() {
+                    break;
                 }
             }
-            match try_read_subscribe_frame(
-                &conn.stream,
-                handle,
-                read_cap,
-                &sink,
-                conn._charge.account(),
-            ) {
-                Ok(None) => {}
-                Ok(Some((frame, _charge))) => {
-                    if !push_event_with_backpressure(&sink, &frame).await {
-                        break;
-                    }
+        }
+        match try_read_subscribe_frame(
+            &conn.stream,
+            handle,
+            read_cap,
+            &sink,
+            conn._charge.account(),
+        ) {
+            Ok(None) => {}
+            Ok(Some((frame, _charge))) => {
+                if !push_event_with_backpressure(&sink, &frame).await {
+                    break;
                 }
-                Err(()) => break,
             }
+            Err(()) => break,
         }
-        drop(_read_guard);
-        if let Some(sessions) = sessions_bg.upgrade() {
-            sessions.close_conn(handle);
-            drop(sessions);
-            drop(conn);
-            let _ = push_event_with_backpressure(&sink, &close_frame).await;
-        }
-    });
-    Ok(response)
+    }
+    drop(_read_guard);
+    if let Some(sessions) = sessions_bg.upgrade() {
+        sessions.close_conn(handle);
+        drop(sessions);
+        drop(conn);
+        let _ = push_event_with_backpressure(&sink, &close_frame).await;
+    }
 }

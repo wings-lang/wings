@@ -125,6 +125,8 @@ pub(super) fn run_fast_claim(
             });
         }
         let step = if let Some(direct) = run_direct.then_some(cached_direct.as_ref()).flatten() {
+            #[cfg(feature = "transfer-probe")]
+            crate::stack_pool::probe::record_direct_run();
             let handler = message.handler_index();
             let max_steps = message.max_steps;
             let reply = message.reply;
@@ -242,6 +244,8 @@ pub(super) fn run_fast_claim(
             );
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
             let payload = message.payload.take();
+            #[cfg(feature = "transfer-probe")]
+            crate::stack_pool::probe::record_fiber_run();
             let outcome = prepared
                 .run_first_slice(
                     fibers,
@@ -460,6 +464,8 @@ pub(super) fn run_fast_claim(
                     observer.record(pid, index);
                 }
                 if let Some(effect) = task.take_effect() {
+                    #[cfg(feature = "transfer-probe")]
+                    crate::stack_pool::probe::record_effect_suspend();
                     if effect.operation == wings_abi::EFFECT_HOSTCALL {
                         match shared.execute_hostcall(pid, effect) {
                             Ok(bytes) => {
@@ -492,6 +498,9 @@ pub(super) fn run_fast_claim(
                         let (status, value) = shared.effect(pid, effect, max_steps, pool);
                         task.acknowledge_effect(status, value);
                     }
+                } else {
+                    #[cfg(feature = "transfer-probe")]
+                    crate::stack_pool::probe::record_preemption_suspend();
                 }
                 let snapshot = task.snapshot();
                 mailbox.set_live_execution(snapshot);

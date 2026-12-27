@@ -144,6 +144,12 @@ unsafe impl Sync for SharedMailboxInner {}
 
 impl SharedMailboxInner {
     pub(super) const ACTIVE_BYTES: usize = size_of::<ActiveMailbox>();
+    #[cfg(feature = "transfer-probe")]
+    pub(super) const CHUNK_STRUCT_BYTES: usize = size_of::<Chunk>();
+    #[cfg(feature = "transfer-probe")]
+    pub(super) const PREFETCH_HEADER_BYTES: usize = size_of::<Prefetch>();
+    #[cfg(feature = "transfer-probe")]
+    pub(super) const ENVELOPE_BYTES: usize = size_of::<Envelope>();
 
     #[inline]
     pub(super) fn active_queue(&self) -> Option<&ActiveMailbox> {

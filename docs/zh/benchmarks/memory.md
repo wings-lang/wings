@@ -61,14 +61,26 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 无参数的引用状态 Actor 在首次激活前共享模块级初始堆模板。因此“创建时”一列只包含 Actor 与邮箱元数据以及一份共享模板；首次激活时按预留额度为每个 Actor 物化独立堆。
 
+`scheduler_sparse --breakdown` 在本机 Apple M3 Pro 上按 0%、1%、10%、50%、100% 分档激活、排空并调用 `trim_idle`，分别拆分活动邮箱（`ActiveMailbox`）、队列块、预取 stash 与私有堆的常驻字节，并测量干净再次唤醒延迟：
+
+- **100,000 标量 Actor**（`counter.wings`）：0%–100% 激活并 `trim_idle` 后总堆由 `228.1` 增至 `308.1 B/Actor`，`+80.0 B/Actor` 净增量全部来自 `ActiveMailbox`（`8.00 MB`），队列块与预取 stash 均归 `0 B`（未 `trim_idle` 前滞留 `1,262` 个队列块、占 `6.8 B/Actor`）。1%/10%/50%/100% 干净再次唤醒 p99 为 `11.5 / 33.3 / 14.8 / 17.4 µs`。
+- **10,000 有堆 Actor**（`heap-actor-probe.wings`，突发 + 清空 + `trim_idle`）：100% 激活后总堆由 `225.2` 增至 `1,380.5 B/Actor`（净增 `+1,155 B/Actor`：活动邮箱 `80 B`，队列块在 `trim_idle` 后归 `0 B`（未 trim 前滞留 `584` 块、`31.3 B/Actor`），物化私有堆约 `1,075 B/Actor`，其中记账数据 `581 B`）。干净再次唤醒 p99 为 `8.7 / 14.8 / 43.5 / 19.5 µs`。
+
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
 target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 4096 8
+target/release/examples/scheduler_sparse --trusted target/counter --breakdown 100000
+target/release/examples/scheduler_sparse --trusted target/heap-actor-probe --breakdown 10000
 ```
 
 ## 应用长期运行时的内存
 
-**TODO：** 对 [Rooms](../examples/rooms.md) 和 [Agent](../examples/agent.md) 先运行 30 分钟，再延长到 2 小时和 8 小时。每轮稳态负载保持同一运行时进程。预热后每分钟采集分配器用量、进程内存、存活 Actor 数、连接数、在途请求和排队消息数。在存活业务量相同的条件下，比较多轮排空后的内存是否持续增长。反复重启单独测试，避免进程退出掩盖增长。
+`scripts/measure_app_soak.py` 在单个运行时进程上对 [Rooms](../examples/rooms.md) 与 [Agent](../examples/agent.md) 施加有界稳态业务负载，每轮结束后轮询 `/metrics` 至排空并校验退出时的 `DrainReport`。本机 Apple M3 Pro release 运行结果（`--workers 2`，5 轮排空）：
+
+- **Rooms（30 分钟，60 秒预热 + 5 × 6 分钟，8 存活房间，20 RPS）**：`passed = true`，完成 `36,040` 次业务校验请求（`0` 错误，运行时完成 `72,128` 条消息）。在 9 存活 Actor / 8 存活房间的 5 轮排空基线中，`allocator_usable_bytes` 由 `434.2 KB` 变化至 `440.8 KB`（预热后净增 `+1.1%`，低水位 `+0.73%`），RSS 由 `4.66 MiB` 变化至 `4.88 MiB`（`+2.3%`），5 轮请求 p99 均稳定在 `2.233 ms`。
+- **Agent（60 秒 5 轮排空探针，6 次完整 open→create→read→delete→close 周期/秒）**：`passed = true`，完成 `369` 个完整会话生命周期（`0` 错误，运行时完成 `28,640` 条消息）。在 1 存活 Actor / 0 存活会话的 5 轮排空基线中，`allocator_usable_bytes` 收敛于 `718.7 KB`（低水位 `+1.24%`），RSS 稳定于 `6.94–6.95 MiB`（低水位 `0.0%`），完整周期 p99 为 `121.7–134.6 ms`，退出 `DrainReport` 全项归零。
+
+**TODO：** 补跑 [Agent](../examples/agent.md) 的完整无中断 30 分钟采样，并将 [Rooms](../examples/rooms.md) 与 [Agent](../examples/agent.md) 延长至 2 小时和 8 小时。反复重启单独测试，避免进程退出掩盖增长。
 
 ## 跨 Actor 传递与本地 map
 
@@ -100,6 +112,27 @@ target/release/wings build examples/transfer-probe.wings -o target/transfer-prob
 cargo run --release --locked -p wings-runtime --features transfer-probe \
   --example scheduler_transfer -- --trusted target/transfer-probe-probe 32
 ```
+
+### Map 首次写入与嵌套 `[int]` 扇出探针
+
+同一台 Apple M3 Pro 的 release 专项探针进一步拆分了单消息 Map 写入与跨 Actor 嵌套列表扇出成本：
+
+- **Map 首次写入（`examples/map-first-write-probe.wings` + `scheduler_map_first_write`，128 键预填，每消息更新 1 / 8 / 1,000 次）**：
+  - 标量 `map<int, int>` 每条消息仅重建一次根（根重建率 `100% / 12.5% / 0.1%`，节点分配 `405.2 / 217.8 / 4.5 B/次`，干净 CPU `35,231 / 3,073 / 51.1 ns/次`）。
+  - 字符串键（`map<str, int>`）与引用值（`map<int, Pair>`、`map<int, str>`）每次更新均命中 `inplace_unsupported`（8 次与 1,000 次更新仍 100% 重建根，节点分配恒为 `392–405 B/次`，1,000 次更新总分配 `403.5–423.6 B/次`，触发 `224–320` 次受管 GC，干净 CPU `365.8–880.6 ns/次`）。
+- **扇出消息复制（`examples/fanout-copy-probe.wings` + `scheduler_fanout_copy`，1 / 100 / 1,000 路扇出，单 worker 拆分收发 CPU）**：
+  - 顶层 `[int]`（32 / 64 项）与记录内 `[int]`（64 项）在全部扇出宽度下均复用 `SharedIntList`，载荷复制字节为 `0 B`；1,000 路扇出（64 项）分配 `1,753 B/投递`，干净发/收 CPU 分别为 `245 / 2,220 ns`（记录内 `[int]` 为 `240 / 2,116 ns`）。
+  - 嵌套 `[[int]]`（`1×32`、`1×64`、`4×64`）每次投递复制 `2×` 逻辑整数字节（`512 / 1,024 / 4,096 B`，导出到 `Vec<i64>` 并在接收侧重建 cons 链表）；1,000 路扇出下 `1×64` 分配 `11,213 B/投递`（`6.4×`）、发/收 CPU `2,138 / 3,080 ns`（发送 `8.7×`），`4×64` 分配 `39,869 B/投递`、发/收 CPU `7,493 / 7,476 ns`。
+
+## 执行路径与协程栈池
+
+`scheduler_exec_paths` 在本机 Apple M3 Pro（release）上分别统计直跑命中率、抢占挂起、裸协程切换 CPU、栈池实际 OS 驻留与配额拒绝：
+
+- **256 KiB `corosensei` 裸往返切换（200 万轮，干净）**：`1.94 ns` CPU/往返。
+- **短标量 handler（`counter.wings` `inc`，10,000 次）**：直跑命中率 `100%`（`10,000/10,000`），0 挂起、0 新建栈槽、OS footprint 增量 `0 B`，干净 CPU `1,223 ns/次`。
+- **长循环与心跳混跑（`beam-fairness.wings`，8 Actor × 4 次 `cpu` + 400 次 `pulse` 心跳，2 worker）**：直跑命中率 `92.6%`（400 次心跳直跑、32 次 `cpu` 走协程），抢占挂起与恢复各 `3,424` 次，仅新建 `8` 个栈槽（缓存命中 `24` 次，虚拟预留峰值 `2.13 MiB`，实际 OS footprint 增量 `272 KiB`），干净心跳 p99 `3.54 µs`。
+- **高在途 `.ask` 扇出（`ask-load.wings`，2,000 并发 ask）**：采样峰值 `1,982` 个同时在途请求仅新建 `4` 个栈槽（缓存命中 `4,006` 次、`99.9%`，OS footprint 增量 `1.22 MiB`），证明等待回复的在途请求不占用协程栈；`on reply` 短 handler 当前未走直跑，直跑命中率为 `1.47%`。
+- **紧配额栈拒绝（`beam-fairness.wings`，8 并发 `cpu`，租户余量 600 KiB）**：上限为 `2` 个栈槽，记录 `2,568` 次 `stack_quota_rejections`，随着槽位复用（缓存命中 `6` 次）全部 `8/8` 正常完成，退出退账归 `0 B`。
 
 ## 指标与在途请求
 

@@ -12,6 +12,7 @@ Covers:
    disconnect cleanup, reconnect success rate, RSS delta, and per-thread CPU.
 """
 
+from http.client import HTTPConnection
 import argparse
 import json
 import os
@@ -147,6 +148,27 @@ def sample_rss_kib(pid):
         return int(out) if out else None
     except Exception:
         return None
+
+
+def pick_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def fetch_admin_metrics(admin_port):
+    if admin_port is None:
+        return None
+    conn = HTTPConnection("127.0.0.1", admin_port, timeout=5.0)
+    try:
+        conn.request("GET", "/metrics")
+        resp = conn.getresponse()
+        body = resp.read()
+        if resp.status != 200:
+            raise RuntimeError(f"GET /metrics returned {resp.status}: {body!r}")
+        return json.loads(body)
+    finally:
+        conn.close()
 
 
 def percentile(values, pct):
@@ -334,9 +356,11 @@ def measure_sharded_scale(
     close_batch,
     source_port_base,
     reconnect_sample,
+    admin_port=None,
 ):
     shards = len(ports)
     total_conns = shards * conns_per_shard
+    metrics_before = fetch_admin_metrics(admin_port)
     rss_before_kib = sample_rss_kib(proc.pid)
     connect_start = time.monotonic()
 
@@ -358,6 +382,7 @@ def measure_sharded_scale(
     expected_open = total_conns + slow_clients
     stats_before = wait_open_sessions(proc, shards, expected_open, timeout=20.0)
     connect_seconds = time.monotonic() - connect_start
+    metrics_steady = fetch_admin_metrics(admin_port)
     rss_steady_kib = sample_rss_kib(proc.pid)
 
     # Pick active connections evenly spread across shards for bidirectional echo measurement.
@@ -473,6 +498,7 @@ def measure_sharded_scale(
         except Exception:
             pass
     stats_final = wait_open_sessions(proc, shards, 0, timeout=10.0)
+    metrics_after = fetch_admin_metrics(admin_port)
     rss_after_kib = sample_rss_kib(proc.pid)
 
     total_echoed = sum(received_counts.values())
@@ -480,6 +506,37 @@ def measure_sharded_scale(
     rss_delta_per_conn = None
     if rss_before_kib is not None and rss_steady_kib is not None and expected_open > 0:
         rss_delta_per_conn = round(((rss_steady_kib - rss_before_kib) * 1024) / expected_open, 1)
+    rss_residual_kib = (
+        rss_after_kib - rss_before_kib
+        if rss_before_kib is not None and rss_after_kib is not None
+        else None
+    )
+
+    def _heap_summary(key):
+        if not (metrics_before and metrics_steady and metrics_after):
+            return None, None, None, None, None
+        b = metrics_before.get(key)
+        s = metrics_steady.get(key)
+        a = metrics_after.get(key)
+        if b is None or s is None or a is None:
+            return b, s, a, None, None
+        delta = round((s - b) / expected_open, 1) if expected_open > 0 else None
+        return b, s, a, delta, a - b
+
+    (
+        heap_usable_before,
+        heap_usable_steady,
+        heap_usable_after,
+        heap_usable_delta_per_conn,
+        heap_usable_residual,
+    ) = _heap_summary("allocator_usable_bytes")
+    (
+        heap_requested_before,
+        heap_requested_steady,
+        heap_requested_after,
+        heap_requested_delta_per_conn,
+        heap_requested_residual,
+    ) = _heap_summary("allocator_requested_bytes")
 
     return {
         "shards": shards,
@@ -505,10 +562,23 @@ def measure_sharded_scale(
         "reconnect_success_rate": round(reconn_ok / max(reconn_target, 1), 4),
         "after_disconnect_open": stats_final[1],
         "thread_cpu_ms": cpu_ms,
+        "host_io_inflight_steady": metrics_steady.get("host_io_inflight") if metrics_steady else None,
+        "host_io_inflight_after": metrics_after.get("host_io_inflight") if metrics_after else None,
+        "heap_usable_before_bytes": heap_usable_before,
+        "heap_usable_steady_bytes": heap_usable_steady,
+        "heap_usable_after_bytes": heap_usable_after,
+        "heap_usable_delta_bytes_per_conn": heap_usable_delta_per_conn,
+        "heap_usable_residual_bytes": heap_usable_residual,
+        "heap_requested_before_bytes": heap_requested_before,
+        "heap_requested_steady_bytes": heap_requested_steady,
+        "heap_requested_after_bytes": heap_requested_after,
+        "heap_requested_delta_bytes_per_conn": heap_requested_delta_per_conn,
+        "heap_requested_residual_bytes": heap_requested_residual,
         "rss_before_kib": rss_before_kib,
         "rss_steady_kib": rss_steady_kib,
         "rss_after_kib": rss_after_kib,
         "rss_delta_bytes_per_conn": rss_delta_per_conn,
+        "rss_residual_kib": rss_residual_kib,
     }
 
 
@@ -554,17 +624,21 @@ def main():
             check=True,
             capture_output=True,
         )
+        heap_records = max(256, min(1024, (args.conns_per_shard + (args.slow_clients + args.shards - 1) // args.shards) * 2 + 64))
+        admin_port = pick_free_port()
         proc = subprocess.Popen(
             [
                 str(runtime_bin),
                 "serve",
                 "--trusted", str(artifact),
                 "--actors", str(max(256, args.shards + 32)),
+                "--heap-records", str(heap_records),
                 "--messages", "4096",
                 "--requests", "4096",
                 "--inbound-max-sockets", str(inbound_limit),
                 "--io-workers", str(args.io_workers),
                 "--host-io", "io.tcp.listen",
+                "--admin-http", f"127.0.0.1:{admin_port}",
                 "--rpc", "start,start_shards,start_shards_with_timeout,shard_port,sync_shards,stats,stop_server",
             ],
             stdin=subprocess.PIPE,
@@ -589,6 +663,7 @@ def main():
                     args.close_batch,
                     args.source_port_base,
                     args.reconnect_sample,
+                    admin_port=admin_port,
                 )
                 assert scale["missing"] == 0, scale
                 assert scale["mismatches"] == 0, scale

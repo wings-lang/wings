@@ -45,6 +45,8 @@ pub(super) fn start(
             )),
         ) {
             Ok(task) => {
+                #[cfg(feature = "transfer-probe")]
+                crate::stack_pool::probe::record_fiber_run();
                 let handler = claim.message.handler_index();
                 let max_steps = claim.message.max_steps;
                 let reply = claim.message.reply;
@@ -113,6 +115,8 @@ pub(super) fn start(
         bytes_mut,
     ) {
         Ok(()) => {
+            #[cfg(feature = "transfer-probe")]
+            crate::stack_pool::probe::record_fiber_run();
             let handler = claim.message.handler_index();
             let max_steps = claim.message.max_steps;
             let reply = claim.message.reply;

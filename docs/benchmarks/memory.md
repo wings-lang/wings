@@ -61,14 +61,26 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 Zero-argument heap-bearing actors share a per-module initial heap template until first activation. The created column therefore reflects actor and mailbox metadata plus one shared template; the first activation materializes each actor's private heap from prepaid quota.
 
+`scheduler_sparse --breakdown` activates 0%, 1%, 10%, 50%, and 100% of actors, drains, calls `trim_idle`, and samples both the `WingsAllocator` delta and retention breakdown (`ActiveMailbox`, queue chunks, prefetch stash, and private heaps) alongside clean re-wakeup latency on an Apple M3 Pro:
+
+- **100,000 scalar actors** (`counter.wings`): heap rises from `228.1` to `308.1 B/actor` across 0%–100% activation after `trim_idle`. The entire `+80.0 B/actor` net retention is `ActiveMailbox` (`8.00 MB`); queue chunks and prefetch stash drop to `0 B` (`1,262` live chunks, `6.8 B/actor`, remain before `trim_idle`). Clean re-wakeup p99 across 1%/10%/50%/100% was `11.5 / 33.3 / 14.8 / 17.4 µs`.
+- **10,000 heap-bearing actors** (`heap-actor-probe.wings`, burst + clear + `trim_idle`): heap rises from `225.2` to `1,380.5 B/actor` at 100% activation (`+1,155 B/actor` net: `80 B` `ActiveMailbox`, `0 B` chunks after `trim_idle` vs. `584` chunks / `31.3 B/actor` before `trim_idle`, and `~1,075 B/actor` materialized private heap including `581 B` charged storage). Clean re-wakeup p99 was `8.7 / 14.8 / 43.5 / 19.5 µs`.
+
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
 target/release/examples/scheduler_heap_memory --trusted target/heap-actor-probe 4096 8
+target/release/examples/scheduler_sparse --trusted target/counter --breakdown 100000
+target/release/examples/scheduler_sparse --trusted target/heap-actor-probe --breakdown 10000
 ```
 
 ## Long-running applications
 
-**TODO:** Run [Rooms](../examples/rooms.md) and [Agent](../examples/agent.md) for 30 minutes, then 2 and 8 hours. Keep the same runtime process throughout each steady-load test. After warmup, sample allocator bytes, process memory, live actors, connections, active requests and queued messages every minute. Compare successive drain points at the same live workload to detect retained memory. Test repeated restarts separately so process exit cannot hide growth.
+`scripts/measure_app_soak.py` drives bounded steady-state churn on [Rooms](../examples/rooms.md) and [Agent](../examples/agent.md) against a single runtime process, polling `/metrics` until drained after each round and checking `DrainReport` on exit. Local Apple M3 Pro release runs (`--workers 2`, 5 rounds):
+
+- **Rooms (30 minutes, 60 s warmup + 5 × 6 min rounds, 8 live rooms, 20 RPS)**: `passed = true`, `36,040` verified requests (`0` errors, `72,128` runtime messages). Across all five drained baselines at 9 live actors / 8 live rooms, `allocator_usable_bytes` moved from `434.2 KB` to `440.8 KB` (`+1.1%` post-warmup net growth, `+0.73%` low-watermark), RSS from `4.66 MiB` to `4.88 MiB` (`+2.3%`), and request p99 stayed flat at `2.233 ms` in every round.
+- **Agent (60 s 5-round drain probe, 6 full open→create→read→delete→close cycles/s)**: `passed = true`, `369` full session lifecycles (`0` errors, `28,640` runtime messages). Across five drained baselines at 1 live actor / 0 live sessions, `allocator_usable_bytes` settled at `718.7 KB` (`+1.24%` low-watermark), RSS held at `6.94–6.95 MiB` (`0.0%` low-watermark growth), lifecycle p99 was `121.7–134.6 ms`, and `DrainReport` returned all zeroes.
+
+**TODO:** Complete a full uninterrupted 30-minute run for [Agent](../examples/agent.md), then extend both [Rooms](../examples/rooms.md) and [Agent](../examples/agent.md) to 2-hour and 8-hour runs. Test repeated restarts separately so process exit cannot hide growth.
 
 ## Cross-actor transfer and local maps
 
@@ -100,6 +112,27 @@ target/release/wings build examples/transfer-probe.wings -o target/transfer-prob
 cargo run --release --locked -p wings-runtime --features transfer-probe \
   --example scheduler_transfer -- --trusted target/transfer-probe-probe 32
 ```
+
+### Map first-write and nested `[int]` fan-out probes
+
+Two targeted release probes on the same Apple M3 Pro isolate per-message Map writes and cross-actor nested list fan-out:
+
+- **Map first-write (`examples/map-first-write-probe.wings` + `scheduler_map_first_write`, 128 pre-populated keys, 1 / 8 / 1,000 updates per message)**:
+  - Scalar `map<int, int>` rebuilds the root once per message (`100% / 12.5% / 0.1%` rebuild ratio; `405.2 / 217.8 / 4.5 B/op` node allocation; clean CPU `35,231 / 3,073 / 51.1 ns/op`).
+  - String keys (`map<str, int>`) and reference values (`map<int, Pair>`, `map<int, str>`) hit `inplace_unsupported` on every update (`100%` root rebuild even at 8 and 1,000 updates/message; `392–405 B/op` node allocation; `403.5–423.6 B/op` total allocation, `224–320` managed GCs, and `365.8–880.6 ns/op` clean CPU at 1,000 updates/message).
+- **Fan-out copy (`examples/fanout-copy-probe.wings` + `scheduler_fanout_copy`, 1 / 100 / 1,000 targets, single worker to separate send vs. receive CPU)**:
+  - Top-level `[int]` (`32` / `64` items) and record-embedded `[int]` (`64` items) reuse `SharedIntList` with `0 B` payload copy across all fan-out widths; at 1,000-way fan-out (`64` items), allocation is `1,753 B/delivery` and clean send/receive CPU is `245 / 2,220 ns` (`240 / 2,116 ns` for record-embedded `[int]`).
+  - Nested `[[int]]` (`1×32`, `1×64`, `4×64`) copies `2×` logical integer bytes per delivery (`512 / 1,024 / 4,096 B`, exporting to `Vec<i64>` and rebuilding cons lists on import); at 1,000-way fan-out, `1×64` allocates `11,213 B/delivery` (`6.4×`) with `2,138 / 3,080 ns` send/receive CPU (`8.7×` send CPU), and `4×64` allocates `39,869 B/delivery` with `7,493 / 7,476 ns` send/receive CPU.
+
+## Execution paths and coroutine stack pool
+
+`scheduler_exec_paths` separates direct execution hit rate, preemption suspends, raw coroutine switch CPU, stack-pool OS residency, and quota rejections on an Apple M3 Pro (release):
+
+- **Raw 256 KiB `corosensei` switch (2M roundtrips, clean)**: `1.94 ns` CPU/roundtrip.
+- **Short scalar handler (`counter.wings` `inc`, 10,000 ops)**: `100%` direct hit rate (`10,000/10,000`), `0` suspends, `0` fresh stack allocations, `0 B` OS footprint delta, `1,223 ns` clean CPU/op.
+- **Long loops + heartbeat (`beam-fairness.wings`, 8 actors × 4 `cpu` loops + 400 `pulse` heartbeats, 2 workers)**: `92.6%` direct hit rate (`400` heartbeats direct, `32` `cpu` runs on fibers), `3,424` preemption suspends/resumes, `8` fresh stacks (`24` cache hits; `2.13 MiB` virtual peak vs. `272 KiB` OS footprint delta), clean heartbeat p99 `3.54 µs`.
+- **High in-flight `.ask` fan-out (`ask-load.wings`, 2,000 concurrent asks)**: sampled peak `1,982` active requests used only `4` fresh stack slots (`4,006` cache hits, `99.9%`; `1.22 MiB` OS footprint delta), confirming pending requests do not pin coroutine stacks. Direct hit rate was `1.47%` because `on reply` handlers still run on fibers.
+- **Tight stack quota (`beam-fairness.wings`, 8 concurrent `cpu` loops with 600 KiB tenant headroom)**: capped at `2` fresh stack slots, recorded `2,568` `stack_quota_rejections`, completed `8/8` requests as slots were recycled (`6` cache hits), and refunded to `0 B` on exit.
 
 ## Metrics and pending requests
 

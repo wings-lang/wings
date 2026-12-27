@@ -144,6 +144,23 @@ class MeasureAppSoakTests(unittest.TestCase):
         self.assertEqual(summary["p99_ms_band"]["max"], 2.4)
         self.assertEqual(summary["error_rate_band"]["max"], 0.01)
 
+    def test_next_agent_session_slot_rotates_before_32_key_limit(self):
+        import threading
+
+        state = {"current_sid": 0, "current_cycle": 0, "next_sid": 1, "lock": threading.Lock()}
+        seen_keys = set()
+        sids = []
+        for _ in range(25):
+            sid, req_base = soak.next_agent_session_slot(state, max_cycles_per_session=10)
+            sids.append(sid)
+            for offset in (1, 2, 3):
+                key = (sid, req_base + offset)
+                self.assertNotIn(key, seen_keys)
+                seen_keys.add(key)
+        self.assertEqual(sids[:10], [1] * 10)
+        self.assertEqual(sids[10:20], [2] * 10)
+        self.assertEqual(sids[20:25], [3] * 5)
+
 
 if __name__ == "__main__":
     unittest.main()

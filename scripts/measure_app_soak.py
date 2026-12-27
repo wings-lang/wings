@@ -651,6 +651,27 @@ def _agent_wait_result(conn: HTTPConnection, sid: int, req_id: int, timeout_s: f
     return False, None
 
 
+def next_agent_session_slot(
+    session_state: dict,
+    max_cycles_per_session: int = 10,
+    max_sid: int = 65535,
+) -> tuple[int, int]:
+    """Allocate a `(sid, req_base)` pair staying strictly within Agent's 32-key
+    per-session deduplication limit (3 ops/cycle * 10 cycles = 30 keys <= 32)."""
+    with session_state["lock"]:
+        sid = session_state["current_sid"]
+        cycle = session_state["current_cycle"]
+        if sid == 0 or cycle >= max_cycles_per_session:
+            sid = session_state["next_sid"]
+            if sid > max_sid:
+                raise RuntimeError(f"exhausted agent session ID space (>{max_sid})")
+            session_state["next_sid"] = sid + 1
+            session_state["current_sid"] = sid
+            cycle = 0
+        session_state["current_cycle"] = cycle + 1
+        return sid, cycle * 10
+
+
 def run_agent_round(
     host: str,
     port: int,
@@ -660,6 +681,7 @@ def run_agent_round(
     rate_rps: float,
     session_pool: int,
     round_idx: int,
+    agent_state: dict | None = None,
 ) -> tuple[list[threading.Thread], dict, BoundedLatencyHistogram]:
     """Bounded session open -> create/read/delete -> close churn with business verification."""
     stats = {"sent": 0, "ok": 0, "business_ok": 0, "errors": 0}
@@ -667,12 +689,23 @@ def run_agent_round(
     lock = threading.Lock()
     # Each cycle performs 1 full session lifecycle (open, wait_ready, create, read, delete, close).
     per_worker_interval = (concurrency / rate_rps) if rate_rps > 0 else 0.0
-    sessions_per_worker = max(1, session_pool // max(1, concurrency))
+    _ = (session_pool, round_idx)
+    if agent_state is None:
+        agent_state = {"next_sid": 1, "lock": threading.Lock()}
+
+    def alloc_sid() -> int:
+        with agent_state["lock"]:
+            sid = agent_state["next_sid"]
+            if sid > 65535:
+                raise RuntimeError("exhausted agent session ID space (>65535)")
+            agent_state["next_sid"] = sid + 1
+            return sid
 
     def worker(worker_idx: int) -> None:
         conn = None
         next_t = time.monotonic()
-        seq = 0
+        local_slot = {"current_sid": 0, "current_cycle": 0, "next_sid": 0, "lock": threading.Lock()}
+        _ = worker_idx
         try:
             while not stop_event.is_set():
                 if per_worker_interval > 0:
@@ -681,9 +714,12 @@ def run_agent_round(
                         stop_event.wait(min(next_t - now, 0.05))
                         continue
                     next_t += per_worker_interval
-                seq += 1
-                sid = worker_idx * sessions_per_worker + (seq % sessions_per_worker) + 1
-                req_base = (round_idx * 10000 + seq * 10)
+                if local_slot["current_sid"] == 0 or local_slot["current_cycle"] >= 10:
+                    local_slot["current_sid"] = alloc_sid()
+                    local_slot["current_cycle"] = 0
+                sid = local_slot["current_sid"]
+                req_base = local_slot["current_cycle"] * 10
+                local_slot["current_cycle"] += 1
                 ok = False
                 t0 = time.monotonic()
                 try:
@@ -801,6 +837,7 @@ def run_soak(
     load_rounds = []
     rounds = cfg["rounds"]
     per_round_s = max(cfg["duration_s"] / rounds, 0.2)
+    agent_state = {"next_sid": 1, "lock": threading.Lock()}
 
     for round_idx in range(rounds):
         round_start = time.monotonic()
@@ -815,7 +852,15 @@ def run_soak(
             )
         elif workload == "agent":
             workers, stats, hist = run_agent_round(
-                host, port, agent_service_url, stop_load, concurrency, rate_rps, room_count, round_idx
+                host,
+                port,
+                agent_service_url,
+                stop_load,
+                concurrency,
+                rate_rps,
+                room_count,
+                round_idx,
+                agent_state=agent_state,
             )
         elif workload == "probe" and probe_path:
             workers, stats, hist = run_probe_round(

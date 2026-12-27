@@ -1,5 +1,17 @@
 use super::*;
 
+#[inline]
+fn record_rejection() {
+    #[cfg(feature = "transfer-probe")]
+    super::probe::record_quota_rejection();
+}
+
+#[inline]
+fn rejected<E: Into<String>>(err: E) -> String {
+    record_rejection();
+    err.into()
+}
+
 pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -198,7 +210,7 @@ impl StackPool {
     ) -> Result<(FiberStack, Reservation), String> {
         let mut state = self.demand_state()?;
         if state.active == self.inner.capacity {
-            return Err(crate::RuntimeError::StackPoolExhausted.into());
+            return Err(rejected(crate::RuntimeError::StackPoolExhausted));
         }
         let CachedStack {
             mapping,
@@ -207,16 +219,18 @@ impl StackPool {
         } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
-                return Err(err.into());
+                return Err(rejected(err));
             }
             #[cfg(feature = "transfer-probe")]
             super::probe::record_cache_hit();
             cached
         } else {
-            let charge = process.reserve(Resources {
-                bytes: self.inner.slot_bytes as u64,
-                ..Resources::default()
-            })?;
+            let charge = process
+                .reserve(Resources {
+                    bytes: self.inner.slot_bytes as u64,
+                    ..Resources::default()
+                })
+                .map_err(rejected)?;
             let mapping = DefaultStack::new(EXECUTION_STACK_BYTES)
                 .map_err(|error| format!("allocate on-demand stack: {error}"))?;
             if mapping.base().get() - mapping.limit().get() != self.inner.slot_bytes {
@@ -252,9 +266,9 @@ impl StackPool {
     ) -> Result<(), String> {
         let mut state = self.demand_state()?;
         if state.active == self.inner.capacity {
-            return Err(crate::RuntimeError::StackPoolExhausted.into());
+            return Err(rejected(crate::RuntimeError::StackPoolExhausted));
         }
-        charge.transfer(process)?;
+        charge.transfer(process).map_err(rejected)?;
         state.parked = state.parked.saturating_sub(1);
         state.active += 1;
         #[cfg(feature = "transfer-probe")]
@@ -318,6 +332,7 @@ impl StackPool {
     ) -> Result<DirectStackLease, String> {
         let mut state = self.demand_state()?;
         if state.active == self.inner.capacity {
+            record_rejection();
             let _check = process.reserve_bytes(overhead)?;
             return Err(crate::RuntimeError::StackPoolExhausted.into());
         }
@@ -326,7 +341,7 @@ impl StackPool {
             charge.amount().bytes == required && process.is_child_of(charge.account())
         }) {
             if let Err(exhaustion) = process.try_add_bytes_local(required) {
-                return Err(crate::RuntimeError::ResourceExhausted(exhaustion).into());
+                return Err(rejected(crate::RuntimeError::ResourceExhausted(exhaustion)));
             }
             if let Some(tenant_charge) = state.direct_parked.take() {
                 state.active += 1;
@@ -346,7 +361,7 @@ impl StackPool {
         {
             if let Err(err) = charge.transfer(process) {
                 state.direct_parked = Some(charge);
-                return Err(err.into());
+                return Err(rejected(err));
             }
             state.active += 1;
             return Ok(DirectStackLease::Cold(charge));
@@ -356,12 +371,12 @@ impl StackPool {
                 Ok(control) => control,
                 Err(err) => {
                     state.cached.push(cached);
-                    return Err(err.into());
+                    return Err(rejected(err));
                 }
             };
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
-                return Err(err.into());
+                return Err(rejected(err));
             }
             state.active += 1;
             Ok(DirectStackLease::Cached {
@@ -369,7 +384,7 @@ impl StackPool {
                 _control: control,
             })
         } else {
-            let charge = process.reserve_bytes(required)?;
+            let charge = process.reserve_bytes(required).map_err(rejected)?;
             state.active += 1;
             Ok(DirectStackLease::Cold(charge))
         }
@@ -480,7 +495,7 @@ impl StackPool {
             .ok_or("on-demand stack pool must be bound to a process")?;
         let mut state = self.demand_state()?;
         if state.active == self.inner.capacity {
-            return Err(crate::RuntimeError::StackPoolExhausted.into());
+            return Err(rejected(crate::RuntimeError::StackPoolExhausted));
         }
         let CachedStack {
             mapping,
@@ -489,16 +504,18 @@ impl StackPool {
         } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
-                return Err(err.into());
+                return Err(rejected(err));
             }
             #[cfg(feature = "transfer-probe")]
             super::probe::record_cache_hit();
             cached
         } else {
-            let charge = process.reserve(Resources {
-                bytes: self.inner.slot_bytes as u64,
-                ..Resources::default()
-            })?;
+            let charge = process
+                .reserve(Resources {
+                    bytes: self.inner.slot_bytes as u64,
+                    ..Resources::default()
+                })
+                .map_err(rejected)?;
             let mapping = allocate()?;
             if mapping.base().get() - mapping.limit().get() != self.inner.slot_bytes {
                 return Err("unexpected on-demand stack mapping size".into());

@@ -254,6 +254,8 @@ impl LocalWorker {
                     return None;
                 };
                 let sampled = sampler.sample().then(Instant::now);
+                #[cfg(feature = "transfer-probe")]
+                crate::stack_pool::probe::record_direct_run();
                 let initial_budget = max_steps.min(slice_steps);
                 let mut io = wings_abi::DirectScalarIo {
                     output: wings_abi::ScalarOutput::default(),
