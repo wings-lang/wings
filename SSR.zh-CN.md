@@ -12,7 +12,7 @@ Wings 的服务端渲染（SSR）按页面选择交互方式。先用 Wings 函�
 | --- | --- | --- |
 | 外部框架渲染 HTML | 通过 [`--http` JSON-RPC](docs/zh/applications/serve.md) 调用已放行的 Actor 处理器 | 由外部应用负责页面和浏览器会话 |
 | Wings 直接返回 HTML | 显式授予 [`--host-io io.tcp.listen`](docs/zh/applications/hostcall.md)，通过 `wings-web`（`@web/http`、`@web/html`、`@web/session`）提供有界 HTTP 解析、表单/Cookie、HTML 转义与页面渲染 | 前置代理负责 TLS 与静态资源缓存 |
-| 持续推送 | `@web/sse` 合并快照，`@web/ws` 处理握手和帧，`@live` 按版本批量更新组件、列表项、文本和属性 | TODO：评估编译期自动推导模板依赖；当前由组件显式声明 |
+| 持续推送 | `@web/sse` 合并快照，`@web/ws` 处理握手、分片帧与保活 Ping，`@live` 按版本批量更新组件、列表项、Streams、文本和表单属性，并支持事件 ACK/Loading、URL 与导航指令、Hooks 与 `w-ignore` | TODO：评估编译期自动推导模板依赖；当前由组件显式声明（可开启运行期 `verify_dependencies` 校验） |
 
 已有 React 前端的应用可以继续使用分离架构（A）。原生 SSR 路线不要求在 Wings Runtime 中嵌入 JavaScript 引擎或启动 React 渲染子进程（D）。现有 `wings-http` 用于出站请求，`io.tcp` 不授予监听权限。
 
@@ -49,9 +49,9 @@ HTTP 层要处理跨读块的请求，限制请求头、正文大小和读取时
 | 视图 Actor | 单个页面的筛选、分页、渲染版本 | 取消订阅并回收；重连时从业务快照重建 |
 | 连接所属 Actor | 连接句柄、协议解析、有界写队列 | 释放连接并通知视图；一个 Actor 可按分片管理多条连接 |
 
-打开 `/rooms/1?mode=live` 时，客户端连接 `/rooms/1/live`。`w-click`、`w-submit`、`w-change` 将操作转换为 `{event, params}`。视图 Actor 按允许列表校验事件，房间 Actor 处理业务变更。连接句柄留在所属 Actor。每个视图通过有界 `Outbox` 交付补丁，队列满时关闭连接，避免跳过中间版本。
+打开 `/rooms/1?mode=live` 时，客户端连接 `/rooms/1/live`。`w-click`、`w-submit`、`w-change`、`w-input`、`w-keydown`（`w-key`）、`w-focus`、`w-blur`（支持 `w-debounce`/`w-throttle` 与 `w-disable-with` 加载态）将操作转换为 `{event, params, ref}`。视图 Actor 按允许列表校验事件，通过 `event.ack_ref` 回传确认，并将业务变更交给房间 Actor。连接句柄留在所属 Actor，负责分片帧重组、心跳保活与有界 `Outbox` 交付；队列满或快照超限时关闭连接，避免跳过中间版本。
 
-布局只在首次挂载、布局变化或重新同步时完整渲染。`region` 用显式输入跳过未变化的区域，`render` 比较文本、属性、组件和带稳定 ID 的列表项。以下是精简的批次示例：
+布局只在首次挂载、布局变化或重新同步时完整渲染。`region` 用显式输入跳过未变化的区域（可开启 `verify_dependencies` 快速发现漏报依赖），`region_with_fallback` 与单源 `section` / `render_sections` 支持局部结构替换而非整页重置。`render_with` 比较文本、表单属性、组件和带稳定 ID 的列表项，并支持无服务端缓存的 `stream_*` 操作以及 `push_patch`、`replace_patch`、`redirect`、`push_event` 指令。以下是精简的批次示例：
 
 ```json
 {"version":12,"ops":[{"op":"text","target":"member-count","value":"Members (2/4)"},{"op":"attr","target":"room-members","name":"data-total","value":"2"}]}
