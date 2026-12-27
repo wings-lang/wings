@@ -624,6 +624,7 @@ def main():
             check=True,
             capture_output=True,
         )
+        heap_records = max(256, min(1024, (args.conns_per_shard + (args.slow_clients + args.shards - 1) // args.shards) * 2 + 64))
         admin_port = pick_free_port()
         proc = subprocess.Popen(
             [
@@ -631,6 +632,7 @@ def main():
                 "serve",
                 "--trusted", str(artifact),
                 "--actors", str(max(256, args.shards + 32)),
+                "--heap-records", str(heap_records),
                 "--messages", "4096",
                 "--requests", "4096",
                 "--inbound-max-sockets", str(inbound_limit),
