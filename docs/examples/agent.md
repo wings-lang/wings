@@ -17,7 +17,7 @@ mkdir -p target
 wings build-app examples/agent --frozen -o target/agent
 mkdir -p target/agent-journal
 wings-runtime serve --trusted target/agent --workers 2 \
-  --host-io io.tcp,clock.now_ms --store-dir target/agent-store --http 127.0.0.1:8080 \
+  --host-io io.tcp,clock.now_ms --tcp-allow 127.0.0.1:9000 --store-dir target/agent-store --http 127.0.0.1:8080 \
   --http-route sessions:Session:create,read,update,delete,cancel_inflight,status,order,recovery,result,close
 ```
 

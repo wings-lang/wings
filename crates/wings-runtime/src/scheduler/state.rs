@@ -3,9 +3,9 @@ use super::*;
 use crate::RequestOutcome;
 
 impl State {
-    pub(super) fn open(&self) -> Result<(), String> {
+    pub(super) fn open(&self) -> Result<(), crate::RuntimeError> {
         if self.closed {
-            Err(crate::RuntimeError::SchedulerClosed.into())
+            Err(crate::RuntimeError::SchedulerClosed)
         } else {
             Ok(())
         }
@@ -19,11 +19,7 @@ impl State {
         }
     }
 
-    pub(super) fn actor(&self, identity: u64, pid: SchedulerPid) -> Result<&Actor, String> {
-        self.actor_checked(identity, pid).map_err(String::from)
-    }
-
-    pub(super) fn actor_checked(
+    pub(super) fn actor(
         &self,
         identity: u64,
         pid: SchedulerPid,
@@ -39,14 +35,6 @@ impl State {
     }
 
     pub(super) fn actor_mut(
-        &mut self,
-        identity: u64,
-        pid: SchedulerPid,
-    ) -> Result<&mut Actor, String> {
-        self.actor_mut_checked(identity, pid).map_err(String::from)
-    }
-
-    pub(super) fn actor_mut_checked(
         &mut self,
         identity: u64,
         pid: SchedulerPid,

@@ -3,20 +3,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 fn sessions() -> Arc<Sessions> {
-    sessions_with_policy(None)
+    sessions_with_policy(OutboundTcpPolicy::allow_all())
 }
 
-fn sessions_with_policy(policy: Option<OutboundTcpPolicy>) -> Arc<Sessions> {
-    Arc::new(Sessions(
-        Mutex::default(),
-        Arc::new(Network {
-            tls: OnceLock::new(),
-            runtime: Mutex::new(None),
-            sockets: Arc::new(Semaphore::new(16)),
-            policy: RwLock::new(policy),
-            policy_denied: AtomicU64::new(0),
-        }),
-    ))
+fn sessions_with_policy(policy: OutboundTcpPolicy) -> Arc<Sessions> {
+    let net = Arc::new(Network {
+        tls: OnceLock::new(),
+        runtime: Mutex::new(None),
+        sockets: Arc::new(Semaphore::new(16)),
+        policy: OnceLock::new(),
+        policy_denied: AtomicU64::new(0),
+    });
+    let _ = net.policy.set(policy.clone());
+    Arc::new(Sessions {
+        slots: Mutex::default(),
+        network: net,
+        policy,
+    })
 }
 
 #[tokio::test]
@@ -43,7 +46,7 @@ async fn tls_checks_peer_before_writing_and_reuses_only_verified_connections() {
             let mut roots = RootCertStore::empty();
             roots.add(der.clone()).unwrap();
             sessions
-                .1
+                .network
                 .tls
                 .get_or_init(|| transport::connector(roots))
                 .as_ref()
@@ -282,9 +285,8 @@ async fn outbound_tcp_policy_blocks_denied_targets_and_counts_denials() {
     let port = listener.local_addr().unwrap().port();
 
     // 1. public-only blocks loopback even when dialed via 'localhost'.
-    let deny_sessions = sessions_with_policy(Some(
-        OutboundTcpPolicy::parse_spec("public-only,localhost").unwrap(),
-    ));
+    let deny_sessions =
+        sessions_with_policy(OutboundTcpPolicy::parse_spec("public-only,localhost").unwrap());
     let permits = Arc::new(Semaphore::new(2));
     let localhost_endpoint = format!("localhost:{port}");
     let msg = packet_for(&localhost_endpoint, 0);
@@ -296,13 +298,15 @@ async fn outbound_tcp_policy_blocks_denied_targets_and_counts_denials() {
             Err(HostcallError::Unauthorized(_))
         ));
     }
-    assert_eq!(deny_sessions.1.policy_denied.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        deny_sessions.network.policy_denied.load(Ordering::Relaxed),
+        1
+    );
     assert_eq!(permits.available_permits(), 2);
 
     // 2. CIDR + port allowlist permits matching IPv4 loopback and blocks other ports.
     let allow_spec = format!("127.0.0.0/8:{port}");
-    let allow_sessions =
-        sessions_with_policy(Some(OutboundTcpPolicy::parse_spec(&allow_spec).unwrap()));
+    let allow_sessions = sessions_with_policy(OutboundTcpPolicy::parse_spec(&allow_spec).unwrap());
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let b = stream.read_u8().await.unwrap();
@@ -315,7 +319,10 @@ async fn outbound_tcp_policy_blocks_denied_targets_and_counts_denials() {
         assert_eq!(ex.run().await.unwrap().as_slice(), &[1 ^ 0x55]);
     }
     server.await.unwrap();
-    assert_eq!(allow_sessions.1.policy_denied.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        allow_sessions.network.policy_denied.load(Ordering::Relaxed),
+        0
+    );
 
     let wrong_port = if port == u16::MAX { port - 1 } else { port + 1 };
     let bad_msg = packet_for(&format!("127.0.0.1:{wrong_port}"), 2);
@@ -327,9 +334,107 @@ async fn outbound_tcp_policy_blocks_denied_targets_and_counts_denials() {
             Err(HostcallError::Unauthorized(_))
         ));
     }
-    assert_eq!(allow_sessions.1.policy_denied.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        allow_sessions.network.policy_denied.load(Ordering::Relaxed),
+        1
+    );
 
     drop((deny_sessions, allow_sessions));
     assert_eq!(permits.available_permits(), 2);
+    assert_eq!(runtime.used(), baseline);
+}
+
+#[tokio::test]
+async fn controlled_resolver_dials_only_validated_ipv4_ipv6_and_reuses_allowed() {
+    let (runtime, actor) = accounts();
+    let baseline = runtime.used();
+
+    // Bind a denied listener and an allowed listener on IPv4 loopback.
+    let denied_v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let allowed_v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let denied_addr = denied_v4.local_addr().unwrap();
+    let allowed_addr = allowed_v4.local_addr().unwrap();
+    let port = allowed_addr.port();
+
+    // Resolver returns [blocked_ip_on_same_port, allowed_v4_addr].
+    // Policy allows only 127.0.0.1:<port>, blocking 10.0.0.1:<port>.
+    let policy = OutboundTcpPolicy::parse_spec(&format!("127.0.0.1:{port}")).unwrap();
+    let tls = OnceLock::new();
+    let denied_counter = AtomicU64::new(0);
+
+    let accept_task = tokio::spawn(async move {
+        let (mut s, _) = allowed_v4.accept().await.unwrap();
+        let b = s.read_u8().await.unwrap();
+        s.write_u8(b + 1).await.unwrap();
+    });
+
+    let fake_blocked: std::net::SocketAddr = format!("10.0.0.1:{port}").parse().unwrap();
+    let mut transport = transport::Transport::open_with_resolver(
+        &format!("multi.test:{port}"),
+        false,
+        &tls,
+        &policy,
+        &denied_counter,
+        move |_| async move { Ok(vec![fake_blocked, allowed_addr]) },
+    )
+    .await
+    .unwrap();
+    transport.send(&[7]).await.unwrap();
+    let mut buf = [0u8; 4];
+    let n = transport.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], &[8]);
+    drop(transport);
+    accept_task.await.unwrap();
+    assert_eq!(denied_counter.load(Ordering::Relaxed), 0);
+
+    // When ALL resolved addresses are blocked, Transport never dials and increments counter.
+    let err = transport::Transport::open_with_resolver(
+        &format!("blocked.test:{port}"),
+        false,
+        &tls,
+        &policy,
+        &denied_counter,
+        move |_| async move { Ok(vec![fake_blocked, denied_addr]) },
+    )
+    .await;
+    assert!(matches!(err, Err(HostcallError::Unauthorized(_))));
+    assert_eq!(denied_counter.load(Ordering::Relaxed), 1);
+    // Verify denied_v4 never received a connection.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), denied_v4.accept())
+            .await
+            .is_err()
+    );
+
+    // IPv6 loopback test when IPv6 loopback is available on host.
+    if let Ok(listener_v6) = TcpListener::bind("[::1]:0").await {
+        let v6_addr = listener_v6.local_addr().unwrap();
+        let v6_port = v6_addr.port();
+        let v6_policy = OutboundTcpPolicy::parse_spec(&format!("[::1/128]:{v6_port}")).unwrap();
+        let v6_sessions = sessions_with_policy(v6_policy);
+        let permits = Arc::new(Semaphore::new(2));
+        let server_v6 = tokio::spawn(async move {
+            let (mut s, _) = listener_v6.accept().await.unwrap();
+            for _ in 0..2 {
+                let b = s.read_u8().await.unwrap();
+                s.write_u8(b ^ 0xaa).await.unwrap();
+            }
+        });
+        // Exercise REUSE across two calls on IPv6.
+        let ep_v6 = format!("[::1]:{v6_port}");
+        let mut reuse_msg = vec![0, REUSE];
+        reuse_msg.extend_from_slice(&(ep_v6.len() as u64).to_be_bytes());
+        reuse_msg.extend_from_slice(ep_v6.as_bytes());
+        reuse_msg.push(0x11);
+        for _ in 0..2 {
+            let req = v6_sessions.request(&actor, &reuse_msg).unwrap();
+            let mut ex = job(req, &actor, &reuse_msg, &permits).unwrap();
+            assert_eq!(ex.run().await.unwrap().as_slice(), &[0x11 ^ 0xaa]);
+        }
+        server_v6.await.unwrap();
+        assert_eq!(v6_sessions.network.policy_denied.load(Ordering::Relaxed), 0);
+        drop(v6_sessions);
+        assert_eq!(permits.available_permits(), 2);
+    }
     assert_eq!(runtime.used(), baseline);
 }

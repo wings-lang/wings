@@ -214,7 +214,7 @@ fn execute(directory: &Path, workload: &Workload) -> Result<(i32, Value), String
                 ) {
                     Ok(request) => Some(request),
                     Err(_) if handle.snapshot(pids[request.actor - 1]).is_err() => None,
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             } else {
                 None

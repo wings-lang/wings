@@ -313,21 +313,7 @@ impl ReactorConn {
         scratch: &mut Vec<u8>,
     ) {
         scratch.clear();
-        let message = err.message();
-        if let RpcError::RoutePressure(stage, _) = err {
-            #[derive(serde::Serialize)]
-            struct RouteError<'msg> {
-                error: &'msg str,
-                stage: &'static str,
-            }
-            let response = RouteError {
-                error: &message,
-                stage,
-            };
-            let _ = serde_json::to_writer(&mut *scratch, &response);
-        } else {
-            let _ = serde_json::to_writer(&mut *scratch, &ErrorResponse { error: &message });
-        }
+        err.write_json(scratch);
         scratch.push(b'\n');
         match protocol.http {
             false => {

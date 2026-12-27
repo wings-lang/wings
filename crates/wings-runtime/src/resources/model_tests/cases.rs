@@ -122,7 +122,7 @@ fn calibration_runtime_request_exhaustion_rolls_back_all_three_levels() {
 
     // Requesting bytes + 1 message + 1 request must fail at Runtime and leave all 4 dims unchanged.
     let err = process
-        .reserve_checked(Resources {
+        .reserve(Resources {
             bytes: 256,
             messages: 1,
             requests: 1,
@@ -142,7 +142,7 @@ fn calibration_runtime_request_exhaustion_rolls_back_all_three_levels() {
 
     // Retrying without the request succeeds immediately, and releasing returns to `before`.
     let ok = process
-        .reserve_checked(Resources {
+        .reserve(Resources {
             bytes: 256,
             messages: 1,
             ..Resources::default()
@@ -177,7 +177,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
 
     // Fill bytes to exact field max, verify messages stays 0 and +1 byte fails without touching messages.
     let b_full = runtime
-        .reserve_checked(Resources {
+        .reserve(Resources {
             bytes: BYTES_FIELD_MAX,
             ..Resources::default()
         })
@@ -186,7 +186,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
     assert_eq!(runtime.used().messages, 0);
     assert!(matches!(
         runtime
-            .reserve_checked(Resources {
+            .reserve(Resources {
                 bytes: 1,
                 ..Resources::default()
             })
@@ -199,7 +199,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
 
     // Fill messages to exact field max alongside full bytes; verify +1 message fails and bytes stays exact.
     let m_full = runtime
-        .reserve_checked(Resources {
+        .reserve(Resources {
             messages: MESSAGES_FIELD_MAX,
             ..Resources::default()
         })
@@ -208,7 +208,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
     assert_eq!(runtime.used().messages, MESSAGES_FIELD_MAX);
     assert!(matches!(
         runtime
-            .reserve_checked(Resources {
+            .reserve(Resources {
                 messages: 1,
                 ..Resources::default()
             })
@@ -223,13 +223,13 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
 
     // Same isolation check for processes + requests in word[1].
     let p_full = runtime
-        .reserve_checked(Resources {
+        .reserve(Resources {
             processes: COUNT_FIELD_MAX,
             ..Resources::default()
         })
         .unwrap();
     let r_full = runtime
-        .reserve_checked(Resources {
+        .reserve(Resources {
             requests: COUNT_FIELD_MAX,
             ..Resources::default()
         })
@@ -238,7 +238,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
     assert_eq!(runtime.used().requests, COUNT_FIELD_MAX);
     assert!(matches!(
         runtime
-            .reserve_checked(Resources {
+            .reserve(Resources {
                 processes: 1,
                 ..Resources::default()
             })
@@ -249,7 +249,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
     ));
     assert!(matches!(
         runtime
-            .reserve_checked(Resources {
+            .reserve(Resources {
                 requests: 1,
                 ..Resources::default()
             })
@@ -283,7 +283,7 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
         },
     ] {
         assert!(matches!(
-            runtime.reserve_checked(bad).err(),
+            runtime.reserve(bad).err(),
             Some(crate::RuntimeError::ResourceExhausted(detail))
                 if detail.level == ResourceLevel::Runtime
         ));

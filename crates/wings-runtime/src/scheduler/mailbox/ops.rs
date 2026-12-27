@@ -166,7 +166,7 @@ impl SharedMailbox {
         handler: &HandlerId,
         arguments: &[i64],
         max_steps: u64,
-    ) -> Result<Option<bool>, String> {
+    ) -> Result<Option<bool>, crate::RuntimeError> {
         let account = &self.inner.account;
         let result = if arguments.len() <= crate::message_values::INLINE_MESSAGE_ARGUMENTS {
             let bytes = size_of::<Envelope>() as u64;
@@ -193,8 +193,7 @@ impl SharedMailbox {
                 Err(crate::RuntimeError::ResourceExhausted(account.exhaustion(
                     crate::ResourceDimension::Bytes,
                     SharedMailboxInner::CHUNK_BYTES,
-                ))
-                .into())
+                )))
             }
         }
     }
@@ -261,26 +260,7 @@ impl SharedMailbox {
         Ok((count, self.mark_published(pos)))
     }
 
-    pub(in crate::scheduler) fn push(&self, message: Envelope) -> Result<(), String> {
-        match self.push_admitted(message) {
-            None => Ok(()),
-            Some(rejected) => {
-                rejected.discard(&self.inner.account, &self.inner.shared.replies);
-                Err(
-                    crate::RuntimeError::ResourceExhausted(self.inner.account.exhaustion(
-                        crate::ResourceDimension::Bytes,
-                        SharedMailboxInner::CHUNK_BYTES,
-                    ))
-                    .into(),
-                )
-            }
-        }
-    }
-
-    pub(in crate::scheduler) fn push_checked(
-        &self,
-        message: Envelope,
-    ) -> Result<(), crate::RuntimeError> {
+    pub(in crate::scheduler) fn push(&self, message: Envelope) -> Result<(), crate::RuntimeError> {
         match self.push_admitted(message) {
             None => Ok(()),
             Some(rejected) => {

@@ -179,7 +179,7 @@ impl StackPool {
         } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
-                return Err(err);
+                return Err(err.into());
             }
             #[cfg(feature = "transfer-probe")]
             super::probe::record_cache_hit();
@@ -315,7 +315,7 @@ impl StackPool {
         {
             if let Err(err) = charge.transfer(process) {
                 state.direct_parked = Some(charge);
-                return Err(err);
+                return Err(err.into());
             }
             state.active += 1;
             return Ok(DirectStackLease::Cold(charge));
@@ -325,12 +325,12 @@ impl StackPool {
                 Ok(control) => control,
                 Err(err) => {
                     state.cached.push(cached);
-                    return Err(err);
+                    return Err(err.into());
                 }
             };
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
-                return Err(err);
+                return Err(err.into());
             }
             state.active += 1;
             Ok(DirectStackLease::Cached {
@@ -456,7 +456,7 @@ impl StackPool {
         } = if let Some(mut cached) = state.cached.pop() {
             if let Err(err) = cached.charge.transfer(process) {
                 state.cached.push(cached);
-                return Err(err);
+                return Err(err.into());
             }
             #[cfg(feature = "transfer-probe")]
             super::probe::record_cache_hit();

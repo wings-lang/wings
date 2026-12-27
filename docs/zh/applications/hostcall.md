@@ -100,7 +100,7 @@ actor Calculator {
 
 ## 出站 TCP：`io.tcp`
 
-`--host-io io.tcp` 允许声明该能力的 Actor 主动连接 TCP 地址，不会开启监听端口。默认不限制目标地址或协议，只对可信应用授权。如需收紧出站目标，可附加 `--tcp-allow <rule,...>`（例如 `--tcp-allow public-only,api.example.com:443,*.internal.test:8080,10.0.0.0/8:9000` 或 `[::1/128]:9001`）。启用策略后，运行时会先做 DNS 解析，逐一校验解析出的 IP 是否满足域名/CIDR/端口规则（启用 `public-only` 时拒绝私网、回环、链路本地及 IPv4 映射私网地址），仅向通过校验的地址建连，并在拦截时递增 `outbound_tcp_denied` 指标。Rust 宿主使用 `handle.grant_default_capability("io.tcp")` 与 `handle.set_outbound_tcp_policy(...)`。每个调度器按需启动一个网络事件循环，连接、读写不占用阻塞驱动池，域名解析使用受限的阻塞线程。
+`--host-io io.tcp` 允许声明该能力的 Actor 主动连接 TCP 地址，不会开启监听端口。授予 `io.tcp` 时必须显式通过 `--tcp-allow <rule,...>` 指定目的地策略（例如 `--tcp-allow public-only,api.example.com:443,*.internal.test:8080,10.0.0.0/8:9000` 或 `[::1/128]:9001`）；即使需要不限目标也必须显式传入 `--tcp-allow '*'`，缺策略会在启动时直接失败。每次建立新连接前，运行时都会先做 DNS 解析，逐一校验解析出的 IP 是否满足域名/CIDR/端口规则（启用 `public-only` 时拒绝私网、回环、链路本地及 IPv4 映射私网地址），仅向通过校验的地址建连，并在拦截时递增 `outbound_tcp_denied` 指标。Rust 宿主使用 `handle.grant_default_capability("io.tcp")` 与 `handle.set_outbound_tcp_policy(...)`（设置后固定至进程退出），也可通过 `ActorSpawnPolicy::outbound_tcp_policy` 为单个模块收窄目的地（派生与监督重启时始终与部署上限取交集，不得扩大权限）。每个调度器按需启动一个网络事件循环，连接、读写不占用阻塞驱动池，域名解析使用受限的阻塞线程。
 
 `hostcall_async` 的载荷以两个字节开头：Actor 私有通道号（0 到 15）和操作码。操作 1（新建）和 2（允许复用）后接八字节大端地址长度、UTF-8 的 `host:port` 和待发送字节。写完后返回最多 16 KiB 数据。操作 0 继续读取，空结果表示 EOF；操作 3 关闭通道。每条通道同时只能有一次操作，取消、超时、Actor 退出或空闲 30 秒会释放连接。每个调度器默认最多 1024 条出站连接。取消不能撤回已发送的数据。
 

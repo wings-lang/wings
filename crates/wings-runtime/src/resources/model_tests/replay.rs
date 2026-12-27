@@ -35,7 +35,7 @@ pub(super) fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) -> Result<(), s
         match *op {
             Op::Reserve { acct, amount } => {
                 let exp = model.reserve(acct, amount);
-                let act = accounts[acct].reserve_checked(amount);
+                let act = accounts[acct].reserve(amount);
                 match (exp, act) {
                     (Ok(id), Ok(res)) => {
                         if res.amount() != amount {
@@ -191,7 +191,7 @@ pub(super) fn replay_sequence(ops: &[Op], mode: Mode, seed: u64) -> Result<(), s
                     let before_owner = reservations[idx].owner;
                     let before_amount = reservations[idx].res.amount();
                     let exp = model.transfer(id, target);
-                    let act = reservations[idx].res.transfer_checked(&accounts[target]);
+                    let act = reservations[idx].res.transfer(&accounts[target]);
                     match (exp, act) {
                         (Ok(()), Ok(())) => {
                             reservations[idx].owner = target;

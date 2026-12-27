@@ -804,17 +804,25 @@ fn connection_header_parses_comma_separated_tokens() {
 #[test]
 fn dispatch_backpressure_errors_map_to_503_not_400() {
     for error in [
-        wings_runtime::RuntimeError::RequestTableFull.as_str(),
-        "resource_exhausted at Process account",
+        wings_runtime::RuntimeError::RequestTableFull,
+        wings_runtime::RuntimeError::ResourceExhausted(wings_runtime::ResourceExhaustion::new(
+            wings_runtime::ResourceLevel::Process,
+            wings_runtime::ResourceDimension::Messages,
+            1,
+            1,
+            Some(1),
+        )),
     ] {
-        let rpc = RpcError::from_dispatch_error(error.into());
+        let rpc = RpcError::from_dispatch_error(error);
         assert!(
             matches!(rpc, RpcError::Backpressure(_)),
             "{error} must be classified as backpressure"
         );
         assert_eq!(rpc.http_status().0, 503);
+        assert_eq!(rpc.code(), error.code());
+        assert_eq!(rpc.message(), error.code());
     }
-    let bad = RpcError::from_dispatch_error("invalid handler".into());
+    let bad = RpcError::from_dispatch_error(wings_runtime::RuntimeError::InvalidHandler);
     assert!(matches!(bad, RpcError::BadRequest(_)));
     assert_eq!(bad.http_status().0, 400);
     for error in [
@@ -822,10 +830,55 @@ fn dispatch_backpressure_errors_map_to_503_not_400() {
         wings_runtime::RuntimeError::SchedulerDraining,
         wings_runtime::RuntimeError::SchedulerClosed,
     ] {
-        let rpc = RpcError::from_dispatch_error(error.into());
+        let rpc = RpcError::from_dispatch_error(error);
         assert_eq!(rpc.message(), "actor_unavailable");
         assert_eq!(rpc.http_status().0, 503);
     }
+}
+
+#[test]
+fn rpc_error_json_preserves_route_stage_and_hides_internal_quota_usage() {
+    let detail = wings_runtime::ResourceExhaustion::new(
+        wings_runtime::ResourceLevel::Process,
+        wings_runtime::ResourceDimension::Bytes,
+        4096,
+        8192,
+        Some(7777),
+    );
+    let err = wings_runtime::RuntimeError::ResourceExhausted(detail);
+    let rpc = RpcError::from_dispatch_error(err).at_route("router");
+    assert_eq!(rpc.http_status().0, 503);
+    assert_eq!(rpc.code(), "resource_exhausted");
+    assert_eq!(rpc.stage(), Some("router"));
+    assert!(rpc.hint().is_some_and(|h| !h.contains("--max-bytes")));
+    let mut body = Vec::new();
+    rpc.write_json(&mut body);
+    let rendered = String::from_utf8(body).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(parsed["error"], "resource_exhausted");
+    assert_eq!(parsed["code"], "resource_exhausted");
+    assert_eq!(parsed["stage"], "router");
+    assert!(!rendered.contains("7777"));
+    assert!(!rendered.contains("8192"));
+    assert!(!rendered.contains("4096"));
+    assert!(!rendered.contains("Process"));
+
+    // Tenant-level backpressure does not get rewritten to RoutePressure.
+    let tenant_err =
+        wings_runtime::RuntimeError::ResourceExhausted(wings_runtime::ResourceExhaustion::new(
+            wings_runtime::ResourceLevel::Tenant,
+            wings_runtime::ResourceDimension::Messages,
+            1,
+            100,
+            Some(100),
+        ));
+    let tenant_rpc = RpcError::from_dispatch_error(tenant_err).at_route("router");
+    assert_eq!(tenant_rpc.stage(), None);
+    let mut tenant_body = Vec::new();
+    tenant_rpc.write_json(&mut tenant_body);
+    let tenant_rendered = String::from_utf8(tenant_body).unwrap();
+    assert!(!tenant_rendered.contains("Tenant"));
+    assert!(!tenant_rendered.contains("100"));
 }
 
 #[test]

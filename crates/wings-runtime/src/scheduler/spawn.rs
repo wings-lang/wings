@@ -1,5 +1,21 @@
 use super::*;
 
+fn missing_capability_error(process: &str, name: &str, asynchronous: bool) -> String {
+    let option = match name {
+        crate::STORE_CAPABILITY => "--store-dir <directory>".to_owned(),
+        crate::TCP_IO_CAPABILITY => "--host-io io.tcp --tcp-allow <rule,...>".to_owned(),
+        crate::TCP_LISTEN_CAPABILITY
+        | "clock.now_ms"
+        | "clock.monotonic_ms"
+        | crate::LOG_CAPABILITY => format!("--host-io {name}"),
+        _ if name.starts_with("native.") => format!("--native {}[=<config>]", &name[7..]),
+        _ if name.starts_with("port.") => format!("--port {}=<absolute-executable>", &name[5..]),
+        _ => "register and grant a matching host driver".into(),
+    };
+    let mode = if asynchronous { "async" } else { "sync" };
+    format!("{process} requires {mode} capability {name}: {option}")
+}
+
 impl ActorSpawnPolicy {
     pub fn bounded_child_limits(parent: Resources) -> Resources {
         Resources {
@@ -25,34 +41,28 @@ impl Shared {
             .default_capability_grant
             .read()
             .map_err(|_| "capability policy unavailable")?;
+        let actor_policy = self.actor_policy(module);
+        let tcp_narrow = actor_policy
+            .as_ref()
+            .and_then(|p| p.outbound_tcp_policy.as_ref());
         for (name, asynchronous) in &manifest.capabilities {
+            if !policy.allows(name) {
+                return Err(missing_capability_error(
+                    manifest.process.as_str(),
+                    name,
+                    *asynchronous,
+                ));
+            }
             let registered = if *asynchronous {
-                self.async_driver.bind(name, &mut grant)
+                self.async_driver.bind(name, &mut grant, tcp_narrow)?
             } else {
                 self.host_capabilities.contains(name)
             };
-            if !registered || !policy.allows(name) {
-                let option = match name.as_str() {
-                    crate::STORE_CAPABILITY => "--store-dir <directory>".to_owned(),
-                    crate::TCP_IO_CAPABILITY
-                    | crate::TCP_LISTEN_CAPABILITY
-                    | "clock.now_ms"
-                    | "clock.monotonic_ms"
-                    | crate::LOG_CAPABILITY => {
-                        format!("--host-io {name}")
-                    }
-                    _ if name.starts_with("native.") => {
-                        format!("--native {}[=<config>]", &name[7..])
-                    }
-                    _ if name.starts_with("port.") => {
-                        format!("--port {}=<absolute-executable>", &name[5..])
-                    }
-                    _ => "register and grant a matching host driver".into(),
-                };
-                let mode = if *asynchronous { "async" } else { "sync" };
-                return Err(format!(
-                    "{} requires {mode} capability {name}: {option}",
-                    manifest.process
+            if !registered {
+                return Err(missing_capability_error(
+                    manifest.process.as_str(),
+                    name,
+                    *asynchronous,
                 ));
             }
             grant = grant.allow(name);
@@ -67,7 +77,7 @@ impl Shared {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .find(|(module, _)| Arc::ptr_eq(&module.inner, &target.inner))
-            .map(|(_, policy)| *policy)
+            .map(|(_, policy)| policy.clone())
     }
 
     /// Language-level `spawn`: derives the child's configuration from an
@@ -124,16 +134,19 @@ impl Shared {
                 .iter()
                 .any(|(_, ty)| ty.is_reference());
         let heap_records = needs_heap.then(|| {
-            policy.and_then(|p| p.heap_records).unwrap_or_else(|| {
-                parent
-                    .inner
-                    .heap_records
-                    .map_or(CHILD_HEAP_RECORDS, |records| {
-                        usize::from(records.get()).min(CHILD_HEAP_RECORDS)
-                    })
-            })
+            policy
+                .as_ref()
+                .and_then(|p| p.heap_records)
+                .unwrap_or_else(|| {
+                    parent
+                        .inner
+                        .heap_records
+                        .map_or(CHILD_HEAP_RECORDS, |records| {
+                            usize::from(records.get()).min(CHILD_HEAP_RECORDS)
+                        })
+                })
         });
-        let limits = if let Some(custom) = policy.and_then(|p| p.limits) {
+        let limits = if let Some(custom) = policy.as_ref().and_then(|p| p.limits) {
             Resources {
                 processes: 1,
                 ..custom
@@ -346,7 +359,7 @@ impl Shared {
         let fast_slot = self.fast_slots.ensure(index);
         let mut state = self.lock();
         let segment = if state.closed {
-            Err(crate::RuntimeError::SchedulerClosed.into())
+            Err(crate::RuntimeError::SchedulerClosed)
         } else {
             fast_slot.and_then(|fast| state.slots.ensure(index).map(|_| fast))
         };
@@ -358,7 +371,7 @@ impl Shared {
                 self.slot_pool.release_uninstalled(index, generation);
                 drop(actor);
                 drop(meta);
-                return Err(error);
+                return Err(error.into());
             }
         };
         {

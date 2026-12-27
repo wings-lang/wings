@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use wings_abi::{MAX_RECORD_REPLY_NODES, ValueType};
 use wings_runtime::{
     MessageValue, RequestOutcome, ResourceAccount, Resources, ScalarModule, SchedulerHandle,
@@ -34,12 +33,14 @@ mod reactor;
 mod reactor_frames;
 mod reactor_pool;
 mod rpc;
+mod rpc_error;
 mod slab;
 use cli::args::ConnectionLimits;
 use http::write_http_response;
 use pool::{SHUTDOWN_REQUESTED, ShutdownSignalGuard};
 pub use rpc::RpcAllowlist;
-use rpc::{ErrorResponse, RouteError, RpcError, execute_rpc};
+use rpc::execute_rpc;
+use rpc_error::{ErrorResponse, RouteError, RpcError};
 
 const MAX_LINE_BYTES: usize = 64 << 10;
 const MAX_HTTP_HEADERS_BYTES: usize = 8 << 10;
@@ -135,8 +136,7 @@ fn serve_stdio_stream(
 
 fn write_stdio_error(out: &mut Vec<u8>, err: &RpcError) {
     out.clear();
-    let message = err.message();
-    let _ = serde_json::to_writer(&mut *out, &ErrorResponse { error: &message });
+    err.write_json(out);
     out.push(b'\n');
 }
 

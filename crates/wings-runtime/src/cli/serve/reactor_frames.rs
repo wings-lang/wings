@@ -6,7 +6,7 @@ impl PendingResponse {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish(
         &mut self,
-        outcome: Result<RequestOutcome, String>,
+        outcome: Result<RequestOutcome, wings_runtime::RuntimeError>,
         entry: Option<ShardEntry<'_>>,
         conn: &mut ReactorConn,
         adapter: &cli::Adapter,
@@ -14,7 +14,7 @@ impl PendingResponse {
         max_steps: u64,
         bufs: &mut ReactorBuffers,
     ) -> Result<bool, RpcError> {
-        let result = outcome.map_err(RpcError::Backpressure);
+        let result = outcome.map_err(RpcError::from_dispatch_error);
         bufs.out.clear();
         if let Some(route) = self.route.take() {
             if self.request.reply_type() == ValueType::Pid {

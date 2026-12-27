@@ -1,7 +1,7 @@
 use super::*;
 
 impl ReplyTable {
-    pub(super) fn claim_free_slot(&self) -> Result<Option<usize>, String> {
+    pub(super) fn claim_free_slot(&self) -> Result<Option<usize>, crate::RuntimeError> {
         let words = self.free.len();
         let start = if words > 1 {
             thread_reply_shard() % words

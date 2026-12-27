@@ -293,7 +293,7 @@ impl ReplyTable {
         deadline: Instant,
         account: &ResourceAccount,
         reply_type: ValueType,
-    ) -> Result<(IngressRequest, ReplyPublisher<'_>), String> {
+    ) -> Result<(IngressRequest, ReplyPublisher<'_>), crate::RuntimeError> {
         self.start_on(deadline, account, reply_type, 0, None, None)
     }
 
@@ -305,13 +305,13 @@ impl ReplyTable {
         shard: u8,
         charge: Option<Reservation>,
         target: Option<(&crate::HandlerId, u64)>,
-    ) -> Result<(IngressRequest, ReplyPublisher<'_>), String> {
+    ) -> Result<(IngressRequest, ReplyPublisher<'_>), crate::RuntimeError> {
         if !(self.account.same(account) || account.is_child_of(&self.account))
             || !reply_type.is_supported_reply()
         {
-            return Err(
-                "result table requires its owner or direct child and a supported reply".into(),
-            );
+            return Err(crate::RuntimeError::InvalidArguments(
+                "result table requires its owner or direct child and a supported reply",
+            ));
         }
         debug_assert!(usize::from(shard) < MAX_REACTOR_SHARDS);
         let charge = match charge {
@@ -338,7 +338,9 @@ impl ReplyTable {
                 }
                 let generation = slot.generation;
                 let Some(charge) = charge.take() else {
-                    return Err("missing request admission charge".into());
+                    return Err(crate::RuntimeError::Other(
+                        "missing request admission charge",
+                    ));
                 };
                 slot.pending = Some(Pending {
                     deadline,
@@ -379,7 +381,7 @@ impl ReplyTable {
                 },
             ));
         }
-        Err(crate::RuntimeError::RequestTableFull.into())
+        Err(crate::RuntimeError::RequestTableFull)
     }
 
     #[inline]

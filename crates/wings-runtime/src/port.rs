@@ -117,7 +117,7 @@ impl PortConfig {
                 bytes: SESSION_BYTES,
                 ..Resources::default()
             })
-            .map_err(HostcallError::ResourceExhausted)?;
+            .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
         if self.active.fetch_add(1, Ordering::AcqRel) >= MAX_PORTS {
             self.active.fetch_sub(1, Ordering::AcqRel);
             return Err(HostcallError::ResourceExhausted(

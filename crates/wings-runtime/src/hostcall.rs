@@ -98,7 +98,7 @@ impl HostcallResponse {
                 bytes: length as u64,
                 ..Resources::default()
             })
-            .map_err(HostcallError::ResourceExhausted)?;
+            .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
         let mut data = Vec::new();
         data.try_reserve_exact(length)
             .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
@@ -123,7 +123,7 @@ impl HostcallResponse {
                 bytes: bytes.len() as u64,
                 ..Resources::default()
             })
-            .map_err(HostcallError::ResourceExhausted)?;
+            .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
         let mut data = Vec::new();
         data.try_reserve_exact(bytes.len())
             .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
@@ -150,7 +150,7 @@ impl HostcallResponse {
                 bytes: data.capacity() as u64,
                 ..Resources::default()
             })
-            .map_err(HostcallError::ResourceExhausted)?;
+            .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
         Ok(Self {
             data,
             _charge: charge,

@@ -15,6 +15,7 @@ use crate::RequestOutcome;
 use crate::lazy_table::RequestTable;
 
 pub(super) use cancellation::RequestCancel;
+pub use stats::RetireProbeStats;
 
 static NEXT_REQ_WORKER_HINT: AtomicUsize = AtomicUsize::new(0);
 
@@ -234,6 +235,9 @@ pub(super) struct RequestHub {
     ask_latency: crate::latency::Histogram,
     /// How long past its deadline a request was when the sweep timed it out.
     timeout_lag: crate::latency::Histogram,
+    retire_calls: AtomicU64,
+    retire_slots_visited: AtomicU64,
+    retire_lock_wait_ns: AtomicU64,
     clock: Arc<super::clock::SchedulerClock>,
 }
 
@@ -301,6 +305,9 @@ impl RequestHub {
             delivered: std::array::from_fn(|_| AtomicU64::new(0)),
             ask_latency: crate::latency::Histogram::default(),
             timeout_lag: crate::latency::Histogram::default(),
+            retire_calls: AtomicU64::new(0),
+            retire_slots_visited: AtomicU64::new(0),
+            retire_lock_wait_ns: AtomicU64::new(0),
             clock,
         }))
     }
@@ -520,59 +527,6 @@ impl RequestHub {
             self.sync_shard_counts(shard, &inner);
         }
         self.completions_pending.store(0, Ordering::Release);
-    }
-
-    pub(super) fn retire_actor(&self, pid: SchedulerPid, now: Instant) {
-        if self.is_empty_fast() {
-            return;
-        }
-        for shard in self.shards.iter() {
-            if shard.active_len.load(Ordering::Acquire) == 0 {
-                continue;
-            }
-            let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut changed = false;
-            for w in 0..inner.words {
-                let mut bits = inner.maybe_active[w];
-                while bits != 0 {
-                    let bit = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let idx = (w << 6) + bit;
-                    if idx >= inner.slots.len() {
-                        inner.maybe_active[w] &= !(1u64 << bit);
-                        continue;
-                    }
-                    if let Some(pending) = &mut inner.slots[idx].pending {
-                        if pending.owner != pid && pending.target != pid {
-                            continue;
-                        }
-                        if pending.owner == pid {
-                            pending.cancel_io();
-                            if pending.completion.take().is_some() {
-                                self.completions_pending.fetch_sub(1, Ordering::AcqRel);
-                            }
-                            pending.owner_retired = true;
-                            pending.publisher = false;
-                        }
-                        if pending.target == pid {
-                            pending.publisher = false;
-                            if pending.outcome.is_none() {
-                                pending.outcome = Some(if now >= pending.deadline {
-                                    RequestOutcome::TimedOut
-                                } else {
-                                    RequestOutcome::Failed
-                                });
-                            }
-                        }
-                    }
-                    inner.retire_local(self, idx);
-                    changed = true;
-                }
-            }
-            if changed {
-                self.sync_shard_counts(shard, &inner);
-            }
-        }
     }
 
     #[cfg(test)]

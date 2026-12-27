@@ -48,6 +48,8 @@ impl SchedulerHandle {
             }
             clear_timers(&mut retired.timers);
             clear_monitors(&mut retired.monitors);
+            self.shared
+                .fail_deferred_for_owner(pid, &retired.actor.mailbox);
             let sup_cleanup = retired.sup_cleanup;
             drop(retired.actor);
             self.shared.process_supervisor_cleanup(sup_cleanup);
@@ -62,7 +64,7 @@ impl SchedulerHandle {
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         max_steps: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::RuntimeError> {
         if let Some(result) = self.try_send_values_fast(pid, handler, values, max_steps) {
             let to_enqueue = result?;
             if let Some(mailbox) = to_enqueue {
@@ -82,7 +84,7 @@ impl SchedulerHandle {
         values: &[MessageValue<'_>],
         max_steps: u64,
         timeout: Duration,
-    ) -> Result<IngressRequest, String> {
+    ) -> Result<IngressRequest, crate::RuntimeError> {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(crate::RuntimeError::RequestDeadlineOverflow)?;
@@ -97,7 +99,9 @@ impl SchedulerHandle {
         }
         let message = self.host_message(pid, handler, values, true)?;
         self.publish_values(pid, handler, message, max_steps, Some(deadline))?
-            .ok_or_else(|| "host request result was not created".into())
+            .ok_or(crate::RuntimeError::Other(
+                "host request result was not created",
+            ))
     }
 
     fn try_send_values_fast(
@@ -106,7 +110,7 @@ impl SchedulerHandle {
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         max_steps: u64,
-    ) -> Option<Result<Option<SharedMailbox>, String>> {
+    ) -> Option<Result<Option<SharedMailbox>, crate::RuntimeError>> {
         if self.shared.run_queues.closed.load(Ordering::Acquire)
             || self.shared.identity != pid.scheduler
         {
@@ -124,9 +128,7 @@ impl SchedulerHandle {
                         || schema.is_system()
                         || schema.reply.is_some()
                     {
-                        return Some(Err(
-                            "host message module, phase or handler mode mismatch".into()
-                        ));
+                        return Some(Err(crate::RuntimeError::InvalidHandler));
                     }
                     let message = match HostMessage::copy(handler, values, &mailbox.inner.account) {
                         Ok(message) => message,
@@ -139,7 +141,7 @@ impl SchedulerHandle {
                             + message.lists.overflow_bytes(),
                     ) {
                         Ok(bytes) => bytes,
-                        Err(err) => return Some(Err(String::from(err))),
+                        Err(err) => return Some(Err(err)),
                     };
                     let fast_eligible =
                         envelope_fast_eligible(handler, &message.lists, &message.bytes);
@@ -161,7 +163,7 @@ impl SchedulerHandle {
                                 1,
                                 false,
                             );
-                            return Some(Err(String::from(err)));
+                            return Some(Err(crate::RuntimeError::Other(err)));
                         }
                     };
                     match mailbox.try_push_fast(&self.shared.run_queues.closed, envelope) {
@@ -173,8 +175,7 @@ impl SchedulerHandle {
                                     crate::ResourceDimension::Bytes,
                                     SharedMailboxInner::CHUNK_BYTES,
                                 ),
-                            )
-                            .into()))
+                            )))
                         }
                         Err(FastPushError::ClosedOrStopped) => None,
                     }
@@ -190,7 +191,7 @@ impl SchedulerHandle {
         values: &[MessageValue<'_>],
         max_steps: u64,
         deadline: Instant,
-    ) -> Option<Result<(IngressRequest, Option<SharedMailbox>), String>> {
+    ) -> Option<Result<(IngressRequest, Option<SharedMailbox>), crate::RuntimeError>> {
         if self.shared.run_queues.closed.load(Ordering::Acquire)
             || self.shared.identity != pid.scheduler
         {
@@ -207,14 +208,10 @@ impl SchedulerHandle {
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
                         || schema.is_system()
                     {
-                        return Some(Err(
-                            "host message module, phase or handler mode mismatch".into()
-                        ));
+                        return Some(Err(crate::RuntimeError::InvalidHandler));
                     }
                     let Some(reply_type) = schema.reply else {
-                        return Some(Err(
-                            "host message module, phase or handler mode mismatch".into()
-                        ));
+                        return Some(Err(crate::RuntimeError::InvalidHandler));
                     };
                     let message = match HostMessage::copy(handler, values, &mailbox.inner.account) {
                         Ok(message) => message,
@@ -228,7 +225,7 @@ impl SchedulerHandle {
                                 + message.lists.overflow_bytes(),
                         ) {
                             Ok(charges) => charges,
-                            Err(err) => return Some(Err(String::from(err))),
+                            Err(err) => return Some(Err(err)),
                         };
                     let (request, publisher) = match self.shared.replies.start_on(
                         deadline,
@@ -271,7 +268,7 @@ impl SchedulerHandle {
                                 1,
                                 false,
                             );
-                            return Some(Err(String::from(err)));
+                            return Some(Err(crate::RuntimeError::Other(err)));
                         }
                     };
                     match mailbox.try_push_fast(&self.shared.run_queues.closed, envelope) {
@@ -283,8 +280,7 @@ impl SchedulerHandle {
                                     crate::ResourceDimension::Bytes,
                                     SharedMailboxInner::CHUNK_BYTES,
                                 ),
-                            )
-                            .into()))
+                            )))
                         }
                         Err(FastPushError::ClosedOrStopped) => None,
                     }
@@ -299,19 +295,19 @@ impl SchedulerHandle {
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         request: bool,
-    ) -> Result<HostMessage, String> {
+    ) -> Result<HostMessage, crate::RuntimeError> {
         let account = {
             let state = self.shared.lock();
             state.open()?;
             let actor = state.actor(self.shared.identity, pid)?;
             if actor.mailbox.is_stopping() {
-                return Err(crate::RuntimeError::StalePid.into());
+                return Err(crate::RuntimeError::StalePid);
             }
             if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner)
                 || handler.schema().is_system()
                 || handler.schema().reply.is_some() != request
             {
-                return Err("host message module, phase or handler mode mismatch".into());
+                return Err(crate::RuntimeError::InvalidHandler);
             }
             HostMessage::validate(handler, values)?;
             actor.account().clone()
@@ -326,7 +322,7 @@ impl SchedulerHandle {
         message: HostMessage,
         max_steps: u64,
         deadline: Option<Instant>,
-    ) -> Result<Option<IngressRequest>, String> {
+    ) -> Result<Option<IngressRequest>, crate::RuntimeError> {
         let mut state = self.shared.lock();
         state.open()?;
         let actor = state.actor_mut(self.shared.identity, pid)?;
@@ -352,7 +348,7 @@ impl SchedulerHandle {
         let request = if let Some(deadline) = deadline {
             let Some(reply_type) = handler.schema().reply else {
                 envelope.discard(actor.account(), &self.shared.replies);
-                return Err("request requires a reply handler".into());
+                return Err(crate::RuntimeError::InvalidHandler);
             };
             let (request, publisher) = match self.shared.replies.start_on(
                 deadline,
@@ -561,6 +557,11 @@ impl SchedulerHandle {
 
     pub fn recent_faults(&self) -> Vec<crate::FaultReport> {
         self.shared.fault_log.snapshot()
+    }
+
+    /// Returns cumulative `RequestHub::retire_actor` scan and shard-lock wait counters.
+    pub fn retire_probe_stats(&self) -> crate::RetireProbeStats {
+        self.shared.requests.retire_probe_stats()
     }
 
     pub fn register_host_capability(&self, capability: Arc<dyn crate::HostCapability>) {

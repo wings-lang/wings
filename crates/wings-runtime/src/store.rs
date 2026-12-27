@@ -156,7 +156,7 @@ impl AsyncHostCapability for StoreCapability {
                 bytes: (2 * MAX_BYTES + 16 * 1024) as u64,
                 ..Resources::default()
             })
-            .map_err(HostcallError::ResourceExhausted)?;
+            .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
         let request: Request<'_> = serde_json::from_slice(payload).map_err(failure)?;
         let key = request.key;
         let path = self.root.join(format!("{key}.store"));

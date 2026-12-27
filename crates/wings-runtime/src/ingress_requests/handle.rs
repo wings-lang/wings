@@ -97,7 +97,7 @@ impl IngressRequest {
         value
     }
 
-    pub fn try_take(&mut self) -> Result<Option<RequestOutcome>, String> {
+    pub fn try_take(&mut self) -> Result<Option<RequestOutcome>, crate::RuntimeError> {
         self.take(&mut None)
     }
 
@@ -107,13 +107,16 @@ impl IngressRequest {
     pub fn try_take_cached(
         &mut self,
         now: &mut Option<Instant>,
-    ) -> Result<Option<RequestOutcome>, String> {
+    ) -> Result<Option<RequestOutcome>, crate::RuntimeError> {
         self.take(now)
     }
 
-    fn take(&mut self, now: &mut Option<Instant>) -> Result<Option<RequestOutcome>, String> {
+    fn take(
+        &mut self,
+        now: &mut Option<Instant>,
+    ) -> Result<Option<RequestOutcome>, crate::RuntimeError> {
         if !self.active {
-            return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
+            return Err(crate::RuntimeError::RequestAlreadyConsumed);
         }
         let slot_ref = &self.table.slots[self.slot];
         let packed = slot_ref.gen_phase.load(Ordering::Acquire);
@@ -151,7 +154,7 @@ impl IngressRequest {
         }
         let mut slot = slot_ref.lock();
         let Some(pending) = slot.pending.as_mut() else {
-            return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
+            return Err(crate::RuntimeError::RequestAlreadyConsumed);
         };
         if pending.outcome.is_none() && *now.get_or_insert_with(Instant::now) >= pending.deadline {
             pending.cancel_deferred();
@@ -184,9 +187,9 @@ impl IngressRequest {
     /// many in-flight requests reads the clock once per cycle instead of once
     /// per slot. Mirrors `wait(Duration::ZERO)`; readiness is authoritative,
     /// and `now` only decides whether the deadline branch is entered.
-    pub fn poll(&mut self, now: Instant) -> Result<Option<RequestOutcome>, String> {
+    pub fn poll(&mut self, now: Instant) -> Result<Option<RequestOutcome>, crate::RuntimeError> {
         if !self.active {
-            return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
+            return Err(crate::RuntimeError::RequestAlreadyConsumed);
         }
         if self.table.slots[self.slot].is_ready(Ordering::Acquire) || now >= self.deadline {
             return self.try_take();
@@ -194,7 +197,10 @@ impl IngressRequest {
         Ok(None)
     }
 
-    pub fn wait(&mut self, max_wait: Duration) -> Result<Option<RequestOutcome>, String> {
+    pub fn wait(
+        &mut self,
+        max_wait: Duration,
+    ) -> Result<Option<RequestOutcome>, crate::RuntimeError> {
         // Guard against pathological overflow (e.g. `Duration::MAX`) while
         // deferring the `Instant::now()` clock read until we actually miss the
         // fast ready/spin paths.
@@ -203,13 +209,13 @@ impl IngressRequest {
             Some(
                 Instant::now()
                     .checked_add(max_wait)
-                    .ok_or("ingress result wait deadline overflow")?,
+                    .ok_or(crate::RuntimeError::RequestDeadlineOverflow)?,
             )
         } else {
             None
         };
         if !self.active {
-            return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
+            return Err(crate::RuntimeError::RequestAlreadyConsumed);
         }
         let slot_ref = &self.table.slots[self.slot];
         if slot_ref.is_ready(Ordering::Acquire) {
@@ -229,7 +235,7 @@ impl IngressRequest {
             Some(end) => end,
             None => Instant::now()
                 .checked_add(max_wait)
-                .ok_or("ingress result wait deadline overflow")?,
+                .ok_or(crate::RuntimeError::RequestDeadlineOverflow)?,
         };
         if slot_ref.is_ready(Ordering::Acquire) {
             return self.try_take();
@@ -275,9 +281,9 @@ impl IngressRequest {
     /// and reply slot stay held until the caller consumes the outcome with
     /// `try_take` or drops the handle. Callers holding many cancelled
     /// requests should take or drop them promptly.
-    pub fn cancel(&self) -> Result<(), String> {
+    pub fn cancel(&self) -> Result<(), crate::RuntimeError> {
         if !self.active {
-            return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
+            return Err(crate::RuntimeError::RequestAlreadyConsumed);
         }
         let slot_ref = &self.table.slots[self.slot];
         if slot_ref
@@ -296,7 +302,7 @@ impl IngressRequest {
         }
         let mut slot = slot_ref.lock();
         let Some(pending) = slot.pending.as_mut() else {
-            return Err(crate::RuntimeError::RequestAlreadyConsumed.into());
+            return Err(crate::RuntimeError::RequestAlreadyConsumed);
         };
         if pending.outcome.is_none() {
             pending.cancel_deferred();

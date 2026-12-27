@@ -38,7 +38,7 @@ fn write_record(
             bytes: (MAX_LOG_BYTES * 2) as u64,
             ..Resources::default()
         })
-        .map_err(HostcallError::ResourceExhausted)?;
+        .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
     validate(payload)?;
     let mut line = [0; MAX_LOG_BYTES + 1];
     line[..payload.len()].copy_from_slice(payload);

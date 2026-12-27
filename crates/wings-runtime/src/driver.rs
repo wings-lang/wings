@@ -309,7 +309,7 @@ fn serve(
             handle.grant_default_capability(wings_runtime::STORE_CAPABILITY);
         }
         if let Some(policy) = tcp_allow {
-            handle.set_outbound_tcp_policy(Some(policy.clone()));
+            handle.set_outbound_tcp_policy(policy.clone())?;
         }
         for capability in host_io {
             if capability == crate::LOG_CAPABILITY {
@@ -349,6 +349,7 @@ fn serve(
             let mut policy = wings_runtime::ActorSpawnPolicy {
                 heap_records: records,
                 limits: None,
+                outbound_tcp_policy: None,
             };
             if let Some((target, quota)) = routed
                 && std::ptr::eq(target, module)

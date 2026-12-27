@@ -1187,7 +1187,7 @@ def verify_executable(compiler, parent):
     aot.command([binary, "--trusted", parent], expected=2)
     aot.command([binary, "--workers", "0"], expected=2)
     for arguments in [["--tcp", "127.0.0.1:0"], ["--http", "127.0.0.1:0"],
-                      ["--host-io", "io.tcp"], ["--store-dir", parent]]:
+                      ["--host-io", "io.tcp", "--tcp-allow", "127.0.0.1:9000"], ["--store-dir", parent]]:
         error = aot.command([binary, *arguments], expected=1)
         if "not linked" not in error.stderr:
             raise ValueError(f"unexpected driver error: {error.stderr}")
@@ -1226,7 +1226,7 @@ actor Main {
     aot.command([compiler, "build-exe", verify_http.PROBE, "--listen", "http", "-o", server])
     aot.command([server, "--help"], timeout=150)
     aot.command([server, "--tcp", "127.0.0.1:0"], expected=1)
-    aot.command([server, "--host-io", "io.tcp"], expected=1)
+    aot.command([server, "--host-io", "io.tcp", "--tcp-allow", "127.0.0.1:9000"], expected=1)
     with verify_http.serve(server, None, 16, route="lookup:Probe:next,bump", rpc="occupy") as address, \
             closing(HTTPConnection(address, timeout=3)) as client:
         verify_http.post(client, "/lookup/1/next", [], 404)

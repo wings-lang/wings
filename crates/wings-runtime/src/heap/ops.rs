@@ -30,7 +30,7 @@ impl RecordHeap {
                 // Remember quota pressure so the allocation retry's collection
                 // can reclaim table bytes immediately instead of deferring.
                 self.shrink_flags |= Self::SHRINK_PRESSURE;
-                return Err(err);
+                return Err(err.into());
             }
         };
 

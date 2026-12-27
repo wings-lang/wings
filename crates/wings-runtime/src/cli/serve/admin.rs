@@ -466,7 +466,37 @@ mod tests {
         );
         assert!(draining_metrics.contains("\"draining\":true"));
 
+        let draining_ready = exchange(
+            addr,
+            b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            draining_ready.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "{draining_ready}"
+        );
+
+        let draining_info = exchange(
+            addr,
+            b"GET /info HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            draining_info.starts_with("HTTP/1.1 200 OK"),
+            "{draining_info}"
+        );
+        assert!(draining_info.contains("\"draining\":true"));
+
+        let draining_faults = exchange(
+            addr,
+            b"GET /faults HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            draining_faults.starts_with("HTTP/1.1 200 OK"),
+            "{draining_faults}"
+        );
+
         drop(admin);
+        // Once admin server is closed, connections to its port are refused.
+        assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
         drop((handle, scheduler, tenant));
         assert_eq!(runtime.used(), Resources::default());
     }

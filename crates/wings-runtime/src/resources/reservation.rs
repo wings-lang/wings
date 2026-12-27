@@ -54,7 +54,7 @@ impl ResourceAccount {
     }
 
     #[inline]
-    pub(crate) fn reserve_bytes(&self, bytes: u64) -> Result<Reservation, String> {
+    pub(crate) fn reserve_bytes(&self, bytes: u64) -> Result<Reservation, crate::RuntimeError> {
         self.reserve_dim_status(0, bytes)
             .map(|()| Reservation {
                 account: self.clone(),
@@ -63,7 +63,7 @@ impl ResourceAccount {
                     ..Resources::default()
                 },
             })
-            .map_err(|exhaustion| String::from(crate::RuntimeError::ResourceExhausted(exhaustion)))
+            .map_err(crate::RuntimeError::ResourceExhausted)
     }
 
     #[inline]
@@ -106,14 +106,7 @@ impl ResourceAccount {
         }
     }
 
-    pub fn reserve(&self, amount: Resources) -> Result<Reservation, String> {
-        self.reserve_checked(amount).map_err(String::from)
-    }
-
-    pub(crate) fn reserve_checked(
-        &self,
-        amount: Resources,
-    ) -> Result<Reservation, crate::RuntimeError> {
+    pub fn reserve(&self, amount: Resources) -> Result<Reservation, crate::RuntimeError> {
         self.reserve_status(amount)
             .map_err(crate::RuntimeError::ResourceExhausted)
     }
@@ -375,10 +368,6 @@ impl Reservation {
         }
     }
 
-    pub fn transfer(&mut self, target: &ResourceAccount) -> Result<(), String> {
-        self.transfer_checked(target).map_err(String::from)
-    }
-
     pub(crate) fn forward_request<T>(
         &mut self,
         target: &ResourceAccount,
@@ -402,10 +391,7 @@ impl Reservation {
         Some(result)
     }
 
-    pub(crate) fn transfer_checked(
-        &mut self,
-        target: &ResourceAccount,
-    ) -> Result<(), crate::RuntimeError> {
+    pub fn transfer(&mut self, target: &ResourceAccount) -> Result<(), crate::RuntimeError> {
         if self.account.same(target) {
             return Ok(());
         }

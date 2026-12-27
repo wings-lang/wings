@@ -156,7 +156,10 @@ impl SlotPool {
             .reserve_bytes(Self::segment_bytes(slots) as u64)
         {
             Ok(charge) => charge,
-            Err(error) => return unsafe { slot.load(Ordering::Acquire).as_ref() }.ok_or(error),
+            Err(error) => {
+                return unsafe { slot.load(Ordering::Acquire).as_ref() }
+                    .ok_or_else(|| error.into());
+            }
         };
         let pointer = Box::into_raw(build(slots)?);
         match slot.compare_exchange(

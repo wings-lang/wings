@@ -105,12 +105,14 @@ impl<T, const LEN: usize> LazyTable<T, LEN> {
 
     /// Allocates the segment holding `index` if it does not exist yet,
     /// charging its bytes to the owning account.
-    pub(super) fn ensure(&self, index: usize) -> Result<&T, String> {
+    pub(super) fn ensure(&self, index: usize) -> Result<&T, crate::RuntimeError> {
         if let Some(entry) = self.get(index) {
             return Ok(entry);
         }
         if index >= self.len {
-            return Err("scheduler table index out of range".into());
+            return Err(crate::RuntimeError::Other(
+                "scheduler table index out of range",
+            ));
         }
         let segment = index / LEN;
         let count = self.segment_len(segment);
@@ -119,9 +121,11 @@ impl<T, const LEN: usize> LazyTable<T, LEN> {
         let mut values = Vec::new();
         values
             .try_reserve_exact(count)
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| crate::RuntimeError::Other("scheduler segment allocation failed"))?;
         if values.capacity() != count {
-            return Err("allocator changed scheduler segment capacity".into());
+            return Err(crate::RuntimeError::Other(
+                "allocator changed scheduler segment capacity",
+            ));
         }
         values.resize_with(count, self.initialize);
         let fresh = Box::into_raw(values.into_boxed_slice()).cast::<T>();

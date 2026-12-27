@@ -99,7 +99,7 @@ impl Shared {
                 }
                 let node_bytes = std::mem::size_of::<ScheduledTimer>()
                     .saturating_sub(std::mem::size_of::<Envelope>());
-                let node_charge = match mailbox.inner.account.reserve_checked(Resources {
+                let node_charge = match mailbox.inner.account.reserve(Resources {
                     bytes: node_bytes as u64,
                     ..Resources::default()
                 }) {
@@ -111,10 +111,7 @@ impl Shared {
                 };
                 let mut local_bytes = std::mem::take(&mut bytes);
                 let local_lists = std::mem::take(&mut lists);
-                if local_bytes
-                    .transfer_checked(&mailbox.inner.account)
-                    .is_err()
-                {
+                if local_bytes.transfer(&mailbox.inner.account).is_err() {
                     self.timers.release_slot();
                     return Err(wings_abi::SUBMIT_REJECT_TARGET_FULL);
                 }

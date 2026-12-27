@@ -456,6 +456,7 @@ fn spawn_child_clamps_defaults_and_honors_actor_spawn_policy() {
             ActorSpawnPolicy {
                 heap_records: None,
                 limits: Some(custom_limits),
+                outbound_tcp_policy: None,
             },
         )
         .unwrap();

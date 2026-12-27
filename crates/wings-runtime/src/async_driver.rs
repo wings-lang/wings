@@ -46,12 +46,20 @@ pub trait AsyncHostCapability: Send + Sync {
 }
 
 pub(crate) type AsyncCompletion = Box<dyn FnOnce(u64, u32, Option<HostcallResponse>) + Send>;
-pub(crate) type EventSink = Arc<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
+pub(crate) type EventSink = Arc<dyn Fn(&[u8]) -> Result<(), crate::RuntimeError> + Send + Sync>;
 
 pub(crate) trait NetworkDriver: Send + Sync {
     fn bind(&self) -> Arc<dyn ConnectionSet>;
+    fn bind_with_policy(&self, _policy: crate::OutboundTcpPolicy) -> Arc<dyn ConnectionSet> {
+        self.bind()
+    }
     fn shutdown(&self);
-    fn set_outbound_policy(&self, _policy: Option<crate::OutboundTcpPolicy>) {}
+    fn set_outbound_policy(&self, _policy: crate::OutboundTcpPolicy) -> Result<(), String> {
+        Ok(())
+    }
+    fn outbound_policy(&self) -> Option<crate::OutboundTcpPolicy> {
+        None
+    }
     fn policy_denied_count(&self) -> u64 {
         0
     }
@@ -205,22 +213,39 @@ impl AsyncDriver {
         Ok(())
     }
 
-    pub(crate) fn bind(&self, name: &str, grant: &mut CapabilityGrant) -> bool {
+    pub(crate) fn bind(
+        &self,
+        name: &str,
+        grant: &mut CapabilityGrant,
+        tcp_narrow: Option<&crate::OutboundTcpPolicy>,
+    ) -> Result<bool, String> {
         if name == crate::TCP_IO_CAPABILITY {
-            grant.tcp = self.inner.network.as_ref().map(|driver| driver.bind());
-            return grant.tcp.is_some();
+            let Some(driver) = self.inner.network.as_ref() else {
+                return Ok(false);
+            };
+            let Some(ceiling) = driver.outbound_policy() else {
+                return Err(
+                    "io.tcp requires an explicit outbound TCP policy (--tcp-allow <rule,...>, use '--tcp-allow *' for unrestricted, or SchedulerHandle::set_outbound_tcp_policy)".into(),
+                );
+            };
+            let effective = match tcp_narrow {
+                Some(narrow) => ceiling.intersect(narrow),
+                None => ceiling,
+            };
+            grant.tcp = Some(driver.bind_with_policy(effective));
+            return Ok(true);
         }
         if name == crate::TCP_LISTEN_CAPABILITY {
             grant.tcp_listen = self.inner.inbound.as_ref().map(|driver| driver.bind());
-            return grant.tcp_listen.is_some();
+            return Ok(grant.tcp_listen.is_some());
         }
         if let Ok(ports) = self.inner.ports.read()
             && let Some(config) = ports.get(name)
         {
             grant.ports.insert(name.into(), config.bind());
-            return true;
+            return Ok(true);
         }
-        self.contains(name)
+        Ok(self.contains(name))
     }
 
     pub(crate) fn io_workers(&self) -> usize {
@@ -235,10 +260,14 @@ impl AsyncDriver {
             .inflight
     }
 
-    pub(crate) fn set_outbound_tcp_policy(&self, policy: Option<crate::OutboundTcpPolicy>) {
-        if let Some(network) = self.inner.network.as_ref() {
-            network.set_outbound_policy(policy);
-        }
+    pub(crate) fn set_outbound_tcp_policy(
+        &self,
+        policy: crate::OutboundTcpPolicy,
+    ) -> Result<(), String> {
+        let Some(network) = self.inner.network.as_ref() else {
+            return Err("outbound TCP driver not linked".into());
+        };
+        network.set_outbound_policy(policy)
     }
 
     pub(crate) fn outbound_tcp_denied(&self) -> u64 {
@@ -314,7 +343,7 @@ impl AsyncDriver {
                 bytes: (payload.len() + std::mem::size_of::<PendingJob>()) as u64,
                 ..Resources::default()
             })
-            .map_err(HostcallError::ResourceExhausted)?;
+            .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
         let mut owned_payload = Vec::new();
         owned_payload
             .try_reserve_exact(payload.len())

@@ -6,9 +6,10 @@ Compares fixed caller windows against `examples/standard/admission.wings`
 same worker CPU load, and same deadline. Measures:
   - on-time completions (goodput)
   - early rejection rate
-  - timeout rate
-  - drain duration after load stops
-  - peer-tenant p99 latency on the same runtime
+  - timeout rate and per-task verified completed-after-timeout count
+  - drain duration and DrainReport verification after load stops
+  - same-app peer actor latency, success, and error counts (note: PeerActor is
+    another actor in the same app, not an independent tenant account)
 """
 
 import argparse
@@ -26,13 +27,58 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 
+DRAIN_REMAINING_FIELDS = (
+    "remaining_active",
+    "remaining_queued",
+    "remaining_timers",
+    "remaining_requests",
+    "remaining_host_io",
+    "remaining_deferred_replies",
+    "remaining_monitor_notifications",
+)
 
-def percentile(values: list[float], pct: float) -> float:
+
+def percentile(values: list[float], pct: float) -> float | None:
     if not values:
-        return 0.0
+        return None
     ordered = sorted(values)
     idx = min(len(ordered) - 1, max(0, int((len(ordered) - 1) * pct)))
     return ordered[idx]
+
+
+def validate_drain_report(drain_report: dict | None, context: str) -> list[str]:
+    issues: list[str] = []
+    if not isinstance(drain_report, dict):
+        return [f"{context}: missing DrainReport"]
+    if drain_report.get("drained") is not True:
+        issues.append(f"{context}: DrainReport.drained is not true ({drain_report.get('drained')!r})")
+    for field in DRAIN_REMAINING_FIELDS:
+        if field not in drain_report:
+            issues.append(f"{context}: DrainReport missing field '{field}'")
+        elif drain_report[field] != 0:
+            issues.append(f"{context}: DrainReport.{field} is {drain_report[field]} (expected 0)")
+    return issues
+
+
+def validate_overload_report(report: dict) -> list[str]:
+    issues: list[str] = []
+    rows = report.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return ["overload report has no policy rows"]
+    for idx, row in enumerate(rows):
+        label = row.get("policy", f"row[{idx}]")
+        if row.get("scheduler_drained") is not True:
+            issues.append(f"{label}: scheduler_drained is not true")
+        issues.extend(validate_drain_report(row.get("drain_report"), label))
+        peer_ok = row.get("peer_ok", 0)
+        peer_p99 = row.get("peer_p99_ms")
+        if peer_ok <= 0:
+            issues.append(f"{label}: peer probe recorded zero successful samples")
+            if peer_p99 is not None:
+                issues.append(f"{label}: peer_p99_ms must be null when peer_ok == 0 (got {peer_p99})")
+        elif peer_p99 is None:
+            issues.append(f"{label}: peer_p99_ms is missing despite {peer_ok} successful samples")
+    return issues
 
 
 def build_overload_probe(wings: Path, work_dir: Path) -> Path:
@@ -43,24 +89,33 @@ def build_overload_probe(wings: Path, work_dir: Path) -> Path:
 
 actor Worker {{
   state completed = 0
-  pub on compute(iters: int) -> int {{
+  state completed_ids: map<int, bool> = #{{}}
+
+  pub on compute(job_id: int, iters: int) -> int {{
     var acc = 1
     for i in 0..iters {{
       acc = (acc * 31 + i) & 65535
     }}
     completed += 1
+    if completed_ids.len() < 1024 {{
+      completed_ids = completed_ids.set(job_id, true)
+    }}
     acc
   }}
+
   pub on stats -> int => completed
+
+  pub on has_completed(job_id: int) -> bool => completed_ids.get(job_id) ?? false
 }}
 
-actor PeerTenant {{
+// Same-app peer actor (NOT an independent tenant account).
+actor PeerActor {{
   pub on ping(seq: int) -> int => seq + 1
 }}
 
 pub actor Gateway {{
   state worker: pid<Worker>? = null
-  state peer: pid<PeerTenant>? = null
+  state peer: pid<PeerActor>? = null
   state adaptive = false
   state fixed_limit = 16
   state fixed_pending = 0
@@ -70,6 +125,7 @@ pub actor Gateway {{
   state next_id = 0
   state waiters: map<int, ReplyTo<str>> = #{{}}
   state peer_waiters: map<int, ReplyTo<int>> = #{{}}
+  state bool_waiters: map<int, ReplyTo<bool>> = #{{}}
 
   pub on configure(use_adaptive: bool, initial_limit: int, ceiling: int, deadline: int, est_service: int) -> bool {{
     adaptive = use_adaptive
@@ -79,25 +135,25 @@ pub actor Gateway {{
     deadline_ms = deadline
     service_ms = est_service
     if worker == null {{ worker = spawn Worker() }}
-    if peer == null {{ peer = spawn PeerTenant() }}
+    if peer == null {{ peer = spawn PeerActor() }}
     true
   }}
 
   pub on submit(iters: int) -> str {{
+    next_id += 1
+    let cid = next_id
     if adaptive {{
-      let next_w = try_admit(window, deadline_ms, service_ms) else {{ return "rejected" }}
+      let next_w = try_admit(window, deadline_ms, service_ms) else {{ return f"rejected:{{cid}}" }}
       window = next_w
     }} else {{
-      if fixed_pending >= fixed_limit {{ return "rejected" }}
+      if fixed_pending >= fixed_limit {{ return f"rejected:{{cid}}" }}
       fixed_pending += 1
     }}
     let target = worker ?? spawn Worker()
     worker = target
-    next_id += 1
-    let cid = next_id
     let handle = defer_reply()
     waiters = waiters.set(cid, handle)
-    let _ = target.ask(compute(iters), timeout: duration::from_ms(deadline_ms), then: done(cid))
+    let _ = target.ask(compute(cid, iters), timeout: duration::from_ms(deadline_ms), then: done(cid))
     handle
   }}
 
@@ -111,9 +167,9 @@ pub actor Gateway {{
       fixed_pending -= 1
     }}
     let tag = match result {{
-      Reply::Ok(_) => "ok",
-      Reply::Timeout => "timeout",
-      _ => "error",
+      Reply::Ok(_) => f"ok:{{cid}}",
+      Reply::Timeout => f"timeout:{{cid}}",
+      _ => f"error:{{cid}}",
     }}
     if let handle = waiters.get(cid) {{
       waiters = waiters.remove(cid)
@@ -122,7 +178,7 @@ pub actor Gateway {{
   }}
 
   pub on peer_ping(seq: int) -> int {{
-    let target = peer ?? spawn PeerTenant()
+    let target = peer ?? spawn PeerActor()
     peer = target
     let handle = defer_reply()
     next_id += 1
@@ -152,6 +208,26 @@ pub actor Gateway {{
     peer_waiters = peer_waiters.set(cid, handle)
     let _ = target.ask(stats, timeout: 1000ms, then: peer_done(cid))
     handle
+  }}
+
+  pub on worker_has_completed(job_id: int) -> bool {{
+    let target = worker else {{ return false }}
+    let handle = defer_reply()
+    next_id += 1
+    let cid = next_id
+    bool_waiters = bool_waiters.set(cid, handle)
+    let _ = target.ask(has_completed(job_id), timeout: 1000ms, then: bool_done(cid))
+    handle
+  }}
+
+  on reply bool_done(_id: req, cid: int, result: Reply<bool>) {{
+    if let handle = bool_waiters.get(cid) {{
+      bool_waiters = bool_waiters.remove(cid)
+      match result {{
+        Reply::Ok(v) => {{ let _ = handle.reply(v) }}
+        _ => {{ let _ = handle.reply(false) }}
+      }}
+    }}
   }}
 }}
 '''
@@ -216,7 +292,7 @@ def run_live_policy(
                 "--max-steps",
                 "5000000",
                 "--rpc",
-                "configure,submit,peer_ping,pending,worker_completed",
+                "configure,submit,peer_ping,pending,worker_completed,worker_has_completed",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -240,6 +316,7 @@ def run_live_policy(
                 raise RuntimeError(f"configure failed: {cfg}")
 
             peer_latencies_ms: list[float] = []
+            peer_stats = {"ok": 0, "errors": 0}
             stop_peer = threading.Event()
 
             def peer_loop():
@@ -250,8 +327,11 @@ def run_live_policy(
                         res = http_post_json(host, port, "/peer_ping", [seq], timeout=2.0)
                         if res.get("reply") == seq + 1:
                             peer_latencies_ms.append((time.monotonic() - t0) * 1000.0)
+                            peer_stats["ok"] += 1
+                        else:
+                            peer_stats["errors"] += 1
                     except Exception:
-                        pass
+                        peer_stats["errors"] += 1
                     seq += 1
                     time.sleep(0.005)
 
@@ -259,16 +339,32 @@ def run_live_policy(
             peer_thread.start()
 
             outcomes = {"ok": 0, "rejected": 0, "timeout": 0, "error": 0}
+            timed_out_ids: list[int] = []
             lock = threading.Lock()
 
             def send_one():
+                raw_tag = "error"
+                job_id: int | None = None
                 try:
                     res = http_post_json(host, port, "/submit", [work_iters], timeout=5.0)
-                    tag = (res.get("reply") or {}).get("string", "error") if isinstance(res.get("reply"), dict) else "error"
+                    reply = res.get("reply")
+                    raw = reply.get("string", "error") if isinstance(reply, dict) else "error"
+                    if ":" in raw:
+                        tag_part, id_part = raw.split(":", 1)
+                        raw_tag = tag_part
+                        try:
+                            job_id = int(id_part)
+                        except ValueError:
+                            job_id = None
+                    else:
+                        raw_tag = raw
                 except Exception:
-                    tag = "error"
+                    raw_tag = "error"
                 with lock:
-                    outcomes[tag if tag in outcomes else "error"] += 1
+                    bucket = raw_tag if raw_tag in outcomes else "error"
+                    outcomes[bucket] += 1
+                    if bucket == "timeout" and job_id is not None and len(timed_out_ids) < 1024:
+                        timed_out_ids.append(job_id)
 
             with ThreadPoolExecutor(max_workers=64) as pool:
                 futures = []
@@ -303,12 +399,18 @@ def run_live_policy(
                 time.sleep(0.005)
             drain_ms = (time.monotonic() - load_end) * 1000.0
             worker_done = http_post_json(host, port, "/worker_completed", []).get("reply", 0)
-            completed_after_timeout = max(0, int(worker_done) - outcomes["ok"])
+            completed_after_timeout_verified = 0
+            for job_id in timed_out_ids:
+                chk = http_post_json(host, port, "/worker_has_completed", [job_id])
+                if chk.get("reply") is True:
+                    completed_after_timeout_verified += 1
+            completed_after_timeout_estimated = max(0, int(worker_done) - outcomes["ok"])
         finally:
             proc.terminate()
             proc.wait(timeout=5)
         drain_report = json.loads(drain_path.read_text()) if drain_path.is_file() else None
         total = max(jobs, 1)
+        peer_p99 = percentile(peer_latencies_ms, 0.99)
         return {
             "policy": label,
             "total": jobs,
@@ -317,14 +419,18 @@ def run_live_policy(
             "timed_out": outcomes["timeout"],
             "errors": outcomes["error"],
             "worker_completed": int(worker_done),
-            "completed_after_timeout": completed_after_timeout,
+            "completed_after_timeout_verified": completed_after_timeout_verified,
+            "completed_after_timeout_estimated": completed_after_timeout_estimated,
             "reject_rate": round(outcomes["rejected"] / total, 4),
             "timeout_rate": round(outcomes["timeout"] / total, 4),
             "drain_ms": round(drain_ms, 2),
             "scheduler_drained": drained_metrics is not None,
             "drain_report": drain_report,
-            "peer_samples": len(peer_latencies_ms),
-            "peer_p99_ms": round(percentile(peer_latencies_ms, 0.99), 3),
+            "peer_actor_scope": "same_app_actor_not_independent_tenant",
+            "peer_samples": peer_stats["ok"] + peer_stats["errors"],
+            "peer_ok": peer_stats["ok"],
+            "peer_errors": peer_stats["errors"],
+            "peer_p99_ms": round(peer_p99, 3) if peer_p99 is not None else None,
         }
 
 
@@ -384,12 +490,15 @@ def main(argv=None) -> int:
         "est_service_ms": args.est_service_ms,
         "rows": rows,
     }
+    issues = validate_overload_report(report)
+    report["validation_issues"] = issues
+    report["passed"] = len(issues) == 0
     encoded = json.dumps(report, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(encoded + "\n")
     print(encoded)
-    return 0
+    return 0 if not issues else 1
 
 
 if __name__ == "__main__":

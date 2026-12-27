@@ -745,17 +745,12 @@ fn execute(directory: &Path, workload: Workload, trace: Option<&Path>) -> Result
                     "pending"
                 }
                 Err(error)
-                    if wings_runtime::RuntimeError::is_resource_exhausted_at(
-                        &error,
-                        wings_runtime::ResourceLevel::Process,
-                    ) =>
+                    if error.is_resource_exhausted_at(wings_runtime::ResourceLevel::Process) =>
                 {
                     "mailbox_full"
                 }
-                Err(error) if error == wings_runtime::RuntimeError::RequestTableFull.as_str() => {
-                    "pending_full"
-                }
-                Err(error) => return Err(error),
+                Err(wings_runtime::RuntimeError::RequestTableFull) => "pending_full",
+                Err(error) => return Err(error.into()),
             }
         };
         let admitted = elapsed(start);

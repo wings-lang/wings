@@ -300,6 +300,9 @@ pub actor Main {
         )
         bundle = tmp_path / "bundle"
         time_cmd([wings, "build-app", src, "-o", bundle])
+        drain_path = tmp_path / "drain_report.json"
+        env = dict(os.environ)
+        env["WINGS_DRAIN_REPORT_PATH"] = str(drain_path)
         proc = subprocess.Popen(
             [
                 str(runtime),
@@ -320,6 +323,7 @@ pub actor Main {
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=env,
         )
         try:
             announced = json.loads(proc.stdout.readline())
@@ -367,18 +371,26 @@ pub actor Main {
             assert post("/spawn_and_stop", [200]) == {"reply": 200}
             exit_ms = round((time.monotonic() - t_exit) * 1000.0, 2)
             after_exit = get_metrics()
-
-            return {
-                "short_only_p99_ms": round(percentile(short_only, 0.99), 3),
-                "short_mixed_with_16_slow_p99_ms": round(percentile(short_mixed, 0.99), 3),
-                "spawn_and_stop_200_actors_ms": exit_ms,
-                "live_actors_before_exit_burst": before_exit["live_actors"],
-                "live_actors_after_exit_burst": after_exit["live_actors"],
-                "exit_barrier_verified": after_exit["live_actors"] == before_exit["live_actors"],
-            }
+            accounting_refund_verified = (
+                after_exit.get("live_actors") == before_exit.get("live_actors")
+                and after_exit.get("requests_active", -1) == 0
+                and after_exit.get("queued_messages", -1) == 0
+                and after_exit.get("timers_pending", -1) == 0
+            )
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+        drain_report = json.loads(drain_path.read_text()) if drain_path.is_file() else None
+        return {
+            "short_only_p99_ms": round(percentile(short_only, 0.99), 3),
+            "short_mixed_with_16_slow_p99_ms": round(percentile(short_mixed, 0.99), 3),
+            "spawn_and_stop_200_actors_ms": exit_ms,
+            "live_actors_before_exit_burst": before_exit["live_actors"],
+            "live_actors_after_exit_burst": after_exit["live_actors"],
+            "exit_barrier_verified": after_exit["live_actors"] == before_exit["live_actors"],
+            "accounting_refund_verified": accounting_refund_verified,
+            "drain_report": drain_report,
+        }
 
 
 def measure_store_io(wings: Path, runtime: Path) -> dict:
@@ -469,6 +481,41 @@ def measure_store_io(wings: Path, runtime: Path) -> dict:
             proc.wait(timeout=5)
 
 
+def validate_p1_9_report(report: dict) -> list[str]:
+    issues: list[str] = []
+    rt = report.get("runtime_mixed_and_exit")
+    if isinstance(rt, dict):
+        if rt.get("exit_barrier_verified") is not True:
+            issues.append("runtime_mixed_and_exit: exit_barrier_verified is not true")
+        if rt.get("live_actors_after_exit_burst") != rt.get("live_actors_before_exit_burst"):
+            issues.append(
+                "runtime_mixed_and_exit: live_actors did not return to baseline "
+                f"({rt.get('live_actors_before_exit_burst')} -> {rt.get('live_actors_after_exit_burst')})"
+            )
+        if rt.get("accounting_refund_verified") is not True:
+            issues.append("runtime_mixed_and_exit: accounting_refund_verified is not true")
+        drain = rt.get("drain_report")
+        if not isinstance(drain, dict):
+            issues.append("runtime_mixed_and_exit: missing drain_report")
+        else:
+            if drain.get("drained") is not True:
+                issues.append(f"runtime_mixed_and_exit: drain_report.drained is {drain.get('drained')!r}")
+            for field in (
+                "remaining_active",
+                "remaining_queued",
+                "remaining_timers",
+                "remaining_requests",
+                "remaining_host_io",
+                "remaining_deferred_replies",
+                "remaining_monitor_notifications",
+            ):
+                if field not in drain:
+                    issues.append(f"runtime_mixed_and_exit: drain_report missing '{field}'")
+                elif drain[field] != 0:
+                    issues.append(f"runtime_mixed_and_exit: drain_report.{field} is {drain[field]} (expected 0)")
+    return issues
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Post-migration toolchain & runtime measurements (P1.9)")
     parser.add_argument("--wings", type=Path, default=ROOT / "target/debug/wings")
@@ -487,12 +534,15 @@ def main(argv=None) -> int:
     if args.runtime.is_file():
         report["runtime_mixed_and_exit"] = measure_runtime_mixed_http_and_exit(args.wings, args.runtime)
         report["host_io_store"] = measure_store_io(args.wings, args.runtime)
+    issues = validate_p1_9_report(report)
+    report["validation_issues"] = issues
+    report["passed"] = len(issues) == 0
     encoded = json.dumps(report, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(encoded + "\n")
     print(encoded)
-    return 0
+    return 0 if not issues else 1
 
 
 if __name__ == "__main__":

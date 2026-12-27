@@ -1,14 +1,19 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
-/// Optional allowlist and IP-scope policy for outbound `io.tcp` connections.
+/// Explicit allowlist and IP-scope policy for outbound `io.tcp` connections.
 ///
-/// When configured on a runtime, every outbound connection resolves the target
-/// host first and validates each candidate `SocketAddr` before dialing that
-/// exact IP address, preventing DNS rebinding or multi-record resolution from
-/// bypassing the policy.
+/// Every outbound connection resolves the target host first and validates each
+/// candidate `SocketAddr` against all policy clauses before dialing only
+/// validated addresses, preventing DNS rebinding or multi-record resolution
+/// from bypassing the policy.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutboundTcpPolicy {
+    clauses: Vec<PolicyClause>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PolicyClause {
     rules: Vec<AllowRule>,
     deny_private: bool,
 }
@@ -29,54 +34,100 @@ enum TargetMatcher {
 }
 
 impl OutboundTcpPolicy {
+    /// Explicitly allows any host and port (equivalent to `--tcp-allow '*'`).
     pub fn allow_all() -> Self {
-        Self::default()
+        Self {
+            clauses: vec![PolicyClause {
+                rules: vec![AllowRule {
+                    matcher: TargetMatcher::AnyHost,
+                    port: None,
+                }],
+                deny_private: false,
+            }],
+        }
     }
 
+    /// Narrows this policy to deny private, loopback, link-local, and
+    /// IPv4-mapped private addresses.
     pub fn deny_private_ips(mut self) -> Self {
-        self.deny_private = true;
+        if self.clauses.is_empty() {
+            self.clauses.push(PolicyClause {
+                rules: Vec::new(),
+                deny_private: true,
+            });
+        } else {
+            for clause in &mut self.clauses {
+                clause.deny_private = true;
+            }
+        }
         self
     }
 
+    /// Returns the intersection of two policies: a target is permitted only if
+    /// both `self` and `other` allow it. Narrowing can never widen privileges.
+    pub fn intersect(&self, other: &Self) -> Self {
+        let mut clauses = Vec::with_capacity(self.clauses.len() + other.clauses.len());
+        clauses.extend(self.clauses.iter().cloned());
+        clauses.extend(other.clauses.iter().cloned());
+        Self { clauses }
+    }
+
     pub fn parse_spec(spec: &str) -> Result<Self, String> {
-        let mut policy = Self::default();
+        let mut clause = PolicyClause::default();
         for raw in spec.split(',') {
             let entry = raw.trim();
             if entry.is_empty() {
                 return Err("--tcp-allow entries must not be empty".into());
             }
             if entry.eq_ignore_ascii_case("public-only") {
-                policy.deny_private = true;
+                clause.deny_private = true;
                 continue;
             }
-            policy.rules.push(AllowRule::parse(entry)?);
+            clause.rules.push(AllowRule::parse(entry)?);
         }
-        if policy.rules.is_empty() && !policy.deny_private {
+        if clause.rules.is_empty() && !clause.deny_private {
             return Err("--tcp-allow requires at least one rule or 'public-only'".into());
         }
-        Ok(policy)
+        Ok(Self {
+            clauses: vec![clause],
+        })
     }
 
     pub fn is_unrestricted(&self) -> bool {
-        self.rules.is_empty() && !self.deny_private
+        !self.clauses.is_empty()
+            && self.clauses.iter().all(|clause| {
+                !clause.deny_private
+                    && clause
+                        .rules
+                        .iter()
+                        .any(|r| matches!(r.matcher, TargetMatcher::AnyHost) && r.port.is_none())
+            })
     }
 
     /// Checks whether connecting to `(host, port)` at resolved `addr` is permitted.
     pub fn allows(&self, host: &str, port: u16, addr: SocketAddr) -> bool {
-        if addr.port() != port {
+        if addr.port() != port || self.clauses.is_empty() {
             return false;
         }
         let ip = canonical_ip(addr.ip());
+        let normalized_host = normalize_host(host);
+        self.clauses
+            .iter()
+            .all(|clause| clause.allows(&normalized_host, port, ip))
+    }
+}
+
+impl PolicyClause {
+    fn allows(&self, normalized_host: &str, port: u16, ip: IpAddr) -> bool {
         if self.deny_private && is_non_public_ip(ip) {
             return false;
         }
         if self.rules.is_empty() {
             return true;
         }
-        let normalized_host = normalize_host(host);
         self.rules
             .iter()
-            .any(|rule| rule.matches(&normalized_host, port, ip))
+            .any(|rule| rule.matches(normalized_host, port, ip))
     }
 }
 
@@ -321,5 +372,36 @@ mod tests {
                 "expected err for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn intersection_only_narrows_and_default_denies_all() {
+        let empty = OutboundTcpPolicy::default();
+        let pub_443: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let pub_80: SocketAddr = "93.184.216.34:80".parse().unwrap();
+        let loop_80: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        assert!(!empty.allows("example.com", 443, pub_443));
+        assert!(!empty.is_unrestricted());
+
+        let star = OutboundTcpPolicy::parse_spec("*").unwrap();
+        assert!(star.is_unrestricted());
+        assert!(star.allows("example.com", 443, pub_443));
+        assert!(star.allows("localhost", 80, loop_80));
+
+        let ceiling = OutboundTcpPolicy::parse_spec("public-only,*.example.com").unwrap();
+        let module_wide = OutboundTcpPolicy::allow_all();
+        // Widening attempt via module policy must not widen ceiling.
+        let eff1 = ceiling.intersect(&module_wide);
+        assert!(eff1.allows("api.example.com", 443, pub_443));
+        assert!(!eff1.allows("other.test", 443, pub_443));
+        assert!(!eff1.allows("api.example.com", 80, loop_80));
+
+        // Module policy narrowing to port 443 and exact host.
+        let module_narrow = OutboundTcpPolicy::parse_spec("api.example.com:443").unwrap();
+        let eff2 = ceiling.intersect(&module_narrow);
+        assert!(eff2.allows("api.example.com", 443, pub_443));
+        assert!(!eff2.allows("api.example.com", 80, pub_80));
+        assert!(!eff2.allows("www.example.com", 443, pub_443));
+        assert!(!eff2.allows("api.example.com", 443, "127.0.0.1:443".parse().unwrap()));
     }
 }

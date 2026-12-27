@@ -1,0 +1,58 @@
+// Standalone fixture for calibrated RequestHub::retire_actor profiling.
+// Compiled by `wings build-app examples/retire-probe.wings -o <dir>`.
+
+pub actor Holder {
+  state count = 0
+
+  pub on hold(id: int) -> int {
+    count += 1
+    defer_reply()
+  }
+
+  pub on pending -> int => count
+}
+
+pub actor Caller {
+  state holder: pid<Holder>? = null
+  state next_id = 0
+  state replied = 0
+  state failed = 0
+  state timed_out = 0
+
+  pub on init -> pid<Holder> {
+    let h = spawn Holder()
+    holder = h
+    h
+  }
+
+  pub on fire(count: int, timeout_ms: int) -> int {
+    let h = holder else { return 0 }
+    var sent = 0
+    while sent < count {
+      next_id += 1
+      let id = next_id
+      let _ = h.ask(hold(id), timeout: duration::from_ms(timeout_ms), then: on_done)
+      sent += 1
+    }
+    sent
+  }
+
+  on reply on_done(_id: req, res: Reply<int>) {
+    match res {
+      Reply::Ok(_) => { replied += 1 }
+      Reply::Timeout => { timed_out += 1 }
+      _ => { failed += 1 }
+    }
+  }
+
+  pub on done -> int => replied + failed + timed_out
+}
+
+pub actor Victim {
+  state value = 0
+  pub on ping -> int => value
+}
+
+pub actor Main {
+  pub on ping -> int => 1
+}

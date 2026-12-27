@@ -57,7 +57,7 @@ impl DeferredReplyTable {
         reply_type: ValueType,
     ) -> Option<(i64, DeferredCancel)> {
         let charge = account
-            .reserve_checked(Resources {
+            .reserve(Resources {
                 requests: 1,
                 bytes: (std::mem::size_of::<DeferredCancel>()
                     + std::mem::size_of::<(u64, DeferredEntry)>()

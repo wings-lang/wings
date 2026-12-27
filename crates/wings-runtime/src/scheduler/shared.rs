@@ -16,7 +16,7 @@ impl Shared {
                 return (wings_abi::STATUS_INVALID_CONTROL, 0);
             }
             let mut state = self.lock();
-            if let Ok(actor) = state.actor_mut_checked(self.identity, pid) {
+            if let Ok(actor) = state.actor_mut(self.identity, pid) {
                 actor.mailbox.mark_stopping();
             }
             return (wings_abi::STATUS_CANCELLED, 0);
@@ -172,12 +172,12 @@ impl Shared {
         let effect = maybe_effect.expect("unconsumed slow-path effect");
         let mut drain_timers_after = false;
         let mut state = self.lock();
-        if state.closed || state.actor_checked(self.identity, pid).is_err() {
+        if state.closed || state.actor(self.identity, pid).is_err() {
             return (wings_abi::STATUS_CANCELLED, 0);
         }
         let mut wake = WakeSignal::NONE;
         let result: Result<i64, crate::RuntimeError> = (|| {
-            let actor = state.actor_checked(self.identity, pid)?;
+            let actor = state.actor(self.identity, pid)?;
             if actor.mailbox.is_stopping() {
                 return Err(crate::RuntimeError::StalePid);
             }
@@ -242,11 +242,11 @@ impl Shared {
                     {
                         return Err(crate::RuntimeError::InvalidHandler);
                     }
-                    let owner = state.actor_checked(self.identity, pid)?;
+                    let owner = state.actor(self.identity, pid)?;
                     let envelope_charge = owner
                         .account()
                         .reserve_envelope(std::mem::size_of::<Envelope>() as u64)?;
-                    let node_charge = owner.account().reserve_checked(Resources {
+                    let node_charge = owner.account().reserve(Resources {
                         bytes: std::mem::size_of::<MonitorEntry>() as u64,
                         ..Resources::default()
                     })?;
@@ -325,11 +325,11 @@ impl Shared {
                     } else {
                         (module.clone(), effect.handler)
                     };
-                    let target_actor = state.actor_checked(self.identity, target)?;
+                    let target_actor = state.actor(self.identity, target)?;
                     let handler = target_module.handler_by_index(handler_idx)?;
                     let schema = handler.schema();
                     let arguments = effect.arguments.as_slice();
-                    validate_checked(
+                    validate(
                         target_actor,
                         &handler,
                         arguments,
@@ -358,7 +358,7 @@ impl Shared {
                         };
                         let node_bytes = std::mem::size_of::<ScheduledTimer>()
                             .saturating_sub(std::mem::size_of::<Envelope>());
-                        let node_charge = match target_actor.account().reserve_checked(Resources {
+                        let node_charge = match target_actor.account().reserve(Resources {
                             bytes: node_bytes as u64,
                             ..Resources::default()
                         }) {
@@ -368,7 +368,7 @@ impl Shared {
                                 return Err(err);
                             }
                         };
-                        let message = match delayed_envelope_checked(
+                        let message = match delayed_envelope(
                             target_actor,
                             &handler,
                             arguments,
@@ -411,7 +411,7 @@ impl Shared {
                     if schema.reply.is_some() {
                         return Err(crate::RuntimeError::InvalidHandler);
                     }
-                    let message = envelope_checked(
+                    let message = envelope(
                         target_actor,
                         &handler,
                         arguments,
@@ -422,9 +422,9 @@ impl Shared {
                         Reply::NONE,
                     )?;
                     state
-                        .actor_mut_checked(self.identity, target)?
+                        .actor_mut(self.identity, target)?
                         .mailbox
-                        .push_checked(message)?;
+                        .push(message)?;
                     wake = state.enqueue(target);
                     Ok(0)
                 }

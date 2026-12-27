@@ -273,7 +273,7 @@ fn verify_overflow() {
                 .reserve(resources(increment))
                 .err()
                 .expect("overflow rejection");
-            assert!(error.contains(&format!("{:?}", account.level())));
+            assert!(error.is_resource_exhausted_at(account.level()));
             assert_eq!(accounts.map(ResourceAccount::used), before);
             assert_eq!(ticket.amount(), resources(maximum));
             drop(ticket);
@@ -310,14 +310,14 @@ fn main() {
             .reserve(bytes(1))
             .err()
             .expect("process rejection")
-            .contains("Process")
+            .is_resource_exhausted_at(ResourceLevel::Process)
     );
     assert!(
         second
             .reserve(bytes(21))
             .err()
             .expect("tenant rejection")
-            .contains("Tenant")
+            .is_resource_exhausted_at(ResourceLevel::Tenant)
     );
     assert_eq!(second.used().bytes, 0);
     let extra = third.reserve(bytes(40)).expect("fill runtime");
@@ -326,7 +326,7 @@ fn main() {
             .reserve(bytes(1))
             .err()
             .expect("runtime rejection")
-            .contains("Runtime")
+            .is_resource_exhausted_at(ResourceLevel::Runtime)
     );
     ticket
         .transfer(&second)

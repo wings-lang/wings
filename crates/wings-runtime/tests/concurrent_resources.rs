@@ -68,10 +68,9 @@ fn concurrent_contenders_cannot_exceed_any_dimension_at_any_level() {
                 amount[dimension] = 4;
                 assert_eq!(used, [resources(amount); 3]);
                 for error in results.iter().filter_map(|result| result.as_ref().err()) {
-                    assert!(error.contains(&format!(
-                        "{:?}",
+                    assert!(error.is_resource_exhausted_at(
                         [runtime.level(), tenant.level(), process.level()][level]
-                    )));
+                    ));
                 }
                 drop(results);
             });

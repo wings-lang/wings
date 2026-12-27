@@ -127,13 +127,13 @@ fn byte_payload_transfers_only_net_capacity_and_failure_preserves_source() {
     let mut payload = BytePayload::new(&source, 1, 8).unwrap();
     payload.data.extend_from_slice(b"abcdefgh");
     for rejected in [&restricted, &other_runtime] {
-        assert!(payload.transfer_checked(rejected).is_err());
+        assert!(payload.transfer(rejected).is_err());
         assert_eq!(source.used().bytes, 8);
         assert_eq!(source_tenant.used().bytes, 8);
         assert_eq!(target_tenant.used().bytes, 0);
         assert_eq!(runtime.used().bytes, 8);
     }
-    payload.transfer_checked(&target).unwrap();
+    payload.transfer(&target).unwrap();
     assert_eq!(source.used().bytes, 0);
     assert_eq!(source_tenant.used().bytes, 0);
     assert_eq!(target.used().bytes, 8);
@@ -280,7 +280,7 @@ fn mixed_shared_and_inline_byte_segments_index_popcnt_and_enforce_invariants() {
     ];
     assert!(!payload.valid(&bad_args, mask));
 
-    payload.transfer_checked(&target).unwrap();
+    payload.transfer(&target).unwrap();
     assert_eq!(source.used().bytes, 0);
     assert_eq!(target.used().bytes, (1024 + 2 + 1200) as u64);
     drop(payload);
