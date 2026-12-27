@@ -24,7 +24,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 - **Composite types**: immutable `struct`, algebraic `enum`, generic immutable `[T]`, persistent `map<K, V>` and canonical opaque `json` documents. Lists and maps can cross actor boundaries unless they contain [actor-local request handles](docs/actors/cancellation.md).
 - **Control flow**: `let` / `var`, `if / else`, exhaustive nested `match` (recursive list patterns, or-patterns, guards), `let ... else`, `while` / `for`, `return` / `break` / `continue`.
 - **Nullability & errors**: `T?` / `req?`, `== null`, `if let`, `??`, `Result<T, E>`, `Reply<T>`, `ExitReason`, `fail`, `?`.
-- **Functions & data**: cross-module generics, field constraints, local closures (including capturing function values) and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers.
+- **Functions & data**: cross-module generics, field constraints, local closures (including capturing function values) and collection callbacks, packed integers, tuple and record unpacking, byte frame construction and matching, typed JSON fields, raw strings and `?.`, inline reply handlers; see [standard library examples](examples/stdlib.wings) for [text operations](docs/language/types.md) such as `text.trim().len()`.
 - **Tooling**: `wings-lsp` provides diagnostics, hover, goto-definition, references, document symbols, rename, completion, formatting, code actions, signature help, inlay hints, and semantic tokens.
 
 ### Actor Messaging & Fault Tolerance
@@ -50,9 +50,10 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 ### Bundling & Network Serving
 
 - Multi-actor bundling via `wings build-app`.
-- `wings-runtime serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/metrics`, `/faults`).
+- `wings-runtime serve` over `stdio`, `--tcp` (JSON Lines), and `--http` (JSON-RPC + `GET /healthz`, `/readyz`), with diagnostics (`GET /metrics`, `/faults`, `/info`) isolated on `--admin-http` and read-only triage via `wings-runtime inspect`.
 - Event-driven non-blocking `Reactor` with native `kqueue`/`epoll`, slab connection indexing, reply wakeup pipe, and `Condvar` graceful drain.
-- Outbound HTTP via the `wings-http` package over the asynchronous TCP transport granted with `--host-io io.tcp` (see [AI agent sessions](docs/examples/agent.md)).
+- Outbound HTTP via the `wings-http` package over asynchronous TCP granted with `--host-io io.tcp` and an explicit `--tcp-allow` policy (see [AI agent sessions](docs/examples/agent.md)).
+- Trusted packages can declare [native functions and process ports](docs/applications/hostcall.md) in Wings, running in a child process per actor and alias with explicit `--native` or `--port` grants.
 
 ### Source Packages
 
@@ -65,10 +66,6 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 - The manual workflow runs `hot-queue`, `sparse-256` (10,000 actors), `mixed-4k`, and `fairness` on Linux x86-64 under a hard 2-vCPU quota and on macOS Arm64.
 - [Benchmark methodology](docs/benchmarks/method.md) explains how to run longer comparisons locally or on shared CI. Dedicated bare-metal sign-off is still pending.
 - OS loader metadata outside the Rust allocator is measured at process scope; see [known limits](docs/contributing/limitations.md).
-
-Trusted packages can declare [native functions and process ports](docs/applications/hostcall.md) in Wings. Calls run in a child process per actor and alias, with explicit `--native` or `--port` grants.
-
-See [standard library examples](examples/stdlib.wings) for [text operations](docs/language/types.md) such as `text.trim().len()`.
 
 ## Quick Start
 
@@ -161,9 +158,9 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 | Topic | Guides |
 |---|---|
 | Getting started | [What is Wings?](docs/getting-started/introduction.md) · [Installation](docs/getting-started/install.md) · [Your first actor](docs/getting-started/first-actor.md) · [Create a project](docs/getting-started/project.md) · [Start an HTTP service](docs/getting-started/http.md) |
-| Language basics | [Basic syntax](docs/language/syntax.md) · [Data types](docs/language/types.md) · [Variables and state](docs/language/state.md) · [Functions and recursion](docs/language/functions.md) · [Conditions and loops](docs/language/control-flow.md) · [Pattern matching](docs/language/patterns.md) · [Structs and enums](docs/language/records.md) · [Lists, maps and bytes](docs/language/collections.md) · [Nullable types](docs/language/nullable.md) · [Modules and imports](docs/language/modules.md) |
+| Language basics | [Basic syntax](docs/language/syntax.md) · [Data types](docs/language/types.md) · [Variables and state](docs/language/state.md) · [Functions and recursion](docs/language/functions.md) · [Conditions and loops](docs/language/control-flow.md) · [Pattern matching](docs/language/patterns.md) · [Structs and enums](docs/language/records.md) · [Lists, maps and bytes](docs/language/collections.md) · [Nullable types](docs/language/nullable.md) · [JSON documents](docs/language/json.md) · [Modules and imports](docs/language/modules.md) |
 | Actor programming | [Actors and PIDs](docs/actors/pid.md) · [Create an actor](docs/actors/spawn.md) · [Send a message with tell](docs/actors/tell.md) · [Requests and replies with ask](docs/actors/ask.md) · [Timeouts and cancellation](docs/actors/cancellation.md) · [Timers](docs/actors/timers.md) · [Lifecycle and monitor](docs/actors/monitor.md) · [Supervision trees](docs/actors/supervisor.md) · [Errors and effects](docs/actors/errors.md) |
-| Applications | [Project structure](docs/applications/structure.md) · [Build and bundle](docs/applications/build.md) · [HTTP and TCP](docs/applications/serve.md) · [Embed in Rust](docs/applications/rust.md) · [Host capabilities](docs/applications/hostcall.md) · [Metrics and diagnostics](docs/applications/observability.md) · [Configuration and limits](docs/applications/limits.md) · [Gateway and workloads](docs/applications/gateway.md) |
+| Applications | [Project structure](docs/applications/structure.md) · [Build and bundle](docs/applications/build.md) · [HTTP and TCP](docs/applications/serve.md) · [Embed in Rust](docs/applications/rust.md) · [Host capabilities](docs/applications/hostcall.md) · [Metrics and diagnostics](docs/applications/observability.md) · [Configuration and limits](docs/applications/limits.md) · [Gateway and workloads](docs/applications/gateway.md) · [Server-side rendering](docs/applications/ssr.md) |
 | Examples | [Counter](docs/examples/counter.md) · [Multi-actor session](docs/examples/session-service.md) · [One pending request](docs/examples/session-single-inflight.md) · [Supervision and restart](docs/examples/restart.md) · [Wings Rooms](docs/examples/rooms.md) · [AI agent sessions](docs/examples/agent.md) |
 | Runtime internals | [Architecture](docs/internals/architecture.md) · [Native compilation with LLVM](docs/internals/aot.md) · [Actor addressing](docs/internals/addressing.md) · [Scheduling and preemption](docs/internals/scheduler.md) · [Mailboxes and messages](docs/internals/mailboxes.md) · [Garbage collection](docs/internals/gc.md) · [Resource quotas](docs/internals/quotas.md) · [Managed C ABI](docs/internals/abi.md) |
 | Benchmarks | [Benchmark methodology](docs/benchmarks/method.md) · [Linux results](docs/benchmarks/linux.md) · [macOS results](docs/benchmarks/macos.md) · [Memory and actor density](docs/benchmarks/memory.md) · [Performance analysis](docs/benchmarks/profiling.md) · [Runtime comparison](docs/benchmarks/comparison.md) |
@@ -171,6 +168,6 @@ Routine CI uses the same incremental scheduler. Full dual-platform, MSRV, and re
 
 The `0.0.10` [developer preview](docs/roadmap.md) includes two independently runnable applications: [Rooms with HTTP workload comparisons](docs/examples/rooms.md) and [Agent with restart recovery](docs/examples/agent.md). This is a source milestone, not a package release.
 
-The [server-side rendering guide](SSR.md) covers HTML and SSE in `wings-web`, per-tab incremental views in `wings-live`, and the `wings-examples/examples/rooms-ssr` integration.
+The [server-side rendering guide](docs/applications/ssr.md) covers HTML and SSE in `wings-web`, per-tab incremental views in `wings-live`, and the `wings-examples/examples/rooms-ssr` integration.
 
 Before contributing code or documentation, please review [AGENTS.md](AGENTS.md).

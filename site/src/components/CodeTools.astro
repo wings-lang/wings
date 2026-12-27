@@ -18,7 +18,14 @@ const copy = zh ? '复制' : 'Copy';
     wrapper.className = 'code-frame';
     const button = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement;
     const label = button.title;
+    const lang = block.getAttribute('data-language');
     block.replaceWith(wrapper);
+    if (lang && lang !== 'text' && lang !== 'plaintext' && !wrapper.closest('.workbench')) {
+      const badge = document.createElement('span');
+      badge.className = 'code-lang';
+      badge.textContent = lang;
+      wrapper.append(badge);
+    }
     wrapper.append(block, button);
     button.onclick = async () => {
       try {

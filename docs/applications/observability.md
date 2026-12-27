@@ -52,10 +52,10 @@ Actor faults enter a 64-record `FaultReport` ring (`recent_faults()` / `drain_fa
 The runtime serves JSON only. For text exposition, run the optional [wings-metrics exporter](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter) from that checkout with Python 3.9+:
 
 ```sh
-python3 tools/prometheus.py --vm-port 8080 --listen 9108
+python3 tools/prometheus.py --vm-port 9090 --listen 9108
 ```
 
-Point the local scraper at `http://127.0.0.1:9108/metrics`. The exporter reads `127.0.0.1:8080/metrics` on each scrape, converts nanoseconds to seconds and accumulates histogram buckets. It returns `502` for invalid snapshots, snapshots larger than 4 MiB or a failed upstream request. The runtime and Wings applications do not need Python.
+Point the local scraper at `http://127.0.0.1:9108/metrics`. The exporter reads the loopback `--admin-http` endpoint (`127.0.0.1:9090/metrics`) on each scrape, converts nanoseconds to seconds and accumulates histogram buckets. It returns `502` for invalid snapshots, snapshots larger than 4 MiB or a failed upstream request. The runtime and Wings applications do not need Python.
 
 ## Graceful drain
 

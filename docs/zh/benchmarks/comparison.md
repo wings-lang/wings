@@ -1,6 +1,6 @@
 ---
 order: 6
-measured: '2026-12-26'
+measured: '2026-12-27'
 ---
 
 # 多运行时对比
@@ -13,11 +13,11 @@ measured: '2026-12-26'
 
 | 运行时 | RPS | p50 (ms) | p99 (ms) | 空载 RSS (MiB) | 峰值 RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
-| Wings | 236,182 | 0.063 | 0.126 | 3.44 | 3.81 |
-| Bun | 154,266 | 0.085 | 0.207 | 16.33 | 42.66 |
-| Go | 150,204 | 0.092 | 0.335 | 10.36 | 22.78 |
-| BEAM | 130,578 | 0.116 | 0.220 | 59.56 | 66.78 |
-| Node.js | 84,146 | 0.167 | 0.353 | 54.75 | 82.89 |
+| Wings | 226,276 | 0.064 | 0.142 | 3.61 | 3.95 |
+| Bun | 151,719 | 0.085 | 0.220 | 16.23 | 44.58 |
+| Go | 146,872 | 0.094 | 0.348 | 10.39 | 22.50 |
+| BEAM | 124,879 | 0.119 | 0.255 | 59.81 | 67.11 |
+| Node.js | 85,166 | 0.164 | 0.348 | 54.69 | 82.91 |
 
 延迟由客户端测量，包含 HTTP 往返。空载 RSS 在服务开始监听后读取，峰值为采样期间每约 10 ms 读取一次的服务进程 RSS 最大值，不含压测客户端。
 
@@ -33,17 +33,17 @@ measured: '2026-12-26'
 
 | 运行时 | 计数器模型 | 内存隔离 | RSS |
 |---|---|---|---:|
-| Wings | Actor | 独立堆 | 28.19 MiB |
+| Wings | Actor | 独立堆 | 28.20 MiB |
 | Bun | JS 对象 | 共享堆 | 25.70 MiB |
-| Go | goroutine + channel | 共享堆 | 286.27 MiB |
-| BEAM | Erlang 进程 | 独立堆 | 344.34 MiB |
-| Node.js | JS 对象 | 共享堆 | 56.52 MiB |
+| Go | goroutine + channel | 共享堆 | 286.44 MiB |
+| BEAM | Erlang 进程 | 独立堆 | 344.20 MiB |
+| Node.js | JS 对象 | 共享堆 | 56.55 MiB |
 
 Wings 的 Actor 和 BEAM 的进程各自有邮箱，能独立调度和回收内存。Wings 的空闲标量 Actor 不常驻调用栈，按需借用栈池。Go 的 goroutine 各有栈，通过 channel 接收请求，共享垃圾回收堆。Bun 和 Node.js 仅保留普通对象，没有为每个对象创建 Worker，不能按隔离执行单元比较。
 
 ## 复现
 
-两项测试均使用 Wings [95865550](https://github.com/wings-lang/wings/tree/95865550ee118e202e03054b443141c19bed3caf)、Rust 1.100.1 和 Python `psutil 5.9.0`。安装上述运行时和 `oha` 后，在仓库根目录运行。脚本仅监听 `127.0.0.1` 的临时端口，依次输出各轮数据和中位数。
+两项测试均使用 Wings [e780d08b](https://github.com/wings-lang/wings/tree/e780d08b894afece8f2bbd896d0b393b145f972a)、Rust 1.100.1 和 Python `psutil 5.9.0`。安装上述运行时和 `oha` 后，在仓库根目录运行。脚本仅监听 `127.0.0.1` 的临时端口，依次输出各轮数据和中位数。
 
 ```sh
 cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse

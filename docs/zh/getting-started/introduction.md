@@ -40,3 +40,10 @@ BEAM 是性能与内存的主基线；Tokio 原生实现用于观察硬件成本
 
 - 在 macOS AArch64 与 Linux x86-64 同机同负载下，相对 BEAM 同时取得**更高的持续吞吐**与**更低的整机内存占用**，并满足相同尾延迟（p99 / p999）与零饿死要求。
 - 空闲、混合活跃与热点队列场景分别实测报告，不拼接不同负载的局部最优数字，也不通过移除强制抢占或资源准入换取跑分。
+
+## 推荐学习路径
+
+1. 先完成**[安装与环境配置](install.md)**并运行**[第一个 Actor](first-actor.md)**，直观感受隔离状态与 JSON Lines 消息交互。
+2. 浏览**[基本语法](../language/syntax.md)**、**[变量与状态](../language/state.md)**与**[Actor 与 PID](../actors/pid.md)**，理解无共享可变内存的 Actor 协作方式。
+3. 跟着**[创建多文件工程](project.md)**和**[启动 HTTP 服务](http.md)**组织模块、编写测试并对外提供 HTTP RPC 接口。
+4. 结合**[Wings Rooms 实时房间](../examples/rooms.md)**、**[AI Agent 会话编排](../examples/agent.md)**与**[服务端渲染](../applications/ssr.md)**查看完整工程实践。

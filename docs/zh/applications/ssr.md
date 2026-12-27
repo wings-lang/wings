@@ -1,22 +1,24 @@
-# Wings 服务端渲染：从整页 HTML 到实时视图
+---
+order: 9
+---
 
-[English](SSR.md) | **简体中文**
+# 服务端渲染
 
 Wings 的服务端渲染（SSR）按页面选择交互方式。先用 Wings 函数渲染完整页面（B），再让同一组函数为 htmx 和服务端推送事件（SSE）生成局部 HTML（B+）。只有需要在服务端维护页面状态、频繁双向交互的页面，才引入 LiveView 式视图（C）。三种模式可以在同一个应用内共存。
 
-**实现状态：** 本分支使用同级目录下的三个源码包或应用：`wings-web` 提供 HTTP、HTML、会话、SSE 和 WebSocket；`wings-live` 依赖 `wings-web`，提供视图协议、增量渲染与 TypeScript 客户端；`wings-examples/examples/rooms-ssr` 集成三种模式。原 [Wings Rooms](docs/zh/examples/rooms.md) 保留为 RPC 对照应用。独立仓库不需要独立服务。
+**实现状态：** 本指南使用同级目录下的三个源码包或应用：`wings-web` 提供 HTTP、HTML、会话、SSE 和 WebSocket；`wings-live` 依赖 `wings-web`，提供视图协议、增量渲染与 TypeScript 客户端；`wings-examples/examples/rooms-ssr` 集成三种模式。原 [Wings Rooms](../examples/rooms.md) 保留为 RPC 对照应用。独立仓库不需要独立服务。
 
 ## 现有能力与分工
 
 | 需求 | 当前可用的能力 | 仍需实现 |
 | --- | --- | --- |
-| 外部框架渲染 HTML | 通过 [`--http` JSON-RPC](docs/zh/applications/serve.md) 调用已放行的 Actor 处理器 | 由外部应用负责页面和浏览器会话 |
-| Wings 直接返回 HTML | 显式授予 [`--host-io io.tcp.listen`](docs/zh/applications/hostcall.md)，通过 `wings-web`（`@web/http`、`@web/html`、`@web/session`）提供有界 HTTP 解析、表单/Cookie、HTML 转义与页面渲染 | 前置代理负责 TLS 与静态资源缓存 |
+| 外部框架渲染 HTML | 通过 [`--http` JSON-RPC](serve.md) 调用已放行的 Actor 处理器 | 由外部应用负责页面和浏览器会话 |
+| Wings 直接返回 HTML | 显式授予 [`--host-io io.tcp.listen`](hostcall.md)，通过 `wings-web`（`@web/http`、`@web/html`、`@web/session`）提供有界 HTTP 解析、表单/Cookie、HTML 转义与页面渲染 | 前置代理负责 TLS 与静态资源缓存 |
 | 持续推送 | `@web/sse` 合并快照，`@web/ws` 处理握手、分片帧与保活 Ping，`@live` 按版本批量更新组件、列表项、Streams、文本和表单属性，并支持事件 ACK/Loading、URL 与导航指令、Hooks 与 `w-ignore` | TODO：评估编译期自动推导模板依赖；当前由组件显式声明（可开启运行期 `verify_dependencies` 校验） |
 
 已有 React 前端的应用可以继续使用分离架构（A）。原生 SSR 路线不要求在 Wings Runtime 中嵌入 JavaScript 引擎或启动 React 渲染子进程（D）。现有 `wings-http` 用于出站请求，`io.tcp` 不授予监听权限。
 
-Wings Runtime 负责调度、隔离、连接生命周期、背压和[资源上限](docs/zh/applications/limits.md)。HTTP 编解码、路由、鉴权、HTML 组件和推送协议由 Wings 包或应用实现。前置代理负责 TLS 和静态资源。先按职责组织模块，有第二个使用方时再提取通用包。
+Wings Runtime 负责调度、隔离、连接生命周期、背压和[资源上限](limits.md)。HTTP 编解码、路由、鉴权、HTML 组件和推送协议由 Wings 包或应用实现。前置代理负责 TLS 和静态资源。先按职责组织模块，有第二个使用方时再提取通用包。
 
 ## B：整页 SSR（已实现）
 
@@ -75,4 +77,4 @@ python3 ../wings-examples/scripts/live_rooms.py --browser --views 8
 
 运行 `python3 ../wings-examples/scripts/live_rooms.py --preview`，在两个标签页打开打印的本机地址。一页加入房间，另一页筛选成员。预览使用演示会话，仅监听回环地址，按 Ctrl+C 或一小时后退出。
 
-Rooms 使用 [`--spawn-heap`](docs/zh/applications/limits.md) 按类型配置子 Actor。验收覆盖 32 人房间。采样脚本测量本机回环上多条连接和视图合计的进程 RSS 增量、批次开始到收到回复的时间以及紧凑 JSON 大小，不代表单个 Actor 的堆大小或生产容量。
+Rooms 使用 [`--spawn-heap`](limits.md) 按类型配置子 Actor。验收覆盖 32 人房间。采样脚本测量本机回环上多条连接和视图合计的进程 RSS 增量、批次开始到收到回复的时间以及紧凑 JSON 大小，不代表单个 Actor 的堆大小或生产容量。

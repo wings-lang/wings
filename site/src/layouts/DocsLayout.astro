@@ -70,6 +70,7 @@ const onPage = zh ? '本页内容' : 'On this page';
 
 <script>
   const chapters = document.querySelector<HTMLButtonElement>('#chapters')!;
+  document.querySelector<HTMLElement>('.chapter-nav a[aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
   const setExpanded = (open: boolean) => chapters.setAttribute('aria-expanded', String(open));
   chapters.onclick = () => setExpanded(chapters.getAttribute('aria-expanded') !== 'true');
   document.addEventListener('click', event => {

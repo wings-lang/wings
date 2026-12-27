@@ -31,10 +31,12 @@ const demos = await Promise.all(samples.map(async ({ name, slug, message, args, 
   return { name, code, command, slug, output: JSON.stringify({ reply }) };
 }));
 const guides = zh ? [
+  ['getting-started/first-actor', '第一个 Actor', '编写带状态的 Counter，体验隔离执行与 JSON Lines 交互。'],
   ['actors/ask', '消息与回复', '用 ask 提交请求，在回调中处理回复、超时和取消。'],
   ['examples/session-service', '多 Actor 会话', '启动 HTTP 服务，把会话请求交给 Worker，读取处理结果。'],
   ['examples/restart', '故障与恢复', '让 Worker 受管失败，观察 Manager 重启它并保留自己的状态。'],
 ] : [
+  ['getting-started/first-actor', 'Your first actor', 'Write a stateful Counter and run it over JSON Lines with zero locks.'],
   ['actors/ask', 'Messages and replies', 'Send a request with ask. Handle its reply, timeout or cancellation in a callback.'],
   ['examples/session-service', 'Multi-actor sessions', 'Start an HTTP service, route a session request to a worker and read the result.'],
   ['examples/restart', 'Failure and recovery', 'Trigger a managed failure. Watch the manager restart its worker and retain its own state.'],
@@ -83,7 +85,7 @@ const guides = zh ? [
     <p class="preview">
       <a href={doc('roadmap')}>{zh ? '0.0.10 开发者预览计划' : '0.0.10 developer preview plan'} <ArrowRight size={16} /></a>
       {zh ? '目标是至少两个完整可运行的真实项目。' : 'The target is at least two complete, runnable applications.'}
-      <a href={doc('examples/rooms')}>Wings Rooms</a> · <a href={doc('examples/agent')}>AI Agent</a>
+      <a href={doc('examples/rooms')}>Wings Rooms</a> · <a href={doc('examples/agent')}>AI Agent</a> · <a href={doc('applications/ssr')}>{zh ? '服务端渲染' : 'Server-side rendering'}</a>
     </p>
   </section>
   <BenchmarkResults locale={locale} />

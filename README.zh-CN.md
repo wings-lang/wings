@@ -24,7 +24,7 @@
 - **复合类型**：不可变 `struct`、代数枚举 `enum`、泛型不可变列表 `[T]`、持久化 `map<K, V>`、规范化不透明 `json` 文档。列表与 Map 可跨 Actor 传递，但不能包含 [Actor 本地请求句柄](docs/zh/actors/cancellation.md)。
 - **表达式与控制流**：`let` / `var`、`if / else`、穷尽嵌套 `match`（递归列表、或模式、守卫）、`let ... else`、`while` / `for`、`return` / `break` / `continue`。
 - **可空与错误处理**：`T?` / `req?`、`== null`、`if let`、`??`、`Result<T, E>`、`Reply<T>`、`ExitReason`、`fail`、`?`。
-- **函数与数据**：跨模块泛型、字段约束、局部闭包（含捕获型函数值）与集合回调、分页整数、元组与记录解构、字节帧构造与匹配、类型化 JSON 字段、原始字符串与 `?.`、内联回复处理。
+- **函数与数据**：跨模块泛型、字段约束、局部闭包（含捕获型函数值）与集合回调、分页整数、元组与记录解构、字节帧构造与匹配、类型化 JSON 字段、原始字符串与 `?.`、内联回复处理；`text.trim().len()` 等[文本操作](docs/zh/language/types.md)见[标准库示例](examples/stdlib.wings)。
 - **工具**：`wings-lsp` 提供诊断、悬停、跳转定义、引用查找、文档符号、重命名、补全、格式化、代码操作、签名帮助、内联提示与语义高亮。
 
 ### Actor 交互与容错
@@ -50,9 +50,10 @@
 ### 应用打包与网络接入
 
 - `wings build-app` 打包多 Actor 应用。
-- `wings-runtime serve` 提供 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `/healthz`、`/metrics`、`/faults`）。
+- `wings-runtime serve` 提供 `stdio`、`--tcp`（JSON Lines）与 `--http`（JSON-RPC + `GET /healthz`、`/readyz`）；诊断接口（`GET /metrics`、`/faults`、`/info`）隔离至独立的 `--admin-http`，并支持 `wings-runtime inspect` 只读排障。
 - 事件驱动非阻塞 `Reactor`：原生 `kqueue`/`epoll`、固定槽位 Slab 连接索引、回复唤醒管道与 `Condvar` 优雅排水。
-- 出站 HTTP 由 Wings 包 `wings-http` 基于 `--host-io io.tcp` 提供（见 [AI agent 会话](docs/zh/examples/agent.md)）。
+- 出站 HTTP 由 Wings 包 `wings-http` 基于 `--host-io io.tcp` 与显式 `--tcp-allow` 策略提供（见 [AI agent 会话](docs/zh/examples/agent.md)）。
+- 可信包可用 Wings 声明[原生函数与外部进程端口](docs/zh/applications/hostcall.md)，每个 Actor 的每个别名独占一个子进程，通过 `--native` 或 `--port` 显式授权。
 
 ### 源码包
 
@@ -65,10 +66,6 @@
 - 手动工作流在 Linux x86-64（2 vCPU 硬配额）与 macOS Arm64 上运行 `hot-queue`、`sparse-256`（1 万 Actor）、`mixed-4k` 和 `fairness`。
 - 本机与共享 CI 的长窗口对照方法见[评测方法](docs/zh/benchmarks/method.md)。独占裸金属长稳验收尚未完成。
 - Rust 分配器之外的系统装载器元数据按进程计量，详见[已知限制](docs/zh/contributing/limitations.md)。
-
-可信包可用 Wings 声明[原生函数与外部进程端口](docs/zh/applications/hostcall.md)。每个 Actor 的每个别名独占一个子进程，部署时通过 `--native` 或 `--port` 显式授权。
-
-可在[标准库示例](examples/stdlib.wings)中查看 `text.trim().len()` 等[文本操作](docs/zh/language/types.md)。
 
 ## 快速开始
 
@@ -152,7 +149,7 @@ python3 scripts/verify_incremental.py
 python3 scripts/verify_incremental.py --base main
 ```
 
-日常 CI 使用同一增量调度器；双平台、MSRV 与包含有界原生代码端到端冒烟测试的发布验证仅在发布前手动运行 `release.yml`，BEAM 配对基准保留独立手动入口。验证范围与缓存规则见[评估与验收](docs/zh/contributing/testing.md)。
+日常 CI 使用同一增量调度器；双平台、MSRV 与包含有界原生代码端到端冒烟测试的发布验证仅在发布前手动运行 `release.yml`，BEAM 配对基准保留独立手动入口。验证范围与缓存规则见[测试与验证](docs/zh/contributing/testing.md)。
 
 ## 文档导航
 
@@ -161,9 +158,9 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 | 主题 | 阅读指南 |
 |---|---|
 | 入门指南 | [Wings 是什么](docs/zh/getting-started/introduction.md) · [安装与环境配置](docs/zh/getting-started/install.md) · [第一个 Actor](docs/zh/getting-started/first-actor.md) · [创建多文件工程](docs/zh/getting-started/project.md) · [启动 HTTP 服务](docs/zh/getting-started/http.md) |
-| 语言基础 | [基本语法](docs/zh/language/syntax.md) · [数据类型](docs/zh/language/types.md) · [变量与状态](docs/zh/language/state.md) · [函数与递归](docs/zh/language/functions.md) · [条件与循环](docs/zh/language/control-flow.md) · [模式匹配](docs/zh/language/patterns.md) · [Struct 与 Enum](docs/zh/language/records.md) · [List、Map 与 Bytes](docs/zh/language/collections.md) · [可空类型](docs/zh/language/nullable.md) · [模块与导入](docs/zh/language/modules.md) |
+| 语言基础 | [基本语法](docs/zh/language/syntax.md) · [数据类型](docs/zh/language/types.md) · [变量与状态](docs/zh/language/state.md) · [函数与递归](docs/zh/language/functions.md) · [条件与循环](docs/zh/language/control-flow.md) · [模式匹配](docs/zh/language/patterns.md) · [Struct 与 Enum](docs/zh/language/records.md) · [List、Map 与 Bytes](docs/zh/language/collections.md) · [可空类型](docs/zh/language/nullable.md) · [JSON 文档](docs/zh/language/json.md) · [模块与导入](docs/zh/language/modules.md) |
 | Actor 编程 | [Actor 与 PID](docs/zh/actors/pid.md) · [创建 Actor](docs/zh/actors/spawn.md) · [单向消息 tell](docs/zh/actors/tell.md) · [请求与回复 ask](docs/zh/actors/ask.md) · [超时与取消](docs/zh/actors/cancellation.md) · [定时器](docs/zh/actors/timers.md) · [生命周期与 Monitor](docs/zh/actors/monitor.md) · [Supervisor 监督树](docs/zh/actors/supervisor.md) · [错误处理与副作用](docs/zh/actors/errors.md) |
-| 应用开发 | [工程结构](docs/zh/applications/structure.md) · [构建与应用打包](docs/zh/applications/build.md) · [HTTP 与 TCP 服务](docs/zh/applications/serve.md) · [Rust 宿主集成](docs/zh/applications/rust.md) · [Hostcall 宿主能力](docs/zh/applications/hostcall.md) · [指标与故障诊断](docs/zh/applications/observability.md) · [配置与容量限制](docs/zh/applications/limits.md) · [网关部署与业务负载测试](docs/zh/applications/gateway.md) |
+| 应用开发 | [工程结构](docs/zh/applications/structure.md) · [构建与应用打包](docs/zh/applications/build.md) · [HTTP 与 TCP 服务](docs/zh/applications/serve.md) · [Rust 宿主集成](docs/zh/applications/rust.md) · [Hostcall 宿主能力](docs/zh/applications/hostcall.md) · [指标与故障诊断](docs/zh/applications/observability.md) · [配置与容量限制](docs/zh/applications/limits.md) · [网关部署与业务负载测试](docs/zh/applications/gateway.md) · [服务端渲染](docs/zh/applications/ssr.md) |
 | 示例与实战 | [计数器](docs/zh/examples/counter.md) · [多 Actor 会话服务](docs/zh/examples/session-service.md) · [单在途请求与取消](docs/zh/examples/session-single-inflight.md) · [故障监督与重启](docs/zh/examples/restart.md) · [Wings Rooms 实时房间](docs/zh/examples/rooms.md) · [AI Agent 会话编排](docs/zh/examples/agent.md) |
 | 运行时原理 | [整体架构](docs/zh/internals/architecture.md) · [LLVM 原生编译](docs/zh/internals/aot.md) · [Actor 与能力寻址](docs/zh/internals/addressing.md) · [调度器与抢占](docs/zh/internals/scheduler.md) · [邮箱与消息传递](docs/zh/internals/mailboxes.md) · [垃圾回收](docs/zh/internals/gc.md) · [资源配额](docs/zh/internals/quotas.md) · [受管 C ABI](docs/zh/internals/abi.md) |
 | 性能与评测 | [评测方法](docs/zh/benchmarks/method.md) · [Linux 评测结果](docs/zh/benchmarks/linux.md) · [macOS 评测结果](docs/zh/benchmarks/macos.md) · [内存与 Actor 密度](docs/zh/benchmarks/memory.md) · [性能分析工具](docs/zh/benchmarks/profiling.md) · [多运行时对比](docs/zh/benchmarks/comparison.md) |
@@ -171,6 +168,6 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 
 `0.0.10` [开发者预览](docs/zh/roadmap.md)包含两个可独立运行的应用：[Rooms 与 HTTP 负载对照](docs/zh/examples/rooms.md)和[支持重启恢复的 Agent](docs/zh/examples/agent.md)。这是源码里程碑，不代表已发布软件包。
 
-[服务端渲染指南](SSR.zh-CN.md)介绍 `wings-web` 的 HTML 和 SSE、`wings-live` 的按标签页增量渲染，以及 `wings-examples/examples/rooms-ssr` 的集成方式。
+[服务端渲染指南](docs/zh/applications/ssr.md)介绍 `wings-web` 的 HTML 和 SSE、`wings-live` 的按标签页增量渲染，以及 `wings-examples/examples/rooms-ssr` 的集成方式。
 
 参与代码或文档贡献前请阅读 [协作约定](AGENTS.md)。

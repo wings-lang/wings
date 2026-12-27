@@ -21,9 +21,11 @@
 .toc a { display: block; padding: 5px 0 5px 14px; color: var(--text-dim); border-left: 2px solid var(--border); }
 .toc .nested { padding-left: 26px; }
 .toc a:hover,.toc a[aria-current] { border-color: var(--accent); color: var(--accent); }
-.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding-top: 22px; margin-top: 20px; border-top: 1px solid var(--border); font-weight: 580; overflow-wrap: anywhere; }
+.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding-top: 22px; margin-top: 20px; border-top: 1px solid var(--border); font-weight: 580; overflow-wrap: anywhere; }
+.pager a { display: block; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; transition: border-color .15s, background .15s; }
+.pager a:hover { border-color: var(--accent); background: var(--soft); }
 .pager .next { grid-column: 2; text-align: right; }
-.pager span { display: block; font-size: .86rem; margin-bottom: 4px; color: var(--text-dim); font-weight: 400; }
+.pager span { display: block; font-size: .84rem; margin-bottom: 4px; color: var(--text-dim); font-weight: 400; }
 @media(max-width: 1160px) {
   .reader { grid-template-columns: 220px minmax(0, 760px); }
   .toc { display: none; }

@@ -31,7 +31,7 @@ Workspace 拆分为 12 个包，按依赖方向严格单向组织，不把 GC、
 | `wings-artifact` | lib | 单模块 `manifest.json` 与多模块应用包 `bundle.json` 的有界读写与校验 | 仅依赖 `wings-abi`、`serde` |
 | `wings-codegen` | lib | IR 优化、LLVM 可重定位目标码生成（调试版简化函数、发布版 O3）、PEI 最终帧大小反馈与 safepoint/shadow stack 插桩 | 隔离 LLVM 及其 C++ 目标码发射垫片 |
 | `wings-compiler` | bin + lib | `wings` 命令：离线模板、本地和固定摘要的 GitHub 依赖、静态检查、HIR 降级（`lower`）、构建及通过独立运行时进程执行 `run` | 编译期工具链入口 |
-| `wings-runtime` | bin + lib | 模块装载、协程执行、精确 GC、M:N 调度、三级账本与 `run` / `serve` 命令 | **严禁依赖** 前端、IR、`wings-codegen` 或 `wings-compiler`（含测试依赖） |
+| `wings-runtime` | bin + lib | 模块装载、协程执行、精确 GC、M:N 调度、三级账本与 `run` / `serve` / `inspect` 命令 | **严禁依赖** 前端、IR、`wings-codegen` 或 `wings-compiler`（含测试依赖） |
 
 CI 自动校验依赖树隔离，确保 `wings-lsp` 保持轻量响应，且 `wings-runtime` 不引入任何编译器依赖或跨 C ABI 的栈展开（`corosensei` 显式关闭 `unwind` / `asm-unwind`）。
 
