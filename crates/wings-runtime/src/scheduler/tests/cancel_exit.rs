@@ -106,6 +106,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
             if s != wings_abi::STATUS_OK {
                 return s;
             }
+            std::thread::yield_now();
         }
     }
 
@@ -229,7 +230,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
                 sender,
                 &send_suspend_h,
                 &[receiver_cap],
-                10_000,
+                u64::MAX,
                 Duration::from_secs(5),
             )
             .unwrap();

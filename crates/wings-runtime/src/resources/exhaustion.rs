@@ -93,6 +93,35 @@ impl ResourceExhaustion {
             }
         }
     }
+
+    pub(crate) fn format_string(&self) -> String {
+        use std::fmt::Write as _;
+
+        let exact_len = "resource_exhausted at ".len()
+            + self.level.as_str().len()
+            + " account (".len()
+            + self.dimension.as_str().len()
+            + ": requested ".len()
+            + decimal_len(self.requested)
+            + self
+                .used
+                .map_or(0, |used| ", used ".len() + decimal_len(used))
+            + ", limit ".len()
+            + decimal_len(self.limit)
+            + ")".len();
+        let mut out = String::with_capacity(exact_len);
+        let _ = write!(&mut out, "{self}");
+        out
+    }
+}
+
+fn decimal_len(mut value: u64) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
 }
 
 impl fmt::Display for ResourceExhaustion {

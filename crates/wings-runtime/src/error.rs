@@ -160,7 +160,10 @@ impl std::error::Error for RuntimeError {}
 
 impl From<RuntimeError> for String {
     fn from(err: RuntimeError) -> Self {
-        err.to_string()
+        match err {
+            RuntimeError::ResourceExhausted(detail) => detail.format_string(),
+            other => other.as_str().to_owned(),
+        }
     }
 }
 
@@ -254,6 +257,7 @@ mod tests {
             assert_eq!(err.to_string(), rendered);
             let as_string: String = err.into();
             assert_eq!(as_string, rendered);
+            assert_eq!(as_string.capacity(), as_string.len());
             assert!(err.is_backpressure());
             assert!(err.is_resource_exhausted_at(parsed.0));
             assert_eq!(
