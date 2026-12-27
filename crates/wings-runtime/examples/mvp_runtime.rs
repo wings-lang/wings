@@ -92,6 +92,8 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
                 "2",
                 "--http",
                 "127.0.0.1:0",
+                "--admin-http",
+                "127.0.0.1:0",
                 "--rpc",
                 "boot,status,dispatch",
             ])
@@ -100,7 +102,7 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
             .spawn()
             .unwrap(),
     );
-    let http_addr = read_listening_addr(&mut http_child.0, "http://");
+    let (http_addr, admin_addr) = read_listening_and_admin(&mut http_child.0, "http://");
     let (code, health) = http_request(&http_addr, "GET", "/healthz", "");
     assert_eq!(code, 200);
     assert_eq!(health["ok"], Value::Bool(true));
@@ -113,7 +115,7 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
     loop {
         let (code, st) = http_request(&http_addr, "POST", "/status", "[]");
         if code != 200 {
-            let (_, m) = http_request(&http_addr, "GET", "/metrics", "");
+            let (_, m) = http_request(&admin_addr, "GET", "/metrics", "");
             panic!("status {code}: {st}; metrics: {m}");
         }
         if st["reply"]["alive"] == true && st["reply"]["ticks"] == 1 {
@@ -218,6 +220,21 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
         assert!(Instant::now() < deadline, "TCP status timeout: {st}");
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn read_listening_and_admin(child: &mut Child, prefix: &str) -> (String, String) {
+    let stdout = child.stdout.as_mut().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let val: Value = serde_json::from_str(&line)
+        .unwrap_or_else(|e| panic!("expected listening JSON line, got {line:?}: {e}"));
+    let url = val["listening"].as_str().unwrap();
+    let admin = val["admin"].as_str().unwrap();
+    (
+        url.strip_prefix(prefix).unwrap().to_string(),
+        admin.strip_prefix("http://").unwrap().to_string(),
+    )
 }
 
 fn read_listening_addr(child: &mut Child, prefix: &str) -> String {

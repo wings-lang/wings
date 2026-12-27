@@ -243,6 +243,9 @@ pub actor Main {
   state slow: pid<SlowWorker>? = null
   state waiters: map<int, ReplyTo<int>> = #{}
   state next_id = 0
+  state exit_waiter: ReplyTo<int>? = null
+  state exit_remaining = 0
+  state exit_total = 0
 
   pub on fast(v: int) -> int => v + 1
 
@@ -266,13 +269,31 @@ pub actor Main {
   }
 
   pub on spawn_and_stop(count: int) -> int {
+    if count <= 0 { return 0 }
+    let h = defer_reply()
+    exit_waiter = h
+    exit_remaining = count
+    exit_total = count
     var i = 0
     while i < count {
       let e = spawn Ephemeral()
+      let _ = e.monitor(ephemeral_down)
       e.tell(quit)
       i += 1
     }
-    count
+    h
+  }
+
+  on down ephemeral_down(_dead: pid<Ephemeral>, _reason: ExitReason) {
+    if exit_remaining > 0 {
+      exit_remaining -= 1
+      if exit_remaining == 0 {
+        if let h = exit_waiter {
+          exit_waiter = null
+          let _ = h.reply(exit_total)
+        }
+      }
+    }
   }
 }
 '''
@@ -287,6 +308,8 @@ pub actor Main {
                 str(bundle),
                 "--http",
                 "127.0.0.1:0",
+                "--admin-http",
+                "127.0.0.1:0",
                 "--workers",
                 "2",
                 "--requests",
@@ -299,13 +322,23 @@ pub actor Main {
             text=True,
         )
         try:
-            addr = json.loads(proc.stdout.readline())["listening"].removeprefix("http://")
+            announced = json.loads(proc.stdout.readline())
+            addr = announced["listening"].removeprefix("http://")
             host, port_s = addr.rsplit(":", 1)
             port = int(port_s)
+            admin_addr = announced["admin"].removeprefix("http://")
+            admin_host, admin_port_s = admin_addr.rsplit(":", 1)
+            admin_port = int(admin_port_s)
 
             def post(path, args):
                 with closing(HTTPConnection(host, port, timeout=5)) as c:
                     c.request("POST", path, json.dumps(args), {"Content-Type": "application/json"})
+                    r = c.getresponse()
+                    return json.loads(r.read())
+
+            def get_metrics():
+                with closing(HTTPConnection(admin_host, admin_port, timeout=5)) as c:
+                    c.request("GET", "/metrics")
                     r = c.getresponse()
                     return json.loads(r.read())
 
@@ -328,15 +361,20 @@ pub actor Main {
                 for f in slow_futs:
                     f.result()
 
-            # Actor exit cleanup burst.
+            # Actor exit cleanup burst with real monitor/down completion barrier.
+            before_exit = get_metrics()
             t_exit = time.monotonic()
             assert post("/spawn_and_stop", [200]) == {"reply": 200}
             exit_ms = round((time.monotonic() - t_exit) * 1000.0, 2)
+            after_exit = get_metrics()
 
             return {
                 "short_only_p99_ms": round(percentile(short_only, 0.99), 3),
                 "short_mixed_with_16_slow_p99_ms": round(percentile(short_mixed, 0.99), 3),
                 "spawn_and_stop_200_actors_ms": exit_ms,
+                "live_actors_before_exit_burst": before_exit["live_actors"],
+                "live_actors_after_exit_burst": after_exit["live_actors"],
+                "exit_barrier_verified": after_exit["live_actors"] == before_exit["live_actors"],
             }
         finally:
             proc.terminate()
@@ -384,6 +422,8 @@ def measure_store_io(wings: Path, runtime: Path) -> dict:
                 "--trusted",
                 str(bundle),
                 "--http",
+                "127.0.0.1:0",
+                "--admin-http",
                 "127.0.0.1:0",
                 "--workers",
                 "2",

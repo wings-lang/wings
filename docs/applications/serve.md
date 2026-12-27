@@ -4,6 +4,8 @@ order: 3
 
 # HTTP and TCP
 
+> **Deployment trust model**: Wings Runtime executes native machine code for the host and is **not a security sandbox**. W^X module mapping, ABI checks, and Actor/Tenant/Runtime resource quotas protect against accidental runaway usage and accounting leaks, not arbitrary malicious native code. Run untrusted modules inside an OS sandbox (container, microVM, seccomp/seatbelt) and isolate distinct trust domains in separate `wings-runtime` processes.
+
 `serve` accepts a single artifact or a bundle. Choose one transport per process.
 
 Only entry handlers declared with `pub on` can be exposed over external RPC (`--http`, `--tcp`, or `stdio`), and they are closed by default. Pass `--rpc handler1,handler2` at startup or declare `"rpc": ["handler1", "handler2"]` in `wings.json` to allow specific public entry handlers. When a bundle embeds an `rpc` list, `--rpc` may only narrow it. System handlers (`on reply`, `on down`, `on stop`) and private `on` handlers can never be exposed.
@@ -43,7 +45,7 @@ Budget for the running message as well as timers and monitors. For example, a `R
 
 ## Readiness, restart and overload
 
-`GET /healthz` checks the HTTP listener. `GET /readyz` returns HTTP 200 and `{"ready":true}` only when every entry instance is live and the scheduler is not draining. Otherwise it returns HTTP 503 and `{"ready":false}`. Readiness does not guarantee mailbox space.
+`GET /healthz` checks the HTTP listener. `GET /readyz` returns HTTP 200 and `{"ready":true}` only when every entry instance is live and the scheduler is not draining. Otherwise it returns HTTP 503 and `{"ready":false}`. Readiness does not guarantee mailbox space. Detailed diagnostics (`/metrics`, `/faults`, `/info`) are not served on the business `--http` listener; enable `--admin-http <ip:port>` (with `--admin-token` / `WINGS_ADMIN_TOKEN` required for non-loopback bindings) as documented in [metrics and diagnostics](observability.md).
 
 TCP and HTTP restart each failed entry at most three times in a rolling 60-second window. Existing connections use the replacement on subsequent calls. A restart creates fresh state and does not replay requests. If restart fails or the limit is exceeded, that instance stays unavailable until the service restarts. Other instances continue serving. Standard input does not use this supervisor.
 

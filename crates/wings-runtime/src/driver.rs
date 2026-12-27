@@ -70,6 +70,9 @@ fn start(
                 .help(embedded.is_some())
                 .map_err(|error| error.to_string())?;
         }
+        cli_args::Command::Inspect { addr, token, json } => {
+            cli::inspect::run(*addr, token.as_deref(), *json)?;
+        }
         cli_args::Command::Run {
             directory,
             max_steps,
@@ -99,9 +102,11 @@ fn start(
             http_route,
             route_messages,
             listen,
+            admin,
             inbound_max_sockets,
             io_workers,
             host_io,
+            tcp_allow,
             store_dir,
             virtual_time,
             trace_out,
@@ -123,9 +128,11 @@ fn start(
                 http_route.as_deref(),
                 *route_messages,
                 *listen,
+                admin.as_ref(),
                 *inbound_max_sockets,
                 usize::from(*io_workers),
                 host_io,
+                tcp_allow.as_ref(),
                 store_dir.as_deref().map(Path::new),
                 *virtual_time,
                 trace_out.as_deref().map(Path::new),
@@ -155,9 +162,11 @@ fn serve(
     http_route: Option<&str>,
     route_messages: Option<usize>,
     listen: Option<cli_args::Network>,
+    admin: Option<&cli_args::AdminConfig>,
     inbound_max_sockets: usize,
     io_workers: usize,
     host_io: &[String],
+    tcp_allow: Option<&wings_runtime::OutboundTcpPolicy>,
     store_dir: Option<&Path>,
     virtual_time: bool,
     trace_out: Option<&Path>,
@@ -299,6 +308,9 @@ fn serve(
             handle.register_async_capability(store);
             handle.grant_default_capability(wings_runtime::STORE_CAPABILITY);
         }
+        if let Some(policy) = tcp_allow {
+            handle.set_outbound_tcp_policy(Some(policy.clone()));
+        }
         for capability in host_io {
             if capability == crate::LOG_CAPABILITY {
                 let create = drivers.log.ok_or("log driver not linked")?;
@@ -371,6 +383,9 @@ fn serve(
     let Some((network, serve_network)) = listen.zip(listener) else {
         let scheduler = Scheduler::new(&app_tenant, config)?;
         let handle = scheduler.handle();
+        let _admin_server = admin
+            .map(|cfg| cli_serve::AdminServer::start(cfg, handle.clone(), None))
+            .transpose()?;
         handle.register_modules(&modules)?;
         grants(&handle)?;
         let pid = match heap {
@@ -397,10 +412,15 @@ fn serve(
     let run = |supervisor: &mut SchedulerSupervisor,
                local: Option<&mut wings_runtime::LocalWorker>| {
         let handle = supervisor.handle();
+        let _admin_server = admin
+            .map(|cfg| cli_serve::AdminServer::start(cfg, handle.clone(), None))
+            .transpose()?;
+        let admin_addr = _admin_server.as_ref().map(cli_serve::AdminServer::addr);
         handle.register_modules(&modules)?;
         grants(&handle)?;
         serve_network(
             network,
+            admin_addr,
             &app_tenant,
             entry_module,
             entry_instances,

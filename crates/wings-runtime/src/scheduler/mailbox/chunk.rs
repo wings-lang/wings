@@ -153,7 +153,7 @@ unsafe impl Send for Chunk {}
 unsafe impl Sync for Chunk {}
 
 impl SharedMailboxInner {
-    pub(super) const CHUNK_BYTES: u64 = std::mem::size_of::<Chunk>() as u64;
+    pub(in crate::scheduler) const CHUNK_BYTES: u64 = std::mem::size_of::<Chunk>() as u64;
 
     /// Bytes currently charged for dynamically allocated chunks beyond the
     /// single chunk pre-paid at spawn time.

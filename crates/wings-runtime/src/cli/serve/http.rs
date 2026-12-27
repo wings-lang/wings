@@ -35,6 +35,7 @@ pub(super) struct HttpRequestHeaders<'a> {
     host: Option<&'a str>,
     origin: Option<&'a str>,
     content_type: Option<&'a str>,
+    authorization: Option<&'a str>,
     cacheable: bool,
 }
 
@@ -173,6 +174,7 @@ pub(super) fn scan_http_request_headers<'a>(
     let mut host = None;
     let mut origin = None;
     let mut content_type = None;
+    let mut authorization = None;
     let mut cacheable = true;
     for line in lines {
         if line.is_empty() {
@@ -212,6 +214,12 @@ pub(super) fn scan_http_request_headers<'a>(
                 return Err("duplicate Content-Type header");
             }
             content_type = Some(val);
+        } else if name.eq_ignore_ascii_case("authorization") {
+            cacheable = false;
+            if authorization.is_some() {
+                return Err("duplicate Authorization header");
+            }
+            authorization = Some(val);
         } else if name.eq_ignore_ascii_case("connection") {
             for token in val.split(',') {
                 let token = token.trim();
@@ -237,6 +245,7 @@ pub(super) fn scan_http_request_headers<'a>(
         host,
         origin,
         content_type,
+        authorization,
         cacheable,
     })
 }
@@ -251,6 +260,7 @@ pub(super) struct RequestHead<'a> {
     pub header_end: usize,
     pub body_len: usize,
     pub close_conn: bool,
+    pub authorization: Option<&'a str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -315,6 +325,7 @@ impl PostHead {
             header_end: self.length,
             body_len: self.body_len,
             close_conn: false,
+            authorization: None,
         })
     }
 }
@@ -372,6 +383,7 @@ pub(super) fn parse_request_head<'a>(
         header_end,
         body_len: headers.content_length,
         close_conn: headers.close_conn,
+        authorization: headers.authorization,
     }))
 }
 

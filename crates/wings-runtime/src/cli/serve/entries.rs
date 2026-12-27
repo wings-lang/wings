@@ -74,6 +74,7 @@ impl ShardEntry<'_> {
 #[allow(clippy::too_many_arguments)]
 pub fn serve_network<const HTTP: bool>(
     network: Network,
+    admin_addr: Option<SocketAddr>,
     tenant: &ResourceAccount,
     module: &ScalarModule,
     instances: usize,
@@ -108,6 +109,6 @@ pub fn serve_network<const HTTP: bool>(
         ServeProtocol::TCP
     };
     reactor_pool::serve_reactor(
-        protocol, network, tenant, entry, supervisor, local, max_steps,
+        protocol, network, admin_addr, tenant, entry, supervisor, local, max_steps,
     )
 }

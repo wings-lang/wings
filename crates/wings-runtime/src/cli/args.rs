@@ -6,7 +6,9 @@ use wings_abi::DEFAULT_MAX_STEPS;
 use wings_runtime::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
 mod network;
-pub use network::{ConnectionLimits, ListenEndpoint, Network};
+mod platform;
+pub use network::{AdminConfig, ConnectionLimits, ListenEndpoint, Network};
+use platform::{Arguments, MAX_ARGUMENTS, MAX_BYTES, native};
 
 macro_rules! serve_usage {
     ($prefix:literal) => {
@@ -16,21 +18,21 @@ macro_rules! serve_usage {
             " [--spawn-heap <Actor=1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
+            " [--admin-http <ip:port>] [--admin-token <token>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
             " [--rpc <handler,...>] [--virtual-time <0|1>] [--trace-out <path>] [--trace-capacity <1..=65536>]",
-            " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--store-dir <directory>]",
+            " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--tcp-allow <rule,...>] [--store-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
     };
 }
 
 pub const USAGE: &str = serve_usage!(
-    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime serve --trusted <bundle-or-artifact>"
+    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime inspect <ip:port> [--token <token>] [--json]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
-const MAX_ARGUMENTS: usize = 47;
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
 pub const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
 /// Entry actor message quota ceiling (`--messages`).
@@ -41,7 +43,6 @@ pub const MAX_ENTRY_INSTANCES: usize = 16;
 pub const DEFAULT_ACTORS: usize = 256;
 pub const DEFAULT_ENTRY_MESSAGES: usize = 256;
 pub const DEFAULT_INGRESS_REQUESTS: usize = 1024;
-const MAX_BYTES: usize = 16 << 10;
 const CONTROL_BYTES: usize = 4 << 10;
 const STARTUP_BYTES: u64 = (MAX_BYTES + CONTROL_BYTES) as u64;
 
@@ -64,6 +65,11 @@ pub enum Application {
 #[allow(clippy::large_enum_variant)]
 pub enum Command {
     Help,
+    Inspect {
+        addr: SocketAddr,
+        token: Option<String>,
+        json: bool,
+    },
     Run {
         directory: OsString,
         max_steps: u64,
@@ -84,19 +90,16 @@ pub enum Command {
         http_route: Option<Box<str>>,
         route_messages: Option<usize>,
         listen: Option<Network>,
+        admin: Option<AdminConfig>,
         inbound_max_sockets: usize,
         io_workers: u8,
         host_io: Vec<String>,
+        tcp_allow: Option<wings_runtime::OutboundTcpPolicy>,
         store_dir: Option<OsString>,
         virtual_time: bool,
         trace_out: Option<OsString>,
         trace_capacity: usize,
     },
-}
-
-struct Arguments<'argument> {
-    values: [&'argument [u8]; MAX_ARGUMENTS],
-    length: usize,
 }
 
 impl Startup {
@@ -120,6 +123,40 @@ impl Startup {
         let values = &arguments.values[..arguments.length];
         let command = if matches!(values, [b"--help"] | [b"-h"]) {
             Command::Help
+        } else if embedded.is_none()
+            && let [b"inspect", raw_addr, rest @ ..] = values
+        {
+            let addr = std::str::from_utf8(raw_addr)
+                .ok()
+                .and_then(|value| value.parse::<SocketAddr>().ok())
+                .ok_or("inspect requires an <ip:port> admin address")?;
+            let mut token: Option<String> = None;
+            let mut json = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    b"--json" if !json => {
+                        json = true;
+                        i += 1;
+                    }
+                    b"--token" if token.is_none() && i + 1 < rest.len() => {
+                        let raw = std::str::from_utf8(rest[i + 1])
+                            .map_err(|_| "--token requires valid UTF-8")?;
+                        if raw.is_empty() {
+                            return Err("--token must not be empty".into());
+                        }
+                        token = Some(raw.to_owned());
+                        i += 2;
+                    }
+                    _ => return Err("unknown or duplicate inspect option".into()),
+                }
+            }
+            let token = token.or_else(|| {
+                std::env::var("WINGS_ADMIN_TOKEN")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+            });
+            Command::Inspect { addr, token, json }
         } else {
             let (is_serve, options) = if embedded.is_some() {
                 if values.len() % 2 != 0 || values.len() > MAX_ARGUMENTS - 3 {
@@ -155,7 +192,10 @@ impl Startup {
             let mut keyed = false;
             let mut route_messages = None;
             let mut listen = None;
+            let mut admin_addr: Option<SocketAddr> = None;
+            let mut admin_token: Option<String> = None;
             let mut host_io: Vec<String> = Vec::new();
+            let mut tcp_allow = None;
             let mut store_dir = None;
             let mut virtual_time = None;
             let mut trace_out = None;
@@ -294,6 +334,26 @@ impl Startup {
                             .ok_or("--http must be an <ip:port> socket address")?;
                         listen = Some(ListenEndpoint::Http(addr));
                     }
+                    b"--admin-http" if is_serve && admin_addr.is_none() => {
+                        let addr = std::str::from_utf8(option[1])
+                            .ok()
+                            .and_then(|value| value.parse::<SocketAddr>().ok())
+                            .ok_or("--admin-http must be an <ip:port> socket address")?;
+                        admin_addr = Some(addr);
+                    }
+                    b"--admin-token" if is_serve && admin_token.is_none() => {
+                        let token = std::str::from_utf8(option[1])
+                            .map_err(|_| "--admin-token requires valid UTF-8")?;
+                        if token.is_empty() {
+                            return Err("--admin-token must not be empty".into());
+                        }
+                        admin_token = Some(token.to_owned());
+                    }
+                    b"--tcp-allow" if is_serve && tcp_allow.is_none() => {
+                        let spec = std::str::from_utf8(option[1])
+                            .map_err(|_| "--tcp-allow requires valid UTF-8")?;
+                        tcp_allow = Some(wings_runtime::OutboundTcpPolicy::parse_spec(spec)?);
+                    }
                     b"--store-dir" if is_serve && store_dir.is_none() && !option[1].is_empty() => {
                         store_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
                     }
@@ -401,6 +461,32 @@ impl Startup {
                 {
                     return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
                 }
+                if admin_token.is_some() && admin_addr.is_none() {
+                    return Err("--admin-token requires --admin-http".into());
+                }
+                let admin = admin_addr
+                    .map(|addr| {
+                        let token = admin_token.or_else(|| {
+                            std::env::var("WINGS_ADMIN_TOKEN")
+                                .ok()
+                                .filter(|v| !v.is_empty())
+                        });
+                        if !addr.ip().is_loopback() && token.is_none() {
+                            return Err(
+                                "--admin-http on a non-loopback address requires --admin-token or WINGS_ADMIN_TOKEN"
+                                    .into(),
+                            );
+                        }
+                        Ok::<_, String>(AdminConfig { addr, token })
+                    })
+                    .transpose()?;
+                if tcp_allow.is_some()
+                    && !host_io
+                        .iter()
+                        .any(|name| name == wings_runtime::TCP_IO_CAPABILITY)
+                {
+                    return Err("--tcp-allow requires --host-io io.tcp".into());
+                }
                 Command::Serve {
                     application: match embedded {
                         Some(data) => Application::Embedded(data),
@@ -431,10 +517,12 @@ impl Startup {
                         local,
                         keyed,
                     }),
+                    admin,
                     inbound_max_sockets: inbound_max_sockets
                         .unwrap_or(wings_runtime::DEFAULT_INBOUND_MAX_SOCKETS),
                     io_workers: io_workers.unwrap_or(1) as u8,
                     host_io,
+                    tcp_allow,
                     store_dir,
                     virtual_time: virtual_time.unwrap_or(false),
                     trace_out,
@@ -459,11 +547,6 @@ impl Startup {
     }
 }
 
-fn native() -> Result<Arguments<'static>, String> {
-    let (count, pointers) = platform::raw();
-    unsafe { Arguments::from_raw(count, pointers) }
-}
-
 fn parse_bounded(
     raw: &[u8],
     range: std::ops::RangeInclusive<usize>,
@@ -475,87 +558,6 @@ fn parse_bounded(
         .filter(|value| range.contains(value))
         .ok_or_else(|| format!("{name} must be within {}..={}", range.start(), range.end()))
 }
-
-impl<'argument> Arguments<'argument> {
-    unsafe fn from_raw(
-        count: libc::c_int,
-        pointers: *const *const libc::c_char,
-    ) -> Result<Self, String> {
-        if count < 1 || count as usize > MAX_ARGUMENTS + 1 {
-            return Err("invalid CLI argument count".into());
-        }
-        if pointers.is_null() {
-            return Err("CLI argument pointers unavailable".into());
-        }
-        let mut arguments = Self {
-            values: [&[]; MAX_ARGUMENTS],
-            length: count as usize - 1,
-        };
-        let mut remaining = MAX_BYTES;
-        for index in 0..arguments.length {
-            let pointer = unsafe { pointers.add(index + 1).read() };
-            if pointer.is_null() {
-                return Err("CLI argument pointer unavailable".into());
-            }
-            let mut length = 0;
-            loop {
-                if length == remaining {
-                    return Err("CLI arguments exceed 16 KiB".into());
-                }
-                if unsafe { pointer.add(length).read() } == 0 {
-                    break;
-                }
-                length += 1;
-            }
-            arguments.values[index] = unsafe { std::slice::from_raw_parts(pointer.cast(), length) };
-            remaining -= length + 1;
-        }
-        Ok(arguments)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod platform {
-    pub fn raw() -> (libc::c_int, *const *const libc::c_char) {
-        unsafe { (libc::_NSGetArgc().read(), libc::_NSGetArgv().read().cast()) }
-    }
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-mod platform {
-    use std::ptr;
-    use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
-
-    static COUNT: AtomicI32 = AtomicI32::new(0);
-    static POINTERS: AtomicPtr<*const libc::c_char> = AtomicPtr::new(ptr::null_mut());
-
-    #[used]
-    #[unsafe(link_section = ".init_array.00100")]
-    static ARGUMENTS: extern "C" fn(
-        libc::c_int,
-        *const *const libc::c_char,
-        *const *const libc::c_char,
-    ) = capture;
-
-    extern "C" fn capture(
-        count: libc::c_int,
-        pointers: *const *const libc::c_char,
-        _environment: *const *const libc::c_char,
-    ) {
-        POINTERS.store(pointers.cast_mut(), Ordering::Relaxed);
-        COUNT.store(count, Ordering::Relaxed);
-    }
-
-    pub fn raw() -> (libc::c_int, *const *const libc::c_char) {
-        (
-            COUNT.load(Ordering::Relaxed),
-            POINTERS.load(Ordering::Relaxed).cast_const(),
-        )
-    }
-}
-
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-compile_error!("bounded CLI startup arguments require macOS or Linux glibc");
 
 #[cfg(test)]
 mod tests {

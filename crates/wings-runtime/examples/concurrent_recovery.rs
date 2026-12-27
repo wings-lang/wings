@@ -181,14 +181,13 @@ fn epoch(
     assert_eq!(queued.resources.requests, 16);
     assert!(handle.byte_state_snapshot(pid).is_err());
     let before = tenant.used();
-    assert_eq!(
-        handle
+    assert!(wings_runtime::RuntimeError::is_resource_exhausted_at(
+        &handle
             .request(pid, &add, &[999], 4096, remaining(deadline))
             .err()
             .unwrap(),
-        wings_runtime::RuntimeError::ResourceExhausted(wings_runtime::ResourceLevel::Process)
-            .as_str()
-    );
+        wings_runtime::ResourceLevel::Process
+    ));
     let after = tenant.used();
     assert_eq!(after, before);
     let mut pulse = handle

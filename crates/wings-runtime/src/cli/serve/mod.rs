@@ -19,6 +19,8 @@ use wings_runtime::{
 use super::io as cli_io;
 use crate::cli;
 
+mod admin;
+pub(crate) use admin::AdminServer;
 mod entries;
 use entries::ShardEntry;
 pub use entries::serve_network;
@@ -180,11 +182,21 @@ impl ServeProtocol {
     }
 }
 
-fn announce_listening(scheme: &str, addr: SocketAddr) -> Result<(), String> {
+fn announce_listening(
+    scheme: &str,
+    addr: SocketAddr,
+    admin: Option<SocketAddr>,
+) -> Result<(), String> {
     let mut stdout = std::io::stdout().lock();
-    writeln!(stdout, "{{\"listening\":\"{scheme}://{addr}\"}}")
-        .and_then(|_| stdout.flush())
-        .map_err(|e| e.to_string())
+    match admin {
+        Some(admin_addr) => writeln!(
+            stdout,
+            "{{\"listening\":\"{scheme}://{addr}\",\"admin\":\"http://{admin_addr}\"}}"
+        ),
+        None => writeln!(stdout, "{{\"listening\":\"{scheme}://{addr}\"}}"),
+    }
+    .and_then(|_| stdout.flush())
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]

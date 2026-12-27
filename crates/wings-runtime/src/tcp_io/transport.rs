@@ -1,8 +1,11 @@
+use super::policy::{OutboundTcpPolicy, split_endpoint};
 use super::{HostcallError, OnceLock, TlsConnector, failed};
 use std::future::poll_fn;
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
@@ -32,15 +35,53 @@ impl Transport {
         endpoint: &str,
         secure: bool,
         tls: &OnceLock<Result<TlsConnector, String>>,
+        policy: Option<&OutboundTcpPolicy>,
+        denied: &AtomicU64,
     ) -> Result<Self, HostcallError> {
-        let stream = TcpStream::connect(endpoint).await.map_err(failed)?;
+        let (host, port) = split_endpoint(endpoint).map_err(failed)?;
+        let stream = match policy.filter(|p| !p.is_unrestricted()) {
+            Some(policy) => {
+                let resolved: Vec<SocketAddr> = tokio::net::lookup_host(endpoint)
+                    .await
+                    .map_err(failed)?
+                    .collect();
+                if resolved.is_empty() {
+                    return Err(failed("DNS resolution returned no addresses"));
+                }
+                let allowed: Vec<SocketAddr> = resolved
+                    .into_iter()
+                    .filter(|addr| policy.allows(host, port, *addr))
+                    .collect();
+                if allowed.is_empty() {
+                    denied.fetch_add(1, Ordering::Relaxed);
+                    return Err(HostcallError::Unauthorized(format!(
+                        "io.tcp target '{endpoint}' blocked by outbound TCP policy"
+                    )));
+                }
+                let mut last_err = None;
+                let mut connected = None;
+                for addr in allowed {
+                    match TcpStream::connect(addr).await {
+                        Ok(stream) => {
+                            connected = Some(stream);
+                            break;
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                connected.ok_or_else(|| {
+                    failed(last_err.map_or_else(
+                        || "outbound TCP connect failed".to_owned(),
+                        |err| err.to_string(),
+                    ))
+                })?
+            }
+            None => TcpStream::connect(endpoint).await.map_err(failed)?,
+        };
         stream.set_nodelay(true).map_err(failed)?;
         if !secure {
             return Ok(Self::Plain(stream));
         }
-        let (host, _) = endpoint
-            .rsplit_once(':')
-            .ok_or_else(|| failed("missing TLS port"))?;
         let host = host
             .strip_prefix('[')
             .and_then(|value| value.strip_suffix(']'))

@@ -187,7 +187,9 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             )
             .is_err()
     );
-    assert!(handle.metrics().rejected_messages >= 1);
+    let metrics = handle.metrics();
+    assert!(metrics.rejected_messages >= 1);
+    assert!(metrics.rejections.draining >= 1);
 
     drop((denied_req, ok_req, handle, scheduler, module, tenant));
     assert_eq!(root.used(), Resources::default());

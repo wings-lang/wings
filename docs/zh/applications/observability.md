@@ -5,23 +5,31 @@ order: 6
 # 指标与故障诊断
 
 ```sh
-curl -fsS http://127.0.0.1:8080/metrics
-curl -fsS http://127.0.0.1:8080/faults
+curl -fsS http://127.0.0.1:9090/metrics
+curl -fsS http://127.0.0.1:9090/faults
 ```
 
-## 指标
+## 指标与管理面
 
-`wings-runtime serve --http` 提供 `GET /healthz`（排水时返回 `503`）、[`GET /readyz`](serve.md)、`GET /metrics` 与 `GET /faults`。`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
+`wings-runtime serve --http` 仅对外提供业务 RPC、存活探针 `GET /healthz`（排水时返回 `503`）与[`GET /readyz`](serve.md)。详细诊断接口（`GET /metrics`、`GET /faults`、`GET /info`）已隔离至独立的 `--admin-http <ip:port>` 管理监听器，业务 HTTP 监听默认不再暴露。非回环地址上的 `--admin-http` 必须通过 `--admin-token <token>` 或环境变量 `WINGS_ADMIN_TOKEN` 启用 Bearer 令牌认证（回环地址同样支持配置令牌）；缺少或错误的令牌返回 `401 Unauthorized`。
+
+`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、`outbound_tcp_denied` 出站策略拒绝计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
 
 `queued_messages` 以 O(1) 读取按线程分片的计数器之和。邮箱在推入、弹出、放回和退役时更新计数。快照逐个读取分片，`drain()` 则直接核对邮箱、活跃 Actor、定时器、在途请求、在途宿主 I/O（`remaining_host_io`）、延迟回复（`remaining_deferred_replies`）与监控通知以确认排空。
 
-`rejected_messages` 统计调度器因排空、请求表已满或资源准入失败而拒绝的外部投递。参数错误和未命中路由不计入。HTTP 503 还可能表示 Actor 暂不可用，排查过载时应同时核对两项计数。
+`rejected_messages` 统计调度器因排空、请求表已满或资源准入失败而拒绝的外部投递。同快照下的 `rejections` 对象进一步按原因拆分：`draining`、`request_table_full`、账户层级（`runtime_quota`、`tenant_quota`、`process_quota`）以及耗尽维度（`quota_bytes`、`quota_processes`、`quota_messages`、`quota_requests`）。资源耗尽错误同时携带账户层级、耗尽维度、请求量、上限与当前用量。参数错误和未命中路由不计入。HTTP 503 还可能表示 Actor 暂不可用，排查过载时应同时核对两项计数。
 
 `reactor_wake_writes` 统计成功写入网络 Reactor 唤醒管道的次数，包含连接移交。每个分片在休眠前检查新通知，活跃期间到达的多条回复可以在同一轮轮询中处理，无需写管道，因此该指标不代表请求数。
 
 ## 延迟与故障
 
-在 `wings-examples` 运行 `python3 scripts/diagnose.py http://127.0.0.1:8080 --seconds 5`。命令只读两次指标快照，每次最多 4 MiB，间隔 1 至 60 秒，按采样执行总耗时列出最多五组 Actor 类型和处理器。远程访问时，在 HTTPS 代理上校验 `WINGS_METRICS_TOKEN` 提供的 Bearer 令牌，只放行 `GET /metrics`，并用可信代理地址替换回环地址。运行时端点本身不校验令牌。工具不导出消息正文或故障载荷。
+首次排障可直接通过主工具链对 `--admin-http` 管理面执行只读检查：
+
+```sh
+wings-runtime inspect 127.0.0.1:9090 --token "$WINGS_ADMIN_TOKEN"
+```
+
+`wings-runtime inspect` 请求 `/info`（响应上限 4 MiB；加 `--json` 输出原始 JSON），摘要展示运行时版本、worker 与排空状态、Actor 与请求计数、拒绝原因细分、`outbound_tcp_denied`、内存/RSS、各延迟直方图 p99 估算、采样耗时最高的处理器及最近故障。如需多次采样差分分析，也可使用 `wings-examples` 中的 `python3 scripts/diagnose.py http://127.0.0.1:9090 --seconds 5`。远程访问时请在 `--admin-http` 前部署 TLS 反向代理并开启 Bearer 令牌校验。这些工具不导出消息正文或故障载荷。
 
 结合路由 503 阶段（`entry` 或 `target`）核对调度延迟和队列深度。用处理器采样定位耗时操作，查看 `gc_pause` 的回收耗时、`fault_reports_recorded` 的故障增量，用监督日志确认是否频繁重启。若 `host_io_inflight` 持续偏高而执行耗时低，核对上游时间和截止时间。这个指标统计已受理的异步任务，包含排队任务，不含空闲连接。两次采样不能锁定具体 PID，也不能直接断言上游变慢。
 

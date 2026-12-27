@@ -6,6 +6,12 @@ pub enum ListenEndpoint {
     Http(SocketAddr),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminConfig {
+    pub addr: SocketAddr,
+    pub token: Option<String>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Network {
     pub endpoint: ListenEndpoint,

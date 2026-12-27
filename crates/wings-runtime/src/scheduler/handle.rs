@@ -492,7 +492,10 @@ impl SchedulerHandle {
                                 }
                                 Err(FastPushError::ResourceExhausted) => Some(Err(
                                     crate::RuntimeError::ResourceExhausted(
-                                        mailbox.inner.account.level(),
+                                        mailbox.inner.account.exhaustion(
+                                            crate::ResourceDimension::Bytes,
+                                            SharedMailboxInner::CHUNK_BYTES,
+                                        ),
                                     )
                                     .into(),
                                 )),

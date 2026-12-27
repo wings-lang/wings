@@ -1,4 +1,5 @@
 pub mod args;
+pub mod inspect;
 pub mod io;
 pub mod record;
 pub mod report;

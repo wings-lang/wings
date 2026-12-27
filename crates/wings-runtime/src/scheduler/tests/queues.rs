@@ -386,13 +386,13 @@ fn cold_stack_process_denial_preserves_fifo_until_quota_is_released() {
         assert_eq!(second.try_take().unwrap(), None);
         // A claimed message keeps its quota charge until it finishes, so the
         // quota stays full however far the blocked actor has progressed.
-        assert_eq!(
-            handle
+        assert!(RuntimeError::is_resource_exhausted_at(
+            &handle
                 .request(blocked, &bump, &[1], 32, Duration::from_secs(5))
                 .err()
                 .unwrap(),
-            RuntimeError::ResourceExhausted(ResourceLevel::Process).as_str()
-        );
+            ResourceLevel::Process
+        ));
     }
     drop(guard);
     assert_eq!(

@@ -40,10 +40,22 @@ fn status_admission_and_public_diagnostic_share_all_levels_and_dimensions() {
             }
             let held = target.reserve_status(fill).unwrap();
             let before = levels.map(ResourceAccount::used);
-            assert_eq!(account.reserve_status(unit).err(), Some(target.level()));
-            assert_eq!(
-                account.reserve(unit).err().unwrap(),
-                format!("resource_exhausted at {:?} account", target.level())
+            let expected_dim = match dimension {
+                0 => ResourceDimension::Bytes,
+                1 => ResourceDimension::Processes,
+                2 => ResourceDimension::Messages,
+                _ => ResourceDimension::Requests,
+            };
+            let err = account.reserve_status(unit).err().unwrap();
+            assert_eq!(err.level, target.level());
+            assert_eq!(err.dimension, expected_dim);
+            let rendered = account.reserve(unit).err().unwrap();
+            assert!(
+                rendered.starts_with(&format!(
+                    "resource_exhausted at {:?} account ({expected_dim}:",
+                    target.level()
+                )),
+                "unexpected error: {rendered}"
             );
             assert_eq!(levels.map(ResourceAccount::used), before);
             drop(held);
@@ -72,15 +84,17 @@ fn status_admission_and_public_diagnostic_share_all_levels_and_dimensions() {
         })
         .unwrap();
     let before = runtime.used();
-    assert_eq!(
-        runtime
-            .reserve_status(Resources {
-                bytes: 1,
-                ..Resources::default()
-            })
-            .err(),
-        Some(ResourceLevel::Runtime)
-    );
+    let err = runtime
+        .reserve_status(Resources {
+            bytes: 1,
+            ..Resources::default()
+        })
+        .err()
+        .unwrap();
+    assert_eq!(err.level, ResourceLevel::Runtime);
+    assert_eq!(err.dimension, ResourceDimension::Bytes);
+    assert_eq!(err.requested, 1);
+    assert_eq!(err.limit, BYTES_FIELD_MAX);
     assert_eq!(runtime.used(), before);
     drop(ticket);
     assert_eq!(runtime.used(), Resources::default());
@@ -583,34 +597,49 @@ fn packed_admission_checks_field_widths_and_rolls_back_each_level() {
     let tenant = runtime.tenant(limit).unwrap();
     let process = tenant.process(limit).unwrap();
     let accounts = [&process, &tenant, &runtime];
-    for (bytes, messages) in [(BYTES_FIELD_MAX + 1, 1), (64, MESSAGES_FIELD_MAX + 1)] {
-        assert_eq!(
-            process.reserve_packed_status(bytes, messages, 1),
-            Err(ResourceLevel::Process)
-        );
+    for (bytes, messages, expected_dim) in [
+        (BYTES_FIELD_MAX + 1, 1, ResourceDimension::Bytes),
+        (64, MESSAGES_FIELD_MAX + 1, ResourceDimension::Messages),
+    ] {
+        let err = process
+            .reserve_packed_status(bytes, messages, 1)
+            .unwrap_err();
+        assert_eq!(err.level, ResourceLevel::Process);
+        assert_eq!(err.dimension, expected_dim);
         assert_eq!(
             accounts.map(ResourceAccount::used),
             [Resources::default(); 3]
         );
     }
     for target in accounts {
-        for fill in [
-            Resources {
-                bytes: limit.bytes,
-                ..Resources::default()
-            },
-            Resources {
-                messages: limit.messages,
-                ..Resources::default()
-            },
-            Resources {
-                requests: limit.requests,
-                ..Resources::default()
-            },
+        for (fill, expected_dim) in [
+            (
+                Resources {
+                    bytes: limit.bytes,
+                    ..Resources::default()
+                },
+                ResourceDimension::Bytes,
+            ),
+            (
+                Resources {
+                    messages: limit.messages,
+                    ..Resources::default()
+                },
+                ResourceDimension::Messages,
+            ),
+            (
+                Resources {
+                    requests: limit.requests,
+                    ..Resources::default()
+                },
+                ResourceDimension::Requests,
+            ),
         ] {
             let held = target.reserve(fill).unwrap();
             let full = accounts.map(ResourceAccount::used);
-            assert_eq!(process.reserve_packed_status(64, 1, 1), Err(target.level()));
+            let err = process.reserve_packed_status(64, 1, 1).unwrap_err();
+            assert_eq!(err.level, target.level());
+            assert_eq!(err.dimension, expected_dim);
             assert_eq!(accounts.map(ResourceAccount::used), full);
             drop(held);
             process.reserve_packed_status(64, 1, 1).unwrap();
@@ -640,32 +669,32 @@ fn request_limits_are_exact_per_level_and_refund_after_rejection() {
     };
     let mut held: Vec<_> = (0..5).map(|_| process.reserve(one).unwrap()).collect();
     // The process is full: the refusal names it and changes nothing above it.
-    assert_eq!(
+    assert!(matches!(
         process.reserve_checked(one).err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Process
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Process
+                && detail.dimension == ResourceDimension::Requests
+    ));
     assert_eq!(tenant.used().requests, 5);
     assert_eq!(runtime.used().requests, 5);
     // A second process hits the tenant limit (8), then the runtime limit (10).
     let sibling = tenant.process(limit(100)).unwrap();
     held.extend((0..3).map(|_| sibling.reserve(one).unwrap()));
-    assert_eq!(
+    assert!(matches!(
         sibling.reserve_checked(one).err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Tenant
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Tenant
+                && detail.dimension == ResourceDimension::Requests
+    ));
     let other_tenant = runtime.tenant(limit(100)).unwrap();
     let remote = other_tenant.process(limit(100)).unwrap();
     held.extend((0..2).map(|_| remote.reserve(one).unwrap()));
-    assert_eq!(
+    assert!(matches!(
         remote.reserve_checked(one).err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Runtime
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Runtime
+                && detail.dimension == ResourceDimension::Requests
+    ));
     assert_eq!(runtime.used().requests, 10);
     drop(held);
     for account in [

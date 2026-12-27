@@ -110,7 +110,7 @@ impl RpcError {
         use wings_runtime::{ResourceLevel, RuntimeError};
         match self {
             Self::Backpressure(msg)
-                if msg == RuntimeError::ResourceExhausted(ResourceLevel::Process).as_str() =>
+                if RuntimeError::is_resource_exhausted_at(&msg, ResourceLevel::Process) =>
             {
                 Self::RoutePressure(stage, msg)
             }

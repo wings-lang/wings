@@ -51,6 +51,10 @@ pub(crate) type EventSink = Arc<dyn Fn(&[u8]) -> Result<(), String> + Send + Syn
 pub(crate) trait NetworkDriver: Send + Sync {
     fn bind(&self) -> Arc<dyn ConnectionSet>;
     fn shutdown(&self);
+    fn set_outbound_policy(&self, _policy: Option<crate::OutboundTcpPolicy>) {}
+    fn policy_denied_count(&self) -> u64 {
+        0
+    }
 }
 
 pub(crate) trait ConnectionSet: Send + Sync + std::fmt::Debug {
@@ -229,6 +233,19 @@ impl AsyncDriver {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .inflight
+    }
+
+    pub(crate) fn set_outbound_tcp_policy(&self, policy: Option<crate::OutboundTcpPolicy>) {
+        if let Some(network) = self.inner.network.as_ref() {
+            network.set_outbound_policy(policy);
+        }
+    }
+
+    pub(crate) fn outbound_tcp_denied(&self) -> u64 {
+        self.inner
+            .network
+            .as_ref()
+            .map_or(0, |network| network.policy_denied_count())
     }
 
     pub(crate) fn admit_network(&self) -> Result<(u64, impl Send + use<>), HostcallError> {

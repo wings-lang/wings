@@ -74,14 +74,16 @@ fn run(directory: &Path, capacity: usize) -> Result<Value, String> {
     if queued.queued != capacity || queued.resources.messages != capacity as u64 + 1 {
         return Err("admission queue accounting mismatch".into());
     }
-    if handle
+    if !handle
         .request(busy, &add, &[1], 4096, remaining(deadline)?)
         .err()
         .as_deref()
-        != Some(
-            wings_runtime::RuntimeError::ResourceExhausted(wings_runtime::ResourceLevel::Process)
-                .as_str(),
-        )
+        .is_some_and(|err| {
+            wings_runtime::RuntimeError::is_resource_exhausted_at(
+                err,
+                wings_runtime::ResourceLevel::Process,
+            )
+        })
         || runtime.used() != baseline
     {
         return Err("full mailbox admission mismatch".into());

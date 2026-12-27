@@ -33,6 +33,20 @@ pub struct SchedulerLatencies {
     pub gc_pause: HistogramSnapshot,
 }
 
+/// Breakdown of `rejected_messages` by admission failure cause.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RejectionMetrics {
+    pub draining: u64,
+    pub request_table_full: u64,
+    pub runtime_quota: u64,
+    pub tenant_quota: u64,
+    pub process_quota: u64,
+    pub quota_bytes: u64,
+    pub quota_processes: u64,
+    pub quota_messages: u64,
+    pub quota_requests: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SchedulerMetrics {
     pub reactor_wake_writes: u64,
@@ -47,9 +61,12 @@ pub struct SchedulerMetrics {
     /// unwinding). Incremented on driver admission and decremented when the
     /// driver finishes or drops a queued job.
     pub host_io_inflight: usize,
+    /// Outbound `io.tcp` connections blocked by the configured `OutboundTcpPolicy`.
+    pub outbound_tcp_denied: u64,
     pub completed_messages: u64,
     pub failed_messages: u64,
     pub rejected_messages: u64,
+    pub rejections: RejectionMetrics,
     /// In-language `.ask` requests currently pending.
     pub requests_active: usize,
     /// Pending requests whose outcome is set and awaits owner delivery.
@@ -195,9 +212,17 @@ mod tests {
             active_actors: 2,
             queued_messages: 5,
             host_io_inflight: 1,
+            outbound_tcp_denied: 2,
             completed_messages: 100,
             failed_messages: 1,
             rejected_messages: 3,
+            rejections: RejectionMetrics {
+                draining: 1,
+                request_table_full: 1,
+                process_quota: 1,
+                quota_messages: 1,
+                ..RejectionMetrics::default()
+            },
             requests_active: 7,
             requests_ready: 1,
             requests_replied: 20,
@@ -223,8 +248,13 @@ mod tests {
         assert_eq!(snapshot["reactor_wake_writes"], 2);
         assert_eq!(snapshot["workers"], 4);
         assert_eq!(snapshot["host_io_inflight"], 1);
+        assert_eq!(snapshot["outbound_tcp_denied"], 2);
         assert_eq!(snapshot["completed_messages"], 100);
         assert_eq!(snapshot["rejected_messages"], 3);
+        assert_eq!(snapshot["rejections"]["draining"], 1);
+        assert_eq!(snapshot["rejections"]["request_table_full"], 1);
+        assert_eq!(snapshot["rejections"]["process_quota"], 1);
+        assert_eq!(snapshot["rejections"]["quota_messages"], 1);
         assert_eq!(snapshot["requests_active"], 7);
         assert_eq!(snapshot["requests_timed_out"], 4);
         assert_eq!(snapshot["timers_pending"], 6);

@@ -15,6 +15,7 @@ type StoreFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
 type PortFactory = fn(&str, Option<&Path>) -> Result<crate::port::PortConfig, String>;
 type Listener = fn(
     Network,
+    Option<std::net::SocketAddr>,
     &ResourceAccount,
     &ScalarModule,
     usize,

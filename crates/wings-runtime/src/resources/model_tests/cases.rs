@@ -129,12 +129,12 @@ fn calibration_runtime_request_exhaustion_rolls_back_all_three_levels() {
             ..Resources::default()
         })
         .err();
-    assert_eq!(
+    assert!(matches!(
         err,
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Runtime
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Runtime
+                && detail.dimension == ResourceDimension::Requests
+    ));
     assert_eq!(
         [&process, &tenant, &runtime].map(ResourceAccount::used),
         before
@@ -184,17 +184,17 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
         .unwrap();
     assert_eq!(runtime.used().bytes, BYTES_FIELD_MAX);
     assert_eq!(runtime.used().messages, 0);
-    assert_eq!(
+    assert!(matches!(
         runtime
             .reserve_checked(Resources {
                 bytes: 1,
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Runtime
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Runtime
+                && detail.dimension == ResourceDimension::Bytes
+    ));
     assert_eq!(runtime.used().messages, 0);
 
     // Fill messages to exact field max alongside full bytes; verify +1 message fails and bytes stays exact.
@@ -206,17 +206,17 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
         .unwrap();
     assert_eq!(runtime.used().bytes, BYTES_FIELD_MAX);
     assert_eq!(runtime.used().messages, MESSAGES_FIELD_MAX);
-    assert_eq!(
+    assert!(matches!(
         runtime
             .reserve_checked(Resources {
                 messages: 1,
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Runtime
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Runtime
+                && detail.dimension == ResourceDimension::Messages
+    ));
     assert_eq!(runtime.used().bytes, BYTES_FIELD_MAX);
     drop((b_full, m_full));
     assert_eq!(runtime.used(), Resources::default());
@@ -236,28 +236,28 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
         .unwrap();
     assert_eq!(runtime.used().processes, COUNT_FIELD_MAX);
     assert_eq!(runtime.used().requests, COUNT_FIELD_MAX);
-    assert_eq!(
+    assert!(matches!(
         runtime
             .reserve_checked(Resources {
                 processes: 1,
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Runtime
-        ))
-    );
-    assert_eq!(
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Runtime
+                && detail.dimension == ResourceDimension::Processes
+    ));
+    assert!(matches!(
         runtime
             .reserve_checked(Resources {
                 requests: 1,
                 ..Resources::default()
             })
             .err(),
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Runtime
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Runtime
+                && detail.dimension == ResourceDimension::Requests
+    ));
     assert_eq!(runtime.used().processes, COUNT_FIELD_MAX);
     assert_eq!(runtime.used().requests, COUNT_FIELD_MAX);
     drop((p_full, r_full));
@@ -282,12 +282,11 @@ fn field_width_truncation_and_adjacent_packed_isolation() {
             ..Resources::default()
         },
     ] {
-        assert_eq!(
+        assert!(matches!(
             runtime.reserve_checked(bad).err(),
-            Some(crate::RuntimeError::ResourceExhausted(
-                ResourceLevel::Runtime
-            ))
-        );
+            Some(crate::RuntimeError::ResourceExhausted(detail))
+                if detail.level == ResourceLevel::Runtime
+        ));
         assert_eq!(runtime.used(), Resources::default());
     }
 }
@@ -343,12 +342,12 @@ fn request_envelope_raw_release_order_and_actor_rollback_conserve_quotas() {
 
     // `reserve_actor` failing on bytes must refund the process slot.
     let err = process.reserve_actor(limit.bytes + 1).err();
-    assert_eq!(
+    assert!(matches!(
         err,
-        Some(crate::RuntimeError::ResourceExhausted(
-            ResourceLevel::Process
-        ))
-    );
+        Some(crate::RuntimeError::ResourceExhausted(detail))
+            if detail.level == ResourceLevel::Process
+                && detail.dimension == ResourceDimension::Bytes
+    ));
     assert_eq!(process.used(), Resources::default());
     assert_eq!(runtime.used(), Resources::default());
 

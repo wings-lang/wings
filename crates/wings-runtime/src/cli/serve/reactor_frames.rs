@@ -143,6 +143,7 @@ pub(super) fn dispatch_http_frame(
         header_end,
         body_len,
         close_conn,
+        ..
     } = match http::parse_request_head(unconsumed, address, &mut bufs.post_head) {
         Ok(Some(head)) => head,
         Ok(None) => return true,
@@ -185,22 +186,6 @@ pub(super) fn dispatch_http_frame(
         } else {
             conn.queue_http_json(200, "OK", b"{\"ok\":true}\n", close_conn);
         }
-        return true;
-    }
-    if is_get && path == "/metrics" {
-        conn.advance_read(total_len);
-        bufs.out.clear();
-        let _ = serde_json::to_writer(&mut bufs.out, &handle.metrics());
-        bufs.out.push(b'\n');
-        conn.queue_http_json(200, "OK", &bufs.out, close_conn);
-        return true;
-    }
-    if is_get && path == "/faults" {
-        conn.advance_read(total_len);
-        bufs.out.clear();
-        let _ = serde_json::to_writer(&mut bufs.out, &handle.recent_faults());
-        bufs.out.push(b'\n');
-        conn.queue_http_json(200, "OK", &bufs.out, close_conn);
         return true;
     }
     if !is_post {

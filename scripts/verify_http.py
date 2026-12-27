@@ -11,9 +11,11 @@ PROBE = aot.ROOT / "examples/ingress-probe.wings"
 
 
 @contextmanager
-def serve(runtime, bundle, slots, *options, route=None, rpc=None, workers=2):
+def serve(runtime, bundle, slots, *options, route=None, rpc=None, workers=2, admin=False):
     command = [runtime] if bundle is None else [runtime, "serve", "--trusted", bundle]
     command.extend(["--http", "127.0.0.1:0", "--workers", str(workers), "--requests", str(slots), *options])
+    if admin:
+        command.extend(["--admin-http", "127.0.0.1:0"])
     if route:
         command.extend(["--http-route", route])
     if rpc:
@@ -21,7 +23,12 @@ def serve(runtime, bundle, slots, *options, route=None, rpc=None, workers=2):
     with subprocess.Popen(command, cwd=aot.ROOT, start_new_session=True, preexec_fn=aot.limit_child,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
-            yield aot.tcp_ready(child, timeout=10)["listening"].removeprefix("http://")
+            ready_info = aot.tcp_ready(child, timeout=10)
+            addr = ready_info["listening"].removeprefix("http://")
+            if admin:
+                yield addr, ready_info["admin"].removeprefix("http://")
+            else:
+                yield addr
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -67,14 +74,18 @@ def wait_for(description, condition, timeout=4):
 
 
 def check_message_quota(runtime, artifact, option):
-    with serve(runtime, artifact, 8, option, "1", route="lookup:Probe:next", rpc="occupy") as address, \
-            closing(HTTPConnection(address, timeout=3)) as client:
+    with serve(runtime, artifact, 8, option, "1", route="lookup:Probe:next", rpc="occupy", admin=True) as (address, admin_addr), \
+            closing(HTTPConnection(address, timeout=3)) as client, \
+            closing(HTTPConnection(admin_addr, timeout=3)) as admin_client:
         post(client, "/occupy", [])
         error = post(client, "/lookup/1/next", [], 503)
-        if error != "resource_exhausted at Process account":
+        if not error.startswith("resource_exhausted at Process account"):
             raise AssertionError(f"unexpected busy reason: {error}")
-        if get(client, "/metrics")["rejected_messages"] != 1:
+        metrics = get(admin_client, "/metrics")
+        if metrics["rejected_messages"] != 1:
             raise AssertionError("expected exactly one rejected ingress submission")
+        if metrics["rejections"]["process_quota"] != 1:
+            raise AssertionError(f"expected process_quota rejection breakdown, got: {metrics['rejections']}")
 
         def recovered():
             result = post(client, "/lookup/1/next", [], (200, 503))
