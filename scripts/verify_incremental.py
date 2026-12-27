@@ -244,12 +244,14 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             [sys.executable, "scripts/verify_scalar_aot.py", "--check-loop-roots", loops_artifact],
             [sys.executable, "scripts/verify_scalar_aot.py", "--check-nested-loop-roots", loops_artifact],
         ], ["aot-smoke"])
+        tasks[-1]["clean_paths"] = [request_roots, loops_artifact]
     if check_control:
         counter_artifact = "target/incremental-validation/targeted-counter"
         add("aot-control", "command", [*directories.values(), "examples/counter.wings"], [
             [compiler_bin, "build", "examples/counter.wings", "-o", counter_artifact],
             [sys.executable, "scripts/verify_scalar_aot.py", "--check-control", counter_artifact],
         ], ["aot-smoke"])
+        tasks[-1]["clean_paths"] = [counter_artifact]
     if all_tasks or set(changes).intersection(INSTALL_INPUTS):
         add("toolchain", "command", [*directories.values(), *INSTALL_INPUTS],
             [[sys.executable, "scripts/verify_toolchain.py"]], ["aot-smoke"] if smoke else [])
@@ -388,6 +390,12 @@ def execute_task(root, task, packages, output, jobs=None):
         if task["kind"] == "isolation":
             verify_isolation(root, log)
         else:
+            for relative in task.get("clean_paths", ()):
+                target = root / relative
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.exists():
+                    shutil.rmtree(target)
             for command in task["commands"]:
                 run_command(command, root, log)
 
