@@ -113,6 +113,29 @@ pub(crate) fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn reuse_pages(ptr: *mut u8, len: usize) -> bool {
+    if ptr.is_null() || len == 0 {
+        return false;
+    }
+    let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    if !page_size.is_power_of_two() {
+        return false;
+    }
+    let start = ptr as usize;
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    let aligned_start = (start.saturating_add(page_size - 1)) & !(page_size - 1);
+    let aligned_end = end & !(page_size - 1);
+    if aligned_end <= aligned_start {
+        return false;
+    }
+    let aligned_len = aligned_end - aligned_start;
+    let addr = aligned_start as *mut libc::c_void;
+    unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE_REUSE) == 0 }
+}
+
 #[cfg(not(unix))]
 pub(crate) fn reclaim_pages(_ptr: *mut u8, _len: usize) -> bool {
     false
@@ -159,8 +182,47 @@ mod tests {
             std::ptr::write_bytes(ptr.cast::<u8>(), 0xA5, len);
         }
         assert!(reclaim_pages(ptr.cast::<u8>(), len));
+        #[cfg(target_os = "macos")]
+        assert!(reuse_pages(ptr.cast::<u8>(), len));
         // Sub-page range is a safe no-op returning false.
         assert!(!reclaim_pages(ptr.cast::<u8>(), page_size / 2));
+        #[cfg(target_os = "macos")]
+        assert!(!reuse_pages(ptr.cast::<u8>(), page_size / 2));
+        unsafe {
+            libc::munmap(ptr, len);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reclaim_pages_reduces_macos_physical_footprint() {
+        let len = 4 << 20;
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(ptr, libc::MAP_FAILED);
+        unsafe {
+            std::ptr::write_bytes(ptr.cast::<u8>(), 0x5A, len);
+        }
+        let peak = sample_process_memory()
+            .expect("macos rusage")
+            .footprint_bytes;
+        assert!(reclaim_pages(ptr.cast::<u8>(), len));
+        let reclaimed = sample_process_memory()
+            .expect("macos rusage")
+            .footprint_bytes;
+        assert!(
+            reclaimed + (2 << 20) <= peak,
+            "expected footprint drop after MADV_FREE_REUSABLE: peak={peak}, reclaimed={reclaimed}"
+        );
+        assert!(reuse_pages(ptr.cast::<u8>(), len));
         unsafe {
             libc::munmap(ptr, len);
         }

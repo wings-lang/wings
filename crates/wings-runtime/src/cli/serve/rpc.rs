@@ -62,7 +62,7 @@ pub(super) enum RpcSubmission {
 pub(super) enum RpcMethod<'method> {
     Named(&'method str),
     Cached(&'method wings_runtime::HandlerId),
-    Routed(&'method wings_runtime::HandlerId, Instant),
+    Routed(&'method wings_runtime::HandlerId, Instant, Instant),
 }
 
 pub(super) enum RpcTarget<'app> {
@@ -187,7 +187,7 @@ pub(super) fn submit_rpc(
             (&resolved, None)
         }
         RpcMethod::Cached(handler) => (handler, None),
-        RpcMethod::Routed(handler, deadline) => (handler, Some(deadline)),
+        RpcMethod::Routed(handler, deadline, now) => (handler, Some((deadline, now))),
     };
     let schema = handler.schema();
     let arg_count = schema
@@ -232,7 +232,7 @@ pub(super) fn submit_rpc(
             return Ok(RpcSubmission::Immediate);
         }
         if let Some(worker) = local.as_deref_mut()
-            && deadline.is_none_or(|end| Instant::now() < end)
+            && deadline.is_none_or(|(end, now)| now < end)
         {
             let mut scalar_buf = [0i64; 4];
             let scalar_args: Option<&[i64]> = if values.len() <= 4 {
@@ -265,8 +265,8 @@ pub(super) fn submit_rpc(
             }
         }
         let timeout = match deadline {
-            Some(end) => end
-                .checked_duration_since(Instant::now())
+            Some((end, now)) => end
+                .checked_duration_since(now)
                 .filter(|left| !left.is_zero())
                 .ok_or(RpcError::TimedOut)?,
             None => SOCKET_IO_TIMEOUT,

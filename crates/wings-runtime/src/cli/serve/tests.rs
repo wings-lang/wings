@@ -588,7 +588,7 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
 
     // A healthy flush drains the buffer and clears the stall clock.
     conn.set_write_progress_at(Some(t0));
-    assert!(conn.flush_write());
+    assert!(conn.flush_write(t0));
     assert!(!conn.has_write_progress());
     assert!(!conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
     let mut buf = [0u8; 8];
@@ -596,7 +596,7 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
     assert_eq!(&buf[..n], b"abc");
 
     assert!(conn.append_input(b"input", 32));
-    conn.advance_read(5);
+    conn.advance_read(5, t0);
     assert!(
         !conn
             .check_timeout(conn.last_activity + SOCKET_IO_TIMEOUT, idle)
@@ -608,10 +608,16 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
     // Output beyond the hard cap closes the connection even when the client
     // drains eagerly: unbounded single replies cannot accumulate.
     let capacity = conn.write_buf.capacity();
-    conn.queue_http_json(200, "OK", &vec![0u8; MAX_REACTOR_WRITE_BUF_BYTES], false);
+    conn.queue_http_json(
+        200,
+        "OK",
+        &vec![0u8; MAX_REACTOR_WRITE_BUF_BYTES],
+        false,
+        t0,
+    );
     assert_eq!(conn.write_buf.capacity(), capacity);
     assert!(conn.write_buf.is_empty());
-    assert!(!conn.flush_write());
+    assert!(!conn.flush_write(t0));
     drop(conn);
     drop((client, listener, tenant));
     assert_eq!(runtime.used(), Resources::default());

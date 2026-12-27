@@ -1,7 +1,6 @@
 mod intrusive;
 mod queues;
 mod rejections;
-mod signal_ring;
 mod wake;
 
 use intrusive::IntrusiveReadyQueue;

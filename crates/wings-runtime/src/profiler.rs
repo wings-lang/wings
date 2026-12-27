@@ -3,7 +3,7 @@
 //!
 //! Disabled by default. When disabled, each span site performs a single
 //! relaxed `AtomicBool` load and skips all OS calls and formatting. Enable at
-//! runtime via `WINGS_PROFILE=1` (initialized once at scheduler/reactor start)
+//! runtime via `WINGS_PROFILER=1` (initialized once at scheduler/reactor start)
 //! or programmatically via [`set_enabled`].
 
 use std::sync::Once;
@@ -39,11 +39,11 @@ impl SpanKind {
     }
 }
 
-/// Initializes profiler state once from `WINGS_PROFILE` (`1` / `true` / `on`).
+/// Initializes profiler state once from `WINGS_PROFILER` (`1` / `true` / `on`).
 #[inline]
 pub(crate) fn init_from_env() {
     ENV_INIT.call_once(|| {
-        if let Ok(value) = std::env::var("WINGS_PROFILE") {
+        if let Ok(value) = std::env::var("WINGS_PROFILER") {
             let enabled = matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "on" | "yes"

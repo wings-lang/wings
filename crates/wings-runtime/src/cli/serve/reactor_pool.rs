@@ -395,6 +395,7 @@ pub(super) fn serve_reactor_on_listener(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn accept_connections(
     protocol: ServeProtocol,
     listener: &TcpListener,
@@ -403,6 +404,7 @@ pub(super) fn accept_connections(
     rr_cursor: &mut usize,
     slab: &mut ConnSlab,
     poller: &mut ReactorPoller,
+    now: Instant,
 ) {
     let total_shards = 1 + handoff_tx.len();
     for _ in 0..super::poller::MAX_BATCH_EVENTS {
@@ -426,7 +428,7 @@ pub(super) fn accept_connections(
         let conn = IdleConn {
             stream,
             ticket,
-            last_activity: Instant::now(),
+            last_activity: now,
         };
         let target = *rr_cursor % total_shards;
         *rr_cursor = rr_cursor.wrapping_add(1);

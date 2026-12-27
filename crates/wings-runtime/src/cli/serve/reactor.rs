@@ -83,6 +83,7 @@ pub(super) fn run_reactor_shard(
         announce_listening(protocol.scheme(), address, admin_addr)?;
     }
 
+    let mut batch_now = Instant::now();
     loop {
         if let Some(worker) = local.as_deref_mut() {
             worker.drive()?;
@@ -119,6 +120,7 @@ pub(super) fn run_reactor_shard(
             &mut flush_queue,
             &mut poller,
             &mut bufs,
+            batch_now,
         );
         flush_queue.flush_all(
             protocol,
@@ -133,10 +135,11 @@ pub(super) fn run_reactor_shard(
             &mut poller,
             &mut bufs,
             local.as_deref_mut(),
+            batch_now,
         );
         bufs.shrink_if_oversized();
 
-        let until_tick = slab.expire(Instant::now(), &mut poller);
+        let until_tick = slab.expire(batch_now, &mut poller);
         let wait_timeout = reply_wait_timeout(
             handle,
             reply_wake.is_some(),
@@ -150,6 +153,7 @@ pub(super) fn run_reactor_shard(
             poller.wait(wait_timeout, &mut events);
         }
         drop(_poll_span);
+        batch_now = Instant::now();
 
         let mut accept_ready = false;
         wake_ready = events.is_empty() && !wait_timeout.is_zero();
@@ -168,7 +172,7 @@ pub(super) fn run_reactor_shard(
                     };
                     let mut alive = true;
                     if ev.writable {
-                        alive = conn.flush_write();
+                        alive = conn.flush_write(batch_now);
                         if alive
                             && !conn.has_write_pending()
                             && !conn.close_after_write()
@@ -183,6 +187,7 @@ pub(super) fn run_reactor_shard(
                                 max_steps,
                                 &mut bufs,
                                 local.as_deref_mut(),
+                                batch_now,
                             );
                         }
                         if alive
@@ -207,6 +212,7 @@ pub(super) fn run_reactor_shard(
                                 max_steps,
                                 &mut bufs,
                                 local.as_deref_mut(),
+                                batch_now,
                             );
                         }
                     }
@@ -238,6 +244,7 @@ pub(super) fn run_reactor_shard(
             &mut poller,
             &mut bufs,
             local.as_deref_mut(),
+            batch_now,
         );
 
         if let Some(l) = listener.filter(|_| accept_ready) {
@@ -249,6 +256,7 @@ pub(super) fn run_reactor_shard(
                 &mut rr_cursor,
                 &mut slab,
                 &mut poller,
+                batch_now,
             );
         }
     }
@@ -268,7 +276,11 @@ pub(super) fn run_reactor_shard(
     }
 
     let deadline = Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
-    while !slab.is_empty() && Instant::now() < deadline {
+    while !slab.is_empty() {
+        let drain_now = Instant::now();
+        if drain_now >= deadline {
+            break;
+        }
         if let Some(worker) = local.as_deref_mut() {
             worker.drive()?;
         }
@@ -289,6 +301,7 @@ pub(super) fn run_reactor_shard(
             &mut flush_queue,
             &mut poller,
             &mut bufs,
+            drain_now,
         );
         flush_queue.flush_all(
             protocol,
@@ -303,12 +316,13 @@ pub(super) fn run_reactor_shard(
             &mut poller,
             &mut bufs,
             local.as_deref_mut(),
+            drain_now,
         );
         for slot in 0..slab.len() {
-            slab.drain_slot(slot, &mut poller);
+            slab.drain_slot(slot, &mut poller, drain_now);
         }
         if !slab.is_empty() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(drain_now);
             if !remaining.is_zero() {
                 let wait_timeout = reply_wait_timeout(
                     handle,
