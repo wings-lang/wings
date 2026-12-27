@@ -30,7 +30,7 @@ macro_rules! serve_usage {
 }
 
 pub const USAGE: &str = serve_usage!(
-    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime serve --trusted <bundle-or-artifact>"
+    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime inspect <ip:port> [--token <token>] [--json]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
@@ -65,6 +65,11 @@ pub enum Application {
 #[allow(clippy::large_enum_variant)]
 pub enum Command {
     Help,
+    Inspect {
+        addr: SocketAddr,
+        token: Option<String>,
+        json: bool,
+    },
     Run {
         directory: OsString,
         max_steps: u64,
@@ -118,6 +123,40 @@ impl Startup {
         let values = &arguments.values[..arguments.length];
         let command = if matches!(values, [b"--help"] | [b"-h"]) {
             Command::Help
+        } else if embedded.is_none()
+            && let [b"inspect", raw_addr, rest @ ..] = values
+        {
+            let addr = std::str::from_utf8(raw_addr)
+                .ok()
+                .and_then(|value| value.parse::<SocketAddr>().ok())
+                .ok_or("inspect requires an <ip:port> admin address")?;
+            let mut token: Option<String> = None;
+            let mut json = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    b"--json" if !json => {
+                        json = true;
+                        i += 1;
+                    }
+                    b"--token" if token.is_none() && i + 1 < rest.len() => {
+                        let raw = std::str::from_utf8(rest[i + 1])
+                            .map_err(|_| "--token requires valid UTF-8")?;
+                        if raw.is_empty() {
+                            return Err("--token must not be empty".into());
+                        }
+                        token = Some(raw.to_owned());
+                        i += 2;
+                    }
+                    _ => return Err("unknown or duplicate inspect option".into()),
+                }
+            }
+            let token = token.or_else(|| {
+                std::env::var("WINGS_ADMIN_TOKEN")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+            });
+            Command::Inspect { addr, token, json }
         } else {
             let (is_serve, options) = if embedded.is_some() {
                 if values.len() % 2 != 0 || values.len() > MAX_ARGUMENTS - 3 {

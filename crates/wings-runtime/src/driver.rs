@@ -70,6 +70,9 @@ fn start(
                 .help(embedded.is_some())
                 .map_err(|error| error.to_string())?;
         }
+        cli_args::Command::Inspect { addr, token, json } => {
+            cli::inspect::run(*addr, token.as_deref(), *json)?;
+        }
         cli_args::Command::Run {
             directory,
             max_steps,

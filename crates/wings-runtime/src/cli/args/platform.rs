@@ -7,7 +7,7 @@ pub(super) struct Arguments<'argument> {
 }
 
 pub(super) fn native() -> Result<Arguments<'static>, String> {
-    let (count, pointers) = platform::raw();
+    let (count, pointers) = os::raw();
     unsafe { Arguments::from_raw(count, pointers) }
 }
 
@@ -50,14 +50,14 @@ impl<'argument> Arguments<'argument> {
 }
 
 #[cfg(target_os = "macos")]
-mod platform {
+mod os {
     pub fn raw() -> (libc::c_int, *const *const libc::c_char) {
         unsafe { (libc::_NSGetArgc().read(), libc::_NSGetArgv().read().cast()) }
     }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-mod platform {
+mod os {
     use std::ptr;
     use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
