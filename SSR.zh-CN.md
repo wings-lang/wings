@@ -4,7 +4,7 @@
 
 Wings 的服务端渲染（SSR）按页面选择交互方式。先用 Wings 函数渲染完整页面（B），再让同一组函数为 htmx 和服务端推送事件（SSE）生成局部 HTML（B+）。只有需要在服务端维护页面状态、频繁双向交互的页面，才引入 LiveView 式视图（C）。三种模式可以在同一个应用内共存。
 
-**实现状态：** B（整页 SSR）、B+（htmx + SSE）和 C（有状态实时视图）均已在 [`wings-web`](https://github.com/wings-lang/wings-web)（导出 `@web/http`、`@web/html`、`@web/session`、`@web/sse`、`@web/ws`、`@web/live` 与轻量客户端 `client/wings-live.js`）及 [`wings-examples/examples/rooms-ssr`](https://github.com/wings-lang/wings-examples/tree/main/examples/rooms-ssr) 中实现，并通过端到端验收脚本 `scripts/verify_rooms_ssr.py` 与 `client/wings-live.test.mjs` 验证。原 [Wings Rooms](docs/zh/examples/rooms.md) 保留为 RPC 对照应用。
+**实现状态：** 本分支使用同级目录下的三个源码包或应用：`wings-web` 提供 HTTP、HTML、会话、SSE 和 WebSocket；`wings-live` 依赖 `wings-web`，提供视图协议、增量渲染与 TypeScript 客户端；`wings-examples/examples/rooms-ssr` 集成三种模式。原 [Wings Rooms](docs/zh/examples/rooms.md) 保留为 RPC 对照应用。独立仓库不需要独立服务。
 
 ## 现有能力与分工
 
@@ -12,7 +12,7 @@ Wings 的服务端渲染（SSR）按页面选择交互方式。先用 Wings 函�
 | --- | --- | --- |
 | 外部框架渲染 HTML | 通过 [`--http` JSON-RPC](docs/zh/applications/serve.md) 调用已放行的 Actor 处理器 | 由外部应用负责页面和浏览器会话 |
 | Wings 直接返回 HTML | 显式授予 [`--host-io io.tcp.listen`](docs/zh/applications/hostcall.md)，通过 `wings-web`（`@web/http`、`@web/html`、`@web/session`）提供有界 HTTP 解析、表单/Cookie、HTML 转义与页面渲染 | 前置代理负责 TLS 与静态资源缓存 |
-| 持续推送 | `wings-web` 提供 `@web/sse`（最新快照合并与慢连接驱逐）、`@web/ws`（纯 Wings RFC 6455 SHA-1 握手与帧编解码）、`@web/live`（`replace`/`append`/`remove`/`reset` 补丁）与 `client/wings-live.js` | 如实测组件替换成为瓶颈，再按需评估细粒度 DOM Diff |
+| 持续推送 | `@web/sse` 合并快照，`@web/ws` 处理握手和帧，`@live` 按版本批量更新组件、列表项、文本和属性 | TODO：评估编译期自动推导模板依赖；当前由组件显式声明 |
 
 已有 React 前端的应用可以继续使用分离架构（A）。原生 SSR 路线不要求在 Wings Runtime 中嵌入 JavaScript 引擎或启动 React 渲染子进程（D）。现有 `wings-http` 用于出站请求，`io.tcp` 不授予监听权限。
 
@@ -32,7 +32,7 @@ HTTP 层要处理跨读块的请求，限制请求头、正文大小和读取时
 
 ## B+：局部 HTML 与 SSE（已实现）
 
-保留 B 的表单和整页响应。htmx 提交同一个表单时，服务端可以只返回成员列表片段。其他浏览器通过 `GET /rooms/42/events` 订阅 SSE，收到成员变化后更新同一区域。普通表单和局部请求执行相同的鉴权与业务操作。
+保留 B 的表单和整页响应。Rooms 的 TypeScript 客户端用兼容 htmx 的 `HX-Request: true` 请求提交加入和退出表单，不需要加载 htmx。服务端只返回成员列表片段。其他浏览器通过 `GET /rooms/42/events` 订阅 SSE。表单和 SSE 都沿用当前页面的筛选条件和分页参数。普通表单和局部请求执行相同的鉴权与业务操作。
 
 首次订阅和重连时，先登记订阅，再读取当前成员快照，覆盖首屏渲染到建立连接之间的变化。表单响应和 SSE 快照都携带同一房间实例内递增的版本号，浏览器只应用更新的快照。房间重建后重新同步，不能沿用旧实例的版本。慢连接只保留最新待发快照；超过缓冲上限就断开，重连后重新读取。
 
@@ -49,12 +49,30 @@ HTTP 层要处理跨读块的请求，限制请求头、正文大小和读取时
 | 视图 Actor | 单个页面的筛选、分页、渲染版本 | 取消订阅并回收；重连时从业务快照重建 |
 | 连接所属 Actor | 连接句柄、协议解析、有界写队列 | 释放连接并通知视图；一个 Actor 可按分片管理多条连接 |
 
-浏览器发送已声明的事件和参数。视图 Actor 校验事件，请求房间 Actor 处理业务变更，再用 B 的组件生成局部 HTML。连接句柄留在所属 Actor，视图通过消息请求写入。第一版只需按稳定 ID 替换组件（`replace`）和重发完整视图（`reset`），例如：
+打开 `/rooms/1?mode=live` 时，客户端连接 `/rooms/1/live`。`w-click`、`w-submit`、`w-change` 将操作转换为 `{event, params}`。视图 Actor 按允许列表校验事件，房间 Actor 处理业务变更。连接句柄留在所属 Actor。每个视图通过有界 `Outbox` 交付补丁，队列满时关闭连接，避免跳过中间版本。
+
+布局只在首次挂载、布局变化或重新同步时完整渲染。`region` 用显式输入跳过未变化的区域，`render` 比较文本、属性、组件和带稳定 ID 的列表项。以下是精简的批次示例：
 
 ```json
-{"op":"replace","target":"room-members","version":12,"html":"<ul id=\"room-members\"><li>7</li></ul>"}
+{"version":12,"ops":[{"op":"text","target":"member-count","value":"Members (2/4)"},{"op":"attr","target":"room-members","name":"data-total","value":"2"}]}
 ```
 
-这里的 `version` 是当前视图的更新序号，区别于房间的业务版本。客户端忽略重复或过期更新，发现序号缺失或目标不存在时请求 `reset`。重连后先接收新视图的完整快照，丢弃旧连接的迟到消息。只有在实测表明组件替换开销过高时，再考虑更细粒度的 DOM 差异计算。
+`version` 是当前视图的更新序号，区别于房间的业务版本。客户端忽略过期更新；序号缺失或目标不存在时回滚未完成的批次，请求 `reset` 替换整个 `room-panel`。重连后先接收新快照，丢弃旧连接的迟到消息。成员变动复用未变化的节点，表单位于更新区域之外。
 
 **验收：** 同一用户的两个标签页可以独立筛选，共享同一份房间成员数据。更新成员列表不打断列表外的表单输入。关闭一个标签页会释放对应订阅和视图，不影响另一个标签页；重连后显示当前业务状态。
+
+## 本地验证
+
+需要四个仓库的配套源码、Node.js 22.18+ 和 Chrome。从当前仓库根目录执行：
+
+```sh
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins
+export WINGS_BIN_DIR="$PWD/target/release"
+(cd ../wings-live && npm ci && npm test)
+python3 ../wings-examples/scripts/verify_rooms_ssr.py
+python3 ../wings-examples/scripts/live_rooms.py --browser --views 8
+```
+
+运行 `python3 ../wings-examples/scripts/live_rooms.py --preview`，在两个标签页打开打印的本机地址。一页加入房间，另一页筛选成员。预览使用演示会话，仅监听回环地址，按 Ctrl+C 或一小时后退出。
+
+Rooms 使用 [`--spawn-heap`](docs/zh/applications/limits.md) 按类型配置子 Actor。验收覆盖 32 人房间。采样脚本测量本机回环上多条连接和视图合计的进程 RSS 增量、批次开始到收到回复的时间以及紧凑 JSON 大小，不代表单个 Actor 的堆大小或生产容量。

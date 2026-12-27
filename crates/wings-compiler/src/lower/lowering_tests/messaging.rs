@@ -306,6 +306,7 @@ fn direct_and_mutual_recursion_lower_to_self_referential_calls() {
                 if v == 0 { false } else { is_even(v - 1) }
             }
             on t(v: int) -> int { fib(v) }
+            on even(value: int) -> bool { is_even(value) }
         }
         "#,
     );

@@ -2,6 +2,32 @@ use super::*;
 use crate::check;
 
 #[test]
+fn actor_keeps_only_transitive_initializer_and_handler_calls() {
+    let mut source = String::new();
+    for index in 0..65 {
+        source.push_str(&format!("fn unused_{index}() -> int => {index}\n"));
+    }
+    source.push_str(
+        r#"
+        fn initial() -> int => 7
+        fn recurse(value: int) -> int => if value == 0 { 0 } else { recurse(value - 1) }
+        fn nested(value: int) -> int => recurse(value)
+        actor First {
+            state value = initial()
+            pub on get -> int => nested(value)
+        }
+        actor Second { pub on get -> int => unused_64() }
+        "#,
+    );
+    let programs = lower_app(&check(&source)).unwrap();
+    assert_eq!(programs[0].functions.len(), 3);
+    assert_eq!(programs[1].functions.len(), 1);
+    for program in programs {
+        program.validate().unwrap();
+    }
+}
+
+#[test]
 fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_records() {
     let program = lower(&check(
         r#"

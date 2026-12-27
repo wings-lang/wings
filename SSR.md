@@ -4,7 +4,7 @@
 
 Choose how much interaction each page needs. Start with Wings functions that render a complete HTML page (B). Reuse those functions for HTML fragments delivered through htmx and server-sent events (B+). Add a LiveView-style view (C) only when a page needs server-side UI state and frequent two-way interaction. All three modes can coexist in one application.
 
-**Status:** B (full-page SSR), B+ (htmx + SSE), and C (stateful LiveView) are implemented in [`wings-web`](https://github.com/wings-lang/wings-web) (`@web/http`, `@web/html`, `@web/session`, `@web/sse`, `@web/ws`, `@web/live`, and `client/wings-live.js`) and [`wings-examples/examples/rooms-ssr`](https://github.com/wings-lang/wings-examples/tree/main/examples/rooms-ssr), verified end-to-end by `scripts/verify_rooms_ssr.py` and `client/wings-live.test.mjs`. The original [Wings Rooms](docs/examples/rooms.md) remains as the RPC baseline application.
+**Status:** This branch uses sibling source checkouts. `wings-web` provides HTTP, HTML, sessions, SSE and WebSocket. `wings-live` depends on `wings-web` and provides the view protocol, incremental rendering and TypeScript client. `wings-examples/examples/rooms-ssr` integrates all three modes. [Wings Rooms](docs/examples/rooms.md) remains the RPC baseline. Separate repositories do not require separate services.
 
 ## What Exists Today
 
@@ -12,7 +12,7 @@ Choose how much interaction each page needs. Start with Wings functions that ren
 | --- | --- | --- |
 | Render HTML in an external framework | Call allowed actor handlers over [`--http` JSON-RPC](docs/applications/serve.md) | The external application owns pages and browser sessions |
 | Serve HTML from Wings | Explicitly grant [`--host-io io.tcp.listen`](docs/applications/hostcall.md) and use `wings-web` (`@web/http`, `@web/html`, `@web/session`) for bounded HTTP parsing, forms/cookies, HTML escaping and page rendering | A reverse proxy handles TLS and static asset caching |
-| Push updates | `wings-web` provides `@web/sse` (latest-snapshot coalescing and slow-client eviction), `@web/ws` (pure Wings RFC 6455 SHA-1 handshake and framing), `@web/live` (`replace`/`append`/`remove`/`reset` patches), and `client/wings-live.js` | Consider finer-grained DOM diffs only if measurements show component replacement is a bottleneck |
+| Push updates | `@web/sse` coalesces snapshots, `@web/ws` handles handshakes and frames, and `@live` batches versioned changes to components, keyed rows, text and attributes | TODO: evaluate compiler inference for template dependencies; components declare them explicitly today |
 
 Applications with a React frontend can keep rendering separately (A). Native SSR does not require embedding a JavaScript engine in Wings Runtime or starting a React rendering subprocess (D). The existing `wings-http` package makes outbound requests. Granting `io.tcp` does not enable listening.
 
@@ -32,7 +32,7 @@ The HTTP layer must handle requests split across reads, bound header size, body 
 
 ## B+: HTML Fragments and SSE (Implemented)
 
-Keep the forms and full-page responses from B. When htmx submits the same form, the server can return just the member list. Other browsers subscribe to `GET /rooms/42/events` over SSE and update that region when membership changes. Both submission paths use the same authorization checks and domain operations.
+Keep the forms and full-page responses from B. The Rooms TypeScript client submits the join and leave forms with the htmx-compatible `HX-Request: true` header without loading htmx. The server returns only the member list. Other browsers subscribe to `GET /rooms/42/events` over SSE. Both form requests and SSE preserve the current filter and pagination settings. Both submission paths use the same authorization checks and domain operations.
 
 On first connection and on reconnect, register the subscription before reading the current membership snapshot. This covers changes between the initial render and subscription. Form responses and SSE snapshots carry an increasing version scoped to one room instance. The browser applies only newer snapshots. Resynchronize when a room is recreated instead of reusing the previous instance's version. Keep only the latest pending snapshot for a slow connection. Disconnect at the buffer limit and fetch a fresh snapshot on reconnect.
 
@@ -49,12 +49,30 @@ The initial `GET` still follows B. When the browser connects over WebSocket, val
 | View actor | Filters, pagination and render version for one page | Unsubscribe and stop; rebuild from a domain snapshot on reconnect |
 | Connection owner actor | Connection handles, protocol parsing and bounded write queues | Release the connection and notify the view; one actor can manage a shard of connections |
 
-The browser sends declared events and their parameters. The view actor validates each event, asks the room actor to apply domain changes and renders the affected HTML using the components from B. Connection handles stay with their owner. The view sends it messages to request writes. Start with component replacement by stable ID (`replace`) and full view resynchronization (`reset`). For example:
+Opening `/rooms/1?mode=live` connects to `/rooms/1/live`. The client translates `w-click`, `w-submit` and `w-change` to `{event, params}`. The view actor checks the event allowlist and the room actor handles domain mutations. Connection handles stay with their owner. Each view delivers patches through a bounded `Outbox`. A full queue closes the connection rather than skipping versions.
+
+Render the complete layout on mount, layout changes or resynchronization. `region` skips builders whose declared inputs have not changed. `render` compares text, attributes, components and rows with stable IDs. An abbreviated batch:
 
 ```json
-{"op":"replace","target":"room-members","version":12,"html":"<ul id=\"room-members\"><li>7</li></ul>"}
+{"version":12,"ops":[{"op":"text","target":"member-count","value":"Members (2/4)"},{"op":"attr","target":"room-members","name":"data-total","value":"2"}]}
 ```
 
-Here `version` sequences updates within the current view, independently of the room's domain version. The client ignores duplicate or stale updates and requests a `reset` if it misses a sequence number or cannot find a target. On reconnect, start with a full snapshot of the new view and discard late messages from the old connection. Consider finer-grained DOM diffs only if measurements show that component replacement is too expensive.
+`version` sequences updates within the current view independently of the room's domain version. The client ignores stale updates. If it misses a sequence number or a target, it rolls back any partial batch and requests a `reset` of the whole `room-panel`. Reconnects start with a fresh snapshot and ignore late messages from the previous connection. Membership changes reuse unchanged nodes and leave forms outside the panel intact.
 
 **Acceptance:** Two tabs for one user can filter independently while sharing the same membership data. Updating the list leaves form input outside it intact. Closing one tab releases its subscription and view without affecting the other. Reconnecting shows current domain state.
+
+## Local verification
+
+Use matching sources for the four repositories, Node.js 22.18+ and Chrome. From this repository root:
+
+```sh
+cargo build --release --locked -p wings-compiler -p wings-runtime --bins
+export WINGS_BIN_DIR="$PWD/target/release"
+(cd ../wings-live && npm ci && npm test)
+python3 ../wings-examples/scripts/verify_rooms_ssr.py
+python3 ../wings-examples/scripts/live_rooms.py --browser --views 8
+```
+
+Run `python3 ../wings-examples/scripts/live_rooms.py --preview` and open the printed local URL in two tabs. Join in one tab and filter members in the other. The preview uses a demo session, binds only to loopback and exits on Ctrl+C or after one hour.
+
+Rooms sets child capacities by type with [`--spawn-heap`](docs/applications/limits.md). Verification includes a 32-member room. The loopback sample reports process RSS deltas for connections and views together, time from batch start to reply, and compact JSON sizes. It does not measure isolated actor heaps or establish production capacity.

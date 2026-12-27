@@ -568,7 +568,7 @@ fn lower_actor(
     }
 
     procedures.extend(dispatch_table.procedures()?);
-    let program = Program {
+    let mut program = Program {
         source_files,
         native: tables.native.clone(),
         capabilities: tables.capabilities.keys().cloned().collect(),
@@ -585,6 +585,7 @@ fn lower_actor(
         handlers,
         supervisor: None,
     };
+    reachability::retain_called_procedures(&mut program)?;
     program.validate()?;
     Ok(program)
 }

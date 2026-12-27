@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn spawn_heaps_are_bounded_and_unique_per_actor() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle", b"--spawn-heap"];
+    for invalid in ["=5", "View", "View=", "View=0", "View=1025", "View=-1"] {
+        assert!(parse(&account, &[base, &[invalid.as_bytes()]].concat()).is_err());
+    }
+    let options: &[&[u8]] = &[b"View=512", b"--spawn-heap"];
+    assert!(parse(&account, &[base, options, &[b"View=1"]].concat()).is_err());
+    let args = [base, options, &[b"Outbox=64"]].concat();
+    let startup = parse(&account, &args).unwrap();
+    let Command::Serve { spawn_heaps, .. } = startup.command() else {
+        panic!("expected serve");
+    };
+    assert_eq!(spawn_heaps, &[("View".into(), 512), ("Outbox".into(), 64)]);
+}
+
+#[test]
 fn spin_limit_accepts_zero_and_rejects_duplicates_and_overflow() {
     let (_, _, account) = accounts();
     let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
