@@ -136,11 +136,6 @@ pub(crate) fn reuse_pages(ptr: *mut u8, len: usize) -> bool {
     unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE_REUSE) == 0 }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn reuse_pages(_ptr: *mut u8, _len: usize) -> bool {
-    false
-}
-
 #[cfg(not(unix))]
 pub(crate) fn reclaim_pages(_ptr: *mut u8, _len: usize) -> bool {
     false
