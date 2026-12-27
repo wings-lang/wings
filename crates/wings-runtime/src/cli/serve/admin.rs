@@ -286,6 +286,11 @@ fn handle_admin_conn(
                 out.push(b'\n');
                 (200, "OK")
             }
+            "/pending-stats" => {
+                let _ = serde_json::to_writer(&mut out, &super::reactor::pending_scan_stats());
+                out.push(b'\n');
+                (200, "OK")
+            }
             "/faults" => {
                 let _ = serde_json::to_writer(&mut out, &handle.recent_faults());
                 out.push(b'\n');
@@ -487,6 +492,17 @@ mod tests {
             draining_faults.starts_with("HTTP/1.1 200 OK"),
             "{draining_faults}"
         );
+
+        let pending_stats = exchange(
+            addr,
+            b"GET /pending-stats HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer top-secret\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            pending_stats.starts_with("HTTP/1.1 200 OK"),
+            "{pending_stats}"
+        );
+        assert!(pending_stats.contains("\"ready_queue_polls\""));
+        assert!(pending_stats.contains("\"full_scan_deadline\""));
 
         drop(admin);
         // Once admin server is closed, connections to its port are refused.

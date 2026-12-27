@@ -71,7 +71,11 @@ fn wait_reply_pid(
     }
 }
 
-fn profile_mailbox_cohorts(module_dir: &Path, count: usize) -> Result<serde_json::Value, String> {
+fn profile_mailbox_cohorts(
+    module_dir: &Path,
+    count: usize,
+    activation_rounds: usize,
+) -> Result<serde_json::Value, String> {
     let limits = Resources {
         bytes: 1 << 38,
         processes: count as u64 + 16,
@@ -112,7 +116,7 @@ fn profile_mailbox_cohorts(module_dir: &Path, count: usize) -> Result<serde_json
 
     // Cohort B: burst-then-idle with unified batch size (32) and round count.
     let burst_start = Instant::now();
-    for round in 0..ACTIVATION_ROUNDS {
+    for round in 0..activation_rounds {
         let expected = (round + 1) as i64;
         for chunk in pids.chunks(ACTIVATION_BATCH) {
             let mut reqs = Vec::with_capacity(chunk.len());
@@ -147,7 +151,7 @@ fn profile_mailbox_cohorts(module_dir: &Path, count: usize) -> Result<serde_json
     for &pid in pids.iter().take(sample_n) {
         let t0 = Instant::now();
         let val = wait_reply_int(&handle, pid, &get, &[], Duration::from_secs(5))?;
-        if val != ACTIVATION_ROUNDS as i64 {
+        if val != activation_rounds as i64 {
             return Err(format!("unexpected rewake reply: {val}"));
         }
         rewake_ns.push(t0.elapsed().as_nanos() as u64);
@@ -162,7 +166,7 @@ fn profile_mailbox_cohorts(module_dir: &Path, count: usize) -> Result<serde_json
         for &pid in pids.iter().take(hot_n) {
             let t0 = Instant::now();
             let val = wait_reply_int(&handle, pid, &inc, &[1], Duration::from_secs(5))?;
-            let expected = (ACTIVATION_ROUNDS + round + 1) as i64;
+            let expected = (activation_rounds + round + 1) as i64;
             if val != expected {
                 return Err(format!("unexpected serial hot reply: {val} != {expected}"));
             }
@@ -214,7 +218,7 @@ fn profile_mailbox_cohorts(module_dir: &Path, count: usize) -> Result<serde_json
 
     Ok(json!({
         "actors": count,
-        "activation_rounds": ACTIVATION_ROUNDS,
+        "activation_rounds": activation_rounds,
         "activation_batch": ACTIVATION_BATCH,
         "memory_attribution": "global_heap_delta_includes_scheduler_and_actor_overhead_not_only_active_mailbox",
         "never_woken_bytes_per_actor": (cold_delta as f64) / (count as f64),
@@ -585,31 +589,62 @@ fn profile_retire_scaling(
 }
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
-    let counter_dir = args.next().ok_or(
-        "usage: profile_kernel_hotspots <counter-artifact-dir> <retire-probe-bundle-dir> [actor-count]",
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut positional = Vec::new();
+    let mut mailbox_only = false;
+    let mut activation_rounds = ACTIVATION_ROUNDS;
+    let mut i = 0;
+    while i < raw_args.len() {
+        match raw_args[i].as_str() {
+            "--mailbox-only" => {
+                mailbox_only = true;
+                i += 1;
+            }
+            "--rounds" => {
+                let val = raw_args
+                    .get(i + 1)
+                    .ok_or("--rounds requires a value")?
+                    .parse::<usize>()
+                    .map_err(|_| "invalid --rounds value".to_owned())?;
+                activation_rounds = val.max(1);
+                i += 2;
+            }
+            other => {
+                positional.push(other.to_owned());
+                i += 1;
+            }
+        }
+    }
+    let counter_dir = positional.first().ok_or(
+        "usage: profile_kernel_hotspots [--mailbox-only] [--rounds N] <counter-artifact-dir> <retire-probe-bundle-dir> [actor-count]",
     )?;
-    let retire_bundle_dir = args.next().ok_or(
-        "usage: profile_kernel_hotspots <counter-artifact-dir> <retire-probe-bundle-dir> [actor-count]",
-    )?;
-    let count = args
-        .next()
+    let (retire_bundle_dir, count_arg) = if mailbox_only {
+        (None, positional.get(1))
+    } else {
+        let bundle = positional.get(1).ok_or(
+            "usage: profile_kernel_hotspots [--mailbox-only] [--rounds N] <counter-artifact-dir> <retire-probe-bundle-dir> [actor-count]",
+        )?;
+        (Some(bundle.as_str()), positional.get(2))
+    };
+    let count = count_arg
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(10_000);
-    let mailbox = profile_mailbox_cohorts(Path::new(&counter_dir), count)?;
-    let retire = profile_retire_scaling(
-        Path::new(&counter_dir),
-        Path::new(&retire_bundle_dir),
-        &[0, 256, 2048],
-        200,
-    )?;
+    let mailbox = profile_mailbox_cohorts(Path::new(counter_dir), count, activation_rounds)?;
+    let mut out = json!({
+        "mailbox_cohorts": mailbox,
+    });
+    if let Some(bundle_dir) = retire_bundle_dir {
+        let retire = profile_retire_scaling(
+            Path::new(counter_dir),
+            Path::new(bundle_dir),
+            &[0, 256, 2048],
+            200,
+        )?;
+        out["retire_actor_scaling"] = retire;
+    }
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({
-            "mailbox_cohorts": mailbox,
-            "retire_actor_scaling": retire,
-        }))
-        .map_err(|e| e.to_string())?
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
     );
     Ok(())
 }

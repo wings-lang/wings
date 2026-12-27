@@ -1,10 +1,12 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -15,12 +17,69 @@ use crate::{AsyncHostCapability, HostcallContext, HostcallError, HostcallRespons
 
 pub const STORE_CAPABILITY: &str = "io.store";
 const MAX_BYTES: usize = MAX_HOSTCALL_PAYLOAD_BYTES;
+#[cfg(test)]
 const TEMP_FILE: &str = ".wings-store.tmp";
+const KEY_LOCK_SHARDS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreStats {
+    pub reads: u64,
+    pub writes: u64,
+    pub lock_wait_ns: u64,
+    pub max_lock_wait_ns: u64,
+    pub persist_ns: u64,
+    pub max_persist_ns: u64,
+}
+
+struct StoreCounters {
+    reads: AtomicU64,
+    writes: AtomicU64,
+    lock_wait_ns: AtomicU64,
+    max_lock_wait_ns: AtomicU64,
+    persist_ns: AtomicU64,
+    max_persist_ns: AtomicU64,
+}
+
+impl StoreCounters {
+    const fn new() -> Self {
+        Self {
+            reads: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
+            lock_wait_ns: AtomicU64::new(0),
+            max_lock_wait_ns: AtomicU64::new(0),
+            persist_ns: AtomicU64::new(0),
+            max_persist_ns: AtomicU64::new(0),
+        }
+    }
+
+    fn record_lock_wait(&self, ns: u64) {
+        self.lock_wait_ns.fetch_add(ns, Ordering::Relaxed);
+        self.max_lock_wait_ns.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    fn record_persist(&self, ns: u64) {
+        self.persist_ns.fetch_add(ns, Ordering::Relaxed);
+        self.max_persist_ns.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> StoreStats {
+        StoreStats {
+            reads: self.reads.load(Ordering::Relaxed),
+            writes: self.writes.load(Ordering::Relaxed),
+            lock_wait_ns: self.lock_wait_ns.load(Ordering::Relaxed),
+            max_lock_wait_ns: self.max_lock_wait_ns.load(Ordering::Relaxed),
+            persist_ns: self.persist_ns.load(Ordering::Relaxed),
+            max_persist_ns: self.max_persist_ns.load(Ordering::Relaxed),
+        }
+    }
+}
 
 pub struct StoreCapability {
     root: PathBuf,
-    directory: Mutex<File>,
+    directory: File,
+    key_locks: [Mutex<()>; KEY_LOCK_SHARDS],
     _lock: File,
+    stats: StoreCounters,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +107,30 @@ fn checksum(key: NonZeroU16, data: &[u8]) -> [u8; 8] {
     fnv1a_update(fnv1a_update(FNV_OFFSET, &key.get().to_le_bytes()), data).to_le_bytes()
 }
 
+const EMPTY_RECORD_JSON: &[u8] = br#"{"revision":0,"value":null}"#;
+
+struct BoundedVecWriter<'a> {
+    buf: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl Write for BoundedVecWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "payload too large",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl StoreCapability {
     pub fn open(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
@@ -62,24 +145,40 @@ impl StoreCapability {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str()
+                && name.starts_with(".wings-store")
+                && name.ends_with(".tmp")
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
         Ok(Self {
             root,
-            directory: Mutex::new(directory),
+            directory,
+            key_locks: std::array::from_fn(|_| Mutex::new(())),
             _lock: lock,
+            stats: StoreCounters::new(),
         })
     }
 
-    fn read<'data>(
-        path: &Path,
-        key: NonZeroU16,
-        buffer: &'data mut [u8],
-    ) -> Result<Record<'data>, HostcallError> {
+    pub fn stats(&self) -> StoreStats {
+        self.stats.snapshot()
+    }
+
+    fn temp_path(&self, key: NonZeroU16) -> PathBuf {
+        self.root.join(format!(".wings-store.{key}.tmp"))
+    }
+
+    fn read_raw(path: &Path, key: NonZeroU16) -> Result<Option<Vec<u8>>, HostcallError> {
         let mut file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
         {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Record::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             result => result.map_err(failure)?,
         };
         let metadata = file.metadata().map_err(failure)?;
@@ -87,24 +186,24 @@ impl StoreCapability {
             return Err(failure("invalid store file"));
         }
         let mut digest = [0; 8];
-        let data = &mut buffer[..metadata.len() as usize - 8];
+        let data_len = metadata.len() as usize - 8;
+        let mut data = vec![0; data_len];
         file.read_exact(&mut digest).map_err(failure)?;
-        file.read_exact(data).map_err(failure)?;
-        if digest != checksum(key, data) {
+        file.read_exact(&mut data).map_err(failure)?;
+        if digest != checksum(key, &data) {
             return Err(failure("checksum mismatch"));
         }
-        serde_json::from_slice(data).map_err(failure)
+        Ok(Some(data))
     }
 
     fn replace(
         &self,
         context: &HostcallContext<'_>,
-        directory: &File,
         path: &Path,
         key: NonZeroU16,
         data: &[u8],
     ) -> Result<(), HostcallError> {
-        let temp = self.root.join(TEMP_FILE);
+        let temp = self.temp_path(key);
         if let Err(error) = fs::remove_file(&temp)
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -132,7 +231,7 @@ impl StoreCapability {
             return Err(error);
         }
         fs::rename(&temp, path).map_err(failure)?;
-        directory.sync_all().map_err(failure)
+        self.directory.sync_all().map_err(failure)
     }
 }
 
@@ -160,17 +259,33 @@ impl AsyncHostCapability for StoreCapability {
         let request: Request<'_> = serde_json::from_slice(payload).map_err(failure)?;
         let key = request.key;
         let path = self.root.join(format!("{key}.store"));
-        let directory = self
-            .directory
+        let shard = usize::from(key.get()) % KEY_LOCK_SHARDS;
+        let lock_start = Instant::now();
+        let _key_guard = self.key_locks[shard]
             .lock()
             .map_err(|_| failure("lock poisoned"))?;
+        self.stats
+            .record_lock_wait(lock_start.elapsed().as_nanos() as u64);
         context.check_control()?;
-        let mut input = vec![0; MAX_BYTES];
-        let mut current = Self::read(&path, key, &mut input)?;
+        let raw = Self::read_raw(&path, key)?;
         context.check_control()?;
-        let writing = match (request.expected, request.value) {
-            (None, None) => false,
+        match (request.expected, request.value) {
+            (None, None) => {
+                let data = match raw.as_deref() {
+                    Some(bytes) => {
+                        let _: Record<'_> = serde_json::from_slice(bytes).map_err(failure)?;
+                        bytes
+                    }
+                    None => EMPTY_RECORD_JSON,
+                };
+                self.stats.reads.fetch_add(1, Ordering::Relaxed);
+                context.respond(data)
+            }
             (Some(expected), Some(value)) => {
+                let mut current: Record<'_> = match raw.as_deref() {
+                    Some(bytes) => serde_json::from_slice(bytes).map_err(failure)?,
+                    None => Record::default(),
+                };
                 if current.revision != expected {
                     return Err(failure("revision conflict"));
                 }
@@ -178,21 +293,23 @@ impl AsyncHostCapability for StoreCapability {
                 current.revision = expected
                     .checked_add(1)
                     .ok_or_else(|| failure("revision exhausted"))?;
-                true
+                let mut output = Vec::with_capacity((value.get().len() + 32).min(MAX_BYTES));
+                let mut writer = BoundedVecWriter {
+                    buf: &mut output,
+                    limit: MAX_BYTES,
+                };
+                serde_json::to_writer(&mut writer, &current)
+                    .map_err(|_| HostcallError::PayloadTooLarge)?;
+                let reply = context.respond(b"ok")?;
+                let persist_start = Instant::now();
+                self.replace(context, &path, key, &output)?;
+                self.stats
+                    .record_persist(persist_start.elapsed().as_nanos() as u64);
+                self.stats.writes.fetch_add(1, Ordering::Relaxed);
+                Ok(reply)
             }
-            _ => return Err(failure("expected a read or a conditional replace")),
-        };
-        let mut output = vec![0; MAX_BYTES];
-        let mut writer = Cursor::new(output.as_mut_slice());
-        serde_json::to_writer(&mut writer, &current).map_err(|_| HostcallError::PayloadTooLarge)?;
-        let size = writer.position() as usize;
-        let data = &output[..size];
-        if !writing {
-            return context.respond(data);
+            _ => Err(failure("expected a read or a conditional replace")),
         }
-        let reply = context.respond(b"ok")?;
-        self.replace(context, &directory, &path, key, data)?;
-        Ok(reply)
     }
 }
 
@@ -315,6 +432,42 @@ mod tests {
         assert_eq!(conflict_count, 3);
         let reloaded = call(&store, &account, r#"{"key":7}"#).unwrap();
         assert!(reloaded.starts_with(r#"{"revision":1,"value":{"writer":"#));
+        assert_eq!(account.used(), Resources::default());
+    }
+
+    #[test]
+    fn concurrent_distinct_keys_preserve_revisions_and_record_stats() {
+        let (dir, account) = fixture("distinct-keys");
+        let store = StoreCapability::open(&dir.0).unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for tid in 0..4u16 {
+                let store = &store;
+                let account = &account;
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    let key = tid + 1;
+                    barrier.wait();
+                    for rev in 0..3u64 {
+                        let payload = format!(
+                            r#"{{"key":{key},"expected":{rev},"value":{{"k":{key},"r":{rev}}}}}"#
+                        );
+                        assert_eq!(call(store, account, &payload).unwrap(), "ok");
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+        for key in 1..=4u16 {
+            let got = call(&store, &account, &format!(r#"{{"key":{key}}}"#)).unwrap();
+            assert!(got.contains(r#""revision":3"#), "unexpected {got}");
+        }
+        let stats = store.stats();
+        assert_eq!(stats.writes, 12);
+        assert_eq!(stats.reads, 4);
         assert_eq!(account.used(), Resources::default());
     }
 

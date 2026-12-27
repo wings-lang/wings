@@ -108,6 +108,17 @@ fn spare_probe_json(delta: SpareBufferProbeStats) -> serde_json::Value {
     serde_json::Value::Object(buckets)
 }
 
+fn gc_pause_json(handle: &SchedulerHandle) -> serde_json::Value {
+    let hist = handle.metrics().latencies.gc_pause;
+    json!({
+        "count": hist.count,
+        "p50_upper_ns": hist.quantile_upper_ns(0.50),
+        "p95_upper_ns": hist.quantile_upper_ns(0.95),
+        "p99_upper_ns": hist.quantile_upper_ns(0.99),
+        "max_ns": if hist.count > 0 { Some(hist.max_ns) } else { None },
+    })
+}
+
 fn sample_phase(
     heap_empty: u64,
     runtime: &ResourceAccount,
@@ -117,14 +128,27 @@ fn sample_phase(
     let alloc = global_allocator_stats();
     let os = sample_process_memory();
     let heap_delta = alloc.usable_bytes.saturating_sub(heap_empty);
+    let frag_ratio = if alloc.usable_bytes > 0 {
+        Some(
+            ((alloc.fragmentation_bytes as f64 / alloc.usable_bytes as f64) * 10000.0).round()
+                / 10000.0,
+        )
+    } else {
+        None
+    };
     #[cfg_attr(not(feature = "transfer-probe"), allow(unused_mut))]
     let mut value = json!({
         "heap_delta_bytes": heap_delta,
         "heap_bytes_per_actor": heap_delta / count.max(1) as u64,
         "peak_heap_bytes": alloc.peak_usable_bytes,
+        "allocator_requested_bytes": alloc.requested_bytes,
+        "allocator_usable_bytes": alloc.usable_bytes,
+        "allocator_fragmentation_bytes": alloc.fragmentation_bytes,
+        "allocator_fragmentation_ratio": frag_ratio,
         "runtime_used_bytes": runtime.used().bytes,
         "os_rss_bytes": os.map(|m| m.resident_bytes),
         "os_footprint_bytes": os.map(|m| m.footprint_bytes),
+        "gc_pause": gc_pause_json(handle),
     });
     #[cfg(feature = "transfer-probe")]
     {
