@@ -153,6 +153,7 @@ fn reactors_share_a_keepalive_limit_and_readmit_after_close() {
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::HTTP,
             listener,
+            None,
             2,
             ConnectionLimits {
                 max: 64,
@@ -186,13 +187,8 @@ fn reactors_share_a_keepalive_limit_and_readmit_after_close() {
     let mut buf = [0u8; 4096];
     for round in 0..2 {
         for client in &mut clients {
-            let req = if round == 0 {
-                b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
-                    .as_slice()
-            } else {
-                b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
-                    .as_slice()
-            };
+            let req = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+                .as_slice();
             client.write_all(req).unwrap();
             let n = client.read(&mut buf).unwrap();
             let resp = std::str::from_utf8(&buf[..n]).unwrap();
@@ -268,6 +264,7 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::HTTP,
             listener,
+            None,
             2,
             ConnectionLimits::default(),
             &stop_reactor,
@@ -441,6 +438,7 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::TCP,
             tcp_listener,
+            None,
             4,
             ConnectionLimits::default(),
             &stop_tcp,
@@ -655,6 +653,7 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
         reactor_pool::serve_reactor_on_listener(
             ServeProtocol::HTTP,
             listener,
+            None,
             2,
             ConnectionLimits::default(),
             &stop_reactor,
@@ -723,21 +722,15 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
     let health = exchange(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     assert!(health.starts_with("HTTP/1.1 200 OK"), "got: {health}");
 
-    let metrics =
-        exchange(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-    let (headers, body) = metrics.split_once("\r\n\r\n").unwrap();
-    assert!(headers.starts_with("HTTP/1.1 200 OK"));
-    assert!(headers.contains("Content-Type: application/json"));
-    let snapshot: serde_json::Value = serde_json::from_str(body).unwrap();
-    assert!(snapshot["queued_messages"].is_u64());
-    assert!(snapshot["handlers"].is_array());
-    assert_eq!(
-        snapshot["latencies"]["gc_pause"]["buckets"]
-            .as_array()
-            .unwrap()
-            .len(),
-        crate::latency::BUCKETS
-    );
+    // Business HTTP listener does not expose /metrics or /faults.
+    for path in ["/metrics", "/faults"] {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let resp = exchange(req.as_bytes());
+        assert!(
+            resp.starts_with("HTTP/1.1 404 Not Found"),
+            "{path} must not be exposed on business listener, got: {resp}"
+        );
+    }
     let unknown = exchange(
         b"GET /metrics/prometheus HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     );

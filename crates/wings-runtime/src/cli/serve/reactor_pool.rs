@@ -158,6 +158,7 @@ impl HandoffQueue {
 pub(super) fn serve_reactor(
     protocol: ServeProtocol,
     network: Network,
+    admin_addr: Option<SocketAddr>,
     app_tenant: &ResourceAccount,
     entry: ShardEntry<'_>,
     supervisor: &mut SchedulerSupervisor,
@@ -177,6 +178,7 @@ pub(super) fn serve_reactor(
     serve_reactor_on_listener(
         protocol,
         listener,
+        admin_addr,
         network.reactors.into(),
         network.connections,
         &SHUTDOWN_REQUESTED,
@@ -207,6 +209,7 @@ impl Drop for ReactorGroup<'_> {
 pub(super) fn serve_reactor_on_listener(
     protocol: ServeProtocol,
     listener: TcpListener,
+    admin_addr: Option<SocketAddr>,
     desired_shards: usize,
     limits: ConnectionLimits,
     stop_flag: &AtomicBool,
@@ -287,6 +290,7 @@ pub(super) fn serve_reactor_on_listener(
                     shard_idx as u8,
                     protocol,
                     None,
+                    None,
                     Some(&queue_rx),
                     &[],
                     shared,
@@ -337,6 +341,7 @@ pub(super) fn serve_reactor_on_listener(
                 0,
                 protocol,
                 Some(&listener),
+                admin_addr,
                 None,
                 &handoff_tx,
                 &connections,

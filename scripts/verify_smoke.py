@@ -622,10 +622,11 @@ def verify_fault_call_stack(compiler, runtime, parent):
     )
     artifact = parent / "fault-call-stack"
     aot.command([compiler, "build", source, "-o", artifact])
-    with verify_http.serve(runtime, artifact, 8, rpc="boom") as address, \
-            closing(HTTPConnection(address, timeout=3)) as client:
+    with verify_http.serve(runtime, artifact, 8, rpc="boom", admin=True) as (address, admin_addr), \
+            closing(HTTPConnection(address, timeout=3)) as client, \
+            closing(HTTPConnection(admin_addr, timeout=3)) as admin_client:
         verify_http.post(client, "/boom", [0], 500)
-        faults = verify_http.get(client, "/faults")
+        faults = verify_http.get(admin_client, "/faults")
         if not faults:
             raise ValueError("fault report was not recorded")
         fault = faults[0]

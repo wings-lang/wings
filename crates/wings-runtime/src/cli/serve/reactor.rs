@@ -347,6 +347,7 @@ pub(super) fn run_reactor_shard(
     shard: u8,
     protocol: ServeProtocol,
     listener: Option<&TcpListener>,
+    admin_addr: Option<SocketAddr>,
     handoff_rx: Option<&HandoffQueue>,
     handoff_tx: &[Arc<HandoffQueue>],
     connections: &Connections,
@@ -388,7 +389,7 @@ pub(super) fn run_reactor_shard(
         ready.send(()).map_err(|_| "reactor startup cancelled")?;
     } else if let Some(listener) = listener.filter(|_| entry.is_some()) {
         let address = listener.local_addr().map_err(|error| error.to_string())?;
-        announce_listening(protocol.scheme(), address)?;
+        announce_listening(protocol.scheme(), address, admin_addr)?;
     }
 
     loop {

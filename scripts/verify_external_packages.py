@@ -317,14 +317,14 @@ def verify_metrics_prometheus(wings_metrics_dir: Path, wings: Path, runtime: Pat
     if b.returncode != 0:
         return {"check": "metrics_prometheus", "status": "build_failed", "detail": b.stderr.strip()}
     proc = subprocess.Popen(
-        [str(runtime), "serve", "--trusted", str(bundle), "--http", "127.0.0.1:0", "--rpc", "ping"],
+        [str(runtime), "serve", "--trusted", str(bundle), "--http", "127.0.0.1:0", "--admin-http", "127.0.0.1:0", "--rpc", "ping"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
         line = proc.stdout.readline()
-        addr = json.loads(line)["listening"].removeprefix("http://")
+        addr = json.loads(line)["admin"].removeprefix("http://")
         host, port_s = addr.rsplit(":", 1)
         with closing(HTTPConnection(host, int(port_s), timeout=5)) as conn:
             conn.request("GET", "/metrics")

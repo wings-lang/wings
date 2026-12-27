@@ -6,7 +6,7 @@ use wings_abi::DEFAULT_MAX_STEPS;
 use wings_runtime::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
 mod network;
-pub use network::{ConnectionLimits, ListenEndpoint, Network};
+pub use network::{AdminConfig, ConnectionLimits, ListenEndpoint, Network};
 
 macro_rules! serve_usage {
     ($prefix:literal) => {
@@ -16,6 +16,7 @@ macro_rules! serve_usage {
             " [--spawn-heap <Actor=1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
+            " [--admin-http <ip:port>] [--admin-token <token>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
@@ -84,6 +85,7 @@ pub enum Command {
         http_route: Option<Box<str>>,
         route_messages: Option<usize>,
         listen: Option<Network>,
+        admin: Option<AdminConfig>,
         inbound_max_sockets: usize,
         io_workers: u8,
         host_io: Vec<String>,
@@ -155,6 +157,8 @@ impl Startup {
             let mut keyed = false;
             let mut route_messages = None;
             let mut listen = None;
+            let mut admin_addr: Option<SocketAddr> = None;
+            let mut admin_token: Option<String> = None;
             let mut host_io: Vec<String> = Vec::new();
             let mut store_dir = None;
             let mut virtual_time = None;
@@ -294,6 +298,21 @@ impl Startup {
                             .ok_or("--http must be an <ip:port> socket address")?;
                         listen = Some(ListenEndpoint::Http(addr));
                     }
+                    b"--admin-http" if is_serve && admin_addr.is_none() => {
+                        let addr = std::str::from_utf8(option[1])
+                            .ok()
+                            .and_then(|value| value.parse::<SocketAddr>().ok())
+                            .ok_or("--admin-http must be an <ip:port> socket address")?;
+                        admin_addr = Some(addr);
+                    }
+                    b"--admin-token" if is_serve && admin_token.is_none() => {
+                        let token = std::str::from_utf8(option[1])
+                            .map_err(|_| "--admin-token requires valid UTF-8")?;
+                        if token.is_empty() {
+                            return Err("--admin-token must not be empty".into());
+                        }
+                        admin_token = Some(token.to_owned());
+                    }
                     b"--store-dir" if is_serve && store_dir.is_none() && !option[1].is_empty() => {
                         store_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
                     }
@@ -401,6 +420,25 @@ impl Startup {
                 {
                     return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
                 }
+                if admin_token.is_some() && admin_addr.is_none() {
+                    return Err("--admin-token requires --admin-http".into());
+                }
+                let admin = admin_addr
+                    .map(|addr| {
+                        let token = admin_token.or_else(|| {
+                            std::env::var("WINGS_ADMIN_TOKEN")
+                                .ok()
+                                .filter(|v| !v.is_empty())
+                        });
+                        if !addr.ip().is_loopback() && token.is_none() {
+                            return Err(
+                                "--admin-http on a non-loopback address requires --admin-token or WINGS_ADMIN_TOKEN"
+                                    .into(),
+                            );
+                        }
+                        Ok::<_, String>(AdminConfig { addr, token })
+                    })
+                    .transpose()?;
                 Command::Serve {
                     application: match embedded {
                         Some(data) => Application::Embedded(data),
@@ -431,6 +469,7 @@ impl Startup {
                         local,
                         keyed,
                     }),
+                    admin,
                     inbound_max_sockets: inbound_max_sockets
                         .unwrap_or(wings_runtime::DEFAULT_INBOUND_MAX_SOCKETS),
                     io_workers: io_workers.unwrap_or(1) as u8,
