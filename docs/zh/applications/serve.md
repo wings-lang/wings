@@ -4,6 +4,8 @@ order: 3
 
 # HTTP 与 TCP 服务
 
+> **部署信任模型**：Wings Runtime 直接执行本机原生机器码，**不是安全沙箱**。W^X 模块映射、ABI 检查与 Actor/租户/运行时三级资源配额用于防止误用导致的资源失控与账本泄漏，不能隔离任意恶意原生代码。运行不可信模块时必须置于操作系统沙箱（容器、微虚拟机、seccomp/seatbelt）中，跨信任域应使用独立的 `wings-runtime` 进程隔离。
+
 `serve` 接受单模块产物或应用包。每个进程选择一种接入方式。
 
 只有声明为 `pub on` 的入口处理器才能通过外部 RPC（`--http`、`--tcp` 或 `stdio`）调用，且默认全部关闭。启动时需通过 `--rpc handler1,handler2` 或在 `wings.json` 中声明 `"rpc": ["handler1", "handler2"]` 显式放行。当应用包已内嵌 `rpc` 列表时，`--rpc` 只能缩小放行范围。系统处理器（`on reply`、`on down`、`on stop`）与私有 `on` 处理器不可对外暴露。
@@ -43,7 +45,7 @@ order: 3
 
 ## 就绪、重启与过载
 
-`GET /healthz` 检查 HTTP 服务是否存活。只有全部入口实例存活且调度器未进入排空状态时，`GET /readyz` 才返回 HTTP 200 和 `{"ready":true}`；否则返回 HTTP 503 和 `{"ready":false}`。就绪不保证邮箱还有空位。
+`GET /healthz` 检查 HTTP 服务是否存活。只有全部入口实例存活且调度器未进入排空状态时，`GET /readyz` 才返回 HTTP 200 和 `{"ready":true}`；否则返回 HTTP 503 和 `{"ready":false}`。就绪不保证邮箱还有空位。详细诊断路由（`/metrics`、`/faults`、`/info`）不在业务 `--http` 监听器上暴露，需按[指标与故障诊断](observability.md)通过独立 `--admin-http <ip:port>` 启用（非回环地址必须配置 `--admin-token` 或 `WINGS_ADMIN_TOKEN`）。
 
 TCP 和 HTTP 对每个故障入口分别计数，滚动 60 秒内最多重启 3 次。原有连接的后续请求会使用新入口。重启从初始状态开始，不重放请求。重启失败或超过上限后，该实例在服务重启前保持不可用，其他实例继续服务。标准输入不使用此监督策略。
 
