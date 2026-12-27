@@ -13,7 +13,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Finite upper bounds are `FIRST_BOUND_NS << index`; the last bucket is `+Inf`.
 pub const BUCKETS: usize = 28;
@@ -101,7 +101,7 @@ impl Histogram {
 
 /// Point-in-time copy of a [`Histogram`]. `buckets` are per-bucket counts, not
 /// cumulative.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistogramSnapshot {
     pub buckets: Vec<u64>,
     pub count: u64,

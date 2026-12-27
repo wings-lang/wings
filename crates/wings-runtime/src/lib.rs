@@ -135,8 +135,8 @@ pub use supervision::RestartPolicy;
 pub use tcp_io::{OutboundTcpPolicy, TCP_IO_CAPABILITY};
 pub use tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use telemetry::{
-    DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, RejectionMetrics, SchedulerLatencies,
-    SchedulerMetrics,
+    DrainReport, FaultFrame, FaultReport, MAX_FAULT_REPORTS, RUNTIME_INFO_SCHEMA_VERSION,
+    RejectionMetrics, RuntimeInfoSnapshot, SchedulerLatencies, SchedulerMetrics,
 };
 
 pub struct ScalarProcess {

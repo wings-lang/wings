@@ -474,6 +474,7 @@ impl SchedulerHandle {
             failed_messages: self.shared.run_queues.total_failed(),
             rejected_messages: self.shared.run_queues.total_rejected(),
             rejections: self.shared.run_queues.rejection_metrics(),
+            ingress_replies_active: self.shared.replies.active_count(),
             requests_active: self.shared.requests.pending_count(),
             requests_ready: self.shared.requests.ready_count(),
             requests_replied: delivered[0],

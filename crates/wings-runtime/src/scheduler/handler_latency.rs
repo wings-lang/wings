@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ScalarModule;
 
@@ -115,7 +115,7 @@ pub(super) struct HandlerLatency {
 }
 
 /// Aggregated sampled timing for one handler of one actor type.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandlerLatencySnapshot {
     pub actor: String,
     pub handler: String,

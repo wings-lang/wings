@@ -13,7 +13,7 @@ curl -fsS http://127.0.0.1:9090/faults
 
 `wings-runtime serve --http` 仅对外提供业务 RPC、存活探针 `GET /healthz`（排水时返回 `503`）与[`GET /readyz`](serve.md)。详细诊断接口（`GET /metrics`、`GET /faults`、`GET /info`）已隔离至独立的 `--admin-http <ip:port>` 管理监听器，业务 HTTP 监听默认不再暴露。非回环地址上的 `--admin-http` 必须通过 `--admin-token <token>` 或环境变量 `WINGS_ADMIN_TOKEN` 启用 Bearer 令牌认证（回环地址同样支持配置令牌）；缺少或错误的令牌返回 `401 Unauthorized`。
 
-`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、`outbound_tcp_denied` 出站策略拒绝计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
+`GET /metrics` 以 JSON 返回与 `SchedulerHandle::metrics()` 相同的只读快照，包括 worker 数、排水和关闭状态、Actor 与消息计数、外部入口回复槽占用数（`ingress_replies_active`，与语言内 `.ask` 的 `requests_active`/`requests_ready` 分开统计）、`outbound_tcp_denied` 出站策略拒绝计数、故障数、待触发定时器、`.ask` 结果、延迟采样、`WingsAllocator` 的请求字节数、可用字节数与碎片字节数，以及可获取时的进程 RSS。
 
 `queued_messages` 以 O(1) 读取按线程分片的计数器之和。邮箱在推入、弹出、放回和退役时更新计数。快照逐个读取分片，`drain()` 则直接核对邮箱、活跃 Actor、定时器、在途请求、在途宿主 I/O（`remaining_host_io`）、延迟回复（`remaining_deferred_replies`）与监控通知以确认排空。
 
@@ -29,7 +29,7 @@ curl -fsS http://127.0.0.1:9090/faults
 wings-runtime inspect 127.0.0.1:9090 --token "$WINGS_ADMIN_TOKEN"
 ```
 
-`wings-runtime inspect` 请求 `/info`（响应上限 4 MiB；加 `--json` 输出原始 JSON），摘要展示运行时版本、worker 与排空状态、Actor 与请求计数、拒绝原因细分、`outbound_tcp_denied`、内存/RSS、各延迟直方图 p99 估算、采样耗时最高的处理器及最近故障。如需多次采样差分分析，也可使用 `wings-examples` 中的 `python3 scripts/diagnose.py http://127.0.0.1:9090 --seconds 5`。远程访问时请在 `--admin-http` 前部署 TLS 反向代理并开启 Bearer 令牌校验。这些工具不导出消息正文或故障载荷。
+`wings-runtime inspect` 请求 `/info`（响应上限 4 MiB；加 `--json` 输出原始 JSON），与管理端共用 `RuntimeInfoSnapshot` 结构（`schema_version: 1`），对必需字段、版本号及直方图桶计数执行严格校验，不将缺失或类型错误字段静默渲染为 `0`；缺失的可选指标（如不可用的 RSS 或零采样延迟的 p99/max）明确显示为 `n/a`，并将外部入口回复槽（`ingress`）与语言内 `.ask` 请求槽（`ask`）分开展示。如需多次采样差分分析，也可使用 `wings-examples` 中的 `python3 scripts/diagnose.py http://127.0.0.1:9090 --seconds 5`。远程访问时请在 `--admin-http` 前部署 TLS 反向代理并开启 Bearer 令牌校验。这些工具不导出消息正文或故障载荷。
 
 结合路由 503 阶段（`entry` 或 `target`）核对调度延迟和队列深度。用处理器采样定位耗时操作，查看 `gc_pause` 的回收耗时、`fault_reports_recorded` 的故障增量，用监督日志确认是否频繁重启。若 `host_io_inflight` 持续偏高而执行耗时低，核对上游时间和截止时间。这个指标统计已受理的异步任务，包含排队任务，不含空闲连接。两次采样不能锁定具体 PID，也不能直接断言上游变慢。
 
