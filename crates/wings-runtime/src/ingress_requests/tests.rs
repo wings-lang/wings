@@ -819,6 +819,63 @@ fn non_scalar_finish_and_abandon_notify_reactor_wake_fd_immediately() {
     assert_eq!(runtime.used(), Resources::default());
 }
 
+#[cfg(unix)]
+#[test]
+fn reactor_ready_queue_records_slots_and_marks_overflow() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        requests: (REACTOR_READY_QUEUE_CAP + 8) as u64,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let total = REACTOR_READY_QUEUE_CAP + 4;
+    let table = ReplyTable::new(&tenant, total).unwrap();
+    let mut fds = [-1; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    table.set_reactor_wake_fd_shard(0, fds[1]);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (mut req, pub0) = table.start(deadline, &account, ValueType::Int).unwrap();
+    let expected_slot = req.slot();
+    table.complete(pub0.slot, pub0.generation, RequestOutcome::Reply(42));
+    std::mem::forget(pub0);
+    let mut ready = [0u16; REACTOR_READY_QUEUE_CAP];
+    let (count, overflow) = table.drain_ready_slots(0, &mut ready);
+    assert_eq!(count, 1);
+    assert!(!overflow);
+    assert_eq!(ready[0], expected_slot);
+    assert_eq!(req.try_take().unwrap(), Some(RequestOutcome::Reply(42)));
+
+    // Overflow the bounded queue and verify overflow flag triggers scan fallback.
+    let mut pending = Vec::with_capacity(total);
+    for idx in 0..total {
+        let (r, p) = table.start(deadline, &account, ValueType::Int).unwrap();
+        table.complete(p.slot, p.generation, RequestOutcome::Reply(idx as i64));
+        std::mem::forget(p);
+        pending.push(r);
+    }
+    let (count, overflow) = table.drain_ready_slots(0, &mut ready);
+    assert_eq!(count, REACTOR_READY_QUEUE_CAP);
+    assert!(overflow);
+    for (idx, mut r) in pending.into_iter().enumerate() {
+        assert_eq!(
+            r.try_take().unwrap(),
+            Some(RequestOutcome::Reply(idx as i64))
+        );
+    }
+
+    table.set_reactor_wake_fd_shard(0, -1);
+    unsafe {
+        libc::close(fds[0]);
+        libc::close(fds[1]);
+    }
+    drop((req, table, account, tenant));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
 #[test]
 fn stale_scalar_completion_cannot_overwrite_reused_slot_value() {
     let account = ResourceAccount::runtime(Resources {

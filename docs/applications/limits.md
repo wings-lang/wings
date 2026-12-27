@@ -18,6 +18,9 @@ The following flags configure `wings-runtime serve`. Actor slots, sockets and re
 | `--requests` | 1,024 | 1–16,384 |
 | `--entry-instances` | 1 | 1–min(reactors, actors) |
 | `--heap-records` | 256 | 1–1,024 |
+| `--spawn-heap Actor=count` | unset | 1–1,024 records per actor type |
+
+`--spawn-heap LiveView=1024` changes heap capacity only for instances of `LiveView` created by `spawn`. Use the bundle's `process` name, not a route alias. Repeat for distinct types; duplicate and unknown names are rejected. Entry instances still use `--heap-records`. Ordinary heap-using children inherit up to 64 records from their parent or use 64 if it has no heap. An explicit capacity does not raise message, request or byte quotas.
 
 ## Network limits
 

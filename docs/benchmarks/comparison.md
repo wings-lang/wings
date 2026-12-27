@@ -1,10 +1,11 @@
 ---
 order: 6
+measured: '2026-12-26'
 ---
 
 # Runtime comparison
 
-Two separate probes measure an HTTP counter and 100,000 idle counters on one shared Apple M3 Pro running macOS. Each test starts a fresh process. The runtime order rotates across five rounds, and each column reports its own median. There is no common CPU quota. These results describe the implementations below. For paired Wings and BEAM gates, see the [methodology](method.md), [Linux results](linux.md) and [macOS results](macos.md).
+We measured an HTTP counter and 100,000 idle counters separately on a shared Apple M3 Pro running macOS 26.6.2. Each test starts a fresh process. The runtime order rotates across five rounds, and each column reports its own median. There is no common CPU quota. These results describe the implementations below. For paired Wings and BEAM gates, see the [methodology](method.md), [Linux results](linux.md) and [macOS results](macos.md).
 
 ## HTTP/1.1 stateful counter
 
@@ -12,11 +13,11 @@ Two separate probes measure an HTTP counter and 100,000 idle counters on one sha
 
 | Runtime | RPS | p50 (ms) | p99 (ms) | Idle RSS (MiB) | Peak RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
-| Wings | 182,832 | 0.080 | 0.181 | 3.13 | 3.38 |
-| Bun | 153,619 | 0.096 | 0.217 | 16.20 | 45.17 |
-| Go | 115,661 | 0.108 | 0.590 | 10.44 | 22.50 |
-| BEAM | 105,705 | 0.142 | 0.287 | 59.92 | 67.06 |
-| Node.js | 81,508 | 0.171 | 0.392 | 54.78 | 82.80 |
+| Wings | 236,182 | 0.063 | 0.126 | 3.44 | 3.81 |
+| Bun | 154,266 | 0.085 | 0.207 | 16.33 | 42.66 |
+| Go | 150,204 | 0.092 | 0.335 | 10.36 | 22.78 |
+| BEAM | 130,578 | 0.116 | 0.220 | 59.56 | 66.78 |
+| Node.js | 84,146 | 0.167 | 0.353 | 54.75 | 82.89 |
 
 Latency includes the HTTP round trip as measured by the client. Idle RSS is read when the server starts listening. Peak RSS is the largest server process sample taken roughly every 10 ms during measurement. Both exclude the load generator.
 
@@ -32,17 +33,17 @@ The probe reads whole-process RSS after creating 100,000 counters, before proces
 
 | Runtime | Counter model | Memory isolation | RSS |
 |---|---|---|---:|
-| Wings | Actor | Private heap | 27.84 MiB |
-| Bun | JS object | Shared heap | 25.58 MiB |
-| Go | Goroutine + channel | Shared heap | 286.41 MiB |
-| BEAM | Erlang process | Private heap | 344.45 MiB |
-| Node.js | JS object | Shared heap | 56.48 MiB |
+| Wings | Actor | Private heap | 28.19 MiB |
+| Bun | JS object | Shared heap | 25.70 MiB |
+| Go | Goroutine + channel | Shared heap | 286.27 MiB |
+| BEAM | Erlang process | Private heap | 344.34 MiB |
+| Node.js | JS object | Shared heap | 56.52 MiB |
 
 Wings actors and BEAM processes each have a mailbox, independent scheduling and per-entity GC. Idle scalar actors in Wings borrow a stack only when running. Go goroutines have their own stacks, receive requests over channels and share a garbage-collected heap. Bun and Node.js retain plain objects without creating a worker for each one. These objects are not independently scheduled or isolated.
 
 ## Reproduction
 
-Install the runtimes and `oha` listed above, plus Python `psutil`. Run from the repository root. The script binds only to ephemeral ports on `127.0.0.1` and prints each round followed by the medians.
+Both probes used Wings [95865550](https://github.com/wings-lang/wings/tree/95865550ee118e202e03054b443141c19bed3caf), Rust 1.100.1 and Python `psutil 5.9.0`. Install the runtimes and `oha` listed above, then run from the repository root. The script binds only to ephemeral ports on `127.0.0.1` and prints each round followed by the medians.
 
 ```sh
 cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse

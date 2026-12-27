@@ -13,7 +13,7 @@ use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 mod buffer;
 mod pending;
-use pending::poll_pending_requests;
+use pending::{PendingTracker, poll_pending_requests};
 
 pub(super) const REACTOR_READ_CHUNK: usize = 4096;
 pub(super) const REACTOR_BUFFER_SHRINK_THRESHOLD: usize = 8192;
@@ -376,7 +376,7 @@ pub(super) fn run_reactor_shard(
     }
 
     let mut slab = ConnSlab::new(&connections.storage, connections.limits);
-    let mut pending_slots = ChargedVec::default();
+    let mut pending_tracker = PendingTracker::default();
     let mut events: Vec<PollerEvent> = Vec::with_capacity(128);
     let mut bufs = ReactorBuffers::default();
     let mut read_tmp = [0u8; REACTOR_READ_CHUNK];
@@ -418,10 +418,12 @@ pub(super) fn run_reactor_shard(
             adapter,
             entry,
             handle,
+            &connections.storage,
             max_steps,
             false,
+            reply_wake.is_some(),
             &mut slab,
-            &mut pending_slots.items,
+            &mut pending_tracker,
             &mut poller,
             &mut bufs,
         );
@@ -431,7 +433,7 @@ pub(super) fn run_reactor_shard(
         let wait_timeout = reply_wait_timeout(
             handle,
             reply_wake.is_some(),
-            !pending_slots.items.is_empty(),
+            !pending_tracker.is_empty(),
             until_tick.min(Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64)),
         );
         if let Some(worker) = local.as_deref_mut() {
@@ -492,9 +494,19 @@ pub(super) fn run_reactor_shard(
                         }
                     }
                     if alive {
-                        if conn.pending.is_some() && !conn.in_pending_list {
+                        if let Some(pending) = conn.pending.as_ref()
+                            && !conn.in_pending_list
+                        {
                             conn.in_pending_list = true;
-                            if pending_slots.push(&connections.storage, token).is_err() {
+                            if pending_tracker
+                                .push(
+                                    &connections.storage,
+                                    token,
+                                    pending.request.slot(),
+                                    pending.request.deadline(),
+                                )
+                                .is_err()
+                            {
                                 slab.close_slot(slot, &mut poller);
                                 continue;
                             }
@@ -550,10 +562,12 @@ pub(super) fn run_reactor_shard(
             adapter,
             entry,
             handle,
+            &connections.storage,
             max_steps,
             true,
+            reply_wake.is_some(),
             &mut slab,
-            &mut pending_slots.items,
+            &mut pending_tracker,
             &mut poller,
             &mut bufs,
         );
@@ -566,7 +580,7 @@ pub(super) fn run_reactor_shard(
                 let wait_timeout = reply_wait_timeout(
                     handle,
                     reply_wake.is_some(),
-                    !pending_slots.items.is_empty(),
+                    !pending_tracker.is_empty(),
                     remaining.min(Duration::from_millis(10)),
                 );
                 if let Some(worker) = local.as_deref_mut() {

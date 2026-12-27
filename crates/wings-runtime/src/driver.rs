@@ -90,6 +90,7 @@ fn start(
             max_spin,
             max_steps,
             heap_records,
+            spawn_heaps,
             actors,
             messages,
             requests,
@@ -113,6 +114,7 @@ fn start(
                 *max_spin,
                 *max_steps,
                 *heap_records,
+                spawn_heaps,
                 *actors,
                 *messages,
                 *requests,
@@ -144,6 +146,7 @@ fn serve(
     max_spin: std::time::Duration,
     max_steps: u64,
     heap_records: Option<usize>,
+    spawn_heaps: &[(String, usize)],
     actors: usize,
     messages: usize,
     requests: usize,
@@ -234,6 +237,14 @@ fn serve(
         ..SchedulerConfig::with_drivers(drivers)
     };
     let entry_module = &modules[entry_idx];
+    for (name, _) in spawn_heaps {
+        if !modules
+            .iter()
+            .any(|module| module.manifest().process == *name)
+        {
+            return Err(format!("unknown --spawn-heap actor {name}"));
+        }
+    }
     let allowlist = cli_serve::RpcAllowlist::select(rpc, entry_module)?;
     let route = if listen
         .is_some_and(|network| matches!(network.endpoint, cli_args::ListenEndpoint::Http(_)))
@@ -264,6 +275,7 @@ fn serve(
     } else {
         None
     };
+    let routed = route.as_ref().map(|route| route.target).zip(route_messages);
     let grants = |handle: &wings_runtime::SchedulerHandle| -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
         for extension in extensions {
@@ -318,6 +330,22 @@ fn serve(
         }
         for module in &modules {
             handle.validate_capabilities(module)?;
+            let records = spawn_heaps
+                .iter()
+                .find(|(name, _)| *name == module.manifest().process)
+                .map(|(_, records)| *records);
+            let mut policy = wings_runtime::ActorSpawnPolicy {
+                heap_records: records,
+                limits: None,
+            };
+            if let Some((target, quota)) = routed
+                && std::ptr::eq(target, module)
+            {
+                policy.limits = Some(Resources {
+                    messages: quota as u64,
+                    ..wings_runtime::ActorSpawnPolicy::bounded_child_limits(actor_limits)
+                });
+            }
             if module
                 .manifest()
                 .capabilities
@@ -326,18 +354,16 @@ fn serve(
                     *asynchronous && name == wings_runtime::TCP_LISTEN_CAPABILITY
                 })
             {
-                handle.set_actor_policy(
-                    module,
-                    wings_runtime::ActorSpawnPolicy {
-                        heap_records: heap_records.or(Some(256)),
-                        limits: Some(Resources {
-                            bytes: 16 << 20,
-                            messages: (messages as u64).min(1024),
-                            requests: (requests as u64).min(1024),
-                            ..wings_runtime::ActorSpawnPolicy::bounded_child_limits(actor_limits)
-                        }),
-                    },
-                )?;
+                policy.heap_records = records.or(heap_records).or(Some(256));
+                policy.limits = Some(Resources {
+                    bytes: 16 << 20,
+                    messages: (messages as u64).min(1024),
+                    requests: (requests as u64).min(1024),
+                    ..wings_runtime::ActorSpawnPolicy::bounded_child_limits(actor_limits)
+                });
+            }
+            if policy.heap_records.is_some() || policy.limits.is_some() {
+                handle.set_actor_policy(module, policy)?;
             }
         }
         Ok(())
@@ -372,18 +398,6 @@ fn serve(
                local: Option<&mut wings_runtime::LocalWorker>| {
         let handle = supervisor.handle();
         handle.register_modules(&modules)?;
-        if let (Some(route), Some(messages)) = (&route, route_messages) {
-            handle.set_actor_policy(
-                route.target,
-                wings_runtime::ActorSpawnPolicy {
-                    heap_records: None,
-                    limits: Some(Resources {
-                        messages: messages as u64,
-                        ..wings_runtime::ActorSpawnPolicy::bounded_child_limits(actor_limits)
-                    }),
-                },
-            )?;
-        }
         grants(&handle)?;
         serve_network(
             network,

@@ -23,7 +23,7 @@ pub(crate) unsafe fn export_lists(
             heap.heap
                 .import_reference(*argument as u64)
                 .ok()
-                .is_some_and(|r| heap.heap.map(r).is_ok())
+                .is_some_and(|r| heap.heap.is_map(r))
         };
         if is_map {
             let exported = unsafe {

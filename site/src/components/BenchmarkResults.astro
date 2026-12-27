@@ -60,6 +60,7 @@ const beamTable: string[][] = [
 const views = [
   {
     id: 'runtimes', label: zh ? 'HTTP 对比' : 'HTTP',
+    measured: comparison?.data.measured,
     setup: zh ? 'Apple M3 Pro · HTTP/1.1 计数器 · 16 条长连接 · 每轮 3 秒，取 5 轮中位数'
       : 'Apple M3 Pro · HTTP/1.1 counter · 16 keep-alive connections · Median of five 3-second runs',
     table: table(comparison, 'RPS'),
@@ -69,6 +70,7 @@ const views = [
   },
   {
     id: 'memory', label: zh ? '内存对比' : 'Memory',
+    measured: comparison?.data.measured,
     setup: zh ? 'Apple M3 Pro · 10 万个空闲计数器 · 创建后整进程 RSS · 5 轮中位数'
       : 'Apple M3 Pro · 100,000 idle counters · Whole-process RSS after creation · Median of five runs',
     table: table(comparison, 'RSS'),
@@ -115,9 +117,11 @@ const views = [
       ))}
     </div>
   </div>
-  {views.map(({ id, setup, table: [headers, ...rows], note, links }, index) => (
+  {views.map(({ id, measured, setup, table: [headers, ...rows], note, links }, index) => (
     <div role="tabpanel" id={`bench-panel-${id}`} aria-labelledby={`bench-tab-${id}`} hidden={index !== 0}>
-      <p id={`bench-setup-${id}`}>{setup}</p>
+      <p id={`bench-setup-${id}`}>
+        {measured && <><time datetime={measured}>{measured}</time> · </>}{setup}
+      </p>
       <div class="table-wrap">
         <table aria-labelledby={`bench-setup-${id}`}>
           <thead><tr>{headers.map(header => <th scope="col">{header}</th>)}</tr></thead>

@@ -49,7 +49,12 @@ const onPage = zh ? '本页内容' : 'On this page';
         {entry.data.todo && <span class="todo">TODO</span>}
       </nav>
       <h1>{title}</h1>
-      <div class="prose"><Content /></div>
+      <div class="prose">
+        {entry.data.measured && (
+          <p>{zh ? '实测日期：' : 'Measured on '}<time datetime={entry.data.measured}>{entry.data.measured}</time></p>
+        )}
+        <Content />
+      </div>
       <a class="source" href={source}>{zh ? '在 GitHub 查看源文档' : 'View source on GitHub'} <ArrowUpRight size={15}/></a>
       <nav class="pager" aria-label={zh ? '前后文章' : 'Adjacent pages'}>
         {prev && <a href={prev.href}><span><ArrowLeft size={15}/> {zh ? '上一篇' : 'Previous'}</span>{prev.title}</a>}

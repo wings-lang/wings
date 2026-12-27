@@ -2,9 +2,12 @@ import { defineCollection } from 'astro:content';
 import { z } from 'astro/zod';
 import { glob } from 'astro/loaders';
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
 const docSchema = z.object({
   order: z.number().int().positive(),
   todo: z.boolean().default(false),
+  measured: isoDate.optional(),
 });
 
 const docsEn = defineCollection({
@@ -19,7 +22,7 @@ const docsZh = defineCollection({
 
 const blogSchema = z.object({
   title: z.string(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  date: isoDate,
   summary: z.string(),
 });
 

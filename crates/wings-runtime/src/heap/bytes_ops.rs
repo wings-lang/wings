@@ -383,6 +383,12 @@ impl RecordHeap {
         Ok(Some((Arc::clone(arc), start, len)))
     }
 
+    #[inline]
+    pub(crate) fn is_bytes(&self, reference: HeapRef) -> bool {
+        self.validate(reference)
+            .is_ok_and(|slot| slot.layout == BYTES_LAYOUT && slot.extra.buffer_index().is_some())
+    }
+
     pub(crate) fn bytes(&self, reference: HeapRef) -> Result<&[u8], String> {
         let slot = self.validate(reference)?;
         if slot.layout != BYTES_LAYOUT {

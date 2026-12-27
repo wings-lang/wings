@@ -18,6 +18,9 @@ order: 7
 | `--requests` | 1,024 | 1–16,384 |
 | `--entry-instances` | 1 | 1–min(reactors, actors) |
 | `--heap-records` | 256 | 1–1,024 |
+| `--spawn-heap Actor=数量` | 未设置 | 按 Actor 类型指定 1–1,024 个记录槽 |
+
+`--spawn-heap LiveView=1024` 只调整通过 `spawn` 创建的 `LiveView` 的堆容量。使用应用包中 `process` 的名字，不是路由别名。可以为不同类型重复指定，不接受重复类型或未知名称。入口实例仍由 `--heap-records` 控制。普通用堆子 Actor 默认继承父级容量且不超过 64，父级无堆时使用 64。显式容量不改变消息、请求和字节配额。
 
 ## 网络限制
 

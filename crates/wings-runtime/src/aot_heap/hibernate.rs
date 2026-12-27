@@ -124,7 +124,7 @@ impl AotHeap {
             let live = self
                 .heap
                 .import_reference(undo.encoded)
-                .is_ok_and(|reference| self.heap.bytes(reference).is_ok());
+                .is_ok_and(|reference| self.heap.is_bytes(reference));
             if live {
                 undos[usize::from(kept)] = undo;
                 kept += 1;

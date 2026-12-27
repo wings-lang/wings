@@ -228,7 +228,7 @@ pub(super) unsafe fn export_ref_value(
             TypedBuffer::Bytes(owned)
         }));
     }
-    if heap.heap.map(reference).is_ok() {
+    if heap.heap.is_map(reference) {
         return unsafe {
             super::typed_map::export_map_value(
                 context,

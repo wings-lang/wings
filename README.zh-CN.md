@@ -171,4 +171,6 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 
 `0.0.10` [开发者预览](docs/zh/roadmap.md)包含两个可独立运行的应用：[Rooms 与 HTTP 负载对照](docs/zh/examples/rooms.md)和[支持重启恢复的 Agent](docs/zh/examples/agent.md)。这是源码里程碑，不代表已发布软件包。
 
+[服务端渲染指南](SSR.zh-CN.md)介绍 `wings-web` 的 HTML 和 SSE、`wings-live` 的按标签页增量渲染，以及 `wings-examples/examples/rooms-ssr` 的集成方式。
+
 参与代码或文档贡献前请阅读 [协作约定](AGENTS.md)。

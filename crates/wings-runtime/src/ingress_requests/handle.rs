@@ -59,6 +59,16 @@ impl IngressRequest {
     }
 
     #[inline]
+    pub fn slot(&self) -> u16 {
+        self.slot as u16
+    }
+
+    #[inline]
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    #[inline]
     fn retire_scalar_ready(&mut self) -> i64 {
         let slot_ref = &self.table.slots[self.slot];
         let value = slot_ref.scalar_value.load(Ordering::Relaxed);

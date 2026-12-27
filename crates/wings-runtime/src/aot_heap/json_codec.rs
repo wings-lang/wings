@@ -112,11 +112,7 @@ impl<'a, 'ctx> Parser<'a, 'ctx> {
             b'n' => self.literal(b"null"),
             b't' => self.literal(b"true"),
             b'f' => self.literal(b"false"),
-            b'"' => {
-                let raw = self.string_literal()?;
-                escape_into(&mut self.out, &raw, self.work)?;
-                Ok(())
-            }
+            b'"' => self.canonicalize_string(),
             b'[' => {
                 self.enter()?;
                 self.pos += 1;
@@ -169,9 +165,8 @@ impl<'a, 'ctx> Parser<'a, 'ctx> {
                     if self.peek() != Some(b'"') {
                         return Err(());
                     }
-                    let key = self.string_literal()?;
                     let start = self.out.len();
-                    escape_into(&mut self.out, &key, self.work)?;
+                    self.canonicalize_string()?;
                     self.ws()?;
                     self.expect(b':')?;
                     if keys.insert(&self.out, start, self.work)? {
@@ -215,6 +210,108 @@ impl<'a, 'ctx> Parser<'a, 'ctx> {
     /// Parses a string literal and returns the decoded raw bytes.
     pub(crate) fn at_end(&self) -> bool {
         self.pos == self.input.len()
+    }
+
+    /// Validates and canonicalizes a JSON string literal directly into `self.out`
+    /// without allocating an intermediate buffer. Unescaped runs are validated
+    /// and copied in bulk chunks while preserving UTF-8 validation, escape and
+    /// surrogate-pair handling, and checkpoint polling.
+    fn canonicalize_string(&mut self) -> Result<(), ()> {
+        self.expect(b'"')?;
+        self.out.push(b'"');
+        let input = self.input;
+        let len = input.len();
+        loop {
+            self.poll()?;
+            let chunk_limit = self.next_poll.min(len);
+            let seg_start = self.pos;
+            let mut has_non_ascii = false;
+            while self.pos < chunk_limit {
+                let byte = input[self.pos];
+                if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                    if byte >= 0x80 {
+                        has_non_ascii = true;
+                    }
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if has_non_ascii {
+                // If we stopped at the chunk boundary inside a multi-byte UTF-8
+                // sequence, extend past at most 3 continuation bytes so
+                // `from_utf8` sees a complete code point without skipping polls.
+                let mut extra = 0usize;
+                while self.pos < len && extra < 3 && (input[self.pos] & 0xC0) == 0x80 {
+                    self.pos += 1;
+                    extra += 1;
+                }
+                if std::str::from_utf8(&input[seg_start..self.pos]).is_err() {
+                    return Err(());
+                }
+            }
+            if self.pos > seg_start {
+                self.out.extend_from_slice(&input[seg_start..self.pos]);
+            }
+            if self.pos >= len {
+                return Err(());
+            }
+            let byte = input[self.pos];
+            if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                // Hit chunk_limit; loop to poll and continue scanning.
+                continue;
+            }
+            self.pos += 1;
+            match byte {
+                b'"' => {
+                    self.out.push(b'"');
+                    return Ok(());
+                }
+                b'\\' => {
+                    let escape = self.peek().ok_or(())?;
+                    self.pos += 1;
+                    match escape {
+                        b'"' => self.out.extend_from_slice(b"\\\""),
+                        b'\\' => self.out.extend_from_slice(b"\\\\"),
+                        b'/' => self.out.push(b'/'),
+                        b'b' => self.out.extend_from_slice(b"\\b"),
+                        b'f' => self.out.extend_from_slice(b"\\f"),
+                        b'n' => self.out.extend_from_slice(b"\\n"),
+                        b'r' => self.out.extend_from_slice(b"\\r"),
+                        b't' => self.out.extend_from_slice(b"\\t"),
+                        b'u' => {
+                            let first = self.hex4()?;
+                            let scalar = if (0xD800..0xDC00).contains(&first) {
+                                if self.peek() == Some(b'\\') {
+                                    self.pos += 1;
+                                    if self.peek() == Some(b'u') {
+                                        self.pos += 1;
+                                        let second = self.hex4()?;
+                                        if !(0xDC00..0xE000).contains(&second) {
+                                            return Err(());
+                                        }
+                                        0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                                    } else {
+                                        return Err(());
+                                    }
+                                } else {
+                                    return Err(());
+                                }
+                            } else if (0xDC00..0xE000).contains(&first) {
+                                return Err(());
+                            } else {
+                                first
+                            };
+                            let ch = char::from_u32(scalar).ok_or(())?;
+                            let mut buf = [0u8; 4];
+                            escape_chunk(&mut self.out, ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        _ => return Err(()),
+                    }
+                }
+                _ => return Err(()),
+            }
+        }
     }
 
     pub(crate) fn string_literal(&mut self) -> Result<Vec<u8>, ()> {
@@ -393,22 +490,33 @@ pub(super) fn escape_into(
 }
 
 fn escape_chunk(out: &mut Vec<u8>, raw: &[u8]) {
-    for &byte in raw {
-        match byte {
-            b'"' => out.extend_from_slice(b"\\\""),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            b'\n' => out.extend_from_slice(b"\\n"),
-            b'\r' => out.extend_from_slice(b"\\r"),
-            b'\t' => out.extend_from_slice(b"\\t"),
-            8 => out.extend_from_slice(b"\\b"),
-            12 => out.extend_from_slice(b"\\f"),
-            0x00..=0x1F => {
-                out.extend_from_slice(b"\\u00");
-                out.push(b"0123456789abcdef"[usize::from(byte >> 4)]);
-                out.push(b"0123456789abcdef"[usize::from(byte & 0xF)]);
-            }
-            _ => out.push(byte),
+    let mut start = 0;
+    for (i, &byte) in raw.iter().enumerate() {
+        let escaped: Option<&[u8]> = match byte {
+            b'"' => Some(b"\\\""),
+            b'\\' => Some(b"\\\\"),
+            b'\n' => Some(b"\\n"),
+            b'\r' => Some(b"\\r"),
+            b'\t' => Some(b"\\t"),
+            8 => Some(b"\\b"),
+            12 => Some(b"\\f"),
+            0x00..=0x1F => None,
+            _ => continue,
+        };
+        if i > start {
+            out.extend_from_slice(&raw[start..i]);
         }
+        if let Some(seq) = escaped {
+            out.extend_from_slice(seq);
+        } else {
+            out.extend_from_slice(b"\\u00");
+            out.push(b"0123456789abcdef"[usize::from(byte >> 4)]);
+            out.push(b"0123456789abcdef"[usize::from(byte & 0xF)]);
+        }
+        start = i + 1;
+    }
+    if start < raw.len() {
+        out.extend_from_slice(&raw[start..]);
     }
 }
 

@@ -114,6 +114,13 @@ impl SchedulerHandle {
         self.shared.replies.ack_reactor_wake_shard(shard);
     }
 
+    #[cfg(unix)]
+    pub fn drain_ready_reply_slots(&self, out: &mut [u16]) -> (usize, bool) {
+        self.shared
+            .replies
+            .drain_ready_slots(self.reply_shard as usize, out)
+    }
+
     pub fn arm_reactor_wait(&self) -> bool {
         self.shared
             .replies
