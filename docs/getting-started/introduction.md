@@ -40,3 +40,10 @@ BEAM serves as the primary throughput and memory baseline; native Tokio implemen
 
 - Under identical workloads on the same macOS AArch64 and Linux x86-64 hosts, achieve **both higher sustained throughput and lower whole-machine memory usage** than BEAM while meeting the same p99 / p999 tail-latency and zero-starvation constraints.
 - Report idle, mixed-active, and hot-queue workloads separately without cherry-picking partial metrics across incompatible configurations or disabling mandatory safepoints and resource admission.
+
+## Suggested Learning Path
+
+1. **[Install Wings](install.md)** and run **[Your first actor](first-actor.md)** to see isolated state and JSON-Lines messaging in action.
+2. Walk through **[Basic syntax](../language/syntax.md)**, **[Variables and state](../language/state.md)**, and **[Actors and PIDs](../actors/pid.md)** to learn how actors communicate without shared mutable memory.
+3. Follow **[Create a project](project.md)** and **[Start an HTTP service](http.md)** to build multi-file apps, write tests, and serve HTTP RPC.
+4. Explore end-to-end applications such as **[Wings Rooms](../examples/rooms.md)**, **[AI agent sessions](../examples/agent.md)**, and **[Server-side rendering](../applications/ssr.md)**.

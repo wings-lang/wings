@@ -1,6 +1,7 @@
 ---
 import { getEntry } from 'astro:content';
 import ArrowRight from '@lucide/astro/icons/arrow-right';
+import Terminal from '@lucide/astro/icons/terminal';
 import { type Locale, localePath } from '../lib/docs';
 
 interface Props { locale: Locale }
@@ -37,6 +38,36 @@ function extractP99(cell: string): [string, string] {
   return [p99(wingsPair), p99(beamPair)];
 }
 
+function parseNum(cell: string): number {
+  const match = cell.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : Number.NaN;
+}
+
+function ratio(a: number, b: number): string {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= 0) return '';
+  const value = a / b;
+  return value >= 10 ? `${value.toFixed(1)}×` : `${value.toFixed(2)}×`;
+}
+
+const httpTable = table(comparison, 'RPS');
+const memoryTable = table(comparison, 'RSS');
+const capacityTable = table(memory, zh ? '已唤醒比例' : 'Woken');
+const microTable = table(profiling, zh ? '加速比' : 'Speedup');
+
+const httpRows = httpTable.slice(1);
+const rowByName = (rows: string[][], name: string) => rows.find(([label]) => label.trim() === name);
+const wingsHttp = rowByName(httpRows, 'Wings')!;
+const beamHttp = rowByName(httpRows, 'BEAM');
+const nodeHttp = rowByName(httpRows, 'Node.js');
+
+const memRows = memoryTable.slice(1);
+const wingsMem = rowByName(memRows, 'Wings')!;
+const beamMem = rowByName(memRows, 'BEAM');
+const goMem = rowByName(memRows, 'Go');
+
+const capFirst = capacityTable[1];
+const capLast = capacityTable[capacityTable.length - 1];
+
 const linuxRows = table(linux, zh ? '场景' : 'Workload').slice(1);
 function linuxRow(workload: string): string[] {
   const row = linuxRows.find(([name]) => name.trim() === workload);
@@ -48,24 +79,68 @@ const hotQueue = linuxRow('hot-queue');
 const sparse256 = linuxRow('sparse-256');
 const mixed4k = linuxRow('mixed-4k');
 const fairness = linuxRow('fairness');
+const hotP99 = extractP99(hotQueue[3]);
+const sparsePss = splitVs(sparse256[4]);
+const fairCpu = splitVs(fairness[2]);
 const beamTable: string[][] = [
   [zh ? '场景与指标' : 'Workload and metric', 'Wings', 'BEAM'],
-  [zh ? 'hot-queue · 服务 p99' : 'hot-queue · Service p99', ...extractP99(hotQueue[3])],
-  [zh ? 'sparse-256 · 1 万 Actor 进程树峰值 PSS' : 'sparse-256 · Peak tree PSS, 10k actors', ...splitVs(sparse256[4])],
+  [zh ? 'hot-queue · 服务 p99' : 'hot-queue · Service p99', ...hotP99],
+  [zh ? 'sparse-256 · 1 万 Actor 进程树峰值 PSS' : 'sparse-256 · Peak tree PSS, 10k actors', ...sparsePss],
   [zh ? 'mixed-4k · 服务 p99' : 'mixed-4k · Service p99', ...extractP99(mixed4k[3])],
-  [zh ? 'fairness · 计算完成率' : 'fairness · CPU completions', ...splitVs(fairness[2])],
+  [zh ? 'fairness · 计算完成率' : 'fairness · CPU completions', ...fairCpu],
   [zh ? 'fairness · 心跳 p99' : 'fairness · Heartbeat p99', ...extractP99(fairness[3])],
 ];
 
-const views = [
+interface Highlight { label: string; value: string; detail: string }
+interface View {
+  id: string;
+  label: string;
+  measured?: string;
+  setup: string;
+  table: string[][];
+  barCols?: number[];
+  directions?: Record<number, 'up' | 'down'>;
+  highlights: Highlight[];
+  note: string;
+  repro?: string;
+  links: [string, string][];
+}
+
+const views: View[] = [
   {
     id: 'runtimes', label: zh ? 'HTTP 对比' : 'HTTP',
     measured: comparison?.data.measured,
     setup: zh ? 'Apple M3 Pro · HTTP/1.1 计数器 · 16 条长连接 · 每轮 3 秒，取 5 轮中位数'
       : 'Apple M3 Pro · HTTP/1.1 counter · 16 keep-alive connections · Median of five 3-second runs',
-    table: table(comparison, 'RPS'),
+    table: httpTable,
+    barCols: [1, 5],
+    directions: { 1: 'up', 2: 'down', 3: 'down', 4: 'down', 5: 'down' },
+    highlights: [
+      {
+        label: zh ? 'Wings 吞吐' : 'Wings throughput',
+        value: `${wingsHttp[1]} RPS`,
+        detail: beamHttp && nodeHttp
+          ? (zh ? `${ratio(parseNum(wingsHttp[1]), parseNum(beamHttp[1]))} BEAM · ${ratio(parseNum(wingsHttp[1]), parseNum(nodeHttp[1]))} Node.js`
+            : `${ratio(parseNum(wingsHttp[1]), parseNum(beamHttp[1]))} BEAM · ${ratio(parseNum(wingsHttp[1]), parseNum(nodeHttp[1]))} Node.js`)
+          : '',
+      },
+      {
+        label: zh ? 'Wings p99 延迟' : 'Wings p99 latency',
+        value: `${wingsHttp[3]} ms`,
+        detail: zh ? `p50 ${wingsHttp[2]} ms · 含 HTTP 往返` : `p50 ${wingsHttp[2]} ms · incl. round trip`,
+      },
+      {
+        label: zh ? 'Wings 峰值 RSS' : 'Wings peak RSS',
+        value: `${wingsHttp[5]} MiB`,
+        detail: beamHttp
+          ? (zh ? `仅为 BEAM 的 1/${ratio(parseNum(beamHttp[5]), parseNum(wingsHttp[5])).replace('×', '')}`
+            : `${ratio(parseNum(beamHttp[5]), parseNum(wingsHttp[5]))} smaller than BEAM`)
+          : '',
+      },
+    ],
     note: zh ? '本机回环请求 POST /inc，延迟包含网络往返。RSS 只统计服务进程。'
       : 'Loopback POST /inc requests. Latency includes the round trip. RSS covers the server process only.',
+    repro: 'cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse\npython3 scripts/measure_runtimes.py',
     links: [['comparison', zh ? '多运行时对比与复现' : 'Runtime comparison and reproduction']],
   },
   {
@@ -73,16 +148,54 @@ const views = [
     measured: comparison?.data.measured,
     setup: zh ? 'Apple M3 Pro · 10 万个空闲计数器 · 创建后整进程 RSS · 5 轮中位数'
       : 'Apple M3 Pro · 100,000 idle counters · Whole-process RSS after creation · Median of five runs',
-    table: table(comparison, 'RSS'),
+    table: memoryTable,
+    barCols: [3],
+    directions: { 3: 'down' },
+    highlights: [
+      {
+        label: zh ? '10 万独立 Actor' : '100k isolated actors',
+        value: wingsMem[3],
+        detail: zh ? '独立堆与邮箱，按需借用调用栈' : 'Private heap & mailbox, on-demand stack',
+      },
+      {
+        label: zh ? '对比 BEAM 进程' : 'vs BEAM processes',
+        value: beamMem ? `${ratio(parseNum(beamMem[3]), parseNum(wingsMem[3]))}` : '—',
+        detail: beamMem ? (zh ? `更低整进程 RSS（BEAM ${beamMem[3]}）` : `lower RSS (BEAM ${beamMem[3]})`) : '',
+      },
+      {
+        label: zh ? '对比 Go goroutine' : 'vs Go goroutines',
+        value: goMem ? `${ratio(parseNum(goMem[3]), parseNum(wingsMem[3]))}` : '—',
+        detail: goMem ? (zh ? `更低整进程 RSS（Go ${goMem[3]}）` : `lower RSS (Go ${goMem[3]})`) : '',
+      },
+    ],
     note: zh ? 'Bun 和 Node.js 使用共享堆上的普通对象，不具备独立调度和故障隔离。'
       : 'Bun and Node.js use plain objects on a shared heap, without independent scheduling or failure isolation.',
+    repro: 'cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse\npython3 scripts/measure_runtimes.py',
     links: [['comparison', zh ? '多运行时对比' : 'Runtime comparison'], ['memory', zh ? 'Actor 内存与唤醒' : 'Actor memory and wakeups']],
   },
   {
     id: 'capacity', label: zh ? 'Actor 容量' : 'Actor capacity',
     setup: zh ? 'Apple M3 Pro · 运行时和租户各限 64 MiB · 2 个 worker · 5 轮中位数'
       : 'Apple M3 Pro · 64 MiB runtime and tenant limits · 2 workers · Median of five runs',
-    table: table(memory, zh ? '已唤醒比例' : 'Woken'),
+    table: capacityTable,
+    directions: { 2: 'down', 3: 'down', 4: 'down', 5: 'down' },
+    highlights: [
+      {
+        label: zh ? '64 MiB 配额容纳' : 'Admitted in 64 MiB',
+        value: capFirst[1],
+        detail: zh ? '按需预取，较预付模式 +57.2%' : '+57.2% capacity via on-demand prefetch',
+      },
+      {
+        label: zh ? '冷创建单 Actor 堆' : 'Cold heap / actor',
+        value: `${capFirst[2]} B`,
+        detail: zh ? `全量唤醒后 ${capLast[2]} B/actor` : `${capLast[2]} B/actor after 100% wake`,
+      },
+      {
+        label: zh ? '全量首次唤醒 p99' : '100% first-wake p99',
+        value: `${capLast[4]} µs`,
+        detail: zh ? `p99.9 为 ${capLast[5]} µs` : `p99.9 ${capLast[5]} µs`,
+      },
+    ],
     note: zh ? '预留 1 MiB 用于唤醒。每批向 32 个新 Actor 发送首次请求，逐一核对回复。RSS 含整个进程。'
       : '1 MiB reserved for wakeups. First requests go to 32 new actors per batch, with every reply checked. RSS covers the whole process.',
     links: [['memory', zh ? '配额、内存与首次唤醒' : 'Quotas, memory and first wakeups']],
@@ -92,6 +205,23 @@ const views = [
     setup: zh ? 'Linux x86-64 · 2 vCPU 硬配额 · Erlang/OTP 28 · 5 对短窗口测量'
       : 'Linux x86-64 · Hard 2 vCPU quota · Erlang/OTP 28 · Five short paired runs',
     table: beamTable,
+    highlights: [
+      {
+        label: zh ? 'hot-queue 服务 p99' : 'hot-queue p99',
+        value: hotP99[0],
+        detail: `BEAM ${hotP99[1]}`,
+      },
+      {
+        label: zh ? '1 万 Actor 峰值 PSS' : '10k actors peak PSS',
+        value: sparsePss[0],
+        detail: `BEAM ${sparsePss[1]}`,
+      },
+      {
+        label: zh ? 'fairness 计算完成率' : 'fairness CPU rate',
+        value: fairCpu[0],
+        detail: `BEAM ${fairCpu[1]}`,
+      },
+    ],
     note: zh ? 'Linux 四项均通过。共享 macOS 环境下 hot-queue 未通过。短窗口不能替代裸机长稳测试。'
       : 'All four passed on Linux. On shared macOS, hot-queue missed the gate. Short runs do not replace bare-metal soaks.',
     links: [['linux', zh ? 'Linux 结果' : 'Linux results'], ['macos', zh ? 'macOS 结果' : 'macOS results'], ['method', zh ? '评测方法' : 'Methodology']],
@@ -100,12 +230,34 @@ const views = [
     id: 'micro', label: zh ? '微基准' : 'Microbenchmarks',
     setup: zh ? 'Apple M3 Pro · Wings 优化前后 · 每请求耗时 · 11 对交替测量'
       : 'Apple M3 Pro · Wings before and after optimization · Time per request · 11 alternating pairs',
-    table: table(profiling, zh ? '加速比' : 'Speedup'),
+    table: microTable,
+    directions: { 1: 'down', 2: 'down', 3: 'up' },
+    highlights: [
+      {
+        label: zh ? 'JSON 末字段读取' : 'JSON last-field read',
+        value: microTable[3]?.[3] ?? '—',
+        detail: zh ? '按需构建配额受控索引' : 'Quota-backed on-demand index',
+      },
+      {
+        label: zh ? 'JSON 数组追加' : 'JSON array append',
+        value: microTable[6]?.[3] ?? '—',
+        detail: zh ? '连续追加融合优化' : 'Consecutive append fusion',
+      },
+      {
+        label: zh ? '字节串连续拼接' : 'Buffer concatenation',
+        value: microTable[5]?.[3] ?? '—',
+        detail: zh ? '8 段 256 B 拼接融合' : '8 × 256 B fused join',
+      },
+    ],
     note: zh ? '耗时包含标准输入输出和消息调度。加速比取每对耗时之比的中位数。'
       : 'Times include stdio and dispatch. Speedups are medians of the individual paired ratios.',
     links: [['profiling', zh ? '负载与测量方法' : 'Workloads and methodology']],
   },
 ];
+
+function columnMax(rows: string[][], colIndex: number): number {
+  return Math.max(...rows.map(row => parseNum(row[colIndex])).filter(Number.isFinite), 0);
+}
 ---
 <section class="container home-section results" id="benchmarks">
   <div class="results-head">
@@ -117,30 +269,73 @@ const views = [
       ))}
     </div>
   </div>
-  {views.map(({ id, measured, setup, table: [headers, ...rows], note, links }, index) => (
-    <div role="tabpanel" id={`bench-panel-${id}`} aria-labelledby={`bench-tab-${id}`} hidden={index !== 0}>
-      <p id={`bench-setup-${id}`}>
-        {measured && <><time datetime={measured}>{measured}</time> · </>}{setup}
-      </p>
-      <div class="table-wrap">
-        <table aria-labelledby={`bench-setup-${id}`}>
-          <thead><tr>{headers.map(header => <th scope="col">{header}</th>)}</tr></thead>
-          <tbody>
-            {rows.map(([name, ...values]) => (
-              <tr class:list={{ wings: name === 'Wings' }}>
-                <th scope="row">{name}</th>
-                {values.map(value => <td>{value}</td>)}
+  {views.map(({ id, measured, setup, table: [headers, ...rows], barCols = [], directions = {}, highlights, note, repro, links }, index) => {
+    const maxByCol = Object.fromEntries(barCols.map(col => [col, columnMax(rows, col)]));
+    return (
+      <div role="tabpanel" id={`bench-panel-${id}`} aria-labelledby={`bench-tab-${id}`} hidden={index !== 0}>
+        <div class="bench-meta" id={`bench-setup-${id}`}>
+          {measured && <time class="bench-date" datetime={measured}>{measured}</time>}
+          <span>{setup}</span>
+        </div>
+        <div class="bench-highlights">
+          {highlights.map(item => (
+            <div class="bench-card">
+              <span class="bench-card-label">{item.label}</span>
+              <strong class="bench-card-value">{item.value}</strong>
+              {item.detail && <span class="bench-card-detail">{item.detail}</span>}
+            </div>
+          ))}
+        </div>
+        <div class="table-wrap">
+          <table aria-labelledby={`bench-setup-${id}`}>
+            <thead>
+              <tr>
+                {headers.map((header, colIndex) => {
+                  const dir = directions[colIndex];
+                  const hint = dir === 'up'
+                    ? (zh ? '越高越好' : 'Higher is better')
+                    : dir === 'down' ? (zh ? '越低越好' : 'Lower is better') : undefined;
+                  return (
+                    <th scope="col" title={hint}>
+                      {header}{dir && <span class="dir" aria-hidden="true">{dir === 'up' ? ' ↑' : ' ↓'}</span>}
+                    </th>
+                  );
+                })}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map(([name, ...values]) => (
+                <tr class:list={{ wings: name === 'Wings' }}>
+                  <th scope="row">{name}</th>
+                  {values.map((value, idx) => {
+                    const colIndex = idx + 1;
+                    const max = maxByCol[colIndex];
+                    const pct = max ? Math.max(4, Math.min(100, (parseNum(value) / max) * 100)) : 0;
+                    return (
+                      <td class:list={{ 'has-bar': Boolean(max) }}>
+                        <span>{value}</span>
+                        {Boolean(max) && <span class="bar-track" aria-hidden="true"><i style={`width:${pct.toFixed(1)}%`}></i></span>}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="bench-note">{note}</p>
+        <div class="references">
+          {links.map(([slug, label]) => (
+            <a href={localePath(locale, `/docs/benchmarks/${slug}/`)}>{label} <ArrowRight size={15} /></a>
+          ))}
+          {repro && (
+            <details class="repro">
+              <summary><Terminal size={14} /> {zh ? '本地复现命令' : 'Reproduce locally'}</summary>
+              <pre data-copy><code>{repro}</code></pre>
+            </details>
+          )}
+        </div>
       </div>
-      <p>{note}</p>
-      <div class="references">
-        {links.map(([slug, label]) => (
-          <a href={localePath(locale, `/docs/benchmarks/${slug}/`)}>{label} <ArrowRight size={15} /></a>
-        ))}
-      </div>
-    </div>
-  ))}
+    );
+  })}
 </section>

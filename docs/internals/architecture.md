@@ -31,7 +31,7 @@ The workspace is organized into 12 focused crates along a strict Directed Acycli
 | `wings-artifact` | lib | Bounded serialization & validation for `manifest.json` and multi-actor `bundle.json` | Depends only on `wings-abi` and `serde` |
 | `wings-codegen` | lib | IR optimization, LLVM relocatable-object emission (function simplification in debug, O3 in release), exact PEI-final frame feedback, safepoints | Isolates LLVM and its C++ emitter shim |
 | `wings-compiler` | bin + lib | The `wings` CLI: offline templates, local and pinned GitHub packages, checking, HIR lowering (`lower`), builds and `run` via a separate runtime process | Compiler toolchain entry point |
-| `wings-runtime` | bin + lib | Native loader, coroutine execution, precise GC, M:N scheduler, 3-level ledger, `run` / `serve` CLI | **Must never depend on** frontend, IR, `wings-codegen`, or `wings-compiler` (including dev-deps) |
+| `wings-runtime` | bin + lib | Native loader, coroutine execution, precise GC, M:N scheduler, 3-level ledger, `run` / `serve` / `inspect` CLI | **Must never depend on** frontend, IR, `wings-codegen`, or `wings-compiler` (including dev-deps) |
 
 CI enforces workspace dependency isolation automatically so `wings-lsp` stays lightweight and `wings-runtime` never pulls in compiler crates or stack unwinding across the C ABI (`corosensei` explicitly disables `unwind` and `asm-unwind`).
 

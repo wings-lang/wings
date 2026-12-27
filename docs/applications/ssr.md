@@ -1,22 +1,24 @@
-# Wings Server-Side Rendering: From Full Pages to Live Views
+---
+order: 9
+---
 
-**English** | [简体中文](SSR.zh-CN.md)
+# Server-side rendering
 
 Choose how much interaction each page needs. Start with Wings functions that render a complete HTML page (B). Reuse those functions for HTML fragments delivered through htmx and server-sent events (B+). Add a LiveView-style view (C) only when a page needs server-side UI state and frequent two-way interaction. All three modes can coexist in one application.
 
-**Status:** This branch uses sibling source checkouts. `wings-web` provides HTTP, HTML, sessions, SSE and WebSocket. `wings-live` depends on `wings-web` and provides the view protocol, incremental rendering and TypeScript client. `wings-examples/examples/rooms-ssr` integrates all three modes. [Wings Rooms](docs/examples/rooms.md) remains the RPC baseline. Separate repositories do not require separate services.
+**Status:** This guide uses sibling source checkouts. `wings-web` provides HTTP, HTML, sessions, SSE and WebSocket. `wings-live` depends on `wings-web` and provides the view protocol, incremental rendering and TypeScript client. `wings-examples/examples/rooms-ssr` integrates all three modes. [Wings Rooms](../examples/rooms.md) remains the RPC baseline. Separate repositories do not require separate services.
 
 ## What Exists Today
 
 | Need | Available today | Work remaining |
 | --- | --- | --- |
-| Render HTML in an external framework | Call allowed actor handlers over [`--http` JSON-RPC](docs/applications/serve.md) | The external application owns pages and browser sessions |
-| Serve HTML from Wings | Explicitly grant [`--host-io io.tcp.listen`](docs/applications/hostcall.md) and use `wings-web` (`@web/http`, `@web/html`, `@web/session`) for bounded HTTP parsing, forms/cookies, HTML escaping and page rendering | A reverse proxy handles TLS and static asset caching |
+| Render HTML in an external framework | Call allowed actor handlers over [`--http` JSON-RPC](serve.md) | The external application owns pages and browser sessions |
+| Serve HTML from Wings | Explicitly grant [`--host-io io.tcp.listen`](hostcall.md) and use `wings-web` (`@web/http`, `@web/html`, `@web/session`) for bounded HTTP parsing, forms/cookies, HTML escaping and page rendering | A reverse proxy handles TLS and static asset caching |
 | Push updates | `@web/sse` coalesces snapshots, `@web/ws` handles handshakes, fragmented frames and keepalive pings, and `@live` batches versioned changes (components, keyed rows, streams, text, form-synced attributes, ACK/loading, URL/navigation commands, hooks and `w-ignore`) | TODO: evaluate compiler inference for template dependencies; components declare them explicitly today (with optional runtime `verify_dependencies`) |
 
 Applications with a React frontend can keep rendering separately (A). Native SSR does not require embedding a JavaScript engine in Wings Runtime or starting a React rendering subprocess (D). The existing `wings-http` package makes outbound requests. Granting `io.tcp` does not enable listening.
 
-Wings Runtime handles scheduling, isolation, connection lifetimes, backpressure and [resource limits](docs/applications/limits.md). Wings packages or applications handle HTTP encoding and decoding, routing, authorization, HTML components and streaming protocols. A reverse proxy handles TLS and static assets. Start with modules organized by responsibility and extract shared packages when a second consumer needs them.
+Wings Runtime handles scheduling, isolation, connection lifetimes, backpressure and [resource limits](limits.md). Wings packages or applications handle HTTP encoding and decoding, routing, authorization, HTML components and streaming protocols. A reverse proxy handles TLS and static assets. Start with modules organized by responsibility and extract shared packages when a second consumer needs them.
 
 ## B: Full-Page SSR (Implemented)
 
@@ -75,4 +77,4 @@ python3 ../wings-examples/scripts/live_rooms.py --browser --views 8
 
 Run `python3 ../wings-examples/scripts/live_rooms.py --preview` and open the printed local URL in two tabs. Join in one tab and filter members in the other. The preview uses a demo session, binds only to loopback and exits on Ctrl+C or after one hour.
 
-Rooms sets child capacities by type with [`--spawn-heap`](docs/applications/limits.md). Verification includes a 32-member room. The loopback sample reports process RSS deltas for connections and views together, time from batch start to reply, and compact JSON sizes. It does not measure isolated actor heaps or establish production capacity.
+Rooms sets child capacities by type with [`--spawn-heap`](limits.md). Verification includes a 32-member room. The loopback sample reports process RSS deltas for connections and views together, time from batch start to reply, and compact JSON sizes. It does not measure isolated actor heaps or establish production capacity.

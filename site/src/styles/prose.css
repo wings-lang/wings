@@ -10,7 +10,7 @@
 .prose :is(ol,ul) { padding-left: 1.5rem; }
 .prose li + li, .prose li > :is(ul,ol) { margin-top: .55rem; }
 .prose li::marker { color: var(--text-dim); }
-.prose blockquote { border-left: 3px solid var(--accent); background: var(--tint); padding: 14px 20px; font-size: .96rem; }
+.prose blockquote { border-left: 3px solid var(--accent); background: var(--tint); padding: 14px 20px; border-radius: 0 6px 6px 0; font-size: .96rem; }
 .prose :not(pre) > code { font-size: .88em; color: var(--secondary); background: var(--soft); padding: .13em .28em; border-radius: 4px; }
 .prose table { display: block; width: 100%; overflow: auto; border-collapse: collapse; font-size: .9rem; line-height: 1.6; text-align: left; overflow-wrap: normal; }
 .prose th { font-weight: 600; background: var(--soft); }
@@ -20,6 +20,8 @@
 .prose hr { border: 0; border-top: 1px solid var(--border); }
 .code-frame { position: relative; min-width: 0; border-radius: 7px; overflow: hidden; background: var(--code-bg); color: var(--code-text); border: 1px solid var(--code-border); }
 .code-frame pre, .prose pre { overflow: auto; line-height: 1.68; padding: 18px 48px 18px 19px; font-size: .875rem; tab-size: 2; }
+.code-frame:has(.code-lang) pre { padding-top: 32px; }
+.code-lang { position: absolute; top: 8px; left: 14px; font: 600 .7rem var(--mono); text-transform: uppercase; letter-spacing: .04em; color: var(--text-dim); user-select: none; pointer-events: none; }
 :root[data-theme='dark'] .prose .astro-code, :root[data-theme='dark'] .prose .astro-code span { color: var(--shiki-dark) !important; background-color: var(--shiki-dark-bg) !important; }
 .code-frame > .copy { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; color: var(--code-btn-text); background: var(--code-btn-bg); }
 .code-frame > .copy:hover { background: var(--code-btn-hover); color: var(--text); }

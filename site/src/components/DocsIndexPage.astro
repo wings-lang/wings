@@ -11,18 +11,88 @@ const groups = group ? [group] : (await directory(locale)).groups;
 const all = zh ? '文档' : 'Documentation';
 const title = group?.title ?? all;
 const active = group && ['examples', 'benchmarks'].includes(group.id) ? group.id : 'docs';
+const descriptions: Record<string, { en: string; zh: string }> = {
+  'getting-started': {
+    en: 'Install the toolchain, run your first actor, and expose an HTTP endpoint.',
+    zh: '安装工具链、运行第一个 Actor 并启动本地 HTTP 服务。',
+  },
+  language: {
+    en: 'Types, state, pattern matching, collections, JSON, and modules.',
+    zh: '数据类型、状态管理、模式匹配、集合、JSON 与模块系统。',
+  },
+  actors: {
+    en: 'Spawning, tell/ask messaging, timeouts, timers, monitors, and supervision.',
+    zh: '派生、单向与请求回复消息、超时取消、定时器、监控与监督树。',
+  },
+  applications: {
+    en: 'Project layout, standalone builds, HTTP/TCP serving, SSR, and observability.',
+    zh: '工程结构、单文件构建、HTTP/TCP 服务、服务端渲染与可观测性。',
+  },
+  examples: {
+    en: 'Walkthroughs from a minimal counter to Rooms and AI agent orchestration.',
+    zh: '从计数器到 Wings Rooms 与 AI Agent 会话编排的完整示例。',
+  },
+  internals: {
+    en: 'Compiler pipeline, LLVM AOT codegen, scheduler, mailboxes, GC, and quotas.',
+    zh: '编译器管线、LLVM 原生代码生成、调度器、邮箱、GC 与配额账本。',
+  },
+  benchmarks: {
+    en: 'Methodology, Linux/macOS paired BEAM results, memory density, and profiling.',
+    zh: '评测方法、Linux/macOS 配对结果、内存密度与性能分析工具。',
+  },
+  contributing: {
+    en: 'Dev setup, incremental verification, crate publishing, releases, and limits.',
+    zh: '开发环境、增量验证、发包流程、版本记录与已知限制。',
+  },
+};
+const quickPath = zh ? [
+  ['01', 'getting-started/introduction', '认识 Wings', '了解 Actor 隔离模型与适用场景。'],
+  ['02', 'getting-started/install', '安装工具链', '准备 Rust/LLVM 并安装 wings CLI。'],
+  ['03', 'getting-started/first-actor', '第一个 Actor', '编写 Counter 并用 JSON Lines 运行。'],
+  ['04', 'getting-started/http', '启动 HTTP 服务', '打包应用并用 curl 调用 RPC 接口。'],
+] : [
+  ['01', 'getting-started/introduction', 'What is Wings?', 'Understand isolated actor state and target workloads.'],
+  ['02', 'getting-started/install', 'Install Wings', 'Set up Rust/LLVM and install the wings CLI.'],
+  ['03', 'getting-started/first-actor', 'Your first actor', 'Write a Counter actor and run it over JSON Lines.'],
+  ['04', 'getting-started/http', 'Start an HTTP service', 'Bundle an app and call its RPC routes with curl.'],
+];
 ---
 <BaseLayout locale={locale} title={`${title} · Wings`} activeNav={active}>
   <div class:list={['directory', 'container', { single: group }]}>
     {group && <a class="back" href={localePath(locale, '/docs/')}>{all} <ChevronRight size={16}/></a>}
     <header>
-      <h1>{title}</h1>
-      {!group && <a class="action primary" href={localePath(locale, '/docs/getting-started/install/')}>{zh ? '安装 Wings' : 'Install Wings'} <ArrowRight size={17}/></a>}
+      <div>
+        <h1>{title}</h1>
+        {group && descriptions[group.id] && <p class="lead">{descriptions[group.id][locale]}</p>}
+      </div>
+      {!group && <a class="action primary" href={localePath(locale, '/docs/getting-started/first-actor/')}>{zh ? '运行第一个 Actor' : 'Your first actor'} <ArrowRight size={17}/></a>}
     </header>
+    {!group && (
+      <section class="quickstart" aria-label={zh ? '新手推荐路径' : 'Recommended learning path'}>
+        <div class="quickstart-head">
+          <h2>{zh ? '新手四步上手' : 'Start in four steps'}</h2>
+          <span>{zh ? '按顺序阅读，约 10 分钟跑通从单 Actor 到 HTTP 服务' : 'Follow in order to go from one actor to a live HTTP service'}</span>
+        </div>
+        <div class="steps">
+          {quickPath.map(([num, slug, label, text]) => (
+            <a class="step" href={localePath(locale, `/docs/${slug}/`)}>
+              <span class="step-num">{num}</span>
+              <strong>{label}</strong>
+              <p>{text}</p>
+            </a>
+          ))}
+        </div>
+      </section>
+    )}
     <div class="groups">
       {groups.map(section => (
         <section>
-          {!group && <h2><a href={section.href}>{section.title} <ArrowRight size={17} /></a></h2>}
+          {!group && (
+            <>
+              <h2><a href={section.href}>{section.title} <ArrowRight size={17} /></a></h2>
+              {descriptions[section.id] && <p class="group-desc">{descriptions[section.id][locale]}</p>}
+            </>
+          )}
           {section.pages.map(page => (
             <a class="page" href={page.href}>
               {page.title} {page.todo && <span class="todo">TODO</span>}
@@ -39,14 +109,27 @@ const active = group && ['examples', 'benchmarks'].includes(group.id) ? group.id
   .directory { max-width: 1120px; padding-block: 64px 90px; }
   .single { max-width: 740px; }
   .back { color: var(--accent); font-size: .92rem; }
-  header { margin: 10px 0 42px; display: flex; gap: 20px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  header { margin: 10px 0 36px; display: flex; gap: 20px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  .lead { margin-top: 10px; color: var(--text-muted); font-size: 1rem; }
+  .quickstart { margin-bottom: 48px; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--soft); }
+  .quickstart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .quickstart-head h2 { font-size: 1.15rem; margin: 0; }
+  .quickstart-head span { font-size: .88rem; color: var(--text-muted); }
+  .steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .step { display: grid; gap: 6px; align-content: start; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); transition: border-color .15s, transform .15s; }
+  .step:hover { border-color: var(--accent); transform: translateY(-1px); color: inherit; }
+  .step-num { font: 650 .76rem var(--mono); color: var(--accent); }
+  .step strong { font-size: .96rem; }
+  .step p { font-size: .84rem; color: var(--text-muted); line-height: 1.5; }
   .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(285px, 100%), 1fr)); gap: 40px 54px; }
-  section { border-top: 1px solid var(--border); }
-  h2 { font-size: 1.22rem; margin: 21px 0 11px; }
-  h2 svg { color: var(--accent); margin-left: 5px; }
+  .groups section { border-top: 1px solid var(--border); }
+  .groups h2 { font-size: 1.22rem; margin: 21px 0 6px; }
+  .groups h2 svg { color: var(--accent); margin-left: 5px; }
+  .group-desc { font-size: .85rem; color: var(--text-dim); margin-bottom: 12px; line-height: 1.5; }
   .page { display: flex; align-items: center; gap: 12px; padding: 5px 0; color: var(--text-muted); }
   .page:hover { color: var(--accent); }
   .single .page { padding-block: 17px; border-bottom: 1px solid var(--border); font-weight: 540; }
   .page svg { margin-left: auto; }
-  @media(max-width: 600px) { .directory { padding-block: 32px 48px; } .page { padding-block: 9px; } }
+  @media(max-width: 920px) { .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media(max-width: 600px) { .directory { padding-block: 32px 48px; } .quickstart { padding: 18px; } .steps { grid-template-columns: 1fr; } .page { padding-block: 9px; } }
 </style>

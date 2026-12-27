@@ -10,6 +10,9 @@ order: 2
 
 准备 Rust 1.100 或以上版本、LLVM 23.1 开发文件和 C++17 编译器。若 `llvm-config` 不在 `PATH` 中，把 `LLVM_SYS_231_PREFIX` 设为 LLVM 安装前缀。可用 `CXX` 指定编译器。
 
+- **macOS（Apple Silicon）**：运行 `brew install llvm`（将 Homebrew 的 LLVM `bin` 目录加入 `PATH`，或导出 `LLVM_SYS_231_PREFIX="$(brew --prefix llvm)"`）。
+- **Linux（x86-64）**：通过 `apt.llvm.org`（或发行版软件源）安装 LLVM 23 开发包。
+
 ```sh
 rustc --version
 llvm-config --version

@@ -45,14 +45,14 @@ order: 6
 - **缩减反例重放**：`examples/standard/pbt.wings`、`examples/test-pbt-request-group.wings`、`wings-compiler`（`test_replay.rs`、`test_runner.rs`）与 `wings-sema`（`testsuite.rs`）已将缩减后的事件序列和失败不变量标识写入重放记录；`wings test --replay` 直接使用保存的事件回放并校验不变量分歧，无需真实网络或休眠（`crates/wings-compiler/tests/pbt_replay.rs`）。
 - **真实 Actor 请求协调回归**：`examples/test-coordination.wings` 用真实 Actor 驱动 `race`、`any`、`all_settled`，覆盖受理前拒绝、同时完成、超时、主动取消与跨代迟到回复。
 - **真实契约对照与增量选测回归**：`crates/wings-compiler/tests/api_contract_live.rs` 将 `wings api --format json` 与真实 HTTP 调用及签名变更对照；`crates/wings-compiler/tests/test_affected_e2e.rs` 将 `wings test --affected` 与冷启动全量结果对照；`scripts/measure_test_startup.py` 在 100 与 1,000 用例规模下分开统计构建和逐例启动耗时。
-- **运行时、过载、一致性与工具链基准脚本**：`scripts/measure_app_soak.py` 对齐 `allocator_requested_bytes`、`requests_active`、`requests_ready`、`host_io_inflight` 并通过 `DrainReport` 核对真实排空；`scripts/measure_overload.py` 实测固定窗口与 `AskWindow` 的 live HTTP 过载对照；`scripts/verify_conformance.py` 将有界 BFS 对接到编译后 SUT 并支持分歧重放；`scripts/verify_external_packages.py` 强制校验 `pinned` 提交与归档摘要且不静默回退本地副本；`scripts/measure_toolchain_p1_9.py` 覆盖 10/100/500 模块编译与 LSP 延迟、混合负载 p99、Actor 退出清理与 `io.store` 写入测量。
+- **运行时、过载、一致性与工具链基准脚本**：`scripts/measure_app_soak.py` 对齐 `allocator_requested_bytes`、`requests_active`、`requests_ready`、`host_io_inflight` 并通过 `DrainReport` 核对真实排空；`scripts/measure_overload.py` 实测固定窗口与 `AskWindow` 的 live HTTP 过载对照；`scripts/verify_conformance.py` 将有界 BFS 对接到编译后 SUT 并支持分歧重放；`scripts/verify_external_packages.py` 强制校验 `pinned` 提交与归档摘要且不静默回退本地副本；`scripts/measure_toolchain_p1_9.py` 覆盖 10/100/500 模块编译与 LSP 延迟、混合负载 p99、Actor 退出清理与 `io.store` 写入测量；`scripts/measure_p2_kernel.py` 剖析 `io.store`（64 个键锁分片）、HTTP 待决回复扫描（`cli/serve/reactor/pending.rs`）与 Actor 退出请求清理。
 
 尚未完成的验证与外部依赖项：
 
 1. **TODO：外部仓库同步与固定版本跨仓回归**。修改独立外部仓库（`wings-web`、`wings-http`、`wings-sqlite`、`wings-log`、`wings-metrics`、`wings-examples`）中的源码、脚本与文档并针对打标后的固定提交执行完整跨仓库回归，需在对应外部仓库完成后再通过 `scripts/verify_external_packages.py` 验收。
 2. **TODO：独立上手验收**。请一位未读过编译器源码的开发者在干净机器上给 Rooms 增加人数上限，编写测试、部署并定位一次慢请求，记录需要维护者协助的步骤。自动化回归不能替代真实开发者的上手实验。
 3. **TODO：应用持续负载（30 分钟 / 2 小时 / 8 小时）**。使用 `scripts/measure_app_soak.py` 驱动内存有界的 [Rooms](examples/rooms.md) 与 [Agent](examples/agent.md) 会话轮换，在独立测试机上按 30 分钟、2 小时、8 小时同进程连续运行，在相同存活业务量下对比[多轮排空后的内存](benchmarks/memory.md)基线。
-4. **TODO：基于实测瓶颈决定运行时与存储数据结构改造**。先在目标硬件上采集 P1.2/P1.3/P1.9 剖析数据，确认瓶颈后再决定是否改写 HTTP 轮询结构（`reactor/pending.rs`）、Actor 退出清理（`scheduler/requests/mod.rs`）或对 `io.store`（`store.rs`）按目录锁分片。
+4. **TODO：基于实测瓶颈决定运行时数据结构改造**。`io.store` 已完成 64 键锁分片（`host/store.rs`）。先在目标硬件上采集 P1.2/P1.3/P1.9 与 `scripts/measure_p2_kernel.py` 剖析数据，确认瓶颈后再决定是否继续改写 HTTP 轮询结构（`cli/serve/reactor/pending.rs`）或 Actor 退出清理（`scheduler/requests.rs`）。
 5. **TODO：长窗口对照与独占硬件验收**。在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)。有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)（1–16 worker，预热 30 秒、采样 60 秒、交替 5 对），不与共享环境数据混用。
 
 ## 主要风险与应对
@@ -77,7 +77,6 @@ Rust 测试已覆盖优化前后的 GC 根、三级配额记账，以及任务�
 
 - **TODO：文本与编解码。** 多个解析器重复相同操作时，再确定 `split_once` 的返回类型与分隔符缺失行为，以及 `lines` 对 CRLF 和末尾换行的处理。Base64URL 等有实际调用方、填充与规范解码规则明确后再加入，保留标准 Base64 的严格校验。
 - **TODO：数值与通用包。** 扩展数学函数前先明确舍入中点、非有限输入和负数开方的处理。多个应用有相同需求时，优先在 Wings 包中验证单位换算、`Result` 辅助函数、`Set`、`Queue`、日期与重试逻辑。具体协议规则留在包内。
-
 - **TODO：客户端生成与回环契约对照（P2，暂缓）**。`wings api --format json` 已支持导出应用契约并通过真实 HTTP 对照回归（`api_contract_live.rs`）。在独立包中生成 TypeScript 声明、类型化客户端与 OpenAPI 并在无 Socket 回环与真实 HTTP 间对照，待有真实客户端消费契约时再启动。源码库已有 `kind: lib` 包与 `wings init --lib`，不必新增原生 `--library` ABI。
 - **TODO：增量 `check` 语义缓存（P2，暂缓）**。`scripts/measure_toolchain_p1_9.py` 已支持在 10/100/500 模块规模下测量冷启动、叶子逻辑修改与公开签名修改的编译及 LSP 延迟。按依赖失效的语义缓存（与原生产物缓存分开）待大型多包实测确认语义分析是主要开销后再设计。
 - **TODO：共用存储与协议工具提取（暂缓）**。`examples/standard/coordination.wings` 与 `examples/test-coordination.wings` 已用真实 Actor 验证 `race`、`any` 与 `all_settled`，不引入运行时 Promise 模型。从 Agent 与流式示例提取共用的存储、异步测试、SSE 与 WebSocket 工具待出现第二个调用方时再进行。
