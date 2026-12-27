@@ -117,6 +117,10 @@ unsafe fn export_list_value(
             values.push(value);
             current = tail;
         }
+        #[cfg(feature = "transfer-probe")]
+        if !values.is_empty() {
+            crate::allocator::record_payload_copy(values.len() * std::mem::size_of::<i64>());
+        }
         return Ok(TypedValue::IntList(values));
     }
     let mut items = Vec::new();
@@ -426,6 +430,10 @@ pub(super) unsafe fn import_typed_value(
 }
 
 unsafe fn import_scalar_list(context: &mut ScalarContext, vals: &[i64]) -> Result<i64, u32> {
+    #[cfg(feature = "transfer-probe")]
+    if !vals.is_empty() {
+        crate::allocator::record_payload_copy(vals.len() * std::mem::size_of::<i64>());
+    }
     let empty_layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
         .heap
         .layout_for_index(0);

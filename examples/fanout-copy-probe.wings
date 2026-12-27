@@ -1,0 +1,92 @@
+struct IntBatch {
+  tag: int,
+  items: [int]
+}
+
+actor FanoutCopyProbe {
+  state targets: map<int, pid<FanoutCopyProbe>> = #{}
+  state received = 0
+  state top_list: [int] = []
+  state nested_list: [[int]] = []
+  state batch: IntBatch = IntBatch { tag: 0, items: [] }
+
+  fn build_ints(n: int) -> [int] {
+    var out: [int] = []
+    var i = n - 1
+    while i >= 0 {
+      out = [i, ..out]
+      i -= 1
+    }
+    out
+  }
+
+  on setup(width: int, kind: int, groups: int, item_len: int) -> int {
+    targets = #{}
+    received = 0
+    var i = 0
+    while i < width {
+      let target = spawn FanoutCopyProbe()
+      targets = targets.set(i, target)
+      i += 1
+    }
+    if kind == 1 {
+      top_list = build_ints(item_len)
+    } else if kind == 2 {
+      var outer: [[int]] = []
+      var g = 0
+      while g < groups {
+        outer = [build_ints(item_len), ..outer]
+        g += 1
+      }
+      nested_list = outer
+    } else if kind == 3 {
+      batch = IntBatch { tag: 7, items: build_ints(item_len) }
+    }
+    targets.len()
+  }
+
+  on burst(kind: int) -> int {
+    for (_, target) in targets {
+      if kind == 0 {
+        target.tell(take_scalar(self, 1))
+      } else if kind == 1 {
+        target.tell(take_top(self, top_list))
+      } else if kind == 2 {
+        target.tell(take_nested(self, nested_list))
+      } else {
+        target.tell(take_batch(self, batch))
+      }
+    }
+    targets.len()
+  }
+
+  pub on take_scalar(owner: pid<FanoutCopyProbe>, count: int) {
+    owner.tell(ack(count))
+  }
+
+  pub on take_top(owner: pid<FanoutCopyProbe>, data: [int]) {
+    var count = 0
+    for _ in data { count += 1 }
+    owner.tell(ack(count))
+  }
+
+  pub on take_nested(owner: pid<FanoutCopyProbe>, data: [[int]]) {
+    var count = 0
+    for inner in data {
+      for _ in inner { count += 1 }
+    }
+    owner.tell(ack(count))
+  }
+
+  pub on take_batch(owner: pid<FanoutCopyProbe>, data: IntBatch) {
+    var count = 0
+    for _ in data.items { count += 1 }
+    owner.tell(ack(count))
+  }
+
+  pub on ack(count: int) {
+    received += count
+  }
+
+  on total -> int { received }
+}
