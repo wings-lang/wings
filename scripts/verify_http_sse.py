@@ -10,6 +10,7 @@ Verifies:
    and a slow-reader client reported separately.
 """
 
+from http.client import HTTPConnection
 import argparse
 import json
 import os
@@ -101,6 +102,27 @@ def sample_rss_kib(pid):
         return int(out) if out else None
     except Exception:
         return None
+
+
+def pick_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def fetch_admin_metrics(admin_port):
+    if admin_port is None:
+        return None
+    conn = HTTPConnection("127.0.0.1", admin_port, timeout=5.0)
+    try:
+        conn.request("GET", "/metrics")
+        resp = conn.getresponse()
+        body = resp.read()
+        if resp.status != 200:
+            raise RuntimeError(f"GET /metrics returned {resp.status}: {body!r}")
+        return json.loads(body)
+    finally:
+        conn.close()
 
 
 def wait_stats(proc, shards, expected, timeout=10):
@@ -362,8 +384,10 @@ def measure_sharded_broadcast(
     close_batch,
     slow_drain_pressure_bytes=0,
     source_port_base=None,
+    admin_port=None,
 ):
     shards = len(ports)
+    metrics_before = fetch_admin_metrics(admin_port)
     rss_before_kib = sample_rss_kib(proc.pid)
     connect_start = time.monotonic()
 
@@ -416,9 +440,11 @@ def measure_sharded_broadcast(
     for s in normal_socks:
         sel.register(s, selectors.EVENT_READ)
 
+    metrics_steady = fetch_admin_metrics(admin_port)
     rss_steady_kib = sample_rss_kib(proc.pid)
     base_seq = stats[8]
     cpu_before = thread_times(proc.pid)
+    broadcast_start = time.monotonic()
     incorrect = 0
     polled_reads = 0
     client_read_cpu_ns = 0
@@ -490,6 +516,7 @@ def measure_sharded_broadcast(
                 f'{len(remaining)} clients missing event {seq} after 10 seconds; stats={rpc(proc, "stats", [])}'
             )
 
+    broadcast_seconds = time.monotonic() - broadcast_start
     sel.close()
     cpu_ms = cpu_delta_ms(cpu_before, thread_times(proc.pid))
 
@@ -560,10 +587,43 @@ def measure_sharded_broadcast(
     # Wait for disconnect accounting to settle.
     final_shard = wait_stats(proc, shards, 0)
 
+    metrics_after = fetch_admin_metrics(admin_port)
     rss_after_kib = sample_rss_kib(proc.pid)
     rss_delta_per_conn = None
     if rss_before_kib is not None and rss_steady_kib is not None and expected_total_subs > 0:
         rss_delta_per_conn = round(((rss_steady_kib - rss_before_kib) * 1024) / expected_total_subs, 1)
+    rss_residual_kib = (
+        rss_after_kib - rss_before_kib
+        if rss_before_kib is not None and rss_after_kib is not None
+        else None
+    )
+
+    def _heap_summary(key):
+        if not (metrics_before and metrics_steady and metrics_after):
+            return None, None, None, None, None
+        b = metrics_before.get(key)
+        s = metrics_steady.get(key)
+        a = metrics_after.get(key)
+        if b is None or s is None or a is None:
+            return b, s, a, None, None
+        delta = round((s - b) / expected_total_subs, 1) if expected_total_subs > 0 else None
+        return b, s, a, delta, a - b
+
+    (
+        heap_usable_before,
+        heap_usable_steady,
+        heap_usable_after,
+        heap_usable_delta_per_conn,
+        heap_usable_residual,
+    ) = _heap_summary("allocator_usable_bytes")
+    (
+        heap_requested_before,
+        heap_requested_steady,
+        heap_requested_after,
+        heap_requested_delta_per_conn,
+        heap_requested_residual,
+    ) = _heap_summary("allocator_requested_bytes")
+    total_deliveries = total_conns * messages
 
     return {
         "shards": shards,
@@ -571,6 +631,9 @@ def measure_sharded_broadcast(
         "slow_connections": slow_clients,
         "messages": messages,
         'connect_seconds': round(connect_seconds, 3),
+        'broadcast_seconds': round(broadcast_seconds, 4),
+        'broadcast_deliveries': total_deliveries,
+        'broadcast_throughput_dps': round(total_deliveries / max(broadcast_seconds, 1e-6), 1),
         'disconnect_seconds': round(time.monotonic() - close_start, 3),
         'close_batch': close_batch,
         'connect_resets': connect_resets,
@@ -603,10 +666,23 @@ def measure_sharded_broadcast(
         'pending_bytes_after': final_shard[6],
         "after_disconnect_subs": final_shard[1] if final_shard else None,
         "total_disconnects": final_shard[3] - stats[3],
+        "host_io_inflight_steady": metrics_steady.get("host_io_inflight") if metrics_steady else None,
+        "host_io_inflight_after": metrics_after.get("host_io_inflight") if metrics_after else None,
+        "heap_usable_before_bytes": heap_usable_before,
+        "heap_usable_steady_bytes": heap_usable_steady,
+        "heap_usable_after_bytes": heap_usable_after,
+        "heap_usable_delta_bytes_per_conn": heap_usable_delta_per_conn,
+        "heap_usable_residual_bytes": heap_usable_residual,
+        "heap_requested_before_bytes": heap_requested_before,
+        "heap_requested_steady_bytes": heap_requested_steady,
+        "heap_requested_after_bytes": heap_requested_after,
+        "heap_requested_delta_bytes_per_conn": heap_requested_delta_per_conn,
+        "heap_requested_residual_bytes": heap_requested_residual,
         "rss_before_kib": rss_before_kib,
         "rss_steady_kib": rss_steady_kib,
         "rss_after_kib": rss_after_kib,
         "rss_delta_bytes_per_conn": rss_delta_per_conn,
+        "rss_residual_kib": rss_residual_kib,
     }
 
 
@@ -653,17 +729,21 @@ def main():
             check=True,
             capture_output=True,
         )
+        heap_records = max(256, min(1024, (args.conns_per_shard + (args.slow_clients + args.shards - 1) // args.shards) * 2 + 64))
+        admin_port = pick_free_port()
         proc = subprocess.Popen(
             [
                 str(runtime_bin),
                 "serve",
                 "--trusted", str(artifact),
                 "--actors", str(max(256, args.shards + 32)),
+                "--heap-records", str(heap_records),
                 "--messages", "4096",
                 "--requests", "4096",
                 "--inbound-max-sockets", str(args.inbound_max_sockets),
                 "--io-workers", str(args.io_workers),
                 "--host-io", "io.tcp.listen",
+                "--admin-http", f"127.0.0.1:{admin_port}",
                 "--rpc", "start_shards,start_shards_with_timeout,shard_port,broadcast,sync_shards,stats,stop_server",
             ],
             stdin=subprocess.PIPE,
@@ -749,6 +829,7 @@ def main():
                     args.close_batch,
                     slow_drain_pressure_bytes=args.payload_bytes,
                     source_port_base=base,
+                    admin_port=admin_port,
                 )
                 assert sharded["missing"] == 0, sharded
                 assert sharded["duplicates"] == 0, sharded
