@@ -12,7 +12,7 @@ Choose how much interaction each page needs. Start with Wings functions that ren
 | --- | --- | --- |
 | Render HTML in an external framework | Call allowed actor handlers over [`--http` JSON-RPC](docs/applications/serve.md) | The external application owns pages and browser sessions |
 | Serve HTML from Wings | Explicitly grant [`--host-io io.tcp.listen`](docs/applications/hostcall.md) and use `wings-web` (`@web/http`, `@web/html`, `@web/session`) for bounded HTTP parsing, forms/cookies, HTML escaping and page rendering | A reverse proxy handles TLS and static asset caching |
-| Push updates | `@web/sse` coalesces snapshots, `@web/ws` handles handshakes and frames, and `@live` batches versioned changes to components, keyed rows, text and attributes | TODO: evaluate compiler inference for template dependencies; components declare them explicitly today |
+| Push updates | `@web/sse` coalesces snapshots, `@web/ws` handles handshakes, fragmented frames and keepalive pings, and `@live` batches versioned changes (components, keyed rows, streams, text, form-synced attributes, ACK/loading, URL/navigation commands, hooks and `w-ignore`) | TODO: evaluate compiler inference for template dependencies; components declare them explicitly today (with optional runtime `verify_dependencies`) |
 
 Applications with a React frontend can keep rendering separately (A). Native SSR does not require embedding a JavaScript engine in Wings Runtime or starting a React rendering subprocess (D). The existing `wings-http` package makes outbound requests. Granting `io.tcp` does not enable listening.
 
@@ -49,9 +49,9 @@ The initial `GET` still follows B. When the browser connects over WebSocket, val
 | View actor | Filters, pagination and render version for one page | Unsubscribe and stop; rebuild from a domain snapshot on reconnect |
 | Connection owner actor | Connection handles, protocol parsing and bounded write queues | Release the connection and notify the view; one actor can manage a shard of connections |
 
-Opening `/rooms/1?mode=live` connects to `/rooms/1/live`. The client translates `w-click`, `w-submit` and `w-change` to `{event, params}`. The view actor checks the event allowlist and the room actor handles domain mutations. Connection handles stay with their owner. Each view delivers patches through a bounded `Outbox`. A full queue closes the connection rather than skipping versions.
+Opening `/rooms/1?mode=live` connects to `/rooms/1/live`. The client translates `w-click`, `w-submit`, `w-change`, `w-input`, `w-keydown` (`w-key`), `w-focus` and `w-blur` (with `w-debounce`/`w-throttle` and `w-disable-with` loading states) to `{event, params, ref}`. The view actor checks the event allowlist, passes `event.ack_ref` to acknowledge completion, and delegates domain mutations to the room actor. Connection handles stay with their owner, which handles fragmented frames, heartbeats and bounded `Outbox` delivery. A full queue or oversized snapshot closes the connection rather than skipping versions.
 
-Render the complete layout on mount, layout changes or resynchronization. `region` skips builders whose declared inputs have not changed. `render` compares text, attributes, components and rows with stable IDs. An abbreviated batch:
+Render the complete layout on mount, layout changes or resynchronization. `region` skips builders whose declared inputs have not changed (and can fail fast when `verify_dependencies` is enabled). `region_with_fallback` and single-source `section` / `render_sections` avoid full-root resets on local structural changes. `render_with` compares text, form-synced attributes, components and rows with stable IDs, and supports uncached `stream_*` operations alongside `push_patch`, `replace_patch`, `redirect` and `push_event` commands. An abbreviated batch:
 
 ```json
 {"version":12,"ops":[{"op":"text","target":"member-count","value":"Members (2/4)"},{"op":"attr","target":"room-members","name":"data-total","value":"2"}]}
