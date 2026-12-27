@@ -110,7 +110,8 @@ fn admit(
 impl ReactorConn {
     pub(in crate::cli::serve) fn append_input(&mut self, bytes: &[u8], limit: usize) -> bool {
         if self.read_pos != 0 && self.read_buf.len() + bytes.len() > self.read_buf.capacity() {
-            self.read_buf.copy_within(self.read_pos.., 0);
+            let pos = self.read_pos as usize;
+            self.read_buf.copy_within(pos.., 0);
             self.read_buf.truncate(self.unconsumed_len());
             self.read_pos = 0;
         }
@@ -135,7 +136,7 @@ impl ReactorConn {
             head.len().saturating_add(body.len()),
             MAX_REACTOR_WRITE_BUF_BYTES,
         ) {
-            self.close_after_write = true;
+            self.set_close_after_write(true);
             return;
         }
         self.write_buf.extend_from_slice(head);
@@ -153,12 +154,12 @@ impl ReactorConn {
         let mut header = [0u8; HEADER_BYTES];
         let mut remaining = &mut header[..];
         if http::write_http_head(&mut remaining, status, text, body.len(), close).is_err() {
-            self.close_after_write = true;
+            self.set_close_after_write(true);
             return;
         }
         let used = HEADER_BYTES - remaining.len();
         let total = used + body.len();
-        if !self.has_write_pending() && total <= 512 {
+        if !self.has_write_pending() && !self.has_unconsumed_read() && total <= 512 {
             let mut stack = [0u8; 512];
             stack[..used].copy_from_slice(&header[..used]);
             stack[used..total].copy_from_slice(body);
@@ -166,7 +167,7 @@ impl ReactorConn {
             while written < total {
                 match self.stream.write(&stack[written..total]) {
                     Ok(0) => {
-                        self.close_after_write = true;
+                        self.set_close_after_write(true);
                         return;
                     }
                     Ok(n) => {
@@ -175,7 +176,7 @@ impl ReactorConn {
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                     Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => {
-                        self.close_after_write = true;
+                        self.set_close_after_write(true);
                         return;
                     }
                 }
@@ -185,13 +186,17 @@ impl ReactorConn {
             }
             if written < total {
                 self.queue_bytes(&[], &stack[written..total]);
-                self.write_progress_at = Some(self.last_activity);
+                self.set_write_progress_at(Some(self.last_activity));
             }
-            self.close_after_write |= close;
+            if close {
+                self.set_close_after_write(true);
+            }
             return;
         }
         self.queue_bytes(&header[..used], body);
-        self.close_after_write |= close;
+        if close {
+            self.set_close_after_write(true);
+        }
     }
 }
 

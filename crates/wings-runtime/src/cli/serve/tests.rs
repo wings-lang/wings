@@ -567,18 +567,18 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
     let idle = Duration::from_secs(300);
     assert!(!conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
     assert!(conn.check_timeout(t0 + idle, idle).is_zero());
-    conn.frame_started_at = Some(t0);
+    conn.set_frame_started_at(Some(t0));
     assert_eq!(
         conn.check_timeout(t0 + Duration::from_secs(29), idle),
         Duration::from_secs(1)
     );
     assert!(conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
-    conn.frame_started_at = None;
+    conn.set_frame_started_at(None);
 
     // Fresh output has a full timeout budget; expiry hits exactly at the
     // socket I/O timeout measured from first queueing or last progress.
     conn.queue_bytes(&[], b"abc");
-    conn.write_progress_at = Some(t0);
+    conn.set_write_progress_at(Some(t0));
     assert_eq!(conn.check_timeout(t0, idle), SOCKET_IO_TIMEOUT);
     assert_eq!(
         conn.check_timeout(t0 + SOCKET_IO_TIMEOUT - Duration::from_millis(1), idle),
@@ -587,9 +587,9 @@ fn reactor_conn_write_stall_and_buffer_cap_mechanics() {
     assert!(conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
 
     // A healthy flush drains the buffer and clears the stall clock.
-    conn.write_progress_at = Some(t0);
+    conn.set_write_progress_at(Some(t0));
     assert!(conn.flush_write());
-    assert!(conn.write_progress_at.is_none());
+    assert!(!conn.has_write_progress());
     assert!(!conn.check_timeout(t0 + SOCKET_IO_TIMEOUT, idle).is_zero());
     let mut buf = [0u8; 8];
     let n = client.read(&mut buf).unwrap();

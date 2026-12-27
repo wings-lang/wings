@@ -64,6 +64,10 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertEqual(root_tasks[0]["commands"][2][1:3], ["build", "examples/loops.wings"])
         self.assertEqual(root_tasks[0]["commands"][3][1:3], ["scripts/verify_scalar_aot.py", "--check-loop-roots"])
         self.assertEqual(root_tasks[0]["commands"][4][1:3], ["scripts/verify_scalar_aot.py", "--check-nested-loop-roots"])
+        self.assertEqual(
+            root_tasks[0]["clean_paths"],
+            ["target/incremental-validation/targeted-request-roots", "target/incremental-validation/targeted-loops"],
+        )
         self.assertTrue(any("aot-roots" in reason and "root_plan.rs" in reason for reason in root_plan["reasons"]))
 
         # LLVM / managed ABI changes trigger aot-control with counter build prerequisite.
@@ -75,6 +79,7 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertIn("examples/counter.wings", ctrl_tasks[0]["inputs"])
         self.assertEqual(ctrl_tasks[0]["commands"][0][1:3], ["build", "examples/counter.wings"])
         self.assertEqual(ctrl_tasks[0]["commands"][1][1:3], ["scripts/verify_scalar_aot.py", "--check-control"])
+        self.assertEqual(ctrl_tasks[0]["clean_paths"], ["target/incremental-validation/targeted-counter"])
         self.assertTrue(any("aot-control" in reason and "wings-abi" in reason for reason in ctrl_plan["reasons"]))
 
         # Combined changes merge both targeted tasks without duplication and record scheduler coverage reason.
@@ -352,6 +357,21 @@ class IncrementalExecution(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 incremental.run_command(["command"], self.root, None, timeout=5)
             stop.assert_called_once_with(child)
+
+    def test_execute_task_cleans_stale_artifact_directories_before_running_commands(self):
+        stale = self.root / "target/incremental-validation/targeted-request-roots"
+        (stale / "nested").mkdir(parents=True)
+        (stale / "nested/old.txt").write_text("stale")
+        output = self.root / "out"
+        output.mkdir()
+        task = {
+            "name": "aot-roots",
+            "kind": "command",
+            "clean_paths": ["target/incremental-validation/targeted-request-roots"],
+            "commands": [[sys.executable, "-c", "from pathlib import Path; assert not Path('target/incremental-validation/targeted-request-roots').exists()"]],
+        }
+        incremental.execute_task(self.root, task, [], output)
+        self.assertFalse(stale.exists())
 
 
 if __name__ == "__main__":

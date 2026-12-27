@@ -107,7 +107,7 @@ pub(super) struct ActiveMailbox {
 }
 
 pub(super) struct SharedMailboxInner {
-    active: AtomicPtr<ActiveMailbox>,
+    active: crate::compact_ptr::AtomicOnceBox<ActiveMailbox>,
     /// Actor-level byte charge refunded on `Actor::drop`.
     pub(super) actor_charge_bytes: u32,
     pub(super) slot: u32,
@@ -127,8 +127,8 @@ pub(super) struct SharedMailboxInner {
     // this mailbox is queued; guarded by that queue's spin lock.
     pub(in crate::scheduler) next_ready: AtomicPtr<SharedMailboxInner>,
     pub(super) module: ScalarModule,
-    pub(super) exec_locked: AtomicBool,
-    pub(super) live_execution_locked: AtomicBool,
+    pub(super) exec_locked: locks::WordLock,
+    pub(super) live_execution_locked: locks::WordLock,
     /// Envelopes the owner may stage in its private stash per ring pop.
     pub(super) prefetch_limit: u8,
     pub(super) heap_records: Option<std::num::NonZeroU16>,
@@ -147,31 +147,18 @@ impl SharedMailboxInner {
 
     #[inline]
     pub(super) fn active_queue(&self) -> Option<&ActiveMailbox> {
-        let ptr = self.active.load(Ordering::Acquire);
-        (!ptr.is_null()).then(|| unsafe { &*ptr })
+        self.active.get()
     }
 
     fn activate(&self) -> Option<&ActiveMailbox> {
-        if let Some(active) = self.active_queue() {
-            return Some(active);
+        let (active, installed) = self
+            .active
+            .get_or_try_init(|| crate::heap::try_box(ActiveMailbox::default()))
+            .ok()?;
+        if installed {
+            self.shared.slot_pool.mark_activated(self.slot as usize);
         }
-        let active = crate::heap::try_box(ActiveMailbox::default()).ok()?;
-        let raw = Box::into_raw(active);
-        match self.active.compare_exchange(
-            std::ptr::null_mut(),
-            raw,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                self.shared.slot_pool.mark_activated(self.slot as usize);
-                Some(unsafe { &*raw })
-            }
-            Err(existing) => {
-                unsafe { drop(Box::from_raw(raw)) };
-                Some(unsafe { &*existing })
-            }
-        }
+        Some(active)
     }
 
     #[inline]
@@ -237,12 +224,10 @@ impl Drop for SharedMailboxInner {
             .get_mut()
             .drop_image_heap(&self.account, &self.module);
         drop(dropped_heap);
-        let raw = *self.active.get_mut();
-        if raw.is_null() {
-            return;
-        }
         let (head, tail, mut cur, spare) = {
-            let queue = unsafe { &mut *raw };
+            let Some(queue) = self.active.get_mut() else {
+                return;
+            };
             if let Some(mut stash) = queue.stash.get_mut().take() {
                 while let Some(message) = stash.messages.pop_front() {
                     message.discard(&self.account, &self.shared.replies);
@@ -283,8 +268,6 @@ impl Drop for SharedMailboxInner {
             self.free_chunk(spare);
         }
         debug_assert_eq!(self.queue().chunk_tokens.load(Ordering::Relaxed), 0);
-        *self.active.get_mut() = std::ptr::null_mut();
-        unsafe { drop(Box::from_raw(raw)) };
     }
 }
 
@@ -325,7 +308,7 @@ impl SharedMailbox {
         }
         Self {
             inner: Arc::new(SharedMailboxInner {
-                active: AtomicPtr::new(std::ptr::null_mut()),
+                active: crate::compact_ptr::AtomicOnceBox::empty(),
                 actor_charge_bytes,
                 slot: pid.slot,
                 generation: pid.generation,
@@ -338,8 +321,8 @@ impl SharedMailbox {
                 ready_at_us: AtomicU32::new(0),
                 next_ready: AtomicPtr::new(std::ptr::null_mut()),
                 module,
-                exec_locked: AtomicBool::new(false),
-                live_execution_locked: AtomicBool::new(false),
+                exec_locked: locks::WordLock::new(),
+                live_execution_locked: locks::WordLock::new(),
                 prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
                 heap_records,
                 exec: UnsafeCell::new(exec),
@@ -349,12 +332,12 @@ impl SharedMailbox {
 
     #[inline]
     pub(super) fn exec_lock(&self) -> ActorExecGuard<'_> {
-        locks::spin_lock(&self.inner.exec_locked, None);
+        self.inner.exec_locked.lock();
         ActorExecGuard { inner: &self.inner }
     }
 
     pub(super) fn set_live_execution(&self, snapshot: Option<ExecutionSnapshot>) {
-        locks::spin_lock(&self.inner.live_execution_locked, None);
+        self.inner.live_execution_locked.lock();
         unsafe {
             let slot = &mut *self.inner.queue().live_execution.get();
             match (slot, snapshot) {
@@ -363,18 +346,14 @@ impl SharedMailbox {
                 (slot, None) => *slot = None,
             }
         }
-        self.inner
-            .live_execution_locked
-            .store(false, Ordering::Release);
+        self.inner.live_execution_locked.unlock();
     }
 
     pub(super) fn live_execution(&self) -> Option<ExecutionSnapshot> {
         let queue = self.inner.active_queue()?;
-        locks::spin_lock(&self.inner.live_execution_locked, None);
+        self.inner.live_execution_locked.lock();
         let snapshot = unsafe { (*queue.live_execution.get()).as_deref().copied() };
-        self.inner
-            .live_execution_locked
-            .store(false, Ordering::Release);
+        self.inner.live_execution_locked.unlock();
         snapshot
     }
 

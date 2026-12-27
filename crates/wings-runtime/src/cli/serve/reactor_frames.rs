@@ -1,4 +1,6 @@
-use super::reactor::{PendingResponse, REACTOR_READ_CHUNK, ReactorBuffers, ReactorConn};
+use super::reactor::{
+    PendingResponse, REACTOR_READ_CHUNK, REACTOR_WRITE_COALESCE_BYTES, ReactorBuffers, ReactorConn,
+};
 use super::rpc::{RpcMethod, RpcSubmission, RpcTarget, finish_rpc_outcome, submit_rpc};
 use super::*;
 
@@ -47,7 +49,7 @@ pub(super) fn dispatch_tcp_frame(
     bufs: &mut ReactorBuffers,
     local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
-    let unconsumed = &conn.read_buf[conn.read_pos..];
+    let unconsumed = &conn.read_buf[conn.read_offset()..];
     let Some(newline_rel) = unconsumed.iter().position(|&b| b == b'\n') else {
         if unconsumed.len() > MAX_LINE_BYTES {
             conn.queue_rpc_error(
@@ -136,7 +138,7 @@ pub(super) fn dispatch_http_frame(
     bufs: &mut ReactorBuffers,
     mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
-    let unconsumed = &conn.read_buf[conn.read_pos..];
+    let unconsumed = &conn.read_buf[conn.read_offset()..];
     let address = *conn
         .local_addr
         .get_or_init(|| conn.stream.local_addr().ok());
@@ -349,7 +351,10 @@ pub(super) fn drain_buffered_frames(
     bufs: &mut ReactorBuffers,
     mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
-    while conn.pending.is_none() && !conn.close_after_write && !conn.has_write_pending() {
+    while conn.pending.is_none()
+        && !conn.close_after_write()
+        && conn.pending_write_len() < REACTOR_WRITE_COALESCE_BYTES
+    {
         let before = conn.unconsumed_len();
         if before == 0 {
             break;
@@ -363,10 +368,10 @@ pub(super) fn drain_buffered_frames(
             bufs,
             local.as_deref_mut(),
         );
-        if !ok || (conn.close_after_write && !conn.has_write_pending()) {
+        if !ok || (conn.close_after_write() && !conn.has_write_pending()) {
             return false;
         }
-        if conn.has_write_pending() && !conn.flush_write() {
+        if conn.pending_write_len() >= REACTOR_WRITE_COALESCE_BYTES && !conn.flush_write() {
             return false;
         }
         if conn.unconsumed_len() == before {
@@ -401,15 +406,11 @@ pub(super) fn handle_readable(
         let available = read_tmp.len().min(max_read_buffer - conn.unconsumed_len());
         match conn.stream.read(&mut read_tmp[..available]) {
             Ok(0) => {
-                conn.eof_seen = true;
+                conn.set_eof_seen(true);
                 break;
             }
             Ok(n) => {
-                let now = Instant::now();
-                conn.last_activity = now;
-                if conn.frame_started_at.is_none() {
-                    conn.frame_started_at = Some(now);
-                }
+                conn.last_activity = Instant::now();
                 if !conn.append_input(&read_tmp[..n], max_read_buffer) {
                     return false;
                 }
@@ -427,8 +428,8 @@ pub(super) fn handle_readable(
     ) {
         return false;
     }
-    if conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {
-        return false;
+    if conn.has_unconsumed_read() && !conn.has_frame_started() {
+        conn.set_frame_started_at(Some(conn.last_activity));
     }
-    true
+    !(conn.eof_seen() && conn.pending.is_none() && !conn.has_write_pending())
 }

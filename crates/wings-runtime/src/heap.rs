@@ -19,6 +19,7 @@ mod map_remove;
 mod map_storage;
 mod map_traverse;
 mod nursery;
+mod oom_reserve;
 mod ops;
 mod roots;
 mod storage;
@@ -379,6 +380,7 @@ pub(crate) struct Collection {
     retained: usize,
     mark_bits: [u64; MARK_BITMAP_WORDS],
     inline_worklist: [u16; INLINE_WORKLIST_CAP],
+    emergency_worklist: Option<oom_reserve::EmergencyWorklistGuard>,
     map_trace: Option<(u32, usize)>,
 }
 

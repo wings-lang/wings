@@ -47,6 +47,8 @@ wings-runtime inspect 127.0.0.1:9090 --token "$WINGS_ADMIN_TOKEN"
 
 Actor 故障写入最多保留 64 条 `FaultReport` 的环形缓冲区（`recent_faults()` / `drain_faults()`）。从源码编译时，每条报告包含 `source_line`（模块清单中记录的失败 handler 声明行号，从 1 开始）与 `call_stack`（故障时活跃的受管调用帧，从最内层到最外层，各含函数名与声明行号）。运行时以环形缓冲区保留最近 32 帧，因此深层递归保留最内层帧；被内联的叶函数调用归属到外层帧。按请求 ID 查询 Rooms 或 Agent 的单次调用，请使用[网关访问日志](gateway.md)。可重定位目标文件还包含 DWARF 行表，按指令记录源文件与从 1 开始的行号，供外部调试器与性能分析工具使用。
 
+启动 `wings-runtime` 前设置 `WINGS_PROFILE=1`（或在嵌入时调用 `set_profiler_enabled(true)`），可为 `WorkerClaim`、`ActorGc`、`SafepointPreempt` 与 `ReactorPoll` 输出内核级时间线区间标记（macOS 走 `kdebug_signpost`，Linux 走 `ftrace` `trace_marker`）。默认关闭时仅执行一次 relaxed 原子读取。
+
 ## Prometheus
 
 运行时只提供 JSON 快照。如需文本格式，在 [wings-metrics 导出工具](https://github.com/wings-lang/wings-metrics/tree/5fe54d72989bf16379d68cd7b381c7608c474666#prometheus-exporter)所在仓库的根目录用 Python 3.9 或更高版本运行：

@@ -1,6 +1,6 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::MutexGuard;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{Shared, State};
@@ -198,45 +198,246 @@ impl Backoff {
     }
 }
 
-#[inline]
-pub(super) fn spin_lock(lock: &AtomicBool, observation: Option<&ContentionCounters>) {
-    if !lock.swap(true, Ordering::Acquire) {
-        return;
-    }
-    spin_lock_slow(lock, observation);
+/// Compact 32-bit mutex with a single-CAS uncontended fast path and
+/// OS-native blocking slow path (`__ulock_wait(UL_UNFAIR_LOCK)` on macOS,
+/// `SYS_futex` on Linux, `yield_now()` fallback elsewhere / under Miri).
+pub(crate) struct WordLock {
+    state: AtomicU32,
 }
 
-#[cold]
-#[inline(never)]
-fn spin_lock_slow(lock: &AtomicBool, observation: Option<&ContentionCounters>) {
-    let Some(observation) = observation else {
-        let mut backoff = Backoff::new();
-        loop {
-            while lock.load(Ordering::Relaxed) {
-                backoff.snooze();
-            }
-            if !lock.swap(true, Ordering::Acquire) {
-                return;
-            }
-        }
-    };
+impl WordLock {
+    const UNLOCKED: u32 = 0;
+    const LOCKED: u32 = 1;
+    const WAITERS: u32 = 2;
 
-    let mut backoff = Backoff::new();
-    let mut failures = 1u64;
-    let mut yields = 0u64;
-    let contended_at = Instant::now();
-    loop {
-        while lock.load(Ordering::Relaxed) {
-            if backoff.snooze() {
-                yields = yields.saturating_add(1);
-            }
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: AtomicU32::new(Self::UNLOCKED),
         }
-        if !lock.swap(true, Ordering::Acquire) {
-            break;
-        }
-        failures = failures.saturating_add(1);
     }
-    observation.record(failures, yields, contended_at.elapsed());
+
+    #[inline]
+    fn lock_token() -> u32 {
+        platform_lock::current_lock_token()
+    }
+
+    #[inline]
+    pub(crate) fn try_lock(&self) -> bool {
+        self.state
+            .compare_exchange(
+                Self::UNLOCKED,
+                Self::lock_token(),
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    }
+
+    #[inline]
+    pub(crate) fn lock(&self) {
+        if !self.try_lock() {
+            self.lock_slow(None);
+        }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn lock_observed(&self, observation: Option<&ContentionCounters>) {
+        if !self.try_lock() {
+            self.lock_slow(observation);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn unlock(&self) {
+        let prev = self.state.swap(Self::UNLOCKED, Ordering::Release);
+        if (prev & Self::WAITERS) != 0 {
+            platform_lock::wake(&self.state);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lock_slow(&self, observation: Option<&ContentionCounters>) {
+        let mut token = Self::lock_token();
+        let mut backoff = Backoff::new();
+        let mut failures = 1u64;
+        let mut waits = 0u64;
+        let contended_at = observation.map(|_| Instant::now());
+
+        loop {
+            let state = self.state.load(Ordering::Relaxed);
+            if state == Self::UNLOCKED {
+                if self
+                    .state
+                    .compare_exchange_weak(
+                        Self::UNLOCKED,
+                        token,
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    if let (Some(obs), Some(started)) = (observation, contended_at) {
+                        obs.record(failures, waits, started.elapsed());
+                    }
+                    return;
+                }
+                failures = failures.saturating_add(1);
+                continue;
+            }
+
+            if backoff.step < Backoff::SPIN_LIMIT {
+                backoff.spin();
+                continue;
+            }
+
+            let waited_state = state | Self::WAITERS;
+            if (state & Self::WAITERS) == 0
+                && self
+                    .state
+                    .compare_exchange_weak(
+                        state,
+                        waited_state,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+            {
+                continue;
+            }
+
+            platform_lock::wait(&self.state, waited_state);
+            waits = waits.saturating_add(1);
+            // Preserve the waiters bit when acquiring after a wake so other
+            // sleeping waiters are still woken on unlock.
+            token |= Self::WAITERS;
+            backoff = Backoff::new();
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(miri)))]
+mod platform_lock {
+    use super::WordLock;
+    use std::cell::Cell;
+    use std::ffi::{c_int, c_void};
+    use std::sync::atomic::AtomicU32;
+
+    // XNU `UL_UNFAIR_LOCK`: encodes the holder's Mach port above bits 0..2
+    // so blocked waiters donate priority to the holder.
+    const UL_UNFAIR_LOCK: u32 = 2;
+
+    unsafe extern "C" {
+        fn __ulock_wait(operation: u32, addr: *mut c_void, value: u64, timeout: u32) -> c_int;
+        fn __ulock_wake(operation: u32, addr: *mut c_void, wake_value: u64) -> c_int;
+    }
+
+    thread_local! {
+        static MACH_LOCK_TOKEN: Cell<u32> = const { Cell::new(0) };
+    }
+
+    #[inline]
+    pub(super) fn current_lock_token() -> u32 {
+        MACH_LOCK_TOKEN.with(|cell| {
+            let cached = cell.get();
+            if cached != 0 {
+                cached
+            } else {
+                let port = unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) };
+                let token = (port & !WordLock::WAITERS) | WordLock::LOCKED;
+                cell.set(token);
+                token
+            }
+        })
+    }
+
+    #[inline]
+    pub(super) fn wait(word: &AtomicU32, expected: u32) {
+        unsafe {
+            let errno_ptr = libc::__error();
+            let saved = *errno_ptr;
+            let _ = __ulock_wait(
+                UL_UNFAIR_LOCK,
+                word.as_ptr().cast::<c_void>(),
+                u64::from(expected),
+                0,
+            );
+            *errno_ptr = saved;
+        }
+    }
+
+    #[inline]
+    pub(super) fn wake(word: &AtomicU32) {
+        unsafe {
+            let errno_ptr = libc::__error();
+            let saved = *errno_ptr;
+            let _ = __ulock_wake(UL_UNFAIR_LOCK, word.as_ptr().cast::<c_void>(), 0);
+            *errno_ptr = saved;
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", not(miri)))]
+mod platform_lock {
+    use super::WordLock;
+    use std::sync::atomic::AtomicU32;
+
+    #[inline]
+    pub(super) fn current_lock_token() -> u32 {
+        WordLock::LOCKED
+    }
+
+    #[inline]
+    pub(super) fn wait(word: &AtomicU32, expected: u32) {
+        unsafe {
+            let errno_ptr = libc::__errno_location();
+            let saved = *errno_ptr;
+            let _ = libc::syscall(
+                libc::SYS_futex,
+                word.as_ptr(),
+                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                expected,
+                std::ptr::null::<libc::timespec>(),
+            );
+            *errno_ptr = saved;
+        }
+    }
+
+    #[inline]
+    pub(super) fn wake(word: &AtomicU32) {
+        unsafe {
+            let errno_ptr = libc::__errno_location();
+            let saved = *errno_ptr;
+            let _ = libc::syscall(
+                libc::SYS_futex,
+                word.as_ptr(),
+                libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                1i32,
+            );
+            *errno_ptr = saved;
+        }
+    }
+}
+
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), miri))]
+mod platform_lock {
+    use super::WordLock;
+    use std::sync::atomic::AtomicU32;
+
+    #[inline]
+    pub(super) fn current_lock_token() -> u32 {
+        WordLock::LOCKED
+    }
+
+    #[inline]
+    pub(super) fn wait(_word: &AtomicU32, _expected: u32) {
+        std::thread::yield_now();
+    }
+
+    #[inline]
+    pub(super) fn wake(_word: &AtomicU32) {}
 }
 
 impl Counters {
@@ -494,35 +695,69 @@ mod tests {
     }
 
     #[test]
-    fn uncontended_spin_lock_does_not_report_contention() {
-        let lock = AtomicBool::new(false);
+    fn uncontended_word_lock_does_not_report_contention() {
+        let lock = WordLock::new();
         let counters = ContentionCounters::default();
-        spin_lock(&lock, Some(&counters));
-        lock.store(false, Ordering::Release);
+        lock.lock_observed(Some(&counters));
+        lock.unlock();
         assert_eq!(counters.snapshot(), SchedulerContentionMetrics::default());
     }
 
     #[test]
-    fn spin_lock_records_a_waiter_after_the_lock_is_released() {
-        let lock = AtomicBool::new(true);
+    fn word_lock_records_a_waiter_after_the_lock_is_released() {
+        let lock = WordLock::new();
         let counters = ContentionCounters::default();
+        lock.lock();
         let (started, receiver) = std::sync::mpsc::sync_channel(0);
         std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 started.send(()).unwrap();
-                spin_lock(&lock, Some(&counters));
-                lock.store(false, Ordering::Release);
+                lock.lock_observed(Some(&counters));
+                lock.unlock();
             });
             receiver.recv_timeout(Duration::from_secs(1)).unwrap();
             std::thread::sleep(Duration::from_millis(5));
-            lock.store(false, Ordering::Release);
+            lock.unlock();
             worker.join().unwrap();
         });
         let statistics = counters.snapshot();
         assert_eq!(statistics.contended_acquisitions, 1);
         assert!(statistics.failed_attempts > 0);
+        assert!(statistics.yield_calls > 0);
         assert!(statistics.max_wait_ns <= statistics.wait_ns);
         assert!(!statistics.saturated);
+    }
+
+    #[test]
+    fn word_lock_preserves_mutual_exclusion_under_multi_thread_contention() {
+        use std::cell::UnsafeCell;
+        struct SharedCounter {
+            lock: WordLock,
+            value: UnsafeCell<u64>,
+        }
+        unsafe impl Sync for SharedCounter {}
+
+        let shared = SharedCounter {
+            lock: WordLock::new(),
+            value: UnsafeCell::new(0),
+        };
+        let threads = if cfg!(miri) { 2 } else { 6 };
+        let iters = if cfg!(miri) { 50 } else { 20_000 };
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let shared = &shared;
+                scope.spawn(move || {
+                    for _ in 0..iters {
+                        shared.lock.lock();
+                        unsafe {
+                            *shared.value.get() += 1;
+                        }
+                        shared.lock.unlock();
+                    }
+                });
+            }
+        });
+        assert_eq!(unsafe { *shared.value.get() }, (threads * iters) as u64);
     }
 
     #[test]

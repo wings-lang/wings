@@ -218,6 +218,7 @@ fn poll_entry_at(
     draining: bool,
     slab: &mut ConnSlab,
     tracker: &mut PendingTracker,
+    flush_queue: &mut FlushQueue,
     poller: &mut ReactorPoller,
     bufs: &mut ReactorBuffers,
 ) -> bool {
@@ -227,7 +228,7 @@ fn poll_entry_at(
         return true;
     };
     let Some(pending) = conn.pending.as_mut() else {
-        conn.in_pending_list = false;
+        conn.set_in_pending_list(false);
         tracker.remove_at(idx);
         return true;
     };
@@ -251,23 +252,22 @@ fn poll_entry_at(
         },
         Err(err) => conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out),
     }
-    conn.mute_read_while_pending = false;
-    let mut alive = conn.flush_write();
-    if alive
-        && !draining
-        && !conn.has_write_pending()
-        && !conn.close_after_write
+    conn.set_mute_read_while_pending(false);
+    let mut alive = true;
+    if !draining
+        && !conn.close_after_write()
+        && conn.pending_write_len() < REACTOR_WRITE_COALESCE_BYTES
         && conn.has_unconsumed_read()
     {
         alive = drain_buffered_frames(
             protocol, conn, adapter, entry, handle, max_steps, bufs, None,
         );
     }
-    if alive && conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {
+    if alive && conn.eof_seen() && conn.pending.is_none() && !conn.has_write_pending() {
         alive = false;
     }
     if !alive {
-        conn.in_pending_list = false;
+        conn.set_in_pending_list(false);
         tracker.remove_at(idx);
         slab.close_slot(slot, poller);
         true
@@ -275,15 +275,12 @@ fn poll_entry_at(
         let next_slot = next_pending.request.slot();
         let next_deadline = next_pending.request.deadline();
         tracker.update_slot(storage, idx, next_slot, next_deadline);
-        conn.sync_poller(token, poller);
+        flush_queue.enqueue(token, conn);
         false
     } else {
-        conn.in_pending_list = false;
+        conn.set_in_pending_list(false);
         tracker.remove_at(idx);
-        conn.sync_poller(token, poller);
-        if conn.evicted {
-            slab.park(slot);
-        }
+        flush_queue.enqueue(token, conn);
         true
     }
 }
@@ -300,6 +297,7 @@ pub(super) fn poll_pending_requests(
     has_reply_wake: bool,
     slab: &mut ConnSlab,
     tracker: &mut PendingTracker,
+    flush_queue: &mut FlushQueue,
     poller: &mut ReactorPoller,
     bufs: &mut ReactorBuffers,
 ) {
@@ -335,8 +333,20 @@ pub(super) fn poll_pending_requests(
             for &req_slot in &ready[..count] {
                 if let Some(idx) = tracker.pos_for_slot(req_slot) {
                     poll_entry_at(
-                        idx, now, protocol, adapter, entry, handle, storage, max_steps, draining,
-                        slab, tracker, poller, bufs,
+                        idx,
+                        now,
+                        protocol,
+                        adapter,
+                        entry,
+                        handle,
+                        storage,
+                        max_steps,
+                        draining,
+                        slab,
+                        tracker,
+                        flush_queue,
+                        poller,
+                        bufs,
                     );
                 }
             }
@@ -354,8 +364,20 @@ pub(super) fn poll_pending_requests(
     while i < tracker.entries.items.len() {
         scanned_items += 1;
         let removed = poll_entry_at(
-            i, now, protocol, adapter, entry, handle, storage, max_steps, draining, slab, tracker,
-            poller, bufs,
+            i,
+            now,
+            protocol,
+            adapter,
+            entry,
+            handle,
+            storage,
+            max_steps,
+            draining,
+            slab,
+            tracker,
+            flush_queue,
+            poller,
+            bufs,
         );
         if !removed {
             let dl = tracker.entries.items[i].deadline;

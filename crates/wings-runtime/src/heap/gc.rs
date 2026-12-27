@@ -27,6 +27,7 @@ impl RecordHeap {
             retained: 0,
             mark_bits: [0; MARK_BITMAP_WORDS],
             inline_worklist: [0; INLINE_WORKLIST_CAP],
+            emergency_worklist: None,
             map_trace: None,
         })
     }
@@ -75,11 +76,17 @@ impl RecordHeap {
                                 self.worklist = std::ptr::NonNull::new(ptr);
                             }
                             Err(_) => {
-                                return Some(CollectionStats {
-                                    before: collection.before,
-                                    retained: collection.before,
-                                    reclaimed: 0,
-                                });
+                                if let Some(guard) =
+                                    oom_reserve::EmergencyWorklistGuard::try_acquire()
+                                {
+                                    collection.emergency_worklist = Some(guard);
+                                } else {
+                                    return Some(CollectionStats {
+                                        before: collection.before,
+                                        retained: collection.before,
+                                        reclaimed: 0,
+                                    });
+                                }
                             }
                         }
                     }
@@ -95,6 +102,8 @@ impl RecordHeap {
                 }
                 let wl_ptr = if self.slots.len() <= INLINE_WORKLIST_CAP {
                     collection.inline_worklist.as_mut_ptr()
+                } else if let Some(emergency) = collection.emergency_worklist.as_mut() {
+                    emergency.as_mut_ptr()
                 } else {
                     self.worklist
                         .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
@@ -119,6 +128,8 @@ impl RecordHeap {
             CollectionPhase::Trace => {
                 let wl_ptr = if self.slots.len() <= INLINE_WORKLIST_CAP {
                     collection.inline_worklist.as_mut_ptr()
+                } else if let Some(emergency) = collection.emergency_worklist.as_mut() {
+                    emergency.as_mut_ptr()
                 } else {
                     self.worklist
                         .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)

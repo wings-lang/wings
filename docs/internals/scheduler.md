@@ -4,7 +4,7 @@ order: 4
 
 # Scheduling and preemption
 
-`WorkerRunQueue` uses intrusive ready lists, targeted wake bitmasks, sticky affinity and batch stealing (up to half a congested queue, capped at 16). Same-worker wakeups use a LIFO slot. Requests waking an idle actor use a separate slot and fall back to FIFO if it is occupied. When FIFO work is waiting, a worker takes at most three consecutive priority items across both slots. Messages within a mailbox stay in order. External replies are published before cleanup; waiters recheck readiness on registration and wakeup.
+`WorkerRunQueue` uses intrusive ready lists, a single-word `parked | summoned` wake state machine (avoiding redundant unparks), platform-native blocking short locks (`__ulock_wait(UL_UNFAIR_LOCK)` on macOS, `futex` on Linux), sticky affinity and batch stealing (up to half a congested queue, capped at 16). Same-worker wakeups use a LIFO slot. Requests waking an idle actor use a separate slot and fall back to FIFO if it is occupied. When FIFO work is waiting, a worker takes at most three consecutive priority items across both slots. Messages within a mailbox stay in order. External replies are published before cleanup; waiters recheck readiness on registration and wakeup.
 
 ## Worker selection
 
@@ -29,6 +29,6 @@ Idle workers park on platform event primitives (`kqueue` on macOS, `epoll` + `ev
 ## Coroutine stack pool
 
 - Each fiber slot provides a fixed usable native stack (256 KiB) guarded by hardware `PROT_NONE` guard pages, reserved under tenant quotas and net-transferred to the target process account while borrowed.
-- Normal returns, managed faults, and cancellations recycle coroutine frames cleanly on the worker thread without per-message `mmap`/`mprotect` syscalls; excess idle stacks remap to `PROT_NONE` to release physical pages.
+- Normal returns, managed faults, and cancellations recycle coroutine frames cleanly on the worker thread without per-message `mmap`/`mprotect` syscalls; excess idle stacks remap to `PROT_NONE`, and idle worker sleeps advise cached stack pages back to the OS (`MADV_FREE_REUSABLE` on macOS, `MADV_DONTNEED` on Linux).
 
 Managed handler entries pass up to 3 leading arguments directly in CPU registers, inline small-frame leaf handlers without outer wrapper calls, and compile managed procedures with `CallConv::Tail` true tail-call optimization. Pure scalar DAG handlers export a zero-context `DirectScalarEntry` (single cancellation load and upfront worst-case step deduction), while short heap/effect handlers (`self_pid` and scalar `send`) run directly on the worker thread via a batch-reused `DirectBatchContext`; preemptible or effect-yielding handlers run on pooled fibers—sharing identical step budgets, stack-limit checks, and atomic state commit rules.

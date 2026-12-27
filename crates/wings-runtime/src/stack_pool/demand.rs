@@ -26,15 +26,10 @@ fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
     if end <= start {
         return;
     }
-    #[cfg(target_os = "linux")]
-    let advice = libc::MADV_DONTNEED;
-    #[cfg(not(target_os = "linux"))]
-    let advice = libc::MADV_FREE;
-    unsafe {
-        let _ = libc::madvise(start as *mut libc::c_void, end - start, advice);
+    if crate::native::memory::reclaim_pages(start as *mut u8, end - start) {
+        #[cfg(feature = "transfer-probe")]
+        super::probe::record_page_reclaim(end - start);
     }
-    #[cfg(feature = "transfer-probe")]
-    super::probe::record_page_reclaim(end - start);
 }
 
 #[cfg(not(unix))]
@@ -156,6 +151,25 @@ impl StackPool {
 
     pub(crate) fn max_cached_slots(&self) -> usize {
         self.inner.max_cached
+    }
+
+    /// Reclaims OS physical pages for all cached on-demand stacks that have
+    /// not yet been advised back to the kernel. Safe to invoke when a worker
+    /// enters an idle sleep window after traffic subsides.
+    pub(crate) fn reclaim_idle_pages(&self) -> usize {
+        let Some(demand) = self.inner.demand.as_ref() else {
+            return 0;
+        };
+        let mut state = lock_unpoisoned(demand);
+        let mut reclaimed = 0usize;
+        for cached in &mut state.cached {
+            if !cached.reclaimed {
+                reclaim_stack_pages(&cached.mapping, self.inner.page_bytes);
+                cached.reclaimed = true;
+                reclaimed += 1;
+            }
+        }
+        reclaimed
     }
 
     fn demand_state(&self) -> Result<MutexGuard<'_, DemandState>, String> {

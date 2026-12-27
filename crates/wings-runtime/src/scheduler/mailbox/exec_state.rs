@@ -1,5 +1,7 @@
 use super::*;
 use crate::aot_heap::AotHeap;
+use crate::compact_ptr::TaggedBox2;
+use crate::heap::DormantHeap;
 
 pub(in crate::scheduler) const NO_WORKER: u8 = u8::MAX;
 
@@ -9,7 +11,6 @@ const EXEC_FLAG_HAS_COMMITTED_STATE: u8 = 1 << 2;
 const EXEC_FLAG_QUEUED: u8 = 1 << 3;
 const EXEC_FLAG_RETIRED: u8 = 1 << 4;
 const EXEC_FLAG_TEMPLATE_HEAP: u8 = 1 << 5;
-const EXEC_FLAG_DORMANT_HEAP: u8 = 1 << 6;
 
 /// Compact per-actor execution state.
 ///
@@ -19,7 +20,7 @@ const EXEC_FLAG_DORMANT_HEAP: u8 = 1 << 6;
 /// claim without duplicating `Arc` clones while idle. Live `AotHeap` and
 /// `DormantHeap` are mutually exclusive and share a single tagged pointer.
 pub(in crate::scheduler) struct ActorExecState {
-    heap_ptr: *mut (),
+    heap: TaggedBox2<AotHeap, DormantHeap>,
     pub(in crate::scheduler) state: i64,
     pub(in crate::scheduler) migrations: u32,
     // `u8` with `NO_WORKER` for `None`: a scheduler runs at most 16 workers.
@@ -30,85 +31,40 @@ pub(in crate::scheduler) struct ActorExecState {
 
 const _: () = assert!(std::mem::size_of::<ActorExecState>() == 24);
 
-impl Drop for ActorExecState {
-    fn drop(&mut self) {
-        if !self.heap_ptr.is_null() {
-            let ptr = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
-            if (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0 {
-                self.flags &= !EXEC_FLAG_DORMANT_HEAP;
-                unsafe { drop(Box::from_raw(ptr.cast::<crate::heap::DormantHeap>())) };
-            } else {
-                unsafe { drop(Box::from_raw(ptr.cast::<AotHeap>())) };
-            }
-        }
-    }
-}
-
 impl ActorExecState {
     #[inline]
     pub(in crate::scheduler) fn has_live_heap(&self) -> bool {
-        !self.heap_ptr.is_null() && (self.flags & EXEC_FLAG_DORMANT_HEAP) == 0
+        self.heap.is_first()
     }
 
     #[inline]
     pub(in crate::scheduler) fn live_heap(&self) -> Option<&AotHeap> {
-        self.has_live_heap()
-            .then(|| unsafe { &*self.heap_ptr.cast::<AotHeap>() })
+        self.heap.as_first()
     }
 
     #[inline]
     fn live_heap_mut(&mut self) -> Option<&mut AotHeap> {
-        self.has_live_heap()
-            .then(|| unsafe { &mut *self.heap_ptr.cast::<AotHeap>() })
+        self.heap.as_first_mut()
     }
 
     #[inline]
     fn take_live_heap(&mut self) -> Option<Box<AotHeap>> {
-        if !self.has_live_heap() {
-            return None;
-        }
-        let ptr = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
-        Some(unsafe { Box::from_raw(ptr.cast::<AotHeap>()) })
+        self.heap.take_first()
     }
 
     #[inline]
-    fn take_dormant_heap(&mut self) -> Option<Box<crate::heap::DormantHeap>> {
-        if self.heap_ptr.is_null() || (self.flags & EXEC_FLAG_DORMANT_HEAP) == 0 {
-            return None;
-        }
-        self.flags &= !EXEC_FLAG_DORMANT_HEAP;
-        let ptr = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
-        Some(unsafe { Box::from_raw(ptr.cast::<crate::heap::DormantHeap>()) })
+    fn take_dormant_heap(&mut self) -> Option<Box<DormantHeap>> {
+        self.heap.take_second()
     }
 
     #[inline]
     fn set_live_heap(&mut self, heap: Option<Box<AotHeap>>) {
-        if !self.heap_ptr.is_null() {
-            let prev = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
-            if (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0 {
-                self.flags &= !EXEC_FLAG_DORMANT_HEAP;
-                unsafe { drop(Box::from_raw(prev.cast::<crate::heap::DormantHeap>())) };
-            } else {
-                unsafe { drop(Box::from_raw(prev.cast::<AotHeap>())) };
-            }
-        }
-        if let Some(heap) = heap {
-            self.heap_ptr = Box::into_raw(heap).cast();
-        }
+        self.heap.set_first(heap);
     }
 
     #[inline]
-    fn set_dormant_heap(&mut self, dormant: Box<crate::heap::DormantHeap>) {
-        if !self.heap_ptr.is_null() {
-            let prev = std::mem::replace(&mut self.heap_ptr, std::ptr::null_mut());
-            if (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0 {
-                unsafe { drop(Box::from_raw(prev.cast::<crate::heap::DormantHeap>())) };
-            } else {
-                unsafe { drop(Box::from_raw(prev.cast::<AotHeap>())) };
-            }
-        }
-        self.flags |= EXEC_FLAG_DORMANT_HEAP;
-        self.heap_ptr = Box::into_raw(dormant).cast();
+    fn set_dormant_heap(&mut self, dormant: Box<DormantHeap>) {
+        self.heap.set_second(dormant);
     }
 
     pub(in crate::scheduler) fn new_with_template(
@@ -123,7 +79,7 @@ impl ActorExecState {
             state
         };
         Self {
-            heap_ptr: std::ptr::null_mut(),
+            heap: TaggedBox2::empty(),
             state: stored_state,
             migrations: 0,
             owner: NO_WORKER,
@@ -151,7 +107,7 @@ impl ActorExecState {
             state
         };
         let mut result = Self {
-            heap_ptr: heap.map_or(std::ptr::null_mut(), |h| Box::into_raw(h).cast()),
+            heap: heap.map_or_else(TaggedBox2::empty, TaggedBox2::from_first),
             state: stored_state,
             migrations: 0,
             owner: NO_WORKER,
@@ -256,7 +212,7 @@ impl ActorExecState {
     pub(in crate::scheduler) fn has_clean_scalar_image(&self) -> bool {
         (self.flags & (EXEC_FLAG_HAS_IMAGE | EXEC_FLAG_IMAGE_FAILED | EXEC_FLAG_TEMPLATE_HEAP))
             == EXEC_FLAG_HAS_IMAGE
-            && self.heap_ptr.is_null()
+            && self.heap.is_empty()
     }
 
     #[inline]
@@ -272,9 +228,8 @@ impl ActorExecState {
 
     #[cfg(feature = "transfer-probe")]
     #[inline]
-    pub(in crate::scheduler) fn dormant_heap(&self) -> Option<&crate::heap::DormantHeap> {
-        (!self.heap_ptr.is_null() && (self.flags & EXEC_FLAG_DORMANT_HEAP) != 0)
-            .then(|| unsafe { &*self.heap_ptr.cast::<crate::heap::DormantHeap>() })
+    pub(in crate::scheduler) fn dormant_heap(&self) -> Option<&DormantHeap> {
+        self.heap.as_second()
     }
 }
 
@@ -492,6 +447,6 @@ impl std::ops::DerefMut for ActorExecGuard<'_> {
 
 impl Drop for ActorExecGuard<'_> {
     fn drop(&mut self) {
-        self.inner.exec_locked.store(false, Ordering::Release);
+        self.inner.exec_locked.unlock();
     }
 }

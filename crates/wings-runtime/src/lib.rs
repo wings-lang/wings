@@ -12,6 +12,7 @@ use wings_artifact::Manifest;
 mod allocator;
 mod aot_heap;
 mod cli;
+mod compact_ptr;
 mod control_flag;
 mod detached;
 mod error;
@@ -25,6 +26,7 @@ mod message_values;
 mod module;
 mod native;
 mod preemption;
+mod profiler;
 mod reply;
 mod request_trace;
 mod resources;
@@ -91,6 +93,7 @@ pub use native::memory::{
 pub use preemption::{
     PreemptionCounters, PreemptionObservation, PreemptionToken, YieldObservation,
 };
+pub use profiler::{is_enabled as profiler_enabled, set_enabled as set_profiler_enabled};
 pub use reply::record::{RecordReply, RecordReplyValues};
 pub use reply::{BytesReply, IntListReply, ReplyValue, RequestOutcome, StringReply};
 pub use request_trace::{

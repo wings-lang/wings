@@ -73,6 +73,51 @@ pub fn sample_process_memory() -> Option<NativeProcessMemory> {
     None
 }
 
+#[cfg(unix)]
+pub(crate) fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
+    if ptr.is_null() || len == 0 {
+        return false;
+    }
+    let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    if !page_size.is_power_of_two() {
+        return false;
+    }
+    let start = ptr as usize;
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    let aligned_start = (start.saturating_add(page_size - 1)) & !(page_size - 1);
+    let aligned_end = end & !(page_size - 1);
+    if aligned_end <= aligned_start {
+        return false;
+    }
+    let aligned_len = aligned_end - aligned_start;
+    let addr = aligned_start as *mut libc::c_void;
+    #[cfg(target_os = "linux")]
+    {
+        unsafe { libc::madvise(addr, aligned_len, libc::MADV_DONTNEED) == 0 }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Prefer `MADV_FREE_REUSABLE` so XNU immediately deducts reclaimed
+        // pages from `ri_phys_footprint`. Fall back to `MADV_FREE` if the
+        // underlying VM map entry rejects reusable marking.
+        if unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE_REUSABLE) } == 0 {
+            return true;
+        }
+        unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE) == 0 }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE) == 0 }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn reclaim_pages(_ptr: *mut u8, _len: usize) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +137,32 @@ mod tests {
         let os = ledger.os_process.expect("supported platform memory query");
         assert!(os.resident_bytes > 0);
         assert!(os.footprint_bytes > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reclaim_pages_releases_anonymous_mapping_cleanly() {
+        let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+        let len = page_size * 4;
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(ptr, libc::MAP_FAILED);
+        unsafe {
+            std::ptr::write_bytes(ptr.cast::<u8>(), 0xA5, len);
+        }
+        assert!(reclaim_pages(ptr.cast::<u8>(), len));
+        // Sub-page range is a safe no-op returning false.
+        assert!(!reclaim_pages(ptr.cast::<u8>(), page_size / 2));
+        unsafe {
+            libc::munmap(ptr, len);
+        }
     }
 }

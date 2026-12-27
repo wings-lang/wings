@@ -285,4 +285,8 @@ impl Worker {
         }
         Turn::Idle { attempted }
     }
+
+    pub(super) fn reclaim_idle_memory(&self) {
+        self.pool.reclaim_idle_pages();
+    }
 }

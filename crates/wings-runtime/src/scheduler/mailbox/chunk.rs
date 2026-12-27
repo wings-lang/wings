@@ -123,11 +123,7 @@ impl Shared {
         if let Some(slot) = self.fast_slots.get(old.slot as usize) {
             slot.with_mailbox(old.generation, self.fast_slot_contention(), |previous| {
                 let inner = &previous.inner;
-                if inner
-                    .exec_locked
-                    .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok()
-                {
+                if inner.exec_locked.try_lock() {
                     previous.trim_unowned(&mut ActorExecGuard { inner }, false);
                 }
             });

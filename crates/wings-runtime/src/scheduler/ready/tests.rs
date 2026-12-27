@@ -149,11 +149,11 @@ fn try_steal_batch_lifo_fallback_and_threshold_one_clear() {
     let lifo_raw = Arc::into_raw(fx.mailboxes[0].inner.clone()) as *mut SharedMailboxInner;
     q.lifo_slot.store(lifo_raw, Ordering::Release);
     q.push_overflow(fx.mailboxes.remove(1), mask, bit);
-    q.lock.store(true, Ordering::Release);
+    q.lock.lock();
     let mut out = empty_out();
     assert_eq!(q.try_steal_batch(&mut out, mask, bit), 1);
     assert!(out[0].is_some());
-    q.lock.store(false, Ordering::Release);
+    q.lock.unlock();
     drop(out);
     drop(queues);
 
