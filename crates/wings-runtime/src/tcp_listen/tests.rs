@@ -399,8 +399,10 @@ async fn subscribe_pushes_reads_and_disconnect_and_rejects_duplicate() {
     let port = u16::from_be_bytes(resp.as_slice()[8..10].try_into().unwrap());
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    let sink: EventSink =
-        Arc::new(move |frame: &[u8]| tx.send(frame.to_vec()).map_err(|_| "closed".to_string()));
+    let sink: EventSink = Arc::new(move |frame: &[u8]| {
+        tx.send(frame.to_vec())
+            .map_err(|_| crate::RuntimeError::SchedulerClosed)
+    });
 
     let client = tokio::spawn(async move {
         let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
@@ -689,7 +691,11 @@ fn sync_write_and_close_fast_path_completes_and_refunds_without_tokio_spawn() {
         Some(inbound_network),
     );
     let mut grant = crate::CapabilityGrant::new([TCP_LISTEN_CAPABILITY]);
-    assert!(driver.bind(TCP_LISTEN_CAPABILITY, &mut grant));
+    assert!(
+        driver
+            .bind(TCP_LISTEN_CAPABILITY, &mut grant, None)
+            .unwrap()
+    );
     let sessions = grant.tcp_listen.clone().unwrap();
 
     let run_req = |payload: &[u8], deadline: Instant| {

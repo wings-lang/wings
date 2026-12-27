@@ -134,7 +134,7 @@ def train(runtime, compiler, artifact_parent, seconds):
     # timers, actor invocation scheduling.
     deadline = time.monotonic() + max(4, seconds * 2 // 3)
     proc = subprocess.Popen(
-        [runtime, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp", "--rpc", "echo,churn,timer_case,ask_self"],
+        [runtime, "serve", "--trusted", artifact, "--workers", "4", "--host-io", "io.tcp", "--tcp-allow", f"127.0.0.1:{STUB_PORT}", "--rpc", "echo,churn,timer_case,ask_self"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     counter = 0
     while time.monotonic() < deadline:
@@ -210,7 +210,7 @@ def train(runtime, compiler, artifact_parent, seconds):
         except OSError:
             time.sleep(0.1)
     io_proc = subprocess.Popen(
-        [runtime, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp", "--rpc", "tcp_case,churn"],
+        [runtime, "serve", "--trusted", artifact, "--workers", "2", "--host-io", "io.tcp", "--tcp-allow", f"127.0.0.1:{STUB_PORT}", "--rpc", "tcp_case,churn"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     end = time.monotonic() + max(3, seconds // 3)
     endpoint = f"127.0.0.1:{STUB_PORT}"

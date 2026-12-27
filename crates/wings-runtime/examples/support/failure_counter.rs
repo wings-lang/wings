@@ -265,7 +265,7 @@ pub(super) fn epoch(
                             ) {
                                 Ok(request) => Some(request),
                                 Err(_) if handle.snapshot(pid).is_err() => None,
-                                Err(error) => return Err::<Vec<Value>, String>(error),
+                                Err(error) => return Err::<Vec<Value>, String>(error.into()),
                             },
                         );
                     }

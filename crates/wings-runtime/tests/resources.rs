@@ -53,6 +53,12 @@ fn reservation_charges_all_dimensions_and_drop_releases_every_ancestor() {
 
 #[test]
 fn each_dimension_at_each_level_rejects_without_partial_charge() {
+    let expected_dimensions = [
+        wings_runtime::ResourceDimension::Bytes,
+        wings_runtime::ResourceDimension::Processes,
+        wings_runtime::ResourceDimension::Messages,
+        wings_runtime::ResourceDimension::Requests,
+    ];
     for level in 0..3 {
         for dimension in 0..4 {
             let mut limits = [resources([20; 4]); 3];
@@ -65,7 +71,13 @@ fn each_dimension_at_each_level_rejects_without_partial_charge() {
             let mut extra = [0; 4];
             extra[dimension] = 1;
             let error = accounts[2].reserve(resources(extra)).err().unwrap();
-            assert!(error.contains(&format!("{:?}", accounts[level].level())));
+            assert!(error.is_resource_exhausted_at(accounts[level].level()));
+            let detail = error.resource_exhaustion().expect("structured exhaustion");
+            assert_eq!(detail.level, accounts[level].level());
+            assert_eq!(detail.dimension, expected_dimensions[dimension]);
+            assert_eq!(detail.requested, 1);
+            assert_eq!(detail.limit, 3);
+            assert_eq!(detail.used, Some(3));
             assert_eq!(
                 usage(&accounts),
                 before,
@@ -234,7 +246,7 @@ fn target_tenant_rejection_does_not_charge_its_process() {
         ticket
             .transfer(&accounts[4])
             .unwrap_err()
-            .contains("Tenant")
+            .is_resource_exhausted_at(wings_runtime::ResourceLevel::Tenant)
     );
     assert_eq!(usage(&accounts), before);
     drop(ticket);
@@ -252,6 +264,7 @@ fn cross_runtime_transfer_is_rejected_even_for_zero_reservations() {
             ticket
                 .transfer(&second[2])
                 .unwrap_err()
+                .to_string()
                 .contains("same runtime")
         );
         assert_eq!(usage(&first), before);

@@ -79,7 +79,7 @@ def check_message_quota(runtime, artifact, option):
             closing(HTTPConnection(admin_addr, timeout=3)) as admin_client:
         post(client, "/occupy", [])
         error = post(client, "/lookup/1/next", [], 503)
-        if not error.startswith("resource_exhausted at Process account"):
+        if error != "resource_exhausted":
             raise AssertionError(f"unexpected busy reason: {error}")
         metrics = get(admin_client, "/metrics")
         if metrics["rejected_messages"] != 1:

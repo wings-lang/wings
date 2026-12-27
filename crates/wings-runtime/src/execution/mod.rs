@@ -547,10 +547,12 @@ pub(super) fn reserve_control(pool: &StackPool) -> Result<Option<Reservation>, S
             if account.level() != ResourceLevel::Process {
                 return Err(crate::RuntimeError::StackPoolUnbound.into());
             }
-            account.reserve(Resources {
-                bytes: INVOCATION_OVERHEAD,
-                ..Resources::default()
-            })
+            account
+                .reserve(Resources {
+                    bytes: INVOCATION_OVERHEAD,
+                    ..Resources::default()
+                })
+                .map_err(String::from)
         })
         .transpose()
 }

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{ResourceDimension, ResourceExhaustion, ResourceLevel};
+use crate::{ResourceExhaustion, ResourceLevel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeError {
@@ -37,43 +37,19 @@ pub enum RuntimeError {
 }
 
 impl RuntimeError {
-    pub fn is_backpressure(message: &str) -> bool {
-        message == Self::RequestTableFull.as_str()
-            || Self::parse_resource_exhausted_level(message).is_some()
+    pub const fn is_backpressure(self) -> bool {
+        matches!(self, Self::RequestTableFull | Self::ResourceExhausted(_))
     }
 
-    pub fn is_resource_exhausted_at(message: &str, level: ResourceLevel) -> bool {
-        Self::parse_resource_exhausted_level(message) == Some(level)
+    pub fn is_resource_exhausted_at(self, level: ResourceLevel) -> bool {
+        matches!(self, Self::ResourceExhausted(detail) if detail.level == level)
     }
 
-    pub fn parse_resource_exhausted_level(message: &str) -> Option<ResourceLevel> {
-        let rest = message.strip_prefix("resource_exhausted at ")?;
-        if rest.starts_with("Runtime account") {
-            Some(ResourceLevel::Runtime)
-        } else if rest.starts_with("Tenant account") {
-            Some(ResourceLevel::Tenant)
-        } else if rest.starts_with("Process account") {
-            Some(ResourceLevel::Process)
-        } else {
-            None
+    pub const fn resource_exhaustion(self) -> Option<ResourceExhaustion> {
+        match self {
+            Self::ResourceExhausted(detail) => Some(detail),
+            _ => None,
         }
-    }
-
-    pub fn parse_resource_exhausted(
-        message: &str,
-    ) -> Option<(ResourceLevel, Option<ResourceDimension>)> {
-        let level = Self::parse_resource_exhausted_level(message)?;
-        let dim = message
-            .split_once('(')
-            .and_then(|(_, tail)| tail.split_once(':'))
-            .and_then(|(name, _)| match name.trim() {
-                "bytes" => Some(ResourceDimension::Bytes),
-                "processes" => Some(ResourceDimension::Processes),
-                "messages" => Some(ResourceDimension::Messages),
-                "requests" => Some(ResourceDimension::Requests),
-                _ => None,
-            });
-        Some((level, dim))
     }
 
     pub const fn code(self) -> &'static str {
@@ -226,6 +202,7 @@ pub(crate) fn check_status(status: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ResourceDimension;
 
     #[test]
     fn runtime_error_variants_have_stable_messages_and_conversions() {
@@ -277,9 +254,11 @@ mod tests {
             assert_eq!(err.to_string(), rendered);
             let as_string: String = err.into();
             assert_eq!(as_string, rendered);
-            assert!(RuntimeError::is_backpressure(&as_string));
+            assert!(err.is_backpressure());
+            assert!(err.is_resource_exhausted_at(parsed.0));
             assert_eq!(
-                RuntimeError::parse_resource_exhausted(&as_string),
+                err.resource_exhaustion()
+                    .map(|d| (d.level, Some(d.dimension))),
                 Some(parsed)
             );
         }

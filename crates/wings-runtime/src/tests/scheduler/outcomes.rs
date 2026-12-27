@@ -293,7 +293,7 @@ fn scheduler_shared_reply_capacity_spans_actors_and_preserves_mixed_types_after_
             )
             .err()
             .unwrap(),
-        crate::RuntimeError::RequestTableFull.as_str()
+        crate::RuntimeError::RequestTableFull
     );
     assert_eq!(runtime.used(), baseline);
     assert_eq!(

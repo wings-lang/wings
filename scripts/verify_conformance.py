@@ -595,6 +595,8 @@ class RealAgentSut:
                 "1",
                 "--host-io",
                 "io.tcp,clock.now_ms",
+                "--tcp-allow",
+                "127.0.0.1",
                 "--store-dir",
                 str(self.store_dir),
                 "--http-route",

@@ -428,26 +428,29 @@ pub(super) fn validate_scalar_module(
     stopping: bool,
     handler: &HandlerId,
     arguments: &[i64],
-) -> Result<(), String> {
-    if stopping || !Arc::ptr_eq(&module.inner, &handler.module.inner) {
-        return Err("scheduler handler identity, phase or arguments mismatch".into());
+) -> Result<(), crate::RuntimeError> {
+    if stopping {
+        return Err(crate::RuntimeError::StalePid);
+    }
+    if !Arc::ptr_eq(&module.inner, &handler.module.inner) {
+        return Err(crate::RuntimeError::InvalidHandler);
     }
     let meta = handler.fast_meta();
     if meta.is_system() {
-        return Err("scheduler handler identity, phase or arguments mismatch".into());
+        return Err(crate::RuntimeError::InvalidHandler);
     }
     if meta.all_plain_int() && arguments.len() == usize::from(meta.param_count) {
         return Ok(());
     }
     crate::message_values::validate_scalar_arguments(&handler.schema().parameters, arguments)
-        .map_err(|err| format!("scheduler {err}"))
+        .map_err(crate::RuntimeError::InvalidArguments)
 }
 
 pub(super) fn validate_scalar(
     actor: &Actor,
     handler: &HandlerId,
     arguments: &[i64],
-) -> Result<(), String> {
+) -> Result<(), crate::RuntimeError> {
     validate_scalar_module(
         actor.module(),
         actor.mailbox.is_stopping(),
@@ -463,29 +466,13 @@ pub(super) fn validate(
     system: bool,
     lists: &ListPayload,
     bytes: &BytePayload,
-) -> Result<(), String> {
-    validate_checked(actor, handler, arguments, system, lists, bytes).map_err(|err| match err {
-        crate::RuntimeError::InvalidArguments(msg) => format!("scheduler {msg}"),
-        other => String::from(other),
-    })
-}
-
-pub(super) fn validate_checked(
-    actor: &Actor,
-    handler: &HandlerId,
-    arguments: &[i64],
-    system: bool,
-    lists: &ListPayload,
-    bytes: &BytePayload,
 ) -> Result<(), crate::RuntimeError> {
     let schema = handler.schema();
     if actor.mailbox.is_stopping() {
         return Err(crate::RuntimeError::StalePid);
     }
     if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner) || schema.is_system() != system {
-        return Err(crate::RuntimeError::Other(
-            "scheduler handler identity, phase or arguments mismatch",
-        ));
+        return Err(crate::RuntimeError::InvalidHandler);
     }
     crate::message_values::validate_message_payload_with_schemas(
         &schema.parameters,
@@ -507,7 +494,7 @@ pub(super) fn envelope_precopied(
     arguments: &[i64],
     max_steps: u64,
     reply: Reply,
-) -> Result<Envelope, String> {
+) -> Result<Envelope, crate::RuntimeError> {
     let charge_bytes = account.reserve_envelope_raw(
         std::mem::size_of::<Envelope>() as u64 + MessageArguments::overflow_bytes(arguments.len()),
     )?;
@@ -526,7 +513,7 @@ pub(super) fn envelope_precopied(
         Ok(env) => Ok(env),
         Err(err) => {
             account.release_envelope_raw(u64::from(charge_bytes), 1, false);
-            Err(err.into())
+            Err(crate::RuntimeError::Other(err))
         }
     }
 }
@@ -539,30 +526,13 @@ pub(super) fn envelope(
     max_steps: u64,
     lists: ListPayload,
     bytes: BytePayload,
-    system: bool,
-    reply: Reply,
-) -> Result<Envelope, String> {
-    envelope_checked(
-        actor, handler, arguments, max_steps, lists, bytes, system, reply,
-    )
-    .map_err(String::from)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn envelope_checked(
-    actor: &Actor,
-    handler: &HandlerId,
-    arguments: &[i64],
-    max_steps: u64,
-    lists: ListPayload,
-    bytes: BytePayload,
     _system: bool,
     reply: Reply,
 ) -> Result<Envelope, crate::RuntimeError> {
-    delayed_envelope_checked(actor, handler, arguments, max_steps, lists, bytes, reply)
+    delayed_envelope(actor, handler, arguments, max_steps, lists, bytes, reply)
 }
 
-pub(super) fn delayed_envelope_checked(
+pub(super) fn delayed_envelope(
     actor: &Actor,
     handler: &HandlerId,
     arguments: &[i64],
@@ -571,7 +541,7 @@ pub(super) fn delayed_envelope_checked(
     mut bytes: BytePayload,
     reply: Reply,
 ) -> Result<Envelope, crate::RuntimeError> {
-    bytes.transfer_checked(actor.account())?;
+    bytes.transfer(actor.account())?;
     let charge_bytes = actor.account().reserve_envelope_raw(
         std::mem::size_of::<Envelope>() as u64
             + MessageArguments::overflow_bytes(arguments.len())

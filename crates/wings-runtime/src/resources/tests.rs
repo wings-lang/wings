@@ -50,8 +50,9 @@ fn status_admission_and_public_diagnostic_share_all_levels_and_dimensions() {
             assert_eq!(err.level, target.level());
             assert_eq!(err.dimension, expected_dim);
             let rendered = account.reserve(unit).err().unwrap();
+            assert_eq!(rendered, crate::RuntimeError::ResourceExhausted(err));
             assert!(
-                rendered.starts_with(&format!(
+                rendered.to_string().starts_with(&format!(
                     "resource_exhausted at {:?} account ({expected_dim}:",
                     target.level()
                 )),
@@ -670,7 +671,7 @@ fn request_limits_are_exact_per_level_and_refund_after_rejection() {
     let mut held: Vec<_> = (0..5).map(|_| process.reserve(one).unwrap()).collect();
     // The process is full: the refusal names it and changes nothing above it.
     assert!(matches!(
-        process.reserve_checked(one).err(),
+        process.reserve(one).err(),
         Some(crate::RuntimeError::ResourceExhausted(detail))
             if detail.level == ResourceLevel::Process
                 && detail.dimension == ResourceDimension::Requests
@@ -681,7 +682,7 @@ fn request_limits_are_exact_per_level_and_refund_after_rejection() {
     let sibling = tenant.process(limit(100)).unwrap();
     held.extend((0..3).map(|_| sibling.reserve(one).unwrap()));
     assert!(matches!(
-        sibling.reserve_checked(one).err(),
+        sibling.reserve(one).err(),
         Some(crate::RuntimeError::ResourceExhausted(detail))
             if detail.level == ResourceLevel::Tenant
                 && detail.dimension == ResourceDimension::Requests
@@ -690,7 +691,7 @@ fn request_limits_are_exact_per_level_and_refund_after_rejection() {
     let remote = other_tenant.process(limit(100)).unwrap();
     held.extend((0..2).map(|_| remote.reserve(one).unwrap()));
     assert!(matches!(
-        remote.reserve_checked(one).err(),
+        remote.reserve(one).err(),
         Some(crate::RuntimeError::ResourceExhausted(detail))
             if detail.level == ResourceLevel::Runtime
                 && detail.dimension == ResourceDimension::Requests

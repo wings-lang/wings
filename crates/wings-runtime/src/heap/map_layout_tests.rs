@@ -676,7 +676,7 @@ fn multi_level_partial_reuse_quota_rejection_restores_accounts() {
             Err(error) => error,
         };
         drop(probe);
-        assert!(rejected.contains(name), "{name}: {rejected}");
+        assert!(rejected.to_string().contains(name), "{name}: {rejected}");
         assert_eq!(
             heap.replace_unique_scalar_outcome(v2, target),
             InplaceOutcome::PartialFallback { shared_depth: 1 },

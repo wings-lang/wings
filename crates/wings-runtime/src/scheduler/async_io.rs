@@ -7,8 +7,12 @@ use super::requests::thread_request_hint;
 use super::*;
 
 impl SchedulerHandle {
-    pub fn set_outbound_tcp_policy(&self, policy: Option<crate::OutboundTcpPolicy>) {
-        self.shared.async_driver.set_outbound_tcp_policy(policy);
+    /// Configures the deployment-wide outbound TCP destination ceiling for `io.tcp`.
+    ///
+    /// Must be set explicitly before spawning any actor that requires `io.tcp`.
+    /// The policy is immutable once set and remains fixed until process exit.
+    pub fn set_outbound_tcp_policy(&self, policy: crate::OutboundTcpPolicy) -> Result<(), String> {
+        self.shared.async_driver.set_outbound_tcp_policy(policy)
     }
 }
 
@@ -270,7 +274,7 @@ impl Shared {
                 "request capability overflow".into(),
             )));
         };
-        let Ok(request_charge) = account.reserve_checked(Resources {
+        let Ok(request_charge) = account.reserve(Resources {
             requests: 1,
             ..Resources::default()
         }) else {
@@ -279,7 +283,7 @@ impl Shared {
                 "request quota exhausted".into(),
             )));
         };
-        let Ok(completion_charge) = account.reserve_checked(Resources {
+        let Ok(completion_charge) = account.reserve(Resources {
             messages: 1,
             bytes: std::mem::size_of::<Envelope>() as u64
                 + MessageArguments::overflow_bytes(handler_id.schema().parameters.len()),

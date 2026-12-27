@@ -115,7 +115,7 @@ pub use resources::{
 };
 pub use scheduler::{
     ActorSpawnPolicy, DeterministicTrace, HandlerLatencySnapshot, LocalWorker, MAX_TRACE_EVENTS,
-    Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
+    RetireProbeStats, Scheduler, SchedulerChildId, SchedulerConfig, SchedulerContentionMetrics,
     SchedulerContentionStatistics, SchedulerExitReason, SchedulerExitSnapshot, SchedulerHandle,
     SchedulerLockMetrics, SchedulerLockStatistics, SchedulerPid, SchedulerRestartStatus,
     SchedulerSliceOutcome, SchedulerSliceSample, SchedulerSliceStatistics, SchedulerSnapshot,

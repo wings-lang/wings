@@ -270,3 +270,46 @@ fn rpc_flag_is_serve_only_and_single_occurrence() {
     assert!(parse(&account, &[run, opt].concat()).is_err());
     assert!(parse(&account, &[base, opt, opt].concat()).is_err());
 }
+
+#[test]
+fn outbound_tcp_requires_explicit_tcp_allow_policy() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let tcp_io: &[&[u8]] = &[b"--host-io", b"io.tcp"];
+
+    // Granting io.tcp without --tcp-allow must fail at startup.
+    let err = parse(&account, &[base, tcp_io].concat()).err().unwrap();
+    assert!(err.contains("--tcp-allow"), "unexpected error: {err}");
+
+    // --tcp-allow without --host-io io.tcp must also fail.
+    assert!(
+        parse(
+            &account,
+            &[base, &[b"--tcp-allow", b"127.0.0.1:9000"]].concat()
+        )
+        .is_err()
+    );
+
+    // Unrestricted outbound access must be opted into explicitly via --tcp-allow '*'.
+    let unrestricted = parse(&account, &[base, tcp_io, &[b"--tcp-allow", b"*"]].concat()).unwrap();
+    assert!(matches!(
+        unrestricted.command(),
+        Command::Serve { tcp_allow: Some(policy), .. } if policy.is_unrestricted()
+    ));
+
+    // Scoped policy succeeds.
+    let scoped = parse(
+        &account,
+        &[
+            base,
+            tcp_io,
+            &[b"--tcp-allow", b"public-only,api.example.com:443"],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        scoped.command(),
+        Command::Serve { tcp_allow: Some(policy), .. } if !policy.is_unrestricted()
+    ));
+}

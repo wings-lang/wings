@@ -111,7 +111,7 @@ fn run(directory: &Path, count: usize, window: Duration) -> Result<(), String> {
                         break;
                     }
                     Err(error) => {
-                        result = Err(error);
+                        result = Err(error.to_string());
                         break;
                     }
                 }

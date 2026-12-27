@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Cumulative counters recorded by `RequestHub::retire_actor` for exit-cost
+/// profiling (calls, active slots visited, and shard lock wait time).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetireProbeStats {
+    pub calls: u64,
+    pub slots_visited: u64,
+    pub lock_wait_ns: u64,
+}
+
 impl RequestHub {
     pub(in crate::scheduler) fn ready_count(&self) -> usize {
         self.ready_total.load(Ordering::Acquire)
@@ -48,5 +57,13 @@ impl RequestHub {
     /// `[replied, timed_out, cancelled, failed]` completion totals.
     pub(in crate::scheduler) fn delivered_totals(&self) -> [u64; 4] {
         std::array::from_fn(|i| self.delivered[i].load(Ordering::Relaxed))
+    }
+
+    pub(in crate::scheduler) fn retire_probe_stats(&self) -> RetireProbeStats {
+        RetireProbeStats {
+            calls: self.retire_calls.load(Ordering::Relaxed),
+            slots_visited: self.retire_slots_visited.load(Ordering::Relaxed),
+            lock_wait_ns: self.retire_lock_wait_ns.load(Ordering::Relaxed),
+        }
     }
 }

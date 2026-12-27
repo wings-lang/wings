@@ -305,7 +305,7 @@ impl SchedulerHandle {
         handler: &HandlerId,
         arguments: &[i64],
         max_steps: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::RuntimeError> {
         if !self.shared.run_queues.closed.load(Ordering::Acquire)
             && self.shared.identity == pid.scheduler
         {
@@ -327,9 +327,7 @@ impl SchedulerHandle {
                                 return Some(Err(error));
                             }
                             if handler.fast_meta().reply.is_some() {
-                                return Some(
-                                    Err(crate::RuntimeError::OneWayHandlerRequired.into()),
-                                );
+                                return Some(Err(crate::RuntimeError::OneWayHandlerRequired));
                             }
                             match mailbox.try_send_scalar(
                                 &self.shared.run_queues.closed,
@@ -359,7 +357,7 @@ impl SchedulerHandle {
         let actor = state.actor_mut(self.shared.identity, pid)?;
         validate_scalar(actor, handler, arguments)?;
         if handler.fast_meta().reply.is_some() {
-            return Err(crate::RuntimeError::OneWayHandlerRequired.into());
+            return Err(crate::RuntimeError::OneWayHandlerRequired);
         }
         let message =
             envelope_precopied(actor.account(), handler, arguments, max_steps, Reply::NONE)?;
@@ -379,7 +377,7 @@ impl SchedulerHandle {
         max_steps: u64,
         deadline: Instant,
         forward: Option<&HandlerId>,
-    ) -> Result<IngressRequest, String> {
+    ) -> Result<IngressRequest, crate::RuntimeError> {
         if !self.shared.run_queues.closed.load(Ordering::Acquire)
             && self.shared.identity == pid.scheduler
         {
@@ -403,9 +401,9 @@ impl SchedulerHandle {
                             let meta = handler.fast_meta();
                             let Some(reply) = meta.reply.filter(|_| meta.has_supported_reply())
                             else {
-                                return Some(Err(
-                                    "request requires a scalar, Pid, IntList, Bytes, String or Record reply".into(),
-                                ));
+                                return Some(Err(crate::RuntimeError::InvalidArguments(
+                                    "request requires a scalar, Pid, IntList, Bytes, String or Record reply",
+                                )));
                             };
                             let (charge_bytes, request_charge) = match mailbox
                                 .inner
@@ -415,7 +413,7 @@ impl SchedulerHandle {
                                         + MessageArguments::overflow_bytes(arguments.len()),
                                 ) {
                                 Ok(charges) => charges,
-                                Err(error) => return Some(Err(String::from(error))),
+                                Err(error) => return Some(Err(error)),
                             };
                             let forward = forward.filter(|_| !self.shared.replies.request_trace_enabled());
                             let (request, publisher) = match self.shared.replies.start_on(
@@ -462,7 +460,7 @@ impl SchedulerHandle {
                                         1,
                                         false,
                                     );
-                                    return Some(Err(String::from(error)));
+                                    return Some(Err(crate::RuntimeError::Other(error)));
                                 }
                             };
                             match mailbox.try_push_fast(&self.shared.run_queues.closed, message) {
@@ -496,8 +494,7 @@ impl SchedulerHandle {
                                             crate::ResourceDimension::Bytes,
                                             SharedMailboxInner::CHUNK_BYTES,
                                         ),
-                                    )
-                                    .into(),
+                                    ),
                                 )),
                                 Err(FastPushError::ClosedOrStopped) => None,
                             }
@@ -531,9 +528,9 @@ impl SchedulerHandle {
         validate_scalar(actor, handler, arguments)?;
         let meta = handler.fast_meta();
         let Some(reply) = meta.reply.filter(|_| meta.has_supported_reply()) else {
-            return Err(
-                "request requires a scalar, Pid, IntList, Bytes, String or Record reply".into(),
-            );
+            return Err(crate::RuntimeError::InvalidArguments(
+                "request requires a scalar, Pid, IntList, Bytes, String or Record reply",
+            ));
         };
         let mut message =
             envelope_precopied(actor.account(), handler, arguments, max_steps, Reply::NONE)?;

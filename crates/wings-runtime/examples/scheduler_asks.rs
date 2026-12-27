@@ -130,6 +130,7 @@ fn run(directory: &Path, inflight: usize, window: usize) -> Result<(), String> {
                     messages: 4096,
                     requests: 64,
                 }),
+                outbound_tcp_policy: None,
             },
         )?;
         let fire = module.handler("fire")?;

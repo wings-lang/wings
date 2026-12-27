@@ -162,7 +162,7 @@ impl RecordHeap {
                     })?;
                     (new_len, c)
                 }
-                Err(err) => return Err(err),
+                Err(err) => return Err(err.into()),
             };
             if vec.capacity() < target_cap && vec.try_reserve_exact(target_cap - old_len).is_err() {
                 return Err("string buffer reallocation failed".into());

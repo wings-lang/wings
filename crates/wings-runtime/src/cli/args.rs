@@ -480,12 +480,17 @@ impl Startup {
                         Ok::<_, String>(AdminConfig { addr, token })
                     })
                     .transpose()?;
-                if tcp_allow.is_some()
-                    && !host_io
-                        .iter()
-                        .any(|name| name == wings_runtime::TCP_IO_CAPABILITY)
-                {
+                let has_tcp_io = host_io
+                    .iter()
+                    .any(|name| name == wings_runtime::TCP_IO_CAPABILITY);
+                if tcp_allow.is_some() && !has_tcp_io {
                     return Err("--tcp-allow requires --host-io io.tcp".into());
+                }
+                if has_tcp_io && tcp_allow.is_none() {
+                    return Err(
+                        "--host-io io.tcp requires --tcp-allow <rule,...> (use --tcp-allow '*' for unrestricted)"
+                            .into(),
+                    );
                 }
                 Command::Serve {
                     application: match embedded {

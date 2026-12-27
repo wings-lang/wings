@@ -415,7 +415,7 @@ fn typed_host_preparation_cannot_publish_to_stopped_reused_or_closed_targets() {
                 )
                 .err()
                 .unwrap(),
-            RuntimeError::RequestTableFull.as_str()
+            RuntimeError::RequestTableFull
         );
         assert_eq!(root.used(), full);
         drop((request, publisher));
@@ -456,13 +456,13 @@ fn typed_host_preparation_cannot_publish_to_stopped_reused_or_closed_targets() {
             actor.mailbox.push(blocker).unwrap();
         }
         let blocked = root.used();
-        assert!(RuntimeError::is_resource_exhausted_at(
-            &handle
+        assert!(
+            handle
                 .publish_values(pid, &store, prepared, 32, None)
                 .err()
-                .unwrap(),
-            ResourceLevel::Process
-        ));
+                .unwrap()
+                .is_resource_exhausted_at(ResourceLevel::Process)
+        );
         assert_eq!(root.used().bytes + 8, blocked.bytes);
         {
             let mut state = handle.shared.lock();

@@ -178,7 +178,7 @@ fn chunked_mailbox_reclaims_burst_chunks_during_drain_and_recovers_from_chunk_qu
             })
             .unwrap();
         assert!(matches!(
-            actor.mailbox.push_checked(ninth),
+            actor.mailbox.push(ninth),
             Err(RuntimeError::ResourceExhausted(detail))
                 if detail.level == ResourceLevel::Process
                     && detail.dimension == crate::ResourceDimension::Bytes
@@ -461,7 +461,7 @@ fn queued_never_exceeds_what_producers_pushed_minus_what_the_owner_popped() {
             }
             let state = handle.shared.lock();
             let actor = state.actor(handle.shared.identity, pid).unwrap();
-            let message = envelope_checked(
+            let message = envelope(
                 actor,
                 &handler,
                 &[],
@@ -472,7 +472,7 @@ fn queued_never_exceeds_what_producers_pushed_minus_what_the_owner_popped() {
                 Reply::NONE,
             )
             .unwrap();
-            actor.mailbox.push_checked(message).unwrap();
+            actor.mailbox.push(message).unwrap();
             drop(state);
             count += 1;
             pushed.store(count, Ordering::Release);

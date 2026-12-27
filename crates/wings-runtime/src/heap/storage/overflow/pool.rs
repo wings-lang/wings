@@ -72,7 +72,7 @@ impl<const N: usize> OverflowPool<N> {
                 let charge = account.reserve_bytes(entry_bytes)?;
                 (old_cap + 1, charge)
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         let mut new_entries = allocate_array(target_cap, [0u64; N])?;
         new_entries[..old_cap].copy_from_slice(&self.entries);

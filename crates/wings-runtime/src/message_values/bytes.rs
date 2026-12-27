@@ -56,9 +56,15 @@ impl BytePayload {
         &EMPTY
     }
 
-    pub(crate) fn new(account: &ResourceAccount, mask: u64, length: usize) -> Result<Self, String> {
+    pub(crate) fn new(
+        account: &ResourceAccount,
+        mask: u64,
+        length: usize,
+    ) -> Result<Self, crate::RuntimeError> {
         if mask == 0 || length > MAX_MESSAGE_BYTES {
-            return Err("invalid byte message capacity or mask".into());
+            return Err(crate::RuntimeError::InvalidArguments(
+                "invalid byte message capacity or mask",
+            ));
         }
         let charge = account.reserve(Resources {
             bytes: length as u64,
@@ -66,9 +72,11 @@ impl BytePayload {
         })?;
         let mut data = Vec::new();
         data.try_reserve_exact(length)
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| crate::RuntimeError::Other("byte message allocation failed"))?;
         if data.capacity() != length {
-            return Err("allocator changed byte message capacity".into());
+            return Err(crate::RuntimeError::Other(
+                "allocator changed byte message capacity",
+            ));
         }
         Ok(Self {
             mask,
@@ -193,7 +201,7 @@ impl BytePayload {
             ..Resources::default()
         }) {
             Ok(charge) => charge,
-            Err(error) => return Err((error, segments)),
+            Err(error) => return Err((error.into(), segments)),
         };
         let mut data = Vec::new();
         if inline_length > 0 {
@@ -582,17 +590,14 @@ impl BytePayload {
             == (self.mask != 0).then_some(total_bytes as u64)
     }
 
-    pub(crate) fn transfer_checked(
-        &mut self,
-        target: &ResourceAccount,
-    ) -> Result<(), crate::RuntimeError> {
+    pub(crate) fn transfer(&mut self, target: &ResourceAccount) -> Result<(), crate::RuntimeError> {
         if self.completion {
             return Err(crate::RuntimeError::Other(
                 "shared byte completion cannot be transferred as a message",
             ));
         }
         if let Some(charge) = &mut self.charge {
-            charge.transfer_checked(target)?;
+            charge.transfer(target)?;
         }
         Ok(())
     }

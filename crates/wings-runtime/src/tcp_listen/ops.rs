@@ -213,7 +213,7 @@ async fn push_event_with_backpressure(sink: &EventSink, frame: &[u8]) -> bool {
     for attempt in 0..200u32 {
         match sink(frame) {
             Ok(()) => return true,
-            Err(err) if crate::RuntimeError::is_backpressure(&err) => {
+            Err(err) if err.is_backpressure() => {
                 let wait_ms = if attempt < 20 { 1 } else { 5 };
                 tokio::time::sleep(Duration::from_millis(wait_ms)).await;
             }
@@ -240,7 +240,7 @@ fn try_read_subscribe_frame(
             let frame = &buf[..9 + count];
             match sink(frame) {
                 Ok(()) => Ok(None),
-                Err(err) if crate::RuntimeError::is_backpressure(&err) => {
+                Err(err) if err.is_backpressure() => {
                     let charge = reserve(account, frame.len()).map_err(|_| ())?;
                     let mut retry = Vec::new();
                     retry.try_reserve_exact(frame.len()).map_err(|_| ())?;

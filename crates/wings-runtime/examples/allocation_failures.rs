@@ -362,7 +362,7 @@ fn host_payload(module: &ScalarModule, accounts: [&ResourceAccount; 3]) {
         Duration::from_secs(3),
     );
     disarm(1);
-    drop(result.err().expect("injected host payload copy must fail"));
+    let _ = result.err().expect("injected host payload copy must fail");
     assert_eq!(accounts.map(ResourceAccount::used), before);
     assert_eq!(handle.snapshot(pid).unwrap().queued, 0);
     assert_eq!(handle.byte_state_snapshot(pid).unwrap(), snapshot);

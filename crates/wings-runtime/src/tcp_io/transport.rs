@@ -35,49 +35,61 @@ impl Transport {
         endpoint: &str,
         secure: bool,
         tls: &OnceLock<Result<TlsConnector, String>>,
-        policy: Option<&OutboundTcpPolicy>,
+        policy: &OutboundTcpPolicy,
         denied: &AtomicU64,
     ) -> Result<Self, HostcallError> {
+        Self::open_with_resolver(endpoint, secure, tls, policy, denied, |ep| async move {
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host(ep).await.map_err(failed)?.collect();
+            Ok(addrs)
+        })
+        .await
+    }
+
+    pub(super) async fn open_with_resolver<F, Fut>(
+        endpoint: &str,
+        secure: bool,
+        tls: &OnceLock<Result<TlsConnector, String>>,
+        policy: &OutboundTcpPolicy,
+        denied: &AtomicU64,
+        resolve: F,
+    ) -> Result<Self, HostcallError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<Output = Result<Vec<SocketAddr>, HostcallError>>,
+    {
         let (host, port) = split_endpoint(endpoint).map_err(failed)?;
-        let stream = match policy.filter(|p| !p.is_unrestricted()) {
-            Some(policy) => {
-                let resolved: Vec<SocketAddr> = tokio::net::lookup_host(endpoint)
-                    .await
-                    .map_err(failed)?
-                    .collect();
-                if resolved.is_empty() {
-                    return Err(failed("DNS resolution returned no addresses"));
+        let resolved = resolve(endpoint.to_owned()).await?;
+        if resolved.is_empty() {
+            return Err(failed("DNS resolution returned no addresses"));
+        }
+        let allowed: Vec<SocketAddr> = resolved
+            .into_iter()
+            .filter(|addr| policy.allows(host, port, *addr))
+            .collect();
+        if allowed.is_empty() {
+            denied.fetch_add(1, Ordering::Relaxed);
+            return Err(HostcallError::Unauthorized(format!(
+                "io.tcp target '{endpoint}' blocked by outbound TCP policy"
+            )));
+        }
+        let mut last_err = None;
+        let mut connected = None;
+        for addr in allowed {
+            match TcpStream::connect(addr).await {
+                Ok(stream) => {
+                    connected = Some(stream);
+                    break;
                 }
-                let allowed: Vec<SocketAddr> = resolved
-                    .into_iter()
-                    .filter(|addr| policy.allows(host, port, *addr))
-                    .collect();
-                if allowed.is_empty() {
-                    denied.fetch_add(1, Ordering::Relaxed);
-                    return Err(HostcallError::Unauthorized(format!(
-                        "io.tcp target '{endpoint}' blocked by outbound TCP policy"
-                    )));
-                }
-                let mut last_err = None;
-                let mut connected = None;
-                for addr in allowed {
-                    match TcpStream::connect(addr).await {
-                        Ok(stream) => {
-                            connected = Some(stream);
-                            break;
-                        }
-                        Err(err) => last_err = Some(err),
-                    }
-                }
-                connected.ok_or_else(|| {
-                    failed(last_err.map_or_else(
-                        || "outbound TCP connect failed".to_owned(),
-                        |err| err.to_string(),
-                    ))
-                })?
+                Err(err) => last_err = Some(err),
             }
-            None => TcpStream::connect(endpoint).await.map_err(failed)?,
-        };
+        }
+        let stream = connected.ok_or_else(|| {
+            failed(last_err.map_or_else(
+                || "outbound TCP connect failed".to_owned(),
+                |err| err.to_string(),
+            ))
+        })?;
         stream.set_nodelay(true).map_err(failed)?;
         if !secure {
             return Ok(Self::Plain(stream));

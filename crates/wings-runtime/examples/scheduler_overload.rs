@@ -65,13 +65,13 @@ fn main() {
     }
     assert_eq!(handle.snapshot(busy).unwrap().queued, 100);
     let baseline = runtime.used();
-    assert!(wings_runtime::RuntimeError::is_resource_exhausted_at(
-        &handle
+    assert!(
+        handle
             .request(busy, &add, &[1], 4096, Duration::from_secs(3))
             .err()
-            .unwrap(),
-        wings_runtime::ResourceLevel::Process
-    ));
+            .unwrap()
+            .is_resource_exhausted_at(wings_runtime::ResourceLevel::Process)
+    );
     assert_eq!(runtime.used(), baseline);
     let mut heartbeat = handle
         .request(healthy, &add, &[7], 4096, Duration::from_secs(3))

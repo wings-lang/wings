@@ -77,13 +77,7 @@ fn run(directory: &Path, capacity: usize) -> Result<Value, String> {
     if !handle
         .request(busy, &add, &[1], 4096, remaining(deadline)?)
         .err()
-        .as_deref()
-        .is_some_and(|err| {
-            wings_runtime::RuntimeError::is_resource_exhausted_at(
-                err,
-                wings_runtime::ResourceLevel::Process,
-            )
-        })
+        .is_some_and(|err| err.is_resource_exhausted_at(wings_runtime::ResourceLevel::Process))
         || runtime.used() != baseline
     {
         return Err("full mailbox admission mismatch".into());

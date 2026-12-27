@@ -79,7 +79,7 @@ impl RunQueues {
     }
 
     #[inline]
-    pub(in crate::scheduler) fn inc_rejected_reason(&self, error: &str) {
+    pub(in crate::scheduler) fn inc_rejected_reason(&self, error: crate::RuntimeError) {
         self.rejections.record(error);
     }
 

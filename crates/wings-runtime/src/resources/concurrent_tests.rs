@@ -154,7 +154,7 @@ fn run_three_phase_round(
                     // Phase 1: Contend
                     let mut held = Vec::new();
                     for _ in 0..attempts_per_worker {
-                        match target.reserve_checked(request_amount) {
+                        match target.reserve(request_amount) {
                             Ok(ticket) => {
                                 held.push(ticket);
                                 events.lock().unwrap().push(EventRecord {
@@ -300,7 +300,7 @@ fn three_phase_barrier_detects_oversell_and_leaks_across_all_levels() {
                 );
             }
             // Verify full remaining capacity (100) can be re-reserved after release.
-            let full = accounts[2].reserve_checked(dim_amount(dim, 100)).unwrap();
+            let full = accounts[2].reserve(dim_amount(dim, 100)).unwrap();
             drop(full);
         }
 
@@ -340,7 +340,7 @@ fn three_phase_barrier_detects_oversell_and_leaks_across_all_levels() {
                     2,
                 );
             }
-            let full = accounts[2].reserve_checked(dim_amount(dim, 100)).unwrap();
+            let full = accounts[2].reserve(dim_amount(dim, 100)).unwrap();
             drop(full);
         }
 
@@ -395,7 +395,7 @@ fn three_phase_barrier_detects_oversell_and_leaks_across_all_levels() {
                     2,
                 );
             }
-            let full = accounts[3].reserve_checked(dim_amount(dim, 100)).unwrap();
+            let full = accounts[3].reserve(dim_amount(dim, 100)).unwrap();
             drop(full);
         }
     }
@@ -454,7 +454,7 @@ fn shared_shards_batch_refill_overflow_refund_and_drain_retry() {
                     let mut mine = Vec::new();
                     let mut sum = Dim4::default();
                     for _ in 0..4 {
-                        if let Ok(r) = p0.reserve_checked(unit) {
+                        if let Ok(r) = p0.reserve(unit) {
                             sum = sum.add(Dim4::from_resources(r.amount()));
                             mine.push(r);
                         }
@@ -510,14 +510,14 @@ fn shared_shards_batch_refill_overflow_refund_and_drain_retry() {
         let p0 = accounts[2].clone();
         move || {
             let b = p0
-                .reserve_checked(Resources {
+                .reserve(Resources {
                     bytes: limit.bytes,
                     messages: limit.messages,
                     ..Resources::default()
                 })
                 .expect("drain-retry must reclaim cached bytes+messages credits");
             let r = p0
-                .reserve_checked(Resources {
+                .reserve(Resources {
                     requests: limit.requests,
                     ..Resources::default()
                 })

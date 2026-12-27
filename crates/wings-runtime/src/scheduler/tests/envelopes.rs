@@ -366,7 +366,7 @@ fn envelope_creation_stops_at_the_process_message_quota() {
         let mut state = handle.shared.lock();
         let actor = state.actor(handle.shared.identity, pid).unwrap();
         let build = || {
-            envelope_checked(
+            envelope(
                 actor,
                 &handler,
                 &[],
@@ -387,14 +387,14 @@ fn envelope_creation_stops_at_the_process_message_quota() {
                 if detail.level == ResourceLevel::Process
         ));
         for message in envelopes {
-            assert!(actor.mailbox.push_checked(message).is_ok());
+            assert!(actor.mailbox.push(message).is_ok());
         }
         assert_eq!(actor.mailbox.queued(), QUOTA as usize);
         // Popping and refunding one message makes room for exactly one more.
         drop(actor.mailbox.pop());
         let refill = build().unwrap();
         assert!(build().is_err());
-        actor.mailbox.push_checked(refill).unwrap();
+        actor.mailbox.push(refill).unwrap();
         drop(actor.mailbox.pop());
         while actor.mailbox.queued() > 0 {
             drop(actor.mailbox.pop());

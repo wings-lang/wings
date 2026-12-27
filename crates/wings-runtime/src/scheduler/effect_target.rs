@@ -408,7 +408,7 @@ impl EffectSendTarget {
                     {
                         return (reject(wings_abi::SUBMIT_REJECT_OTHER), None);
                     }
-                    if bytes.transfer_checked(&target.inner.account).is_err() {
+                    if bytes.transfer(&target.inner.account).is_err() {
                         return (reject(wings_abi::SUBMIT_REJECT_TARGET_FULL), None);
                     }
                     let charge_bytes = match target.inner.account.reserve_envelope_raw(

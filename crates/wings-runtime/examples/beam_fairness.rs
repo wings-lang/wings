@@ -537,14 +537,11 @@ fn execute(
                     "pending"
                 }
                 Err(error)
-                    if wings_runtime::RuntimeError::is_resource_exhausted_at(
-                        &error,
-                        wings_runtime::ResourceLevel::Process,
-                    ) =>
+                    if error.is_resource_exhausted_at(wings_runtime::ResourceLevel::Process) =>
                 {
                     "mailbox_full"
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         };
         if let Some(trace) = &mut trace {

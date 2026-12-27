@@ -96,7 +96,7 @@ impl EffectSendTarget {
                 {
                     return reject(wings_abi::SUBMIT_REJECT_OTHER);
                 }
-                if bytes.transfer_checked(&target.inner.account).is_err() {
+                if bytes.transfer(&target.inner.account).is_err() {
                     return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
                 }
                 let Ok(charge_bytes) = target.inner.account.reserve_envelope_raw(
@@ -368,7 +368,7 @@ impl Shared {
             return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let owner_account = &owner_mb.inner.account;
-        let Ok(request_charge) = owner_account.reserve_checked(Resources {
+        let Ok(request_charge) = owner_account.reserve(Resources {
             requests: 1,
             ..Resources::default()
         }) else {
@@ -382,7 +382,7 @@ impl Shared {
             | Some(wings_abi::ValueType::RecordRef(_)) => ListPayload::max_overflow_bytes(),
             _ => 0,
         };
-        let Ok(completion_charge) = owner_account.reserve_checked(Resources {
+        let Ok(completion_charge) = owner_account.reserve(Resources {
             messages: 1,
             bytes: std::mem::size_of::<Envelope>() as u64
                 + MessageArguments::overflow_bytes(callback.schema().parameters.len())
@@ -435,10 +435,7 @@ impl Shared {
                 }
                 let local_lists = std::mem::take(&mut lists);
                 let mut local_bytes = std::mem::take(&mut bytes);
-                if local_bytes
-                    .transfer_checked(&target_mb.inner.account)
-                    .is_err()
-                {
+                if local_bytes.transfer(&target_mb.inner.account).is_err() {
                     return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
                 }
                 let Ok(charge_bytes) = target_mb.inner.account.reserve_envelope_raw(

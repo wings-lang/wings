@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
-use super::rpc::RouteError;
+use super::rpc_error::RouteError;
 
 const SHRINK_CAP: usize = 4096;
 const MAX_JSON_NODES: usize = 4096;

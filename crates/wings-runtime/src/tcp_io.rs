@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -32,7 +32,7 @@ struct Network {
     tls: OnceLock<Result<TlsConnector, String>>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     sockets: Arc<Semaphore>,
-    policy: RwLock<Option<OutboundTcpPolicy>>,
+    policy: OnceLock<OutboundTcpPolicy>,
     policy_denied: AtomicU64,
 }
 
@@ -41,20 +41,37 @@ pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
         tls: OnceLock::new(),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
-        policy: RwLock::new(None),
+        policy: OnceLock::new(),
         policy_denied: AtomicU64::new(0),
     }))
 }
 
 impl NetworkDriver for Arc<Network> {
     fn bind(&self) -> Arc<dyn ConnectionSet> {
-        Arc::new(Sessions(Mutex::default(), self.clone()))
+        let policy = self.policy.get().cloned().unwrap_or_default();
+        Arc::new(Sessions {
+            slots: Mutex::default(),
+            network: self.clone(),
+            policy,
+        })
     }
 
-    fn set_outbound_policy(&self, policy: Option<OutboundTcpPolicy>) {
-        if let Ok(mut guard) = self.policy.write() {
-            *guard = policy;
-        }
+    fn bind_with_policy(&self, policy: OutboundTcpPolicy) -> Arc<dyn ConnectionSet> {
+        Arc::new(Sessions {
+            slots: Mutex::default(),
+            network: self.clone(),
+            policy,
+        })
+    }
+
+    fn set_outbound_policy(&self, policy: OutboundTcpPolicy) -> Result<(), String> {
+        self.policy
+            .set(policy)
+            .map_err(|_| "outbound TCP policy is already configured and cannot be changed".into())
+    }
+
+    fn outbound_policy(&self) -> Option<OutboundTcpPolicy> {
+        self.policy.get().cloned()
     }
 
     fn policy_denied_count(&self) -> u64 {
@@ -73,7 +90,11 @@ impl NetworkDriver for Arc<Network> {
     }
 }
 
-struct Sessions(Mutex<BTreeMap<u8, Slot>>, Arc<Network>);
+struct Sessions {
+    slots: Mutex<BTreeMap<u8, Slot>>,
+    network: Arc<Network>,
+    policy: OutboundTcpPolicy,
+}
 
 impl ConnectionSet for Sessions {
     fn prepare(
@@ -141,7 +162,7 @@ fn reserve(account: &ResourceAccount, bytes: usize) -> Result<Reservation, Hostc
             bytes: bytes as u64,
             ..Resources::default()
         })
-        .map_err(HostcallError::ResourceExhausted)
+        .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))
 }
 
 impl Sessions {
@@ -187,7 +208,7 @@ impl NetworkRequest for Request {
         payload: &[u8],
         callback: AsyncCompletion,
     ) -> Result<u64, HostcallError> {
-        let network = self.sessions.1.clone();
+        let network = self.sessions.network.clone();
         let mut runtime = network
             .runtime
             .lock()
@@ -231,7 +252,7 @@ impl Request {
     fn remove(&self, busy_only: bool) {
         let mut slots = self
             .sessions
-            .0
+            .slots
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         if slots.get(&self.lane).is_some_and(|slot| {
@@ -260,7 +281,7 @@ impl Request {
         let connection = {
             let mut slots = self
                 .sessions
-                .0
+                .slots
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             if slots
@@ -355,20 +376,12 @@ impl Job {
                             HostcallError::ResourceExhausted("TCP connection limit".into())
                         })?;
                         let charge = reserve(&self.account, if secure { 256 << 10 } else { 4096 })?;
-                        let policy = self
-                            .request
-                            .sessions
-                            .1
-                            .policy
-                            .read()
-                            .ok()
-                            .and_then(|guard| guard.clone());
                         let stream = Transport::open(
                             endpoint,
                             secure,
-                            &self.request.sessions.1.tls,
-                            policy.as_ref(),
-                            &self.request.sessions.1.policy_denied,
+                            &self.request.sessions.network.tls,
+                            &self.request.sessions.policy,
+                            &self.request.sessions.network.policy_denied,
                         )
                         .await?;
                         Connection {
@@ -403,7 +416,7 @@ impl Job {
                 let mut slots = self
                     .request
                     .sessions
-                    .0
+                    .slots
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
                 let slot = slots
@@ -418,7 +431,8 @@ impl Job {
                     tokio::spawn(async move {
                         tokio::time::sleep(IDLE_TIMEOUT).await;
                         if let Some(owner) = owner.upgrade() {
-                            let mut slots = owner.0.lock().unwrap_or_else(|err| err.into_inner());
+                            let mut slots =
+                                owner.slots.lock().unwrap_or_else(|err| err.into_inner());
                             if slots
                                 .get(&lane)
                                 .is_some_and(|current| Arc::ptr_eq(&current.signal, &signal))

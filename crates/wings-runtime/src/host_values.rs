@@ -26,7 +26,7 @@ impl HostMessage {
     pub(crate) fn validate(
         handler: &HandlerId,
         values: &[MessageValue<'_>],
-    ) -> Result<(u64, usize), String> {
+    ) -> Result<(u64, usize), crate::RuntimeError> {
         Self::validate_types(
             handler.schema().parameters.iter().map(|(_, ty)| *ty),
             values,
@@ -36,9 +36,11 @@ impl HostMessage {
     fn validate_types(
         types: impl ExactSizeIterator<Item = ValueType>,
         values: &[MessageValue<'_>],
-    ) -> Result<(u64, usize), String> {
+    ) -> Result<(u64, usize), crate::RuntimeError> {
         if values.len() > 64 || values.len() != types.len() {
-            return Err("host message requires matching parameters and at most 64 values".into());
+            return Err(crate::RuntimeError::InvalidArguments(
+                "host message requires matching parameters and at most 64 values",
+            ));
         }
         let mut list_count = 0;
         let mut byte_count = 0;
@@ -51,20 +53,26 @@ impl HostMessage {
                 MessageValue::Unit => ValueType::Unit,
                 MessageValue::Pid(pid) => {
                     if *pid < 0 {
-                        return Err("host message Pid value cannot be negative".into());
+                        return Err(crate::RuntimeError::InvalidArguments(
+                            "host message Pid value cannot be negative",
+                        ));
                     }
                     ValueType::Pid
                 }
                 MessageValue::IntList(values) => {
                     if values.len() > MAX_LIST_ELEMENTS - list_count {
-                        return Err("host message lists exceed 64 total integers".into());
+                        return Err(crate::RuntimeError::InvalidArguments(
+                            "host message lists exceed 64 total integers",
+                        ));
                     }
                     list_count += values.len();
                     ValueType::ListRef
                 }
                 MessageValue::Bytes(bytes) => {
                     if bytes.len() > MAX_MESSAGE_BYTES - byte_count {
-                        return Err("host message bytes exceed 65536 total bytes".into());
+                        return Err(crate::RuntimeError::InvalidArguments(
+                            "host message bytes exceed 65536 total bytes",
+                        ));
                     }
                     byte_count += bytes.len();
                     byte_mask |= 1u64 << index;
@@ -72,9 +80,9 @@ impl HostMessage {
                 }
                 MessageValue::String(text) => {
                     if text.len() > MAX_MESSAGE_BYTES - byte_count {
-                        return Err(
-                            "host message strings and bytes exceed 65536 total bytes".into()
-                        );
+                        return Err(crate::RuntimeError::InvalidArguments(
+                            "host message strings and bytes exceed 65536 total bytes",
+                        ));
                     }
                     byte_count += text.len();
                     byte_mask |= 1u64 << index;
@@ -82,7 +90,9 @@ impl HostMessage {
                 }
             };
             if actual != expected {
-                return Err("host message value type does not match handler schema".into());
+                return Err(crate::RuntimeError::InvalidArguments(
+                    "host message value type does not match handler schema",
+                ));
             }
         }
         Ok((byte_mask, byte_count))
@@ -92,7 +102,7 @@ impl HostMessage {
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         account: &ResourceAccount,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::RuntimeError> {
         Self::copy_types(
             handler.schema().parameters.iter().map(|(_, ty)| *ty),
             values,
@@ -104,7 +114,7 @@ impl HostMessage {
         types: impl ExactSizeIterator<Item = ValueType>,
         values: &[MessageValue<'_>],
         account: &ResourceAccount,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::RuntimeError> {
         let (byte_mask, byte_count) = Self::validate_types(types, values)?;
         let bytes = if byte_mask == 0 {
             BytePayload::default()
@@ -126,7 +136,11 @@ impl HostMessage {
                 MessageValue::Pid(value) => *value,
                 MessageValue::IntList(values) => {
                     let start = message.lists.len();
-                    message.lists.values.try_extend(values)?;
+                    message.lists.values.try_extend(values).map_err(|_| {
+                        crate::RuntimeError::InvalidArguments(
+                            "host message lists exceed 64 total integers",
+                        )
+                    })?;
                     message.lists.mask |= 1u64 << index;
                     ListPayload::encode(start, values.len())
                 }
@@ -326,7 +340,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(error.contains("value type"));
+        assert!(error.as_str().contains("value type"));
         assert_eq!(runtime.used(), limits());
         assert!(HostMessage::copy(&handler, &[], &runtime).is_err());
         drop(blocked);

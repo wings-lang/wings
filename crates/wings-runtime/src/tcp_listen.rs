@@ -200,7 +200,7 @@ pub(super) fn reserve(
             bytes: bytes as u64,
             ..Resources::default()
         })
-        .map_err(HostcallError::ResourceExhausted)
+        .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))
 }
 
 impl InboundSessions {

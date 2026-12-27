@@ -54,95 +54,6 @@ impl RpcAllowlist {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct ErrorResponse<'msg> {
-    pub(super) error: &'msg str,
-}
-
-#[derive(Debug)]
-pub(super) enum RouteError {
-    NotFound,
-    BadRequest(String),
-}
-
-pub(super) enum RpcError {
-    UnknownHandler(String),
-    TargetNotFound,
-    BadRequest(String),
-    Backpressure(String),
-    RoutePressure(&'static str, String),
-    Unavailable,
-    TimedOut,
-    Cancelled,
-    HandlerFailed,
-}
-
-impl RpcError {
-    pub(super) fn http_status(&self) -> (u16, &'static str) {
-        match self {
-            Self::UnknownHandler(_) | Self::TargetNotFound => (404, "Not Found"),
-            Self::BadRequest(_) => (400, "Bad Request"),
-            Self::Backpressure(_) | Self::RoutePressure(..) | Self::Unavailable => {
-                (503, "Service Unavailable")
-            }
-            Self::TimedOut => (504, "Gateway Timeout"),
-            Self::Cancelled | Self::HandlerFailed => (500, "Internal Server Error"),
-        }
-    }
-
-    pub(super) fn message(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            Self::TargetNotFound => std::borrow::Cow::Borrowed("not_found"),
-            Self::Unavailable => std::borrow::Cow::Borrowed("actor_unavailable"),
-            Self::UnknownHandler(name) => {
-                std::borrow::Cow::Owned(format!("unknown handler {name}"))
-            }
-            Self::BadRequest(msg) | Self::Backpressure(msg) | Self::RoutePressure(_, msg) => {
-                std::borrow::Cow::Borrowed(msg)
-            }
-            Self::TimedOut => std::borrow::Cow::Borrowed("request timed out"),
-            Self::Cancelled => std::borrow::Cow::Borrowed("request cancelled"),
-            Self::HandlerFailed => std::borrow::Cow::Borrowed("managed actor handler failed"),
-        }
-    }
-
-    pub(super) fn at_route(self, stage: &'static str) -> Self {
-        use wings_runtime::{ResourceLevel, RuntimeError};
-        match self {
-            Self::Backpressure(msg)
-                if RuntimeError::is_resource_exhausted_at(&msg, ResourceLevel::Process) =>
-            {
-                Self::RoutePressure(stage, msg)
-            }
-            other => other,
-        }
-    }
-
-    pub(super) fn from_dispatch_error(err: String) -> Self {
-        use wings_runtime::RuntimeError;
-        if RuntimeError::is_backpressure(&err) {
-            Self::Backpressure(err)
-        } else if [
-            RuntimeError::StalePid,
-            RuntimeError::SchedulerClosed,
-            RuntimeError::SchedulerDraining,
-        ]
-        .iter()
-        .any(|error| err == error.as_str())
-        {
-            Self::Unavailable
-        } else {
-            Self::BadRequest(err)
-        }
-    }
-}
-
-impl From<RpcError> for String {
-    fn from(err: RpcError) -> Self {
-        err.message().into_owned()
-    }
-}
-
 pub(super) enum RpcSubmission {
     Immediate,
     Pending(wings_runtime::IngressRequest),
@@ -234,7 +145,7 @@ fn wait_rpc_outcome(
             }
             if handle
                 .advance_to_next_deadline()
-                .map_err(RpcError::from_dispatch_error)?
+                .map_err(RpcError::BadRequest)?
                 .is_none()
             {
                 return Ok(None);
@@ -411,9 +322,17 @@ pub(super) fn submit_rpc(
     };
     byte_storage.clear();
     if bytes_only_count > byte_storage.capacity() {
-        byte_storage
-            .try_reserve(bytes_only_count)
-            .map_err(|e| RpcError::Backpressure(e.to_string()))?;
+        byte_storage.try_reserve(bytes_only_count).map_err(|_| {
+            RpcError::Backpressure(wings_runtime::RuntimeError::ResourceExhausted(
+                wings_runtime::ResourceExhaustion::new(
+                    wings_runtime::ResourceLevel::Process,
+                    wings_runtime::ResourceDimension::Bytes,
+                    bytes_only_count as u64,
+                    account.limit().bytes,
+                    Some(account.used().bytes),
+                ),
+            ))
+        })?;
     }
     let mut segments = [(0usize, 0usize); 64];
     for (idx, &(ty, val)) in leaves[..leaf_count].iter().enumerate() {

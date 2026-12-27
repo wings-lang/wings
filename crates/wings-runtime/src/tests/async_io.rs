@@ -668,3 +668,77 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
     drop((handle, scheduler, module, tenant));
     assert_eq!(runtime.used(), baseline);
 }
+
+#[test]
+fn outbound_tcp_requires_explicit_policy_and_narrows_per_module_immutably() {
+    let runtime = ResourceAccount::runtime(io_quota());
+    let baseline = runtime.used();
+    let tenant = runtime.tenant_accounted(io_quota()).unwrap();
+    let scheduler = io_scheduler(&tenant);
+    let handle = scheduler.handle();
+    handle.grant_default_capability(crate::TCP_IO_CAPABILITY);
+
+    let mut tcp_module = completion_module();
+    Arc::get_mut(&mut tcp_module.inner)
+        .unwrap()
+        .manifest
+        .capabilities
+        .push((crate::TCP_IO_CAPABILITY.into(), true));
+
+    // Missing outbound policy fails validate_capabilities and spawn.
+    let err = handle.validate_capabilities(&tcp_module).unwrap_err();
+    assert!(err.contains("--tcp-allow"), "unexpected error: {err}");
+    assert!(handle.spawn(&tcp_module, io_quota()).is_err());
+
+    // Configure deployment ceiling: immutable once set.
+    let ceiling = crate::OutboundTcpPolicy::parse_spec("127.0.0.1:443,127.0.0.1:8443").unwrap();
+    handle.set_outbound_tcp_policy(ceiling).unwrap();
+    assert!(
+        handle
+            .set_outbound_tcp_policy(crate::OutboundTcpPolicy::allow_all())
+            .is_err()
+    );
+
+    // Narrow per-module policy to only 127.0.0.1:443.
+    handle
+        .set_actor_policy(
+            &tcp_module,
+            crate::ActorSpawnPolicy {
+                heap_records: None,
+                limits: None,
+                outbound_tcp_policy: Some(
+                    crate::OutboundTcpPolicy::parse_spec("127.0.0.1:443").unwrap(),
+                ),
+            },
+        )
+        .unwrap();
+    handle.validate_capabilities(&tcp_module).unwrap();
+    let actor = handle.spawn_with_heap(&tcp_module, io_quota(), 64).unwrap();
+    let callback = tcp_module.handler("IoDone").unwrap();
+
+    // Dialing 127.0.0.1:8443 (allowed by ceiling, denied by narrowed module policy) must be blocked.
+    let endpoint = "127.0.0.1:8443";
+    let mut payload = vec![0u8, 1u8]; // lane 0, CONNECT
+    payload.extend_from_slice(&(endpoint.len() as u64).to_be_bytes());
+    payload.extend_from_slice(endpoint.as_bytes());
+    payload.push(b'x');
+    handle
+        .submit_async_io(
+            actor,
+            &callback,
+            crate::TCP_IO_CAPABILITY,
+            &payload,
+            Duration::from_secs(2),
+            1024,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while handle.metrics().outbound_tcp_denied == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(handle.metrics().outbound_tcp_denied, 1);
+
+    handle.stop(actor).unwrap();
+    drop((handle, scheduler, tcp_module, tenant));
+    assert_eq!(runtime.used(), baseline);
+}

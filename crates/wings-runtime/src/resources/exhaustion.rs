@@ -80,7 +80,7 @@ impl ResourceExhaustion {
     pub const fn hint(self) -> &'static str {
         match self.dimension {
             ResourceDimension::Bytes => {
-                "increase byte quota (--max-bytes) or reduce message/heap footprint"
+                "reduce message/heap footprint or raise runtime/actor byte limits"
             }
             ResourceDimension::Processes => {
                 "increase process quota or bound concurrent actor spawns"

@@ -80,6 +80,7 @@ pub fn message_pool_probe_stats() -> MessagePoolProbeStats {
         payload_pools: envelope::payload::payload_pool_probe_stats(),
     }
 }
+pub use requests::RetireProbeStats;
 #[cfg(feature = "transfer-probe")]
 pub use retention_probe::SchedulerHeapRetentionSnapshot;
 pub use run::LocalWorker;
@@ -93,11 +94,14 @@ pub use yields::{SchedulerYieldSample, SchedulerYieldStatistics};
 #[cfg(test)]
 mod tests;
 
-/// Per-actor-type configuration applied by language-level `spawn` (`None` uses bounded defaults).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Per-actor-type configuration applied on spawn and restart (`None` uses bounded defaults).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActorSpawnPolicy {
     pub heap_records: Option<usize>,
     pub limits: Option<Resources>,
+    /// Optional outbound TCP allowlist narrowed against the deployment ceiling.
+    /// Narrowing can only intersect with, never widen, the scheduler policy.
+    pub outbound_tcp_policy: Option<crate::OutboundTcpPolicy>,
 }
 
 const CHILD_DEFAULT_BYTES: u64 = 4 << 20;

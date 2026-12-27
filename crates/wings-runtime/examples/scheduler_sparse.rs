@@ -231,7 +231,7 @@ fn capacity_probe(directory: &Path) -> Result<(), String> {
             },
         ) {
             Ok(pid) => pids.push(pid),
-            Err(error) if wings_runtime::RuntimeError::is_backpressure(&error) => {
+            Err(error) if error.starts_with("resource_exhausted") => {
                 if before != runtime.used() {
                     return Err("failed spawn leaked quota".into());
                 }
