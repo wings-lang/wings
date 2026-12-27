@@ -259,7 +259,9 @@ fn poll_entry_at(
         && !conn.close_after_write
         && conn.has_unconsumed_read()
     {
-        alive = drain_buffered_frames(protocol, conn, adapter, entry, handle, max_steps, bufs);
+        alive = drain_buffered_frames(
+            protocol, conn, adapter, entry, handle, max_steps, bufs, None,
+        );
     }
     if alive && conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {
         alive = false;

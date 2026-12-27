@@ -45,6 +45,7 @@ pub(super) fn dispatch_tcp_frame(
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
+    local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
     let unconsumed = &conn.read_buf[conn.read_pos..];
     let Some(newline_rel) = unconsumed.iter().position(|&b| b == b'\n') else {
@@ -91,6 +92,7 @@ pub(super) fn dispatch_tcp_frame(
                 args,
                 &mut bufs.byte_args,
                 &mut bufs.out,
+                local,
             ),
         },
     };
@@ -132,6 +134,7 @@ pub(super) fn dispatch_http_frame(
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
+    local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
     let unconsumed = &conn.read_buf[conn.read_pos..];
     let address = *conn
@@ -237,20 +240,61 @@ pub(super) fn dispatch_http_frame(
             {
                 PostResult::NotFound
             }
-            Some(entry) => PostResult::Submitted(submit_rpc(
-                &conn.account,
-                adapter,
-                entry.module,
-                RpcTarget::Entry(entry),
-                entry.allowlist,
-                handle,
-                max_steps,
-                RpcMethod::Named(msg_name),
-                view,
-                args,
-                &mut bufs.byte_args,
-                &mut bufs.out,
-            )),
+            Some(entry) => {
+                let cached_id = {
+                    let module_ptr = std::ptr::from_ref(entry.module.manifest()) as usize;
+                    let name_bytes = msg_name.as_bytes();
+                    if let Some(ref cached) = bufs.cached_handler
+                        && cached.module_ptr == module_ptr
+                        && cached.len == name_bytes.len()
+                        && &cached.name[..cached.len] == name_bytes
+                    {
+                        Ok(&cached.id)
+                    } else {
+                        Err(())
+                    }
+                };
+                match cached_id {
+                    Ok(handler) => PostResult::Submitted(submit_rpc(
+                        &conn.account,
+                        adapter,
+                        entry.module,
+                        RpcTarget::Entry(entry),
+                        entry.allowlist,
+                        handle,
+                        max_steps,
+                        RpcMethod::Cached(handler),
+                        view,
+                        args,
+                        &mut bufs.byte_args,
+                        &mut bufs.out,
+                        local,
+                    )),
+                    Err(()) => {
+                        let name_owned = msg_name.to_string();
+                        let res = submit_rpc(
+                            &conn.account,
+                            adapter,
+                            entry.module,
+                            RpcTarget::Entry(entry),
+                            entry.allowlist,
+                            handle,
+                            max_steps,
+                            RpcMethod::Named(msg_name),
+                            view,
+                            args,
+                            &mut bufs.byte_args,
+                            &mut bufs.out,
+                            local,
+                        );
+                        if res.is_ok() {
+                            let _ =
+                                bufs.resolve_handler(entry.module, &name_owned, entry.allowlist);
+                        }
+                        PostResult::Submitted(res)
+                    }
+                }
+            }
         },
     };
     conn.advance_read(total_len);
@@ -282,6 +326,7 @@ pub(super) fn dispatch_http_frame(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn drain_buffered_frames(
     protocol: ServeProtocol,
     conn: &mut ReactorConn,
@@ -290,13 +335,22 @@ pub(super) fn drain_buffered_frames(
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
+    mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
     while conn.pending.is_none() && !conn.close_after_write && !conn.has_write_pending() {
         let before = conn.unconsumed_len();
         if before == 0 {
             break;
         }
-        let ok = (protocol.dispatch)(conn, adapter, entry, handle, max_steps, bufs);
+        let ok = (protocol.dispatch)(
+            conn,
+            adapter,
+            entry,
+            handle,
+            max_steps,
+            bufs,
+            local.as_deref_mut(),
+        );
         if !ok || (conn.close_after_write && !conn.has_write_pending()) {
             return false;
         }
@@ -321,6 +375,7 @@ pub(super) fn handle_readable(
     handle: &SchedulerHandle,
     max_steps: u64,
     bufs: &mut ReactorBuffers,
+    local: Option<&mut wings_runtime::LocalWorker>,
 ) -> bool {
     let max_read_buffer = if protocol.http {
         (MAX_HTTP_HEADERS_BYTES + MAX_HTTP_BODY_BYTES) * 2
@@ -355,7 +410,9 @@ pub(super) fn handle_readable(
             Err(_) => return false,
         }
     }
-    if !drain_buffered_frames(protocol, conn, adapter, entry, handle, max_steps, bufs) {
+    if !drain_buffered_frames(
+        protocol, conn, adapter, entry, handle, max_steps, bufs, local,
+    ) {
         return false;
     }
     if conn.eof_seen && conn.pending.is_none() && !conn.has_write_pending() {

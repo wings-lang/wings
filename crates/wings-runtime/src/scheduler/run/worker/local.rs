@@ -144,6 +144,168 @@ impl LocalWorker {
         }
     }
 
+    /// Executes a pure-scalar direct handler inline on the local worker when the
+    /// target actor is idle and has no queued messages, preserving resource
+    /// admission, cancellation, and state commit semantics. Returns `None` if
+    /// the request must fall back to the full asynchronous ingress path.
+    pub fn try_request_direct_scalar(
+        &mut self,
+        pid: SchedulerPid,
+        handler: &HandlerId,
+        arguments: &[i64],
+        max_steps: u64,
+    ) -> Option<Result<(wings_abi::ValueType, i64), crate::RuntimeError>> {
+        let shared = &self.worker.shared;
+        if shared.run_queues.draining.load(Ordering::Acquire)
+            || shared.run_queues.closed.load(Ordering::Acquire)
+            || shared.identity != pid.scheduler
+            || shared.trace.is_some()
+            || shared.replies.request_trace_enabled()
+            || !shared.observations.is_empty()
+            || !shared.slice_observations.is_empty()
+            || self.worker.pending_claim.is_some()
+            || !self.worker.local.is_empty()
+        {
+            return None;
+        }
+        let meta = handler.fast_meta();
+        let reply_type = meta.reply?;
+        if !matches!(
+            reply_type,
+            wings_abi::ValueType::Int
+                | wings_abi::ValueType::Float
+                | wings_abi::ValueType::Bool
+                | wings_abi::ValueType::Unit
+        ) {
+            return None;
+        }
+        let slot = shared.fast_slots.get(pid.slot as usize)?;
+        let index = self.worker.index;
+        let fibers = &mut self.worker.fibers;
+        let sampler = &mut self.worker.sampler;
+        let slice_steps = shared.config.slice_steps;
+        let mut to_requeue: Option<SharedMailbox> = None;
+        let outcome = slot
+            .with_mailbox(pid.generation, shared.fast_slot_contention(), |mailbox| {
+                if let Err(error) = super::super::validate_scalar_module(
+                    &mailbox.inner.module,
+                    false,
+                    handler,
+                    arguments,
+                ) {
+                    return Some(Err(error));
+                }
+                let direct_entry = mailbox
+                    .inner
+                    .module
+                    .inner
+                    .direct_entries
+                    .get(handler.index)
+                    .copied()
+                    .flatten()?;
+                if mailbox
+                    .inner
+                    .module
+                    .direct_uses_inline_effects(handler.index)
+                    || !fibers.can_run_direct_parts(
+                        &mailbox.inner.module,
+                        None,
+                        handler.index,
+                        max_steps,
+                        slice_steps,
+                        false,
+                    )
+                {
+                    return None;
+                }
+                if mailbox.is_stopping() || mailbox.is_retired() {
+                    return None;
+                }
+                if mailbox
+                    .inner
+                    .active_or_queued
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return None;
+                }
+                let mut exec = mailbox.exec_lock();
+                if exec.owner().is_some()
+                    || exec.retired()
+                    || exec.queued()
+                    || !mailbox.owner_is_empty()
+                    || !exec.has_clean_scalar_image()
+                {
+                    let requeue = mailbox.release_active_direct_owner();
+                    if requeue {
+                        exec.set_queued(true);
+                        to_requeue = Some(mailbox.clone());
+                    }
+                    return None;
+                }
+                let Ok(prepared) = fibers.prepare_direct_parts(false, &mailbox.inner.account)
+                else {
+                    let requeue = mailbox.release_active_direct_owner();
+                    if requeue {
+                        exec.set_queued(true);
+                        to_requeue = Some(mailbox.clone());
+                    }
+                    return None;
+                };
+                let sampled = sampler.sample().then(Instant::now);
+                let initial_budget = max_steps.min(slice_steps);
+                let mut io = wings_abi::DirectScalarIo {
+                    output: wings_abi::ScalarOutput::default(),
+                    budget: initial_budget,
+                    args_ptr: arguments.as_ptr(),
+                };
+                let status = unsafe {
+                    wings_abi::call_direct_scalar_entry(
+                        direct_entry,
+                        exec.state,
+                        arguments,
+                        mailbox.inner.cancellation_word().as_atomic(),
+                        &mut io,
+                    )
+                };
+                if let Some(sampled) = sampled {
+                    let elapsed = sampled.elapsed();
+                    shared.run_queues.observe_slice(index, elapsed);
+                    shared.latency.execution_slice.record(elapsed);
+                    shared.handler_latency.record(
+                        index,
+                        &mailbox.inner.module,
+                        handler.index,
+                        elapsed,
+                    );
+                }
+                prepared.release(fibers, &mailbox.inner.account);
+                let ok = status == wings_abi::STATUS_OK && reply_type.accepts(io.output.reply);
+                if ok {
+                    exec.state = io.output.state;
+                    exec.set_committed_state(Some(io.output.state));
+                    exec.set_last_worker(Some(index));
+                }
+                let requeue = mailbox.release_active_direct_owner();
+                if requeue {
+                    exec.set_queued(true);
+                    to_requeue = Some(mailbox.clone());
+                }
+                drop(exec);
+                if ok {
+                    shared.run_queues.add_completed(index, 1);
+                    Some(Ok((reply_type, io.output.reply)))
+                } else {
+                    None
+                }
+            })
+            .flatten();
+        if let Some(mailbox) = to_requeue {
+            shared.run_queues.push_and_wake(index, mailbox);
+        }
+        outcome
+    }
+
     /// Check the I/O budget between individual claims, including fused continuations.
     pub fn drive(&mut self) -> Result<(), String> {
         self.drive_batch().map(|_| ())

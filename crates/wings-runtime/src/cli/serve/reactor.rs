@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use super::json_arena::JsonScratch;
 use super::poller::{
     PollerEvent, ReactorPoller, TOKEN_LISTENER, TOKEN_REPLY_WAKE, TOKEN_SIGNAL_WAKE,
 };
@@ -13,6 +12,7 @@ use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 mod buffer;
 mod pending;
+pub(super) use buffer::ReactorBuffers;
 pub(super) use pending::pending_scan_stats;
 use pending::{PendingTracker, poll_pending_requests};
 
@@ -23,28 +23,6 @@ pub(super) const REACTOR_BUFFER_SHRINK_THRESHOLD: usize = 8192;
 /// reader absorbing many) grows `write_buf` unboundedly inside the 2 MiB
 /// connection quota's blind spot.
 pub(super) const MAX_REACTOR_WRITE_BUF_BYTES: usize = 1 << 20;
-
-#[derive(Default)]
-pub(super) struct ReactorBuffers {
-    pub(super) post_head: Option<http::PostHead>,
-    pub(super) json: JsonScratch,
-    pub(super) byte_args: Vec<u8>,
-    pub(super) out: Vec<u8>,
-}
-
-impl ReactorBuffers {
-    #[inline]
-    fn shrink_if_oversized(&mut self) {
-        if self.byte_args.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
-            self.byte_args.clear();
-            self.byte_args.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
-        }
-        if self.out.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
-            self.out.clear();
-            self.out.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
-        }
-    }
-}
 
 pub(super) struct PendingResponse {
     pub(super) request: wings_runtime::IngressRequest,
@@ -293,19 +271,6 @@ impl ReactorConn {
         remaining
     }
 
-    pub(super) fn queue_http_json(&mut self, status: u16, text: &str, body: &[u8], close: bool) {
-        const HEADER_BYTES: usize = 192;
-        let mut header = [0u8; HEADER_BYTES];
-        let mut remaining = &mut header[..];
-        if http::write_http_head(&mut remaining, status, text, body.len(), close).is_err() {
-            self.close_after_write = true;
-            return;
-        }
-        let used = HEADER_BYTES - remaining.len();
-        self.queue_bytes(&header[..used], body);
-        self.close_after_write |= close;
-    }
-
     pub(super) fn queue_rpc_error(
         &mut self,
         protocol: ServeProtocol,
@@ -454,7 +419,14 @@ pub(super) fn run_reactor_shard(
                             && conn.has_unconsumed_read()
                         {
                             alive = drain_buffered_frames(
-                                protocol, conn, adapter, entry, handle, max_steps, &mut bufs,
+                                protocol,
+                                conn,
+                                adapter,
+                                entry,
+                                handle,
+                                max_steps,
+                                &mut bufs,
+                                local.as_deref_mut(),
                             );
                         }
                         if alive
@@ -478,6 +450,7 @@ pub(super) fn run_reactor_shard(
                                 handle,
                                 max_steps,
                                 &mut bufs,
+                                local.as_deref_mut(),
                             );
                         }
                     }

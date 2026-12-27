@@ -1,4 +1,79 @@
+use super::json_arena::JsonScratch;
 use super::*;
+
+pub(in crate::cli::serve) struct CachedHandler {
+    pub(in crate::cli::serve) module_ptr: usize,
+    pub(in crate::cli::serve) name: [u8; 64],
+    pub(in crate::cli::serve) len: usize,
+    pub(in crate::cli::serve) id: wings_runtime::HandlerId,
+}
+
+#[derive(Default)]
+pub(in crate::cli::serve) struct ReactorBuffers {
+    pub(in crate::cli::serve) post_head: Option<http::PostHead>,
+    pub(in crate::cli::serve) cached_handler: Option<CachedHandler>,
+    pub(in crate::cli::serve) json: JsonScratch,
+    pub(in crate::cli::serve) byte_args: Vec<u8>,
+    pub(in crate::cli::serve) out: Vec<u8>,
+}
+
+impl ReactorBuffers {
+    pub(in crate::cli::serve) fn resolve_handler<'a>(
+        &'a mut self,
+        module: &ScalarModule,
+        name: &str,
+        allowlist: RpcAllowlist,
+    ) -> Result<&'a wings_runtime::HandlerId, RpcError> {
+        let module_ptr = std::ptr::from_ref(module.manifest()) as usize;
+        let name_bytes = name.as_bytes();
+        if let Some(ref cached) = self.cached_handler
+            && cached.module_ptr == module_ptr
+            && cached.len == name_bytes.len()
+            && &cached.name[..cached.len] == name_bytes
+        {
+            return Ok(&self.cached_handler.as_ref().unwrap().id);
+        }
+        if !wings_artifact::valid_name(name) {
+            return Err(RpcError::BadRequest("invalid handler name".into()));
+        }
+        let id = module
+            .handler(name)
+            .map_err(|_| RpcError::UnknownHandler(name.to_string()))?;
+        if !allowlist.allows(id.index) {
+            return Err(RpcError::UnknownHandler(name.to_string()));
+        }
+        if name_bytes.len() <= 64 {
+            let mut buf = [0u8; 64];
+            buf[..name_bytes.len()].copy_from_slice(name_bytes);
+            self.cached_handler = Some(CachedHandler {
+                module_ptr,
+                name: buf,
+                len: name_bytes.len(),
+                id,
+            });
+            return Ok(&self.cached_handler.as_ref().unwrap().id);
+        }
+        self.cached_handler = Some(CachedHandler {
+            module_ptr: 0,
+            name: [0; 64],
+            len: 0,
+            id,
+        });
+        Ok(&self.cached_handler.as_ref().unwrap().id)
+    }
+
+    #[inline]
+    pub(super) fn shrink_if_oversized(&mut self) {
+        if self.byte_args.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
+            self.byte_args.clear();
+            self.byte_args.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
+        }
+        if self.out.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
+            self.out.clear();
+            self.out.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
+        }
+    }
+}
 
 fn admit(
     account: &ResourceAccount,
@@ -65,6 +140,58 @@ impl ReactorConn {
         }
         self.write_buf.extend_from_slice(head);
         self.write_buf.extend_from_slice(body);
+    }
+
+    pub(in crate::cli::serve) fn queue_http_json(
+        &mut self,
+        status: u16,
+        text: &str,
+        body: &[u8],
+        close: bool,
+    ) {
+        const HEADER_BYTES: usize = 192;
+        let mut header = [0u8; HEADER_BYTES];
+        let mut remaining = &mut header[..];
+        if http::write_http_head(&mut remaining, status, text, body.len(), close).is_err() {
+            self.close_after_write = true;
+            return;
+        }
+        let used = HEADER_BYTES - remaining.len();
+        let total = used + body.len();
+        if !self.has_write_pending() && total <= 512 {
+            let mut stack = [0u8; 512];
+            stack[..used].copy_from_slice(&header[..used]);
+            stack[used..total].copy_from_slice(body);
+            let mut written = 0usize;
+            while written < total {
+                match self.stream.write(&stack[written..total]) {
+                    Ok(0) => {
+                        self.close_after_write = true;
+                        return;
+                    }
+                    Ok(n) => {
+                        written += n;
+                    }
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        self.close_after_write = true;
+                        return;
+                    }
+                }
+            }
+            if written > 0 {
+                self.last_activity = Instant::now();
+            }
+            if written < total {
+                self.queue_bytes(&[], &stack[written..total]);
+                self.write_progress_at = Some(self.last_activity);
+            }
+            self.close_after_write |= close;
+            return;
+        }
+        self.queue_bytes(&header[..used], body);
+        self.close_after_write |= close;
     }
 }
 

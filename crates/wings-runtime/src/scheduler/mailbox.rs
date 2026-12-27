@@ -515,6 +515,29 @@ impl SharedMailbox {
         false
     }
 
+    /// Releases `active_or_queued` when the mailbox was claimed while idle
+    /// without ever activating its queue, or falls back to the standard Dekker
+    /// handoff if a concurrent producer activated the queue while we held it.
+    #[inline]
+    pub(super) fn release_active_direct_owner(&self) -> bool {
+        if self.inner.active.get().is_some() {
+            return self.release_active_if_empty_owner(false);
+        }
+        if self.inner.stopping.load(Ordering::Acquire) {
+            self.inner.active_or_queued.store(false, Ordering::Release);
+            return false;
+        }
+        self.inner.active_or_queued.store(false, Ordering::SeqCst);
+        if let Some(queue) = self.inner.active.get()
+            && (queue.tail.load(Ordering::SeqCst) & TAIL_POSITION)
+                != queue.popped.load(Ordering::Relaxed)
+        {
+            self.inner.active_or_queued.store(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn keep_active_if_nonempty(&self) -> bool {
         if self.inner.stopping.load(Ordering::Acquire) {
             self.inner.active_or_queued.store(false, Ordering::Release);

@@ -147,6 +147,7 @@ type DispatchFrame = fn(
     &SchedulerHandle,
     u64,
     &mut reactor::ReactorBuffers,
+    Option<&mut wings_runtime::LocalWorker>,
 ) -> bool;
 
 #[derive(Clone, Copy)]

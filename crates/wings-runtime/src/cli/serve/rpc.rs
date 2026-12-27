@@ -61,6 +61,7 @@ pub(super) enum RpcSubmission {
 
 pub(super) enum RpcMethod<'method> {
     Named(&'method str),
+    Cached(&'method wings_runtime::HandlerId),
     Routed(&'method wings_runtime::HandlerId, Instant),
 }
 
@@ -113,6 +114,7 @@ pub(super) fn execute_rpc(
         raw_args,
         byte_storage,
         out,
+        None,
     )? {
         RpcSubmission::Immediate => Ok(()),
         RpcSubmission::Pending(mut request) => match wait_rpc_outcome(handle, &mut request)? {
@@ -168,6 +170,7 @@ pub(super) fn submit_rpc(
     raw_args: &[JNode],
     byte_storage: &mut Vec<u8>,
     out: &mut Vec<u8>,
+    mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> Result<RpcSubmission, RpcError> {
     let resolved;
     let (handler, deadline) = match method {
@@ -183,6 +186,7 @@ pub(super) fn submit_rpc(
             }
             (&resolved, None)
         }
+        RpcMethod::Cached(handler) => (handler, None),
         RpcMethod::Routed(handler, deadline) => (handler, Some(deadline)),
     };
     let schema = handler.schema();
@@ -226,6 +230,39 @@ pub(super) fn submit_rpc(
                 .write_reply_value(out, None)
                 .map_err(RpcError::BadRequest)?;
             return Ok(RpcSubmission::Immediate);
+        }
+        if deadline.is_none()
+            && let Some(worker) = local.as_deref_mut()
+        {
+            let mut scalar_buf = [0i64; 4];
+            let scalar_args: Option<&[i64]> = if values.len() <= 4 {
+                let mut ok = true;
+                for (dst, val) in scalar_buf.iter_mut().zip(values.iter()) {
+                    match *val {
+                        MessageValue::Int(v) => *dst = v,
+                        MessageValue::Float(v) => *dst = v.to_bits() as i64,
+                        MessageValue::Bool(v) => *dst = i64::from(v),
+                        MessageValue::Unit => *dst = 0,
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                ok.then_some(&scalar_buf[..values.len()])
+            } else {
+                None
+            };
+            if let Some(args) = scalar_args
+                && let Some(direct) =
+                    worker.try_request_direct_scalar(entry_pid, handler, args, max_steps)
+            {
+                let (reply_type, reply_val) = direct.map_err(RpcError::from_dispatch_error)?;
+                adapter
+                    .write_reply(out, Some(reply_type), Some(reply_val))
+                    .map_err(RpcError::BadRequest)?;
+                return Ok(RpcSubmission::Immediate);
+            }
         }
         let timeout = match deadline {
             Some(end) => end

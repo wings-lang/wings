@@ -4,6 +4,8 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
 use super::rpc_error::RouteError;
 
+mod fast;
+
 const SHRINK_CAP: usize = 4096;
 const MAX_JSON_NODES: usize = 4096;
 const MAX_JSON_OBJECT_FIELDS: usize = 256;
@@ -106,14 +108,14 @@ impl JsonScratch {
         }
         self.reset();
         let trimmed = body.trim_ascii();
-        if trimmed.is_empty() {
+        if let Some(count) = self.try_parse_fast_route_body(trimmed) {
             let view = JsonView {
                 input: trimmed,
                 strings: &self.strings,
                 items: &self.items,
                 fields: &self.fields,
             };
-            return Ok((view, handler_name, &[]));
+            return Ok((view, handler_name, view.slice_items(0, count)));
         }
         let mut de = serde_json::Deserializer::from_slice(trimmed);
         let root = NodeSeed {
