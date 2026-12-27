@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -41,13 +42,16 @@ def build_overload_probe(wings: Path, work_dir: Path) -> Path:
         f'''import "{admission_path}" {{ AskWindow, ask_window, try_admit, finish_ask }}
 
 actor Worker {{
+  state completed = 0
   pub on compute(iters: int) -> int {{
     var acc = 1
     for i in 0..iters {{
       acc = (acc * 31 + i) & 65535
     }}
+    completed += 1
     acc
   }}
+  pub on stats -> int => completed
 }}
 
 actor PeerTenant {{
@@ -139,6 +143,16 @@ pub actor Gateway {{
   }}
 
   pub on pending -> int => if adaptive {{ window.pending }} else {{ fixed_pending }}
+
+  pub on worker_completed -> int {{
+    let target = worker else {{ return 0 }}
+    let handle = defer_reply()
+    next_id += 1
+    let cid = next_id
+    peer_waiters = peer_waiters.set(cid, handle)
+    let _ = target.ask(stats, timeout: 1000ms, then: peer_done(cid))
+    handle
+  }}
 }}
 '''
     )
@@ -157,6 +171,16 @@ def http_post_json(host: str, port: int, path: str, payload: list, timeout: floa
         return json.loads(body)
 
 
+def http_get_json(host: str, port: int, path: str, timeout: float = 5.0) -> dict:
+    with closing(HTTPConnection(host, port, timeout=timeout)) as conn:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        body = resp.read()
+        if resp.status != 200:
+            raise RuntimeError(f"GET {path} returned {resp.status}: {body!r}")
+        return json.loads(body)
+
+
 def run_live_policy(
     runtime: Path,
     bundle: Path,
@@ -171,93 +195,119 @@ def run_live_policy(
     deadline_ms: int,
     est_service_ms: int,
 ) -> dict:
-    proc = subprocess.Popen(
-        [
-            str(runtime),
-            "serve",
-            "--trusted",
-            str(bundle),
-            "--http",
-            "127.0.0.1:0",
-            "--workers",
-            "1",
-            "--requests",
-            "256",
-            "--max-steps",
-            "5000000",
-            "--rpc",
-            "configure,submit,peer_ping,pending",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        line = proc.stdout.readline()
-        addr = json.loads(line)["listening"].removeprefix("http://")
-        host, port_s = addr.rsplit(":", 1)
-        port = int(port_s)
-
-        cfg = http_post_json(
-            host, port, "/configure", [adaptive, initial_limit, ceiling, deadline_ms, est_service_ms]
+    with tempfile.TemporaryDirectory(prefix="wings-overload-drain-") as drain_tmp:
+        drain_path = Path(drain_tmp) / "drain_report.json"
+        env = dict(os.environ)
+        env["WINGS_DRAIN_REPORT_PATH"] = str(drain_path)
+        proc = subprocess.Popen(
+            [
+                str(runtime),
+                "serve",
+                "--trusted",
+                str(bundle),
+                "--http",
+                "127.0.0.1:0",
+                "--admin-http",
+                "127.0.0.1:0",
+                "--workers",
+                "1",
+                "--requests",
+                "256",
+                "--max-steps",
+                "5000000",
+                "--rpc",
+                "configure,submit,peer_ping,pending,worker_completed",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
         )
-        if cfg != {"reply": True}:
-            raise RuntimeError(f"configure failed: {cfg}")
+        try:
+            line = proc.stdout.readline()
+            announced = json.loads(line)
+            addr = announced["listening"].removeprefix("http://")
+            host, port_s = addr.rsplit(":", 1)
+            port = int(port_s)
+            admin_addr = announced["admin"].removeprefix("http://")
+            admin_host, admin_port_s = admin_addr.rsplit(":", 1)
+            admin_port = int(admin_port_s)
 
-        peer_latencies_ms: list[float] = []
-        stop_peer = threading.Event()
+            cfg = http_post_json(
+                host, port, "/configure", [adaptive, initial_limit, ceiling, deadline_ms, est_service_ms]
+            )
+            if cfg != {"reply": True}:
+                raise RuntimeError(f"configure failed: {cfg}")
 
-        def peer_loop():
-            seq = 0
-            while not stop_peer.is_set():
-                t0 = time.monotonic()
+            peer_latencies_ms: list[float] = []
+            stop_peer = threading.Event()
+
+            def peer_loop():
+                seq = 0
+                while not stop_peer.is_set():
+                    t0 = time.monotonic()
+                    try:
+                        res = http_post_json(host, port, "/peer_ping", [seq], timeout=2.0)
+                        if res.get("reply") == seq + 1:
+                            peer_latencies_ms.append((time.monotonic() - t0) * 1000.0)
+                    except Exception:
+                        pass
+                    seq += 1
+                    time.sleep(0.005)
+
+            peer_thread = threading.Thread(target=peer_loop, daemon=True)
+            peer_thread.start()
+
+            outcomes = {"ok": 0, "rejected": 0, "timeout": 0, "error": 0}
+            lock = threading.Lock()
+
+            def send_one():
                 try:
-                    res = http_post_json(host, port, "/peer_ping", [seq], timeout=2.0)
-                    if res.get("reply") == seq + 1:
-                        peer_latencies_ms.append((time.monotonic() - t0) * 1000.0)
+                    res = http_post_json(host, port, "/submit", [work_iters], timeout=5.0)
+                    tag = (res.get("reply") or {}).get("string", "error") if isinstance(res.get("reply"), dict) else "error"
                 except Exception:
-                    pass
-                seq += 1
-                time.sleep(0.005)
+                    tag = "error"
+                with lock:
+                    outcomes[tag if tag in outcomes else "error"] += 1
 
-        peer_thread = threading.Thread(target=peer_loop, daemon=True)
-        peer_thread.start()
+            with ThreadPoolExecutor(max_workers=64) as pool:
+                futures = []
+                start = time.monotonic()
+                for i in range(jobs):
+                    target_t = start + (i * arrival_ms / 1000.0)
+                    wait = target_t - time.monotonic()
+                    if wait > 0:
+                        time.sleep(wait)
+                    futures.append(pool.submit(send_one))
+                load_end = time.monotonic()
+                for fut in futures:
+                    fut.result()
 
-        outcomes = {"ok": 0, "rejected": 0, "timeout": 0, "error": 0}
-        lock = threading.Lock()
+            stop_peer.set()
+            peer_thread.join(timeout=2.0)
 
-        def send_one():
-            try:
-                res = http_post_json(host, port, "/submit", [work_iters], timeout=5.0)
-                tag = (res.get("reply") or {}).get("string", "error") if isinstance(res.get("reply"), dict) else "error"
-            except Exception:
-                tag = "error"
-            with lock:
-                outcomes[tag if tag in outcomes else "error"] += 1
-
-        with ThreadPoolExecutor(max_workers=64) as pool:
-            futures = []
-            start = time.monotonic()
-            for i in range(jobs):
-                target_t = start + (i * arrival_ms / 1000.0)
-                wait = target_t - time.monotonic()
-                if wait > 0:
-                    time.sleep(wait)
-                futures.append(pool.submit(send_one))
-            load_end = time.monotonic()
-            for fut in futures:
-                fut.result()
-            # Poll until gateway pending == 0 and runtime requests_active == 0.
+            # Poll until gateway pending == 0 AND scheduler queues/requests/actors are drained.
             drain_deadline = time.monotonic() + 10.0
+            drained_metrics = None
             while time.monotonic() < drain_deadline:
                 pend = http_post_json(host, port, "/pending", [])
-                if pend.get("reply") == 0:
+                metrics = http_get_json(admin_host, admin_port, "/metrics")
+                if (
+                    pend.get("reply") == 0
+                    and metrics.get("requests_active") == 0
+                    and metrics.get("queued_messages") == 0
+                    and metrics.get("active_actors") == 0
+                ):
+                    drained_metrics = metrics
                     break
                 time.sleep(0.005)
             drain_ms = (time.monotonic() - load_end) * 1000.0
-
-        stop_peer.set()
-        peer_thread.join(timeout=2.0)
+            worker_done = http_post_json(host, port, "/worker_completed", []).get("reply", 0)
+            completed_after_timeout = max(0, int(worker_done) - outcomes["ok"])
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+        drain_report = json.loads(drain_path.read_text()) if drain_path.is_file() else None
         total = max(jobs, 1)
         return {
             "policy": label,
@@ -266,15 +316,16 @@ def run_live_policy(
             "early_rejected": outcomes["rejected"],
             "timed_out": outcomes["timeout"],
             "errors": outcomes["error"],
+            "worker_completed": int(worker_done),
+            "completed_after_timeout": completed_after_timeout,
             "reject_rate": round(outcomes["rejected"] / total, 4),
             "timeout_rate": round(outcomes["timeout"] / total, 4),
             "drain_ms": round(drain_ms, 2),
+            "scheduler_drained": drained_metrics is not None,
+            "drain_report": drain_report,
             "peer_samples": len(peer_latencies_ms),
             "peer_p99_ms": round(percentile(peer_latencies_ms, 0.99), 3),
         }
-    finally:
-        proc.terminate()
-        proc.wait(timeout=5)
 
 
 def main(argv=None) -> int:

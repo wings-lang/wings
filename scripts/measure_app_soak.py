@@ -17,6 +17,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,10 +78,11 @@ def read_tcp_connections(pid: int) -> tuple[int | None, str]:
     return None, "os:unavailable"
 
 
-def fetch_metrics(host: str, port: int, timeout: float = 5.0) -> dict:
+def fetch_metrics(host: str, port: int, timeout: float = 5.0, token: str | None = None) -> dict:
     conn = HTTPConnection(host, port, timeout=timeout)
     try:
-        conn.request("GET", "/metrics")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        conn.request("GET", "/metrics", headers=headers)
         resp = conn.getresponse()
         body = resp.read()
         if resp.status != 200:
@@ -128,12 +130,23 @@ def extract_sample(metrics: dict, pid: int, timestamp_s: float) -> dict:
     }
 
 
-def wait_until_drained(host: str, port: int, pid: int, started: float, timeout_s: float = 10.0) -> dict:
-    """Poll /metrics until runtime queues, requests, and host I/O are actually drained."""
+def wait_until_drained(
+    admin_host: str,
+    admin_port: int,
+    pid: int,
+    started: float,
+    timeout_s: float = 10.0,
+    admin_token: str | None = None,
+) -> dict:
+    """Poll admin /metrics until runtime queues, requests, and host I/O are actually drained."""
     deadline = time.monotonic() + timeout_s
     last = None
     while time.monotonic() < deadline:
-        sample = extract_sample(fetch_metrics(host, port), pid, time.monotonic() - started)
+        sample = extract_sample(
+            fetch_metrics(admin_host, admin_port, token=admin_token),
+            pid,
+            time.monotonic() - started,
+        )
         last = sample
         if (
             sample["queued_messages"] == 0
@@ -190,6 +203,70 @@ def detect_monotonic_growth(drain_baselines: list[dict], memory_tolerance_ratio:
     return issues
 
 
+def run_load_round(
+    host: str,
+    port: int,
+    probe_path: str,
+    probe_body: str,
+    stop_event: threading.Event,
+    concurrency: int,
+    rate_rps: float,
+) -> tuple[list[threading.Thread], dict]:
+    stats = {"sent": 0, "ok": 0, "errors": 0}
+    lock = threading.Lock()
+    body_bytes = probe_body.encode()
+    per_worker_interval = (concurrency / rate_rps) if rate_rps > 0 else 0.0
+
+    def worker():
+        conn = None
+        next_t = time.monotonic()
+        try:
+            while not stop_event.is_set():
+                if per_worker_interval > 0:
+                    now = time.monotonic()
+                    if next_t > now:
+                        stop_event.wait(min(next_t - now, 0.05))
+                        continue
+                    next_t += per_worker_interval
+                ok = False
+                try:
+                    if conn is None:
+                        conn = HTTPConnection(host, port, timeout=5.0)
+                    conn.request(
+                        "POST",
+                        probe_path,
+                        body=body_bytes,
+                        headers={"Content-Type": "application/json", "Connection": "keep-alive"},
+                    )
+                    resp = conn.getresponse()
+                    resp.read()
+                    ok = resp.status == 200
+                except Exception:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        conn = None
+                with lock:
+                    stats["sent"] += 1
+                    if ok:
+                        stats["ok"] += 1
+                    else:
+                        stats["errors"] += 1
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, concurrency))]
+    for t in threads:
+        t.start()
+    return threads, stats
+
+
 def run_soak(
     host: str,
     port: int,
@@ -198,39 +275,81 @@ def run_soak(
     probe_path: str | None,
     probe_body: str | None,
     drain_timeout_s: float = 10.0,
+    admin_host: str | None = None,
+    admin_port: int | None = None,
+    admin_token: str | None = None,
+    concurrency: int = 2,
+    rate_rps: float = 20.0,
 ) -> dict:
     cfg = TIERS[tier]
+    metrics_host = admin_host or host
+    metrics_port = admin_port or port
     started = time.monotonic()
     time.sleep(cfg["warmup_s"])
     samples = []
     drain_baselines = []
+    load_rounds = []
     rounds = cfg["rounds"]
     per_round_s = max(cfg["duration_s"] / rounds, 0.2)
 
-    for _ in range(rounds):
-        round_end = time.monotonic() + per_round_s
-        while time.monotonic() < round_end:
-            if probe_path:
-                conn = HTTPConnection(host, port, timeout=5.0)
-                try:
-                    body = (probe_body or "[]").encode()
-                    conn.request("POST", probe_path, body=body, headers={"Content-Type": "application/json"})
-                    resp = conn.getresponse()
-                    resp.read()
-                finally:
-                    conn.close()
-            metrics = fetch_metrics(host, port)
-            samples.append(extract_sample(metrics, pid, time.monotonic() - started))
-            remaining = round_end - time.monotonic()
-            if remaining > 0:
-                time.sleep(min(cfg["interval_s"], remaining))
-        # Stop sending load and actively confirm actual drain.
-        drain_baselines.append(wait_until_drained(host, port, pid, started, timeout_s=drain_timeout_s))
+    for round_idx in range(rounds):
+        round_start = time.monotonic()
+        round_end = round_start + per_round_s
+        stop_load = threading.Event()
+        workers: list[threading.Thread] = []
+        stats: dict | None = None
+        if probe_path:
+            workers, stats = run_load_round(
+                host, port, probe_path, probe_body or "[]", stop_load, concurrency, rate_rps
+            )
+        try:
+            while time.monotonic() < round_end:
+                metrics = fetch_metrics(metrics_host, metrics_port, token=admin_token)
+                samples.append(extract_sample(metrics, pid, time.monotonic() - started))
+                remaining = round_end - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(cfg["interval_s"], remaining))
+        finally:
+            stop_load.set()
+            for w in workers:
+                w.join(timeout=5.0)
+        elapsed = max(time.monotonic() - round_start, 1e-6)
+        if stats is not None:
+            sent = stats["sent"]
+            load_rounds.append({
+                "round": round_idx + 1,
+                "sent": sent,
+                "ok": stats["ok"],
+                "errors": stats["errors"],
+                "success_rate": round(stats["ok"] / sent, 4) if sent else 1.0,
+                "achieved_rps": round(sent / elapsed, 2),
+            })
+        # Stop sending load and actively confirm actual drain on the admin endpoint.
+        drain_baselines.append(
+            wait_until_drained(
+                metrics_host,
+                metrics_port,
+                pid,
+                started,
+                timeout_s=drain_timeout_s,
+                admin_token=admin_token,
+            )
+        )
 
     issues = detect_monotonic_growth(drain_baselines)
+    for rnd in load_rounds:
+        if rnd["sent"] == 0:
+            issues.append(f"round {rnd['round']} sent 0 probe requests")
+        elif rnd["errors"] > 0:
+            issues.append(
+                f"round {rnd['round']} had {rnd['errors']}/{rnd['sent']} failed probe requests "
+                f"(success_rate={rnd['success_rate']:.4f})"
+            )
     return {
         "tier": tier,
         "config": cfg,
+        "load_config": {"concurrency": concurrency, "target_rps": rate_rps},
+        "load_rounds": load_rounds,
         "samples": samples,
         "drain_baselines": drain_baselines,
         "issues": issues,
@@ -242,10 +361,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Application resource baseline soak harness (P1.2)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--admin-host", default=None)
+    parser.add_argument("--admin-port", type=int, default=None)
+    parser.add_argument("--admin-token", default=os.environ.get("WINGS_ADMIN_TOKEN"))
     parser.add_argument("--pid", type=int, default=None)
     parser.add_argument("--tier", choices=tuple(TIERS.keys()), default="smoke")
     parser.add_argument("--probe-path", default=None)
     parser.add_argument("--probe-body", default="[]")
+    parser.add_argument("--concurrency", type=int, default=2)
+    parser.add_argument("--rate-rps", type=float, default=20.0)
     parser.add_argument("--drain-timeout-s", type=float, default=10.0)
     parser.add_argument("--drain-report", type=Path, default=None)
     parser.add_argument("--managed-bundle", type=Path, default=None, help="Launch wings-runtime serve for this bundle and verify DrainReport on exit")
@@ -257,7 +381,16 @@ def main(argv=None) -> int:
     if args.managed_bundle is not None:
         with tempfile.TemporaryDirectory(prefix="wings-soak-") as tmp:
             drain_path = args.drain_report or (Path(tmp) / "drain_report.json")
-            cmd = [str(args.runtime), "serve", "--trusted", str(args.managed_bundle), "--http", f"{args.host}:0"]
+            cmd = [
+                str(args.runtime),
+                "serve",
+                "--trusted",
+                str(args.managed_bundle),
+                "--http",
+                f"{args.host}:0",
+                "--admin-http",
+                f"{args.host}:0",
+            ]
             if args.rpc:
                 cmd.extend(["--rpc", args.rpc])
             env = dict(os.environ)
@@ -265,10 +398,24 @@ def main(argv=None) -> int:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
             try:
                 line = proc.stdout.readline()
-                addr = json.loads(line)["listening"].removeprefix("http://")
+                announced = json.loads(line)
+                addr = announced["listening"].removeprefix("http://")
                 host, port_s = addr.rsplit(":", 1)
+                admin_addr = announced["admin"].removeprefix("http://")
+                admin_host, admin_port_s = admin_addr.rsplit(":", 1)
                 report = run_soak(
-                    host, int(port_s), proc.pid, args.tier, args.probe_path, args.probe_body, args.drain_timeout_s
+                    host,
+                    int(port_s),
+                    proc.pid,
+                    args.tier,
+                    args.probe_path,
+                    args.probe_body,
+                    args.drain_timeout_s,
+                    admin_host=admin_host,
+                    admin_port=int(admin_port_s),
+                    admin_token=args.admin_token,
+                    concurrency=args.concurrency,
+                    rate_rps=args.rate_rps,
                 )
             finally:
                 proc.terminate()
@@ -278,7 +425,18 @@ def main(argv=None) -> int:
         if args.port is None or args.pid is None:
             parser.error("--port and --pid are required unless --managed-bundle is given")
         report = run_soak(
-            args.host, args.port, args.pid, args.tier, args.probe_path, args.probe_body, args.drain_timeout_s
+            args.host,
+            args.port,
+            args.pid,
+            args.tier,
+            args.probe_path,
+            args.probe_body,
+            args.drain_timeout_s,
+            admin_host=args.admin_host,
+            admin_port=args.admin_port,
+            admin_token=args.admin_token,
+            concurrency=args.concurrency,
+            rate_rps=args.rate_rps,
         )
         if args.drain_report is not None:
             report["drain_report"] = verify_drain_report(args.drain_report)
