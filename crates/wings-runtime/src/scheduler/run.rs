@@ -135,6 +135,7 @@ pub(super) fn worker(
         .lock_observations
         .get(index)
         .map(|observer| observer.cpu.begin());
+    crate::profiler::init_from_env();
     let _exit = WorkerExit(shared.clone());
     shared.run_queues.changed.register(index);
     let mut worker = match Worker::new(shared.clone(), index, preemption, timer, stack_check) {
@@ -278,9 +279,21 @@ pub(super) fn worker(
                     }
                     break;
                 }
-                // Fallback timeout with no work: decay spin window and stay
-                // parked without clearing `parked_mask` so we never disturb a
-                // solo-awake sibling worker.
+                // Fallback timeout with no work: decay spin window, return any
+                // warm cached stack pages to the OS, rearm our wake bit so a
+                // future producer can summon us, and stay parked without
+                // clearing `parked_mask` so we never disturb a solo-awake
+                // sibling worker.
+                worker.reclaim_idle_memory();
+                shared.run_queues.changed.rearm_parked(bit);
+                if !shared.run_queues.is_empty_seqcst(index)
+                    || (shared.run_queues.ready_mask.load(Ordering::SeqCst) & watch) != 0
+                    || shared.run_queues.has_stealable(index)
+                    || shared.has_stealable_suspended()
+                    || shared.run_queues.closed.load(Ordering::SeqCst)
+                {
+                    break;
+                }
                 spin_window = (spin_window / 2).max(min_spin);
                 match shared.run_queues.next_timer_wait(IDLE_PARK_TIMEOUT) {
                     Some(next) if !next.is_zero() => duration = next,

@@ -208,7 +208,7 @@ impl ConnSlab {
                 return false;
             };
             if let Some((_, conn)) = self.get_mut_by_token(previous) {
-                conn.evicted = true;
+                conn.set_evicted(true);
             }
             Box::new(ReactorConn::new(idle, account, charge))
         };
@@ -476,7 +476,7 @@ mod tests {
         )
         .unwrap();
         let (_, conn) = slab.get_mut_by_token(first.token).unwrap();
-        assert!(conn.evicted);
+        assert!(conn.evicted());
         assert_eq!(conn.read_buf, b"partial");
         conn.advance_read(7);
         conn.queue_bytes(&[], b"reply");

@@ -17,6 +17,28 @@ const zh = locale === 'zh';
 const doc = (slug: string) => localePath(locale, `/docs/${slug}/`);
 const description = zh ? '面向高并发有状态应用的原生编译型编程语言。每个 Actor 独立管理状态，通过消息与其他 Actor 协作。'
   : 'A natively compiled programming language for highly concurrent, stateful applications. Each actor owns its state and communicates through messages.';
+const [comparisonEntry, memoryEntry] = await Promise.all([
+  getEntry(zh ? 'docsZh' : 'docsEn', 'benchmarks/comparison'),
+  getEntry(zh ? 'docsZh' : 'docsEn', 'benchmarks/memory'),
+]);
+const compTables: string[][][] = comparisonEntry?.rendered?.metadata?.frontmatter?.tables ?? [];
+const memTables: string[][][] = memoryEntry?.rendered?.metadata?.frontmatter?.tables ?? [];
+const httpRow = compTables.find(([h]) => h.includes('RPS'))?.slice(1).find(([name]) => name.trim() === 'Wings');
+const idleRow = memTables.find(([h]) => h.some(col => col.includes('B/actor') || col.includes('B/Actor')))?.[1];
+const heroStats = httpRow && idleRow ? [
+  {
+    value: `${httpRow[1]} RPS`,
+    label: zh ? `HTTP/1.1 计数器 · p99 ${httpRow[3]} ms` : `HTTP/1.1 counter · p99 ${httpRow[3]} ms`,
+  },
+  {
+    value: `${httpRow[5]} MiB`,
+    label: zh ? '压测期间服务峰值 RSS' : 'Peak server RSS under load',
+  },
+  {
+    value: `${idleRow[1]} B / actor`,
+    label: zh ? '百万级空闲标量 Actor 冷堆' : 'Cold idle scalar actor heap',
+  },
+] : [];
 const samples = [
   { name: 'hello', slug: 'getting-started/first-actor', message: 'inc', args: [3], output: JSON.stringify({ reply: 3 }) },
   { name: 'visits', slug: 'language/collections', message: 'visit', args: [42], output: JSON.stringify({ reply: 1 }) },
@@ -57,6 +79,16 @@ const guides = zh ? [
         <a href={doc('getting-started/install')}>{zh ? '安装工具链' : 'Install Wings'}</a>
         <pre data-copy><code>cargo install --locked --version {toolchainVersion} wings-compiler wings-runtime wings-lsp</code></pre>
       </div>
+      {heroStats.length > 0 && (
+        <a class="hero-stats" href="#benchmarks" aria-label={zh ? '查看完整性能与内存评测' : 'View full performance and memory benchmarks'}>
+          {heroStats.map(stat => (
+            <span class="hero-stat">
+              <strong>{stat.value}</strong>
+              <span>{stat.label}</span>
+            </span>
+          ))}
+        </a>
+      )}
     </div>
   </section>
   <div class="workbench container">

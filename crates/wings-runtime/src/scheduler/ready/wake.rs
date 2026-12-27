@@ -15,6 +15,7 @@ impl RunQueues {
     /// first, then non-blockingly batch-steal from the most congested ready
     /// sibling queue into this worker's local run queue.
     pub(in crate::scheduler) fn claim_or_steal(&self, worker: usize) -> Option<run::AcquiredActor> {
+        let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::WorkerClaim);
         if let Some(acquired) = self.claim_local(worker) {
             return Some(acquired);
         }
@@ -122,8 +123,13 @@ impl RunQueues {
     }
 }
 
+/// Low 16 bits: workers currently parked (max 16 workers).
+/// High 16 bits: workers already summoned by a producer and pending unpark.
+const PARKED_BITS_MASK: u32 = 0xFFFF;
+const SUMMONED_SHIFT: u32 = 16;
+
 pub(in crate::scheduler) struct WorkerWakeHub {
-    parked_mask: CachePadded<AtomicU32>,
+    wake_state: CachePadded<AtomicU32>,
     threads: [OnceLock<Thread>; 16],
     local: OnceLock<std::sync::Weak<ReplyTable>>,
 }
@@ -131,7 +137,7 @@ pub(in crate::scheduler) struct WorkerWakeHub {
 impl WorkerWakeHub {
     pub(in crate::scheduler) fn new() -> Self {
         Self {
-            parked_mask: CachePadded(AtomicU32::new(0)),
+            wake_state: CachePadded(AtomicU32::new(0)),
             threads: std::array::from_fn(|_| OnceLock::new()),
             local: OnceLock::new(),
         }
@@ -157,20 +163,84 @@ impl WorkerWakeHub {
 
     #[inline]
     pub(in crate::scheduler) fn parked_mask(&self) -> u32 {
-        self.parked_mask.load(Ordering::Relaxed)
+        self.wake_state.load(Ordering::Relaxed) & PARKED_BITS_MASK
     }
 
     pub(in crate::scheduler) fn mark_parked(&self, bit: u32) {
-        self.parked_mask.fetch_or(bit, Ordering::SeqCst);
+        let bit = bit & PARKED_BITS_MASK;
+        let summoned = bit << SUMMONED_SHIFT;
+        let mut cur = self.wake_state.load(Ordering::Relaxed);
+        loop {
+            let next = (cur | bit) & !summoned;
+            match self.wake_state.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     pub(in crate::scheduler) fn clear_parked(&self, bit: u32) {
-        self.parked_mask.fetch_and(!bit, Ordering::Release);
+        let bit = bit & PARKED_BITS_MASK;
+        let clear = bit | (bit << SUMMONED_SHIFT);
+        self.wake_state.fetch_and(!clear, Ordering::Release);
+    }
+
+    /// Clears a stale summoned bit while remaining parked (e.g. after a
+    /// spurious wakeup or idle timeout where no work was observed).
+    pub(in crate::scheduler) fn rearm_parked(&self, bit: u32) {
+        let bit = bit & PARKED_BITS_MASK;
+        self.wake_state
+            .fetch_and(!(bit << SUMMONED_SHIFT), Ordering::SeqCst);
+    }
+
+    #[inline]
+    fn claim_wake_bits(&self, bits: u32, load_ordering: Ordering) -> u32 {
+        let state = self.wake_state.load(load_ordering);
+        let parked = state & PARKED_BITS_MASK;
+        let summoned = (state >> SUMMONED_SHIFT) & PARKED_BITS_MASK;
+        let candidates = bits & parked & !summoned;
+        if candidates == 0 {
+            return 0;
+        }
+        let prev = self
+            .wake_state
+            .fetch_or(candidates << SUMMONED_SHIFT, Ordering::AcqRel);
+        let prev_summoned = (prev >> SUMMONED_SHIFT) & PARKED_BITS_MASK;
+        candidates & !prev_summoned
+    }
+
+    #[inline]
+    fn claim_wake_one(&self, exclude_bit: u32, load_ordering: Ordering) -> Option<usize> {
+        let mut state = self.wake_state.load(load_ordering);
+        loop {
+            let parked = state & PARKED_BITS_MASK;
+            let summoned = (state >> SUMMONED_SHIFT) & PARKED_BITS_MASK;
+            let candidates = parked & !summoned & !exclude_bit;
+            if candidates == 0 {
+                return None;
+            }
+            let worker = candidates.trailing_zeros() as usize;
+            let summon_bit = 1u32 << (worker + SUMMONED_SHIFT as usize);
+            match self.wake_state.compare_exchange_weak(
+                state,
+                state | summon_bit,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(worker),
+                Err(actual) => state = actual,
+            }
+        }
     }
 
     pub(in crate::scheduler) fn wake_bits(&self, bits: u32) {
         std::sync::atomic::fence(Ordering::SeqCst);
-        let mut mask = bits & self.parked_mask.load(Ordering::Relaxed);
+        let mut mask = self.claim_wake_bits(bits, Ordering::Relaxed);
         while mask != 0 {
             let worker = mask.trailing_zeros() as usize;
             mask &= mask - 1;
@@ -180,11 +250,11 @@ impl WorkerWakeHub {
 
     /// Variant of `wake_bits` for callers that already issued a `SeqCst`
     /// atomic publish (e.g. `fast_slot`/`lifo_slot`/`queue_len`): pairs a
-    /// `SeqCst` load of `parked_mask` with `mark_parked`'s `SeqCst` RMW
+    /// `SeqCst` load of `wake_state` with `mark_parked`'s `SeqCst` RMW
     /// without a separate `fence(SeqCst)`.
     #[inline]
     pub(in crate::scheduler) fn wake_bits_seqcst(&self, bits: u32) {
-        let mut mask = bits & self.parked_mask.load(Ordering::SeqCst);
+        let mut mask = self.claim_wake_bits(bits, Ordering::SeqCst);
         while mask != 0 {
             let worker = mask.trailing_zeros() as usize;
             mask &= mask - 1;
@@ -200,9 +270,7 @@ impl WorkerWakeHub {
     /// Variant of `wake_one_other` for callers that already issued `fence(SeqCst)`.
     #[inline]
     pub(in crate::scheduler) fn wake_one_other_fenced(&self, exclude_bit: u32) {
-        let mask = self.parked_mask.load(Ordering::Relaxed) & !exclude_bit;
-        if mask != 0 {
-            let worker = mask.trailing_zeros() as usize;
+        if let Some(worker) = self.claim_wake_one(exclude_bit, Ordering::Relaxed) {
             self.wake(worker);
         }
     }
@@ -211,9 +279,7 @@ impl WorkerWakeHub {
     /// atomic publish.
     #[inline]
     pub(in crate::scheduler) fn wake_one_other_seqcst(&self, exclude_bit: u32) {
-        let mask = self.parked_mask.load(Ordering::SeqCst) & !exclude_bit;
-        if mask != 0 {
-            let worker = mask.trailing_zeros() as usize;
+        if let Some(worker) = self.claim_wake_one(exclude_bit, Ordering::SeqCst) {
             self.wake(worker);
         }
     }

@@ -57,6 +57,7 @@ const microTable = table(profiling, zh ? '加速比' : 'Speedup');
 const httpRows = httpTable.slice(1);
 const rowByName = (rows: string[][], name: string) => rows.find(([label]) => label.trim() === name);
 const wingsHttp = rowByName(httpRows, 'Wings')!;
+const bunHttp = rowByName(httpRows, 'Bun');
 const beamHttp = rowByName(httpRows, 'BEAM');
 const nodeHttp = rowByName(httpRows, 'Node.js');
 
@@ -119,10 +120,11 @@ const views: View[] = [
       {
         label: zh ? 'Wings 吞吐' : 'Wings throughput',
         value: `${wingsHttp[1]} RPS`,
-        detail: beamHttp && nodeHttp
-          ? (zh ? `${ratio(parseNum(wingsHttp[1]), parseNum(beamHttp[1]))} BEAM · ${ratio(parseNum(wingsHttp[1]), parseNum(nodeHttp[1]))} Node.js`
-            : `${ratio(parseNum(wingsHttp[1]), parseNum(beamHttp[1]))} BEAM · ${ratio(parseNum(wingsHttp[1]), parseNum(nodeHttp[1]))} Node.js`)
-          : '',
+        detail: bunHttp && beamHttp
+          ? `${ratio(parseNum(wingsHttp[1]), parseNum(bunHttp[1]))} Bun · ${ratio(parseNum(wingsHttp[1]), parseNum(beamHttp[1]))} BEAM`
+          : (beamHttp && nodeHttp
+            ? `${ratio(parseNum(wingsHttp[1]), parseNum(beamHttp[1]))} BEAM · ${ratio(parseNum(wingsHttp[1]), parseNum(nodeHttp[1]))} Node.js`
+            : ''),
       },
       {
         label: zh ? 'Wings p99 延迟' : 'Wings p99 latency',

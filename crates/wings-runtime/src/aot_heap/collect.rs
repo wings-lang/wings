@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) unsafe fn collect_managed(context: &mut ScalarContext) -> Result<(), u32> {
+    let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::ActorGc);
     let pointer = context.heap_data.cast::<AotHeap>();
     let started = std::time::Instant::now();
     let result = unsafe { collect_managed_recycling_inner(context, 0, false, pointer) };
@@ -10,6 +11,7 @@ pub(super) unsafe fn collect_managed(context: &mut ScalarContext) -> Result<(), 
 }
 
 pub(super) unsafe fn collect_managed_minor_first(context: &mut ScalarContext) -> Result<(), u32> {
+    let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::ActorGc);
     let pointer = context.heap_data.cast::<AotHeap>();
     let started = std::time::Instant::now();
     let result = unsafe { collect_managed_recycling_inner(context, 0, true, pointer) };
@@ -22,6 +24,7 @@ pub(super) unsafe fn collect_managed_recycling(
     context: &mut ScalarContext,
     recycle_len: usize,
 ) -> Result<Option<crate::heap::ByteBuffer>, u32> {
+    let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::ActorGc);
     let pointer = context.heap_data.cast::<AotHeap>();
     let started = std::time::Instant::now();
     let result = unsafe { collect_managed_recycling_inner(context, recycle_len, true, pointer) };

@@ -1,32 +1,76 @@
 use super::*;
 
+/// Compile-time 256-bit ASCII/byte membership table for O(1) validation.
+#[derive(Clone, Copy)]
+struct ByteSet([u64; 4]);
+
+impl ByteSet {
+    const fn empty() -> Self {
+        Self([0; 4])
+    }
+
+    const fn with_byte(mut self, b: u8) -> Self {
+        self.0[(b >> 6) as usize] |= 1u64 << (b & 63);
+        self
+    }
+
+    const fn with_range(mut self, start: u8, end: u8) -> Self {
+        let mut b = start;
+        loop {
+            self.0[(b >> 6) as usize] |= 1u64 << (b & 63);
+            if b == end {
+                break;
+            }
+            b += 1;
+        }
+        self
+    }
+
+    const fn with_bytes(mut self, bytes: &[u8]) -> Self {
+        let mut i = 0;
+        while i < bytes.len() {
+            self = self.with_byte(bytes[i]);
+            i += 1;
+        }
+        self
+    }
+
+    #[inline(always)]
+    const fn contains(&self, b: u8) -> bool {
+        (self.0[(b >> 6) as usize] & (1u64 << (b & 63))) != 0
+    }
+
+    #[inline]
+    fn all(&self, bytes: &[u8]) -> bool {
+        bytes.iter().all(|&b| self.contains(b))
+    }
+}
+
+const HTTP_TOKEN_BYTES: ByteSet = ByteSet::empty()
+    .with_range(b'0', b'9')
+    .with_range(b'A', b'Z')
+    .with_range(b'a', b'z')
+    .with_bytes(b"!#$%&'*+-.^_`|~");
+
+const POST_PATH_BYTES: ByteSet = ByteSet::empty()
+    .with_range(b'0', b'9')
+    .with_range(b'A', b'Z')
+    .with_range(b'a', b'z')
+    .with_bytes(b"_/")
+    .with_byte(b'-');
+
+const ROUTE_KEY_BYTES: ByteSet = ByteSet::empty().with_range(b'0', b'9').with_byte(b'-');
+
+const MAX_DYNAMIC_KEY_LEN: usize = 24;
+
 /// RFC 9110 token characters valid in a header field name. Names containing
 /// whitespace or separators (notably `Transfer-Encoding :` with a space
 /// before the colon) must never match the semantics-bearing checks below:
 /// a fronting proxy that tolerates or strips such names would desynchronize
 /// the body framing this server applies.
+#[inline]
 fn is_http_token(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
+    !name.is_empty() && HTTP_TOKEN_BYTES.all(name.as_bytes())
 }
 
 pub(super) struct HttpRequestHeaders<'a> {
@@ -187,56 +231,66 @@ pub(super) fn scan_http_request_headers<'a>(
             return Err("invalid HTTP header field name");
         }
         let val = val.trim();
-        if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() {
-                return Err("duplicate Content-Length header");
-            }
-            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("invalid or oversized Content-Length");
-            }
-            match val.parse::<usize>() {
-                Ok(len) if len <= MAX_HTTP_BODY_BYTES => content_length = Some(len),
-                _ => return Err("invalid or oversized Content-Length"),
-            }
-        } else if name.eq_ignore_ascii_case("host") {
-            if host.is_some() {
-                return Err("duplicate Host header");
-            }
-            host = Some(val);
-        } else if name.eq_ignore_ascii_case("origin") {
-            cacheable = false;
-            if origin.is_some() {
-                return Err("duplicate Origin header");
-            }
-            origin = Some(val);
-        } else if name.eq_ignore_ascii_case("content-type") {
-            if content_type.is_some() {
-                return Err("duplicate Content-Type header");
-            }
-            content_type = Some(val);
-        } else if name.eq_ignore_ascii_case("authorization") {
-            cacheable = false;
-            if authorization.is_some() {
-                return Err("duplicate Authorization header");
-            }
-            authorization = Some(val);
-        } else if name.eq_ignore_ascii_case("connection") {
-            for token in val.split(',') {
-                let token = token.trim();
-                if token.eq_ignore_ascii_case("close") {
-                    saw_close = true;
-                    close_conn = true;
-                } else if token.eq_ignore_ascii_case("keep-alive") && !saw_close {
-                    close_conn = false;
+        let name_bytes = name.as_bytes();
+        match (name_bytes.len(), name_bytes[0] | 0x20) {
+            (14, b'c') if name.eq_ignore_ascii_case("content-length") => {
+                if content_length.is_some() {
+                    return Err("duplicate Content-Length header");
+                }
+                if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("invalid or oversized Content-Length");
+                }
+                match val.parse::<usize>() {
+                    Ok(len) if len <= MAX_HTTP_BODY_BYTES => content_length = Some(len),
+                    _ => return Err("invalid or oversized Content-Length"),
                 }
             }
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err("chunked Transfer-Encoding is not supported; use Content-Length");
-        } else if !name.eq_ignore_ascii_case("accept")
-            && !name.eq_ignore_ascii_case("accept-encoding")
-            && !name.eq_ignore_ascii_case("user-agent")
-        {
-            cacheable = false;
+            (4, b'h') if name.eq_ignore_ascii_case("host") => {
+                if host.is_some() {
+                    return Err("duplicate Host header");
+                }
+                host = Some(val);
+            }
+            (6, b'o') if name.eq_ignore_ascii_case("origin") => {
+                cacheable = false;
+                if origin.is_some() {
+                    return Err("duplicate Origin header");
+                }
+                origin = Some(val);
+            }
+            (12, b'c') if name.eq_ignore_ascii_case("content-type") => {
+                if content_type.is_some() {
+                    return Err("duplicate Content-Type header");
+                }
+                content_type = Some(val);
+            }
+            (13, b'a') if name.eq_ignore_ascii_case("authorization") => {
+                cacheable = false;
+                if authorization.is_some() {
+                    return Err("duplicate Authorization header");
+                }
+                authorization = Some(val);
+            }
+            (10, b'c') if name.eq_ignore_ascii_case("connection") => {
+                for token in val.split(',') {
+                    let token = token.trim();
+                    if token.eq_ignore_ascii_case("close") {
+                        saw_close = true;
+                        close_conn = true;
+                    } else if token.eq_ignore_ascii_case("keep-alive") && !saw_close {
+                        close_conn = false;
+                    }
+                }
+            }
+            (17, b't') if name.eq_ignore_ascii_case("transfer-encoding") => {
+                return Err("chunked Transfer-Encoding is not supported; use Content-Length");
+            }
+            (6, b'a') if name.eq_ignore_ascii_case("accept") => {}
+            (15, b'a') if name.eq_ignore_ascii_case("accept-encoding") => {}
+            (10, b'u') if name.eq_ignore_ascii_case("user-agent") => {}
+            _ => {
+                cacheable = false;
+            }
         }
     }
     Ok(HttpRequestHeaders {
@@ -275,7 +329,36 @@ pub(super) struct PostHead {
     bytes: [u8; POST_HEAD_LIMIT],
     length: usize,
     path_end: usize,
+    /// Optional byte range `[key_start..key_end)` inside `bytes` for a
+    /// 3-segment dynamic route `/<lookup>/<key>/<action>`. When `key_start > 0`,
+    /// `lookup` can match requests whose `<key>` varies while the prefix and
+    /// remaining fixed header bytes match verbatim.
+    key_start: usize,
+    key_end: usize,
     body_len: usize,
+}
+
+/// Locates the `<key>` byte span (relative to `target`) when `target` is a
+/// 3-segment dynamic route `/<lookup>/<key>/<action>` with a numeric key.
+fn dynamic_route_key_span(target: &str) -> Option<(usize, usize)> {
+    let rest = target.strip_prefix('/')?;
+    let first_slash = rest.find('/')?;
+    if first_slash == 0 {
+        return None;
+    }
+    let after_lookup = &rest[first_slash + 1..];
+    let second_slash = after_lookup.find('/')?;
+    if second_slash == 0 || second_slash > MAX_DYNAMIC_KEY_LEN {
+        return None;
+    }
+    let key = &after_lookup[..second_slash];
+    let action = &after_lookup[second_slash + 1..];
+    if action.is_empty() || action.contains('/') || !ROUTE_KEY_BYTES.all(key.as_bytes()) {
+        return None;
+    }
+    let key_start = 1 + first_slash + 1;
+    let key_end = key_start + second_slash;
+    Some((key_start, key_end))
 }
 
 impl PostHead {
@@ -292,42 +375,104 @@ impl PostHead {
             || !head
                 .strip_prefix(POST_PREFIX)
                 .is_some_and(|rest| rest.starts_with(target))
-            || !target.strip_prefix('/').is_some_and(|name| {
-                !name.is_empty()
-                    && name.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'/' | b'-')
-                    })
-            })
+            || !target
+                .strip_prefix('/')
+                .is_some_and(|name| !name.is_empty() && POST_PATH_BYTES.all(name.as_bytes()))
         {
             return;
         }
+        let (key_start, key_end) = dynamic_route_key_span(target).map_or((0, 0), |(s, e)| {
+            (POST_PREFIX.len() + s, POST_PREFIX.len() + e)
+        });
         let cached = cache.get_or_insert_with(|| Self {
             address,
             bytes: [0; POST_HEAD_LIMIT],
             length: 0,
             path_end: 0,
+            key_start: 0,
+            key_end: 0,
             body_len: 0,
         });
         cached.address = address;
         cached.bytes[..head.len()].copy_from_slice(head.as_bytes());
         cached.length = head.len();
         cached.path_end = POST_PREFIX.len() + target.len();
+        cached.key_start = key_start;
+        cached.key_end = key_end;
         cached.body_len = headers.content_length;
     }
 
     fn lookup<'a>(&self, address: SocketAddr, input: &'a [u8]) -> Option<RequestHead<'a>> {
-        if address != self.address || !input.starts_with(&self.bytes[..self.length]) {
+        if address != self.address {
             return None;
         }
+        if input.starts_with(&self.bytes[..self.length]) {
+            return Some(RequestHead {
+                method: "POST",
+                path: std::str::from_utf8(&input[POST_PREFIX.len()..self.path_end]).ok()?,
+                header_end: self.length,
+                body_len: self.body_len,
+                close_conn: false,
+                authorization: None,
+            });
+        }
+        if self.key_start == 0 {
+            return None;
+        }
+        self.lookup_dynamic_route(input)
+    }
+
+    #[inline]
+    fn lookup_dynamic_route<'a>(&self, input: &'a [u8]) -> Option<RequestHead<'a>> {
+        let prefix = &self.bytes[..self.key_start];
+        if !input.starts_with(prefix) {
+            return None;
+        }
+        let tail = &input[self.key_start..];
+        let max_scan = tail.len().min(MAX_DYNAMIC_KEY_LEN + 1);
+        let mut key_len = 0usize;
+        while key_len < max_scan && tail[key_len] != b'/' {
+            if !ROUTE_KEY_BYTES.contains(tail[key_len]) {
+                return None;
+            }
+            key_len += 1;
+        }
+        if key_len == 0 || key_len >= max_scan || tail[key_len] != b'/' {
+            return None;
+        }
+        let suffix = &self.bytes[self.key_end..self.length];
+        let input_suffix_start = self.key_start + key_len;
+        let rest = input.get(input_suffix_start..)?;
+        if !rest.starts_with(suffix) {
+            return None;
+        }
+        let input_path_end = input_suffix_start + (self.path_end - self.key_end);
+        let input_header_end = input_suffix_start + suffix.len();
         Some(RequestHead {
             method: "POST",
-            path: std::str::from_utf8(&input[POST_PREFIX.len()..self.path_end]).ok()?,
-            header_end: self.length,
+            path: std::str::from_utf8(&input[POST_PREFIX.len()..input_path_end]).ok()?,
+            header_end: input_header_end,
             body_len: self.body_len,
             close_conn: false,
             authorization: None,
         })
     }
+}
+
+#[inline]
+fn find_header_end(scan: &[u8]) -> Option<usize> {
+    let mut i = 3;
+    while i < scan.len() {
+        if scan[i] == b'\n' {
+            if scan[i - 1] == b'\r' && scan[i - 2] == b'\n' && scan[i - 3] == b'\r' {
+                return Some(i + 1);
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 pub(super) fn parse_request_head<'a>(
@@ -344,11 +489,7 @@ pub(super) fn parse_request_head<'a>(
         return Ok(Some(head));
     }
     let scan = &input[..input.len().min(MAX_HTTP_HEADERS_BYTES)];
-    let Some(header_end) = scan
-        .windows(4)
-        .position(|bytes| bytes == b"\r\n\r\n")
-        .map(|pos| pos + 4)
-    else {
+    let Some(header_end) = find_header_end(scan) else {
         return if input.len() >= MAX_HTTP_HEADERS_BYTES {
             Err(BadRequest("HTTP headers exceed 8 KiB"))
         } else {
@@ -677,5 +818,41 @@ mod tests {
         assert!(json_str.contains("Content-Length: 12\r\n"));
         assert!(json_str.contains("Connection: keep-alive\r\n"));
         assert!(json_str.ends_with("\r\n\r\n{\"ok\":true}\n"));
+    }
+
+    #[test]
+    fn cached_post_template_matches_varying_dynamic_route_keys() {
+        let address: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let mut cache = None;
+        let first = "POST /route/42/inc HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]";
+        let parsed = parse_request_head(first.as_bytes(), Some(address), &mut cache)
+            .unwrap()
+            .unwrap();
+        assert_eq!((parsed.path, parsed.body_len), ("/route/42/inc", 2));
+        let cached = cache.as_ref().unwrap();
+
+        // Different key length (longer and shorter, including negative keys).
+        for key in ["7", "99999999", "-12"] {
+            let next = format!(
+                "POST /route/{key}/inc HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]"
+            );
+            let hit = cached.lookup(address, next.as_bytes()).unwrap();
+            assert_eq!(hit.path, format!("/route/{key}/inc"));
+            assert_eq!(hit.header_end, next.len() - 2);
+            assert_eq!(hit.body_len, 2);
+        }
+
+        // Different action, different header, or invalid key misses the template.
+        for miss in [
+            "POST /route/42/get HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]",
+            "POST /route/abc/inc HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]",
+            "POST /route//inc HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]",
+            "POST /route/42/inc HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\n[1]",
+        ] {
+            assert!(
+                cached.lookup(address, miss.as_bytes()).is_none(),
+                "unexpected hit for {miss:?}"
+            );
+        }
     }
 }

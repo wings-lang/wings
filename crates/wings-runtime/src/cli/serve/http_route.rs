@@ -271,7 +271,7 @@ impl PendingRoute {
         let route = entry.route.ok_or(RpcError::HandlerFailed)?;
         let handler = &route.actions[self.handler];
         let name = &handler.schema().name;
-        let body = &conn.read_buf[conn.read_pos..][..self.body_len];
+        let body = &conn.read_buf[conn.read_offset()..][..self.body_len];
         let (view, _, args) =
             bufs.json
                 .parse_http_route(name, body)

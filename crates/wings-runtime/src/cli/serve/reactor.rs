@@ -11,288 +11,25 @@ use super::reactor_pool::{
 use super::slab::{ChargedVec, ConnSlab};
 use super::*;
 mod buffer;
+mod conn;
+mod flush;
 mod pending;
 pub(super) use buffer::ReactorBuffers;
+pub(super) use conn::{IdleConn, PendingResponse, ReactorConn};
+use flush::FlushQueue;
 pub(super) use pending::pending_scan_stats;
 use pending::{PendingTracker, poll_pending_requests};
 
 pub(super) const REACTOR_READ_CHUNK: usize = 4096;
 pub(super) const REACTOR_BUFFER_SHRINK_THRESHOLD: usize = 8192;
+/// Coalesce pipelined writes in `write_buf` up to this threshold before
+/// flushing mid-drain, keeping per-connection memory bounded.
+pub(super) const REACTOR_WRITE_COALESCE_BYTES: usize = 16 * 1024;
 /// Hard cap on one connection's queued-but-unwritten bytes: replies have no
 /// inherent size limit, so without it a single huge reply (or a stalled
 /// reader absorbing many) grows `write_buf` unboundedly inside the 2 MiB
 /// connection quota's blind spot.
 pub(super) const MAX_REACTOR_WRITE_BUF_BYTES: usize = 1 << 20;
-
-pub(super) struct PendingResponse {
-    pub(super) request: wings_runtime::IngressRequest,
-    pub(super) http_close: bool,
-    pub(super) route: Option<http_route::PendingRoute>,
-}
-
-pub(super) struct IdleConn {
-    pub(super) ticket: ActiveConnTicket,
-    pub(super) stream: TcpStream,
-    pub(super) last_activity: Instant,
-}
-
-pub(super) struct ReactorConn {
-    ticket: ActiveConnTicket,
-    pub(super) stream: TcpStream,
-    pub(super) local_addr: std::cell::OnceCell<Option<SocketAddr>>,
-    pub(super) account: ResourceAccount,
-    _charge: wings_runtime::Reservation,
-    pub(super) read_buf: Vec<u8>,
-    read_charge: Option<wings_runtime::Reservation>,
-    pub(super) read_pos: usize,
-    pub(super) write_buf: Vec<u8>,
-    write_charge: Option<wings_runtime::Reservation>,
-    write_pos: usize,
-    pub(super) pending: Option<PendingResponse>,
-    pub(super) close_after_write: bool,
-    pub(super) eof_seen: bool,
-    /// Last time queued output made write progress (or was first queued);
-    /// `None` while nothing is pending. The idle sweep cannot use
-    /// `last_activity` for stalled writers — it is only refreshed by
-    /// successful writes, so a zero-window reader would pin the connection
-    /// slot forever. Any progress resets this deadline, so slow readers
-    /// survive and only permanently stuck connections are reclaimed.
-    pub(super) write_progress_at: Option<Instant>,
-    pub(super) frame_started_at: Option<Instant>,
-    in_pending_list: bool,
-    mute_read_while_pending: bool,
-    reg_read: bool,
-    reg_write: bool,
-    pub(super) evicted: bool,
-    pub(super) last_activity: Instant,
-}
-
-impl ReactorConn {
-    pub(super) fn new(
-        idle: IdleConn,
-        account: ResourceAccount,
-        charge: wings_runtime::Reservation,
-    ) -> Self {
-        Self {
-            stream: idle.stream,
-            local_addr: std::cell::OnceCell::new(),
-            account,
-            ticket: idle.ticket,
-            _charge: charge,
-            read_charge: None,
-            write_charge: None,
-            read_buf: Vec::new(),
-            read_pos: 0,
-            write_buf: Vec::new(),
-            write_pos: 0,
-            pending: None,
-            close_after_write: false,
-            eof_seen: false,
-            write_progress_at: None,
-            frame_started_at: None,
-            in_pending_list: false,
-            mute_read_while_pending: false,
-            reg_read: true,
-            reg_write: false,
-            evicted: false,
-            last_activity: idle.last_activity,
-        }
-    }
-
-    pub(super) fn can_park(&self) -> bool {
-        self.pending.is_none()
-            && !self.in_pending_list
-            && !self.has_unconsumed_read()
-            && self.frame_started_at.is_none()
-            && !self.has_write_pending()
-            && !self.close_after_write
-            && !self.eof_seen
-            && self.reg_read
-            && !self.reg_write
-    }
-
-    pub(super) fn exchange_idle(&mut self, idle: &mut IdleConn) {
-        debug_assert!(self.can_park());
-        std::mem::swap(&mut self.stream, &mut idle.stream);
-        std::mem::swap(&mut self.ticket, &mut idle.ticket);
-        std::mem::swap(&mut self.last_activity, &mut idle.last_activity);
-        self.local_addr.take();
-        self.read_buf.clear();
-        self.read_pos = 0;
-        self.write_buf.clear();
-        self.write_pos = 0;
-        self.write_progress_at = None;
-        self.mute_read_while_pending = false;
-        self.evicted = false;
-    }
-
-    pub(super) fn into_idle(self) -> IdleConn {
-        IdleConn {
-            stream: self.stream,
-            ticket: self.ticket,
-            last_activity: self.last_activity,
-        }
-    }
-
-    #[inline]
-    pub(super) fn raw_fd(&self) -> std::os::fd::RawFd {
-        self.stream.as_raw_fd()
-    }
-
-    #[inline]
-    pub(super) fn unconsumed_len(&self) -> usize {
-        self.read_buf.len().saturating_sub(self.read_pos)
-    }
-
-    #[inline]
-    pub(super) fn has_unconsumed_read(&self) -> bool {
-        self.read_pos < self.read_buf.len()
-    }
-
-    #[inline]
-    pub(super) fn advance_read(&mut self, n: usize) {
-        self.read_pos = (self.read_pos + n).min(self.read_buf.len());
-        if self.read_pos == self.read_buf.len() {
-            self.read_buf.clear();
-            self.read_pos = 0;
-            self.frame_started_at = None;
-        } else {
-            self.frame_started_at = Some(Instant::now());
-        }
-    }
-
-    #[inline]
-    pub(super) fn compact_read_buf(&mut self) {
-        if self.read_pos == self.read_buf.len() {
-            self.read_buf.clear();
-            self.read_pos = 0;
-            if self.read_buf.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
-                self.read_buf.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
-                if let Some(charge) = &mut self.read_charge {
-                    let _ = charge.resize_bytes(self.read_buf.capacity() as u64);
-                }
-            }
-        } else if self.read_pos >= REACTOR_READ_CHUNK {
-            let rem = self.read_buf.len() - self.read_pos;
-            self.read_buf.copy_within(self.read_pos.., 0);
-            self.read_buf.truncate(rem);
-            self.read_pos = 0;
-        }
-    }
-
-    #[inline]
-    pub(super) fn has_write_pending(&self) -> bool {
-        self.write_pos < self.write_buf.len()
-    }
-
-    #[inline]
-    fn desired_interest(&self) -> (bool, bool) {
-        let want_write = self.has_write_pending();
-        let want_read = !self.close_after_write
-            && !want_write
-            && !self.eof_seen
-            && (self.pending.is_none() || !self.mute_read_while_pending);
-        (want_read, want_write)
-    }
-
-    fn sync_poller(&mut self, token: usize, poller: &mut ReactorPoller) {
-        let (want_read, want_write) = self.desired_interest();
-        if self.reg_read != want_read || self.reg_write != want_write {
-            poller.update_conn(
-                self.stream.as_raw_fd(),
-                token,
-                self.reg_read,
-                self.reg_write,
-                want_read,
-                want_write,
-            );
-            self.reg_read = want_read;
-            self.reg_write = want_write;
-        }
-    }
-
-    /// Writes as much of the queued output as the kernel accepts. Returns
-    /// false when the connection must close: hard I/O error, zero-progress
-    /// EOF, or a write buffer that already exceeds the hard cap.
-    pub(super) fn flush_write(&mut self) -> bool {
-        if self.write_buf.len() - self.write_pos > MAX_REACTOR_WRITE_BUF_BYTES {
-            return false;
-        }
-        if self.write_pos == 0 && self.write_pos < self.write_buf.len() {
-            self.write_progress_at.get_or_insert_with(Instant::now);
-        }
-        while self.write_pos < self.write_buf.len() {
-            match self.stream.write(&self.write_buf[self.write_pos..]) {
-                Ok(0) => return false,
-                Ok(n) => {
-                    self.write_pos += n;
-                    self.last_activity = Instant::now();
-                    self.write_progress_at = Some(self.last_activity);
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => return true,
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return false,
-            }
-        }
-        self.write_buf.clear();
-        self.write_pos = 0;
-        self.write_progress_at = None;
-        if self.write_buf.capacity() > REACTOR_BUFFER_SHRINK_THRESHOLD {
-            self.write_buf.shrink_to(REACTOR_BUFFER_SHRINK_THRESHOLD);
-            if let Some(charge) = &mut self.write_charge {
-                let _ = charge.resize_bytes(self.write_buf.capacity() as u64);
-            }
-        }
-        !self.close_after_write
-    }
-
-    pub(super) fn check_timeout(&mut self, now: Instant, idle_timeout: Duration) -> Duration {
-        let mut remaining = SOCKET_IO_TIMEOUT.min(idle_timeout);
-        if let Some(since) = self.write_progress_at {
-            remaining = remaining.min((since + SOCKET_IO_TIMEOUT).saturating_duration_since(now));
-        }
-        if self.pending.is_none() {
-            if let Some(start) = self.frame_started_at {
-                remaining =
-                    remaining.min((start + SOCKET_IO_TIMEOUT).saturating_duration_since(now));
-            } else if !self.has_write_pending() {
-                let idle = now.saturating_duration_since(self.last_activity);
-                remaining = remaining.min(idle_timeout.saturating_sub(idle));
-                if idle >= SOCKET_IO_TIMEOUT && !self.has_unconsumed_read() {
-                    self.read_buf = Vec::new();
-                    self.read_pos = 0;
-                    self.read_charge = None;
-                    self.write_buf = Vec::new();
-                    self.write_pos = 0;
-                    self.write_charge = None;
-                }
-            }
-        }
-        remaining
-    }
-
-    pub(super) fn queue_rpc_error(
-        &mut self,
-        protocol: ServeProtocol,
-        err: &RpcError,
-        close: bool,
-        scratch: &mut Vec<u8>,
-    ) {
-        scratch.clear();
-        err.write_json(scratch);
-        scratch.push(b'\n');
-        match protocol.http {
-            false => {
-                self.queue_bytes(&[], scratch);
-                self.close_after_write |= close;
-            }
-            true => {
-                let (code, text) = err.http_status();
-                self.queue_http_json(code, text, scratch, close);
-            }
-        }
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_reactor_shard(
@@ -316,6 +53,7 @@ pub(super) fn run_reactor_shard(
     mut local: Option<&mut wings_runtime::LocalWorker>,
     ready: Option<std::sync::mpsc::Sender<()>>,
 ) -> Result<(), String> {
+    crate::profiler::init_from_env();
     let handle = &handle.for_reactor_shard(shard)?;
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
@@ -330,6 +68,7 @@ pub(super) fn run_reactor_shard(
 
     let mut slab = ConnSlab::new(&connections.storage, connections.limits);
     let mut pending_tracker = PendingTracker::default();
+    let mut flush_queue = FlushQueue::default();
     let mut events: Vec<PollerEvent> = Vec::with_capacity(128);
     let mut bufs = ReactorBuffers::default();
     let mut read_tmp = [0u8; REACTOR_READ_CHUNK];
@@ -377,8 +116,23 @@ pub(super) fn run_reactor_shard(
             reply_wake.is_some(),
             &mut slab,
             &mut pending_tracker,
+            &mut flush_queue,
             &mut poller,
             &mut bufs,
+        );
+        flush_queue.flush_all(
+            protocol,
+            adapter,
+            entry,
+            handle,
+            &connections.storage,
+            max_steps,
+            false,
+            &mut slab,
+            &mut pending_tracker,
+            &mut poller,
+            &mut bufs,
+            local.as_deref_mut(),
         );
         bufs.shrink_if_oversized();
 
@@ -389,11 +143,13 @@ pub(super) fn run_reactor_shard(
             !pending_tracker.is_empty(),
             until_tick.min(Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64)),
         );
+        let _poll_span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::ReactorPoll);
         if let Some(worker) = local.as_deref_mut() {
             worker.poll_io(wait_timeout, |wait| poller.wait(wait, &mut events));
         } else {
             poller.wait(wait_timeout, &mut events);
         }
+        drop(_poll_span);
 
         let mut accept_ready = false;
         wake_ready = events.is_empty() && !wait_timeout.is_zero();
@@ -415,7 +171,7 @@ pub(super) fn run_reactor_shard(
                         alive = conn.flush_write();
                         if alive
                             && !conn.has_write_pending()
-                            && !conn.close_after_write
+                            && !conn.close_after_write()
                             && conn.has_unconsumed_read()
                         {
                             alive = drain_buffered_frames(
@@ -430,7 +186,7 @@ pub(super) fn run_reactor_shard(
                             );
                         }
                         if alive
-                            && conn.eof_seen
+                            && conn.eof_seen()
                             && conn.pending.is_none()
                             && !conn.has_write_pending()
                         {
@@ -439,8 +195,8 @@ pub(super) fn run_reactor_shard(
                     }
                     if alive && ev.readable {
                         if conn.pending.is_some() {
-                            conn.mute_read_while_pending = true;
-                        } else if !conn.close_after_write && !conn.has_write_pending() {
+                            conn.set_mute_read_while_pending(true);
+                        } else if !conn.close_after_write() && !conn.has_write_pending() {
                             alive = handle_readable(
                                 protocol,
                                 conn,
@@ -455,26 +211,13 @@ pub(super) fn run_reactor_shard(
                         }
                     }
                     if alive {
-                        if let Some(pending) = conn.pending.as_ref()
-                            && !conn.in_pending_list
+                        if conn.has_write_pending()
+                            || conn.close_after_write()
+                            || conn.pending.is_some()
+                            || conn.needs_poller_sync()
+                            || conn.evicted()
                         {
-                            conn.in_pending_list = true;
-                            if pending_tracker
-                                .push(
-                                    &connections.storage,
-                                    token,
-                                    pending.request.slot(),
-                                    pending.request.deadline(),
-                                )
-                                .is_err()
-                            {
-                                slab.close_slot(slot, &mut poller);
-                                continue;
-                            }
-                        }
-                        conn.sync_poller(token, &mut poller);
-                        if conn.evicted {
-                            slab.park(slot);
+                            flush_queue.enqueue(token, conn);
                         }
                     } else {
                         slab.close_slot(slot, &mut poller);
@@ -482,6 +225,20 @@ pub(super) fn run_reactor_shard(
                 }
             }
         }
+        flush_queue.flush_all(
+            protocol,
+            adapter,
+            entry,
+            handle,
+            &connections.storage,
+            max_steps,
+            false,
+            &mut slab,
+            &mut pending_tracker,
+            &mut poller,
+            &mut bufs,
+            local.as_deref_mut(),
+        );
 
         if let Some(l) = listener.filter(|_| accept_ready) {
             accept_connections(
@@ -529,8 +286,23 @@ pub(super) fn run_reactor_shard(
             reply_wake.is_some(),
             &mut slab,
             &mut pending_tracker,
+            &mut flush_queue,
             &mut poller,
             &mut bufs,
+        );
+        flush_queue.flush_all(
+            protocol,
+            adapter,
+            entry,
+            handle,
+            &connections.storage,
+            max_steps,
+            true,
+            &mut slab,
+            &mut pending_tracker,
+            &mut poller,
+            &mut bufs,
+            local.as_deref_mut(),
         );
         for slot in 0..slab.len() {
             slab.drain_slot(slot, &mut poller);

@@ -4,7 +4,7 @@ order: 4
 
 # 调度器与抢占
 
-`WorkerRunQueue` 使用侵入式就绪列表、按 worker 定向唤醒位图、亲和路由和批量窃取（最多取拥堵队列的一半，上限 16）。同 worker 唤醒使用 LIFO 槽。请求唤醒空闲 Actor 时使用独立的请求槽，槽已占用则排入 FIFO。有 FIFO 任务等待时，worker 从两个优先槽合计最多连续取 3 次。同一邮箱内的消息顺序不变。外部回复先发布再清理，等待线程在注册和唤醒时复查结果。
+`WorkerRunQueue` 使用侵入式就绪列表、单字 `parked | summoned` 唤醒状态机（避免重复唤醒）、平台原生阻塞短锁（macOS `__ulock_wait(UL_UNFAIR_LOCK)`、Linux `futex`）、亲和路由和批量窃取（最多取拥堵队列的一半，上限 16）。同 worker 唤醒使用 LIFO 槽。请求唤醒空闲 Actor 时使用独立的请求槽，槽已占用则排入 FIFO。有 FIFO 任务等待时，worker 从两个优先槽合计最多连续取 3 次。同一邮箱内的消息顺序不变。外部回复先发布再清理，等待线程在注册和唤醒时复查结果。
 
 ## Worker 选择
 
@@ -29,6 +29,6 @@ order: 4
 ## 协程栈池
 
 - 每个槽位具备固定可用原生栈（256 KiB）与硬件保护页（guard page），按租户预留总容量并在借出执行时净转移至目标进程账户。
-- 正常返回、受管错误或取消均正常回收协程帧供同 worker 后续调用直接复用，避免每次消息触发 `mmap`/`mprotect` 系统调用；超出缓存上限的空闲栈重映射为 `PROT_NONE` 归还物理页。
+- 正常返回、受管错误或取消均正常回收协程帧供同 worker 后续调用直接复用，避免每次消息触发 `mmap`/`mprotect` 系统调用；超出缓存上限的空闲栈重映射为 `PROT_NONE`，空闲休眠时也会通过 `MADV_FREE_REUSABLE`（macOS）或 `MADV_DONTNEED`（Linux）将缓存栈页归还操作系统。
 
 受管 handler 入口将前 3 个短参数直接通过 CPU 寄存器传递，小栈帧叶子 handler 内联省去外层包装调用，受管过程使用 `CallConv::Tail` 实现真尾调用优化。纯标量无环 DAG handler 导出零上下文 `DirectScalarEntry`（单次取消加载 + 最坏路径一次性步数扣减），短堆操作与轻量副作用（`self_pid`、标量 `send`）通过批处理复用的 `DirectBatchContext` 在 worker 线程直跑；需要跨检查点抢占或 Effect 挂起的调用运行在池化协程栈上，两者共享相同的步数预算、栈界检查与原子状态提交语义。

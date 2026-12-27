@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) unsafe extern "C" fn suspend_reusable(context: *mut ScalarContext) -> u32 {
+    let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::SafepointPreempt);
     let context = unsafe { &mut *context };
     unsafe { AotHeap::sync_from_context_ptr(context) };
     let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
@@ -21,6 +22,7 @@ pub(super) unsafe extern "C" fn suspend_reusable(context: *mut ScalarContext) ->
 }
 
 pub(super) unsafe extern "C" fn suspend_scalar(context: *mut ScalarContext) -> u32 {
+    let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::SafepointPreempt);
     let context = unsafe { &mut *context };
     unsafe { AotHeap::sync_from_context_ptr(context) };
     let control = unsafe { &*context.data.cast::<InvocationControl<'_>>() };

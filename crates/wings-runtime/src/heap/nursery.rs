@@ -185,6 +185,7 @@ impl RecordHeap {
 
         let cap = self.slots.len();
         let mut inline_worklist = [0u16; INLINE_WORKLIST_CAP];
+        let mut emergency_worklist = None;
         let wl_ptr = if cap <= INLINE_WORKLIST_CAP {
             inline_worklist.as_mut_ptr()
         } else {
@@ -192,6 +193,8 @@ impl RecordHeap {
                 if let Ok(worklist) = allocate_array(cap, 0u16) {
                     let ptr = Box::into_raw(worklist) as *mut u16;
                     self.worklist = std::ptr::NonNull::new(ptr);
+                } else if let Some(guard) = oom_reserve::EmergencyWorklistGuard::try_acquire() {
+                    emergency_worklist = Some(guard);
                 } else {
                     return Ok(CollectionStats {
                         before,
@@ -200,8 +203,12 @@ impl RecordHeap {
                     });
                 }
             }
-            self.worklist
-                .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
+            if let Some(emergency) = emergency_worklist.as_mut() {
+                emergency.as_mut_ptr()
+            } else {
+                self.worklist
+                    .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
+            }
         };
 
         if let Some(spares) = self.spare_buffers.as_deref_mut() {
