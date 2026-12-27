@@ -42,7 +42,7 @@
 - O(1) `slot + generation` 能力寻址（`Slot <= 24 B`），分段进程表与 `SlotPool`。
 - 按 64 槽分段增长的请求表。
 - 可复用协程栈池与零栈直建。
-- 无锁快速邮箱与空闲分块回收（112 B `SharedMailboxInner`、64 B `Envelope`）。
+- 无锁快速邮箱与空闲分块回收（96 B `SharedMailboxInner`、64 B `Envelope`）。
 - 抢占式多 worker `Scheduler` 与零分配侵入式就绪链表。
 - 三级资源准入 `Runtime -> Tenant -> Process`（64 B `AccountNode`）。
 - 热路径无全局 RMW 分配器与 OS 物理内存对账（`WingsAllocator` / `native_memory_ledger`）。
@@ -157,7 +157,7 @@ For English documentation, see **[README.md](README.md)** and `docs/`.
 
 | 主题 | 阅读指南 |
 |---|---|
-| 入门指南 | [Wings 是什么](docs/zh/getting-started/introduction.md) · [安装与环境配置](docs/zh/getting-started/install.md) · [第一个 Actor](docs/zh/getting-started/first-actor.md) · [创建多文件工程](docs/zh/getting-started/project.md) · [启动 HTTP 服务](docs/zh/getting-started/http.md) |
+| 入门指南 | [Wings 是什么](docs/zh/getting-started/introduction.md) · [安装与环境配置](docs/zh/getting-started/install.md) · [第一个 Actor](docs/zh/getting-started/first-actor.md) · [创建多文件工程](docs/zh/getting-started/project.md) · [启动 HTTP 服务](docs/zh/getting-started/http.md) · [常见报错与速查](docs/zh/getting-started/troubleshooting.md) |
 | 语言基础 | [基本语法](docs/zh/language/syntax.md) · [数据类型](docs/zh/language/types.md) · [变量与状态](docs/zh/language/state.md) · [函数与递归](docs/zh/language/functions.md) · [条件与循环](docs/zh/language/control-flow.md) · [模式匹配](docs/zh/language/patterns.md) · [Struct 与 Enum](docs/zh/language/records.md) · [List、Map 与 Bytes](docs/zh/language/collections.md) · [可空类型](docs/zh/language/nullable.md) · [JSON 文档](docs/zh/language/json.md) · [模块与导入](docs/zh/language/modules.md) |
 | Actor 编程 | [Actor 与 PID](docs/zh/actors/pid.md) · [创建 Actor](docs/zh/actors/spawn.md) · [单向消息 tell](docs/zh/actors/tell.md) · [请求与回复 ask](docs/zh/actors/ask.md) · [超时与取消](docs/zh/actors/cancellation.md) · [定时器](docs/zh/actors/timers.md) · [生命周期与 Monitor](docs/zh/actors/monitor.md) · [Supervisor 监督树](docs/zh/actors/supervisor.md) · [错误处理与副作用](docs/zh/actors/errors.md) |
 | 应用开发 | [工程结构](docs/zh/applications/structure.md) · [构建与应用打包](docs/zh/applications/build.md) · [HTTP 与 TCP 服务](docs/zh/applications/serve.md) · [Rust 宿主集成](docs/zh/applications/rust.md) · [Hostcall 宿主能力](docs/zh/applications/hostcall.md) · [指标与故障诊断](docs/zh/applications/observability.md) · [配置与容量限制](docs/zh/applications/limits.md) · [网关部署与业务负载测试](docs/zh/applications/gateway.md) · [服务端渲染](docs/zh/applications/ssr.md) |

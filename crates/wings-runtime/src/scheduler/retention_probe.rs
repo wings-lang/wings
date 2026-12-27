@@ -52,7 +52,7 @@ impl SchedulerHandle {
                         snap.shared_template_retained_bytes += template.retained_bytes();
                     }
                 }
-            } else if let Some(heap) = exec.heap.as_deref() {
+            } else if let Some(heap) = exec.live_heap() {
                 snap.materialized_actors += 1;
                 let breakdown = heap.charge_breakdown();
                 snap.materialized_table_charged_bytes += breakdown.table_charged_bytes;

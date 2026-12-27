@@ -18,17 +18,18 @@ const doc = (slug: string) => localePath(locale, `/docs/${slug}/`);
 const description = zh ? '面向高并发有状态应用的原生编译型编程语言。每个 Actor 独立管理状态，通过消息与其他 Actor 协作。'
   : 'A natively compiled programming language for highly concurrent, stateful applications. Each actor owns its state and communicates through messages.';
 const samples = [
-  { name: 'hello', slug: 'getting-started/first-actor', message: 'inc', args: [3], reply: 3 },
-  { name: 'visits', slug: 'language/collections', message: 'visit', args: [42], reply: 1 },
-  { name: 'sum', slug: 'language/functions', message: 'result', args: [], reply: 15 },
+  { name: 'hello', slug: 'getting-started/first-actor', message: 'inc', args: [3], output: JSON.stringify({ reply: 3 }) },
+  { name: 'visits', slug: 'language/collections', message: 'visit', args: [42], output: JSON.stringify({ reply: 1 }) },
+  { name: 'sum', slug: 'language/functions', message: 'result', args: [], output: JSON.stringify({ reply: 15 }) },
+  { name: 'spawn', slug: 'actors/spawn', message: 'boot', args: [], output: JSON.stringify({ accepted: true }) },
 ];
-const demos = await Promise.all(samples.map(async ({ name, slug, message, args, reply }) => {
+const demos = await Promise.all(samples.map(async ({ name, slug, message, args, output }) => {
   const entry = await getEntry(zh ? 'docsZh' : 'docsEn', slug);
   const code = entry?.rendered?.metadata?.frontmatter?.example;
   if (!code) throw new Error(`Missing Wings example in ${slug}`);
   const input = JSON.stringify({ message, args });
   const command = `echo '${input}' | wings run ${name}.wings`;
-  return { name, code, command, slug, output: JSON.stringify({ reply }) };
+  return { name, code, command, slug, output };
 }));
 const guides = zh ? [
   ['getting-started/first-actor', '第一个 Actor', '编写带状态的 Counter，体验隔离执行与 JSON Lines 交互。'],

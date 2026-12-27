@@ -556,10 +556,10 @@ fn cold_mailbox_does_not_activate_on_inspection() {
     assert_eq!(handle.snapshot(pid).unwrap().queued, 0);
     let state = handle.shared.lock();
     let actor = state.actor(handle.shared.identity, pid).unwrap();
-    assert!(actor.mailbox.inner.active.get().is_none());
+    assert!(actor.mailbox.inner.active_queue().is_none());
 }
 
 #[test]
 fn actor_exec_state_stays_compact() {
-    assert!(std::mem::size_of::<ActorExecState>() <= 32);
+    assert!(std::mem::size_of::<ActorExecState>() <= 24);
 }

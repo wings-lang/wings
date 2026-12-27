@@ -10,6 +10,15 @@ pub struct HttpRoute<'app> {
     _charge: wings_runtime::Reservation,
 }
 
+pub(super) enum RouteStart {
+    NotMatched,
+    Immediate,
+    Pending {
+        response: PendingResponse,
+        consume_body: bool,
+    },
+}
+
 pub(super) struct PendingRoute {
     registry: SchedulerPid,
     key: i64,
@@ -125,21 +134,26 @@ impl<'app> HttpRoute<'app> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &self,
         entry: ShardEntry<'_>,
+        conn: &ReactorConn,
+        adapter: &cli::Adapter,
         path: &str,
         body: &[u8],
         handle: &SchedulerHandle,
         max_steps: u64,
         http_close: bool,
-    ) -> Result<Option<PendingResponse>, RpcError> {
+        bufs: &mut ReactorBuffers,
+        local: Option<&mut wings_runtime::LocalWorker>,
+    ) -> Result<RouteStart, RpcError> {
         let Some(rest) = path
             .strip_prefix('/')
             .and_then(|path| path.strip_prefix(self.lookup.schema().name.as_str()))
             .and_then(|path| path.strip_prefix('/'))
         else {
-            return Ok(None);
+            return Ok(RouteStart::NotMatched);
         };
         let (key, action) = rest.split_once('/').ok_or(RpcError::TargetNotFound)?;
         let handler = self
@@ -150,9 +164,57 @@ impl<'app> HttpRoute<'app> {
         let key = key
             .parse::<i64>()
             .map_err(|_| RpcError::BadRequest("expected an integer route key".into()))?;
-        let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
         let registry = entry.pid_for_key(key)?;
         let target = &self.actions[handler];
+        if let Some(worker) = local
+            && let Some(direct) =
+                worker.try_request_direct_scalar(registry, &self.lookup, &[key], max_steps)
+        {
+            let (_, cap) =
+                direct.map_err(|err| RpcError::from_dispatch_error(err).at_route("entry"))?;
+            if cap == 0 {
+                return Err(RpcError::TargetNotFound);
+            }
+            let pid = registry.decode_peer(cap).ok_or(RpcError::HandlerFailed)?;
+            let name = &target.schema().name;
+            let (view, _, args) =
+                bufs.json
+                    .parse_http_route(name, body)
+                    .map_err(|error| match error {
+                        RouteError::BadRequest(message) => RpcError::BadRequest(message),
+                        RouteError::NotFound => RpcError::TargetNotFound,
+                    })?;
+            bufs.out.clear();
+            let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
+            return match submit_rpc(
+                &conn.account,
+                adapter,
+                self.target,
+                RpcTarget::Fixed(pid),
+                entry.allowlist,
+                handle,
+                max_steps,
+                RpcMethod::Routed(target, deadline),
+                view,
+                args,
+                &mut bufs.byte_args,
+                &mut bufs.out,
+                Some(worker),
+            )
+            .map_err(|err| err.at_route("target"))?
+            {
+                RpcSubmission::Immediate => Ok(RouteStart::Immediate),
+                RpcSubmission::Pending(request) => Ok(RouteStart::Pending {
+                    response: PendingResponse {
+                        request,
+                        http_close,
+                        route: None,
+                    },
+                    consume_body: true,
+                }),
+            };
+        }
+        let deadline = Instant::now() + SOCKET_IO_TIMEOUT;
         let schema = target.schema();
         let request = if schema.parameters.is_empty()
             && schema.source_parameters.as_ref().is_none_or(Vec::is_empty)
@@ -163,17 +225,20 @@ impl<'app> HttpRoute<'app> {
             handle.request(registry, &self.lookup, &[key], max_steps, SOCKET_IO_TIMEOUT)
         }
         .map_err(|err| RpcError::from_dispatch_error(err).at_route("entry"))?;
-        Ok(Some(PendingResponse {
-            request,
-            http_close,
-            route: Some(PendingRoute {
-                registry,
-                key,
-                handler,
-                body_len: body.len(),
-                deadline,
-            }),
-        }))
+        Ok(RouteStart::Pending {
+            response: PendingResponse {
+                request,
+                http_close,
+                route: Some(PendingRoute {
+                    registry,
+                    key,
+                    handler,
+                    body_len: body.len(),
+                    deadline,
+                }),
+            },
+            consume_body: false,
+        })
     }
 }
 

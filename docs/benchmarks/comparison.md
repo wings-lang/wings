@@ -33,7 +33,7 @@ The probe reads whole-process RSS after creating 100,000 counters, before proces
 
 | Runtime | Counter model | Memory isolation | RSS |
 |---|---|---|---:|
-| Wings | Actor | Private heap | 28.22 MiB |
+| Wings | Actor | Private heap | 26.72 MiB |
 | Bun | JS object | Shared heap | 25.73 MiB |
 | Go | Goroutine + channel | Shared heap | 286.25 MiB |
 | BEAM | Erlang process | Private heap | 344.64 MiB |

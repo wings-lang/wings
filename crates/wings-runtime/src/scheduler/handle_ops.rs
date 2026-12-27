@@ -593,8 +593,7 @@ impl SchedulerHandle {
             return Ok(None);
         }
         Ok(exec
-            .heap
-            .as_deref()
+            .live_heap()
             .and_then(crate::aot_heap::AotHeap::byte_state_snapshot))
     }
 }

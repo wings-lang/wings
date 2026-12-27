@@ -33,7 +33,7 @@ measured: '2026-12-27'
 
 | 运行时 | 计数器模型 | 内存隔离 | RSS |
 |---|---|---|---:|
-| Wings | Actor | 独立堆 | 28.22 MiB |
+| Wings | Actor | 独立堆 | 26.72 MiB |
 | Bun | JS 对象 | 共享堆 | 25.73 MiB |
 | Go | goroutine + channel | 共享堆 | 286.25 MiB |
 | BEAM | Erlang 进程 | 独立堆 | 344.64 MiB |

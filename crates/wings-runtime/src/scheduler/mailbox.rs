@@ -107,7 +107,7 @@ pub(super) struct ActiveMailbox {
 }
 
 pub(super) struct SharedMailboxInner {
-    active: std::sync::OnceLock<Box<ActiveMailbox>>,
+    active: AtomicPtr<ActiveMailbox>,
     /// Actor-level byte charge refunded on `Actor::drop`.
     pub(super) actor_charge_bytes: u32,
     pub(super) slot: u32,
@@ -136,7 +136,7 @@ pub(super) struct SharedMailboxInner {
 }
 
 const _: () = assert!(std::mem::align_of::<SharedMailboxInner>() == 8);
-const _: () = assert!(size_of::<SharedMailboxInner>() <= 112);
+const _: () = assert!(size_of::<SharedMailboxInner>() <= 96);
 const _: () = assert!(std::mem::offset_of!(ActiveMailbox, head) >= 64);
 
 unsafe impl Send for SharedMailboxInner {}
@@ -145,19 +145,38 @@ unsafe impl Sync for SharedMailboxInner {}
 impl SharedMailboxInner {
     pub(super) const ACTIVE_BYTES: usize = size_of::<ActiveMailbox>();
 
+    #[inline]
+    pub(super) fn active_queue(&self) -> Option<&ActiveMailbox> {
+        let ptr = self.active.load(Ordering::Acquire);
+        (!ptr.is_null()).then(|| unsafe { &*ptr })
+    }
+
     fn activate(&self) -> Option<&ActiveMailbox> {
-        if let Some(active) = self.active.get() {
+        if let Some(active) = self.active_queue() {
             return Some(active);
         }
         let active = crate::heap::try_box(ActiveMailbox::default()).ok()?;
-        let installed = self.active.get_or_init(|| active);
-        self.shared.slot_pool.mark_activated(self.slot as usize);
-        Some(installed)
+        let raw = Box::into_raw(active);
+        match self.active.compare_exchange(
+            std::ptr::null_mut(),
+            raw,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                self.shared.slot_pool.mark_activated(self.slot as usize);
+                Some(unsafe { &*raw })
+            }
+            Err(existing) => {
+                unsafe { drop(Box::from_raw(raw)) };
+                Some(unsafe { &*existing })
+            }
+        }
     }
 
     #[inline]
     fn queue(&self) -> &ActiveMailbox {
-        self.active.get().expect("published mailbox")
+        self.active_queue().expect("published mailbox")
     }
 
     #[inline]
@@ -195,7 +214,7 @@ impl SharedMailboxInner {
 
     #[inline(always)]
     pub(super) fn tail_pos(&self) -> usize {
-        self.active.get().map_or(0, |queue| {
+        self.active_queue().map_or(0, |queue| {
             queue.tail.load(Ordering::Acquire) & TAIL_POSITION
         })
     }
@@ -218,21 +237,26 @@ impl Drop for SharedMailboxInner {
             .get_mut()
             .drop_image_heap(&self.account, &self.module);
         drop(dropped_heap);
-        let Some(queue) = self.active.get_mut() else {
+        let raw = *self.active.get_mut();
+        if raw.is_null() {
             return;
-        };
-        if let Some(mut stash) = queue.stash.get_mut().take() {
-            while let Some(message) = stash.messages.pop_front() {
-                message.discard(&self.account, &self.shared.replies);
-            }
         }
-        let head = *queue.head.get_mut();
-        let tail = *queue.tail.get_mut() & TAIL_POSITION;
-        // Whatever was still queued leaves the scheduler-wide gauge with us.
-        let still_queued = tail.saturating_sub(*queue.popped.get_mut());
-        self.shared.gauge.add(-(still_queued as i64));
-        let mut cur = *queue.first_chunk.get_mut();
-        let spare = *queue.spare_chunk.get_mut();
+        let (head, tail, mut cur, spare) = {
+            let queue = unsafe { &mut *raw };
+            if let Some(mut stash) = queue.stash.get_mut().take() {
+                while let Some(message) = stash.messages.pop_front() {
+                    message.discard(&self.account, &self.shared.replies);
+                }
+            }
+            let head = *queue.head.get_mut();
+            let tail = *queue.tail.get_mut() & TAIL_POSITION;
+            // Whatever was still queued leaves the scheduler-wide gauge with us.
+            let still_queued = tail.saturating_sub(*queue.popped.get_mut());
+            self.shared.gauge.add(-(still_queued as i64));
+            let cur = *queue.first_chunk.get_mut();
+            let spare = *queue.spare_chunk.get_mut();
+            (head, tail, cur, spare)
+        };
         for pos in head..tail {
             while !cur.is_null() && pos >= unsafe { (*cur).base } + MAILBOX_CHUNK_SIZE {
                 let next = unsafe { *(*cur).next.get_mut() };
@@ -259,6 +283,8 @@ impl Drop for SharedMailboxInner {
             self.free_chunk(spare);
         }
         debug_assert_eq!(self.queue().chunk_tokens.load(Ordering::Relaxed), 0);
+        *self.active.get_mut() = std::ptr::null_mut();
+        unsafe { drop(Box::from_raw(raw)) };
     }
 }
 
@@ -299,7 +325,7 @@ impl SharedMailbox {
         }
         Self {
             inner: Arc::new(SharedMailboxInner {
-                active: std::sync::OnceLock::new(),
+                active: AtomicPtr::new(std::ptr::null_mut()),
                 actor_charge_bytes,
                 slot: pid.slot,
                 generation: pid.generation,
@@ -343,7 +369,7 @@ impl SharedMailbox {
     }
 
     pub(super) fn live_execution(&self) -> Option<ExecutionSnapshot> {
-        let queue = self.inner.active.get()?;
+        let queue = self.inner.active_queue()?;
         locks::spin_lock(&self.inner.live_execution_locked, None);
         let snapshot = unsafe { (*queue.live_execution.get()).as_deref().copied() };
         self.inner
@@ -359,7 +385,7 @@ impl SharedMailbox {
     /// counters, one load each; `popped` never exceeds `tail`.
     #[inline]
     pub(super) fn queued(&self) -> usize {
-        let Some(queue) = self.inner.active.get() else {
+        let Some(queue) = self.inner.active_queue() else {
             return 0;
         };
         let popped = queue.popped.load(Ordering::Acquire);
@@ -400,7 +426,7 @@ impl SharedMailbox {
             exec.drop_image_heap(&self.inner.account, &self.inner.module)
         };
         drop(dropped_heap);
-        if self.inner.active.get().is_none() {
+        if self.inner.active_queue().is_none() {
             return;
         }
         unsafe {
@@ -472,7 +498,7 @@ impl SharedMailbox {
     /// message has been handed out (`popped == tail`).
     #[inline]
     pub(super) fn owner_is_empty(&self) -> bool {
-        self.inner.active.get().is_none_or(|queue| {
+        self.inner.active_queue().is_none_or(|queue| {
             (queue.tail.load(Ordering::Acquire) & TAIL_POSITION)
                 == queue.popped.load(Ordering::Relaxed)
         })
@@ -520,7 +546,7 @@ impl SharedMailbox {
     /// handoff if a concurrent producer activated the queue while we held it.
     #[inline]
     pub(super) fn release_active_direct_owner(&self) -> bool {
-        if self.inner.active.get().is_some() {
+        if self.inner.active_queue().is_some() {
             return self.release_active_if_empty_owner(false);
         }
         if self.inner.stopping.load(Ordering::Acquire) {
@@ -528,7 +554,7 @@ impl SharedMailbox {
             return false;
         }
         self.inner.active_or_queued.store(false, Ordering::SeqCst);
-        if let Some(queue) = self.inner.active.get()
+        if let Some(queue) = self.inner.active_queue()
             && (queue.tail.load(Ordering::SeqCst) & TAIL_POSITION)
                 != queue.popped.load(Ordering::Relaxed)
         {

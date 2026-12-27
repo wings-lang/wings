@@ -8,7 +8,7 @@ order: 5
 
 ## 分块布局
 
-`SharedMailboxInner` 不超过 112 B，含 32 B 的 `ActorExecState`。创建时为队列控制结构和首块预留额度，首次投递才初始化 `ActiveMailbox`。并发首发共用同一个队列，队头和队尾至少相隔 64 B。首次投递后控制结构常驻，见[激活前后的堆用量](../benchmarks/memory.md)。
+`SharedMailboxInner` 不超过 96 B，含 24 B 的 `ActorExecState`。创建时为队列控制结构和首块预留额度，首次投递才初始化 `ActiveMailbox`。并发首发共用同一个队列，队头和队尾至少相隔 64 B。首次投递后控制结构常驻，见[激活前后的堆用量](../benchmarks/memory.md)。
 
 多生产者、单消费者队列每块占 536 B，包含 8 份 64 B 信封、连续的 8 个发布标志和 16 B 块头。每份信封包含 8 B 的 `Reply`，扣费句柄无需 `Arc`。创建时预扣首块，突发块按需扣费。已消费的块通过单个 `spare_chunk` 复用，多余块立即释放并退账。队头与预取队列由消费者独占，队列深度按 `tail - popped` 计算。
 

@@ -12,12 +12,14 @@ const close = zh ? '关闭' : 'Close';
   <SearchIcon size={17} /><span>{zh ? '搜索' : 'Search'}</span><kbd class="shortcut" aria-hidden="true">⌘K</kbd>
 </button>
 <dialog id="search" aria-label={search} data-index={withBase(`/search/${locale}.json`)}
+  data-all={zh ? '全部' : 'All'}
   data-empty={zh ? '没有找到匹配的内容' : 'No matches'} data-error={zh ? '索引加载失败，请重新打开搜索。' : 'Index unavailable. Reopen to retry.'}>
   <div class="row">
     <SearchIcon size={20} />
     <input autofocus type="search" aria-label={search} placeholder={search} autocomplete="off" />
     <button class="icon" aria-label={close} title={close}><X size={19} /></button>
   </div>
+  <div class="search-filters" role="group" aria-label={zh ? '按分类筛选' : 'Filter by section'}></div>
   <section aria-live="polite"></section>
   <footer class="search-hints" aria-hidden="true">
     <span><kbd>↑</kbd><kbd>↓</kbd> {zh ? '选择' : 'Navigate'}</span>
@@ -32,13 +34,35 @@ const close = zh ? '关闭' : 'Close';
   }
   const dialog = document.querySelector<HTMLDialogElement>('#search')!;
   const input = dialog.querySelector('input')!;
+  const filters = dialog.querySelector<HTMLElement>('.search-filters')!;
   const results = dialog.querySelector('section')!;
   const shortcut = document.querySelector<HTMLElement>('.search .shortcut');
   if (shortcut && !/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
     shortcut.textContent = 'Ctrl K';
   }
   let records: RecordItem[] | undefined;
+  let activeGroup = '';
   let selected = 0;
+
+  function renderFilters() {
+    if (!records || filters.childElementCount > 0) return;
+    const groups = ['', ...new Set(records.map(r => r.group))];
+    for (const group of groups) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = group || dialog.dataset.all!;
+      btn.setAttribute('aria-pressed', String(group === activeGroup));
+      btn.onclick = () => {
+        activeGroup = group;
+        for (const el of filters.querySelectorAll('button')) {
+          el.setAttribute('aria-pressed', String(el === btn));
+        }
+        render();
+        input.focus();
+      };
+      filters.append(btn);
+    }
+  }
 
   function escapeRegex(value: string) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -76,7 +100,7 @@ const close = zh ? '关闭' : 'Close';
     if (!records) return;
     const query = input.value.trim().toLowerCase();
     const terms = query ? query.split(/\s+/).filter(Boolean) : [];
-    const matches = records.map(record => {
+    const matches = records.filter(record => !activeGroup || record.group === activeGroup).map(record => {
       const title = record.title.toLowerCase();
       const section = record.section.toLowerCase();
       const full = `${title} ${section} ${record.group} ${record.body} ${record.todo ? 'TODO' : ''}`.toLowerCase();
@@ -121,6 +145,7 @@ const close = zh ? '关闭' : 'Close';
         return;
       }
     }
+    renderFilters();
     render();
   }
   document.querySelector<HTMLButtonElement>('.search')!.onclick = openSearch;
@@ -156,6 +181,11 @@ const close = zh ? '关闭' : 'Close';
   dialog { width: min(630px, 94%); padding: 0; color: var(--text); background: var(--bg); margin: 12vh auto auto; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 18px 80px #06160f33; }
   dialog::backdrop { background: #07181066; }
   .row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .search-filters { display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+  .search-filters::-webkit-scrollbar { display: none; }
+  .search-filters :global(button) { flex: 0 0 auto; font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--text-muted); }
+  .search-filters :global(button:hover) { color: var(--text); border-color: var(--text-dim); }
+  .search-filters :global(button[aria-pressed='true']) { background: var(--tint); border-color: var(--accent); color: var(--accent); font-weight: 600; }
   input { flex: 1; width: 0; border: 0; outline: 0; color: inherit; font: inherit; background: none; }
   section { padding: 10px; overflow-y: auto; max-height: 60dvh; }
   section :global(a) { display: grid; gap: 3px; padding: 11px; border-radius: 5px; font-size: 14px; }
