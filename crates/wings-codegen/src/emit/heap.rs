@@ -220,16 +220,58 @@ pub(crate) fn emit_heap_op(
                 exit,
             )
         }
-        Operation::MapLen(map) => call_heap(
+        Operation::MapLen(map) => emit_inline_slot_read(
             builder,
             pointer_type,
             context,
-            budget,
-            heap_signature,
-            wings_abi::HEAP_MAP_LEN,
+            map,
             registers[map],
-            output,
-            exit,
+            wings_abi::HEAP_LAYOUT_MAP,
+            0,
+            checked_slots,
+            |builder| {
+                call_heap(
+                    builder,
+                    pointer_type,
+                    context,
+                    budget,
+                    heap_signature,
+                    wings_abi::HEAP_MAP_LEN,
+                    registers[map],
+                    output,
+                    exit,
+                )
+            },
+        ),
+        Operation::Stdlib {
+            function: wings_stdlib::Runtime::ByteLen,
+            ref arguments,
+        } => super::string::emit_inline_string_byte_len(
+            builder,
+            pointer_type,
+            context,
+            registers[arguments[0]],
+            |builder| {
+                let operation = pack_triple(
+                    builder, function, index, analysis, live_after, registers, output,
+                );
+                let argument = if pointer_type == types::I64 {
+                    output
+                } else {
+                    builder.ins().uextend(types::I64, output)
+                };
+                call_heap(
+                    builder,
+                    pointer_type,
+                    context,
+                    budget,
+                    heap_signature,
+                    operation,
+                    argument,
+                    output,
+                    exit,
+                )
+            },
         ),
         Operation::FillBytes(_, _)
         | Operation::ReplaceByte(_)

@@ -205,6 +205,7 @@ const _: () = {
         std::mem::offset_of!(Slot, inline_fields) == wings_abi::HEAP_SLOT_INLINE_OFFSET as usize
     );
     assert!(INLINE_RECORD_FIELDS == wings_abi::HEAP_SLOT_INLINE_FIELDS);
+    assert!(std::mem::offset_of!(Slot, extra) == wings_abi::HEAP_SLOT_EXTRA_KIND_OFFSET as usize);
     assert!(
         std::mem::offset_of!(Slot, generation) == wings_abi::HEAP_SLOT_GENERATION_OFFSET as usize
     );

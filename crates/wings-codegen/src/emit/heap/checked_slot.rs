@@ -86,9 +86,14 @@ impl CheckedSlotCache {
             | Operation::HeadInt(_)
             | Operation::TailInts(_)
             | Operation::HeadRef(_)
-            | Operation::TailRefs(_) => {}
-            Operation::Stdlib { function, .. } if crate::emit::is_pure_scalar_stdlib(*function) => {
-            }
+            | Operation::TailRefs(_)
+            | Operation::MapLen(_)
+            | Operation::BytesLen(_)
+            | Operation::StringLen(_)
+            | Operation::IsEmptyInts(_) => {}
+            Operation::Stdlib { function, .. }
+                if crate::emit::is_pure_scalar_stdlib(*function)
+                    || *function == wings_stdlib::Runtime::ByteLen => {}
             _ => self.clear(),
         }
     }

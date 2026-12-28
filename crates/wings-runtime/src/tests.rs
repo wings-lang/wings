@@ -365,6 +365,7 @@ pub(crate) fn copied_string_reply(account: &ResourceAccount, text: &str) -> Stri
         heap_inline_allocs: 0,
         heap_inline_reuses: 0,
         heap_empty_list: 0,
+        self_pid: 0,
         effect_call: None,
         output: wings_abi::ScalarOutput::default(),
         fault_stack: wings_abi::FaultStack::default(),

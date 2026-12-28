@@ -131,6 +131,44 @@ pub(super) fn emit_inline_string_len(
     reference: Value,
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    emit_inline_string_meta(
+        builder,
+        pointer_type,
+        context,
+        reference,
+        wings_abi::HEAP_SLOT_STRING_CHAR_LEN_OFFSET,
+        slow_fallback,
+    )
+}
+
+/// Emits a zero-call O(1) inline fast path for dynamic `Stdlib::ByteLen`
+/// reading the 32-bit `byte_len` packed into `Slot::inline_fields[1]`
+/// (`HEAP_SLOT_STRING_BYTE_LEN_OFFSET`).
+pub(super) fn emit_inline_string_byte_len(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context: Value,
+    reference: Value,
+    slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
+    emit_inline_string_meta(
+        builder,
+        pointer_type,
+        context,
+        reference,
+        wings_abi::HEAP_SLOT_STRING_BYTE_LEN_OFFSET,
+        slow_fallback,
+    )
+}
+
+fn emit_inline_string_meta(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context: Value,
+    reference: Value,
+    meta_offset: i32,
+    slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
     let slow_block = builder.create_block();
     builder.set_cold_block(slow_block);
     let done_block = builder.create_block();
@@ -150,12 +188,10 @@ pub(super) fn emit_inline_string_len(
             )
         },
     );
-    let char_len = builder.ins().uload32(
-        MemFlags::new(),
-        slot_ptr,
-        wings_abi::HEAP_SLOT_STRING_CHAR_LEN_OFFSET,
-    );
-    builder.ins().jump(done_block, &[char_len]);
+    let len = builder
+        .ins()
+        .uload32(MemFlags::new(), slot_ptr, meta_offset);
+    builder.ins().jump(done_block, &[len]);
 
     builder.switch_to_block(slow_block);
     let slow_val = slow_fallback(builder);

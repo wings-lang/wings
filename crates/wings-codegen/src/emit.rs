@@ -12,15 +12,7 @@ use crate::llvm::Variable;
 pub(crate) use float::{is_pure_scalar, is_pure_scalar_stdlib};
 
 /// Register-resident effective step budget (`min(remaining_steps, slice_remaining)`).
-///
-/// Both `ScalarContext::remaining_steps` and `ScalarContext::slice_remaining`
-/// decrement by the exact same step count between runtime callbacks, so keeping
-/// their minimum in LLVM SSA values (promoted from entry allocas by `mem2reg`)
-/// eliminates per-safepoint and per-loop-iteration memory loads/stores to
-/// `ScalarContext`. `remaining` and `slice` hold the two counter values at the
-/// last flush, so flushing computes both stores from registers instead of
-/// reloading memory whose contents are already known. The delta
-/// `synced - current` is flushed back only at runtime callbacks, managed calls,
+/// Flushes `synced - current` back to `ScalarContext` only at callbacks, calls,
 /// slow-path checks, and function exits.
 #[derive(Clone, Copy)]
 pub(super) struct BudgetVars {
@@ -155,8 +147,13 @@ pub(super) fn needs_inline_roots(operation: &Operation) -> bool {
                 | Operation::IsEmptyInts(_)
                 | Operation::BytesLen(_)
                 | Operation::StringLen(_)
+                | Operation::MapLen(_)
                 | Operation::ByteAt(_, _)
                 | Operation::ReadI64Be(_, _)
+                | Operation::Stdlib {
+                    function: wings_stdlib::Runtime::ByteLen,
+                    ..
+                }
         )
 }
 
@@ -735,8 +732,13 @@ mod tests {
             Operation::IsEmptyInts(0),
             Operation::BytesLen(0),
             Operation::StringLen(0),
+            Operation::MapLen(0),
             Operation::ByteAt(0, 0),
             Operation::ReadI64Be(0, 0),
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::ByteLen,
+                arguments: vec![0],
+            },
         ] {
             assert!(!needs_inline_roots(&operation), "{operation:?}");
         }

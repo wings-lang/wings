@@ -177,7 +177,11 @@ pub(super) fn summarize_direct_function(
             | Operation::HeadRef(_)
             | Operation::TailRefs(_)
             | Operation::MapLen(_)
-            | Operation::RecordField { .. } => {
+            | Operation::RecordField { .. }
+            | Operation::Stdlib {
+                function: wings_stdlib::Runtime::ByteLen,
+                ..
+            } => {
                 acc.uses_heap = true;
                 let Some(next) = acc.base_steps.checked_add(2) else {
                     return DirectSummary::default();
@@ -300,17 +304,9 @@ fn is_direct_scalar_op(operation: &Operation) -> bool {
         )
 }
 
-/// Compiles a specialized zero-context direct entry for pure-scalar acyclic
-/// DAG handlers (straight-line and structured `if`/`else` branches)
-/// (`DirectScalarEntry`).
-///
-/// Compared to `wings_scalar_handler_N`, this entry:
-/// - avoids `ScalarContext` construction,
-/// - performs a single `atomic_load` on `cancellation` (no `yield_request`),
-/// - maintains a single `budget` value instead of `remaining_steps` +
-///   `slice_remaining` with exact per-branch step accounting, and
-/// - omits `ShadowFrame` setup and native stack-limit checks (already proven
-///   bounded by `DirectSummary`).
+/// Compiles a zero-context `DirectScalarEntry` for pure-scalar acyclic DAG
+/// handlers (no `ScalarContext`, single cancellation load, exact branch budget,
+/// and no `ShadowFrame` or stack-limit check).
 pub(super) fn try_compile_direct_scalar(
     module: &mut ObjectModule,
     symbol: &str,

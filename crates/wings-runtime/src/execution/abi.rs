@@ -72,6 +72,7 @@ pub(super) fn new_coroutine(
             heap_inline_allocs: 0,
             heap_inline_reuses: 0,
             heap_empty_list: 0,
+            self_pid: 0,
             effect_call: effects_enabled.then_some(send_self as wings_abi::EffectCall),
             output: ScalarOutput::default(),
             fault_stack: wings_abi::FaultStack::default(),

@@ -362,6 +362,7 @@ pub(super) fn try_compile_inline_body(
                 &mut builder,
                 pointer_type,
                 context_ptr,
+                control_ptr,
                 budget,
                 effect_signature,
                 effect_arguments,

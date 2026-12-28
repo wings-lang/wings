@@ -118,6 +118,7 @@ impl PreparedDirect {
         ctx.data = inline.map_or(std::ptr::null_mut(), |target| {
             std::ptr::from_ref(target).cast_mut().cast()
         });
+        ctx.self_pid = inline.map_or(0, |target| target.inline_self_pid());
         ctx.effect_call = inline.map(|_| direct_inline_effect as wings_abi::EffectCall);
         ctx.output = ScalarOutput::default();
         ctx.fault_stack.clear();
@@ -462,6 +463,10 @@ pub(super) fn new_reusable_coroutine(
                 heap_inline_allocs: 0,
                 heap_inline_reuses: 0,
                 heap_empty_list: 0,
+                self_pid: start
+                    .inline
+                    .as_ref()
+                    .map_or(0, |target| target.inline_self_pid()),
                 effect_call: start
                     .effects_enabled
                     .then_some(send_self_reusable as wings_abi::EffectCall),
