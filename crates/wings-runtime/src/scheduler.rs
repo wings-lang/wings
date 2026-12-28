@@ -53,7 +53,7 @@ mod sup_tree;
 mod sup_tree_dynamic;
 mod supervisor;
 mod timing_wheel;
-use timing_wheel::{ScheduledTimer, TimerEntry};
+use timing_wheel::{AdmittedTimer, ScheduledTimer, TimerEntry};
 mod trace;
 mod virtual_time;
 mod yields;

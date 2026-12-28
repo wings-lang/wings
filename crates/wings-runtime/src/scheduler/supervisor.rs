@@ -497,7 +497,6 @@ mod tests {
                         32,
                         ListPayload::default(),
                         bytes,
-                        false,
                         Reply::NONE,
                     )
                     .unwrap();
@@ -536,7 +535,6 @@ mod tests {
                         32,
                         ListPayload::default(),
                         BytePayload::default(),
-                        false,
                         Reply::external(publisher),
                     )
                     .unwrap();

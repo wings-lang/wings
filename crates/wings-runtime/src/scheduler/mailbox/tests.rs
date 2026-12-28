@@ -194,9 +194,7 @@ fn competing_producers_preserve_each_senders_fifo_across_chunks() {
                         tag,
                         None,
                         Reply::NONE,
-                        charge,
-                        true,
-                        false,
+                        EnvelopeAccounting::message(charge),
                     )
                     .unwrap();
                     mailbox.push(message).unwrap();

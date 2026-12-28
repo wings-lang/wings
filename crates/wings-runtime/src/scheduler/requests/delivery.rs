@@ -145,9 +145,7 @@ pub(in crate::scheduler) fn build_completion_envelope(
         completion.max_steps,
         box_envelope_payload(lists, bytes),
         Reply::NONE,
-        charge_bytes,
-        charge_msg,
-        charge_gated,
+        EnvelopeAccounting::from_raw(charge_bytes, charge_msg, charge_gated),
     )
     .expect("completion envelope")
 }

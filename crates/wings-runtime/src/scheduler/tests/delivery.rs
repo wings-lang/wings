@@ -52,7 +52,6 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                     128,
                     ListPayload::default(),
                     BytePayload::default(),
-                    false,
                     Reply::NONE,
                 )
                 .unwrap();
@@ -451,7 +450,6 @@ fn typed_host_preparation_cannot_publish_to_stopped_reused_or_closed_targets() {
                 32,
                 ListPayload::default(),
                 BytePayload::default(),
-                false,
                 Reply::NONE,
             )
             .unwrap();

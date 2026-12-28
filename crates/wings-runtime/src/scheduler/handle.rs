@@ -87,12 +87,14 @@ impl SchedulerHandle {
     ) -> Result<i64, crate::HostcallError> {
         self.shared.submit_async_io(
             pid,
-            callback.index,
-            capability,
-            payload,
-            timeout,
-            max_steps,
-            None,
+            async_io::AsyncIoSubmission {
+                callback_handler: callback.index,
+                capability,
+                payload,
+                timeout,
+                max_steps,
+                completion_ctx: None,
+            },
         )
     }
 
@@ -471,9 +473,7 @@ impl SchedulerHandle {
                                 max_steps,
                                 None,
                                 reply_handle,
-                                charge_bytes,
-                                true,
-                                false,
+                                EnvelopeAccounting::message(charge_bytes),
                             ) {
                                 Ok(message) => message,
                                 Err(error) => {

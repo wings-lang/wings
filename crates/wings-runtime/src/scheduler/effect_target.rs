@@ -207,17 +207,19 @@ impl Shared {
         self.publish_next_deadline();
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::scheduler) fn admit_and_push_fast(
         &self,
         target: &SharedMailbox,
         handler: &HandlerId,
-        arguments: &[i64],
-        lists: ListPayload,
-        mut bytes: BytePayload,
-        budget: u64,
-        reply: Reply,
+        message: FastMessage<'_>,
     ) -> Result<Option<SharedMailbox>, Option<i64>> {
+        let FastMessage {
+            arguments,
+            lists,
+            mut bytes,
+            budget,
+            reply,
+        } = message;
         let Ok(charge_bytes) = bytes.admit_into_envelope(
             &target.inner.account,
             std::mem::size_of::<Envelope>() as u64
@@ -234,9 +236,7 @@ impl Shared {
             budget,
             box_envelope_payload(lists, bytes),
             reply,
-            charge_bytes,
-            true,
-            false,
+            EnvelopeAccounting::message(charge_bytes),
         ) else {
             target
                 .inner
@@ -489,11 +489,13 @@ impl EffectSendTarget {
                     match self.shared.admit_and_push_fast(
                         target,
                         &handler,
-                        arguments.as_slice(),
-                        lists,
-                        bytes,
-                        budget,
-                        Reply::NONE,
+                        FastMessage {
+                            arguments: arguments.as_slice(),
+                            lists,
+                            bytes,
+                            budget,
+                            reply: Reply::NONE,
+                        },
                     ) {
                         Ok(to_enqueue) => {
                             output.write(0);

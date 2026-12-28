@@ -268,7 +268,6 @@ fn completion_delivery_never_waits_for_mailbox_space_and_late_reply_cannot_reuse
         32,
         ListPayload::default(),
         BytePayload::default(),
-        false,
         Reply::NONE,
     )
     .unwrap();

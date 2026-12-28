@@ -142,11 +142,13 @@ impl EffectSendTarget {
                 match self.shared.admit_and_push_fast(
                     target,
                     &handler,
-                    arguments.as_slice(),
-                    lists,
-                    bytes,
-                    budget,
-                    Reply::NONE,
+                    FastMessage {
+                        arguments: arguments.as_slice(),
+                        lists,
+                        bytes,
+                        budget,
+                        reply: Reply::NONE,
+                    },
                 ) {
                     Ok(enqueue) => {
                         to_enqueue = enqueue;
@@ -458,11 +460,13 @@ impl Shared {
                 match self.admit_and_push_fast(
                     target_mb,
                     &handler,
-                    arguments.as_slice(),
-                    std::mem::take(&mut lists),
-                    std::mem::take(&mut bytes),
-                    budget,
-                    Reply::language(key),
+                    FastMessage {
+                        arguments: arguments.as_slice(),
+                        lists: std::mem::take(&mut lists),
+                        bytes: std::mem::take(&mut bytes),
+                        budget,
+                        reply: Reply::language(key),
+                    },
                 ) {
                     Ok(enqueue) => {
                         to_enqueue = enqueue;

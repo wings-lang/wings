@@ -333,12 +333,14 @@ impl Shared {
                 module.clone(),
                 account.clone(),
                 self.mailbox_shared.clone(),
-                image,
-                template_state,
-                committed_state,
-                prefetch_limit,
-                heap_records_nz,
-                charge_bytes,
+                mailbox::MailboxInit {
+                    image,
+                    template_state,
+                    committed_state,
+                    prefetch_limit,
+                    heap_records: heap_records_nz,
+                    actor_charge_bytes: charge_bytes,
+                },
             );
             let sup_node = module
                 .manifest()

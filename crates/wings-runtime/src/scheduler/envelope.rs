@@ -34,6 +34,41 @@ unsafe impl Sync for Envelope {}
 
 const _: () = assert!(std::mem::size_of::<Envelope>() == 64);
 
+#[derive(Clone, Copy)]
+pub(in crate::scheduler) struct EnvelopeAccounting {
+    pub bytes: u32,
+    pub message: bool,
+    pub gated: bool,
+}
+
+impl EnvelopeAccounting {
+    #[inline]
+    pub(in crate::scheduler) const fn message(bytes: u32) -> Self {
+        Self {
+            bytes,
+            message: true,
+            gated: false,
+        }
+    }
+
+    #[inline]
+    pub(in crate::scheduler) const fn from_raw(bytes: u32, message: bool, gated: bool) -> Self {
+        Self {
+            bytes,
+            message,
+            gated,
+        }
+    }
+}
+
+pub(in crate::scheduler) struct FastMessage<'a> {
+    pub arguments: &'a [i64],
+    pub lists: ListPayload,
+    pub bytes: BytePayload,
+    pub budget: u64,
+    pub reply: Reply,
+}
+
 impl Envelope {
     #[inline]
     pub(super) fn inline_send(handler: &HandlerId, row: &[i64], max_steps: u64) -> Self {
@@ -62,7 +97,6 @@ impl Envelope {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn from_parts(
         handler: u16,
         fast_eligible: bool,
@@ -70,9 +104,7 @@ impl Envelope {
         max_steps: u64,
         payload: Option<BoxedEnvelopePayload>,
         reply: Reply,
-        charge_bytes: u32,
-        charge_msg: bool,
-        charge_gated: bool,
+        charge: EnvelopeAccounting,
     ) -> Result<Self, &'static str> {
         if arguments.len() > crate::message_values::MAX_ARGUMENTS {
             return Err("message argument limit exceeded");
@@ -96,10 +128,10 @@ impl Envelope {
         if fast_eligible {
             flags |= FLAG_FAST_ELIGIBLE;
         }
-        if charge_msg {
+        if charge.message {
             flags |= FLAG_CHARGE_MSG;
         }
-        if charge_gated {
+        if charge.gated {
             flags |= FLAG_CHARGE_GATED;
         }
         Ok(Self {
@@ -107,7 +139,7 @@ impl Envelope {
             max_steps,
             payload,
             reply,
-            charge_bytes,
+            charge_bytes: charge.bytes,
             handler,
             arg_len: arguments.len() as u8,
             flags,
@@ -509,9 +541,7 @@ pub(super) fn envelope_precopied(
         max_steps,
         None,
         reply,
-        charge_bytes,
-        true,
-        false,
+        EnvelopeAccounting::message(charge_bytes),
     ) {
         Ok(env) => Ok(env),
         Err(err) => {
@@ -521,21 +551,7 @@ pub(super) fn envelope_precopied(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn envelope(
-    actor: &Actor,
-    handler: &HandlerId,
-    arguments: &[i64],
-    max_steps: u64,
-    lists: ListPayload,
-    bytes: BytePayload,
-    _system: bool,
-    reply: Reply,
-) -> Result<Envelope, crate::RuntimeError> {
-    delayed_envelope(actor, handler, arguments, max_steps, lists, bytes, reply)
-}
-
-pub(super) fn delayed_envelope(
     actor: &Actor,
     handler: &HandlerId,
     arguments: &[i64],
@@ -558,9 +574,7 @@ pub(super) fn delayed_envelope(
         max_steps,
         box_envelope_payload(lists, bytes),
         reply,
-        charge_bytes,
-        true,
-        false,
+        EnvelopeAccounting::message(charge_bytes),
     ) {
         Ok(env) => Ok(env),
         Err(err) => {

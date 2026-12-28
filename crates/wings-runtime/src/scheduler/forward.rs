@@ -64,9 +64,7 @@ impl Shared {
             max_steps,
             None,
             reply,
-            bytes,
-            true,
-            false,
+            EnvelopeAccounting::message(bytes),
         ) else {
             account.release_envelope_raw(u64::from(bytes), 1, false);
             return None;

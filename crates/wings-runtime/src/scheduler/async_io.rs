@@ -111,17 +111,19 @@ impl Shared {
     /// early, and discard any late driver completion without re-running the
     /// handler. Actor exit and deadlines remain enforced alongside per-request
     /// cancellation.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_async_io(
         self: &Arc<Self>,
         pid: SchedulerPid,
-        callback_handler: usize,
-        capability: &str,
-        payload: &[u8],
-        timeout: Duration,
-        max_steps: u64,
-        completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
+        submission: AsyncIoSubmission<'_>,
     ) -> Result<i64, crate::HostcallError> {
+        let AsyncIoSubmission {
+            callback_handler,
+            capability,
+            payload,
+            timeout,
+            max_steps,
+            completion_ctx,
+        } = submission;
         let (module, account, grant, cancellation) = {
             let state = self.lock();
             if state.closed {
@@ -430,12 +432,14 @@ impl Shared {
         let timeout = Duration::from_millis(effect.timeout_ms as u64);
         match self.submit_async_io(
             pid,
-            effect.callback,
-            capability,
-            payload,
-            timeout,
-            max_steps,
-            effect.context,
+            AsyncIoSubmission {
+                callback_handler: effect.callback,
+                capability,
+                payload,
+                timeout,
+                max_steps,
+                completion_ctx: effect.context,
+            },
         ) {
             Ok(req_id) => (wings_abi::STATUS_OK, req_id),
             Err(crate::HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, 0),
@@ -458,3 +462,12 @@ impl Shared {
 }
 
 const MAX_ASYNC_HOSTCALL_TIMEOUT_MS: i64 = 86_400_000;
+
+pub(super) struct AsyncIoSubmission<'a> {
+    pub callback_handler: usize,
+    pub capability: &'a str,
+    pub payload: &'a [u8],
+    pub timeout: Duration,
+    pub max_steps: u64,
+    pub completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
+}

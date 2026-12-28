@@ -431,9 +431,7 @@ impl State {
                 entry.max_steps,
                 None,
                 Reply::NONE,
-                charge_bytes,
-                charge_msg,
-                charge_gated,
+                EnvelopeAccounting::from_raw(charge_bytes, charge_msg, charge_gated),
             )
             .expect("monitor inline envelope");
             let owner_actor = self.actor_mut(identity, owner).expect("monitor owner");

@@ -442,9 +442,11 @@ pub(super) fn dispatch_suspended_effect(
                     mailbox,
                     Some(ctx.index),
                     effect.target,
-                    effect.arguments.as_slice(),
-                    effect.lists,
-                    effect.bytes,
+                    deferred_replies::DeferredReplyPayload {
+                        arguments: effect.arguments.as_slice(),
+                        lists: effect.lists,
+                        bytes: effect.bytes,
+                    },
                 );
                 task.acknowledge_effect(status, ok);
             }

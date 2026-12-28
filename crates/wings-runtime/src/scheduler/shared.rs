@@ -307,7 +307,7 @@ impl Shared {
                     return Err(err);
                 }
             };
-            let message = match delayed_envelope(
+            let message = match envelope(
                 target_actor,
                 &handler,
                 arguments,
@@ -327,15 +327,15 @@ impl Shared {
                 .inner
                 .has_scheduled_timer
                 .store(true, Ordering::Release);
-            let (shard_idx, seq) = self.timers.push_admitted(
-                pid,
+            let (shard_idx, seq) = self.timers.push_admitted(AdmittedTimer {
+                owner: pid,
                 target,
                 deadline,
-                message,
-                target_actor.account().clone(),
-                self.replies.clone(),
+                envelope: message,
+                account: target_actor.account().clone(),
+                replies: self.replies.clone(),
                 node_charge,
-            );
+            });
             let timer_handle =
                 wings_abi::encode_timer_handle(self.identity, shard_idx, seq).unwrap_or(0);
             let inserted_at_head = self.run_queues.publish_earlier_timer(deadline);
@@ -360,7 +360,6 @@ impl Shared {
             budget,
             effect.lists,
             effect.bytes,
-            false,
             Reply::NONE,
         )?;
         state

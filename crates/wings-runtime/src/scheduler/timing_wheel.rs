@@ -33,6 +33,16 @@ impl Hasher for TargetKeyHasher {
 
 pub(super) type TargetHashMap<K, V> = HashMap<K, V, BuildHasherDefault<TargetKeyHasher>>;
 
+pub(super) struct AdmittedTimer {
+    pub owner: SchedulerPid,
+    pub target: SchedulerPid,
+    pub deadline: Instant,
+    pub envelope: Envelope,
+    pub account: ResourceAccount,
+    pub replies: Arc<ReplyTable>,
+    pub node_charge: Reservation,
+}
+
 pub(in crate::scheduler) use wheel::TimerWheel;
 
 use super::{Envelope, SchedulerPid};
@@ -137,17 +147,16 @@ impl TimerHub {
 
     /// Inserts an already-admitted timer (caller must have succeeded in `try_reserve_slot`).
     /// Returns `(shard_index, seq)` so the caller can encode a cancellable handle.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn push_admitted(
-        &self,
-        owner: SchedulerPid,
-        target: SchedulerPid,
-        deadline: Instant,
-        envelope: Envelope,
-        account: ResourceAccount,
-        replies: Arc<ReplyTable>,
-        node_charge: Reservation,
-    ) -> (usize, u64) {
+    pub(super) fn push_admitted(&self, timer: AdmittedTimer) -> (usize, u64) {
+        let AdmittedTimer {
+            owner,
+            target,
+            deadline,
+            envelope,
+            account,
+            replies,
+            node_charge,
+        } = timer;
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let shard_idx = self.shard_index(target);
         let shard = &self.shards[shard_idx];

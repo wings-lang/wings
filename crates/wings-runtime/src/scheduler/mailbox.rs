@@ -305,30 +305,27 @@ pub(super) enum FastPushError {
     ClosedOrStopped,
 }
 
+pub(super) use ops::MailboxInit;
+
 impl SharedMailbox {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         pid: SchedulerPid,
         module: ScalarModule,
         account: ResourceAccount,
         shared: Arc<MailboxShared>,
-        image: Option<DetachedProcess>,
-        template_state: Option<i64>,
-        committed_state: Option<i64>,
-        prefetch_limit: usize,
-        heap_records: Option<std::num::NonZeroU16>,
-        actor_charge_bytes: u32,
+        init: MailboxInit,
     ) -> Self {
         debug_assert_eq!(pid.scheduler, shared.scheduler_id);
-        let mut exec = match image {
-            Some(image) => ActorExecState::new(image, committed_state),
+        let mut exec = match init.image {
+            Some(image) => ActorExecState::new(image, init.committed_state),
             None => ActorExecState::new_with_template(
-                template_state.expect("template heap requires initial state"),
-                committed_state,
+                init.template_state
+                    .expect("template heap requires initial state"),
+                init.committed_state,
             ),
         };
         let manifest = module.manifest();
-        if template_state.is_none()
+        if init.template_state.is_none()
             && manifest.init_parameters.is_empty()
             && manifest.supervisor.is_none()
             && let Ok(layouts) = module.shared_aot_layouts()
@@ -338,7 +335,7 @@ impl SharedMailbox {
         Self {
             inner: Arc::new(SharedMailboxInner {
                 active: crate::compact_ptr::AtomicOnceBox::empty(),
-                actor_charge_bytes,
+                actor_charge_bytes: init.actor_charge_bytes,
                 slot: pid.slot,
                 generation: pid.generation,
                 account,
@@ -352,8 +349,9 @@ impl SharedMailbox {
                 module,
                 exec_locked: locks::WordLock::new(),
                 live_execution_locked: locks::WordLock::new(),
-                prefetch_limit: u8::try_from(prefetch_limit).expect("prefetch limit fits in u8"),
-                heap_records,
+                prefetch_limit: u8::try_from(init.prefetch_limit)
+                    .expect("prefetch limit fits in u8"),
+                heap_records: init.heap_records,
                 exec: UnsafeCell::new(exec),
             }),
         }

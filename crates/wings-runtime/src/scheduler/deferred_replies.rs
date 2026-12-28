@@ -192,18 +192,28 @@ impl Shared {
         }
         (wings_abi::STATUS_OK, cap)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
+pub(super) struct DeferredReplyPayload<'a> {
+    pub arguments: &'a [i64],
+    pub lists: crate::message_values::ListPayload,
+    pub bytes: crate::message_values::BytePayload,
+}
+
+impl Shared {
     pub(super) fn complete_deferred_reply(
         &self,
         pid: SchedulerPid,
         mailbox: &SharedMailbox,
         worker_index: Option<usize>,
         handle_cap: i64,
-        arguments: &[i64],
-        mut lists: crate::message_values::ListPayload,
-        bytes: crate::message_values::BytePayload,
+        payload: DeferredReplyPayload<'_>,
     ) -> (u32, i64) {
+        let DeferredReplyPayload {
+            arguments,
+            mut lists,
+            bytes,
+        } = payload;
         let Some(id) = wings_abi::decode_reply_handle(self.identity, handle_cap) else {
             return (wings_abi::STATUS_OK, 0);
         };
@@ -648,9 +658,11 @@ mod tests {
                 &mailbox,
                 None,
                 cap_inline,
-                &[ListPayload::encode(0, 3)],
-                inline_lists,
-                BytePayload::default(),
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 3)],
+                    lists: inline_lists,
+                    bytes: BytePayload::default(),
+                },
             ),
             (wings_abi::STATUS_OK, 1)
         );
@@ -698,9 +710,11 @@ mod tests {
                 &mailbox,
                 None,
                 cap_shared,
-                &[ListPayload::encode(0, 2)],
-                shared_lists,
-                BytePayload::default(),
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 2)],
+                    lists: shared_lists,
+                    bytes: BytePayload::default(),
+                },
             ),
             (wings_abi::STATUS_OK, 1)
         );
@@ -747,9 +761,11 @@ mod tests {
                 &mailbox,
                 None,
                 cap_typed,
-                &[ListPayload::encode(0, 0)],
-                typed_lists,
-                BytePayload::default(),
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 0)],
+                    lists: typed_lists,
+                    bytes: BytePayload::default(),
+                },
             ),
             (wings_abi::STATUS_OK, 1)
         );
@@ -791,9 +807,11 @@ mod tests {
                 &mailbox,
                 None,
                 cap_empty,
-                &[ListPayload::encode(0, 0)],
-                empty_lists,
-                BytePayload::default(),
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 0)],
+                    lists: empty_lists,
+                    bytes: BytePayload::default(),
+                },
             ),
             (wings_abi::STATUS_OK, 1)
         );

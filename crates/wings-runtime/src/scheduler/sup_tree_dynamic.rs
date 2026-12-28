@@ -193,9 +193,7 @@ impl Shared {
             wings_abi::DEFAULT_MAX_STEPS,
             None,
             Reply::NONE,
-            charge_bytes,
-            true,
-            false,
+            EnvelopeAccounting::message(charge_bytes),
         ) else {
             actor
                 .account()

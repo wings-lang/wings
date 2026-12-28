@@ -1,5 +1,14 @@
 use super::*;
 
+pub(in crate::scheduler) struct MailboxInit {
+    pub image: Option<DetachedProcess>,
+    pub template_state: Option<i64>,
+    pub committed_state: Option<i64>,
+    pub prefetch_limit: usize,
+    pub heap_records: Option<std::num::NonZeroU16>,
+    pub actor_charge_bytes: u32,
+}
+
 fn prefix_len(position: usize, requested: usize) -> usize {
     requested.min(MAILBOX_CHUNK_SIZE - (position & MAILBOX_CHUNK_MASK))
 }
