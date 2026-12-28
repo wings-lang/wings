@@ -17,6 +17,7 @@ pub(crate) mod async_io;
 mod async_io_cancel;
 mod batch7_runtime;
 mod bytes_replies;
+mod core_internals;
 mod cross_actor_schemas;
 mod direct_inline_effect;
 mod list_replies;
