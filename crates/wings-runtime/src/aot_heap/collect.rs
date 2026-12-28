@@ -58,7 +58,7 @@ unsafe fn collect_escalated_inner(
 ) -> Result<Option<crate::heap::ByteBuffer>, u32> {
     let mut recycled = None;
     let mut stack_roots = [std::mem::MaybeUninit::<u64>::uninit(); MAX_SHADOW_ROOTS + 65];
-    let (root_count, try_minor) = {
+    let (root_count, try_minor, had_old) = {
         let heap = unsafe { &mut *pointer };
         let root_count = unsafe { heap.gather_roots_into(context.roots, &mut stack_roots) }
             .map_err(|err| match err {
@@ -68,7 +68,8 @@ unsafe fn collect_escalated_inner(
                 ShadowRootError::Invalid => STATUS_INVALID_ROOT,
             })?;
         let try_minor = *state == GcEscalation::None && heap.heap.has_young();
-        (root_count, try_minor)
+        let had_old = heap.heap.has_old();
+        (root_count, try_minor, had_old)
     };
     let active_roots =
         unsafe { std::slice::from_raw_parts(stack_roots.as_ptr().cast::<u64>(), root_count) };
@@ -90,6 +91,19 @@ unsafe fn collect_escalated_inner(
                 break stats;
             }
         };
+        if !had_old {
+            // Every slot in the heap was young, so Minor GC already swept the
+            // entire heap; running a Major GC immediately after cannot reclaim
+            // any additional slots or buffers.
+            let heap = unsafe { &mut *pointer };
+            if stats.reclaimed == 0 {
+                heap.heap.record_collection();
+            }
+            heap.refresh_cached_handles();
+            let _ = heap.heap.shrink_after_active_gc();
+            *state = GcEscalation::MajorDone;
+            return Ok(recycled);
+        }
         if stats.reclaimed > 0 || recycled.is_some() {
             let heap = unsafe { &mut *pointer };
             heap.refresh_cached_handles();

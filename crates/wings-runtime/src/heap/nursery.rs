@@ -87,6 +87,11 @@ impl RecordHeap {
         u64::from(self.minor_collections)
     }
 
+    #[inline]
+    pub(crate) fn record_collection(&mut self) {
+        self.collections = self.collections.saturating_add(1);
+    }
+
     pub fn young_count(&self) -> usize {
         let cap = self.slots.len();
         let mut count = 0usize;
@@ -117,6 +122,24 @@ impl RecordHeap {
                 (1u64 << len) - 1
             };
             if ((!free_word) & valid_mask & !self.nursery.word(cap, word_index)) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub fn has_old(&self) -> bool {
+        let cap = self.slots.len();
+        for (word_index, &free_word) in self.free_bits.as_slice(cap).iter().enumerate() {
+            let base = word_index * 64;
+            let len = cap.saturating_sub(base).min(64);
+            let valid_mask = if len == 64 {
+                u64::MAX
+            } else {
+                (1u64 << len) - 1
+            };
+            if ((!free_word) & valid_mask & self.nursery.word(cap, word_index)) != 0 {
                 return true;
             }
         }
