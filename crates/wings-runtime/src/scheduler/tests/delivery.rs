@@ -31,6 +31,7 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                 let mut module = module();
                 let data = Arc::get_mut(&mut module.inner).unwrap();
                 data.manifest.handlers[0].parameters[2].1 = reply_type;
+                data.manifest.handlers[0].completion = Some(reply_type);
                 data.entries[0] = if reply_type == ValueType::ListRef(0) {
                     crate::tests::list_completion
                 } else if reply_type == ValueType::StringRef {
@@ -231,6 +232,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                     let mut module = module();
                     let data = Arc::get_mut(&mut module.inner).unwrap();
                     data.manifest.handlers[0].parameters[2].1 = callback;
+                    data.manifest.handlers[0].completion = Some(callback);
                     data.manifest.handlers[3].reply = Some(reply);
                     data.entries[0] = if callback == ValueType::ListRef(0) {
                         crate::tests::list_completion

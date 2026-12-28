@@ -19,8 +19,8 @@ pub use symbols::{
     bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
 };
 
-pub const FORMAT_VERSION: u32 = 11;
-pub const BUNDLE_FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 12;
+pub const BUNDLE_FORMAT_VERSION: u32 = 13;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -196,15 +196,9 @@ impl Handler {
     }
 
     pub fn completion_reply(&self) -> Option<ValueType> {
-        if self.kind != HandlerKind::Reply {
-            return None;
-        }
-        wings_abi::completion_reply_with_context(
-            self.completion,
-            self.reply,
-            &self.parameters,
-            self.context.len(),
-        )
+        (self.kind == HandlerKind::Reply)
+            .then_some(self.completion)
+            .flatten()
     }
 
     fn validate_source_parameters(
@@ -454,53 +448,14 @@ impl Manifest {
                     }
                 }
                 HandlerKind::Reply => {
-                    if handler.reply.is_some() || handler.source_parameters.is_some() {
-                        return Err("invalid Reply handler metadata".into());
-                    }
-                    if handler
-                        .context
-                        .iter()
-                        .any(|ty| !wings_abi::is_supported_context_type(*ty))
-                    {
-                        return Err("unsupported Reply handler context type".into());
-                    }
-                    let ctx_len = handler.context.len();
-                    if let Some(ValueType::RecordRef(schema)) = handler.completion {
-                        if handler.parameters.len() < 2 + ctx_len
-                            || handler.parameters[0].1 != ValueType::RequestId
-                            || handler.parameters[1].1 != ValueType::Int
-                        {
-                            return Err("invalid named record completion signature".into());
-                        }
-                        let expansion = wings_abi::expand_record_schema(schemas.records, schema)?;
-                        if handler.parameters.len() != expansion.count + 2 + ctx_len
-                            || handler.parameters[2..2 + expansion.count]
-                                .iter()
-                                .zip(&expansion.fields[..expansion.count])
-                                .any(|((_, actual), expected)| actual != expected)
-                            || handler.parameters[2 + expansion.count..]
-                                .iter()
-                                .zip(&handler.context)
-                                .any(|((_, actual), expected)| actual != expected)
-                        {
-                            return Err(
-                                "named record completion fields do not match its schema".into()
-                            );
-                        }
-                    } else if handler.completion.is_some() {
-                        return Err(
-                            "explicit completion metadata is reserved for named records".into()
-                        );
-                    } else {
-                        if handler.completion_reply().is_none()
-                            || handler.parameters[3..]
-                                .iter()
-                                .zip(&handler.context)
-                                .any(|((_, actual), expected)| actual != expected)
-                        {
-                            return Err("invalid Reply handler signature".into());
-                        }
-                    }
+                    wings_abi::validate_reply_handler_signature(
+                        handler.completion,
+                        handler.reply,
+                        handler.source_parameters.is_some(),
+                        &handler.parameters,
+                        &handler.context,
+                        schemas,
+                    )?;
                 }
                 HandlerKind::Supervisor => {
                     if self.supervisor.is_none()

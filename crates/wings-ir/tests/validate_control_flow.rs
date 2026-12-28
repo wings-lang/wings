@@ -363,7 +363,7 @@ fn external_program() -> Program {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::Int),
         function: Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
@@ -582,12 +582,12 @@ fn completion_metadata_is_reserved_for_expanded_named_record_events() {
     program.handlers[0].function.state = 0;
     program.handlers[0].function.reply = 1;
 
-    // Non-record explicit completion metadata is rejected outright.
-    let mut invalid = program.clone();
-    invalid.handlers[0].completion = Some(ValueType::Int);
-    rejects(&invalid, "reserved for named records");
-
-    // The single-field record expands to exactly one scalar value parameter.
+    rejects(&program, "explicit completion metadata");
+    let mut scalar = program.clone();
+    scalar.handlers[0].completion = Some(ValueType::Int);
+    scalar.validate().unwrap();
+    scalar.handlers[0].completion = Some(ValueType::Bool);
+    rejects(&scalar, "invalid Reply handler signature");
     program.handlers[0].completion = Some(ValueType::RecordRef(0));
     program.validate().unwrap();
 

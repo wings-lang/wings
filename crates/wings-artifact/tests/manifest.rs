@@ -271,6 +271,7 @@ fn string_state_parameters_replies_and_completions_round_trip() {
                 invalid.handlers[0].kind = HandlerKind::Reply;
                 invalid.handlers[0].public = false;
                 invalid.handlers[0].reply = None;
+                invalid.handlers[0].completion = Some(ValueType::StringRef);
                 invalid.handlers[0].parameters = vec![
                     ("id".into(), ValueType::RequestId),
                     ("status".into(), ValueType::Int),
@@ -433,6 +434,7 @@ fn request_ids_only_enter_exact_one_way_completion_signatures() {
     let mut manifest = manifest();
     manifest.handlers[0].kind = HandlerKind::Reply;
     manifest.handlers[0].public = false;
+    manifest.handlers[0].completion = Some(ValueType::Int);
     manifest.handlers[0].parameters = vec![
         ("id".into(), ValueType::RequestId),
         ("status".into(), ValueType::Int),
@@ -441,8 +443,11 @@ fn request_ids_only_enter_exact_one_way_completion_signatures() {
     manifest.handlers[0].reply = None;
     assert!(manifest.handlers[0].is_completion());
     manifest.validate().unwrap();
-    manifest.handlers[0].reply = Some(ValueType::Unit);
+    manifest.handlers[0].completion = None;
     assert_eq!(manifest.handlers[0].completion_reply(), None);
+    assert!(manifest.validate().is_err());
+    manifest.handlers[0].completion = Some(ValueType::Int);
+    manifest.handlers[0].reply = Some(ValueType::Unit);
     assert!(manifest.validate().is_err());
     manifest.handlers[0].reply = None;
     manifest.handlers[0].parameters.pop();
@@ -463,6 +468,7 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         manifest.schemas.lists = vec![ValueType::Int];
         manifest.handlers[0].kind = HandlerKind::Reply;
         manifest.handlers[0].public = false;
+        manifest.handlers[0].completion = Some(ty);
         manifest.handlers[0].parameters = vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -482,12 +488,11 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         ] {
             let mut invalid = manifest.clone();
             invalid.handlers[0].parameters[1].1 = wrong;
-            assert_eq!(invalid.handlers[0].completion_reply(), None);
             assert!(invalid.validate().is_err());
         }
         let mut invalid = manifest.clone();
+        invalid.handlers[0].completion = Some(ValueType::RequestId);
         invalid.handlers[0].parameters[2].1 = ValueType::RequestId;
-        assert_eq!(invalid.handlers[0].completion_reply(), None);
         assert!(invalid.validate().is_err());
     }
 }

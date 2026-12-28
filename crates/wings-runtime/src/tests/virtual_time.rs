@@ -327,7 +327,7 @@ fn test_module(name: &str) -> ScalarModule {
                 reply: None,
                 source_parameters: None,
                 context: vec![],
-                completion: None,
+                completion: Some(ValueType::Int),
             },
             Handler {
                 public: true,
@@ -479,7 +479,7 @@ fn io_module() -> ScalarModule {
                 reply: None,
                 source_parameters: None,
                 context: vec![],
-                completion: None,
+                completion: Some(ValueType::BytesRef),
             },
             Handler {
                 public: true,

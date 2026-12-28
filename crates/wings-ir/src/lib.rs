@@ -385,15 +385,9 @@ impl Handler {
     }
 
     pub fn completion_reply(&self) -> Option<ValueType> {
-        if self.kind != HandlerKind::Reply {
-            return None;
-        }
-        wings_abi::completion_reply_with_context(
-            self.completion,
-            self.reply,
-            &self.parameters,
-            self.context.len(),
-        )
+        (self.kind == HandlerKind::Reply)
+            .then_some(self.completion)
+            .flatten()
     }
 }
 

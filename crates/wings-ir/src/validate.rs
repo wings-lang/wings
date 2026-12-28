@@ -333,41 +333,14 @@ impl Program {
                 }
             }
             HandlerKind::Reply => {
-                if handler.reply.is_some()
-                    || handler
-                        .context
-                        .iter()
-                        .any(|ty| !wings_abi::is_supported_context_type(*ty))
-                {
-                    return Err("invalid Reply handler metadata".into());
-                }
-                let ctx_len = handler.context.len();
-                if let Some(ValueType::RecordRef(schema)) = handler.completion {
-                    let expansion = wings_abi::expand_record_schema(&self.schemas.records, schema)?;
-                    if handler.parameters.len() != expansion.count + 2 + ctx_len
-                        || handler.parameters[0].1 != ValueType::RequestId
-                        || handler.parameters[1].1 != ValueType::Int
-                        || handler.parameters[2..2 + expansion.count]
-                            .iter()
-                            .zip(&expansion.fields[..expansion.count])
-                            .any(|((_, actual), expected)| actual != expected)
-                        || handler.parameters[2 + expansion.count..]
-                            .iter()
-                            .zip(&handler.context)
-                            .any(|((_, actual), expected)| actual != expected)
-                    {
-                        return Err("invalid named record completion signature".into());
-                    }
-                } else if handler.completion.is_some() {
-                    return Err("explicit completion metadata is reserved for named records".into());
-                } else if handler.completion_reply().is_none()
-                    || handler.parameters[3..]
-                        .iter()
-                        .zip(&handler.context)
-                        .any(|((_, actual), expected)| actual != expected)
-                {
-                    return Err("invalid Reply handler signature".into());
-                }
+                wings_abi::validate_reply_handler_signature(
+                    handler.completion,
+                    handler.reply,
+                    handler.source_parameters.is_some(),
+                    &handler.parameters,
+                    &handler.context,
+                    self.schema_set(),
+                )?;
             }
             HandlerKind::Supervisor => {
                 if self.supervisor.is_none()

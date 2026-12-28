@@ -51,7 +51,9 @@ pub(super) fn module() -> ScalarModule {
             reply,
             source_parameters: None,
             context: Vec::new(),
-            completion: None,
+            completion: (kind == wings_abi::HandlerKind::Reply)
+                .then(|| params.get(2).map(|(_, t)| *t))
+                .flatten(),
         };
     use ValueType::{Int, ListRef, RequestId};
     use wings_abi::HandlerKind::{Message, Reply, Request};

@@ -264,7 +264,7 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
                 reply: None,
                 source_parameters: None,
                 context: Vec::new(),
-                completion: None,
+                completion: Some(ValueType::BytesRef),
             });
         }
         let mut entries = data.entries.to_vec();

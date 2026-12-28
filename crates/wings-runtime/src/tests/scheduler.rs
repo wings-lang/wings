@@ -256,7 +256,7 @@ fn request_events_fixture() -> ScalarModule {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::Int),
     });
     let mut entries = data.entries.to_vec();
     entries.push(req_done);

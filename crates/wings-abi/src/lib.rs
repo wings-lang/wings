@@ -295,48 +295,6 @@ pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control)
 }
 
-/// Resolves the reply type a completion event carries: explicit record
-/// completion metadata wins, otherwise the canonical `(req, int, value, ...ctx)`
-/// parameter shape on a `Reply` handler (or legacy completion shape) carries
-/// the scalar/reference reply at index 2.
-pub fn completion_reply(
-    completion: Option<ValueType>,
-    reply: Option<ValueType>,
-    parameters: &[(String, ValueType)],
-) -> Option<ValueType> {
-    completion_reply_with_context(completion, reply, parameters, 0)
-}
-
-pub fn completion_reply_with_context(
-    completion: Option<ValueType>,
-    reply: Option<ValueType>,
-    parameters: &[(String, ValueType)],
-    context_len: usize,
-) -> Option<ValueType> {
-    completion.or_else(|| {
-        if reply.is_some() || parameters.len() != 3 + context_len {
-            return None;
-        }
-        match (parameters[0].1, parameters[1].1, parameters[2].1) {
-            (
-                ValueType::RequestId,
-                ValueType::Int,
-                ty @ (ValueType::Int
-                | ValueType::Float
-                | ValueType::Bool
-                | ValueType::Unit
-                | ValueType::ListRef(_)
-                | ValueType::MapRef(_)
-                | ValueType::BytesRef
-                | ValueType::StringRef
-                | ValueType::JsonRef
-                | ValueType::Pid),
-            ) => Some(ty),
-            _ => None,
-        }
-    })
-}
-
 pub const fn is_supported_context_type(ty: ValueType) -> bool {
     matches!(
         ty,

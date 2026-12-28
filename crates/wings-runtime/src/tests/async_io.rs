@@ -28,7 +28,7 @@ pub(crate) fn completion_module() -> ScalarModule {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::BytesRef),
     });
     data.entries = {
         let mut entries = data.entries.to_vec();
@@ -630,7 +630,7 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
             reply: None,
             source_parameters: None,
             context: vec![ValueType::Int],
-            completion: None,
+            completion: Some(ValueType::BytesRef),
         });
         let mut entries = data.entries.to_vec();
         entries.push(submit_with_ctx as ScalarEntry);

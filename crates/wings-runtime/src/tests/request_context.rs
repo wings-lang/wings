@@ -68,7 +68,7 @@ fn host_send_and_request_reject_reply_and_down_system_handlers() {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::Int),
     });
     data.manifest.handlers.push(Handler {
         public: false,
@@ -338,7 +338,7 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
             ValueType::Bool,
             ValueType::Pid,
         ],
-        completion: None,
+        completion: Some(ValueType::Int),
     });
     let mut entries = data.entries.to_vec();
     entries.push(on_done_ctx);
@@ -534,7 +534,7 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::Int),
     });
     let mut entries = data.entries.to_vec();
     entries.push(count_done);

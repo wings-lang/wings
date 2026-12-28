@@ -493,7 +493,7 @@ fn async_hostcall_validates_shape_and_returns_request_id() {
         reply: None,
         source_parameters: None,
         context: vec![ValueType::Int],
-        completion: None,
+        completion: Some(ValueType::BytesRef),
         function: Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),

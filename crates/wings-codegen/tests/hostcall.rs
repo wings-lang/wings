@@ -86,6 +86,9 @@ fn handler(
         (None, Some((_, ValueType::RequestId))) => HandlerKind::Reply,
         _ => HandlerKind::Message,
     };
+    let completion = (kind == HandlerKind::Reply)
+        .then(|| parameters.get(2).map(|(_, ty)| *ty))
+        .flatten();
     let parameters = parameters
         .into_iter()
         .map(|(n, ty)| (n.into(), ty))
@@ -99,7 +102,7 @@ fn handler(
         reply,
         source_parameters: None,
         context: vec![],
-        completion: None,
+        completion,
         function,
     }
 }
@@ -201,7 +204,7 @@ fn builds_async_hostcall_effect_handler() {
         reply: None,
         source_parameters: None,
         context: vec![ValueType::Int],
-        completion: None,
+        completion: Some(ValueType::BytesRef),
         function: unit_function(),
     });
     program.validate().unwrap();

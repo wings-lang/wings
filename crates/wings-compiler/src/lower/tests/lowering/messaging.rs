@@ -171,8 +171,8 @@ fn ask_lowers_to_request_with_linked_completion_callback() {
         1
     );
     let done = handler(&program, "done");
-    // Scalar completions are detected structurally rather than recorded.
-    assert_eq!(done.completion, None);
+    // Every `HandlerKind::Reply` records its explicit completion type.
+    assert_eq!(done.completion, Some(ValueType::Int));
     assert_eq!(done.completion_reply(), Some(ValueType::Int));
     assert_eq!(done.reply, None);
 }

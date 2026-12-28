@@ -363,7 +363,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
         reply: None,
         source_parameters: None,
         context: vec![],
-        completion: None,
+        completion: Some(ValueType::Int),
         function: unit_fn(),
     });
     let function = &mut program.handlers[0].function;
@@ -411,6 +411,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
         typed.handlers[0].function.reply = register;
         typed.handlers[0].reply = Some(reply);
         typed.handlers[1].parameters[2].1 = reply;
+        typed.handlers[1].completion = Some(reply);
         assert_eq!(typed.handlers[1].completion_reply(), Some(reply));
         typed.validate().unwrap();
         for other in [
@@ -423,6 +424,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
         ] {
             if other != reply {
                 typed.handlers[1].parameters[2].1 = other;
+                typed.handlers[1].completion = Some(other);
                 rejects(&typed, "matching completion event");
             }
         }
@@ -452,7 +454,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     rejects(&invalid, "invalid scalar IR");
     let mut invalid = program.clone();
     invalid.handlers[1].reply = Some(ValueType::Unit);
-    rejects(&invalid, "matching completion event");
+    rejects(&invalid, "invalid Reply handler metadata");
     program.handlers[0].function.instructions.push(instruction(
         ValueType::Unit,
         Operation::SendSelf {

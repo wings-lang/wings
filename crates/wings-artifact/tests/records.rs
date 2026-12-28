@@ -193,7 +193,7 @@ fn record_reply_expansion_rejects_unknown_schemas_and_node_overflow() {
 }
 
 #[test]
-fn explicit_completion_metadata_is_rejected_for_non_record_types() {
+fn explicit_completion_metadata_is_required_for_reply_and_rejected_elsewhere() {
     for ty in [
         ValueType::Int,
         ValueType::Bool,
@@ -202,16 +202,54 @@ fn explicit_completion_metadata_is_rejected_for_non_record_types() {
         ValueType::BytesRef,
         ValueType::StringRef,
         ValueType::Pid,
-        ValueType::RequestId,
     ] {
-        let mut manifest = manifest();
-        manifest.schemas.lists = vec![ValueType::Int];
-        manifest.handlers[0].public = false;
-        manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
-        manifest.handlers[0].reply = None;
-        manifest.handlers[0].completion = Some(ty);
-        rejects(&manifest, "reserved for named records");
+        let mut ok = manifest();
+        ok.schemas.lists = vec![ValueType::Int];
+        ok.handlers[0].public = false;
+        ok.handlers[0].kind = wings_abi::HandlerKind::Reply;
+        ok.handlers[0].reply = None;
+        ok.handlers[0].completion = Some(ty);
+        ok.handlers[0].parameters = vec![
+            ("id".into(), ValueType::RequestId),
+            ("status".into(), ValueType::Int),
+            ("value".into(), ty),
+        ];
+        ok.validate().unwrap();
+
+        let mut missing = ok.clone();
+        missing.handlers[0].completion = None;
+        rejects(&missing, "explicit completion metadata");
+
+        let mut conflict = ok.clone();
+        conflict.handlers[0].completion = Some(if ty == ValueType::Int {
+            ValueType::Bool
+        } else {
+            ValueType::Int
+        });
+        rejects(&conflict, "invalid Reply handler signature");
     }
+
+    let mut req_completion = manifest();
+    req_completion.handlers[0].public = false;
+    req_completion.handlers[0].kind = wings_abi::HandlerKind::Reply;
+    req_completion.handlers[0].reply = None;
+    req_completion.handlers[0].completion = Some(ValueType::RequestId);
+    req_completion.handlers[0].parameters = vec![
+        ("id".into(), ValueType::RequestId),
+        ("status".into(), ValueType::Int),
+        ("value".into(), ValueType::RequestId),
+    ];
+    rejects(&req_completion, "RequestId is only allowed");
+
+    let mut on_request = manifest();
+    on_request.handlers[0].completion = Some(ValueType::Int);
+    rejects(&on_request, "invalid Request handler metadata");
+
+    let mut on_message = manifest();
+    on_message.handlers[0].kind = wings_abi::HandlerKind::Message;
+    on_message.handlers[0].reply = None;
+    on_message.handlers[0].completion = Some(ValueType::Int);
+    rejects(&on_message, "invalid Message handler metadata");
 }
 
 #[test]
@@ -245,11 +283,11 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 
     let mut wrong_first = valid.clone();
     wrong_first.handlers[0].parameters[0].1 = ValueType::Int;
-    rejects(&wrong_first, "invalid named record completion signature");
+    rejects(&wrong_first, "invalid Reply handler signature");
 
     let mut wrong_status = valid.clone();
     wrong_status.handlers[0].parameters[1].1 = ValueType::Bool;
-    rejects(&wrong_status, "invalid named record completion signature");
+    rejects(&wrong_status, "invalid Reply handler signature");
 
     let mut with_reply = valid.clone();
     with_reply.handlers[0].reply = Some(ValueType::Unit);
@@ -257,7 +295,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 
     let mut too_short = valid.clone();
     too_short.handlers[0].parameters = vec![("id".into(), ValueType::RequestId)];
-    rejects(&too_short, "invalid named record completion signature");
+    rejects(&too_short, "invalid Reply handler signature");
 
     let mut wrong_leaf = valid.clone();
     wrong_leaf.handlers[0].parameters[2].1 = ValueType::Bool;

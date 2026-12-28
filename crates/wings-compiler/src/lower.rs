@@ -394,26 +394,21 @@ fn lower_actor(
         let expanded = source_parameters
             .iter()
             .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
-        let completion =
-            if signature.kind == wings_sema::HandlerKind::Reply && source_parameters.len() >= 3 {
-                match source_parameters[2].1 {
-                    ValueType::RecordRef(index)
-                        if source_parameters[0].1 == ValueType::RequestId
-                            && source_parameters[1].1 == ValueType::Int =>
-                    {
-                        Some(ValueType::RecordRef(index))
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
+        let completion = if signature.kind == wings_sema::HandlerKind::Reply
+            && source_parameters.len() >= 3
+            && source_parameters[0].1 == ValueType::RequestId
+            && source_parameters[1].1 == ValueType::Int
+        {
+            Some(source_parameters[2].1)
+        } else {
+            None
+        };
 
         let mut parameters = Vec::new();
         let mut nodes = 0;
         let mut param_regs = Vec::with_capacity(source_parameters.len());
         for (index, (name, ty)) in source_parameters.iter().enumerate() {
-            if completion.is_some() && (index == 2 || index == 3) {
+            if matches!(completion, Some(ValueType::RecordRef(_))) && (index == 2 || index == 3) {
                 nodes = 0;
             }
             let register =

@@ -348,6 +348,74 @@ pub fn type_contains_map(ty: ValueType, schemas: SchemaSet<'_>) -> bool {
     visit(ty, schemas, 0)
 }
 
+/// Validates a `HandlerKind::Reply` handler's explicit `completion` type,
+/// flattened ABI parameter prefix `(req, int, value_or_fields..., ...context)`,
+/// record expansion, and context tail. Shared between IR and artifact validation.
+pub fn validate_reply_handler_signature(
+    completion: Option<ValueType>,
+    reply: Option<ValueType>,
+    has_source_parameters: bool,
+    parameters: &[(String, ValueType)],
+    context: &[ValueType],
+    schemas: SchemaSet<'_>,
+) -> Result<(), String> {
+    if reply.is_some() || has_source_parameters {
+        return Err("invalid Reply handler metadata".into());
+    }
+    if context
+        .iter()
+        .any(|ty| !crate::is_supported_context_type(*ty))
+    {
+        return Err("unsupported Reply handler context type".into());
+    }
+    let Some(ty) = completion else {
+        return Err("Reply handler requires explicit completion metadata".into());
+    };
+    if !ty.is_supported_reply() || contains_request_id(ty, schemas) {
+        return Err("invalid Reply handler completion type".into());
+    }
+    let bad_index = match ty {
+        ValueType::RecordRef(idx) => usize::from(idx) >= schemas.records.len(),
+        ValueType::ListRef(idx) => usize::from(idx) >= schemas.lists.len(),
+        ValueType::MapRef(idx) => usize::from(idx) >= schemas.maps.len(),
+        _ => false,
+    };
+    if bad_index {
+        return Err("Reply handler completion references an unknown schema".into());
+    }
+    let ctx_len = context.len();
+    if parameters.len() < 2 + ctx_len
+        || parameters[0].1 != ValueType::RequestId
+        || parameters[1].1 != ValueType::Int
+    {
+        return Err("invalid Reply handler signature".into());
+    }
+    if let ValueType::RecordRef(schema) = ty {
+        let expansion = expand_record_schema(schemas.records, schema)?;
+        if parameters.len() != 2 + expansion.count + ctx_len
+            || parameters[2..2 + expansion.count]
+                .iter()
+                .zip(&expansion.fields[..expansion.count])
+                .any(|((_, actual), expected)| actual != expected)
+            || parameters[2 + expansion.count..]
+                .iter()
+                .zip(context)
+                .any(|((_, actual), expected)| actual != expected)
+        {
+            return Err("named record completion fields do not match its schema".into());
+        }
+    } else if parameters.len() != 3 + ctx_len
+        || parameters[2].1 != ty
+        || parameters[3..]
+            .iter()
+            .zip(context)
+            .any(|((_, actual), expected)| actual != expected)
+    {
+        return Err("invalid Reply handler signature".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +541,125 @@ mod tests {
             actor_b.as_ref(),
             ValueType::RecordRef(0),
         ));
+    }
+
+    #[test]
+    fn validate_reply_handler_signature_covers_scalars_refs_records_context_and_conflicts() {
+        let schemas = TypeSchemas {
+            records: vec![record(
+                "Pair",
+                vec![("left", ValueType::Int), ("right", ValueType::StringRef)],
+            )],
+            lists: vec![ValueType::Int],
+            maps: vec![MapSchema {
+                key: ValueType::StringRef,
+                value: ValueType::Int,
+            }],
+        };
+        let params = |tys: &[ValueType]| -> Vec<(String, ValueType)> {
+            tys.iter()
+                .enumerate()
+                .map(|(i, &ty)| (format!("p{i}"), ty))
+                .collect()
+        };
+
+        for ty in [
+            ValueType::Int,
+            ValueType::Bool,
+            ValueType::Unit,
+            ValueType::Pid,
+            ValueType::BytesRef,
+            ValueType::StringRef,
+            ValueType::ListRef(0),
+            ValueType::MapRef(0),
+        ] {
+            validate_reply_handler_signature(
+                Some(ty),
+                None,
+                false,
+                &params(&[
+                    ValueType::RequestId,
+                    ValueType::Int,
+                    ty,
+                    ValueType::StringRef,
+                ]),
+                &[ValueType::StringRef],
+                schemas.as_ref(),
+            )
+            .unwrap();
+        }
+
+        validate_reply_handler_signature(
+            Some(ValueType::RecordRef(0)),
+            None,
+            false,
+            &params(&[
+                ValueType::RequestId,
+                ValueType::Int,
+                ValueType::Int,
+                ValueType::StringRef,
+                ValueType::Int,
+            ]),
+            &[ValueType::Int],
+            schemas.as_ref(),
+        )
+        .unwrap();
+
+        assert!(
+            validate_reply_handler_signature(
+                None,
+                None,
+                false,
+                &params(&[ValueType::RequestId, ValueType::Int, ValueType::Int]),
+                &[],
+                schemas.as_ref(),
+            )
+            .unwrap_err()
+            .contains("explicit completion metadata")
+        );
+        assert!(
+            validate_reply_handler_signature(
+                Some(ValueType::BytesRef),
+                None,
+                false,
+                &params(&[ValueType::RequestId, ValueType::Int, ValueType::Int]),
+                &[],
+                schemas.as_ref(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_reply_handler_signature(
+                Some(ValueType::Int),
+                Some(ValueType::Int),
+                false,
+                &params(&[ValueType::RequestId, ValueType::Int, ValueType::Int]),
+                &[],
+                schemas.as_ref(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_reply_handler_signature(
+                Some(ValueType::Int),
+                None,
+                true,
+                &params(&[ValueType::RequestId, ValueType::Int, ValueType::Int]),
+                &[],
+                schemas.as_ref(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_reply_handler_signature(
+                Some(ValueType::RequestId),
+                None,
+                false,
+                &params(&[ValueType::RequestId, ValueType::Int, ValueType::RequestId]),
+                &[],
+                schemas.as_ref(),
+            )
+            .is_err()
+        );
     }
 }

@@ -718,14 +718,14 @@ fn caller_module() -> ScalarModule {
                 Reply,
                 &[("req", RequestId), ("status", Int), ("items", ListRef(1))],
                 None,
-                None,
+                Some(ListRef(1)),
             ),
             mk_handler(
                 "OnScores",
                 Reply,
                 &[("req", RequestId), ("status", Int), ("scores", MapRef(1))],
                 None,
-                None,
+                Some(MapRef(1)),
             ),
             mk_handler(
                 "OnBatch",
@@ -744,14 +744,14 @@ fn caller_module() -> ScalarModule {
                 Reply,
                 &[("req", RequestId), ("status", Int), ("items", ListRef(0))],
                 None,
-                None,
+                Some(ListRef(0)),
             ),
             mk_handler(
                 "OnWrongScores",
                 Reply,
                 &[("req", RequestId), ("status", Int), ("scores", MapRef(0))],
                 None,
-                None,
+                Some(MapRef(0)),
             ),
         ],
         TypeSchemas {
