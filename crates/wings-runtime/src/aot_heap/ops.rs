@@ -34,13 +34,16 @@ pub(super) unsafe fn acquire_managed_buffer(
             }
         }
     }
-    if let Some(recycled) = unsafe { collect_managed_recycling(context, length) }? {
-        return Ok(recycled);
+    let mut gc = GcEscalation::None;
+    while let Some(recycled) = unsafe { collect_for_retry_recycling(context, &mut gc, length) }? {
+        if let Some(buffer) = recycled {
+            return Ok(buffer);
+        }
+        if let Ok(buffer) = unsafe { heap_ref(pointer) }.heap.prepare_bytes(length) {
+            return Ok(buffer);
+        }
     }
-    unsafe { heap_ref(pointer) }
-        .heap
-        .prepare_bytes(length)
-        .map_err(|_| STATUS_HEAP_EXHAUSTED)
+    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 unsafe fn byte_call(
@@ -176,7 +179,8 @@ unsafe fn byte_call(
         }
     }
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -189,11 +193,10 @@ unsafe fn byte_call(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) use super::strings::string_literal;

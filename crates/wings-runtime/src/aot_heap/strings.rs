@@ -325,7 +325,8 @@ pub(super) unsafe fn string_call(
         }
     }
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -342,11 +343,10 @@ pub(super) unsafe fn string_call(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn string_literal(
@@ -386,7 +386,8 @@ pub(super) unsafe fn commit_string(
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -400,11 +401,10 @@ pub(super) unsafe fn commit_string(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) fn format_i64_decimal(value: i64, out: &mut [u8; 24]) -> &[u8] {
@@ -464,7 +464,8 @@ pub(super) unsafe fn bytes_literal(
         offset = end;
     }
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -477,11 +478,10 @@ pub(super) unsafe fn bytes_literal(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn equal_strings(

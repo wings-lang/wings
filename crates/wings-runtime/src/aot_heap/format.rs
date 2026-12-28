@@ -352,7 +352,8 @@ pub(super) unsafe fn format_string(
     }
 
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -366,11 +367,10 @@ pub(super) unsafe fn format_string(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 #[cfg(test)]

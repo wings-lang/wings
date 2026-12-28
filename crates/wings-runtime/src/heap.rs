@@ -373,11 +373,13 @@ const MARK_BITMAP_WORDS: usize = MAX_RECORDS.div_ceil(64);
 const INLINE_WORKLIST_CAP: usize = 64;
 
 pub(crate) struct Collection {
+    minor: bool,
     phase: CollectionPhase,
     cursor: usize,
     pending: usize,
     before: usize,
     retained: usize,
+    reclaimed: usize,
     mark_bits: [u64; MARK_BITMAP_WORDS],
     inline_worklist: [u16; INLINE_WORKLIST_CAP],
     emergency_worklist: Option<oom_reserve::EmergencyWorklistGuard>,

@@ -465,3 +465,293 @@ fn full_gc_defers_active_shrink_until_low_utilization_persists_and_idle_still_sh
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion() {
+    use wings_abi::{HEAP_FILL_BYTES, HEAP_RECORD_NEW};
+    // 1. Long-lived old state + dead young objects: record allocation triggers
+    //    only Minor GC and succeeds without running a Major GC.
+    {
+        let (runtime, mut heap) = fixture(8);
+        let layout = heap.named_layout(0).unwrap();
+        let old_live = heap.heap.allocate(layout, &[RecordValue::Int(1)]).unwrap();
+        let old_dead = heap.heap.allocate(layout, &[RecordValue::Int(2)]).unwrap();
+        // Promote both into old generation by collecting with both rooted.
+        let both = [old_live.encoded(), old_dead.encoded()];
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut ctx = context(&mut heap, &flag);
+        ctx.slow_path = Some(resume_one_step);
+        ctx.slice_remaining = 4096;
+        let frame = ShadowFrame {
+            previous: std::ptr::null(),
+            slots: both.as_ptr(),
+            count: both.len(),
+        };
+        ctx.roots = &frame;
+        let mut out = 0u64;
+        assert_eq!(
+            unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+            STATUS_OK
+        );
+        assert!(!heap.heap.has_young());
+
+        // Commit only `old_live` (so `old_dead` is unreachable old-gen) and fill
+        // remaining 6 slots with dead young records.
+        heap.commit_typed(
+            wings_abi::ValueType::RecordRef(0),
+            old_live.encoded() as i64,
+        )
+        .unwrap();
+        for i in 0..6i64 {
+            heap.heap
+                .allocate(layout, &[RecordValue::Int(100 + i)])
+                .unwrap();
+        }
+        assert_eq!(heap.stats().allocated, 8);
+        assert!(heap.heap.has_young());
+        let minor_before = heap.heap.minor_collections();
+        let total_before = heap.stats().collections;
+
+        let mut ctx = context(&mut heap, &flag);
+        ctx.slow_path = Some(resume_one_step);
+        ctx.slice_remaining = 4096;
+        let args = [0u64, 999u64];
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut ctx,
+                    HEAP_RECORD_NEW,
+                    args.as_ptr() as usize as u64,
+                    &mut out,
+                )
+            },
+            STATUS_OK
+        );
+        // Only Minor ran (not Major): old_dead is still occupied, young garbage gone.
+        assert_eq!(heap.heap.minor_collections(), minor_before + 1);
+        assert_eq!(heap.stats().collections, total_before + 1);
+        assert_eq!(heap.stats().allocated, 3); // old_live + old_dead + newly allocated
+        assert_eq!(heap.heap.get(old_dead, 0).unwrap(), RecordValue::Int(2));
+
+        // 2. Now promote everything (no young objects left) and fill all slots
+        //    with old objects where `old_dead` is unreachable: next full-heap
+        //    allocation skips Minor completely and runs Major directly.
+        let mut ctx = context(&mut heap, &flag);
+        ctx.slow_path = Some(resume_one_step);
+        ctx.slice_remaining = 4096;
+        let mut tmp_roots = vec![old_live.encoded()];
+        for i in 0..5i64 {
+            let r = heap
+                .heap
+                .allocate(layout, &[RecordValue::Int(200 + i)])
+                .unwrap();
+            tmp_roots.push(r.encoded());
+        }
+        let frame = ShadowFrame {
+            previous: std::ptr::null(),
+            slots: tmp_roots.as_ptr(),
+            count: tmp_roots.len(),
+        };
+        ctx.roots = &frame;
+        assert_eq!(
+            unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+            STATUS_OK
+        );
+        // Re-fill the 2 freed slots and promote them too so all 8 are old-gen.
+        let r1 = heap
+            .heap
+            .allocate(layout, &[RecordValue::Int(301)])
+            .unwrap();
+        let r2 = heap
+            .heap
+            .allocate(layout, &[RecordValue::Int(302)])
+            .unwrap();
+        tmp_roots.push(r1.encoded());
+        tmp_roots.push(r2.encoded());
+        let frame = ShadowFrame {
+            previous: std::ptr::null(),
+            slots: tmp_roots.as_ptr(),
+            count: tmp_roots.len(),
+        };
+        ctx.roots = &frame;
+        assert_eq!(
+            unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+            STATUS_OK
+        );
+        ctx.roots = std::ptr::null();
+        assert_eq!(heap.stats().allocated, 8);
+        assert!(!heap.heap.has_young());
+
+        let minor_before = heap.heap.minor_collections();
+        let total_before = heap.stats().collections;
+        let args = [0u64, 777u64];
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut ctx,
+                    HEAP_RECORD_NEW,
+                    args.as_ptr() as usize as u64,
+                    &mut out,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!(heap.heap.minor_collections(), minor_before);
+        assert_eq!(heap.stats().collections, total_before + 1);
+        assert_eq!(heap.stats().allocated, 2); // old_live + new
+
+        drop(heap);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    // 3. Minor reclaims a tiny young object (insufficient bytes for a 4 KiB
+    //    buffer) while a dead old-gen 4 KiB buffer exists: acquire_managed_buffer
+    //    must escalate to Major GC and succeed rather than falsely exhausting.
+    {
+        let limits = Resources {
+            bytes: 32 * 1024,
+            processes: 4,
+            messages: 32,
+            requests: 8,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let mut heap = AotHeap::new(&process, 16).unwrap();
+        let flag = std::sync::atomic::AtomicU32::new(0);
+        let mut out = 0u64;
+
+        // Allocate an 8 KiB buffer and promote it into old generation, then unroot it.
+        let big_len = 8 * 1024u64;
+        let mut ctx = context(&mut heap, &flag);
+        ctx.slow_path = Some(resume_one_step);
+        ctx.slice_remaining = 4096;
+        let fill_args = [big_len, b'a' as u64, 0];
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut ctx,
+                    HEAP_FILL_BYTES,
+                    fill_args.as_ptr() as usize as u64,
+                    &mut out,
+                )
+            },
+            STATUS_OK
+        );
+        let old_big = out;
+        let frame = ShadowFrame {
+            previous: std::ptr::null(),
+            slots: &old_big,
+            count: 1,
+        };
+        ctx.roots = &frame;
+        assert_eq!(
+            unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+            STATUS_OK
+        );
+        ctx.roots = std::ptr::null();
+        assert!(!heap.heap.has_young());
+
+        // Compute remaining headroom and allocate a dead young 64-byte buffer,
+        // then request a buffer that only fits if the 8 KiB old-gen buffer is reclaimed.
+        let tiny_args = [64u64, b'b' as u64, 0];
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut ctx,
+                    HEAP_FILL_BYTES,
+                    tiny_args.as_ptr() as usize as u64,
+                    &mut out,
+                )
+            },
+            STATUS_OK
+        );
+        assert!(heap.heap.has_young());
+        let avail = limits.bytes - runtime.used().bytes;
+        // Request more than `avail + 64` (so Minor reclaiming 64B is NOT enough),
+        // but less than `avail + 64 + 8192` (so Major reclaiming old_big succeeds).
+        let need = avail + 4096;
+        assert!(need < avail + big_len);
+
+        let minor_before = heap.heap.minor_collections();
+        let total_before = heap.stats().collections;
+        let need_args = [need, b'c' as u64, 0];
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut ctx,
+                    HEAP_FILL_BYTES,
+                    need_args.as_ptr() as usize as u64,
+                    &mut out,
+                )
+            },
+            STATUS_OK
+        );
+        assert_eq!(heap.heap.minor_collections(), minor_before + 1);
+        assert_eq!(heap.stats().collections, total_before + 2); // 1 minor + 1 major
+
+        // 4. Genuine exhaustion: keep the new big buffer rooted and request another
+        //    equally large buffer -> returns STATUS_HEAP_EXHAUSTED cleanly.
+        let live_big = out;
+        let frame = ShadowFrame {
+            previous: std::ptr::null(),
+            slots: &live_big,
+            count: 1,
+        };
+        ctx.roots = &frame;
+        assert_eq!(
+            unsafe {
+                heap_call(
+                    &mut ctx,
+                    HEAP_FILL_BYTES,
+                    need_args.as_ptr() as usize as u64,
+                    &mut out,
+                )
+            },
+            STATUS_HEAP_EXHAUSTED
+        );
+        drop(heap);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+}
+
+#[test]
+fn chunked_minor_gc_observes_cancellation_and_preserves_explicit_major_collect() {
+    use wings_abi::HEAP_RECORD_NEW;
+    let (runtime, mut heap) = fixture(64);
+    let layout = heap.named_layout(0).unwrap();
+    for i in 0..64i64 {
+        heap.heap.allocate(layout, &[RecordValue::Int(i)]).unwrap();
+    }
+    // Pre-set cancellation flag before allocation triggers chunked Minor GC.
+    let cancelled = std::sync::atomic::AtomicU32::new(wings_abi::CONTROL_CANCELLED);
+    let mut ctx = context(&mut heap, &cancelled);
+    let mut out = 0u64;
+    let args = [0u64, 1u64];
+    assert_eq!(
+        unsafe {
+            heap_call(
+                &mut ctx,
+                HEAP_RECORD_NEW,
+                args.as_ptr() as usize as u64,
+                &mut out,
+            )
+        },
+        wings_abi::STATUS_CANCELLED
+    );
+    // Explicit HEAP_COLLECT with clean flag still runs Major GC even with young slots.
+    let clean = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx = context(&mut heap, &clean);
+    ctx.slow_path = Some(resume_one_step);
+    ctx.slice_remaining = 4096;
+    let minor_before = heap.heap.minor_collections();
+    assert_eq!(
+        unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+        STATUS_OK
+    );
+    assert_eq!(heap.heap.minor_collections(), minor_before);
+    assert_eq!(heap.stats().allocated, 0);
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
