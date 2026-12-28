@@ -348,16 +348,18 @@ impl Shared {
                 callback,
             ),
             other => self.async_driver.submit(
-                &grant,
-                &account,
-                match &other {
-                    Some(requests::RequestCancel::Port(request)) => &request.token,
-                    Some(requests::RequestCancel::Async(token)) => token,
-                    _ => &cancellation,
+                crate::host::async_driver::AsyncJobRequest {
+                    grant: &grant,
+                    account: &account,
+                    cancellation: match &other {
+                        Some(requests::RequestCancel::Port(request)) => &request.token,
+                        Some(requests::RequestCancel::Async(token)) => token,
+                        _ => &cancellation,
+                    },
+                    timeout,
+                    capability,
+                    payload,
                 },
-                timeout,
-                capability,
-                payload,
                 callback,
             ),
         };

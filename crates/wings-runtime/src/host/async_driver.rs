@@ -48,6 +48,15 @@ pub trait AsyncHostCapability: Send + Sync {
 pub(crate) type AsyncCompletion = Box<dyn FnOnce(u64, u32, Option<HostcallResponse>) + Send>;
 pub(crate) type EventSink = Arc<dyn Fn(&[u8]) -> Result<(), crate::RuntimeError> + Send + Sync>;
 
+pub(crate) struct AsyncJobRequest<'a> {
+    pub grant: &'a CapabilityGrant,
+    pub account: &'a ResourceAccount,
+    pub cancellation: &'a CancellationToken,
+    pub timeout: Duration,
+    pub capability: &'a str,
+    pub payload: &'a [u8],
+}
+
 pub(crate) trait NetworkDriver: Send + Sync {
     fn bind(&self) -> Arc<dyn ConnectionSet>;
     fn bind_with_policy(&self, _policy: crate::OutboundTcpPolicy) -> Arc<dyn ConnectionSet> {
@@ -306,17 +315,19 @@ impl AsyncDriver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn submit(
         &self,
-        grant: &CapabilityGrant,
-        account: &ResourceAccount,
-        cancellation: &CancellationToken,
-        timeout: Duration,
-        capability: &str,
-        payload: &[u8],
+        request: AsyncJobRequest<'_>,
         on_complete: AsyncCompletion,
     ) -> Result<u64, HostcallError> {
+        let AsyncJobRequest {
+            grant,
+            account,
+            cancellation,
+            timeout,
+            capability,
+            payload,
+        } = request;
         if self.inner.closed.load(Ordering::Acquire)
             || cancellation.is_cancelled()
             || CancellationToken::actor_cancellation(account).is_cancelled()
@@ -642,14 +653,17 @@ mod tests {
         tx: &mpsc::Sender<(u64, u32, Vec<u8>)>,
     ) -> u64 {
         let grant = CapabilityGrant::new(["io.reverse", "io.panic"]);
+        let cancel = CancellationToken::default();
         driver
             .submit(
-                &grant,
-                account,
-                &CancellationToken::default(),
-                Duration::from_secs(2),
-                capability,
-                b"abc",
+                AsyncJobRequest {
+                    grant: &grant,
+                    account,
+                    cancellation: &cancel,
+                    timeout: Duration::from_secs(2),
+                    capability,
+                    payload: b"abc",
+                },
                 Box::new({
                     let tx = tx.clone();
                     move |id, status, response| {
@@ -780,12 +794,14 @@ mod tests {
         let caller_thread = std::thread::current().id();
         let req_id = driver
             .submit(
-                &grant,
-                &process,
-                &cancel,
-                Duration::from_secs(2),
-                "io.reverse",
-                b"wings-io",
+                AsyncJobRequest {
+                    grant: &grant,
+                    account: &process,
+                    cancellation: &cancel,
+                    timeout: Duration::from_secs(2),
+                    capability: "io.reverse",
+                    payload: b"wings-io",
+                },
                 Box::new(move |id, status, resp| {
                     let worker_thread = std::thread::current().id();
                     let body = resp.map(|r| r.as_slice().to_vec()).unwrap_or_default();
@@ -825,12 +841,14 @@ mod tests {
         let cancel = CancellationToken::default();
         let err = driver
             .submit(
-                &empty_grant,
-                &process,
-                &cancel,
-                Duration::from_secs(1),
-                "io.reverse",
-                b"x",
+                AsyncJobRequest {
+                    grant: &empty_grant,
+                    account: &process,
+                    cancellation: &cancel,
+                    timeout: Duration::from_secs(1),
+                    capability: "io.reverse",
+                    payload: b"x",
+                },
                 Box::new(|_, _, _| {}),
             )
             .unwrap_err();
@@ -840,12 +858,14 @@ mod tests {
         let grant = CapabilityGrant::new(["io.reverse"]);
         let err = driver
             .submit(
-                &grant,
-                &process,
-                &cancel,
-                Duration::from_secs(1),
-                "io.reverse",
-                b"x",
+                AsyncJobRequest {
+                    grant: &grant,
+                    account: &process,
+                    cancellation: &cancel,
+                    timeout: Duration::from_secs(1),
+                    capability: "io.reverse",
+                    payload: b"x",
+                },
                 Box::new(|_, _, _| {}),
             )
             .unwrap_err();

@@ -80,22 +80,17 @@ impl Adapter {
         let stopped = Arc::new(AtomicBool::new(false));
         let signal = stopped.clone();
         let account = account.clone();
+        let target = ServerTarget {
+            handle,
+            pid,
+            handler,
+            max_connections: connections,
+            frames,
+        };
         let thread = thread::Builder::new()
             .name("wings-tcp-example".into())
             .stack_size(THREAD_BYTES)
-            .spawn(move || {
-                serve(
-                    listener,
-                    handle,
-                    pid,
-                    handler,
-                    &account,
-                    connections,
-                    frames,
-                    &signal,
-                    report,
-                )
-            })
+            .spawn(move || serve(listener, target, &account, &signal, report))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             thread: Some(thread),
@@ -123,19 +118,22 @@ impl Drop for Adapter {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serve(
-    listener: TcpListener,
+struct ServerTarget {
     handle: SchedulerHandle,
     pid: SchedulerPid,
     handler: HandlerId,
-    account: &ResourceAccount,
     max_connections: usize,
     frames: usize,
+}
+
+fn serve(
+    listener: TcpListener,
+    target: ServerTarget,
+    account: &ResourceAccount,
     stopped: &AtomicBool,
     mut report: Report,
 ) -> Result<Report, String> {
-    for _ in 0..max_connections {
+    for _ in 0..target.max_connections {
         let _connection_charge = account.reserve(Resources {
             bytes: 256 * 1024,
             ..Resources::default()
@@ -166,8 +164,7 @@ fn serve(
             }
         };
         report.connections += 1;
-        if let Err(error) =
-            handle_connection(stream, &handle, pid, &handler, frames, stopped, &mut report)
+        if let Err(error) = handle_connection(stream, &target, stopped, &mut report)
             && error.kind() != std::io::ErrorKind::UnexpectedEof
         {
             report.io_errors += 1;
@@ -178,10 +175,7 @@ fn serve(
 
 fn handle_connection(
     mut stream: TcpStream,
-    handle: &SchedulerHandle,
-    pid: SchedulerPid,
-    handler: &HandlerId,
-    max_frames: usize,
+    target: &ServerTarget,
     stopped: &AtomicBool,
     report: &mut Report,
 ) -> std::io::Result<()> {
@@ -191,7 +185,7 @@ fn handle_connection(
     }
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
-    for _ in 0..max_frames {
+    for _ in 0..target.frames {
         if stopped.load(Ordering::SeqCst) {
             break;
         }
@@ -205,9 +199,9 @@ fn handle_connection(
             report.invalid += 1;
             break;
         }
-        let outcome = match handle.request(
-            pid,
-            handler,
+        let outcome = match target.handle.request(
+            target.pid,
+            &target.handler,
             &[value, i64::from(operation == 2)],
             4096,
             Duration::from_millis(50),
