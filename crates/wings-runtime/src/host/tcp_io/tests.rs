@@ -21,6 +21,7 @@ fn sessions_with_policy(policy: OutboundTcpPolicy) -> Arc<Sessions> {
         slots: Mutex::default(),
         network: net,
         policy,
+        sweeper: Mutex::default(),
     })
 }
 
