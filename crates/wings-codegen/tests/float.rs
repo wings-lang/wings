@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wings_abi::{HandlerKind, ValueType};
-use wings_artifact::Manifest;
+use wings_artifact::ArtifactManifest;
 use wings_codegen::build;
 use wings_ir::*;
 
@@ -162,8 +162,8 @@ fn builds_float_arithmetic_and_conversion_handlers() {
         ]),
     ));
     build(&program, &directory.artifact()).unwrap();
-    let manifest = Manifest::read(&directory.artifact()).unwrap();
-    assert_eq!(manifest.handlers.len(), 5);
+    let manifest = ArtifactManifest::read(&directory.artifact()).unwrap();
+    assert_eq!(manifest.actors[0].handlers.len(), 5);
 }
 
 #[test]

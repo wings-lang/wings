@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicU32;
 use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use wings_abi::{STATUS_OK, STATUS_STACK_EXHAUSTED, ScalarContext, ScalarOutput};
-use wings_artifact::Manifest;
 use wings_runtime::ScalarModule;
 
 fn stack_pointer() -> usize {
@@ -40,15 +39,15 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
     let directory = Path::new(&arguments[1]);
-    let manifest = Manifest::read(directory).unwrap();
-    let index = manifest
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+    // whose code honors the scalar ABI.
+    let module = unsafe { ScalarModule::load_trusted(directory) }.unwrap();
+    let index = module
+        .manifest()
         .handlers
         .iter()
         .position(|handler| handler.name == "work")
         .unwrap();
-    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
-    // whose manifest was read above and whose code honors the scalar ABI.
-    let module = unsafe { ScalarModule::load_trusted(directory) }.unwrap();
     let handler = module.raw_handler_entry(index).unwrap();
     for available in [8 * 1024, 128 * 1024] {
         let mut coroutine = Coroutine::with_stack(

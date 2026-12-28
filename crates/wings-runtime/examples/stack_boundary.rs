@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicU32;
 use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use wings_abi::{STATUS_OK, STATUS_STACK_EXHAUSTED, ScalarContext, ScalarOutput};
-use wings_artifact::Manifest;
 use wings_runtime::ScalarModule;
 
 fn stack_pointer() -> usize {
@@ -45,15 +44,15 @@ unsafe extern "C" fn unexpected_slow_path(context: *mut ScalarContext) -> u32 {
 }
 
 fn verify(directory: &Path, name: &str, argument: i64, expected: i64) {
-    let manifest = Manifest::read(directory).expect("matching ABI");
-    let index = manifest
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+    // whose entries honor the scalar ABI.
+    let module = unsafe { ScalarModule::load_trusted(directory) }.expect("trusted module");
+    let index = module
+        .manifest()
         .handlers
         .iter()
         .position(|handler| handler.name == name)
         .expect("handler");
-    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
-    // whose manifest was read above and whose entries honor the scalar ABI.
-    let module = unsafe { ScalarModule::load_trusted(directory) }.expect("trusted module");
     let initializer = module.raw_initializer();
     let handler = module.raw_handler_entry(index).expect("handler");
     for (entry, reply) in [(initializer, 0), (handler, expected)] {

@@ -33,7 +33,7 @@ fn builds_loop_countdown_handler_without_direct_entry() {
     let manifest = build_and_read(&program, &directory);
     assert_eq!(manifest.handlers.len(), 1);
     // Loops are not eligible for the direct scalar DAG entry.
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn builds_multi_value_branch_merge_with_phi_results() {
     program.validate().unwrap();
     build_and_read(&program, &directory);
     // Multi-value merges are still a pure scalar DAG: direct entry emitted.
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn builds_nested_if_inside_if() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn builds_string_literal_and_length_handler_without_direct_entry() {
     program.validate().unwrap();
     build_and_read(&program, &directory);
     // Heap-touching handlers never receive a direct scalar entry.
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn builds_bytes_literal_and_byte_manipulation_handler() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use wings_abi::{SCALAR_ABI_VERSION, ValueType, host_target};
-use wings_artifact::{FORMAT_VERSION, Handler, Manifest};
+use wings_artifact::{ArtifactManifest, FORMAT_VERSION, Handler, Manifest};
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -31,12 +31,24 @@ impl Directory {
     }
 
     fn read_json(&self, value: &Value) -> Result<Manifest, String> {
+        let entry = value
+            .get("process")
+            .and_then(Value::as_str)
+            .unwrap_or("Counter");
+        let wrapped = json!({
+            "format": FORMAT_VERSION,
+            "abi": SCALAR_ABI_VERSION,
+            "target": host_target().unwrap(),
+            "entry": entry,
+            "exports": [[entry, entry]],
+            "actors": [value],
+        });
         fs::write(
             self.path().join("manifest.json"),
-            serde_json::to_vec(value).unwrap(),
+            serde_json::to_vec(&wrapped).unwrap(),
         )
         .unwrap();
-        Manifest::read(self.path())
+        ArtifactManifest::read(self.path()).map(|mut artifact| artifact.actors.remove(0))
     }
 }
 

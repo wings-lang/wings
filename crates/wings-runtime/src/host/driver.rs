@@ -218,17 +218,10 @@ fn serve(
         cli_args::Application::Embedded(data) => unsafe {
             ScalarModule::load_embedded_accounted(data.manifest, data.object, &app_runtime)?
         },
-        cli_args::Application::Directory(directory) => {
-            let path = Path::new(directory);
-            if path.join("bundle.json").exists() {
-                // SAFETY: CLI `--trusted` contract guarantees `path` holds a trusted Wings bundle.
-                unsafe { ScalarModule::load_bundle_accounted(path, &app_runtime) }?
-            } else {
-                // SAFETY: CLI `--trusted` contract guarantees `path` holds a trusted Wings artifact.
-                let single = unsafe { ScalarModule::load_accounted(path, &app_runtime) }?;
-                (vec![single], 0)
-            }
-        }
+        // SAFETY: CLI `--trusted` contract guarantees `directory` holds a trusted Wings artifact.
+        cli_args::Application::Directory(directory) => unsafe {
+            ScalarModule::load_bundle_accounted(Path::new(directory), &app_runtime)?
+        },
     };
     let effective_trace_capacity = if trace_capacity > 0 {
         trace_capacity

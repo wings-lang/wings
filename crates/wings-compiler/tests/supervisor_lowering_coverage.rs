@@ -68,7 +68,7 @@ fn lowers_supervisor_with_multiple_init_params_and_top_level_functions() {
     let dir = TempDir::new();
     let out = dir.artifact();
     build_app(&analysis, &out).expect("build_app supervisor bundle");
-    let bundle_json = fs::read_to_string(out.join("bundle.json")).expect("read bundle.json");
+    let bundle_json = fs::read_to_string(out.join("manifest.json")).expect("read manifest.json");
     assert!(bundle_json.contains("\"process\": \"Sup\""));
     assert!(bundle_json.contains("\"supervisor\":"));
 }

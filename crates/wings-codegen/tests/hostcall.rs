@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wings_abi::{HandlerKind, ValueType};
-use wings_artifact::{Manifest, direct_handler_symbol, library_name};
+use wings_artifact::{ArtifactManifest, Manifest, direct_handler_symbol, library_name};
 use wings_codegen::build;
 use wings_ir::*;
 
@@ -114,7 +114,12 @@ fn library_contains(directory: &Directory, symbol: &str) -> bool {
 
 fn build_and_read(program: &Program, directory: &Directory) -> Manifest {
     build(program, &directory.artifact()).unwrap();
-    Manifest::read(&directory.artifact()).unwrap()
+    ArtifactManifest::read(&directory.artifact())
+        .unwrap()
+        .actors
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 #[test]
@@ -149,7 +154,7 @@ fn builds_hostcall_effect_handler() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -209,5 +214,5 @@ fn builds_async_hostcall_effect_handler() {
     });
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }

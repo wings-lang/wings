@@ -9,12 +9,12 @@ fn build_app_writes_single_dylib_bundle_with_embedded_actor_manifests() {
     let mut helper = program();
     helper.name = "Helper".into();
     build_app(&[main_program, helper], &bundle, None).unwrap();
-    let manifest = BundleManifest::read(&bundle).unwrap();
+    let manifest = ArtifactManifest::read(&bundle).unwrap();
     assert_eq!(manifest.entry, "Main");
     let actor_names: Vec<&str> = manifest.actors.iter().map(|a| a.process.as_str()).collect();
     assert_eq!(actor_names, vec!["Main", "Helper"]);
     assert!(bundle.join(library_name()).is_file());
-    assert!(bundle.join("bundle.json").is_file());
+    assert!(bundle.join("manifest.json").is_file());
     assert!(!bundle.join("actors").exists());
 }
 
@@ -27,7 +27,7 @@ fn build_app_uses_last_actor_as_entry_without_main() {
     let mut omega = program();
     omega.name = "Omega".into();
     build_app(&[alpha, omega], &bundle, None).unwrap();
-    let manifest = BundleManifest::read(&bundle).unwrap();
+    let manifest = ArtifactManifest::read(&bundle).unwrap();
     assert_eq!(manifest.entry, "Omega");
 }
 
@@ -106,7 +106,7 @@ fn build_app_at_maximum_actor_count() {
         })
         .collect();
     build_app(&actors, &bundle, None).unwrap();
-    let manifest = BundleManifest::read(&bundle).unwrap();
+    let manifest = ArtifactManifest::read(&bundle).unwrap();
     assert_eq!(manifest.actors.len(), 32);
 }
 
@@ -115,8 +115,8 @@ fn build_app_refuses_existing_bundle_directory() {
     let directory = Directory::new();
     let bundle = directory.0.join("occupied");
     fs::create_dir(&bundle).unwrap();
-    fs::write(bundle.join("bundle.json"), b"original").unwrap();
+    fs::write(bundle.join("manifest.json"), b"original").unwrap();
     let error = build_app(&[program()], &bundle, None).unwrap_err();
     assert!(error.contains("create new bundle directory"), "{error}");
-    assert_eq!(fs::read(bundle.join("bundle.json")).unwrap(), b"original");
+    assert_eq!(fs::read(bundle.join("manifest.json")).unwrap(), b"original");
 }

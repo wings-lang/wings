@@ -48,7 +48,7 @@ def verify_manifest_files(parent, counter):
             if name == "regular":
                 path.write_bytes(source)
             elif name in ("exact", "oversized"):
-                path.write_bytes(source + b" " * (65536 + (name == "oversized") - len(source)))
+                path.write_bytes(source + b" " * (524288 + (name == "oversized") - len(source)))
             elif name == "empty":
                 path.write_bytes(b"")
             elif name == "directory":
@@ -74,7 +74,7 @@ def verify_manifest_files(parent, counter):
                     target.mkdir()
                 path.symlink_to("target")
             expected = ("ok" if name in ("regular", "exact", "symlink-regular") else
-                        "exceeds 64 KiB" if name == "oversized" else
+                        "exceeds 512 KiB" if name == "oversized" else
                         "EOF" if name == "empty" else
                         "No such file" if name == "symlink-missing" else "must be a regular file")
             cases.append((directory, expected))

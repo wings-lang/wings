@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use wings_abi::ValueType;
 
-use super::{BundleManifest, Manifest};
+use super::{ArtifactManifest, Manifest};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +13,7 @@ pub struct HttpTable {
     pub actions: Vec<usize>,
 }
 
-impl BundleManifest {
+impl ArtifactManifest {
     pub fn compile_rpc(&self, names: &[String]) -> Result<Vec<usize>, String> {
         let entry = self
             .actors
@@ -101,15 +101,25 @@ impl BundleManifest {
 }
 
 impl HttpTable {
-    pub(super) fn validate(&self, bundle: &BundleManifest, entry: &Manifest) -> Result<(), String> {
+    pub(super) fn validate(
+        &self,
+        artifact: &ArtifactManifest,
+        entry: &Manifest,
+    ) -> Result<(), String> {
         let lookup = entry
             .handlers
             .get(self.lookup)
             .ok_or("invalid route lookup")?;
-        let target = bundle
+        let target = artifact
             .actors
             .get(self.target)
             .ok_or("invalid route target")?;
+        let lookup_allowed = match &artifact.pid_targets {
+            None => true,
+            Some(targets) => targets
+                .iter()
+                .any(|(method, actor)| method == &lookup.name && actor == &target.process),
+        };
         if lookup.is_system()
             || !lookup.public
             || lookup.reply != Some(ValueType::Pid)
@@ -118,11 +128,8 @@ impl HttpTable {
                 .source_parameters
                 .as_ref()
                 .is_some_and(|types| types != &[ValueType::Int])
-            || !bundle
-                .pid_targets
-                .iter()
-                .any(|(method, actor)| method == &lookup.name && actor == &target.process)
-            || !bundle
+            || !lookup_allowed
+            || !artifact
                 .exports
                 .iter()
                 .any(|(_, actor)| actor == &target.process)

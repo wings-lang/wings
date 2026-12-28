@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wings_abi::ValueType;
-use wings_artifact::{Manifest, library_name};
+use wings_artifact::{ArtifactManifest, library_name};
 use wings_codegen::{MAX_SCALAR_FRAME_BYTES, build, build_with_frame_limit};
 use wings_ir::{Function, Handler, Instruction, Operation, Operator, Program, SourceLocation};
 
@@ -67,7 +67,11 @@ fn string_equality_arguments_allocate_heap_callback_scratch_without_local_constr
     };
     build(&program, &directory.artifact()).unwrap();
     assert_eq!(
-        Manifest::read(&directory.artifact()).unwrap().handlers[0].reply,
+        ArtifactManifest::read(&directory.artifact())
+            .unwrap()
+            .actors[0]
+            .handlers[0]
+            .reply,
         Some(ValueType::Bool)
     );
 }
@@ -120,7 +124,11 @@ fn program() -> Program {
 fn builds_a_host_library_and_matching_manifest_without_leaving_object_files() {
     let directory = Directory::new();
     build(&program(), &directory.artifact()).unwrap();
-    let manifest = Manifest::read(&directory.artifact()).unwrap();
+    let artifact = ArtifactManifest::read(&directory.artifact()).unwrap();
+    assert_eq!(artifact.entry, "Counter");
+    assert_eq!(artifact.pid_targets, None);
+    assert_eq!(artifact.actors.len(), 1);
+    let manifest = &artifact.actors[0];
     assert_eq!(manifest.process, "Counter");
     assert_eq!(manifest.state, ValueType::Int);
     assert_eq!(manifest.handlers.len(), 1);
@@ -222,8 +230,9 @@ fn compiles_every_arithmetic_operation_including_runtime_fault_cases() {
     // Build only: arithmetic faults are not executed in the test host.
     build(&program, &directory.artifact()).unwrap();
     assert_eq!(
-        Manifest::read(&directory.artifact())
+        ArtifactManifest::read(&directory.artifact())
             .unwrap()
+            .actors[0]
             .handlers
             .len(),
         6
@@ -248,7 +257,13 @@ fn builds_boolean_and_unit_state_programs() {
             reply: 0,
         };
         build(&program, &directory.artifact()).unwrap();
-        assert_eq!(Manifest::read(&directory.artifact()).unwrap().state, ty);
+        assert_eq!(
+            ArtifactManifest::read(&directory.artifact())
+                .unwrap()
+                .actors[0]
+                .state,
+            ty
+        );
     }
 }
 
@@ -259,8 +274,9 @@ fn builds_initializer_only_programs() {
     program.handlers.clear();
     build(&program, &directory.artifact()).unwrap();
     assert!(
-        Manifest::read(&directory.artifact())
+        ArtifactManifest::read(&directory.artifact())
             .unwrap()
+            .actors[0]
             .handlers
             .is_empty()
     );
@@ -284,7 +300,7 @@ fn rejects_actual_initializer_frame_before_creating_output() {
     let directory = Directory::new();
     let error = build_with_frame_limit(&program(), &directory.artifact(), 1).unwrap_err();
     assert!(
-        error.contains("scalar stack frame for wings_scalar_init"),
+        error.contains("scalar stack frame for wings_actor_0_init"),
         "{error}"
     );
     assert!(error.contains("limit is 1"), "{error}");
@@ -325,7 +341,7 @@ fn rejects_handler_register_pressure_before_creating_output() {
     };
     let error = build_with_frame_limit(&program, &directory.artifact(), 512).unwrap_err();
     assert!(
-        error.contains("scalar stack frame for wings_scalar_handler_0"),
+        error.contains("scalar stack frame for wings_actor_0_handler_0"),
         "{error}"
     );
     assert!(error.contains("limit is 512"), "{error}");
@@ -383,12 +399,13 @@ fn rejects_oversized_manifest_before_codegen_and_directory_creation() {
     let directory = Directory::new();
     let mut program = program();
     let template = program.handlers[0].clone();
+    let pad = "a".repeat(64);
     program.handlers = (0..128)
         .map(|index| {
             let mut handler = template.clone();
             handler.name = format!("Handler{index}");
             handler.parameters = (0..64)
-                .map(|parameter| (format!("p{parameter}"), ValueType::Int))
+                .map(|parameter| (format!("p{parameter}_{pad}"), ValueType::Int))
                 .collect();
             handler
         })
@@ -397,7 +414,7 @@ fn rejects_oversized_manifest_before_codegen_and_directory_creation() {
     assert!(
         build(&program, &directory.artifact())
             .unwrap_err()
-            .contains("exceeds 64 KiB")
+            .contains("exceeds 512 KiB")
     );
     assert!(!directory.artifact().exists());
 }
@@ -458,7 +475,7 @@ fn supports_paths_with_spaces_and_non_ascii_characters() {
     let directory = Directory::new();
     let artifact = directory.0.join("native artifact 产物");
     build(&program(), &artifact).unwrap();
-    Manifest::read(&artifact).unwrap();
+    ArtifactManifest::read(&artifact).unwrap();
     assert!(artifact.join(library_name()).is_file());
 }
 
@@ -488,7 +505,7 @@ fn direct_scalar_dag_emits_direct_handler_for_branchy_scalar_handler() {
     program.validate().unwrap();
     build(&program, &directory.artifact()).unwrap();
     let lib_bytes = fs::read(directory.artifact().join(library_name())).unwrap();
-    let symbol = wings_artifact::direct_handler_symbol(0);
+    let symbol = wings_artifact::direct_handler_symbol(0, 0);
     let needle = symbol.as_bytes();
     assert!(
         lib_bytes.windows(needle.len()).any(|w| w == needle),

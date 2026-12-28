@@ -14,9 +14,8 @@ use std::path::Path;
 use std::sync::Arc;
 use wings_abi::{DirectScalarEntry, ScalarEntry};
 use wings_artifact::{
-    BundleManifest, DIRECT_META_SYMBOL, Handler, INITIALIZER_SYMBOL, MAX_LIBRARY_BYTES, Manifest,
-    bundle_direct_handler_symbol, bundle_direct_meta_symbol, bundle_handler_symbol,
-    bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
+    ArtifactManifest, Handler, MAX_LIBRARY_BYTES, Manifest, direct_handler_symbol,
+    direct_meta_symbol, handler_symbol, initializer_symbol, library_name,
 };
 
 use crate::{ResourceAccount, ResourceLevel, ScalarProcess, check_status};
@@ -69,7 +68,7 @@ impl ScalarModule {
     /// and the library must permit final unloading on any owner thread.
     pub unsafe fn load_trusted(directory: &Path) -> Result<Self, String> {
         // SAFETY: Caller upholds `load_trusted`'s native-code and ABI contract.
-        unsafe { Self::load(directory, None) }
+        unsafe { Self::load_single(directory, None) }
     }
 
     /// # Safety
@@ -80,41 +79,56 @@ impl ScalarModule {
         runtime: &ResourceAccount,
     ) -> Result<Self, String> {
         // SAFETY: Caller upholds `load_accounted`'s native-code and artifact-immutability contract.
-        unsafe { Self::load(directory, Some(runtime)) }
+        unsafe { Self::load_single(directory, Some(runtime)) }
     }
 
     /// # Safety
-    /// Every actor artifact in `directory/actors/<name>` must satisfy the same
-    /// trusted native code and lifetime requirements as `load_trusted`.
+    /// Every actor in the artifact must satisfy the same trusted native code
+    /// and lifetime requirements as `load_trusted`.
     pub unsafe fn load_bundle_trusted(directory: &Path) -> Result<(Vec<Self>, usize), String> {
-        // SAFETY: Caller upholds `load_bundle_trusted`'s contract for every bundled actor.
-        unsafe { Self::load_bundle(directory, None) }
+        // SAFETY: Caller upholds `load_bundle_trusted`'s contract for every actor in the artifact.
+        unsafe { Self::load_artifact(directory, None) }
     }
 
     /// # Safety
-    /// Every actor artifact in `directory/actors/<name>` must satisfy the same
-    /// trusted native code and lifetime requirements as `load_accounted`.
+    /// Every actor in the artifact must satisfy the same trusted native code
+    /// and lifetime requirements as `load_accounted`.
     pub unsafe fn load_bundle_accounted(
         directory: &Path,
         runtime: &ResourceAccount,
     ) -> Result<(Vec<Self>, usize), String> {
-        // SAFETY: Caller upholds `load_bundle_accounted`'s contract for every bundled actor.
-        unsafe { Self::load_bundle(directory, Some(runtime)) }
+        // SAFETY: Caller upholds `load_bundle_accounted`'s contract for every actor in the artifact.
+        unsafe { Self::load_artifact(directory, Some(runtime)) }
     }
 
-    unsafe fn load_bundle(
+    unsafe fn load_single(
+        directory: &Path,
+        runtime: Option<&ResourceAccount>,
+    ) -> Result<Self, String> {
+        // SAFETY: Caller upholds the trusted native-code and ABI contract for `directory`.
+        let (mut modules, _) = unsafe { Self::load_artifact(directory, runtime) }?;
+        if modules.len() != 1 {
+            return Err(format!(
+                "expected single-actor artifact, found {} actors",
+                modules.len()
+            ));
+        }
+        Ok(modules.swap_remove(0))
+    }
+
+    unsafe fn load_artifact(
         directory: &Path,
         runtime: Option<&ResourceAccount>,
     ) -> Result<(Vec<Self>, usize), String> {
         let (resolved, library, lease) = Self::open_library(directory, runtime)?;
-        let bundle = BundleManifest::read(&resolved)?;
-        // SAFETY: Caller upholds the trusted native-code contract for `library` and `bundle`.
-        unsafe { Self::resolve_bundle(bundle, library, lease) }
+        let artifact = ArtifactManifest::read(&resolved)?;
+        // SAFETY: Caller upholds the trusted native-code contract for `library` and `artifact`.
+        unsafe { Self::resolve_artifact(artifact, library, lease) }
     }
 
     /// # Safety
     /// The embedded object must be trusted native code matching the supplied
-    /// bundle and must satisfy the execution contract of `load_trusted`.
+    /// artifact manifest and must satisfy the execution contract of `load_trusted`.
     pub unsafe fn load_embedded_accounted(
         manifest: &[u8],
         object: &[u8],
@@ -122,31 +136,34 @@ impl ScalarModule {
     ) -> Result<(Vec<Self>, usize), String> {
         let mut lease = ModuleLease::new(runtime)?;
         lease.reserve_library(object.len() as u64)?;
-        let bundle = BundleManifest::decode(manifest)?;
+        let artifact = ArtifactManifest::decode(manifest)?;
         let library = Arc::new(LoadedCodeImage::load_bytes(object, Some(runtime))?);
         // SAFETY: Caller guarantees `object` is trusted native code matching `manifest`.
-        unsafe { Self::resolve_bundle(bundle, library, Some(Arc::new(lease))) }
+        unsafe { Self::resolve_artifact(artifact, library, Some(Arc::new(lease))) }
     }
 
-    unsafe fn resolve_bundle(
-        bundle: BundleManifest,
+    unsafe fn resolve_artifact(
+        artifact: ArtifactManifest,
         library: Arc<LoadedCodeImage>,
         lease: Option<Arc<ModuleLease>>,
     ) -> Result<(Vec<Self>, usize), String> {
-        let entry_idx = bundle
+        let entry_idx = artifact
             .actors
             .iter()
-            .position(|actor| actor.process == bundle.entry)
-            .ok_or("bundle entry actor missing")?;
+            .position(|actor| actor.process == artifact.entry)
+            .ok_or("artifact entry actor missing")?;
         let mut modules = Vec::new();
         modules
-            .try_reserve_exact(bundle.actors.len())
+            .try_reserve_exact(artifact.actors.len())
             .map_err(|error| error.to_string())?;
-        let mut http = bundle.http_route;
-        let mut rpc = bundle.rpc.map(Vec::into_boxed_slice);
-        for (actor_idx, manifest) in bundle.actors.into_iter().enumerate() {
-            let mut routes =
-                ActorRoutes::bundle(&manifest.process, &bundle.exports, &bundle.pid_targets);
+        let mut http = artifact.http_route;
+        let mut rpc = artifact.rpc.map(Vec::into_boxed_slice);
+        for (actor_idx, manifest) in artifact.actors.into_iter().enumerate() {
+            let mut routes = ActorRoutes::from_manifest(
+                &manifest.process,
+                &artifact.exports,
+                artifact.pid_targets.as_deref(),
+            );
             if actor_idx == entry_idx {
                 routes.http = http.take();
                 routes.rpc = rpc.take();
@@ -158,20 +175,12 @@ impl ScalarModule {
                     routes,
                     Arc::clone(&library),
                     lease.clone(),
-                    Some(actor_idx),
+                    actor_idx,
                 )
             }?;
             modules.push(module);
         }
         Ok((modules, entry_idx))
-    }
-
-    unsafe fn load(directory: &Path, runtime: Option<&ResourceAccount>) -> Result<Self, String> {
-        let (resolved, library, lease) = Self::open_library(directory, runtime)?;
-        let manifest = Manifest::read(&resolved)?;
-        let routes = ActorRoutes::single(&manifest.process);
-        // SAFETY: Caller guarantees `library` contains trusted entries matching `manifest`.
-        unsafe { Self::resolve_symbols(manifest, routes, library, lease, None) }
     }
 
     fn open_library(
@@ -209,15 +218,10 @@ impl ScalarModule {
         routes: ActorRoutes,
         image: Arc<LoadedCodeImage>,
         lease: Option<Arc<ModuleLease>>,
-        actor_index: Option<usize>,
+        actor_index: usize,
     ) -> Result<Self, String> {
-        let (init_sym, meta_sym) = match actor_index {
-            Some(a) => (bundle_initializer_symbol(a), bundle_direct_meta_symbol(a)),
-            None => (
-                INITIALIZER_SYMBOL.to_string(),
-                DIRECT_META_SYMBOL.to_string(),
-            ),
-        };
+        let init_sym = initializer_symbol(actor_index);
+        let meta_sym = direct_meta_symbol(actor_index);
         let init_ptr = required_entry_symbol(&image, &init_sym, "initializer")?;
         // SAFETY: `init_ptr` is a validated RX symbol in `image` with the `ScalarEntry` ABI signature.
         let initializer: ScalarEntry = unsafe { std::mem::transmute(init_ptr) };
@@ -230,13 +234,8 @@ impl ScalarModule {
             .try_reserve_exact(manifest.handlers.len())
             .map_err(|error| error.to_string())?;
         for index in 0..manifest.handlers.len() {
-            let (h_sym, d_sym) = match actor_index {
-                Some(a) => (
-                    bundle_handler_symbol(a, index),
-                    bundle_direct_handler_symbol(a, index),
-                ),
-                None => (handler_symbol(index), direct_handler_symbol(index)),
-            };
+            let h_sym = handler_symbol(actor_index, index);
+            let d_sym = direct_handler_symbol(actor_index, index);
             let h_ptr = required_entry_symbol(&image, &h_sym, "handler")?;
             // SAFETY: `h_ptr` is a validated RX symbol in `image` with the `ScalarEntry` ABI signature.
             entries.push(unsafe { std::mem::transmute::<*const u8, ScalarEntry>(h_ptr) });

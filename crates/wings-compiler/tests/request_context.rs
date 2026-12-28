@@ -103,7 +103,7 @@ fn compiles_on_down_req_state_and_reply_context() {
     );
     let output = directory.artifact();
     build_app(&analysis, &output).unwrap();
-    let bundle_json = fs::read_to_string(output.join("bundle.json")).unwrap();
+    let bundle_json = fs::read_to_string(output.join("manifest.json")).unwrap();
     assert!(
         bundle_json.contains("\"kind\": \"Reply\"") || bundle_json.contains("\"kind\":\"Reply\"")
     );

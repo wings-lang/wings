@@ -10,7 +10,7 @@ pub(super) struct PreparedProcedure {
 }
 
 pub(super) struct PreparedActor {
-    pub index: Option<usize>,
+    pub index: usize,
     pub manifest: Manifest,
     pub source_files: Vec<String>,
     pub procedures: Vec<PreparedProcedure>,
@@ -70,7 +70,7 @@ impl PreparedBody {
 }
 
 impl PreparedActor {
-    pub fn new(program: &Program, index: Option<usize>) -> Result<Self, String> {
+    pub fn new(program: &Program, index: usize) -> Result<Self, String> {
         program.validate()?;
         let mut manifest = Manifest {
             capabilities: program.capabilities.clone(),

@@ -39,7 +39,7 @@ fn builds_remainder_and_all_comparison_operators() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn builds_division_by_zero_constants_without_folding_them_away() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]

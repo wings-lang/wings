@@ -37,8 +37,8 @@ fn direct_entry_absent_for_heap_handler_but_present_for_scalar_handler() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
-    assert!(!library_contains(&directory, &direct_handler_symbol(1)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 1)));
 }
 
 #[test]
@@ -136,8 +136,8 @@ fn direct_entry_present_for_dynamic_numeric_stdlib_handlers() {
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
     assert!(!manifest.uses_heap);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
-    assert!(library_contains(&directory, &direct_handler_symbol(1)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 1)));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn direct_entry_absent_for_record_replying_handler() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn builds_long_straight_line_scalar_chain_crossing_superblock_boundaries() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -346,5 +346,5 @@ fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }

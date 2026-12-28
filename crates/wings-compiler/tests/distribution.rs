@@ -216,7 +216,10 @@ fn pins_and_capability_contracts_are_checked_before_build() {
     let artifact: Value =
         serde_json::from_slice(&fs::read(root.join("target/actor/manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(artifact["capabilities"], json!([["clock.now_ms", false]]));
+    assert_eq!(
+        artifact["actors"][0]["capabilities"],
+        json!([["clock.now_ms", false]])
+    );
     for bad in [
         "https://github.com/org/repo/archive/main.tar.gz",
         "http://other.org",

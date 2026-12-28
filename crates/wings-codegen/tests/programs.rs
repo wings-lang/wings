@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, path::PathBuf};
 
 use wings_abi::{HandlerKind, RecordSchema, ValueType};
-use wings_artifact::{BundleManifest, Manifest, direct_handler_symbol, library_name};
+use wings_artifact::{ArtifactManifest, Manifest, direct_handler_symbol, library_name};
 use wings_codegen::{build, build_app};
 use wings_ir::*;
 
@@ -112,7 +112,12 @@ fn library_contains(directory: &Directory, symbol: &str) -> bool {
 
 fn build_and_read(program: &Program, directory: &Directory) -> Manifest {
     build(program, &directory.artifact()).unwrap();
-    Manifest::read(&directory.artifact()).unwrap()
+    ArtifactManifest::read(&directory.artifact())
+        .unwrap()
+        .actors
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 fn pair_record() -> RecordSchema {

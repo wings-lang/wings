@@ -17,9 +17,8 @@ use wings_abi::{
     STATUS_OVERFLOW, STATUS_STACK_EXHAUSTED, ScalarContext, ShadowFrame, host_target,
 };
 use wings_artifact::{
-    BUNDLE_FORMAT_VERSION, BundleManifest, DIRECT_META_SYMBOL, FORMAT_VERSION, INITIALIZER_SYMBOL,
-    Manifest, bundle_direct_handler_symbol, bundle_direct_meta_symbol, bundle_handler_symbol,
-    bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
+    ArtifactManifest, FORMAT_VERSION, MANIFEST_FILE, Manifest, direct_handler_symbol,
+    direct_meta_symbol, handler_symbol, initializer_symbol, library_name,
 };
 use wings_ir::{Comparison, Function, Operation, Operator, Program};
 
@@ -100,7 +99,7 @@ fn compile_app(
     let actors = programs
         .iter()
         .enumerate()
-        .map(|(index, program)| PreparedActor::new(program, Some(index)))
+        .map(|(index, program)| PreparedActor::new(program, index))
         .collect::<Result<Vec<_>, _>>()?;
     let bytes = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
     let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
@@ -114,15 +113,15 @@ fn compile_app(
         .filter(|(owner, _, _)| *owner == entry)
         .map(|(_, handler, target)| (handler.to_owned(), target.to_owned()))
         .collect();
-    let mut bundle = BundleManifest {
+    let mut bundle = ArtifactManifest {
         http_route: None,
         rpc: None,
-        format: BUNDLE_FORMAT_VERSION,
+        format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
         entry,
         exports,
-        pid_targets,
+        pid_targets: Some(pid_targets),
         actors: manifests,
     };
     if let Some(rpc) = options.rpc {
@@ -143,7 +142,7 @@ pub fn build_app(
     fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
-        fs::write(directory.join("bundle.json"), bundle_bytes)
+        fs::write(directory.join(MANIFEST_FILE), bundle_bytes)
             .map_err(|error| error.to_string())?;
         native::build_port(programs, directory)?;
         Ok(())
@@ -162,17 +161,17 @@ pub fn build_with_frame_limit(
     if max_frame_bytes == 0 || max_frame_bytes > MAX_SCALAR_FRAME_BYTES {
         return Err("scalar frame limit must be within 1..=65536 bytes".into());
     }
-    let actor = PreparedActor::new(program, None)?;
+    let actor = PreparedActor::new(program, 0)?;
     let bytes = compile_with_frame_feedback(
         std::slice::from_ref(&actor),
         max_frame_bytes,
         ENTRY_STACK_MARGIN,
     )?;
-    let manifest_bytes = actor.manifest.encode()?;
+    let manifest_bytes = ArtifactManifest::single(actor.manifest).encode()?;
     fs::create_dir(directory).map_err(|error| format!("create new artifact directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
-        fs::write(directory.join("manifest.json"), manifest_bytes)
+        fs::write(directory.join(MANIFEST_FILE), manifest_bytes)
             .map_err(|error| error.to_string())?;
         native::build_port(std::slice::from_ref(program), directory)?;
         Ok(())
@@ -238,18 +237,9 @@ fn compile_actor_into_module(
     literal_pool: &mut LiteralPool,
 ) -> Result<(), String> {
     let actor_index = actor.index;
-    let proc_symbol = |idx: usize| match actor_index {
-        Some(a) => format!("wings_actor_{a}_fn_{idx}"),
-        None => format!("wings_managed_function_{idx}"),
-    };
-    let init_symbol = match actor_index {
-        Some(a) => bundle_initializer_symbol(a),
-        None => INITIALIZER_SYMBOL.to_string(),
-    };
-    let meta_symbol = match actor_index {
-        Some(a) => bundle_direct_meta_symbol(a),
-        None => DIRECT_META_SYMBOL.to_string(),
-    };
+    let proc_symbol = |idx: usize| format!("wings_actor_{actor_index}_fn_{idx}");
+    let init_symbol = initializer_symbol(actor_index);
+    let meta_symbol = direct_meta_symbol(actor_index);
     let mut procedures = Vec::with_capacity(actor.procedures.len());
     for (index, procedure) in actor.procedures.iter().enumerate() {
         let mut proc_sig = module.make_signature();
@@ -309,10 +299,7 @@ fn compile_actor_into_module(
     )?;
     let mut direct_meta_bytes = Vec::with_capacity(actor.handlers.len() * 16);
     for (index, handler) in actor.handlers.iter().enumerate() {
-        let h_sym = match actor_index {
-            Some(a) => bundle_handler_symbol(a, index),
-            None => handler_symbol(index),
-        };
+        let h_sym = handler_symbol(actor_index, index);
         let (_, entry_frame) = compile_function(
             module,
             &h_sym,
@@ -329,10 +316,7 @@ fn compile_actor_into_module(
                 fault_frame: index as u32,
             },
         )?;
-        let d_sym = match actor_index {
-            Some(a) => bundle_direct_handler_symbol(a, index),
-            None => direct_handler_symbol(index),
-        };
+        let d_sym = direct_handler_symbol(actor_index, index);
         let preview = summarize_direct_function(
             &handler.function,
             entry_frame,
@@ -648,10 +632,10 @@ mod frame_feedback_tests {
             }],
         };
 
-        let actor = PreparedActor::new(&program, None).unwrap();
+        let actor = PreparedActor::new(&program, 0).unwrap();
         let object = compile_with_frame_feedback(&[actor], MAX_SCALAR_FRAME_BYTES, 128)
             .expect("inline rejection should converge to a wrapper");
-        let body_symbol = b"wings_scalar_handler_0_body";
+        let body_symbol = b"wings_actor_0_handler_0_body";
         assert!(
             object
                 .as_ref()

@@ -73,7 +73,7 @@ fn builds_self_send_and_monitor_effect_handlers() {
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
     assert_eq!(manifest.handlers.len(), 4);
-    assert!(!library_contains(&directory, &direct_handler_symbol(1)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 1)));
 }
 
 #[test]

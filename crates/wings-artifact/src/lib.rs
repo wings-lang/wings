@@ -15,22 +15,18 @@ mod symbols;
 pub use frame::FunctionInfo;
 pub use route::HttpTable;
 pub use symbols::{
-    bundle_direct_handler_symbol, bundle_direct_meta_symbol, bundle_handler_symbol,
-    bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
+    direct_handler_symbol, direct_meta_symbol, handler_symbol, initializer_symbol, library_name,
 };
 
-pub const FORMAT_VERSION: u32 = 12;
-pub const BUNDLE_FORMAT_VERSION: u32 = 13;
+pub const FORMAT_VERSION: u32 = 13;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
-pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
+pub const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
 pub const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
-pub const INITIALIZER_SYMBOL: &str = "wings_scalar_init";
-pub const DIRECT_META_SYMBOL: &str = "wings_scalar_direct_meta";
+pub const MANIFEST_FILE: &str = "manifest.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BundleManifest {
+pub struct ArtifactManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_route: Option<HttpTable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,55 +36,78 @@ pub struct BundleManifest {
     pub target: String,
     pub entry: String,
     pub exports: Vec<(String, String)>,
-    pub pid_targets: Vec<(String, String)>,
+    /// `None` permits unrestricted PID lookups on single-actor `build`
+    /// artifacts. `Some(targets)` strictly restricts lookups to the listed
+    /// `(lookup_handler, target_actor)` pairs (`Some([])` disallows all).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_targets: Option<Vec<(String, String)>>,
     pub actors: Vec<Manifest>,
 }
 
-impl BundleManifest {
+impl ArtifactManifest {
+    pub fn single(actor: Manifest) -> Self {
+        let entry = actor.process.clone();
+        let exports = vec![(entry.clone(), entry.clone())];
+        Self {
+            http_route: None,
+            rpc: None,
+            format: FORMAT_VERSION,
+            abi: actor.abi,
+            target: actor.target.clone(),
+            entry,
+            exports,
+            pid_targets: None,
+            actors: vec![actor],
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.format != BUNDLE_FORMAT_VERSION || self.abi != SCALAR_ABI_VERSION {
-            return Err("unsupported bundle format or scalar ABI version".into());
+        if self.format != FORMAT_VERSION || self.abi != SCALAR_ABI_VERSION {
+            return Err("unsupported artifact format or scalar ABI version".into());
         }
         if self.target != host_target()? {
-            return Err("bundle target does not match this runtime host".into());
+            return Err("artifact target does not match this runtime host".into());
         }
         if self.actors.is_empty() || self.actors.len() > MAX_BUNDLE_ACTORS {
-            return Err("bundle requires 1..=32 actors".into());
+            return Err("artifact requires 1..=32 actors".into());
         }
         let mut seen = HashSet::new();
         for actor in &self.actors {
             actor.validate()?;
-            if actor.target != self.target || actor.abi != self.abi {
-                return Err("bundle actor target or ABI does not match bundle".into());
+            if actor.target != self.target || actor.abi != self.abi || actor.format != self.format {
+                return Err("actor format, target or ABI does not match artifact manifest".into());
             }
             if actor.process.contains(['/', '\\', '.']) || !seen.insert(actor.process.as_str()) {
-                return Err("invalid or duplicate actor name in bundle".into());
+                return Err("invalid or duplicate actor name in artifact".into());
             }
         }
         let entry = self
             .actors
             .iter()
             .find(|actor| actor.process == self.entry)
-            .ok_or("bundle entry actor is not listed in bundle actors")?;
-        let mut methods = HashSet::new();
-        for (method, actor) in &self.pid_targets {
-            if !seen.contains(actor.as_str())
-                || !methods.insert(method)
-                || !entry
-                    .handlers
-                    .iter()
-                    .any(|handler| handler.name == *method && handler.reply == Some(ValueType::Pid))
-            {
-                return Err("invalid or duplicate bundle PID target".into());
+            .ok_or("artifact entry actor is not listed in actors")?;
+        if let Some(pid_targets) = &self.pid_targets {
+            let mut methods = HashSet::new();
+            for (method, actor) in pid_targets {
+                if !seen.contains(actor.as_str())
+                    || !methods.insert(method)
+                    || !entry.handlers.iter().any(|handler| {
+                        handler.name == *method && handler.reply == Some(ValueType::Pid)
+                    })
+                {
+                    return Err("invalid or duplicate artifact PID target".into());
+                }
             }
+        } else if self.actors.len() > 1 {
+            return Err("multi-actor manifest requires explicit pid_targets".into());
         }
         let mut names = HashSet::new();
         for (name, actor) in &self.exports {
             if !valid_name(name) || name.contains(['/', '\\', '.', ':']) || !names.insert(name) {
-                return Err("invalid or duplicate bundle export name".into());
+                return Err("invalid or duplicate artifact export name".into());
             }
             if !seen.contains(actor.as_str()) {
-                return Err("bundle export refers to an unknown actor".into());
+                return Err("artifact export refers to an unknown actor".into());
             }
         }
         if !self
@@ -96,7 +115,7 @@ impl BundleManifest {
             .iter()
             .any(|(name, actor)| name == &self.entry && actor == &self.entry)
         {
-            return Err("bundle entry must be exported under its own name".into());
+            return Err("artifact entry must be exported under its own name".into());
         }
         if let Some(rpc) = &self.rpc {
             let mut seen_rpc = HashSet::new();
@@ -104,10 +123,11 @@ impl BundleManifest {
                 let handler = entry
                     .handlers
                     .get(index)
-                    .ok_or("invalid bundle rpc handler index")?;
+                    .ok_or("invalid artifact rpc handler index")?;
                 if !seen_rpc.insert(index) || handler.is_system() || !handler.public {
                     return Err(
-                        "bundle rpc list requires distinct public non-system entry handlers".into(),
+                        "artifact rpc list requires distinct public non-system entry handlers"
+                            .into(),
                     );
                 }
             }
@@ -122,29 +142,23 @@ impl BundleManifest {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
-        if bytes.len() as u64 > MAX_BUNDLE_MANIFEST_BYTES {
-            return Err("bundle manifest exceeds 512 KiB".into());
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("artifact manifest exceeds 512 KiB".into());
         }
         Ok(bytes)
     }
 
     pub fn read(directory: &Path) -> Result<Self, String> {
-        let path = directory.join("bundle.json");
-        manifest_file_size_with_limit(
-            &std::fs::metadata(&path).map_err(|error| error.to_string())?,
-            MAX_BUNDLE_MANIFEST_BYTES,
-        )?;
+        let path = directory.join(MANIFEST_FILE);
+        manifest_file_size(&std::fs::metadata(&path).map_err(|error| error.to_string())?)?;
         let mut file = File::open(path).map_err(|error| error.to_string())?;
-        let length = manifest_file_size_with_limit(
-            &file.metadata().map_err(|error| error.to_string())?,
-            MAX_BUNDLE_MANIFEST_BYTES,
-        )?;
+        let length = manifest_file_size(&file.metadata().map_err(|error| error.to_string())?)?;
         Self::decode(&read_manifest_bytes(&mut file, length)?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() as u64 > MAX_BUNDLE_MANIFEST_BYTES {
-            return Err("bundle manifest exceeds 512 KiB".into());
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("artifact manifest exceeds 512 KiB".into());
         }
         preflight::check(bytes)?;
         let manifest: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -159,7 +173,6 @@ pub struct Handler {
     pub name: String,
     #[serde(default)]
     pub public: bool,
-    #[serde(default = "default_handler_kind")]
     pub kind: HandlerKind,
     pub parameters: Vec<(String, ValueType)>,
     pub reply: Option<ValueType>,
@@ -172,10 +185,6 @@ pub struct Handler {
     /// 1-based source line of the handler declaration, when compiled from source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_line: Option<u32>,
-}
-
-fn default_handler_kind() -> HandlerKind {
-    HandlerKind::Message
 }
 
 impl Handler {
@@ -260,7 +269,6 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_source_parameters: Option<Vec<ValueType>>,
     pub handlers: Vec<Handler>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<FunctionInfo>,
     #[serde(default, skip_serializing_if = "wings_abi::TypeSchemas::is_empty")]
     pub schemas: wings_abi::TypeSchemas,
@@ -483,21 +491,9 @@ impl Manifest {
         self.validate()?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
         if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err("artifact manifest exceeds 64 KiB".into());
+            return Err("artifact manifest exceeds 512 KiB".into());
         }
         Ok(bytes)
-    }
-
-    pub fn read(directory: &Path) -> Result<Self, String> {
-        let path = directory.join("manifest.json");
-        manifest_file_size(&std::fs::metadata(&path).map_err(|error| error.to_string())?)?;
-        let mut file = File::open(path).map_err(|error| error.to_string())?;
-        let length = manifest_file_size(&file.metadata().map_err(|error| error.to_string())?)?;
-        let bytes = read_manifest_bytes(&mut file, length)?;
-        preflight::check(&bytes)?;
-        let manifest: Self = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        manifest.validate()?;
-        Ok(manifest)
     }
 }
 
@@ -517,22 +513,11 @@ fn read_manifest_bytes(reader: &mut impl Read, length: usize) -> Result<Vec<u8>,
 }
 
 fn manifest_file_size(metadata: &std::fs::Metadata) -> Result<usize, String> {
-    manifest_file_size_with_limit(metadata, MAX_MANIFEST_BYTES)
-}
-
-fn manifest_file_size_with_limit(
-    metadata: &std::fs::Metadata,
-    limit: u64,
-) -> Result<usize, String> {
     if !metadata.is_file() {
         return Err("artifact manifest must be a regular file".into());
     }
-    if metadata.len() > limit {
-        return Err(if limit == MAX_MANIFEST_BYTES {
-            "artifact manifest exceeds 64 KiB".into()
-        } else {
-            "bundle manifest exceeds 512 KiB".into()
-        });
+    if metadata.len() > MAX_MANIFEST_BYTES {
+        return Err("artifact manifest exceeds 512 KiB".into());
     }
     usize::try_from(metadata.len()).map_err(|error| error.to_string())
 }
@@ -595,7 +580,7 @@ mod tests {
             b"{\"format\":1,\"abi\":1,\"target\":\"x\",\"entry\":\"../evil\",\"actors\":[\"../evil\"]}",
             b"{\"format\":1,\"abi\":1,\"target\":\"x\",\"entry\":\"A\",\"actors\":[\"A\",\"A\"]}",
         ] {
-            let bundle_ok = serde_json::from_slice::<BundleManifest>(bad)
+            let bundle_ok = serde_json::from_slice::<ArtifactManifest>(bad)
                 .ok()
                 .is_some_and(|m| m.validate().is_ok());
             assert!(!bundle_ok);
@@ -626,15 +611,15 @@ mod tests {
             functions: Vec::new(),
         };
         for hostile_actor in ["../evil", "a/b", "a\\b", ".hidden", "A.B"] {
-            let bundle = BundleManifest {
+            let bundle = ArtifactManifest {
                 http_route: None,
                 rpc: None,
-                format: BUNDLE_FORMAT_VERSION,
+                format: FORMAT_VERSION,
                 abi: wings_abi::SCALAR_ABI_VERSION,
                 target: target.clone(),
                 entry: hostile_actor.into(),
                 exports: vec![],
-                pid_targets: vec![],
+                pid_targets: Some(vec![]),
                 actors: vec![make_actor(hostile_actor)],
             };
             assert!(bundle.validate().is_err());
@@ -643,15 +628,15 @@ mod tests {
         let too_many_actors: Vec<Manifest> = (0..=MAX_BUNDLE_ACTORS)
             .map(|i| make_actor(&format!("Actor{i}")))
             .collect();
-        let invalid_bundle = BundleManifest {
+        let invalid_bundle = ArtifactManifest {
             http_route: None,
             rpc: None,
-            format: BUNDLE_FORMAT_VERSION,
+            format: FORMAT_VERSION,
             abi: wings_abi::SCALAR_ABI_VERSION,
             target: target.clone(),
             entry: "Actor0".into(),
             exports: vec![],
-            pid_targets: vec![],
+            pid_targets: Some(vec![]),
             actors: too_many_actors,
         };
         assert!(invalid_bundle.encode().is_err());
