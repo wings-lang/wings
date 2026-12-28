@@ -178,13 +178,17 @@ impl RecordHeap {
                 while steps < WORK_CHUNK {
                     if let Some((map_idx, entry_idx)) = collection.map_trace {
                         let (count, more) = self.trace_map_window(
-                            map_idx,
-                            entry_idx,
-                            WORK_CHUNK - steps,
-                            collection.minor,
-                            &mut collection.mark_bits,
-                            &mut collection.pending,
-                            wl_ptr,
+                            super::map::MapTraceWindow {
+                                map_index: map_idx,
+                                start: entry_idx,
+                                limit: WORK_CHUNK - steps,
+                                young_only: collection.minor,
+                            },
+                            super::map::MarkState {
+                                marks: &mut collection.mark_bits,
+                                pending: &mut collection.pending,
+                                worklist: wl_ptr,
+                            },
                         );
                         collection.map_trace = more.then_some((map_idx, entry_idx + count));
                         steps += count;

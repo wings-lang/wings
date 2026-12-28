@@ -56,6 +56,19 @@ pub(super) enum NodeKind {
     Collision = 2,
 }
 
+pub(super) struct MapTraceWindow {
+    pub map_index: u32,
+    pub start: usize,
+    pub limit: usize,
+    pub young_only: bool,
+}
+
+pub(super) struct MarkState<'a> {
+    pub marks: &'a mut [u64; super::MARK_BITMAP_WORDS],
+    pub pending: &'a mut usize,
+    pub worklist: *mut u16,
+}
+
 pub(super) use super::map_insert::{build_hamt_bulk, insert_into_node};
 pub(super) use super::map_node::HamtNodeRef;
 pub(super) use super::map_remove::{RemoveOutcome, release_map_nodes, remove_from_node};
