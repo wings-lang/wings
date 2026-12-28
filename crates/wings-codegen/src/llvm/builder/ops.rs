@@ -62,7 +62,15 @@ impl FunctionBuilder<'_> {
 
     pub fn iadd_imm(&mut self, value: Value, immediate: i64) -> Value {
         let constant = self.iconst(value.ty, immediate);
-        self.iadd(value, constant)
+        let result = self.iadd(value, constant);
+        if value.ty == Type::I64
+            && let Some(&base_ptr) = self.known_pointers.get(&value.value)
+            && let Ok(offset) = i32::try_from(immediate)
+        {
+            let derived = self.gep_byte(base_ptr, offset);
+            self.known_pointers.insert(result.value, derived);
+        }
+        result
     }
 
     pub fn band_imm(&mut self, value: Value, immediate: i64) -> Value {

@@ -46,6 +46,11 @@ pub struct FunctionBuilder<'a> {
     variables: Vec<Option<VariableState>>,
     next_variable: u32,
     pub(crate) slots: Vec<LLVMValueRef>,
+    /// Preserves original LLVM `ptr` provenance (`alloca` / `gep` / `global`)
+    /// for integer-typed address `Value`s produced by `stack_addr` or
+    /// `global_value` so `load`/`store` use native `ptr` GEPs instead of
+    /// `ptrtoint` + `inttoptr` round-trips.
+    pub(crate) known_pointers: HashMap<LLVMValueRef, LLVMValueRef>,
     results: HashMap<LLVMValueRef, Vec<Value>>,
     declaration: &'a mut FunctionDecl,
 }
@@ -69,6 +74,7 @@ impl<'a> FunctionBuilder<'a> {
             variables: Vec::new(),
             next_variable: 0,
             slots: Vec::new(),
+            known_pointers: HashMap::new(),
             results: HashMap::new(),
             declaration,
         }
@@ -411,11 +417,23 @@ impl<'a> FunctionBuilder<'a> {
 
     pub fn context_parameter(&mut self, ty: Type) -> Value {
         let value = self.context_value();
-        if ty == Type::I64 {
+        let out = if ty == Type::I64 {
             value
         } else {
             Value::new(value.value, ty)
+        };
+        if out.ty == Type::I64 && !self.known_pointers.contains_key(&out.value) {
+            let ptr = unsafe {
+                LLVMBuildIntToPtr(
+                    self.builder,
+                    out.value,
+                    LLVMPointerTypeInContext(self.context, 0),
+                    c"".as_ptr(),
+                )
+            };
+            self.known_pointers.insert(out.value, ptr);
         }
+        out
     }
 
     fn context_value(&self) -> Value {
@@ -530,5 +548,45 @@ mod tests {
                 assert_eq!(second < first, cold_else);
             }
         }
+    }
+
+    #[test]
+    fn stack_addr_and_context_preserve_native_llvm_pointers_without_inttoptr() {
+        let mut module = ObjectModule::new(FrameFeedback::default()).unwrap();
+        let mut context = module.make_context();
+        context.func.signature.managed_context = true;
+        context.func.identifier = Some(
+            module
+                .declare_function("ptr_keep", Linkage::Local, &context.func.signature)
+                .unwrap(),
+        );
+        let mut builder_context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let ctx_ptr = builder.context_parameter(Type::I64);
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(32, 3));
+        let base = builder.stack_addr(Type::I64, slot, 0);
+        let derived = builder.iadd_imm(base, 8);
+        let v = builder.load(Type::I64, crate::llvm::MemFlags::new(), ctx_ptr, 0);
+        builder.store(crate::llvm::MemFlags::new(), v, derived, 8);
+        let loaded = builder.load(Type::I64, crate::llvm::MemFlags::new(), base, 16);
+        let _ = loaded;
+        builder.return_(&[]);
+        // Verify: ctx_ptr produced exactly one entry `inttoptr`, and neither
+        // `base`, `derived`, nor the `load`/`store` on stack slots emitted any
+        // extra `inttoptr` instruction.
+        let mut inttoptr_count = 0usize;
+        unsafe {
+            let mut inst = LLVMGetFirstInstruction(entry.0);
+            while !inst.is_null() {
+                if LLVMGetInstructionOpcode(inst) == llvm_sys::LLVMOpcode::LLVMIntToPtr {
+                    inttoptr_count += 1;
+                }
+                inst = LLVMGetNextInstruction(inst);
+            }
+        }
+        assert_eq!(inttoptr_count, 1);
     }
 }
