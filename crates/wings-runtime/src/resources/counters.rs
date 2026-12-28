@@ -12,14 +12,23 @@ fn retained_credit(total: u64, batch: u64) -> u64 {
 
 impl ResourceAccount {
     #[inline]
-    pub(super) fn try_add_dim(&self, index: usize, delta: u64) -> Result<(), ResourceExhaustion> {
-        // Deltas that exceed a field's width are rejected as exhaustion.
+    pub(super) fn try_add_dim_with_shard(
+        &self,
+        index: usize,
+        delta: u64,
+        shard: Option<usize>,
+    ) -> Result<(), ResourceExhaustion> {
         match index {
-            0 => self.try_add_packed(delta, 0),
+            0 => self.try_add_packed_with_shard(delta, 0, shard),
             1 => self.try_add_processes(delta),
-            2 => self.try_add_packed(0, delta),
-            _ => self.try_add_requests(delta, None),
+            2 => self.try_add_packed_with_shard(0, delta, shard),
+            _ => self.try_add_requests(delta, shard),
         }
+    }
+
+    #[inline]
+    pub(super) fn try_add_dim(&self, index: usize, delta: u64) -> Result<(), ResourceExhaustion> {
+        self.try_add_dim_with_shard(index, delta, None)
     }
 
     #[inline]
@@ -157,11 +166,11 @@ impl ResourceAccount {
     }
 
     #[inline]
-    pub(super) fn sub_requests(&self, delta: u64) {
+    pub(super) fn sub_requests_with_shard(&self, delta: u64, shard: Option<usize>) {
         if let Some(shards) = self.credits()
             && delta <= CREDIT_MAX_REQUESTS
         {
-            self.deposit_requests_credit(&shards[thread_credit_shard()].1, delta);
+            self.deposit_requests_credit(&shards[shard.unwrap_or_else(thread_credit_shard)].1, delta);
             return;
         }
         self.sub_requests_central(delta);
@@ -332,10 +341,11 @@ impl ResourceAccount {
     }
 
     #[inline]
-    pub(super) fn try_add_packed(
+    pub(super) fn try_add_packed_with_shard(
         &self,
         bytes: u64,
         messages: u64,
+        shard: Option<usize>,
     ) -> Result<(), ResourceExhaustion> {
         if !packed_delta_fits(bytes, messages) {
             let (dimension, requested) = if bytes > BYTES_FIELD_MAX {
@@ -345,31 +355,50 @@ impl ResourceAccount {
             };
             return Err(self.exhaustion(dimension, requested));
         }
-        self.try_add_packed_delta(packed(bytes, messages), None)
+        self.try_add_packed_delta(packed(bytes, messages), shard)
+    }
+
+    #[inline]
+    pub(super) fn try_add_packed(
+        &self,
+        bytes: u64,
+        messages: u64,
+    ) -> Result<(), ResourceExhaustion> {
+        self.try_add_packed_with_shard(bytes, messages, None)
+    }
+
+    #[inline]
+    pub(super) fn sub_dim_with_shard(&self, index: usize, delta: u64, shard: Option<usize>) {
+        match index {
+            0 => self.sub_packed_with_shard(delta, 0, shard),
+            1 => {
+                self.node.used[1].fetch_sub(delta, Ordering::Relaxed);
+            }
+            2 => self.sub_packed_with_shard(0, delta, shard),
+            _ => self.sub_requests_with_shard(delta, shard),
+        }
     }
 
     #[inline]
     pub(super) fn sub_dim(&self, index: usize, delta: u64) {
-        match index {
-            0 => self.sub_packed(delta, 0),
-            1 => {
-                self.node.used[1].fetch_sub(delta, Ordering::Relaxed);
-            }
-            2 => self.sub_packed(0, delta),
-            _ => self.sub_requests(delta),
-        }
+        self.sub_dim_with_shard(index, delta, None);
     }
 
     #[inline]
-    pub(super) fn sub_packed(&self, bytes: u64, messages: u64) {
+    pub(super) fn sub_packed_with_shard(&self, bytes: u64, messages: u64, shard: Option<usize>) {
         if let Some(shards) = self.credits()
             && bytes <= CREDIT_MAX_BYTES
             && messages <= CREDIT_MAX_MESSAGES
         {
-            let shard = &shards[thread_credit_shard()];
+            let shard = &shards[shard.unwrap_or_else(thread_credit_shard)];
             self.deposit_shard_credit(shard, bytes, messages);
             return;
         }
         self.node.used[0].fetch_sub(packed(bytes, messages), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn sub_packed(&self, bytes: u64, messages: u64) {
+        self.sub_packed_with_shard(bytes, messages, None);
     }
 }

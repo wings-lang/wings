@@ -226,7 +226,10 @@ fn flush_active(pending: ActivePending) {
             .usable
             .fetch_add(pending.usable, Ordering::Relaxed)
             .saturating_add(pending.usable);
-        if next > 0 {
+        if pending.usable > 0
+            && next > 0
+            && (next as u64) > ACTIVE_COUNTERS.peak_usable.load(Ordering::Relaxed)
+        {
             ACTIVE_COUNTERS
                 .peak_usable
                 .fetch_max(next as u64, Ordering::Relaxed);
