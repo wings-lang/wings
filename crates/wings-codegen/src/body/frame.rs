@@ -48,6 +48,34 @@ pub(super) fn emit_fault_push(
     builder.ins().store(MemFlags::new(), value, address, 0);
 }
 
+/// Enters the managed fault-stack frame for a body. For leaf bodies (no
+/// managed `Call` instructions), returns `Some(frame)` so the frame id is only
+/// written on the cold error-exit path and the hot success path performs zero
+/// fault-stack memory traffic.
+pub(super) fn enter_fault_frame(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context_ptr: Value,
+    kind: BodyKind,
+    function: &Function,
+    frame: u32,
+) -> Option<u32> {
+    let defer = match kind {
+        BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => true,
+        BodyKind::Procedure { .. } => !function
+            .instructions
+            .iter()
+            .any(|inst| matches!(inst.operation, Operation::Call { .. })),
+        BodyKind::Handler => false,
+    };
+    if defer {
+        Some(frame)
+    } else {
+        emit_fault_push(builder, pointer_type, context_ptr, frame);
+        None
+    }
+}
+
 /// Pops one successful managed frame. Error exits intentionally keep their
 /// frames so the runtime can report the faulting call chain.
 pub(super) fn emit_fault_pop(builder: &mut FunctionBuilder<'_>, context_ptr: Value) {
@@ -337,6 +365,7 @@ pub(super) fn setup_call_scratches(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_epilogue(
     mut builder: FunctionBuilder<'_>,
+    pointer_type: types::Type,
     kind: BodyKind,
     function: &Function,
     registers: &[Value],
@@ -345,6 +374,7 @@ pub(super) fn emit_epilogue(
     context_ptr: Value,
     budget: BudgetVars,
     block_terminated: bool,
+    deferred_fault_frame: Option<u32>,
 ) {
     match kind {
         BodyKind::Handler | BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => {
@@ -367,6 +397,17 @@ pub(super) fn emit_epilogue(
             }
             builder.switch_to_block(exit);
             let status = builder.block_params(exit)[0];
+            if let Some(frame) = deferred_fault_frame {
+                let record = builder.create_block();
+                let finish = builder.create_block();
+                builder.set_cold_block(record);
+                let is_ok = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                builder.ins().brif(is_ok, finish, &[], record, &[]);
+                builder.switch_to_block(record);
+                emit_fault_push(&mut builder, pointer_type, context_ptr, frame);
+                builder.ins().jump(finish, &[]);
+                builder.switch_to_block(finish);
+            }
             flush_budget(&mut builder, context_ptr, budget);
             unlink_shadow_roots(&mut builder, roots);
             builder.ins().return_(&[status]);
@@ -375,12 +416,17 @@ pub(super) fn emit_epilogue(
             if !block_terminated {
                 flush_budget(&mut builder, context_ptr, budget);
                 unlink_shadow_roots(&mut builder, roots);
-                emit_fault_pop(&mut builder, context_ptr);
+                if deferred_fault_frame.is_none() {
+                    emit_fault_pop(&mut builder, context_ptr);
+                }
                 let ok = builder.ins().iconst(types::I32, 0);
                 builder.ins().return_(&[ok, registers[function.reply]]);
             }
             builder.switch_to_block(exit);
             let status = builder.block_params(exit)[0];
+            if let Some(frame) = deferred_fault_frame {
+                emit_fault_push(&mut builder, pointer_type, context_ptr, frame);
+            }
             flush_budget(&mut builder, context_ptr, budget);
             unlink_shadow_roots(&mut builder, roots);
             let zero = builder.ins().iconst(types::I64, 0);

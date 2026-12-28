@@ -73,7 +73,8 @@ pub(super) fn try_compile_inline_body(
     builder.switch_to_block(entry);
     let mut parameters = builder.block_params(entry).to_vec();
     let context_ptr = builder.context_parameter(pointer_type);
-    frame::emit_fault_push(&mut builder, pointer_type, context_ptr, fault_frame);
+    let deferred_fault_frame =
+        frame::enter_fault_frame(&mut builder, pointer_type, context_ptr, kind, function, fault_frame);
     let visible_parameters = match kind {
         BodyKind::Procedure { arity, .. } => arity,
         _ => 5,
@@ -433,6 +434,7 @@ pub(super) fn try_compile_inline_body(
                 roots,
                 exit,
                 &mut block_terminated,
+                deferred_fault_frame.is_some(),
             ),
             Operation::If(condition) => control::emit_if(
                 &mut builder,
@@ -579,6 +581,7 @@ pub(super) fn try_compile_inline_body(
     }
     frame::emit_epilogue(
         builder,
+        pointer_type,
         kind,
         function,
         &registers,
@@ -587,6 +590,7 @@ pub(super) fn try_compile_inline_body(
         context_ptr,
         budget,
         block_terminated,
+        deferred_fault_frame,
     );
     if matches!(kind, BodyKind::InlineLeafHandler { .. }) {
         frame::try_finalize_inline_function(module, identifier, &mut context, max_frame_bytes)

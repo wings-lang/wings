@@ -201,6 +201,7 @@ pub(super) fn emit_return(
     roots: Option<ShadowRoots>,
     exit: Block,
     block_terminated: &mut bool,
+    deferred_fault: bool,
 ) -> Value {
     if !*block_terminated {
         match kind {
@@ -224,7 +225,9 @@ pub(super) fn emit_return(
             BodyKind::Procedure { .. } => {
                 crate::emit::flush_budget(builder, context_ptr, budget);
                 frame::unlink_shadow_roots(builder, roots);
-                frame::emit_fault_pop(builder, context_ptr);
+                if !deferred_fault {
+                    frame::emit_fault_pop(builder, context_ptr);
+                }
                 let ok = builder.ins().iconst(types::I32, 0);
                 builder.ins().return_(&[ok, registers[reply]]);
             }
