@@ -1,19 +1,17 @@
 use super::reactor::{
     PendingResponse, REACTOR_READ_CHUNK, REACTOR_WRITE_COALESCE_BYTES, ReactorBuffers, ReactorConn,
 };
-use super::rpc::{RpcMethod, RpcSubmission, RpcTarget, finish_rpc_outcome, submit_rpc};
+use super::rpc::{
+    RpcEnv, RpcMethod, RpcPayload, RpcSubmission, RpcTarget, finish_rpc_outcome, submit_rpc,
+};
 use super::*;
 
 impl PendingResponse {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish(
         &mut self,
+        env: &DispatchEnv<'_>,
         outcome: Result<RequestOutcome, wings_runtime::RuntimeError>,
-        entry: Option<ShardEntry<'_>>,
         conn: &mut ReactorConn,
-        adapter: &cli::Adapter,
-        handle: &SchedulerHandle,
-        max_steps: u64,
         bufs: &mut ReactorBuffers,
         now: Instant,
     ) -> Result<bool, RpcError> {
@@ -22,8 +20,8 @@ impl PendingResponse {
         if let Some(route) = self.route.take() {
             if self.request.reply_type() == ValueType::Pid {
                 let next = result.and_then(|outcome| {
-                    let entry = entry.ok_or(RpcError::HandlerFailed)?;
-                    route.forward(outcome, entry, conn, adapter, handle, max_steps, bufs, now)
+                    let entry = env.entry.ok_or(RpcError::HandlerFailed)?;
+                    route.forward(env, outcome, entry, conn, bufs, now)
                 });
                 conn.advance_read(route.body_len, now);
                 self.request = next?;
@@ -32,7 +30,7 @@ impl PendingResponse {
             conn.advance_read(route.body_len, now);
         }
         finish_rpc_outcome(
-            adapter,
+            env.adapter,
             Some(self.request.reply_type()),
             result?,
             &mut bufs.out,
@@ -41,13 +39,9 @@ impl PendingResponse {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_tcp_frame(
+    env: &DispatchEnv<'_>,
     conn: &mut ReactorConn,
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
     bufs: &mut ReactorBuffers,
     local: Option<&mut wings_runtime::LocalWorker>,
     now: Instant,
@@ -84,23 +78,30 @@ pub(super) fn dispatch_tcp_frame(
     bufs.out.clear();
     let outcome = match bufs.json.parse_envelope(trimmed) {
         Err(err) => Err(RpcError::BadRequest(err)),
-        Ok((view, msg_name, args)) => match entry {
+        Ok((view, msg_name, args)) => match env.entry {
             None => Err(RpcError::UnknownHandler(msg_name.to_string())),
-            Some(entry) => submit_rpc(
-                &conn.account,
-                adapter,
-                entry.module,
-                RpcTarget::Entry(entry),
-                entry.allowlist,
-                handle,
-                max_steps,
-                RpcMethod::Named(msg_name),
-                view,
-                args,
-                &mut bufs.byte_args,
-                &mut bufs.out,
-                local,
-            ),
+            Some(entry) => {
+                let rpc_env = RpcEnv {
+                    account: &conn.account,
+                    adapter: env.adapter,
+                    module: entry.module,
+                    allowlist: entry.allowlist,
+                    handle: env.handle,
+                    max_steps: env.max_steps,
+                };
+                submit_rpc(
+                    &rpc_env,
+                    RpcTarget::Entry(entry),
+                    RpcMethod::Named(msg_name),
+                    RpcPayload {
+                        view,
+                        raw_args: args,
+                    },
+                    &mut bufs.byte_args,
+                    &mut bufs.out,
+                    local,
+                )
+            }
         },
     };
     conn.advance_read(frame_len, now);
@@ -135,17 +136,15 @@ fn reject_http_header_request(
     conn.queue_http_json(status, reason, &bufs.out, true, now);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_http_frame(
+    env: &DispatchEnv<'_>,
     conn: &mut ReactorConn,
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
     bufs: &mut ReactorBuffers,
     mut local: Option<&mut wings_runtime::LocalWorker>,
     now: Instant,
 ) -> bool {
+    let entry = env.entry;
+    let handle = env.handle;
     let unconsumed = &conn.read_buf[conn.read_offset()..];
     let address = *conn
         .local_addr
@@ -219,17 +218,17 @@ pub(super) fn dispatch_http_frame(
         && let Some(route) = entry.route
     {
         match route.start(
+            env,
             entry,
             conn,
-            adapter,
-            path,
-            &unconsumed[header_end..total_len],
-            handle,
-            max_steps,
-            close_conn,
+            http_route::HttpRouteRequest {
+                path,
+                body: &unconsumed[header_end..total_len],
+                http_close: close_conn,
+                now,
+            },
             bufs,
             local.as_deref_mut(),
-            now,
         ) {
             Ok(http_route::RouteStart::Immediate) => {
                 conn.advance_read(total_len, now);
@@ -272,6 +271,18 @@ pub(super) fn dispatch_http_frame(
                 PostResult::NotFound
             }
             Some(entry) => {
+                let rpc_env = RpcEnv {
+                    account: &conn.account,
+                    adapter: env.adapter,
+                    module: entry.module,
+                    allowlist: entry.allowlist,
+                    handle,
+                    max_steps: env.max_steps,
+                };
+                let payload = RpcPayload {
+                    view,
+                    raw_args: args,
+                };
                 let cached_id = {
                     let module_ptr = std::ptr::from_ref(entry.module.manifest()) as usize;
                     let name_bytes = msg_name.as_bytes();
@@ -287,16 +298,10 @@ pub(super) fn dispatch_http_frame(
                 };
                 match cached_id {
                     Ok(handler) => PostResult::Submitted(submit_rpc(
-                        &conn.account,
-                        adapter,
-                        entry.module,
+                        &rpc_env,
                         RpcTarget::Entry(entry),
-                        entry.allowlist,
-                        handle,
-                        max_steps,
                         RpcMethod::Cached(handler),
-                        view,
-                        args,
+                        payload,
                         &mut bufs.byte_args,
                         &mut bufs.out,
                         local,
@@ -304,16 +309,10 @@ pub(super) fn dispatch_http_frame(
                     Err(()) => {
                         let name_owned = msg_name.to_string();
                         let res = submit_rpc(
-                            &conn.account,
-                            adapter,
-                            entry.module,
+                            &rpc_env,
                             RpcTarget::Entry(entry),
-                            entry.allowlist,
-                            handle,
-                            max_steps,
                             RpcMethod::Named(msg_name),
-                            view,
-                            args,
+                            payload,
                             &mut bufs.byte_args,
                             &mut bufs.out,
                             local,
@@ -363,14 +362,9 @@ pub(super) fn dispatch_http_frame(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn drain_buffered_frames(
-    protocol: ServeProtocol,
+    env: &DispatchEnv<'_>,
     conn: &mut ReactorConn,
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
     bufs: &mut ReactorBuffers,
     mut local: Option<&mut wings_runtime::LocalWorker>,
     now: Instant,
@@ -383,16 +377,7 @@ pub(super) fn drain_buffered_frames(
         if before == 0 {
             break;
         }
-        let ok = (protocol.dispatch)(
-            conn,
-            adapter,
-            entry,
-            handle,
-            max_steps,
-            bufs,
-            local.as_deref_mut(),
-            now,
-        );
+        let ok = (env.protocol.dispatch)(env, conn, bufs, local.as_deref_mut(), now);
         if !ok || (conn.close_after_write() && !conn.has_write_pending()) {
             return false;
         }
@@ -407,20 +392,15 @@ pub(super) fn drain_buffered_frames(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_readable(
-    protocol: ServeProtocol,
+    env: &DispatchEnv<'_>,
     conn: &mut ReactorConn,
     read_tmp: &mut [u8; REACTOR_READ_CHUNK],
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
     bufs: &mut ReactorBuffers,
     local: Option<&mut wings_runtime::LocalWorker>,
     now: Instant,
 ) -> bool {
-    let max_read_buffer = if protocol.http {
+    let max_read_buffer = if env.protocol.http {
         (MAX_HTTP_HEADERS_BYTES + MAX_HTTP_BODY_BYTES) * 2
     } else {
         MAX_LINE_BYTES * 2
@@ -449,9 +429,7 @@ pub(super) fn handle_readable(
             Err(_) => return false,
         }
     }
-    if !drain_buffered_frames(
-        protocol, conn, adapter, entry, handle, max_steps, bufs, local, now,
-    ) {
+    if !drain_buffered_frames(env, conn, bufs, local, now) {
         return false;
     }
     if conn.has_unconsumed_read() && !conn.has_frame_started() {

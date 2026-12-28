@@ -419,20 +419,20 @@ fn serve(
         let admin_addr = _admin_server.as_ref().map(cli_serve::AdminServer::addr);
         handle.register_modules(&modules)?;
         grants(&handle)?;
-        serve_network(
+        serve_network(cli_serve::NetworkServeRequest {
             network,
             admin_addr,
-            &app_tenant,
-            entry_module,
-            entry_instances,
-            actor_limits,
+            tenant: &app_tenant,
+            module: entry_module,
+            instances: entry_instances,
+            limits: actor_limits,
             heap,
             allowlist,
             route,
             supervisor,
             local,
             max_steps,
-        )
+        })
     };
     if network.local {
         SchedulerSupervisor::run_local(&app_tenant, config, entry_instances, |supervisor, local| {

@@ -31,30 +31,69 @@ pub(super) const REACTOR_WRITE_COALESCE_BYTES: usize = 16 * 1024;
 /// connection quota's blind spot.
 pub(super) const MAX_REACTOR_WRITE_BUF_BYTES: usize = 1 << 20;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_reactor_shard(
-    shard: u8,
-    protocol: ServeProtocol,
-    listener: Option<&TcpListener>,
-    admin_addr: Option<SocketAddr>,
-    handoff_rx: Option<&HandoffQueue>,
-    handoff_tx: &[Arc<HandoffQueue>],
-    connections: &Connections,
-    stop_flag: &AtomicBool,
-    shard_stop: &AtomicBool,
-    wake_fd: Option<libc::c_int>,
-    app_tenant: &ResourceAccount,
-    entry: Option<ShardEntry<'_>>,
-    mut supervisor: Option<&mut SchedulerSupervisor>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
-    adapter: &cli::Adapter,
-    reply_wake: Option<&ReplyWakePipe<'_>>,
-    mut local: Option<&mut wings_runtime::LocalWorker>,
-    ready: Option<std::sync::mpsc::Sender<()>>,
-) -> Result<(), String> {
+/// Per-shard mutable I/O state shared across pending-reply polling and
+/// deferred write flushes.
+pub(super) struct ReactorIoState {
+    pub(super) slab: ConnSlab,
+    pending_tracker: PendingTracker,
+    pub(super) poller: ReactorPoller,
+    pub(super) bufs: ReactorBuffers,
+}
+
+/// Configuration and runtime handles for one network reactor shard thread.
+pub(super) struct ShardRunConfig<'a> {
+    pub(super) shard: u8,
+    pub(super) protocol: ServeProtocol,
+    pub(super) listener: Option<&'a TcpListener>,
+    pub(super) admin_addr: Option<SocketAddr>,
+    pub(super) handoff_rx: Option<&'a HandoffQueue>,
+    pub(super) handoff_tx: &'a [Arc<HandoffQueue>],
+    pub(super) connections: &'a Connections,
+    pub(super) stop_flag: &'a AtomicBool,
+    pub(super) shard_stop: &'a AtomicBool,
+    pub(super) wake_fd: Option<libc::c_int>,
+    pub(super) app_tenant: &'a ResourceAccount,
+    pub(super) entry: Option<ShardEntry<'a>>,
+    pub(super) supervisor: Option<&'a mut SchedulerSupervisor>,
+    pub(super) handle: &'a SchedulerHandle,
+    pub(super) max_steps: u64,
+    pub(super) adapter: &'a cli::Adapter,
+    pub(super) reply_wake: Option<&'a ReplyWakePipe<'a>>,
+    pub(super) local: Option<&'a mut wings_runtime::LocalWorker>,
+    pub(super) ready: Option<std::sync::mpsc::Sender<()>>,
+}
+
+pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
+    let ShardRunConfig {
+        shard,
+        protocol,
+        listener,
+        admin_addr,
+        handoff_rx,
+        handoff_tx,
+        connections,
+        stop_flag,
+        shard_stop,
+        wake_fd,
+        app_tenant,
+        entry,
+        mut supervisor,
+        handle,
+        max_steps,
+        adapter,
+        reply_wake,
+        mut local,
+        ready,
+    } = cfg;
     crate::profiler::init_from_env();
-    let handle = &handle.for_reactor_shard(shard)?;
+    let handle = handle.for_reactor_shard(shard)?;
+    let env = DispatchEnv {
+        protocol,
+        adapter,
+        entry,
+        handle: &handle,
+        max_steps,
+    };
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
         poller.register_fixed(l.as_raw_fd(), TOKEN_LISTENER);
@@ -66,11 +105,14 @@ pub(super) fn run_reactor_shard(
         poller.register_fixed(fd, TOKEN_SIGNAL_WAKE);
     }
 
-    let mut slab = ConnSlab::new(&connections.storage, connections.limits);
-    let mut pending_tracker = PendingTracker::default();
+    let mut io = ReactorIoState {
+        slab: ConnSlab::new(&connections.storage, connections.limits),
+        pending_tracker: PendingTracker::default(),
+        poller,
+        bufs: ReactorBuffers::default(),
+    };
     let mut flush_queue = FlushQueue::default();
     let mut events: Vec<PollerEvent> = Vec::with_capacity(128);
-    let mut bufs = ReactorBuffers::default();
     let mut read_tmp = [0u8; REACTOR_READ_CHUNK];
     let mut handoff_batch = ChargedVec::default();
     let mut rr_cursor: usize = 0;
@@ -103,54 +145,40 @@ pub(super) fn run_reactor_shard(
         if let Some(rx) = handoff_rx {
             rx.drain_into(&mut handoff_batch);
             for conn in handoff_batch.items.drain(..) {
-                slab.register(conn, &mut poller, protocol);
+                io.slab.register(conn, &mut io.poller, protocol);
             }
         }
         poll_pending_requests(
-            protocol,
-            adapter,
-            entry,
-            handle,
+            &env,
             &connections.storage,
-            max_steps,
             false,
             reply_wake.is_some(),
-            &mut slab,
-            &mut pending_tracker,
+            &mut io,
             &mut flush_queue,
-            &mut poller,
-            &mut bufs,
             batch_now,
         );
         flush_queue.flush_all(
-            protocol,
-            adapter,
-            entry,
-            handle,
+            &env,
             &connections.storage,
-            max_steps,
             false,
-            &mut slab,
-            &mut pending_tracker,
-            &mut poller,
-            &mut bufs,
+            &mut io,
             local.as_deref_mut(),
             batch_now,
         );
-        bufs.shrink_if_oversized();
+        io.bufs.shrink_if_oversized();
 
-        let until_tick = slab.expire(batch_now, &mut poller);
+        let until_tick = io.slab.expire(batch_now, &mut io.poller);
         let wait_timeout = reply_wait_timeout(
-            handle,
+            &handle,
             reply_wake.is_some(),
-            !pending_tracker.is_empty(),
+            !io.pending_tracker.is_empty(),
             until_tick.min(Duration::from_millis(ACCEPT_POLL_TIMEOUT_MS as u64)),
         );
         let _poll_span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::ReactorPoll);
         if let Some(worker) = local.as_deref_mut() {
-            worker.poll_io(wait_timeout, |wait| poller.wait(wait, &mut events));
+            worker.poll_io(wait_timeout, |wait| io.poller.wait(wait, &mut events));
         } else {
-            poller.wait(wait_timeout, &mut events);
+            io.poller.wait(wait_timeout, &mut events);
         }
         drop(_poll_span);
         batch_now = Instant::now();
@@ -166,7 +194,8 @@ pub(super) fn run_reactor_shard(
                 TOKEN_REPLY_WAKE => wake_ready = true,
                 TOKEN_SIGNAL_WAKE => {}
                 token => {
-                    let Some((slot, conn)) = slab.on_event(ev, app_tenant, protocol, &mut poller)
+                    let Some((slot, conn)) =
+                        io.slab.on_event(ev, app_tenant, protocol, &mut io.poller)
                     else {
                         continue;
                     };
@@ -179,13 +208,9 @@ pub(super) fn run_reactor_shard(
                             && conn.has_unconsumed_read()
                         {
                             alive = drain_buffered_frames(
-                                protocol,
+                                &env,
                                 conn,
-                                adapter,
-                                entry,
-                                handle,
-                                max_steps,
-                                &mut bufs,
+                                &mut io.bufs,
                                 local.as_deref_mut(),
                                 batch_now,
                             );
@@ -203,14 +228,10 @@ pub(super) fn run_reactor_shard(
                             conn.set_mute_read_while_pending(true);
                         } else if !conn.close_after_write() && !conn.has_write_pending() {
                             alive = handle_readable(
-                                protocol,
+                                &env,
                                 conn,
                                 &mut read_tmp,
-                                adapter,
-                                entry,
-                                handle,
-                                max_steps,
-                                &mut bufs,
+                                &mut io.bufs,
                                 local.as_deref_mut(),
                                 batch_now,
                             );
@@ -226,23 +247,16 @@ pub(super) fn run_reactor_shard(
                             flush_queue.enqueue(token, conn);
                         }
                     } else {
-                        slab.close_slot(slot, &mut poller);
+                        io.slab.close_slot(slot, &mut io.poller);
                     }
                 }
             }
         }
         flush_queue.flush_all(
-            protocol,
-            adapter,
-            entry,
-            handle,
+            &env,
             &connections.storage,
-            max_steps,
             false,
-            &mut slab,
-            &mut pending_tracker,
-            &mut poller,
-            &mut bufs,
+            &mut io,
             local.as_deref_mut(),
             batch_now,
         );
@@ -254,8 +268,7 @@ pub(super) fn run_reactor_shard(
                 connections,
                 handoff_tx,
                 &mut rr_cursor,
-                &mut slab,
-                &mut poller,
+                &mut io,
                 batch_now,
             );
         }
@@ -271,12 +284,32 @@ pub(super) fn run_reactor_shard(
     if let Some(rx) = handoff_rx {
         rx.drain_into(&mut handoff_batch);
         for conn in handoff_batch.items.drain(..) {
-            slab.register(conn, &mut poller, protocol);
+            io.slab.register(conn, &mut io.poller, protocol);
         }
     }
 
+    drain_shard_connections(
+        &env,
+        &connections.storage,
+        reply_wake,
+        &mut io,
+        &mut flush_queue,
+        &mut events,
+        local,
+    )
+}
+
+fn drain_shard_connections(
+    env: &DispatchEnv<'_>,
+    storage: &ResourceAccount,
+    reply_wake: Option<&ReplyWakePipe<'_>>,
+    io: &mut ReactorIoState,
+    flush_queue: &mut FlushQueue,
+    events: &mut Vec<PollerEvent>,
+    mut local: Option<&mut wings_runtime::LocalWorker>,
+) -> Result<(), String> {
     let deadline = Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
-    while !slab.is_empty() {
+    while !io.slab.is_empty() {
         let drain_now = Instant::now();
         if drain_now >= deadline {
             break;
@@ -288,52 +321,31 @@ pub(super) fn run_reactor_shard(
             pipe.begin_poll(true);
         }
         poll_pending_requests(
-            protocol,
-            adapter,
-            entry,
-            handle,
-            &connections.storage,
-            max_steps,
+            env,
+            storage,
             true,
             reply_wake.is_some(),
-            &mut slab,
-            &mut pending_tracker,
-            &mut flush_queue,
-            &mut poller,
-            &mut bufs,
+            io,
+            flush_queue,
             drain_now,
         );
-        flush_queue.flush_all(
-            protocol,
-            adapter,
-            entry,
-            handle,
-            &connections.storage,
-            max_steps,
-            true,
-            &mut slab,
-            &mut pending_tracker,
-            &mut poller,
-            &mut bufs,
-            local.as_deref_mut(),
-            drain_now,
-        );
-        for slot in 0..slab.len() {
-            slab.drain_slot(slot, &mut poller, drain_now);
+        flush_queue.flush_all(env, storage, true, io, local.as_deref_mut(), drain_now);
+        for slot in 0..io.slab.len() {
+            io.slab.drain_slot(slot, &mut io.poller, drain_now);
         }
-        if !slab.is_empty() {
+        if !io.slab.is_empty() {
             let remaining = deadline.saturating_duration_since(drain_now);
             if !remaining.is_zero() {
                 let wait_timeout = reply_wait_timeout(
-                    handle,
+                    env.handle,
                     reply_wake.is_some(),
-                    !pending_tracker.is_empty(),
+                    !io.pending_tracker.is_empty(),
                     remaining.min(Duration::from_millis(10)),
                 );
                 if let Some(worker) = local.as_deref_mut() {
-                    worker.poll_io(wait_timeout, |wait| poller.wait(wait, &mut events));
+                    worker.poll_io(wait_timeout, |wait| io.poller.wait(wait, events));
                 } else {
-                    poller.wait(wait_timeout, &mut events);
+                    io.poller.wait(wait_timeout, events);
                 }
             }
         }

@@ -150,23 +150,23 @@ fn reactors_share_a_keepalive_limit_and_readmit_after_close() {
     let tenant_reactor = tenant.clone();
     let handle_reactor = handle.clone();
     let server = thread::spawn(move || {
-        reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::HTTP,
+        reactor_pool::serve_reactor_on_listener(reactor_pool::ListenerReactorConfig {
+            protocol: ServeProtocol::HTTP,
             listener,
-            None,
-            2,
-            ConnectionLimits {
+            admin_addr: None,
+            desired_shards: 2,
+            limits: ConnectionLimits {
                 max: 64,
                 ..ConnectionLimits::default()
             },
-            &stop_reactor,
-            None,
-            &tenant_reactor,
-            None,
-            None,
-            &handle_reactor,
-            1024,
-        )
+            stop_flag: &stop_reactor,
+            wake_fd: None,
+            app_tenant: &tenant_reactor,
+            entries: None,
+            local: None,
+            handle: &handle_reactor,
+            max_steps: 1024,
+        })
         .unwrap();
     });
 
@@ -261,20 +261,20 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
     let tenant_reactor = tenant.clone();
     let handle_reactor = handle.clone();
     let server = thread::spawn(move || {
-        reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::HTTP,
+        reactor_pool::serve_reactor_on_listener(reactor_pool::ListenerReactorConfig {
+            protocol: ServeProtocol::HTTP,
             listener,
-            None,
-            2,
-            ConnectionLimits::default(),
-            &stop_reactor,
-            None,
-            &tenant_reactor,
-            None,
-            None,
-            &handle_reactor,
-            1024,
-        )
+            admin_addr: None,
+            desired_shards: 2,
+            limits: ConnectionLimits::default(),
+            stop_flag: &stop_reactor,
+            wake_fd: None,
+            app_tenant: &tenant_reactor,
+            entries: None,
+            local: None,
+            handle: &handle_reactor,
+            max_steps: 1024,
+        })
         .unwrap();
     });
 
@@ -435,20 +435,20 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
     let tenant_tcp = tenant.clone();
     let handle_tcp = handle.clone();
     let tcp_server = thread::spawn(move || {
-        reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::TCP,
-            tcp_listener,
-            None,
-            4,
-            ConnectionLimits::default(),
-            &stop_tcp,
-            None,
-            &tenant_tcp,
-            None,
-            None,
-            &handle_tcp,
-            1024,
-        )
+        reactor_pool::serve_reactor_on_listener(reactor_pool::ListenerReactorConfig {
+            protocol: ServeProtocol::TCP,
+            listener: tcp_listener,
+            admin_addr: None,
+            desired_shards: 4,
+            limits: ConnectionLimits::default(),
+            stop_flag: &stop_tcp,
+            wake_fd: None,
+            app_tenant: &tenant_tcp,
+            entries: None,
+            local: None,
+            handle: &handle_tcp,
+            max_steps: 1024,
+        })
         .unwrap();
     });
 
@@ -656,20 +656,20 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
     let tenant_reactor = tenant.clone();
     let handle_reactor = handle.clone();
     let server = thread::spawn(move || {
-        reactor_pool::serve_reactor_on_listener(
-            ServeProtocol::HTTP,
+        reactor_pool::serve_reactor_on_listener(reactor_pool::ListenerReactorConfig {
+            protocol: ServeProtocol::HTTP,
             listener,
-            None,
-            2,
-            ConnectionLimits::default(),
-            &stop_reactor,
-            None,
-            &tenant_reactor,
-            None,
-            None,
-            &handle_reactor,
-            1024,
-        )
+            admin_addr: None,
+            desired_shards: 2,
+            limits: ConnectionLimits::default(),
+            stop_flag: &stop_reactor,
+            wake_fd: None,
+            app_tenant: &tenant_reactor,
+            entries: None,
+            local: None,
+            handle: &handle_reactor,
+            max_steps: 1024,
+        })
         .unwrap();
     });
 

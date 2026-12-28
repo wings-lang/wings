@@ -1,32 +1,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::cli::{
-    args::Network,
-    serve::{HttpRoute, RpcAllowlist},
-};
-use crate::{
-    AsyncHostCapability, HostCapabilityRegistry, LocalWorker, ResourceAccount, Resources,
-    ScalarModule, SchedulerSupervisor,
-};
+use crate::cli::serve::NetworkServeRequest;
+use crate::{AsyncHostCapability, HostCapabilityRegistry};
 
 pub(crate) type NetworkFactory = fn(usize) -> Box<dyn crate::host::async_driver::NetworkDriver>;
 type StoreFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
 type PortFactory = fn(&str, Option<&Path>) -> Result<crate::host::port::PortConfig, String>;
-type Listener = fn(
-    Network,
-    Option<std::net::SocketAddr>,
-    &ResourceAccount,
-    &ScalarModule,
-    usize,
-    Resources,
-    Option<usize>,
-    RpcAllowlist,
-    Option<HttpRoute<'_>>,
-    &mut SchedulerSupervisor,
-    Option<&mut LocalWorker>,
-    u64,
-) -> Result<(), String>;
+type Listener = fn(NetworkServeRequest<'_>) -> Result<(), String>;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Drivers {

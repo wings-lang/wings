@@ -1,5 +1,5 @@
 use super::reactor::{PendingResponse, ReactorBuffers, ReactorConn};
-use super::rpc::{RpcMethod, RpcSubmission, RpcTarget, submit_rpc};
+use super::rpc::{RpcEnv, RpcMethod, RpcPayload, RpcSubmission, RpcTarget, submit_rpc};
 use super::*;
 use wings_runtime::HandlerId;
 
@@ -25,6 +25,14 @@ pub(super) struct PendingRoute {
     handler: usize,
     pub(super) body_len: usize,
     deadline: Instant,
+}
+
+/// Parsed HTTP route request slice passed to `HttpRoute::start`.
+pub(super) struct HttpRouteRequest<'a> {
+    pub(super) path: &'a str,
+    pub(super) body: &'a [u8],
+    pub(super) http_close: bool,
+    pub(super) now: Instant,
 }
 
 impl<'app> HttpRoute<'app> {
@@ -134,21 +142,23 @@ impl<'app> HttpRoute<'app> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &self,
+        env: &DispatchEnv<'_>,
         entry: ShardEntry<'_>,
         conn: &ReactorConn,
-        adapter: &cli::Adapter,
-        path: &str,
-        body: &[u8],
-        handle: &SchedulerHandle,
-        max_steps: u64,
-        http_close: bool,
+        req: HttpRouteRequest<'_>,
         bufs: &mut ReactorBuffers,
         local: Option<&mut wings_runtime::LocalWorker>,
-        now: Instant,
     ) -> Result<RouteStart, RpcError> {
+        let HttpRouteRequest {
+            path,
+            body,
+            http_close,
+            now,
+        } = req;
+        let handle = env.handle;
+        let max_steps = env.max_steps;
         let Some(rest) = path
             .strip_prefix('/')
             .and_then(|path| path.strip_prefix(self.lookup.schema().name.as_str()))
@@ -187,17 +197,22 @@ impl<'app> HttpRoute<'app> {
                     })?;
             bufs.out.clear();
             let deadline = now + SOCKET_IO_TIMEOUT;
-            return match submit_rpc(
-                &conn.account,
-                adapter,
-                self.target,
-                RpcTarget::Fixed(pid),
-                entry.allowlist,
+            let rpc_env = RpcEnv {
+                account: &conn.account,
+                adapter: env.adapter,
+                module: self.target,
+                allowlist: entry.allowlist,
                 handle,
                 max_steps,
+            };
+            return match submit_rpc(
+                &rpc_env,
+                RpcTarget::Fixed(pid),
                 RpcMethod::Routed(target, deadline, now),
-                view,
-                args,
+                RpcPayload {
+                    view,
+                    raw_args: args,
+                },
                 &mut bufs.byte_args,
                 &mut bufs.out,
                 Some(worker),
@@ -244,15 +259,12 @@ impl<'app> HttpRoute<'app> {
 }
 
 impl PendingRoute {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn forward(
         &self,
+        env: &DispatchEnv<'_>,
         outcome: RequestOutcome,
         entry: ShardEntry<'_>,
         conn: &ReactorConn,
-        adapter: &cli::Adapter,
-        handle: &SchedulerHandle,
-        max_steps: u64,
         bufs: &mut ReactorBuffers,
         now: Instant,
     ) -> Result<wings_runtime::IngressRequest, RpcError> {
@@ -281,17 +293,22 @@ impl PendingRoute {
                     RouteError::BadRequest(message) => RpcError::BadRequest(message),
                     RouteError::NotFound => RpcError::TargetNotFound,
                 })?;
+        let rpc_env = RpcEnv {
+            account: &conn.account,
+            adapter: env.adapter,
+            module: route.target,
+            allowlist: entry.allowlist,
+            handle: env.handle,
+            max_steps: env.max_steps,
+        };
         match submit_rpc(
-            &conn.account,
-            adapter,
-            route.target,
+            &rpc_env,
             RpcTarget::Fixed(pid),
-            entry.allowlist,
-            handle,
-            max_steps,
             RpcMethod::Routed(handler, self.deadline, now),
-            view,
-            args,
+            RpcPayload {
+                view,
+                raw_args: args,
+            },
             &mut bufs.byte_args,
             &mut bufs.out,
             None,

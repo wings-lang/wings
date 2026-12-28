@@ -193,7 +193,6 @@ impl SchedulerSupervisor {
         self.spawn_configured(module, limits, Some(records), policy, None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn spawn_with_heap_in_pool(
         &mut self,
         module: &ScalarModule,
@@ -205,7 +204,6 @@ impl SchedulerSupervisor {
         self.spawn_configured(module, limits, Some(records), policy, Some(pool))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn spawn_configured(
         &mut self,
         module: &ScalarModule,

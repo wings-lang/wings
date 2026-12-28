@@ -22,7 +22,7 @@ mod admin;
 pub(crate) use admin::AdminServer;
 mod entries;
 use entries::ShardEntry;
-pub use entries::serve_network;
+pub use entries::{NetworkServeRequest, serve_network};
 mod http;
 mod http_route;
 pub use http_route::HttpRoute;
@@ -71,7 +71,6 @@ pub fn serve_stdio(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn serve_stdio_stream(
     cli_account: &ResourceAccount,
     entry: Option<(&ScalarModule, SchedulerPid, RpcAllowlist)>,
@@ -110,20 +109,27 @@ fn serve_stdio_stream(
             .map_err(RpcError::BadRequest)
             .and_then(|(view, msg_name, args)| match entry {
                 None => Err(RpcError::UnknownHandler(msg_name.to_string())),
-                Some((entry_module, entry_pid, allowlist)) => execute_rpc(
-                    cli_account,
-                    &adapter,
-                    entry_module,
-                    entry_pid,
-                    allowlist,
-                    handle,
-                    max_steps,
-                    view,
-                    msg_name,
-                    args,
-                    &mut byte_args,
-                    &mut out,
-                ),
+                Some((entry_module, entry_pid, allowlist)) => {
+                    let env = rpc::RpcEnv {
+                        account: cli_account,
+                        adapter: &adapter,
+                        module: entry_module,
+                        allowlist,
+                        handle,
+                        max_steps,
+                    };
+                    execute_rpc(
+                        &env,
+                        entry_pid,
+                        msg_name,
+                        rpc::RpcPayload {
+                            view,
+                            raw_args: args,
+                        },
+                        &mut byte_args,
+                        &mut out,
+                    )
+                }
             });
         if let Err(err) = result {
             write_stdio_error(&mut out, &err);
@@ -140,12 +146,20 @@ fn write_stdio_error(out: &mut Vec<u8>, err: &RpcError) {
     out.push(b'\n');
 }
 
+/// Read-only per-shard dispatch context shared across reactor frame, flush,
+/// pending-reply, and HTTP route helpers.
+#[derive(Clone, Copy)]
+struct DispatchEnv<'a> {
+    protocol: ServeProtocol,
+    adapter: &'a cli::Adapter,
+    entry: Option<ShardEntry<'a>>,
+    handle: &'a SchedulerHandle,
+    max_steps: u64,
+}
+
 type DispatchFrame = fn(
+    &DispatchEnv<'_>,
     &mut reactor::ReactorConn,
-    &cli::Adapter,
-    Option<ShardEntry<'_>>,
-    &SchedulerHandle,
-    u64,
     &mut reactor::ReactorBuffers,
     Option<&mut wings_runtime::LocalWorker>,
     Instant,

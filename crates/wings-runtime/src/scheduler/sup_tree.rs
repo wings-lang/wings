@@ -360,9 +360,11 @@ unsafe extern "C" fn sup_boot_effect_call(
                 boot.sup_pid,
                 boot.sup_mailbox,
                 request.handler as usize,
-                arguments.as_slice(),
-                &lists,
-                &bytes,
+                spawn::SpawnInitArgs {
+                    arguments: arguments.as_slice(),
+                    lists: &lists,
+                    bytes: &bytes,
+                },
                 boot.depth + 1,
             ) {
                 Ok(()) => {
@@ -463,22 +465,21 @@ impl Shared {
             sup_pid,
             parent,
             encoded_handler,
-            arguments,
-            lists,
-            bytes,
+            spawn::SpawnInitArgs {
+                arguments,
+                lists,
+                bytes,
+            },
             0,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_supervise_spawn_at_depth(
         &self,
         sup_pid: SchedulerPid,
         parent: &SharedMailbox,
         encoded_handler: usize,
-        arguments: &[i64],
-        lists: &ListPayload,
-        bytes: &BytePayload,
+        init: spawn::SpawnInitArgs<'_>,
         depth: usize,
     ) -> Result<(), String> {
         if self.run_queues.closed.load(Ordering::Acquire)
@@ -500,14 +501,8 @@ impl Shared {
         if target_mod.manifest().process != child_spec.actor {
             return Err("supervisor child actor does not match manifest spec".into());
         }
-        let (child_pid, child_cap) = self.spawn_child_with_args_at_depth(
-            &target_mod,
-            parent,
-            arguments,
-            lists,
-            bytes,
-            depth,
-        )?;
+        let (child_pid, child_cap) =
+            self.spawn_child_with_args_at_depth(&target_mod, parent, init, depth)?;
         let attach_res = {
             let mut state = self.lock();
             if state.closed

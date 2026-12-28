@@ -142,6 +142,16 @@ pub(super) fn start(
     }
 }
 
+/// Bundled per-message completion inputs for `finish_process` / `finish_claimed_process`.
+pub(super) struct FinishContext {
+    pub(super) snapshot: Option<ExecutionSnapshot>,
+    pub(super) handler: usize,
+    pub(super) reply: Reply,
+    pub(super) raw_charge: (u32, u64, bool),
+    pub(super) result: Result<Option<RequestOutcome>, String>,
+    pub(super) allow_continue: bool,
+}
+
 pub(super) fn finish(
     shared: &Arc<Shared>,
     index: usize,
@@ -168,12 +178,14 @@ pub(super) fn finish(
         index,
         mailbox,
         process,
-        snapshot,
-        handler,
-        reply,
-        (bytes, u64::from(has_msg), gated),
-        result,
-        allow_continue,
+        FinishContext {
+            snapshot,
+            handler,
+            reply,
+            raw_charge: (bytes, u64::from(has_msg), gated),
+            result,
+            allow_continue,
+        },
     )
 }
 
@@ -186,48 +198,39 @@ pub(super) fn hibernate_idle_actor(mailbox: &SharedMailbox) {
 }
 
 /// Commits one completed message and releases ownership off global `Mutex<State>` when healthy.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_process(
     shared: &Arc<Shared>,
     index: usize,
     mailbox: SharedMailbox,
     process: ScalarProcess,
-    snapshot: Option<ExecutionSnapshot>,
-    handler: usize,
-    reply: Reply,
-    raw_charge: (u32, u64, bool),
-    result: Result<Option<RequestOutcome>, String>,
-    allow_continue: bool,
+    ctx: FinishContext,
 ) -> Option<Claim> {
     finish_claimed_process(
         shared,
         index,
         mailbox,
         super::mailbox::ClaimedImage::from_detached(process.detach()),
-        snapshot,
-        handler,
-        reply,
-        raw_charge,
-        result,
-        allow_continue,
+        ctx,
     )
 }
 
 /// Commits one completed message from a `ClaimedImage` without cloning/dropping
 /// `ScalarModule` or `ResourceAccount` `Arc`s on the healthy fast path.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_claimed_process(
     shared: &Arc<Shared>,
     index: usize,
     mailbox: SharedMailbox,
     image: super::mailbox::ClaimedImage,
-    snapshot: Option<ExecutionSnapshot>,
-    handler: usize,
-    mut reply: Reply,
-    raw_charge: (u32, u64, bool),
-    result: Result<Option<RequestOutcome>, String>,
-    allow_continue: bool,
+    ctx: FinishContext,
 ) -> Option<Claim> {
+    let FinishContext {
+        snapshot,
+        handler,
+        mut reply,
+        raw_charge,
+        result,
+        allow_continue,
+    } = ctx;
     let pid = mailbox.inner.pid();
     let is_ref_state = mailbox.inner.module.manifest().state.is_reference();
     let committed_state = (!is_ref_state).then_some(image.state);
@@ -420,19 +423,21 @@ pub(super) fn finish_claimed_process(
                     None => (None, 0, 0, None, None),
                 };
             shared.fault_log.record(crate::FaultReport::new(
-                pid.slot,
-                pid.generation,
-                actor.module().manifest().process.clone(),
-                Some(name.clone()),
-                source_line,
-                call_stack,
-                reason_text,
-                fault,
-                steps_consumed,
-                max_steps,
-                heap_allocated,
-                heap_collections,
-                shared.run_queues.elapsed_ms(),
+                crate::telemetry::FaultReportInput {
+                    pid_slot: pid.slot,
+                    pid_generation: pid.generation,
+                    actor: actor.module().manifest().process.clone(),
+                    handler: Some(name.clone()),
+                    source_line,
+                    call_stack,
+                    reason: reason_text,
+                    fault,
+                    steps_consumed,
+                    max_steps,
+                    heap_allocated,
+                    heap_collections,
+                    elapsed_ms: shared.run_queues.elapsed_ms(),
+                },
             ));
             shared.run_queues.inc_failed(index);
             Some(SchedulerExitSnapshot {

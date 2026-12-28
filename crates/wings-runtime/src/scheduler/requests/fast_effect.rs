@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::super::*;
+use super::FastRequestParams;
 use super::thread_request_hint;
 
 impl EffectSendTarget {
@@ -191,17 +192,19 @@ impl EffectSendTarget {
             Some(self.worker_index),
             self.mailbox.inner.pid(),
             &self.mailbox,
-            is_cross,
-            is_try,
-            request.target,
-            request.handler as usize,
-            request.callback as usize,
-            request.timeout_ms,
-            arguments,
-            lists,
-            bytes,
-            completion_ctx,
-            budget,
+            FastRequestParams {
+                is_cross_actor: is_cross,
+                is_try,
+                target_cap: request.target,
+                raw_handler: request.handler as usize,
+                callback_idx: request.callback as usize,
+                timeout_ms: request.timeout_ms,
+                arguments,
+                lists,
+                bytes,
+                completion_ctx,
+                budget,
+            },
         );
         if status == wings_abi::STATUS_OK {
             unsafe { output.write(cap) };
@@ -245,24 +248,26 @@ impl EffectSendTarget {
 }
 
 impl Shared {
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::scheduler) fn execute_request_fast(
         &self,
         worker_index: Option<usize>,
         owner_pid: SchedulerPid,
         owner_mb: &SharedMailbox,
-        is_cross_actor: bool,
-        is_try: bool,
-        target_cap: i64,
-        raw_handler: usize,
-        callback_idx: usize,
-        timeout_ms: i64,
-        arguments: MessageArguments,
-        mut lists: ListPayload,
-        mut bytes: BytePayload,
-        completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
-        budget: u64,
+        params: FastRequestParams,
     ) -> (u32, i64) {
+        let FastRequestParams {
+            is_cross_actor,
+            is_try,
+            target_cap,
+            raw_handler,
+            callback_idx,
+            timeout_ms,
+            arguments,
+            mut lists,
+            mut bytes,
+            completion_ctx,
+            budget,
+        } = params;
         let reject = |code: i64| {
             if is_try {
                 (wings_abi::STATUS_OK, code)
@@ -548,17 +553,12 @@ impl Shared {
                 None,
                 pid,
                 &owner_mb,
-                base_op == wings_abi::EFFECT_REQUEST_ACTOR,
-                is_try,
-                eff.target,
-                eff.handler,
-                eff.callback,
-                eff.timeout_ms,
-                eff.arguments,
-                eff.lists,
-                eff.bytes,
-                eff.context,
-                budget,
+                FastRequestParams::from_process_effect(
+                    eff,
+                    base_op == wings_abi::EFFECT_REQUEST_ACTOR,
+                    is_try,
+                    budget,
+                ),
             ));
         }
         if op == wings_abi::EFFECT_CANCEL_REQUEST {

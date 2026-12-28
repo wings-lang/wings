@@ -34,9 +34,16 @@ impl Shared {
                 return Ok(0);
             }
         }
-        let Ok((child_pid, child_cap)) =
-            self.spawn_child_with_args_at_depth(&target_mod, parent, arguments, lists, bytes, 1)
-        else {
+        let Ok((child_pid, child_cap)) = self.spawn_child_with_args_at_depth(
+            &target_mod,
+            parent,
+            spawn::SpawnInitArgs {
+                arguments,
+                lists,
+                bytes,
+            },
+            1,
+        ) else {
             return Ok(0);
         };
         let attach_res = {
