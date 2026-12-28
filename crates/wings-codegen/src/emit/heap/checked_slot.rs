@@ -87,6 +87,8 @@ impl CheckedSlotCache {
             | Operation::TailInts(_)
             | Operation::HeadRef(_)
             | Operation::TailRefs(_) => {}
+            Operation::Stdlib { function, .. } if crate::emit::is_pure_scalar_stdlib(*function) => {
+            }
             _ => self.clear(),
         }
     }

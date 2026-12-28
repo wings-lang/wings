@@ -134,6 +134,12 @@ pub(super) fn summarize_direct_function(
                 };
                 acc.base_steps = next;
             }
+            Operation::Stdlib { function, .. } if crate::emit::is_pure_scalar_stdlib(function) => {
+                let Some(next) = acc.base_steps.checked_add(1) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
+            }
             Operation::Call {
                 function: callee_idx,
                 ..

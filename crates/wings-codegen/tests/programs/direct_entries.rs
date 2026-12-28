@@ -41,6 +41,105 @@ fn direct_entry_absent_for_heap_handler_but_present_for_scalar_handler() {
 }
 
 #[test]
+fn direct_entry_present_for_dynamic_numeric_stdlib_handlers() {
+    let directory = Directory::new();
+    let mut program = program();
+    program.handlers.push(handler(
+        "IntOps",
+        vec![
+            ("a", ValueType::Int),
+            ("b", ValueType::Int),
+            ("c", ValueType::Int),
+        ],
+        Some(ValueType::Int),
+        Function {
+            instructions: vec![
+                int(Operation::Argument(0)),
+                int(Operation::Argument(1)),
+                int(Operation::Argument(2)),
+                int(Operation::Stdlib {
+                    function: wings_stdlib::Runtime::IntMin,
+                    arguments: vec![0, 1],
+                }),
+                int(Operation::Stdlib {
+                    function: wings_stdlib::Runtime::IntMax,
+                    arguments: vec![3, 2],
+                }),
+                int(Operation::Stdlib {
+                    function: wings_stdlib::Runtime::IntAbs,
+                    arguments: vec![4],
+                }),
+                int(Operation::Stdlib {
+                    function: wings_stdlib::Runtime::IntClamp,
+                    arguments: vec![5, 1, 2],
+                }),
+            ],
+            state: 6,
+            reply: 6,
+        },
+    ));
+    program.handlers.push(handler(
+        "FloatOps",
+        vec![
+            ("a", ValueType::Float),
+            ("b", ValueType::Float),
+            ("c", ValueType::Float),
+        ],
+        Some(ValueType::Bool),
+        Function {
+            instructions: vec![
+                instruction(ValueType::Int, Operation::State),
+                instruction(ValueType::Float, Operation::Argument(0)),
+                instruction(ValueType::Float, Operation::Argument(1)),
+                instruction(ValueType::Float, Operation::Argument(2)),
+                instruction(
+                    ValueType::Float,
+                    Operation::Stdlib {
+                        function: wings_stdlib::Runtime::FloatAbs,
+                        arguments: vec![1],
+                    },
+                ),
+                instruction(
+                    ValueType::Float,
+                    Operation::Stdlib {
+                        function: wings_stdlib::Runtime::FloatMin,
+                        arguments: vec![4, 2],
+                    },
+                ),
+                instruction(
+                    ValueType::Float,
+                    Operation::Stdlib {
+                        function: wings_stdlib::Runtime::FloatMax,
+                        arguments: vec![5, 3],
+                    },
+                ),
+                instruction(
+                    ValueType::Float,
+                    Operation::Stdlib {
+                        function: wings_stdlib::Runtime::FloatClamp,
+                        arguments: vec![6, 2, 3],
+                    },
+                ),
+                instruction(
+                    ValueType::Bool,
+                    Operation::Stdlib {
+                        function: wings_stdlib::Runtime::FloatIsFinite,
+                        arguments: vec![7],
+                    },
+                ),
+            ],
+            state: 0,
+            reply: 8,
+        },
+    ));
+    program.validate().unwrap();
+    let manifest = build_and_read(&program, &directory);
+    assert!(!manifest.uses_heap);
+    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(1)));
+}
+
+#[test]
 fn direct_entry_absent_for_record_replying_handler() {
     let directory = Directory::new();
     let mut program = program();

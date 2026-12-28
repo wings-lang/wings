@@ -9,7 +9,7 @@ mod string;
 use super::*;
 use crate::llvm::Variable;
 
-pub(crate) use float::is_pure_scalar;
+pub(crate) use float::{is_pure_scalar, is_pure_scalar_stdlib};
 
 /// Register-resident effective step budget (`min(remaining_steps, slice_remaining)`).
 ///
@@ -213,6 +213,10 @@ pub(super) fn emit_pure_scalar(
         }
         Operation::IntToFloat(value) => float::from_int(builder, registers[value]),
         Operation::FloatToInt(value) => float::to_int(builder, registers[value], exit),
+        Operation::Stdlib {
+            function,
+            ref arguments,
+        } => float::stdlib_scalar(builder, function, arguments, registers, exit),
 
         Operation::Compare(comparison, left, right) => {
             if register_types[left] == wings_abi::ValueType::Float {
@@ -572,8 +576,7 @@ pub(super) fn fail_if(builder: &mut FunctionBuilder<'_>, condition: Value, statu
 }
 
 /// Maps loop-header phi roots (`header..header + initials.len()`) back to their
-/// pre-loop `initials` so a pre-header poll publishes only registers defined
-/// before the loop block.
+/// pre-loop `initials` for pre-header polling.
 pub(super) fn remap_pre_loop_roots(
     live: &[usize],
     header: usize,
@@ -592,10 +595,6 @@ pub(super) fn remap_pre_loop_roots(
     mapped
 }
 
-/// Emits a zero-call inline fast path for reading inline fields (`0` or `1`) of
-/// a 32-byte `#[repr(C)]` `RecordHeap::Slot` directly from `ScalarContext::heap_slots`,
-/// falling back to `slow_fallback` on any invalid reference, layout mismatch,
-/// or absent slot table.
 pub(super) use heap::{emit_heap_op, is_inline_alloc_op};
 
 #[cfg(test)]
@@ -618,6 +617,42 @@ mod tests {
             Operation::Negate(0),
             Operation::Compare(Comparison::Equal, 0, 0),
             Operation::Binary(Operator::Add, 0, 0),
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntAbs,
+                arguments: vec![0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntMin,
+                arguments: vec![0, 0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntMax,
+                arguments: vec![0, 0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntClamp,
+                arguments: vec![0, 0, 0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::FloatAbs,
+                arguments: vec![0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::FloatMin,
+                arguments: vec![0, 0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::FloatMax,
+                arguments: vec![0, 0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::FloatClamp,
+                arguments: vec![0, 0, 0],
+            },
+            Operation::Stdlib {
+                function: wings_stdlib::Runtime::FloatIsFinite,
+                arguments: vec![0],
+            },
         ];
         for operation in positives {
             assert!(is_pure_scalar(&operation), "{operation:?}");

@@ -12,7 +12,8 @@ pub(super) use context::{BodyContext, BodyKind};
 use super::*;
 use crate::emit::{
     ScalarParams, emit_heap_op, emit_pure_scalar, init_budget, is_deferrable_op,
-    is_inline_alloc_op, needs_inline_roots, poll_control, publish_roots_incremental,
+    is_inline_alloc_op, is_pure_scalar, needs_inline_roots, poll_control,
+    publish_roots_incremental,
 };
 
 pub(super) fn compile_body(
@@ -454,24 +455,16 @@ pub(super) fn try_compile_inline_body(
                 }
             }
             Operation::PhiValue(_) => unreachable!("phi values are consumed with owner op"),
-            Operation::Constant(_)
-            | Operation::NullPid
-            | Operation::NullRequestId
-            | Operation::IntToRequestId(_)
-            | Operation::State
-            | Operation::Argument(_)
-            | Operation::Negate(_)
-            | Operation::Compare(_, _, _)
-            | Operation::Binary(_, _, _)
-            | Operation::IntToFloat(_)
-            | Operation::FloatToInt(_) => emit_pure_scalar(
-                &mut builder,
-                &instruction.operation,
-                frame::scalar_params(kind, &parameters),
-                &registers,
-                &register_types,
-                exit,
-            ),
+            ref op if matches!(op, Operation::IntToRequestId(_)) || is_pure_scalar(op) => {
+                emit_pure_scalar(
+                    &mut builder,
+                    op,
+                    frame::scalar_params(kind, &parameters),
+                    &registers,
+                    &register_types,
+                    exit,
+                )
+            }
             Operation::StringLiteral(ref value) => literals::emit_literal_op(
                 &mut builder,
                 pointer_type,

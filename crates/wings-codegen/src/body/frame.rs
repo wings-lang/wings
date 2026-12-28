@@ -122,6 +122,9 @@ pub(super) fn import_runtime_signatures(
 }
 
 pub(crate) fn is_heap_op(operation: &Operation) -> bool {
+    if let Operation::Stdlib { function, .. } = operation {
+        return !crate::emit::is_pure_scalar_stdlib(*function);
+    }
     matches!(
         operation,
         Operation::RecordNew { .. }
@@ -158,7 +161,6 @@ pub(crate) fn is_heap_op(operation: &Operation) -> bool {
             | Operation::StringLen(_)
             | Operation::StringAt(_, _)
             | Operation::StringSlice(_)
-            | Operation::Stdlib { .. }
             | Operation::ConcatStrings(_, _)
             | Operation::EqualStrings(_, _)
             | Operation::StringLiteral(_)
