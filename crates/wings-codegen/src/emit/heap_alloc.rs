@@ -41,12 +41,56 @@ pub(super) fn emit_inline_record_new(
     let needs_check = arguments.iter().any(|&r| {
         !matches!(
             function.instructions[r].ty,
-            wings_abi::ValueType::Int | wings_abi::ValueType::Bool | wings_abi::ValueType::Unit
+            wings_abi::ValueType::Int
+                | wings_abi::ValueType::Float
+                | wings_abi::ValueType::Bool
+                | wings_abi::ValueType::Unit
         )
     });
     let zero = builder.ins().iconst(types::I64, 0);
     let f0 = arguments.first().map_or(zero, |&r| registers[r]);
     let f1 = arguments.get(1).map_or(zero, |&r| registers[r]);
+    let alloc = |builder: &mut FunctionBuilder<'_>,
+                 fallback: &dyn Fn(&mut FunctionBuilder<'_>) -> Value| {
+        if let Some(donor_val) = donor {
+            emit_reuse_or_alloc(
+                builder,
+                pointer_type,
+                context,
+                donor_val,
+                layout_id,
+                f0,
+                f1,
+                |b| {
+                    emit_inline_slot_alloc(
+                        b,
+                        pointer_type,
+                        context,
+                        layout_id,
+                        f0,
+                        f1,
+                        roots,
+                        live,
+                        registers,
+                        fallback,
+                    )
+                },
+            )
+        } else {
+            emit_inline_slot_alloc(
+                builder,
+                pointer_type,
+                context,
+                layout_id,
+                f0,
+                f1,
+                roots,
+                live,
+                registers,
+                fallback,
+            )
+        }
+    };
     if needs_check {
         let slow_arg = builder.create_block();
         builder.set_cold_block(slow_arg);
@@ -62,44 +106,7 @@ pub(super) fn emit_inline_record_new(
                 slow_arg,
             );
         }
-        let allocated = if let Some(donor_val) = donor {
-            emit_reuse_or_alloc(
-                builder,
-                pointer_type,
-                context,
-                donor_val,
-                layout_id,
-                f0,
-                f1,
-                |builder| {
-                    emit_inline_slot_alloc(
-                        builder,
-                        pointer_type,
-                        context,
-                        layout_id,
-                        f0,
-                        f1,
-                        roots,
-                        live,
-                        registers,
-                        &slow,
-                    )
-                },
-            )
-        } else {
-            emit_inline_slot_alloc(
-                builder,
-                pointer_type,
-                context,
-                layout_id,
-                f0,
-                f1,
-                roots,
-                live,
-                registers,
-                &slow,
-            )
-        };
+        let allocated = alloc(builder, &slow);
         builder.ins().jump(done, &[allocated]);
         builder.switch_to_block(slow_arg);
         publish_roots(builder, pointer_type, roots, live, registers);
@@ -107,43 +114,8 @@ pub(super) fn emit_inline_record_new(
         builder.ins().jump(done, &[fallback]);
         builder.switch_to_block(done);
         builder.block_params(done)[0]
-    } else if let Some(donor_val) = donor {
-        emit_reuse_or_alloc(
-            builder,
-            pointer_type,
-            context,
-            donor_val,
-            layout_id,
-            f0,
-            f1,
-            |builder| {
-                emit_inline_slot_alloc(
-                    builder,
-                    pointer_type,
-                    context,
-                    layout_id,
-                    f0,
-                    f1,
-                    roots,
-                    live,
-                    registers,
-                    slow,
-                )
-            },
-        )
     } else {
-        emit_inline_slot_alloc(
-            builder,
-            pointer_type,
-            context,
-            layout_id,
-            f0,
-            f1,
-            roots,
-            live,
-            registers,
-            slow,
-        )
+        alloc(builder, &slow)
     }
 }
 
@@ -475,7 +447,11 @@ pub(super) fn emit_inline_slot_alloc(
     let ptrs_ok = builder.ins().band(c0, in_bounds);
 
     let check_bit = builder.create_block();
+    let scan_word = builder.create_block();
+    let check_cand = builder.create_block();
     let check_gen = builder.create_block();
+    builder.append_block_param(check_gen, types::I32);
+    builder.append_block_param(check_gen, types::I64);
     let fast_alloc = builder.create_block();
     let slow_block = builder.create_block();
     builder.set_cold_block(slow_block);
@@ -495,12 +471,42 @@ pub(super) fn emit_inline_slot_alloc(
     let bit_mask = builder.ins().ishl(one, bit_idx);
     let bit_set = builder.ins().band(word, bit_mask);
     let is_free = builder.ins().icmp_imm(IntCC::NotEqual, bit_set, 0);
-    builder.ins().brif(is_free, check_gen, &[], slow_block, &[]);
+    builder
+        .ins()
+        .brif(is_free, check_gen, &[hint, bit_mask], scan_word, &[]);
+
+    // Hint bit was occupied; probe the already-loaded 64-slot bitmap word with
+    // `cttz` before falling back to the runtime allocator.
+    builder.switch_to_block(scan_word);
+    let word_nonzero = builder.ins().icmp_imm(IntCC::NotEqual, word, 0);
+    builder
+        .ins()
+        .brif(word_nonzero, check_cand, &[], slow_block, &[]);
+
+    builder.switch_to_block(check_cand);
+    let tz = builder.ins().cttz(word);
+    let tz_i32 = builder.ins().ireduce(types::I32, tz);
+    let word_base = builder.ins().band_imm(hint, !63i64);
+    let cand_slot = builder.ins().bor(word_base, tz_i32);
+    let cand_in_bounds = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, cand_slot, capacity);
+    let cand_mask = builder.ins().ishl(one, tz);
+    builder.ins().brif(
+        cand_in_bounds,
+        check_gen,
+        &[cand_slot, cand_mask],
+        slow_block,
+        &[],
+    );
 
     builder.switch_to_block(check_gen);
+    let chosen_slot = builder.block_params(check_gen)[0];
+    let chosen_mask = builder.block_params(check_gen)[1];
+    let chosen_ext = builder.ins().uextend(pointer_type, chosen_slot);
     let slot_byte_off = builder
         .ins()
-        .ishl_imm(hint_ext, i64::from(wings_abi::HEAP_SLOT_SHIFT));
+        .ishl_imm(chosen_ext, i64::from(wings_abi::HEAP_SLOT_SHIFT));
     let slot_ptr = builder.ins().iadd(slots_ptr, slot_byte_off);
     let slot_gen = builder.ins().load(
         types::I32,
@@ -514,7 +520,7 @@ pub(super) fn emit_inline_slot_alloc(
         .brif(nonzero_gen, fast_alloc, &[], slow_block, &[]);
 
     builder.switch_to_block(fast_alloc);
-    let neg_mask = builder.ins().bnot(bit_mask);
+    let neg_mask = builder.ins().bnot(chosen_mask);
     let next_word = builder.ins().band(word, neg_mask);
     builder.ins().store(MemFlags::new(), next_word, word_ptr, 0);
     builder.ins().store(
@@ -529,27 +535,20 @@ pub(super) fn emit_inline_slot_alloc(
         slot_ptr,
         wings_abi::HEAP_SLOT_INLINE_OFFSET + 8,
     );
-    let layout_val = builder.ins().iconst(types::I16, i64::from(layout_id));
+    const _: () = {
+        assert!(cfg!(target_endian = "little"));
+        assert!(wings_abi::HEAP_SLOT_OCCUPIED_OFFSET == wings_abi::HEAP_SLOT_LAYOUT_OFFSET + 2);
+        assert!(wings_abi::HEAP_SLOT_UNIQUE_OFFSET == wings_abi::HEAP_SLOT_LAYOUT_OFFSET + 3);
+    };
+    let packed_meta = 0x0101_0000i64 | i64::from(layout_id);
+    let meta_val = builder.ins().iconst(types::I32, packed_meta);
     builder.ins().store(
         MemFlags::new(),
-        layout_val,
+        meta_val,
         slot_ptr,
         wings_abi::HEAP_SLOT_LAYOUT_OFFSET,
     );
-    let one_byte = builder.ins().iconst(types::I8, 1);
-    builder.ins().store(
-        MemFlags::new(),
-        one_byte,
-        slot_ptr,
-        wings_abi::HEAP_SLOT_OCCUPIED_OFFSET,
-    );
-    builder.ins().store(
-        MemFlags::new(),
-        one_byte,
-        slot_ptr,
-        wings_abi::HEAP_SLOT_UNIQUE_OFFSET,
-    );
-    let next_hint = builder.ins().iadd_imm(hint, 1);
+    let next_hint = builder.ins().iadd_imm(chosen_slot, 1);
     builder.ins().store(
         MemFlags::new(),
         next_hint,
@@ -571,7 +570,7 @@ pub(super) fn emit_inline_slot_alloc(
     );
     let gen_i64 = builder.ins().uextend(types::I64, slot_gen);
     let gen_hi = builder.ins().ishl_imm(gen_i64, 32);
-    let idx_i64 = builder.ins().uextend(types::I64, hint);
+    let idx_i64 = builder.ins().uextend(types::I64, chosen_slot);
     let handle = builder.ins().bor(gen_hi, idx_i64);
     builder.ins().jump(done_block, &[handle]);
 

@@ -57,25 +57,22 @@ pub(super) fn emit_inline_slot_checked(
         .ins()
         .ishl_imm(idx_ext, i64::from(wings_abi::HEAP_SLOT_SHIFT));
     let slot_ptr = builder.ins().iadd(slots_ptr, byte_offset);
-    let occupied = builder.ins().load(
-        types::I8,
-        MemFlags::new(),
-        slot_ptr,
-        wings_abi::HEAP_SLOT_OCCUPIED_OFFSET,
-    );
-    let slot_gen = builder.ins().load(
-        types::I32,
+    const _: () = {
+        assert!(cfg!(target_endian = "little"));
+        assert!(wings_abi::HEAP_SLOT_LAYOUT_OFFSET == wings_abi::HEAP_SLOT_GENERATION_OFFSET + 4);
+        assert!(wings_abi::HEAP_SLOT_OCCUPIED_OFFSET == wings_abi::HEAP_SLOT_GENERATION_OFFSET + 6);
+    };
+    let meta = builder.ins().load(
+        types::I64,
         MemFlags::new(),
         slot_ptr,
         wings_abi::HEAP_SLOT_GENERATION_OFFSET,
     );
-    let slot_layout = builder.ins().load(
-        types::I16,
-        MemFlags::new(),
-        slot_ptr,
-        wings_abi::HEAP_SLOT_LAYOUT_OFFSET,
-    );
-    let is_occupied = builder.ins().icmp_imm(IntCC::NotEqual, occupied, 0);
+    let slot_gen = builder.ins().ireduce(types::I32, meta);
+    let meta_hi = builder.ins().ushr_imm(meta, 32);
+    let slot_layout = builder.ins().ireduce(types::I16, meta_hi);
+    let occupied_bits = builder.ins().band_imm(meta, 0x00FF_0000_0000_0000);
+    let is_occupied = builder.ins().icmp_imm(IntCC::NotEqual, occupied_bits, 0);
     let gen_match = builder.ins().icmp(IntCC::Equal, slot_gen, ref_gen);
     let layout_match = layout_ok(builder, slot_layout);
     let m0 = builder.ins().band(is_occupied, gen_match);

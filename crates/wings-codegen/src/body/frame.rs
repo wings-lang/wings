@@ -282,6 +282,39 @@ fn heap_scratch_bytes(function: &Function, elided: &[bool]) -> u32 {
     }
 }
 
+fn effect_scratch_bytes(function: &Function) -> Option<u32> {
+    let max_words = function
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.operation.is_effect())
+        .map(|instruction| match &instruction.operation {
+            Operation::SendSelf { arguments, .. }
+            | Operation::SendAfterSelf { arguments, .. }
+            | Operation::Send { arguments, .. }
+            | Operation::SendActor { arguments, .. }
+            | Operation::SendAfter { arguments, .. }
+            | Operation::SendAfterActor { arguments, .. }
+            | Operation::Hostcall { arguments, .. }
+            | Operation::SpawnSelf { arguments }
+            | Operation::SpawnActor { arguments, .. }
+            | Operation::SuperviseSpawn { arguments, .. }
+            | Operation::SuperviseStartDynamic { arguments, .. } => arguments.len(),
+            Operation::Request {
+                arguments, context, ..
+            }
+            | Operation::RequestActor {
+                arguments, context, ..
+            }
+            | Operation::AsyncHostcall {
+                arguments, context, ..
+            } => arguments.len() + context.len(),
+            Operation::CompleteReply { .. } => 1,
+            _ => 0,
+        })
+        .max()?;
+    Some((max_words.max(1) * 8) as u32 + EFFECT_ARGUMENT_OFFSET as u32)
+}
+
 pub(super) fn setup_call_scratches(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
@@ -294,17 +327,10 @@ pub(super) fn setup_call_scratches(
         let slot = builder.create_sized_stack_slot(StackSlotData::new(scratch_bytes, 3));
         builder.ins().stack_addr(pointer_type, slot, 0)
     });
-    let effect_arguments = function
-        .instructions
-        .iter()
-        .any(|instruction| instruction.operation.is_effect())
-        .then(|| {
-            let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                64 * 8 + EFFECT_ARGUMENT_OFFSET as u32,
-                3,
-            ));
-            builder.ins().stack_addr(pointer_type, slot, 0)
-        });
+    let effect_arguments = effect_scratch_bytes(function).map(|scratch_bytes| {
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(scratch_bytes, 3));
+        builder.ins().stack_addr(pointer_type, slot, 0)
+    });
     (heap_output, effect_arguments)
 }
 
@@ -487,5 +513,67 @@ mod tests {
         }
         let function = record_new_function(16);
         assert_eq!(heap_scratch_bytes(&function, &[true]), 24);
+    }
+
+    #[test]
+    fn effect_scratch_sizes_to_largest_effect_payload() {
+        let pure = record_new_function(2);
+        assert_eq!(effect_scratch_bytes(&pure), None);
+
+        let send_two = Function {
+            instructions: vec![Instruction {
+                ty: ValueType::Unit,
+                operation: Operation::Send {
+                    target: 0,
+                    handler: 1,
+                    arguments: vec![2, 3],
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        };
+        assert_eq!(
+            effect_scratch_bytes(&send_two),
+            Some((2 * 8) + EFFECT_ARGUMENT_OFFSET as u32)
+        );
+
+        let complete_reply = Function {
+            instructions: vec![Instruction {
+                ty: ValueType::Unit,
+                operation: Operation::CompleteReply {
+                    handle: 0,
+                    value: 1,
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        };
+        assert_eq!(
+            effect_scratch_bytes(&complete_reply),
+            Some(8 + EFFECT_ARGUMENT_OFFSET as u32)
+        );
+
+        let request_with_ctx = Function {
+            instructions: vec![Instruction {
+                ty: ValueType::RequestId,
+                operation: Operation::Request {
+                    target: 0,
+                    handler: 1,
+                    callback: 2,
+                    timeout: 3,
+                    arguments: vec![4, 5],
+                    context: vec![6, 7, 8],
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        };
+        assert_eq!(
+            effect_scratch_bytes(&request_with_ctx),
+            Some((5 * 8) + EFFECT_ARGUMENT_OFFSET as u32)
+        );
     }
 }

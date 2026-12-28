@@ -254,6 +254,35 @@ impl FunctionBuilder<'_> {
         self.overflow("smul", left, right)
     }
 
+    pub fn cttz(&mut self, value: Value) -> Value {
+        let bits = value.ty.bits();
+        let name = format!("llvm.cttz.i{bits}");
+        let name = std::ffi::CString::new(name).expect("intrinsic name");
+        let parameter_types = [value.ty.llvm(self.context), Type::I1.llvm(self.context)];
+        let function_type = unsafe {
+            LLVMFunctionType(
+                value.ty.llvm(self.context),
+                parameter_types.as_ptr().cast_mut(),
+                2,
+                0,
+            )
+        };
+        let function = self.get_or_add_function(&name, function_type);
+        let zero_poison = self.iconst(Type::I1, 1);
+        let mut arguments = [value.value, zero_poison.value];
+        let call = unsafe {
+            LLVMBuildCall2(
+                self.builder,
+                function_type,
+                function,
+                arguments.as_mut_ptr(),
+                2,
+                c"".as_ptr(),
+            )
+        };
+        Value::new(call, value.ty)
+    }
+
     pub fn bswap(&mut self, value: Value) -> Value {
         let bits = value.ty.bits();
         let name = format!("llvm.bswap.i{bits}");
