@@ -30,7 +30,7 @@ fn named_records_reject_same_shape_wrong_tags_and_stale_references() {
         .unwrap();
     for ty in [
         ValueType::RecordRef(1),
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::StringRef,
         ValueType::RecordRef(32),
     ] {

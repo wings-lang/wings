@@ -124,7 +124,7 @@ fn scheduler_byte_envelopes_validate_mixed_masks_transfer_and_rollback_before_pu
         ("first".into(), ValueType::BytesRef),
         ("flag".into(), ValueType::Bool),
         ("scalar".into(), ValueType::Int),
-        ("list".into(), ValueType::ListRef),
+        ("list".into(), ValueType::ListRef(0)),
         ("last".into(), ValueType::BytesRef),
     ];
     let store = module.handler("Store").unwrap();

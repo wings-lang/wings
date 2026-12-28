@@ -20,7 +20,7 @@ impl Program {
     fn is_bad_type(&self, ty: ValueType) -> bool {
         let schemas = self.schemas.as_ref();
         matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= schemas.records.len())
-            || matches!(ty, ValueType::TypedListRef(index) if usize::from(index) >= schemas.lists.len())
+            || matches!(ty, ValueType::ListRef(index) if usize::from(index) >= schemas.lists.len())
             || matches!(ty, ValueType::MapRef(index) if usize::from(index) >= schemas.maps.len())
     }
 
@@ -58,6 +58,7 @@ impl Program {
             self.state,
             &self.init_parameters,
             ValueType::Unit,
+            self.schema_set(),
             false,
             false,
         )?;
@@ -248,6 +249,7 @@ impl Program {
                 ValueType::Unit,
                 &procedure.parameters,
                 procedure.result,
+                self.schema_set(),
                 false,
                 true,
             )?;
@@ -290,6 +292,7 @@ impl Program {
             self.state,
             &handler.parameters,
             handler.reply.unwrap_or(ValueType::Unit),
+            self.schema_set(),
             true,
             true,
         )?;

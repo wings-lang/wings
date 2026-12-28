@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 52;
+pub const SCALAR_ABI_VERSION: u32 = 53;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const MAX_RECORD_FIELDS: usize = 16;
@@ -210,8 +210,7 @@ pub enum ValueType {
     Float,
     Bool,
     Unit,
-    ListRef,
-    TypedListRef(u16),
+    ListRef(u16),
     BytesRef,
     StringRef,
     RecordRef(u16),
@@ -227,8 +226,7 @@ impl ValueType {
             Self::Int | Self::Float => true,
             Self::Bool => matches!(value, 0 | 1),
             Self::Unit => value == 0,
-            Self::ListRef
-            | Self::TypedListRef(_)
+            Self::ListRef(_)
             | Self::BytesRef
             | Self::StringRef
             | Self::RecordRef(_)
@@ -250,8 +248,7 @@ impl ValueType {
     pub fn is_reference(self) -> bool {
         matches!(
             self,
-            Self::ListRef
-                | Self::TypedListRef(_)
+            Self::ListRef(_)
                 | Self::BytesRef
                 | Self::StringRef
                 | Self::RecordRef(_)
@@ -261,7 +258,7 @@ impl ValueType {
     }
 
     pub fn is_list(self) -> bool {
-        matches!(self, Self::ListRef | Self::TypedListRef(_))
+        matches!(self, Self::ListRef(_))
     }
 
     pub fn is_map(self) -> bool {
@@ -269,10 +266,7 @@ impl ValueType {
     }
 
     pub fn uses_list_payload(self) -> bool {
-        matches!(
-            self,
-            Self::ListRef | Self::TypedListRef(_) | Self::MapRef(_)
-        )
+        matches!(self, Self::ListRef(_) | Self::MapRef(_))
     }
 
     pub fn is_supported_reply(self) -> bool {
@@ -331,8 +325,7 @@ pub fn completion_reply_with_context(
                 | ValueType::Float
                 | ValueType::Bool
                 | ValueType::Unit
-                | ValueType::ListRef
-                | ValueType::TypedListRef(_)
+                | ValueType::ListRef(_)
                 | ValueType::MapRef(_)
                 | ValueType::BytesRef
                 | ValueType::StringRef

@@ -226,8 +226,11 @@ impl Lowerer<'_> {
 
     pub(crate) fn list_item_type(&self, list: Register) -> Result<ValueType, String> {
         match self.instructions[list].ty {
-            ValueType::ListRef => Ok(ValueType::Int),
-            ValueType::TypedListRef(index) => Ok(self.schemas.lists[usize::from(index)]),
+            ValueType::ListRef(index) => self
+                .schemas
+                .as_ref()
+                .list_element(index)
+                .ok_or_else(|| "invalid list schema index".into()),
             _ => Err("expected a list".into()),
         }
     }

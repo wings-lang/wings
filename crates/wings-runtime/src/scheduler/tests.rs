@@ -56,9 +56,12 @@ pub(super) fn module() -> ScalarModule {
     use ValueType::{Int, ListRef, RequestId};
     use wings_abi::HandlerKind::{Message, Reply, Request};
     let done_p = [("id", RequestId), ("status", Int), ("value", Int)];
-    let store_p = [("record", Int), ("list", ListRef)];
+    let store_p = [("record", Int), ("list", ListRef(0))];
     let manifest = Manifest {
-        schemas: wings_abi::TypeSchemas::default(),
+        schemas: wings_abi::TypeSchemas {
+            lists: vec![Int],
+            ..wings_abi::TypeSchemas::default()
+        },
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,

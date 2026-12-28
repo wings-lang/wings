@@ -1,6 +1,9 @@
 use crate::{MAX_RECORD_FIELDS, MAX_RECORD_REPLY_NODES, ValueType, valid_name};
 use serde::{Deserialize, Serialize};
 
+/// Maximum distinct list element schemas in an actor's [`TypeSchemas::lists`].
+/// Every list type used by the actor — including `[int]` — occupies one entry
+/// on demand and counts toward this bound.
 pub const MAX_LIST_SCHEMAS: usize = 32;
 pub const MAX_MAP_SCHEMAS: usize = 32;
 pub const MAX_LIST_DEPTH: usize = 16;
@@ -68,6 +71,28 @@ impl<'a> SchemaSet<'a> {
 
     pub const fn records_only(records: &'a [RecordSchema]) -> Self {
         Self::new(records, &[], &[])
+    }
+
+    /// Resolves the element type of a `ValueType::ListRef(index)` without allocation.
+    #[inline]
+    pub fn list_element(self, index: u16) -> Option<ValueType> {
+        self.lists.get(usize::from(index)).copied()
+    }
+
+    /// Returns whether `ty` is a `[int]` list under this schema table.
+    #[inline]
+    pub fn is_int_list(self, ty: ValueType) -> bool {
+        matches!(ty, ValueType::ListRef(idx) if self.list_element(idx) == Some(ValueType::Int))
+    }
+
+    /// Returns whether `ty` is a non-reference scalar list (`[int]`, `[float]`, `[bool]`, etc.).
+    #[inline]
+    pub fn is_scalar_list(self, ty: ValueType) -> bool {
+        matches!(
+            ty,
+            ValueType::ListRef(idx)
+                if self.list_element(idx).is_some_and(|elem| !elem.is_reference())
+        )
     }
 }
 
@@ -157,7 +182,7 @@ pub fn equivalent_types(
                         },
                     )
             }
-            (ValueType::TypedListRef(l), ValueType::TypedListRef(r)) => {
+            (ValueType::ListRef(l), ValueType::ListRef(r)) => {
                 let (Some(&l_elem), Some(&r_elem)) = (
                     left.lists.get(usize::from(l)),
                     right.lists.get(usize::from(r)),
@@ -175,12 +200,6 @@ pub fn equivalent_types(
                 };
                 equal(left, l_map.key, right, r_map.key, remaining)
                     && equal(left, l_map.value, right, r_map.value, remaining)
-            }
-            (ValueType::ListRef, ValueType::TypedListRef(r)) => {
-                right.lists.get(usize::from(r)) == Some(&ValueType::Int)
-            }
-            (ValueType::TypedListRef(l), ValueType::ListRef) => {
-                left.lists.get(usize::from(l)) == Some(&ValueType::Int)
             }
             (l, r) => l == r,
         }
@@ -200,7 +219,7 @@ pub fn contains_request_id(ty: ValueType, schemas: SchemaSet<'_>) -> bool {
         }
         match ty {
             ValueType::RequestId => true,
-            ValueType::TypedListRef(index) => schemas
+            ValueType::ListRef(index) => schemas
                 .lists
                 .get(usize::from(index))
                 .is_some_and(|elem| visit(*elem, schemas, depth + 1)),
@@ -252,7 +271,7 @@ pub fn validate_schemas(schemas: SchemaSet<'_>) -> Result<(), String> {
                 || !fields.insert(name)
                 || (*ty == ValueType::RequestId && !allow_request_id)
                 || matches!(ty, ValueType::RecordRef(target) if usize::from(*target) >= index)
-                || matches!(ty, ValueType::TypedListRef(target) if usize::from(*target) >= schemas.lists.len())
+                || matches!(ty, ValueType::ListRef(target) if usize::from(*target) >= schemas.lists.len())
                 || matches!(ty, ValueType::MapRef(target) if usize::from(*target) >= schemas.maps.len())
             {
                 return Err("invalid record field name, type or forward reference".into());
@@ -261,7 +280,7 @@ pub fn validate_schemas(schemas: SchemaSet<'_>) -> Result<(), String> {
     }
     for (index, &elem) in schemas.lists.iter().enumerate() {
         if matches!(elem, ValueType::RecordRef(target) if usize::from(target) >= schemas.records.len())
-            || matches!(elem, ValueType::TypedListRef(target) if usize::from(target) >= index)
+            || matches!(elem, ValueType::ListRef(target) if usize::from(target) >= index)
             || matches!(elem, ValueType::MapRef(target) if usize::from(target) >= schemas.maps.len())
         {
             return Err("invalid list schema element type or forward reference".into());
@@ -273,7 +292,7 @@ pub fn validate_schemas(schemas: SchemaSet<'_>) -> Result<(), String> {
             ValueType::Int | ValueType::StringRef | ValueType::Pid
         ) || map.value == ValueType::Unit
             || matches!(map.value, ValueType::RecordRef(target) if usize::from(target) >= schemas.records.len())
-            || matches!(map.value, ValueType::TypedListRef(target) if usize::from(target) >= schemas.lists.len())
+            || matches!(map.value, ValueType::ListRef(target) if usize::from(target) >= schemas.lists.len())
             || matches!(map.value, ValueType::MapRef(target) if usize::from(target) >= index)
         {
             return Err("invalid map schema key/value type or forward reference".into());
@@ -289,7 +308,7 @@ pub fn validate_schemas(schemas: SchemaSet<'_>) -> Result<(), String> {
                     check_depth(*field_ty, schemas, depth + 1)?;
                 }
             }
-            ValueType::TypedListRef(idx) => {
+            ValueType::ListRef(idx) => {
                 check_depth(schemas.lists[usize::from(idx)], schemas, depth + 1)?;
             }
             ValueType::MapRef(idx) => {
@@ -300,7 +319,7 @@ pub fn validate_schemas(schemas: SchemaSet<'_>) -> Result<(), String> {
         Ok(())
     }
     for (index, _) in schemas.lists.iter().enumerate() {
-        check_depth(ValueType::TypedListRef(index as u16), schemas, 0)?;
+        check_depth(ValueType::ListRef(index as u16), schemas, 0)?;
     }
     for (index, _) in schemas.maps.iter().enumerate() {
         check_depth(ValueType::MapRef(index as u16), schemas, 0)?;
@@ -319,7 +338,7 @@ pub fn type_contains_map(ty: ValueType, schemas: SchemaSet<'_>) -> bool {
                 .records
                 .get(usize::from(idx))
                 .is_some_and(|r| r.fields.iter().any(|(_, f)| visit(*f, schemas, depth + 1))),
-            ValueType::TypedListRef(idx) => schemas
+            ValueType::ListRef(idx) => schemas
                 .lists
                 .get(usize::from(idx))
                 .is_some_and(|elem| visit(*elem, schemas, depth + 1)),
@@ -347,7 +366,7 @@ mod tests {
             lists: vec![ValueType::RecordRef(0)],
             maps: vec![MapSchema {
                 key: ValueType::StringRef,
-                value: ValueType::TypedListRef(0),
+                value: ValueType::ListRef(0),
             }],
         };
         let view = schemas.as_ref();
@@ -358,6 +377,33 @@ mod tests {
     }
 
     #[test]
+    fn list_schema_capacity_counts_int_lists_and_nested_lists() {
+        let mut schemas = TypeSchemas::default();
+        schemas.lists.push(ValueType::Int);
+        schemas.lists.push(ValueType::ListRef(0));
+        for i in 0..(MAX_LIST_SCHEMAS - 2) {
+            schemas
+                .records
+                .push(record(&format!("R{i}"), vec![("v", ValueType::Int)]));
+            schemas.lists.push(ValueType::RecordRef(i as u16));
+        }
+        assert_eq!(schemas.lists.len(), MAX_LIST_SCHEMAS);
+        assert!(schemas.as_ref().is_int_list(ValueType::ListRef(0)));
+        assert!(!schemas.as_ref().is_int_list(ValueType::ListRef(1)));
+        assert_eq!(
+            schemas.as_ref().list_element(1),
+            Some(ValueType::ListRef(0))
+        );
+        assert!(validate_schemas(schemas.as_ref()).is_ok());
+        schemas.lists.push(ValueType::Bool);
+        assert!(
+            validate_schemas(schemas.as_ref())
+                .unwrap_err()
+                .contains("32")
+        );
+    }
+
+    #[test]
     fn equivalent_types_matches_cross_actor_structures_at_different_indices() {
         let actor_a = TypeSchemas {
             records: vec![
@@ -365,9 +411,9 @@ mod tests {
                     "Item",
                     vec![("id", ValueType::Int), ("tag", ValueType::StringRef)],
                 ),
-                record("Batch", vec![("items", ValueType::TypedListRef(0))]),
+                record("Batch", vec![("items", ValueType::ListRef(0))]),
             ],
-            lists: vec![ValueType::RecordRef(0)],
+            lists: vec![ValueType::RecordRef(0), ValueType::Int],
             maps: vec![MapSchema {
                 key: ValueType::StringRef,
                 value: ValueType::RecordRef(1),
@@ -381,9 +427,9 @@ mod tests {
                     vec![("id", ValueType::Int), ("tag", ValueType::StringRef)],
                 ),
                 record("Other", vec![("n", ValueType::Int)]),
-                record("Batch", vec![("items", ValueType::TypedListRef(1))]),
+                record("Batch", vec![("items", ValueType::ListRef(1))]),
             ],
-            lists: vec![ValueType::Bool, ValueType::RecordRef(1)],
+            lists: vec![ValueType::Int, ValueType::RecordRef(1)],
             maps: vec![
                 MapSchema {
                     key: ValueType::Int,
@@ -405,9 +451,15 @@ mod tests {
         ));
         assert!(equivalent_types(
             actor_a.as_ref(),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             actor_b.as_ref(),
-            ValueType::TypedListRef(1),
+            ValueType::ListRef(1),
+        ));
+        assert!(equivalent_types(
+            actor_a.as_ref(),
+            ValueType::ListRef(1),
+            actor_b.as_ref(),
+            ValueType::ListRef(0),
         ));
         assert!(!equivalent_types(
             actor_a.as_ref(),

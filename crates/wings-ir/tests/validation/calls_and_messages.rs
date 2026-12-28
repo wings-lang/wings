@@ -384,20 +384,21 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     function
         .instructions
         .push(instruction(ValueType::Unit, Operation::CancelRequest(4)));
+    program.schemas.lists = vec![ValueType::Int];
     program.validate().unwrap();
     for reply in [
         ValueType::Int,
         ValueType::Bool,
         ValueType::Unit,
         ValueType::StringRef,
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::BytesRef,
     ] {
         let mut typed = program.clone();
         let register = typed.handlers[0].function.instructions.len();
         typed.handlers[0].function.instructions.push(instruction(
             reply,
-            if reply == ValueType::ListRef {
+            if reply == ValueType::ListRef(0) {
                 Operation::EmptyInts
             } else if reply == ValueType::StringRef {
                 Operation::StringLiteral("ok".into())
@@ -417,7 +418,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
             ValueType::Bool,
             ValueType::Unit,
             ValueType::StringRef,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
             ValueType::BytesRef,
         ] {
             if other != reply {

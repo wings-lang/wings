@@ -665,18 +665,18 @@ fn build_module(
 
 fn responder_module() -> ScalarModule {
     use HandlerKind::{Message, Request};
-    use ValueType::{Int, MapRef, RecordRef, StringRef, TypedListRef};
+    use ValueType::{Int, ListRef, MapRef, RecordRef, StringRef};
     build_module(
         "Responder",
         vec![
             mk_handler(
                 "Accept",
                 Message,
-                &[("items", TypedListRef(0)), ("scores", MapRef(0))],
+                &[("items", ListRef(0)), ("scores", MapRef(0))],
                 None,
                 None,
             ),
-            mk_handler("GetItems", Request, &[], Some(TypedListRef(0)), None),
+            mk_handler("GetItems", Request, &[], Some(ListRef(0)), None),
             mk_handler("GetScores", Request, &[], Some(MapRef(0)), None),
             mk_handler("GetBatch", Request, &[], Some(RecordRef(1)), None),
             mk_handler("Read", Request, &[], Some(Int), None),
@@ -684,10 +684,7 @@ fn responder_module() -> ScalarModule {
         TypeSchemas {
             records: vec![
                 rec("Item", &[("id", Int), ("tag", StringRef)]),
-                rec(
-                    "Batch",
-                    &[("items", TypedListRef(0)), ("scores", MapRef(0))],
-                ),
+                rec("Batch", &[("items", ListRef(0)), ("scores", MapRef(0))]),
             ],
             lists: vec![RecordRef(0)],
             maps: vec![MapSchema {
@@ -707,7 +704,7 @@ fn responder_module() -> ScalarModule {
 
 fn caller_module() -> ScalarModule {
     use HandlerKind::{Reply, Request};
-    use ValueType::{Bool, Int, MapRef, RecordRef, RequestId, StringRef, TypedListRef};
+    use ValueType::{Bool, Int, ListRef, MapRef, RecordRef, RequestId, StringRef};
     let ask_params = [("target", Int), ("handler", Int), ("cb", Int)];
     build_module(
         "Caller",
@@ -719,11 +716,7 @@ fn caller_module() -> ScalarModule {
             mk_handler(
                 "OnItems",
                 Reply,
-                &[
-                    ("req", RequestId),
-                    ("status", Int),
-                    ("items", TypedListRef(1)),
-                ],
+                &[("req", RequestId), ("status", Int), ("items", ListRef(1))],
                 None,
                 None,
             ),
@@ -740,7 +733,7 @@ fn caller_module() -> ScalarModule {
                 &[
                     ("req", RequestId),
                     ("status", Int),
-                    ("items", TypedListRef(1)),
+                    ("items", ListRef(1)),
                     ("scores", MapRef(1)),
                 ],
                 None,
@@ -749,11 +742,7 @@ fn caller_module() -> ScalarModule {
             mk_handler(
                 "OnWrongItems",
                 Reply,
-                &[
-                    ("req", RequestId),
-                    ("status", Int),
-                    ("items", TypedListRef(0)),
-                ],
+                &[("req", RequestId), ("status", Int), ("items", ListRef(0))],
                 None,
                 None,
             ),
@@ -770,10 +759,7 @@ fn caller_module() -> ScalarModule {
                 rec("Unrelated", &[("flag", Bool)]),
                 rec("Item", &[("id", Int), ("tag", StringRef)]),
                 rec("Padding", &[("n", Int)]),
-                rec(
-                    "Batch",
-                    &[("items", TypedListRef(1)), ("scores", MapRef(1))],
-                ),
+                rec("Batch", &[("items", ListRef(1)), ("scores", MapRef(1))]),
             ],
             lists: vec![Bool, RecordRef(1)],
             maps: vec![
@@ -827,7 +813,7 @@ fn cross_actor_messages_and_replies_match_equivalent_schemas_at_different_indice
     let responder_pid = handle.spawn(&responder_mod, quota()).unwrap();
     let responder_cap = responder_pid.encode_capability();
 
-    // 1. Cross-actor message send: Caller TypedListRef(1) + MapRef(1) -> Responder TypedListRef(0) + MapRef(0).
+    // 1. Cross-actor message send: Caller ListRef(1) + MapRef(1) -> Responder ListRef(0) + MapRef(0).
     let send_batch = caller_mod.handler("SendBatch").unwrap();
     let resp_read = responder_mod.handler("Read").unwrap();
     assert_eq!(

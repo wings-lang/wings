@@ -332,7 +332,7 @@ impl AotHeap {
     }
 
     #[inline]
-    fn list_schemas(&self) -> &[wings_abi::ValueType] {
+    pub(crate) fn list_schemas(&self) -> &[wings_abi::ValueType] {
         &self.heap.shared_layouts().list_schemas
     }
 
@@ -668,7 +668,7 @@ impl AotHeap {
             .import_reference(encoded as u64)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let valid = match ty {
-            wings_abi::ValueType::ListRef | wings_abi::ValueType::TypedListRef(_) => {
+            wings_abi::ValueType::ListRef(_) => {
                 return self
                     .list_reference(encoded as u64)
                     .map_err(|_| STATUS_INVALID_ROOT);

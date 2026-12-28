@@ -113,7 +113,7 @@ fn named_record_reply_expansion_is_bounded_and_preserves_flat_leaf_types() {
             fields: vec![
                 ("head".into(), ValueType::Bool),
                 ("nested".into(), ValueType::RecordRef(0)),
-                ("tail".into(), ValueType::ListRef),
+                ("tail".into(), ValueType::ListRef(0)),
             ],
         },
     ];
@@ -126,7 +126,7 @@ fn named_record_reply_expansion_is_bounded_and_preserves_flat_leaf_types() {
             ValueType::Bool,
             ValueType::Int,
             ValueType::StringRef,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
         ]
     );
 
@@ -320,7 +320,7 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 52);
+    assert_eq!(SCALAR_ABI_VERSION, 53);
     assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_LEN_OFFSET, 8);
     assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_START_OFFSET, 12);
     assert_eq!(wings_abi::HEAP_SLOT_EXTRA_KIND_OFFSET, 16);
@@ -430,7 +430,7 @@ fn bytes_have_no_scalar_encoding_and_operations_extend_without_layout_changes() 
 #[test]
 fn references_have_no_scalar_encoding_and_shadow_frames_are_native_c_layout() {
     for value in [0, 1, -1, i64::MIN, i64::MAX] {
-        assert!(!ValueType::ListRef.accepts(value));
+        assert!(!ValueType::ListRef(0).accepts(value));
         assert!(!ValueType::Pid.accepts(value));
         assert!(!ValueType::RequestId.accepts(value));
     }
@@ -450,12 +450,12 @@ fn local_request_collections_validate_and_boundary_checks_are_transitive() {
     validate_schemas(SchemaSet::new(&[], &[ValueType::RequestId], &maps)).unwrap();
     let maps = [MapSchema {
         key: ValueType::Int,
-        value: ValueType::TypedListRef(0),
+        value: ValueType::ListRef(0),
     }];
     validate_schemas(SchemaSet::new(&[], &[ValueType::RequestId], &maps)).unwrap();
     let lists = [ValueType::RequestId];
     assert!(contains_request_id(
-        ValueType::TypedListRef(0),
+        ValueType::ListRef(0),
         SchemaSet::new(&[], &lists, &[]),
     ));
     assert!(contains_request_id(
@@ -476,12 +476,12 @@ fn local_request_collections_validate_and_boundary_checks_are_transitive() {
             &lists,
             &[MapSchema {
                 key: ValueType::Int,
-                value: ValueType::TypedListRef(0),
+                value: ValueType::ListRef(0),
             }],
         ),
     ));
     assert!(!contains_request_id(
-        ValueType::TypedListRef(0),
+        ValueType::ListRef(0),
         SchemaSet::new(&[], &[ValueType::Int], &[]),
     ));
     assert!(!contains_request_id(

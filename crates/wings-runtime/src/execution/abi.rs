@@ -120,7 +120,19 @@ pub(super) fn new_coroutine(
         let mut list = None;
         let mut bytes = None;
         let mut record = None;
-        if status == STATUS_OK && output_types[1] == wings_abi::ValueType::ListRef {
+        let is_int_list_reply = module
+            .as_ref()
+            .map(|m| m.manifest().schema_set().is_int_list(output_types[1]))
+            .unwrap_or_else(|| {
+                heap.as_ref().is_some_and(|h| {
+                    matches!(
+                        output_types[1],
+                        wings_abi::ValueType::ListRef(idx)
+                            if h.list_schemas().get(usize::from(idx)) == Some(&wings_abi::ValueType::Int)
+                    )
+                })
+            });
+        if status == STATUS_OK && is_int_list_reply {
             let roots = [output.reply as u64, output.state as u64];
             let frame = wings_abi::ShadowFrame {
                 previous: std::ptr::null(),
@@ -163,9 +175,10 @@ pub(super) fn new_coroutine(
             context.roots = std::ptr::null();
         }
         if status == STATUS_OK
+            && !is_int_list_reply
             && matches!(
                 output_types[1],
-                wings_abi::ValueType::TypedListRef(_) | wings_abi::ValueType::MapRef(_)
+                wings_abi::ValueType::ListRef(_) | wings_abi::ValueType::MapRef(_)
             )
         {
             let roots = [output.reply as u64, output.state as u64];

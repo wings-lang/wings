@@ -4,6 +4,7 @@ use super::*;
 fn direct_entry_absent_for_heap_handler_but_present_for_scalar_handler() {
     let directory = Directory::new();
     let mut program = program();
+    program.schemas.lists = vec![ValueType::Int];
     program.handlers.push(handler(
         "Scalar",
         vec![("delta", ValueType::Int)],
@@ -25,9 +26,9 @@ fn direct_entry_absent_for_heap_handler_but_present_for_scalar_handler() {
         Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::ListRef, Operation::EmptyInts),
+                instruction(ValueType::ListRef(0), Operation::EmptyInts),
                 int(Operation::Constant(1)),
-                instruction(ValueType::ListRef, Operation::PrependInt(2, 1)),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(2, 1)),
                 int(Operation::HeadInt(3)),
             ],
             state: 4,
@@ -206,6 +207,7 @@ fn builds_handler_mixing_heap_ops_with_scalar_superblocks() {
     // elision for read-only heap ops, and superblock boundaries interact.
     let directory = Directory::new();
     let mut program = program();
+    program.schemas.lists = vec![ValueType::Int];
     program.handlers.push(handler(
         "Mixed",
         vec![("delta", ValueType::Int)],
@@ -216,8 +218,8 @@ fn builds_handler_mixing_heap_ops_with_scalar_superblocks() {
                 int(Operation::Argument(0)),
                 int(Operation::Binary(Operator::Add, 0, 1)),
                 int(Operation::Binary(Operator::Multiply, 2, 1)),
-                instruction(ValueType::ListRef, Operation::EmptyInts),
-                instruction(ValueType::ListRef, Operation::PrependInt(3, 4)),
+                instruction(ValueType::ListRef(0), Operation::EmptyInts),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(3, 4)),
                 int(Operation::HeadInt(5)),
                 int(Operation::Binary(Operator::Add, 6, 0)),
                 instruction(ValueType::Bool, Operation::IsEmptyInts(5)),
@@ -239,6 +241,7 @@ fn builds_handler_mixing_heap_ops_with_scalar_superblocks() {
 fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_compiles() {
     let directory = Directory::new();
     let mut program = program();
+    program.schemas.lists = vec![ValueType::Int];
     program.functions = vec![
         Procedure {
             name: "sum_acc".into(),
@@ -313,7 +316,7 @@ fn dead_heap_branch_pruning_unlocks_direct_scalar_entry_and_tail_self_recursion_
                     Operation::Compare(Comparison::NotEqual, 2, 2),
                 ),
                 instruction(ValueType::Unit, Operation::If(3)),
-                instruction(ValueType::ListRef, Operation::EmptyInts),
+                instruction(ValueType::ListRef(0), Operation::EmptyInts),
                 instruction(ValueType::Unit, Operation::Collect),
                 int(Operation::Constant(0)),
                 instruction(ValueType::Unit, Operation::Else(vec![7])),

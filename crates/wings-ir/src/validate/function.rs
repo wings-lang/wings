@@ -7,6 +7,7 @@ impl Function {
         state: ValueType,
         parameters: &[(String, ValueType)],
         reply: ValueType,
+        schemas: wings_abi::SchemaSet<'_>,
         allow_state: bool,
         allow_loops: bool,
     ) -> Result<(), String> {
@@ -43,10 +44,10 @@ impl Function {
                 );
             }
             let valid = match pure_operation_valid(
-                &instruction.operation,
-                instruction.ty,
+                instruction,
                 state,
                 &types,
+                schemas,
                 allow_state,
                 seen_proc_gc_point,
                 parameters,
@@ -419,8 +420,7 @@ fn is_message_arg_type(ty: ValueType) -> bool {
             | ValueType::Float
             | ValueType::Bool
             | ValueType::Unit
-            | ValueType::ListRef
-            | ValueType::TypedListRef(_)
+            | ValueType::ListRef(_)
             | ValueType::MapRef(_)
             | ValueType::BytesRef
             | ValueType::StringRef

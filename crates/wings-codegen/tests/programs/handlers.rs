@@ -292,6 +292,7 @@ fn builds_string_slice_handler() {
 fn builds_list_operations_handler() {
     let directory = Directory::new();
     let mut program = program();
+    program.schemas.lists = vec![ValueType::Int];
     program.handlers.push(handler(
         "Lists",
         vec![],
@@ -299,13 +300,13 @@ fn builds_list_operations_handler() {
         Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::ListRef, Operation::EmptyInts),
+                instruction(ValueType::ListRef(0), Operation::EmptyInts),
                 int(Operation::Constant(7)),
-                instruction(ValueType::ListRef, Operation::PrependInt(2, 1)),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(2, 1)),
                 int(Operation::Constant(8)),
-                instruction(ValueType::ListRef, Operation::PrependInt(4, 3)),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(4, 3)),
                 int(Operation::HeadInt(5)),
-                instruction(ValueType::ListRef, Operation::TailInts(5)),
+                instruction(ValueType::ListRef(0), Operation::TailInts(5)),
                 instruction(ValueType::Bool, Operation::IsEmptyInts(7)),
                 int(Operation::HeadInt(7)),
                 int(Operation::Binary(Operator::Add, 6, 9)),

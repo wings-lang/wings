@@ -209,10 +209,10 @@ fn bounded_literals_and_scalar_maps_are_eligible_with_tight_branch_max() {
 fn heap_reads_mark_heap_usage_and_charge_two_steps() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::Argument(0)),
+            inst(ValueType::ListRef(0), Operation::Argument(0)),
             inst(ValueType::Bool, Operation::IsEmptyInts(0)),
             int(Operation::HeadInt(0)),
-            inst(ValueType::ListRef, Operation::TailInts(0)),
+            inst(ValueType::ListRef(0), Operation::TailInts(0)),
         ],
         state: 2,
         reply: 2,
@@ -230,8 +230,8 @@ fn heap_allocations_count_record_allocs() {
     let function = Function {
         instructions: vec![
             int(Operation::Constant(1)),
-            inst(ValueType::ListRef, Operation::EmptyInts),
-            inst(ValueType::ListRef, Operation::PrependInt(0, 1)),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::PrependInt(0, 1)),
             inst(
                 ValueType::RecordRef(0),
                 Operation::RecordNew {
@@ -349,7 +349,7 @@ fn send_with_scalar_arguments_is_eligible_but_uses_inline_effects() {
 fn send_carrying_a_reference_argument_is_ineligible() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
             inst(
                 ValueType::Unit,
                 Operation::SendSelf {

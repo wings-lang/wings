@@ -230,8 +230,19 @@ impl ScalarProcess {
         max_steps: u64,
         cancellation: Option<&CancellationToken>,
     ) -> Result<Option<i64>, String> {
-        if self.module.manifest().handlers[index].reply == Some(ValueType::ListRef) {
+        if self.module.manifest().handlers[index]
+            .reply
+            .is_some_and(|ty| self.module.manifest().schema_set().is_int_list(ty))
+        {
             return Err("list reply requires invoke_list or explicit execution".into());
+        }
+        if matches!(
+            self.module.manifest().handlers[index].reply,
+            Some(ValueType::ListRef(_) | ValueType::MapRef(_))
+        ) {
+            return Err(
+                "typed list or map reply requires invoke_value or explicit execution".into(),
+            );
         }
         if self.module.manifest().handlers[index].reply == Some(ValueType::BytesRef) {
             return Err("byte reply requires invoke_bytes or explicit execution".into());
@@ -302,7 +313,11 @@ impl ScalarProcess {
         cancellation: &CancellationToken,
     ) -> Result<IntListReply, String> {
         let handler = self.module.handler(name)?;
-        if handler.schema().reply != Some(ValueType::ListRef) {
+        if !handler
+            .schema()
+            .reply
+            .is_some_and(|ty| self.module.manifest().schema_set().is_int_list(ty))
+        {
             let _ = self.validate_handler(&handler, arguments)?;
             return Err("invoke_list requires an IntList reply".into());
         }
@@ -479,13 +494,16 @@ pub(crate) fn finish_invocation_parts(
         *failed = true;
         return Err(error);
     }
+    let schemas = module.inner.manifest.schema_set();
     let handler_reply = module.inner.manifest.handlers[index].reply;
-    let reply = if (handler_reply == Some(ValueType::ListRef)
-        && matches!(list, Some(execution::ListReply::Int(_))))
-        || (matches!(
+    let is_int_list_reply = handler_reply.is_some_and(|ty| schemas.is_int_list(ty));
+    let is_typed_list_or_map_reply = !is_int_list_reply
+        && matches!(
             handler_reply,
-            Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))
-        ) && matches!(list, Some(execution::ListReply::Typed(_))))
+            Some(ValueType::ListRef(_) | ValueType::MapRef(_))
+        );
+    let reply = if (is_int_list_reply && matches!(list, Some(execution::ListReply::Int(_))))
+        || (is_typed_list_or_map_reply && matches!(list, Some(execution::ListReply::Typed(_))))
         || (matches!(handler_reply, Some(ValueType::RecordRef(_))) && record.is_some())
         || matches!(
             (handler_reply, &bytes),
@@ -532,15 +550,10 @@ pub(crate) fn finish_invocation_parts(
         return Ok(ExecutionStatus::CompleteRecord(record));
     }
     match list {
-        Some(execution::ListReply::Int(list)) if handler_reply == Some(ValueType::ListRef) => {
+        Some(execution::ListReply::Int(list)) if is_int_list_reply => {
             Ok(ExecutionStatus::CompleteList(list))
         }
-        Some(execution::ListReply::Typed(list))
-            if matches!(
-                handler_reply,
-                Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))
-            ) =>
-        {
+        Some(execution::ListReply::Typed(list)) if is_typed_list_or_map_reply => {
             Ok(ExecutionStatus::CompleteTypedList(list))
         }
         _ => Ok(ExecutionStatus::Complete(handler_reply.map(|_| reply))),

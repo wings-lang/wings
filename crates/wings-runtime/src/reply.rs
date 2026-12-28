@@ -56,8 +56,8 @@ impl RequestOutcome {
             (Self::Reply(raw), Some(ty)) => {
                 ReplyValue::from_scalar(ty, raw).map_err(|_| Self::Failed)
             }
-            (Self::ReplyList(v), Some(ValueType::ListRef)) => Ok(ReplyValue::IntList(v)),
-            (Self::ReplyTypedList(v), Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))) => {
+            (Self::ReplyList(v), Some(ValueType::ListRef(_))) => Ok(ReplyValue::IntList(v)),
+            (Self::ReplyTypedList(v), Some(ValueType::ListRef(_) | ValueType::MapRef(_))) => {
                 Ok(ReplyValue::TypedList(v))
             }
             (Self::ReplyBytes(v), Some(ValueType::BytesRef)) => Ok(ReplyValue::Bytes(v)),

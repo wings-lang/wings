@@ -59,9 +59,13 @@ impl Lowerer<'_> {
                 };
                 self.push(optional, operation)
             }
-            ValueType::ListRef => self.list_at(receiver, key, ValueType::Int),
-            ValueType::TypedListRef(schema) => {
-                self.list_at(receiver, key, self.schemas.lists[usize::from(schema)])
+            ValueType::ListRef(schema) => {
+                let elem = self
+                    .schemas
+                    .as_ref()
+                    .list_element(schema)
+                    .ok_or_else(|| "invalid list schema index".to_string())?;
+                self.list_at(receiver, key, elem)
             }
             _ => Err("invalid subscript receiver".into()),
         }
@@ -145,7 +149,11 @@ impl Lowerer<'_> {
         {
             let list = self.expression(receiver)?;
             let index_reg = self.expression(index)?;
-            if self.instructions[list].ty == ValueType::ListRef {
+            if self
+                .schemas
+                .as_ref()
+                .is_int_list(self.instructions[list].ty)
+            {
                 let (found, item) = self.lower_int_list_index_probe(list, index_reg)?;
                 return Ok(DirectListIndex::Int { found, item });
             }
@@ -171,10 +179,11 @@ impl Lowerer<'_> {
         // A negative index walks an empty list, so the single miss branch
         // serves both negative and out-of-range misses without duplicating
         // fallback code.
+        let list_ty = self.instructions[list].ty;
         let cursor = self.lower_branch_with(
             negative,
             &[],
-            |this| this.push(ValueType::ListRef, Operation::EmptyInts),
+            |this| this.push(list_ty, Operation::EmptyInts),
             |_| Ok(list),
         )?;
         let absent_item = self.push(ValueType::Int, Operation::Constant(0))?;

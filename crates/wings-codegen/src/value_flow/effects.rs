@@ -113,10 +113,7 @@ fn borrowed_parameters(procedure: &Procedure, callees: &[u64], effects: Effects)
     for (index, &(_, ty)) in procedure.parameters.iter().enumerate() {
         if matches!(ty, ValueType::BytesRef | ValueType::StringRef)
             || effects.cannot_reuse_slots()
-                && matches!(
-                    ty,
-                    ValueType::RecordRef(_) | ValueType::ListRef | ValueType::TypedListRef(_)
-                )
+                && matches!(ty, ValueType::RecordRef(_) | ValueType::ListRef(_))
         {
             borrowed |= 1u64 << index;
         }

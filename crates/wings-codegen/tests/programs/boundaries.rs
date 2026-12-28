@@ -140,10 +140,11 @@ fn builds_one_way_handler_and_manifest_records_absent_reply() {
 fn builds_list_state_program() {
     let directory = Directory::new();
     let mut program = program();
-    program.state = ValueType::ListRef;
+    program.schemas.lists = vec![ValueType::Int];
+    program.state = ValueType::ListRef(0);
     program.initializer = Function {
         instructions: vec![
-            instruction(ValueType::ListRef, Operation::EmptyInts),
+            instruction(ValueType::ListRef(0), Operation::EmptyInts),
             instruction(ValueType::Unit, Operation::Constant(0)),
         ],
         state: 0,
@@ -155,9 +156,9 @@ fn builds_list_state_program() {
         Some(ValueType::Int),
         Function {
             instructions: vec![
-                instruction(ValueType::ListRef, Operation::State),
+                instruction(ValueType::ListRef(0), Operation::State),
                 int(Operation::Argument(0)),
-                instruction(ValueType::ListRef, Operation::PrependInt(1, 0)),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(1, 0)),
                 int(Operation::HeadInt(2)),
             ],
             state: 2,
@@ -166,7 +167,7 @@ fn builds_list_state_program() {
     ));
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
-    assert_eq!(manifest.state, ValueType::ListRef);
+    assert_eq!(manifest.state, ValueType::ListRef(0));
 }
 
 #[test]

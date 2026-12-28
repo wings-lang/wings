@@ -59,6 +59,7 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
         "#,
     ))
     .unwrap();
+    assert_eq!(program.schemas.lists, vec![ValueType::Int]);
     for index in [0, 2] {
         assert_eq!(
             program.handlers[index]
@@ -68,7 +69,7 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
                 .collect::<Vec<_>>(),
             vec![
                 ValueType::StringRef,
-                ValueType::ListRef,
+                ValueType::ListRef(0),
                 ValueType::Int,
                 ValueType::BytesRef,
                 ValueType::Bool,

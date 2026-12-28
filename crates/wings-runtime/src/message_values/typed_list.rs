@@ -149,41 +149,8 @@ impl TypedValue {
                 }
                 Ok(())
             }
-            (ValueType::ListRef, Self::IntList(vals)) => {
-                *nodes = nodes.saturating_add(vals.len());
-                if *nodes > MAX_TYPED_LIST_NODES {
-                    return Err("typed list node limit exceeded");
-                }
-                Ok(())
-            }
-            (ValueType::ListRef, Self::SharedIntList(slice)) => {
-                let total_elems = slice.data.len() / 8;
-                if slice.data.len() % 8 != 0
-                    || slice
-                        .start
-                        .checked_add(slice.len)
-                        .is_none_or(|end| end as usize > total_elems)
-                {
-                    return Err("typed shared int slice out of bounds");
-                }
-                *nodes = nodes.saturating_add(slice.len());
-                *total_bytes = total_bytes.saturating_add(slice.len().saturating_mul(8));
-                if *nodes > MAX_TYPED_LIST_NODES {
-                    return Err("typed list node limit exceeded");
-                }
-                if *total_bytes > MAX_MESSAGE_BYTES {
-                    return Err("typed list byte limit exceeded");
-                }
-                Ok(())
-            }
-            (ValueType::ListRef, Self::List(items)) => {
-                for item in items {
-                    item.validate_against(ValueType::Int, schemas, depth + 1, nodes, total_bytes)?;
-                }
-                Ok(())
-            }
-            (ValueType::TypedListRef(idx), Self::IntList(vals)) => {
-                let Some(&elem_ty) = schemas.lists.get(usize::from(idx)) else {
+            (ValueType::ListRef(idx), Self::IntList(vals)) => {
+                let Some(elem_ty) = schemas.list_element(idx) else {
                     return Err("invalid typed list schema");
                 };
                 if elem_ty.is_reference() {
@@ -196,22 +163,23 @@ impl TypedValue {
                 if *nodes > MAX_TYPED_LIST_NODES {
                     return Err("typed list node limit exceeded");
                 }
-                for &v in vals {
-                    let ok = match elem_ty {
-                        ValueType::Int | ValueType::Float => true,
-                        ValueType::Bool => matches!(v, 0 | 1),
-                        ValueType::Unit => v == 0,
-                        ValueType::Pid => v >= 0,
-                        _ => false,
-                    };
-                    if !ok {
-                        return Err("typed list scalar element mismatch");
+                if !matches!(elem_ty, ValueType::Int | ValueType::Float) {
+                    for &v in vals {
+                        let ok = match elem_ty {
+                            ValueType::Bool => matches!(v, 0 | 1),
+                            ValueType::Unit => v == 0,
+                            ValueType::Pid => v >= 0,
+                            _ => false,
+                        };
+                        if !ok {
+                            return Err("typed list scalar element mismatch");
+                        }
                     }
                 }
                 Ok(())
             }
-            (ValueType::TypedListRef(idx), Self::SharedIntList(slice)) => {
-                let Some(&elem_ty) = schemas.lists.get(usize::from(idx)) else {
+            (ValueType::ListRef(idx), Self::SharedIntList(slice)) => {
+                let Some(elem_ty) = schemas.list_element(idx) else {
                     return Err("invalid typed list schema");
                 };
                 let total_elems = slice.data.len() / 8;
@@ -253,8 +221,8 @@ impl TypedValue {
                 }
                 Ok(())
             }
-            (ValueType::TypedListRef(idx), Self::List(items)) => {
-                let Some(&elem_ty) = schemas.lists.get(usize::from(idx)) else {
+            (ValueType::ListRef(idx), Self::List(items)) => {
+                let Some(elem_ty) = schemas.list_element(idx) else {
                     return Err("invalid typed list schema");
                 };
                 for item in items {

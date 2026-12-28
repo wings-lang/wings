@@ -160,8 +160,8 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         fields: vec![("value".into(), ValueType::Int)],
     }];
     let list_schemas = [
-        ValueType::Int,
         ValueType::StringRef,
+        ValueType::Int,
         ValueType::RecordRef(0),
     ];
     let (runtime, mut heap) = shared_fixture(&records, &list_schemas);
@@ -182,7 +182,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::IntList(vec![1, 2, 3]),
-            ValueType::ListRef
+            ValueType::ListRef(1)
         ),
         TypedValue::IntList(vec![1, 2, 3])
     );
@@ -190,7 +190,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::IntList(vec![-7]),
-            ValueType::TypedListRef(0)
+            ValueType::ListRef(1)
         ),
         TypedValue::IntList(vec![-7])
     );
@@ -198,7 +198,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::IntList(vec![]),
-            ValueType::TypedListRef(1)
+            ValueType::ListRef(0)
         ),
         TypedValue::IntList(vec![])
     );
@@ -206,7 +206,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::List(vec![TypedValue::Int(4), TypedValue::Int(5)]),
-            ValueType::ListRef
+            ValueType::ListRef(1)
         ),
         TypedValue::IntList(vec![4, 5])
     );
@@ -214,7 +214,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("x".into()))]),
-            ValueType::TypedListRef(1)
+            ValueType::ListRef(0)
         ),
         TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("x".into()))])
     );
@@ -222,7 +222,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::List(vec![TypedValue::Record(vec![TypedValue::Int(8)])]),
-            ValueType::TypedListRef(2)
+            ValueType::ListRef(2)
         ),
         TypedValue::List(vec![TypedValue::Record(vec![TypedValue::Int(8)])])
     );
@@ -233,7 +233,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
             typed_transfer::import_typed_value(
                 &mut context,
                 &TypedValue::IntList(vec![1]),
-                ValueType::TypedListRef(1),
+                ValueType::ListRef(0),
                 0,
             )
         },
@@ -245,7 +245,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
             typed_transfer::import_typed_value(
                 &mut context,
                 &TypedValue::IntList(vec![1]),
-                ValueType::TypedListRef(9),
+                ValueType::ListRef(9),
                 0,
             )
         },
@@ -295,7 +295,7 @@ fn typed_record_import_export_covers_scalar_and_reference_fields() {
     let list = TypedValue::List(vec![point.clone(), point.clone()]);
     // SAFETY: `context` is bound to `heap` with matching typed list schema 0.
     let encoded = unsafe {
-        typed_transfer::import_typed_value(&mut context, &list, ValueType::TypedListRef(0), 0)
+        typed_transfer::import_typed_value(&mut context, &list, ValueType::ListRef(0), 0)
     }
     .unwrap();
     assert_eq!(
@@ -308,7 +308,7 @@ fn typed_record_import_export_covers_scalar_and_reference_fields() {
     let unit_list = TypedValue::List(vec![unit.clone()]);
     // SAFETY: `context` is bound to `heap` with matching typed list schema 1.
     let encoded = unsafe {
-        typed_transfer::import_typed_value(&mut context, &unit_list, ValueType::TypedListRef(1), 0)
+        typed_transfer::import_typed_value(&mut context, &unit_list, ValueType::ListRef(1), 0)
     }
     .unwrap();
     assert_eq!(
@@ -568,7 +568,7 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
 
 #[test]
 fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop() {
-    let list_schemas = [ValueType::ListRef];
+    let list_schemas = [ValueType::Int, ValueType::ListRef(0)];
     let (runtime_s, mut sender) = shared_fixture_with(&[], &list_schemas, 256);
     let (runtime_r, mut receiver) = shared_fixture_with(&[], &list_schemas, 256);
     let flag = AtomicU32::new(0);
@@ -584,7 +584,7 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
     ]);
     // SAFETY: `s_ctx` is bound to `sender` with valid `flag` and null roots.
     let s_encoded = unsafe {
-        typed_transfer::import_typed_value(&mut s_ctx, &nested_input, ValueType::TypedListRef(0), 0)
+        typed_transfer::import_typed_value(&mut s_ctx, &nested_input, ValueType::ListRef(1), 0)
     }
     .unwrap();
 
@@ -618,12 +618,7 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
     r_ctx.slice_remaining = 8192;
     // SAFETY: `r_ctx` is bound to `receiver` with valid `flag` and null roots.
     let r_encoded = unsafe {
-        typed_transfer::import_typed_value(
-            &mut r_ctx,
-            &second_export,
-            ValueType::TypedListRef(0),
-            0,
-        )
+        typed_transfer::import_typed_value(&mut r_ctx, &second_export, ValueType::ListRef(1), 0)
     }
     .unwrap();
     // SAFETY: `r_ctx` is bound to `receiver` and `r_encoded` is a live nested list root.
@@ -639,7 +634,7 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
     });
     // SAFETY: `r_ctx` is bound to `receiver` with valid `flag` and null roots.
     let r_tail = unsafe {
-        typed_transfer::import_typed_value(&mut r_ctx, &small_tail, ValueType::ListRef, 0)
+        typed_transfer::import_typed_value(&mut r_ctx, &small_tail, ValueType::ListRef(0), 0)
     }
     .unwrap();
     // SAFETY: `r_ctx` is bound to `receiver` and `r_tail` is a live list root.

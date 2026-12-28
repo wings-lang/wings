@@ -19,8 +19,8 @@ pub use symbols::{
     bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
 };
 
-pub const FORMAT_VERSION: u32 = 10;
-pub const BUNDLE_FORMAT_VERSION: u32 = 11;
+pub const FORMAT_VERSION: u32 = 11;
+pub const BUNDLE_FORMAT_VERSION: u32 = 12;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -306,7 +306,7 @@ impl Manifest {
         let schemas = self.schemas.as_ref();
         wings_abi::validate_schemas(schemas)?;
         let bad_type = |ty: ValueType| {
-            matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= schemas.lists.len())
+            matches!(ty, ValueType::ListRef(idx) if usize::from(idx) >= schemas.lists.len())
                 || matches!(ty, ValueType::MapRef(idx) if usize::from(idx) >= schemas.maps.len())
         };
         if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= schemas.records.len())

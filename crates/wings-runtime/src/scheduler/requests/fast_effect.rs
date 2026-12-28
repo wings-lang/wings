@@ -392,12 +392,9 @@ impl Shared {
             return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let list_overflow = match callback.schema().completion_reply() {
-            Some(
-                ValueType::ListRef
-                | ValueType::TypedListRef(_)
-                | ValueType::MapRef(_)
-                | ValueType::RecordRef(_),
-            ) => ListPayload::max_overflow_bytes(),
+            Some(ValueType::ListRef(_) | ValueType::MapRef(_) | ValueType::RecordRef(_)) => {
+                ListPayload::max_overflow_bytes()
+            }
             _ => 0,
         };
         let Ok(completion_charge) = owner_account.reserve(Resources {

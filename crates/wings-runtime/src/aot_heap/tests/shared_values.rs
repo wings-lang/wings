@@ -235,7 +235,7 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
         name: "Pair".into(),
         fields: vec![
             ("a".into(), wings_abi::ValueType::Int),
-            ("b".into(), wings_abi::ValueType::ListRef),
+            ("b".into(), wings_abi::ValueType::ListRef(0)),
         ],
     }];
     let limits = Resources {
@@ -245,7 +245,13 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     let runtime = ResourceAccount::runtime(limits);
     let tenant = runtime.tenant(limits).unwrap();
     let acc = tenant.process(limits).unwrap();
-    let mut heap = AotHeap::new_with_records(&acc, 8, &schemas).unwrap();
+    let shared = SharedAotLayouts::build(wings_abi::SchemaSet::new(
+        &schemas,
+        &[wings_abi::ValueType::Int],
+        &[],
+    ))
+    .unwrap();
+    let mut heap = AotHeap::new_with_shared_layouts(&acc, 8, &shared).unwrap();
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut ctx = context(&mut heap, &flag);
 

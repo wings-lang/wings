@@ -198,13 +198,14 @@ fn explicit_completion_metadata_is_rejected_for_non_record_types() {
         ValueType::Int,
         ValueType::Bool,
         ValueType::Unit,
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::BytesRef,
         ValueType::StringRef,
         ValueType::Pid,
         ValueType::RequestId,
     ] {
         let mut manifest = manifest();
+        manifest.schemas.lists = vec![ValueType::Int];
         manifest.handlers[0].public = false;
         manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
         manifest.handlers[0].reply = None;

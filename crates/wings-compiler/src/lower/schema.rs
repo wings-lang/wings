@@ -20,8 +20,7 @@ pub(super) fn value_type_key(ty: ValueType) -> String {
         ValueType::Float => "float".into(),
         ValueType::Bool => "bool".into(),
         ValueType::Unit => "unit".into(),
-        ValueType::ListRef => "list".into(),
-        ValueType::TypedListRef(idx) => format!("tlist{idx}"),
+        ValueType::ListRef(idx) => format!("list{idx}"),
         ValueType::BytesRef => "bytes".into(),
         ValueType::StringRef => "str".into(),
         ValueType::Pid => "pid".into(),
@@ -56,11 +55,8 @@ pub(super) fn ensure_list_schema(
     elem: ValueType,
     schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<ValueType, String> {
-    if elem == ValueType::Int {
-        return Ok(ValueType::ListRef);
-    }
     if let Some(pos) = schemas.lists.iter().position(|&ty| ty == elem) {
-        return Ok(ValueType::TypedListRef(pos as u16));
+        return Ok(ValueType::ListRef(pos as u16));
     }
     if schemas.lists.len() >= wings_abi::MAX_LIST_SCHEMAS {
         return Err(format!(
@@ -70,7 +66,7 @@ pub(super) fn ensure_list_schema(
     }
     let idx = u16::try_from(schemas.lists.len()).map_err(|_| "list schema index overflow")?;
     schemas.lists.push(elem);
-    Ok(ValueType::TypedListRef(idx))
+    Ok(ValueType::ListRef(idx))
 }
 
 pub(super) fn ensure_service_pid_record(
@@ -335,7 +331,7 @@ pub(super) fn sema_type_to_value_type_mut(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ValueType::RecordRef(tuple_schema(&types, schemas)?))
         }
-        Type::EmptyList => Ok(ValueType::ListRef),
+        Type::EmptyList => ensure_list_schema(ValueType::Int, schemas),
         Type::EmptyMap => ensure_map_schema(ValueType::Int, ValueType::Int, schemas),
         Type::Map(k, v) => {
             let k_vty = sema_type_to_value_type_mut(k, schemas, opt_schemas)?;
@@ -343,12 +339,12 @@ pub(super) fn sema_type_to_value_type_mut(
             ensure_map_schema(k_vty, v_vty, schemas)
         }
         Type::List(inner) => {
-            if matches!(inner.as_ref(), Type::Int | Type::Unknown) {
-                Ok(ValueType::ListRef)
+            let elem_vty = if matches!(inner.as_ref(), Type::Unknown) {
+                ValueType::Int
             } else {
-                let elem_vty = sema_type_to_value_type_mut(inner, schemas, opt_schemas)?;
-                ensure_list_schema(elem_vty, schemas)
-            }
+                sema_type_to_value_type_mut(inner, schemas, opt_schemas)?
+            };
+            ensure_list_schema(elem_vty, schemas)
         }
         Type::Bytes => Ok(ValueType::BytesRef),
         Type::String | Type::Opaque(_, wings_sema::OpaqueRepr::String) => Ok(ValueType::StringRef),

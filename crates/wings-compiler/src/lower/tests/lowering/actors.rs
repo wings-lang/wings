@@ -199,6 +199,7 @@ fn handler_arguments_lower_in_parameter_order() {
         }
         "#,
     );
+    assert_eq!(program.schemas.lists, vec![ValueType::Int]);
     let t = handler(&program, "t");
     assert_eq!(
         t.parameters,
@@ -206,7 +207,7 @@ fn handler_arguments_lower_in_parameter_order() {
             ("a".to_string(), ValueType::Int),
             ("text".to_string(), ValueType::StringRef),
             ("flag".to_string(), ValueType::Bool),
-            ("xs".to_string(), ValueType::ListRef),
+            ("xs".to_string(), ValueType::ListRef(0)),
             ("raw".to_string(), ValueType::BytesRef),
         ]
     );

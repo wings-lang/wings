@@ -50,6 +50,7 @@ impl RecordReply {
         account: &ResourceAccount,
         root: u16,
         records: &[RecordSchema],
+        lists: &[ValueType],
         context: Option<&mut ScalarContext>,
     ) -> Result<RecordReplyLease, u32> {
         let expansion =
@@ -90,7 +91,7 @@ impl RecordReply {
         let records = copy_schemas(records, context)?;
         let schemas = Arc::new(TypeSchemas {
             records: records.into_vec(),
-            lists: Vec::new(),
+            lists: lists.to_vec(),
             maps: Vec::new(),
         });
         Ok(RecordReplyLease {
@@ -147,6 +148,10 @@ impl RecordReply {
 
     pub fn schemas(&self) -> &[RecordSchema] {
         &self.inner.schemas.records
+    }
+
+    pub fn schema_set(&self) -> SchemaSet<'_> {
+        (*self.inner.schemas).as_ref()
     }
 
     pub fn leaf_types(&self) -> &[ValueType] {
@@ -244,7 +249,7 @@ impl RecordReply {
             for (index, ty) in expansion.fields[..expansion.count].iter().enumerate() {
                 let bit = 1u64 << (index + offset);
                 match ty {
-                    ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
+                    ValueType::ListRef(_) | ValueType::MapRef(_) => {
                         result.lists.mask |= bit;
                         result.arguments[index + offset] = ListPayload::encode(0, 0);
                     }
@@ -290,10 +295,13 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
             ValueType::Bool => MessageValue::Bool(encoded == 1),
             ValueType::Unit => MessageValue::Unit,
             ValueType::Pid => MessageValue::Pid(encoded),
-            ValueType::ListRef => {
-                let (start, length) = ListPayload::segment(encoded);
-                let values = &self.reply.inner.payload.lists.values[start..start + length];
-                return Some(MessageValue::IntList(values));
+            ValueType::ListRef(_) => {
+                if (*self.reply.inner.schemas).as_ref().is_int_list(ty) {
+                    let (start, length) = ListPayload::segment(encoded);
+                    let values = &self.reply.inner.payload.lists.values[start..start + length];
+                    return Some(MessageValue::IntList(values));
+                }
+                return None;
             }
             ValueType::BytesRef => {
                 let values = self.reply.inner.payload.bytes.segment_slice(index, encoded);
@@ -304,10 +312,7 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
                 let text = std::str::from_utf8(values).ok()?;
                 return Some(MessageValue::String(text));
             }
-            ValueType::TypedListRef(_)
-            | ValueType::RecordRef(_)
-            | ValueType::RequestId
-            | ValueType::MapRef(_) => {
+            ValueType::RecordRef(_) | ValueType::RequestId | ValueType::MapRef(_) => {
                 return None;
             }
         };
@@ -345,7 +350,7 @@ impl PartialEq for RecordReply {
                         | ValueType::Bool
                         | ValueType::Unit
                         | ValueType::Pid => left == right,
-                        ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
+                        ValueType::ListRef(_) | ValueType::MapRef(_) => {
                             let l = self
                                 .inner
                                 .payload
@@ -404,9 +409,7 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
     for (index, ty) in expansion.fields[..expansion.count].iter().enumerate() {
         let bit = 1u64 << index;
         match ty {
-            ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
-                list_mask |= bit
-            }
+            ValueType::ListRef(_) | ValueType::MapRef(_) => list_mask |= bit,
             ValueType::BytesRef => bytes_mask |= bit,
             ValueType::StringRef | ValueType::JsonRef => {
                 bytes_mask |= bit;

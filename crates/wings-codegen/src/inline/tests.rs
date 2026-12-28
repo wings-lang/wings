@@ -477,7 +477,7 @@ fn inlining_rejected_when_combined_reference_roots_exceed_budget() {
     // the call must remain a call.
     let mut callee_instructions: Vec<Instruction> = Vec::new();
     for _ in 0..30 {
-        callee_instructions.push(inst(ValueType::ListRef, Operation::EmptyInts));
+        callee_instructions.push(inst(ValueType::ListRef(0), Operation::EmptyInts));
     }
     let all_callee: Vec<usize> = (0..30).collect();
     callee_instructions.push(inst(
@@ -502,7 +502,7 @@ fn inlining_rejected_when_combined_reference_roots_exceed_budget() {
     let caller_with_refs = |reference_count: usize| {
         let mut instructions: Vec<Instruction> = Vec::new();
         for _ in 0..reference_count {
-            instructions.push(inst(ValueType::ListRef, Operation::EmptyInts));
+            instructions.push(inst(ValueType::ListRef(0), Operation::EmptyInts));
         }
         instructions.push(inst(
             ValueType::RecordRef(0),
@@ -754,7 +754,7 @@ fn early_return_guard_clause_inlines_as_branch() {
 fn per_call_site_root_budget_inlines_light_site_even_when_heavy_site_overflows() {
     let mut heavy_insts = Vec::new();
     for _ in 0..30 {
-        heavy_insts.push(inst(ValueType::ListRef, Operation::EmptyInts));
+        heavy_insts.push(inst(ValueType::ListRef(0), Operation::EmptyInts));
     }
     heavy_insts.push(inst(
         ValueType::RecordRef(0),
@@ -777,7 +777,7 @@ fn per_call_site_root_budget_inlines_light_site_even_when_heavy_site_overflows()
     let light = adder_procedure();
     let mut caller_insts = Vec::new();
     for _ in 0..40 {
-        caller_insts.push(inst(ValueType::ListRef, Operation::EmptyInts));
+        caller_insts.push(inst(ValueType::ListRef(0), Operation::EmptyInts));
     }
     let a = caller_insts.len();
     caller_insts.push(int(Operation::Constant(1)));

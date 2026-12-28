@@ -121,7 +121,7 @@ fn message_payloads_reject_request_ids_nested_in_collections() {
     assert_eq!(
         check(
             &TypedValue::IntList(vec![1]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::RequestId]
         ),
         Err("typed list scalar element mismatch")
@@ -207,45 +207,48 @@ fn validate_against_enforces_depth_and_node_limits() {
 
 #[test]
 fn validate_against_handles_list_and_typed_list_arms() {
-    assert!(check(&TypedValue::IntList(vec![1, 2]), ValueType::ListRef, &[]).is_ok());
+    let int_schema = [ValueType::Int];
+    let offset_int_schema = [ValueType::StringRef, ValueType::Int];
+    assert!(
+        check(
+            &TypedValue::IntList(vec![1, 2]),
+            ValueType::ListRef(0),
+            &int_schema
+        )
+        .is_ok()
+    );
+    assert!(
+        check(
+            &TypedValue::IntList(vec![1, 2]),
+            ValueType::ListRef(1),
+            &offset_int_schema
+        )
+        .is_ok()
+    );
     assert!(
         check(
             &TypedValue::List(vec![TypedValue::Int(1), TypedValue::Int(2)]),
-            ValueType::ListRef,
-            &[]
+            ValueType::ListRef(0),
+            &int_schema
         )
         .is_ok()
     );
     assert!(
         check(
             &TypedValue::List(vec![TypedValue::Bool(true)]),
-            ValueType::ListRef,
-            &[]
+            ValueType::ListRef(0),
+            &int_schema
         )
         .is_err()
     );
-
-    let int_schema = [ValueType::Int];
-    assert!(
-        check(
-            &TypedValue::IntList(vec![1, 2]),
-            ValueType::TypedListRef(0),
-            &int_schema
-        )
-        .is_ok()
-    );
     assert_eq!(
-        check(
-            &TypedValue::IntList(vec![1]),
-            ValueType::TypedListRef(0),
-            &[]
-        ),
+        check(&TypedValue::IntList(vec![1]), ValueType::ListRef(0), &[]),
         Err("invalid typed list schema")
     );
     assert_eq!(
         check(
             &TypedValue::List(vec![TypedValue::Int(1)]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[]
         ),
         Err("invalid typed list schema")
@@ -253,7 +256,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![1]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::StringRef]
         )
         .is_err()
@@ -261,7 +264,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::StringRef]
         )
         .is_ok()
@@ -269,7 +272,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![0, 1]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::Bool]
         )
         .is_ok()
@@ -277,7 +280,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![2]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::Bool]
         )
         .is_err()
@@ -285,7 +288,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![0]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::Unit]
         )
         .is_ok()
@@ -293,7 +296,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![1]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::Unit]
         )
         .is_err()
@@ -301,7 +304,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![3]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::Pid]
         )
         .is_ok()
@@ -309,7 +312,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![-1]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::Pid]
         )
         .is_err()
@@ -317,7 +320,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::IntList(vec![1]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &[ValueType::RequestId]
         )
         .is_err()
@@ -325,7 +328,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::List(vec![TypedValue::Int(1)]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &int_schema
         )
         .is_ok()
@@ -333,7 +336,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert!(
         check(
             &TypedValue::List(vec![TypedValue::Bool(true)]),
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             &int_schema
         )
         .is_err()
@@ -343,19 +346,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     let mut total = 0;
     assert_eq!(
         TypedValue::IntList(vec![1, 2]).validate_against(
-            ValueType::ListRef,
-            SchemaSet::EMPTY,
-            0,
-            &mut nodes,
-            &mut total
-        ),
-        Err("typed list node limit exceeded")
-    );
-    let mut nodes = MAX_TYPED_LIST_NODES - 1;
-    let mut total = 0;
-    assert_eq!(
-        TypedValue::IntList(vec![1, 2]).validate_against(
-            ValueType::TypedListRef(0),
+            ValueType::ListRef(0),
             SchemaSet::new(&[], &int_schema, &[]),
             0,
             &mut nodes,
@@ -504,33 +495,26 @@ fn shared_int_list_validates_bounds_types_and_equality() {
         std::mem::size_of::<TypedValue>() + encoded.len()
     );
 
-    assert!(check(&shared_val, ValueType::ListRef, &[]).is_ok());
-    assert!(check(&shared_val, ValueType::TypedListRef(0), &[ValueType::Int]).is_ok());
-    assert!(check(&shared_val, ValueType::TypedListRef(0), &[ValueType::Pid]).is_ok());
-    assert!(check(&shared_val, ValueType::TypedListRef(0), &[ValueType::Bool]).is_err());
+    assert!(check(&shared_val, ValueType::ListRef(0), &[ValueType::Int]).is_ok());
     assert!(
         check(
             &shared_val,
-            ValueType::TypedListRef(0),
-            &[ValueType::StringRef]
+            ValueType::ListRef(1),
+            &[ValueType::StringRef, ValueType::Int]
         )
-        .is_err()
+        .is_ok()
     );
-    assert!(
-        check(
-            &shared_val,
-            ValueType::TypedListRef(0),
-            &[ValueType::RequestId]
-        )
-        .is_err()
-    );
+    assert!(check(&shared_val, ValueType::ListRef(0), &[ValueType::Pid]).is_ok());
+    assert!(check(&shared_val, ValueType::ListRef(0), &[ValueType::Bool]).is_err());
+    assert!(check(&shared_val, ValueType::ListRef(0), &[ValueType::StringRef]).is_err());
+    assert!(check(&shared_val, ValueType::ListRef(0), &[ValueType::RequestId]).is_err());
 
     let empty = TypedValue::SharedIntList(SharedIntSlice {
         data: Arc::clone(&encoded),
         start: 4,
         len: 0,
     });
-    assert!(check(&empty, ValueType::TypedListRef(0), &[ValueType::StringRef]).is_ok());
+    assert!(check(&empty, ValueType::ListRef(0), &[ValueType::StringRef]).is_ok());
 
     let unaligned = TypedValue::SharedIntList(SharedIntSlice {
         data: Arc::from(&[1u8, 2, 3][..]),
@@ -538,7 +522,7 @@ fn shared_int_list_validates_bounds_types_and_equality() {
         len: 0,
     });
     assert_eq!(
-        check(&unaligned, ValueType::ListRef, &[]),
+        check(&unaligned, ValueType::ListRef(0), &[ValueType::Int]),
         Err("typed shared int slice out of bounds")
     );
     let oob = TypedValue::SharedIntList(SharedIntSlice {
@@ -547,7 +531,7 @@ fn shared_int_list_validates_bounds_types_and_equality() {
         len: 2,
     });
     assert_eq!(
-        check(&oob, ValueType::TypedListRef(0), &[ValueType::Int]),
+        check(&oob, ValueType::ListRef(0), &[ValueType::Int]),
         Err("typed shared int slice out of bounds")
     );
 

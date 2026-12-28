@@ -168,12 +168,13 @@ fn malformed_branch_scope_is_rejected_before_writing_artifact() {
 fn roots_exceeding_capacity_are_rejected_before_creating_output() {
     let directory = Directory::new();
     let mut program = program();
+    program.schemas.lists = vec![ValueType::Int];
     let function = &mut program.handlers[0].function;
     function.instructions = vec![instruction(ValueType::Int, Operation::Constant(11))];
     for _ in 0..65 {
         function
             .instructions
-            .push(instruction(ValueType::ListRef, Operation::EmptyInts));
+            .push(instruction(ValueType::ListRef(0), Operation::EmptyInts));
     }
     for reference in 1..=65 {
         function

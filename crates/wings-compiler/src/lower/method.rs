@@ -11,8 +11,8 @@ impl Lowerer<'_> {
             ValueType::BytesRef => Kind::Bytes,
             ValueType::JsonRef => Kind::Json,
             ValueType::MapRef(_) => Kind::Map,
-            ValueType::TypedListRef(index)
-                if self.schemas.lists.get(usize::from(index)) == Some(&ValueType::StringRef) =>
+            ValueType::ListRef(index)
+                if self.schemas.as_ref().list_element(index) == Some(ValueType::StringRef) =>
             {
                 Kind::Items(&Kind::Str)
             }

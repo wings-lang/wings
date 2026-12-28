@@ -329,15 +329,16 @@ mod tests {
         let runtime = ResourceAccount::runtime(limits);
         let tenant = runtime.tenant(limits).unwrap();
         let process = tenant.process(limits).unwrap();
-        let mut heap = AotHeap::new_with_records(
-            &process,
-            64,
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::new(
             &[wings_abi::RecordSchema {
                 name: "$State".into(),
-                fields: vec![("items".into(), wings_abi::ValueType::ListRef)],
+                fields: vec![("items".into(), wings_abi::ValueType::ListRef(0))],
             }],
-        )
+            &[wings_abi::ValueType::Int],
+            &[],
+        ))
         .unwrap();
+        let mut heap = AotHeap::new_with_shared_layouts(&process, 64, &shared).unwrap();
         let base_cap = heap.stats().capacity;
         let layout = heap.named_layout(0).unwrap();
         let empty = heap
@@ -403,19 +404,20 @@ mod tests {
         let runtime = ResourceAccount::runtime(limits);
         let tenant = runtime.tenant(limits).unwrap();
         let process = tenant.process(limits).unwrap();
-        let mut heap = AotHeap::new_with_records(
-            &process,
-            64,
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::new(
             &[wings_abi::RecordSchema {
                 name: "$State".into(),
                 fields: vec![
-                    ("a".into(), wings_abi::ValueType::ListRef),
-                    ("b".into(), wings_abi::ValueType::ListRef),
-                    ("c".into(), wings_abi::ValueType::ListRef),
+                    ("a".into(), wings_abi::ValueType::ListRef(0)),
+                    ("b".into(), wings_abi::ValueType::ListRef(0)),
+                    ("c".into(), wings_abi::ValueType::ListRef(0)),
                 ],
             }],
-        )
+            &[wings_abi::ValueType::Int],
+            &[],
+        ))
         .unwrap();
+        let mut heap = AotHeap::new_with_shared_layouts(&process, 64, &shared).unwrap();
         let layout = heap.named_layout(0).unwrap();
         let empty = heap
             .heap
@@ -498,15 +500,17 @@ mod tests {
         let runtime = ResourceAccount::runtime(limits);
         let tenant = runtime.tenant(limits).unwrap();
         let process = tenant.process(limits).unwrap();
-        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::records_only(&[
-            wings_abi::RecordSchema {
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::new(
+            &[wings_abi::RecordSchema {
                 name: "$State".into(),
                 fields: vec![
                     ("title".into(), wings_abi::ValueType::StringRef),
-                    ("recent".into(), wings_abi::ValueType::ListRef),
+                    ("recent".into(), wings_abi::ValueType::ListRef(0)),
                 ],
-            },
-        ]))
+            }],
+            &[wings_abi::ValueType::Int],
+            &[],
+        ))
         .unwrap();
         let alloc_str = |h: &mut RecordHeap, text: &[u8]| -> HeapRef {
             let mut buf = h.prepare_bytes(text.len()).unwrap();

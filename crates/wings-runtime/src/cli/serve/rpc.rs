@@ -380,10 +380,11 @@ pub(super) fn submit_rpc(
             ))
         })?;
     }
+    let schemas = entry_module.manifest().schema_set();
     let mut segments = [(0usize, 0usize); 64];
     for (idx, &(ty, val)) in leaves[..leaf_count].iter().enumerate() {
         match ty {
-            ValueType::ListRef => {
+            ValueType::ListRef(_) if schemas.is_int_list(ty) => {
                 let arr = view.as_array(val).ok_or_else(|| {
                     RpcError::BadRequest("expected an IntList array argument".into())
                 })?;
@@ -430,9 +431,14 @@ pub(super) fn submit_rpc(
                 view.as_str(val)
                     .ok_or_else(|| RpcError::BadRequest("expected a String argument".into()))?,
             ),
-            ValueType::ListRef => {
+            ValueType::ListRef(_) if schemas.is_int_list(ty) => {
                 let (start, len) = segments[idx];
                 MessageValue::IntList(&list_storage[start..start + len])
+            }
+            ValueType::ListRef(_) => {
+                return Err(RpcError::BadRequest(
+                    "generic typed lists are not supported as CLI JSON arguments".into(),
+                ));
             }
             ValueType::BytesRef => {
                 let (start, len) = segments[idx];
@@ -442,11 +448,6 @@ pub(super) fn submit_rpc(
             ValueType::JsonRef => {
                 return Err(RpcError::BadRequest(
                     "json arguments are not supported at the CLI boundary; pass str and parse inside the actor".into(),
-                ));
-            }
-            ValueType::TypedListRef(_) => {
-                return Err(RpcError::BadRequest(
-                    "generic typed lists are not supported as CLI JSON arguments".into(),
                 ));
             }
             ValueType::Pid | ValueType::RequestId | ValueType::MapRef(_) => {

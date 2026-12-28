@@ -974,7 +974,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                     effects.append((current.operation, None, 0, []))
                 else:
                     schema = manifest["handlers"][current.handler]
-                    expected_lists = sum(1 << index for index, parameter in enumerate(schema["parameters"]) if parameter[1] == "ListRef")
+                    expected_lists = sum(1 << index for index, parameter in enumerate(schema["parameters"]) if isinstance(parameter[1], dict) and "ListRef" in parameter[1])
                     assert current.list_mask == expected_lists, (schema["name"], current.list_mask, expected_lists)
                     for index, value in enumerate(values):
                         if expected_lists & (1 << index):
@@ -1019,7 +1019,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
 
     library = load_managed_test_library(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
-    assert manifest["abi"] == expected_abi_version() and manifest["state"] == ("BytesRef" if byte_buffers else ("ListRef" if lists or list_messages else ("Int" if branches or loops else {"RecordRef": 0})))
+    assert manifest["abi"] == expected_abi_version() and manifest["state"] == ("BytesRef" if byte_buffers else ({"ListRef": 0} if lists or list_messages else ("Int" if branches or loops else {"RecordRef": 0})))
     if self_send or local_processes or requests or list_messages:
         name = "start"
     elif byte_buffers:

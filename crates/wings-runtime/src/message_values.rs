@@ -162,9 +162,7 @@ pub(crate) fn validate_message_payload_with_schemas(
     let mut expected_strings = 0u64;
     for (index, (value, (_, ty))) in arguments.iter().zip(parameters).enumerate() {
         match ty {
-            ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
-                expected_list |= 1u64 << index
-            }
+            ValueType::ListRef(_) | ValueType::MapRef(_) => expected_list |= 1u64 << index,
             ValueType::BytesRef => expected_bytes |= 1u64 << index,
             ValueType::StringRef | ValueType::JsonRef => {
                 expected_bytes |= 1u64 << index;
@@ -193,17 +191,19 @@ pub(crate) fn validate_message_payload_with_schemas(
                 typed.validate_against(*ty, schemas, 0, &mut nodes, &mut total_bytes)?;
             } else if ty.is_map() {
                 return Err("reference payload mismatch");
-            } else if let ValueType::TypedListRef(schema_idx) = *ty {
+            } else if let ValueType::ListRef(schema_idx) = *ty {
+                let Some(elem_ty) = schemas.list_element(schema_idx) else {
+                    return Err("invalid typed list schema");
+                };
                 let (start, length) = ListPayload::segment(*value);
                 if length > 0 {
-                    let Some(&elem_ty) = schemas.lists.get(usize::from(schema_idx)) else {
-                        return Err("invalid typed list schema");
-                    };
                     if elem_ty.is_reference() {
                         return Err("reference payload mismatch");
                     }
+                    if matches!(elem_ty, ValueType::Int | ValueType::Float) {
+                        continue;
+                    }
                     let check_scalar = |v: i64| match elem_ty {
-                        ValueType::Int | ValueType::Float => true,
                         ValueType::Bool => matches!(v, 0 | 1),
                         ValueType::Unit => v == 0,
                         ValueType::Pid => v >= 0,

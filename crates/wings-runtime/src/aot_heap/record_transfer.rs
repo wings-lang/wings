@@ -215,8 +215,7 @@ fn collect_record_fields(
             }
             (wings_abi::ValueType::Unit, RecordValue::Unit) => arguments[index] = 0,
             (
-                ty @ (wings_abi::ValueType::ListRef
-                | wings_abi::ValueType::TypedListRef(_)
+                ty @ (wings_abi::ValueType::ListRef(_)
                 | wings_abi::ValueType::MapRef(_)
                 | wings_abi::ValueType::BytesRef
                 | wings_abi::ValueType::StringRef

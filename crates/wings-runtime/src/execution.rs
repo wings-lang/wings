@@ -299,12 +299,12 @@ impl ExecutionStatus {
             (Self::Suspended, _) => Err("execution is still suspended"),
             (Self::Complete(None), None) => Ok(None),
             (Self::Complete(Some(raw)), Some(ty)) => ReplyValue::from_scalar(ty, raw).map(Some),
-            (Self::CompleteList(v), Some(wings_abi::ValueType::ListRef)) => {
+            (Self::CompleteList(v), Some(wings_abi::ValueType::ListRef(_))) => {
                 Ok(Some(ReplyValue::IntList(v)))
             }
             (
                 Self::CompleteTypedList(v),
-                Some(wings_abi::ValueType::TypedListRef(_) | wings_abi::ValueType::MapRef(_)),
+                Some(wings_abi::ValueType::ListRef(_) | wings_abi::ValueType::MapRef(_)),
             ) => Ok(Some(ReplyValue::TypedList(v))),
             (Self::CompleteBytes(v), Some(wings_abi::ValueType::BytesRef)) => {
                 Ok(Some(ReplyValue::Bytes(v)))

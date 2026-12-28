@@ -69,13 +69,14 @@ fn fixture(
         .unwrap();
     let mut module = module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
+    data.manifest.schemas.lists = vec![ValueType::StringRef, ValueType::Int];
     data.manifest.handlers = vec![Handler {
         public: true,
         source_line: None,
         name: "Get".into(),
         kind: wings_abi::HandlerKind::Request,
         parameters: vec![("count".into(), ValueType::Int)],
-        reply: Some(ValueType::ListRef),
+        reply: Some(ValueType::ListRef(1)),
         source_parameters: None,
         context: Vec::new(),
         completion: None,

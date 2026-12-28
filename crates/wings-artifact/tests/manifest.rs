@@ -389,13 +389,15 @@ fn rejects_unknown_format_and_old_or_future_scalar_abi_versions() {
 
 #[test]
 fn accepts_copied_list_replies_and_parameters() {
-    for ty in [ValueType::ListRef] {
+    for ty in [ValueType::ListRef(0)] {
         let mut with_state = manifest();
+        with_state.schemas.lists = vec![ValueType::Int];
         with_state.state = ty;
         with_state.validate().unwrap();
         with_state.encode().unwrap();
         for boundary in 1..3 {
             let mut manifest = manifest();
+            manifest.schemas.lists = vec![ValueType::Int];
             match boundary {
                 1 => manifest.handlers[0]
                     .parameters
@@ -453,11 +455,12 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         ValueType::Int,
         ValueType::Bool,
         ValueType::Unit,
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::BytesRef,
         ValueType::Pid,
     ] {
         let mut manifest = manifest();
+        manifest.schemas.lists = vec![ValueType::Int];
         manifest.handlers[0].kind = HandlerKind::Reply;
         manifest.handlers[0].public = false;
         manifest.handlers[0].parameters = vec![
@@ -474,7 +477,7 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         for wrong in [
             ValueType::Bool,
             ValueType::Unit,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
             ValueType::RequestId,
         ] {
             let mut invalid = manifest.clone();

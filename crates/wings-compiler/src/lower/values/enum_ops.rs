@@ -15,7 +15,7 @@ impl Lowerer<'_> {
             ValueType::Bool => self.push(ValueType::Bool, Operation::Constant(0)),
             ValueType::Unit => self.push(ValueType::Unit, Operation::Constant(0)),
             ValueType::Pid => self.push(ValueType::Pid, Operation::NullPid),
-            ValueType::ListRef | ValueType::TypedListRef(_) => self.push(ty, Operation::EmptyInts),
+            ValueType::ListRef(_) => self.push(ty, Operation::EmptyInts),
             ValueType::StringRef => self.push(
                 ValueType::StringRef,
                 Operation::StringLiteral(String::new()),
@@ -230,8 +230,8 @@ impl Lowerer<'_> {
         if actual_ty == ValueType::RequestId && target_ty == ValueType::Unit {
             return self.push(ValueType::Unit, Operation::Constant(0));
         }
-        if actual_ty == ValueType::ListRef
-            && matches!(target_ty, ValueType::TypedListRef(_))
+        if actual_ty.is_list()
+            && target_ty.is_list()
             && matches!(self.instructions[reg].operation, Operation::EmptyInts)
         {
             return self.push(target_ty, Operation::EmptyInts);
@@ -324,20 +324,30 @@ impl Lowerer<'_> {
                 );
             }
         }
-        if let Some(inner_vty) = self.opt_inner_type(target_ty)
-            && actual_ty == inner_vty
-        {
-            let ValueType::RecordRef(schema) = target_ty else {
-                unreachable!();
+        if let Some(inner_vty) = self.opt_inner_type(target_ty) {
+            let value = if actual_ty == inner_vty {
+                Some(reg)
+            } else if actual_ty.is_list()
+                && inner_vty.is_list()
+                && matches!(self.instructions[reg].operation, Operation::EmptyInts)
+            {
+                Some(self.push(inner_vty, Operation::EmptyInts)?)
+            } else {
+                None
             };
-            let true_reg = self.push(ValueType::Bool, Operation::Constant(1))?;
-            return self.push(
-                target_ty,
-                Operation::RecordNew {
-                    schema,
-                    arguments: vec![true_reg, reg],
-                },
-            );
+            if let Some(value) = value {
+                let ValueType::RecordRef(schema) = target_ty else {
+                    unreachable!();
+                };
+                let true_reg = self.push(ValueType::Bool, Operation::Constant(1))?;
+                return self.push(
+                    target_ty,
+                    Operation::RecordNew {
+                        schema,
+                        arguments: vec![true_reg, value],
+                    },
+                );
+            }
         }
         Ok(reg)
     }
@@ -434,7 +444,7 @@ impl Lowerer<'_> {
         FElse: FnMut(&mut Self) -> Result<Register, String>,
     {
         let outer = self.bindings.clone();
-        self.push(ValueType::Unit, Operation::If(condition))?;
+        let if_index = self.push(ValueType::Unit, Operation::If(condition))?;
 
         self.bindings = outer.clone();
         let then_val = emit_then(self)?;
@@ -463,6 +473,21 @@ impl Lowerer<'_> {
         } else if else_diverged {
             let ty = self.instructions[then_val].ty;
             self.retype_diverging(else_val, ty);
+        } else {
+            let then_ty = self.instructions[then_val].ty;
+            let else_ty = self.instructions[else_val].ty;
+            if then_ty != else_ty && then_ty.is_list() && else_ty.is_list() {
+                if matches!(self.instructions[else_val].operation, Operation::EmptyInts) {
+                    else_vec[0] = self.coerce_value(else_val, then_ty)?;
+                } else if then_val > if_index
+                    && matches!(self.instructions[then_val].operation, Operation::EmptyInts)
+                    && !self.instructions[then_val + 1..else_index]
+                        .iter()
+                        .any(|inst| wings_ir::operands(&inst.operation).any(|r| r == then_val))
+                {
+                    self.instructions[then_val].ty = else_ty;
+                }
+            }
         }
 
         let then_regs = match &self.instructions[else_index].operation {

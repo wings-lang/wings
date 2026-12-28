@@ -84,7 +84,7 @@ fn non_scalar_finish_and_abandon_notify_reactor_wake_fd_immediately() {
         .start(
             Instant::now() + Duration::from_secs(10),
             &account,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
         )
         .unwrap();
     let list_reply = crate::IntListReply::copy(&account, &[10, 20]).unwrap();

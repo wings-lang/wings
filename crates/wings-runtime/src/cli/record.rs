@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use serde::Serialize;
-use wings_abi::{MAX_RECORD_REPLY_NODES, RecordSchema, ValueType};
+use wings_abi::{MAX_RECORD_REPLY_NODES, RecordSchema, SchemaSet, ValueType};
 use wings_runtime::{MessageValue, RecordReply};
 
 #[derive(Clone, Copy)]
@@ -29,13 +29,13 @@ enum Leaf<'value> {
 }
 
 pub fn write_reply(writer: &mut impl Write, reply: &RecordReply) -> Result<(), String> {
-    write_record(writer, reply.schema(), reply.schemas(), reply.values())
+    write_record(writer, reply.schema(), reply.schema_set(), reply.values())
 }
 
 fn write_record<'value>(
     writer: &mut impl Write,
     schema: &'value RecordSchema,
-    records: &'value [RecordSchema],
+    schemas: SchemaSet<'value>,
     mut values: impl Iterator<Item = MessageValue<'value>>,
 ) -> Result<(), String> {
     let mut frames = [Frame { schema, field: 0 }; MAX_RECORD_REPLY_NODES];
@@ -62,7 +62,8 @@ fn write_record<'value>(
                 if depth == frames.len() {
                     return Err("record reply exceeds its bounded traversal stack".into());
                 }
-                let schema = records
+                let schema = schemas
+                    .records
                     .get(usize::from(*index))
                     .ok_or("missing record reply schema")?;
                 frames[depth] = Frame { schema, field: 0 };
@@ -73,6 +74,17 @@ fn write_record<'value>(
                 return Err(
                     "record replies containing Pid capabilities cannot cross the CLI JSON boundary"
                         .into(),
+                );
+            }
+            ValueType::ListRef(_) if !schemas.is_int_list(*kind) => {
+                return Err(
+                    "record replies containing generic typed lists cannot cross the CLI JSON boundary"
+                        .into(),
+                );
+            }
+            ValueType::MapRef(_) => {
+                return Err(
+                    "record replies containing maps cannot cross the CLI JSON boundary".into(),
                 );
             }
             _ => {
@@ -128,7 +140,7 @@ mod tests {
                 &[
                     ("empty", ValueType::RecordRef(0)),
                     ("record", ValueType::Int),
-                    ("list", ValueType::ListRef),
+                    ("list", ValueType::ListRef(0)),
                     ("bytes", ValueType::BytesRef),
                     ("text", ValueType::StringRef),
                 ],
@@ -154,15 +166,26 @@ mod tests {
             MessageValue::Bool(false),
             MessageValue::Unit,
         ];
+        let lists = [ValueType::Int];
+        let schemas = SchemaSet::new(&records, &lists, &[]);
         let mut output = Vec::new();
-        write_record(&mut output, &records[2], &records, values.into_iter()).unwrap();
+        write_record(&mut output, &records[2], schemas, values.into_iter()).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "{\"reply\":{\"min\":-9223372036854775808,\"max\":9223372036854775807,\"nested\":{\"empty\":{},\"record\":-9,\"list\":{\"int_list\":[1,-2]},\"bytes\":{\"bytes\":[0,255]},\"text\":{\"string\":\"中文😀\\n\\\"\\\\\"}},\"accepted\":false,\"unit\":null}}\n"
         );
         let mut output = Vec::new();
-        write_record(&mut output, &records[0], &records, [].into_iter()).unwrap();
+        write_record(&mut output, &records[0], schemas, [].into_iter()).unwrap();
         assert_eq!(output, b"{\"reply\":{}}\n");
+
+        let typed_record = schema("Typed", &[("items", ValueType::ListRef(0))]);
+        let typed_schemas = SchemaSet::new(&[], &[ValueType::StringRef], &[]);
+        let mut rejected = Vec::new();
+        assert!(
+            write_record(&mut rejected, &typed_record, typed_schemas, [].into_iter())
+                .unwrap_err()
+                .contains("generic typed lists")
+        );
     }
 
     #[test]
@@ -195,7 +218,7 @@ mod tests {
             let result = write_record(
                 &mut writer,
                 &record,
-                &[],
+                SchemaSet::EMPTY,
                 [MessageValue::String("longer than the short write limit")].into_iter(),
             );
             assert!(result.unwrap_err().contains("broken pipe"));

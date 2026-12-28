@@ -368,11 +368,7 @@ pub(super) fn import_typed_value_ctx(
             )?;
             Ok(encoded as i64)
         }
-        (ValueType::ListRef, TypedValue::IntList(vals)) => import_scalar_list(ctx, vals),
-        (ValueType::ListRef, TypedValue::SharedIntList(slice)) => {
-            super::shared_transfer::import_shared_scalar_list(ctx, slice)
-        }
-        (ValueType::TypedListRef(idx), TypedValue::IntList(vals)) => {
+        (ValueType::ListRef(idx), TypedValue::IntList(vals)) => {
             let elem_ty = ctx
                 .heap()
                 .list_schemas()
@@ -389,7 +385,7 @@ pub(super) fn import_typed_value_ctx(
             }
             import_scalar_list(ctx, vals)
         }
-        (ValueType::TypedListRef(idx), TypedValue::SharedIntList(slice)) => {
+        (ValueType::ListRef(idx), TypedValue::SharedIntList(slice)) => {
             let elem_ty = ctx
                 .heap()
                 .list_schemas()
@@ -406,10 +402,7 @@ pub(super) fn import_typed_value_ctx(
             }
             super::shared_transfer::import_shared_scalar_list(ctx, slice)
         }
-        (ValueType::ListRef, TypedValue::List(items)) => {
-            import_ref_or_scalar_list(ctx, items, ValueType::Int, depth)
-        }
-        (ValueType::TypedListRef(idx), TypedValue::List(items)) => {
+        (ValueType::ListRef(idx), TypedValue::List(items)) => {
             let elem_ty = ctx
                 .heap()
                 .list_schemas()
