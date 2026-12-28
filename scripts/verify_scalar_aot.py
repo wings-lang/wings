@@ -606,6 +606,7 @@ def managed_test_abi():
             ("heap_inline_allocs", ctypes.c_uint32),
             ("_heap_pad", ctypes.c_uint32),
             ("heap_empty_list", ctypes.c_uint64),
+            ("self_pid", ctypes.c_int64),
             ("effect_call", ctypes.c_void_p),
             ("output", Output),
             ("fault_stack", FaultStack),
@@ -625,7 +626,7 @@ def managed_test_abi():
         return Context(
             ctypes.pointer(flag), options["budget"], options["slice_remaining"],
             options["slow_path"], None, options["stack_limit"], options["roots"],
-            options["heap_call"], None, None, None, 0, 0, 0, 0, 0,
+            options["heap_call"], None, None, None, 0, 0, 0, 0, 0, 0,
             options["effect_call"], Output(71, 91), FaultStack(),
         )
 
