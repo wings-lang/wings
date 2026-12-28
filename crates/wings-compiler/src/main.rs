@@ -149,7 +149,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
             }
             let path = path.unwrap_or(Path::new("."));
             if json_format {
-                let result = wings_sema::module::analyze_input(path, frozen);
+                let result = wings_project::analyze_input(path, frozen);
                 let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
                     return Err(wings_compiler::render_module_diagnostics(&result));
                 };
@@ -159,7 +159,7 @@ fn dispatch(arguments: &[OsString]) -> Result<ExitCode, String> {
                 println!("{pretty}");
                 return Ok(ExitCode::SUCCESS);
             }
-            let (result, signatures) = wings_sema::module::public_api(path)?;
+            let (result, signatures) = wings_project::public_api(path)?;
             let Some(analysis) = result.analysis.as_ref().filter(|_| result.is_ok()) else {
                 return Err(wings_compiler::render_module_diagnostics(&result));
             };
@@ -380,7 +380,7 @@ fn compile(
     options: &[OsString],
     flags: CompileOptions,
 ) -> Result<ExitCode, String> {
-    let result = wings_sema::module::analyze_input(path, flags.frozen);
+    let result = wings_project::analyze_input(path, flags.frozen);
     if !result.sources.contains_key(&result.entry) {
         if let Some(diag) = result.diagnostics.first() {
             eprintln!("{}: {}", path.display(), diag.diagnostic.message);

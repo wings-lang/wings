@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use wings_sema::project::{Dependency, MANIFEST, Manifest, PackageKind, Project, normalize_path};
+use wings_project::{Dependency, MANIFEST, Manifest, PackageKind, Project, normalize_path};
 
 fn template_file(path: &Path) -> Result<String, String> {
     let read = || -> io::Result<String> {

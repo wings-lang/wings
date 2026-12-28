@@ -54,6 +54,8 @@ pub use allocator::{
     NativeAllocatorStats, WingsAllocator, allocator_usable_size, global_allocator_stats,
 };
 pub use cli::args::Embedded;
+pub use cli::driver::{execute, execute_linked};
+pub use cli::drivers::Drivers;
 pub use detached::DetachedProcess;
 pub use error::RuntimeError;
 use error::check_status;
@@ -70,8 +72,7 @@ pub use heap::{
 pub use host::async_driver::{
     AsyncDriverConfig, AsyncHostCapability, DEFAULT_INBOUND_MAX_SOCKETS, MAX_INBOUND_SOCKETS,
 };
-pub use host::driver::{execute, execute_linked};
-pub use host::drivers::Drivers;
+pub use host::drivers::{HostDrivers, SchedulerDrivers};
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,

@@ -152,6 +152,9 @@ fn verify(
             if let Some(candidate) = candidates.get(path) {
                 return Ok(candidate.text.clone());
             }
+            if let Some(source) = graph.project.source(path) {
+                return source;
+            }
             graph
                 .documents
                 .get(path)

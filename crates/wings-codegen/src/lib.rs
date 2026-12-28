@@ -18,7 +18,8 @@ use wings_abi::{
 };
 use wings_artifact::{
     ArtifactManifest, FORMAT_VERSION, MANIFEST_FILE, Manifest, direct_handler_symbol,
-    direct_meta_symbol, handler_symbol, initializer_symbol, library_name,
+    direct_meta_symbol, handler_symbol, initializer_symbol, library_name, resolve_bundle_entry,
+    resolve_bundle_exports,
 };
 use wings_ir::{Comparison, Function, Operation, Operator, Program};
 
@@ -26,11 +27,9 @@ mod body;
 mod constfold;
 mod direct;
 mod emit;
-mod executable;
 mod inline;
 mod json_scalar;
 mod llvm;
-mod native;
 mod prepare;
 mod sra;
 mod value_flow;
@@ -38,13 +37,29 @@ mod value_flow;
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
-pub use executable::{Listener, build_exe, driver_for, linked_drivers};
 use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;
 const ENTRY_STACK_MARGIN: u32 = 4 * 1024;
 const EFFECT_RESULT_OFFSET: i32 = std::mem::size_of::<wings_abi::EffectRequest>() as i32;
 const EFFECT_ARGUMENT_OFFSET: i32 = EFFECT_RESULT_OFFSET + 8;
+
+/// Native object bytes and encoded `manifest.json` emitted by the LLVM backend
+/// without exposing LLVM-owned buffer types to callers.
+pub struct CompiledArtifact {
+    object: ObjectBuffer,
+    manifest: Vec<u8>,
+}
+
+impl CompiledArtifact {
+    pub fn object(&self) -> &[u8] {
+        self.object.as_ref()
+    }
+
+    pub fn manifest(&self) -> &[u8] {
+        &self.manifest
+    }
+}
 
 pub fn build(program: &Program, directory: &Path) -> Result<(), String> {
     build_with_frame_limit(program, directory, MAX_SCALAR_FRAME_BYTES)
@@ -59,39 +74,24 @@ pub struct BundleOptions<'app> {
     pub pid_replies: Vec<(&'app str, &'app str, &'app str)>,
 }
 
-pub fn resolve_bundle_entry<'a, I>(names: I, start: Option<&str>) -> Option<&'a str>
-where
-    I: IntoIterator<Item = &'a str>,
-    I::IntoIter: DoubleEndedIterator + Clone,
-{
-    let iter = names.into_iter();
-    let target = start.unwrap_or("Main");
-    iter.clone()
-        .find(|name| *name == target)
-        .or_else(|| iter.last().filter(|_| start.is_none()))
-}
-
-pub fn resolve_bundle_exports(
-    exports: &[(String, String)],
-    entry: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut resolved = exports.to_vec();
-    if let Some(entry) = entry
-        && !resolved
-            .iter()
-            .any(|(name, actor)| name == entry && actor == entry)
-    {
-        resolved.push((entry.to_owned(), entry.to_owned()));
+pub fn compile_single(program: &Program, max_frame_bytes: u32) -> Result<CompiledArtifact, String> {
+    if max_frame_bytes == 0 || max_frame_bytes > MAX_SCALAR_FRAME_BYTES {
+        return Err("scalar frame limit must be within 1..=65536 bytes".into());
     }
-    resolved.sort();
-    resolved.dedup();
-    resolved
+    let actor = PreparedActor::new(program, 0)?;
+    let object = compile_with_frame_feedback(
+        std::slice::from_ref(&actor),
+        max_frame_bytes,
+        ENTRY_STACK_MARGIN,
+    )?;
+    let manifest = ArtifactManifest::single(actor.manifest).encode()?;
+    Ok(CompiledArtifact { object, manifest })
 }
 
-fn compile_app(
+pub fn compile_app(
     programs: &[Program],
     options: BundleOptions<'_>,
-) -> Result<(ObjectBuffer, Vec<u8>), String> {
+) -> Result<CompiledArtifact, String> {
     let start = options.start;
     if programs.is_empty() || programs.len() > wings_artifact::MAX_BUNDLE_ACTORS {
         return Err("application bundle requires 1..=32 actors".into());
@@ -101,7 +101,7 @@ fn compile_app(
         .enumerate()
         .map(|(index, program)| PreparedActor::new(program, index))
         .collect::<Result<Vec<_>, _>>()?;
-    let bytes = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
+    let object = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
     let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
     let entry = resolve_bundle_entry(manifests.iter().map(|m| m.process.as_str()), start)
         .map(str::to_owned)
@@ -130,7 +130,10 @@ fn compile_app(
     if let Some(route) = options.http_route {
         bundle.http_route = Some(bundle.compile_route(route)?);
     }
-    Ok((bytes, bundle.encode()?))
+    Ok(CompiledArtifact {
+        object,
+        manifest: bundle.encode()?,
+    })
 }
 
 pub fn build_app(
@@ -138,19 +141,8 @@ pub fn build_app(
     directory: &Path,
     options: Option<BundleOptions<'_>>,
 ) -> Result<(), String> {
-    let (bytes, bundle_bytes) = compile_app(programs, options.unwrap_or_default())?;
-    fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
-    let write_inner = (|| -> Result<(), String> {
-        fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
-        fs::write(directory.join(MANIFEST_FILE), bundle_bytes)
-            .map_err(|error| error.to_string())?;
-        native::build_port(programs, directory)?;
-        Ok(())
-    })();
-    if write_inner.is_err() {
-        let _ = fs::remove_dir_all(directory);
-    }
-    write_inner
+    let artifact = compile_app(programs, options.unwrap_or_default())?;
+    write_artifact_files(&artifact, directory, "create new bundle directory")
 }
 
 pub fn build_with_frame_limit(
@@ -158,22 +150,21 @@ pub fn build_with_frame_limit(
     directory: &Path,
     max_frame_bytes: u32,
 ) -> Result<(), String> {
-    if max_frame_bytes == 0 || max_frame_bytes > MAX_SCALAR_FRAME_BYTES {
-        return Err("scalar frame limit must be within 1..=65536 bytes".into());
-    }
-    let actor = PreparedActor::new(program, 0)?;
-    let bytes = compile_with_frame_feedback(
-        std::slice::from_ref(&actor),
-        max_frame_bytes,
-        ENTRY_STACK_MARGIN,
-    )?;
-    let manifest_bytes = ArtifactManifest::single(actor.manifest).encode()?;
-    fs::create_dir(directory).map_err(|error| format!("create new artifact directory: {error}"))?;
+    let artifact = compile_single(program, max_frame_bytes)?;
+    write_artifact_files(&artifact, directory, "create new artifact directory")
+}
+
+fn write_artifact_files(
+    artifact: &CompiledArtifact,
+    directory: &Path,
+    create_error: &str,
+) -> Result<(), String> {
+    fs::create_dir(directory).map_err(|error| format!("{create_error}: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
-        fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
-        fs::write(directory.join(MANIFEST_FILE), manifest_bytes)
+        fs::write(directory.join(library_name()), artifact.object())
             .map_err(|error| error.to_string())?;
-        native::build_port(std::slice::from_ref(program), directory)?;
+        fs::write(directory.join(MANIFEST_FILE), artifact.manifest())
+            .map_err(|error| error.to_string())?;
         Ok(())
     })();
     if write_inner.is_err() {

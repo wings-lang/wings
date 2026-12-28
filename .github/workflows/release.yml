@@ -75,8 +75,9 @@ jobs:
       - name: Verify dependency isolation
         shell: bash
         run: |
+          if cargo tree -p wings-sema --locked --prefix none | grep -E '^(flate2|tar|sha2|semver|serde(_json)?|llvm-sys|wings-(project|codegen|ir|runtime|compiler|abi|artifact|lsp)) '; then exit 1; fi
           if cargo tree -p wings-lsp --locked --prefix none | grep -E '^(llvm-sys|wings-(codegen|ir|runtime|compiler|abi|artifact) )'; then exit 1; fi
-          if cargo tree -p wings-runtime --locked --prefix none | grep -E '^(llvm-sys|wings-(codegen|ir|compiler|source|syntax|sema|lsp) )'; then exit 1; fi
+          if cargo tree -p wings-runtime --locked --prefix none | grep -E '^(llvm-sys|wings-(codegen|ir|compiler|source|syntax|sema|project|lsp) )'; then exit 1; fi
           if cargo tree -p wings-runtime --locked -e features | grep -E 'corosensei feature "(default|unwind|asm-unwind)"'; then exit 1; fi
       - name: Preserve workspace test evidence
         if: always()

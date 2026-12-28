@@ -13,9 +13,8 @@ impl LoaderState<'_> {
         }
         let target = self
             .project
-            .target
-            .as_ref()
-            .filter(|_| self.project.entry.as_deref() == Some(entry));
+            .target()
+            .filter(|_| self.project.entry() == Some(entry));
         if let Some(Target::App(start)) = target {
             let program = &self.modules.get(entry)?.parsed.program;
             if !program
@@ -43,8 +42,7 @@ impl LoaderState<'_> {
         )?;
         analysis.target = self
             .project
-            .target
-            .as_ref()
+            .target()
             .map(|_| target.cloned().unwrap_or(Target::Internal));
         analysis.root_sources = self.project.owner_root(entry).map(|root| {
             self.modules
@@ -67,8 +65,8 @@ impl LoaderState<'_> {
             .collect();
         analysis.actor_exports.sort();
         if matches!(target, Some(Target::App(_))) {
-            analysis.http_route.clone_from(&self.project.http_route);
-            analysis.rpc.clone_from(&self.project.rpc);
+            analysis.http_route = self.project.http_route().map(str::to_owned);
+            analysis.rpc = self.project.rpc().map(<[String]>::to_vec);
         }
         Some(analysis)
     }

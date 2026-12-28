@@ -4,7 +4,7 @@ use std::process::Command;
 
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
-use wings_sema::project::{Manifest, Project, archive};
+use wings_project::{Manifest, Project, archive};
 
 const URL: &str =
     "https://github.com/example/lib/archive/0123456789abcdef0123456789abcdef01234567.tar.gz";

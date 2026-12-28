@@ -2,18 +2,17 @@ use super::*;
 use wings_syntax::TemplateShape;
 use wings_syntax::ast::{Parameter, TypeExpr};
 
-pub fn public_api(input: &Path) -> Result<(ModuleAnalysis, Vec<String>), String> {
-    let (entry, project) = Project::input(input, false)?;
+pub fn public_api_with<F>(
+    entry: &Path,
+    project: &dyn ProjectView,
+    loader: F,
+) -> (ModuleAnalysis, Vec<String>)
+where
+    F: FnMut(&Path) -> Result<String, String>,
+{
     let mut signatures = Vec::new();
-    let result = analyze_project(
-        &entry,
-        &project,
-        read_source_bounded,
-        None,
-        None,
-        Some(&mut signatures),
-    );
-    Ok((result, signatures))
+    let result = analyze_project(entry, project, loader, None, None, Some(&mut signatures));
+    (result, signatures)
 }
 
 impl LoaderState<'_> {

@@ -8,7 +8,7 @@ order: 3
 
 - 源码仓库：<https://github.com/wings-lang/wings>，统一采用 `Apache-2.0` 许可证（见根目录 [LICENSE](../../../LICENSE)），仅向 crates.io 发布。
 - **早期阶段不承诺兼容**：在 `0.x` / `0.0.x` 阶段，新版本允许直接包含破坏性的语法、ABI、产物格式与 Rust API 变更，不为旧版本保留兼容垫片。
-- crates.io 已存在第三方同名 `wings` 包（WASM 插件库，与本项目无关）；本项目发布下述 12 个具名 Crate，不发布 `wings` 或 `wings-lang` 聚合占位包。
+- crates.io 已存在第三方同名 `wings` 包（WASM 插件库，与本项目无关）；本项目发布下述 13 个具名 Crate，不发布 `wings` 或 `wings-lang` 聚合占位包。
 
 ## 分支保护与手动发布流程
 
@@ -25,12 +25,13 @@ order: 3
 3. `wings-syntax`
 4. `wings-stdlib`
 5. `wings-sema`
-6. `wings-abi`
-7. `wings-ir`
-8. `wings-artifact`
-9. `wings-codegen`
-10. `wings-compiler`
-11. `wings-lsp`
-12. `wings-runtime`
+6. `wings-project`
+7. `wings-abi`
+8. `wings-ir`
+9. `wings-artifact`
+10. `wings-codegen`
+11. `wings-compiler`
+12. `wings-lsp`
+13. `wings-runtime`
 
 [版本记录](releases.md)

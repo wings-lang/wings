@@ -7,16 +7,19 @@ use wings_runtime::{
 
 type Extensions = [std::sync::Arc<dyn wings_runtime::AsyncHostCapability>];
 
-use crate::cli::{self, args as cli_args, io as cli_io, report as cli_report, serve as cli_serve};
+use crate::cli::{
+    self, args as cli_args, drivers::Drivers, io as cli_io, report as cli_report,
+    serve as cli_serve,
+};
 
 pub fn execute(embedded: Option<cli_args::Embedded>, extensions: &Extensions) -> u8 {
-    execute_linked(embedded, extensions, crate::Drivers::full())
+    execute_linked(embedded, extensions, Drivers::full())
 }
 
 pub fn execute_linked(
     embedded: Option<cli_args::Embedded>,
     extensions: &Extensions,
-    drivers: crate::Drivers,
+    drivers: Drivers,
 ) -> u8 {
     let limits = Resources {
         bytes: 16 << 20,
@@ -52,7 +55,7 @@ fn start(
     reporter: &mut cli_report::Reporter,
     embedded: Option<cli_args::Embedded>,
     extensions: &Extensions,
-    drivers: crate::Drivers,
+    drivers: Drivers,
 ) -> Result<u8, String> {
     let limits = runtime.limit();
     let tenant = runtime.tenant_accounted(limits)?;
@@ -173,11 +176,41 @@ struct ServeConfig<'a> {
     trace_capacity: usize,
 }
 
+fn select_listener(
+    listen: Option<cli_args::Network>,
+    drivers: &Drivers,
+) -> Result<Option<crate::cli::drivers::Listener>, String> {
+    listen
+        .map(|network| match network.endpoint {
+            cli_args::ListenEndpoint::Http(_) => drivers
+                .http
+                .ok_or_else(|| "HTTP listener not linked; build with --listen http".to_string()),
+            cli_args::ListenEndpoint::Tcp(_) => drivers
+                .tcp
+                .ok_or_else(|| "TCP listener not linked; build with --listen tcp".to_string()),
+        })
+        .transpose()
+}
+
+fn check_linked_capabilities(host_io: &[String], drivers: &Drivers) -> Result<(), String> {
+    for name in host_io {
+        if (name == crate::TCP_IO_CAPABILITY && drivers.host.scheduler.network.is_none())
+            || (name == crate::TCP_LISTEN_CAPABILITY && drivers.host.scheduler.inbound.is_none())
+            || (matches!(name.as_str(), "clock.now_ms" | "clock.monotonic_ms")
+                && drivers.host.scheduler.clock.is_none())
+            || (name == crate::LOG_CAPABILITY && drivers.host.log.is_none())
+        {
+            return Err(format!("host capability {name} not linked"));
+        }
+    }
+    Ok(())
+}
+
 fn serve(
     cli_account: &ResourceAccount,
     config: ServeConfig<'_>,
     extensions: &Extensions,
-    drivers: crate::Drivers,
+    drivers: Drivers,
 ) -> Result<(), String> {
     let ServeConfig {
         application,
@@ -204,26 +237,8 @@ fn serve(
         trace_out,
         trace_capacity,
     } = config;
-    let listener = listen
-        .map(|network| match network.endpoint {
-            cli_args::ListenEndpoint::Http(_) => drivers
-                .http
-                .ok_or("HTTP listener not linked; build with --listen http"),
-            cli_args::ListenEndpoint::Tcp(_) => drivers
-                .tcp
-                .ok_or("TCP listener not linked; build with --listen tcp"),
-        })
-        .transpose()?;
-    for name in host_io {
-        if (name == crate::TCP_IO_CAPABILITY && drivers.network.is_none())
-            || (name == crate::TCP_LISTEN_CAPABILITY && drivers.inbound.is_none())
-            || (matches!(name.as_str(), "clock.now_ms" | "clock.monotonic_ms")
-                && drivers.clock.is_none())
-            || (name == crate::LOG_CAPABILITY && drivers.log.is_none())
-        {
-            return Err(format!("host capability {name} not linked"));
-        }
-    }
+    let listener = select_listener(listen, &drivers)?;
+    check_linked_capabilities(host_io, &drivers)?;
     let actor_cap = actors as u64;
     let inbound_slots = if host_io
         .iter()
@@ -269,7 +284,7 @@ fn serve(
         io_workers,
         virtual_time,
         trace_capacity: effective_trace_capacity,
-        ..SchedulerConfig::with_drivers(drivers)
+        ..SchedulerConfig::with_drivers(drivers.host.scheduler)
     };
     let entry_module = &modules[entry_idx];
     for (name, _) in spawn_heaps {
@@ -305,7 +320,7 @@ fn serve(
         .uses_heap
         .then_some(heap_records.unwrap_or(256));
     let store = if let Some(path) = store_dir {
-        let open = drivers.store.ok_or("io.store not linked")?;
+        let open = drivers.host.store.ok_or("io.store not linked")?;
         Some(open(path).map_err(|error| format!("--store-dir: {error}"))?)
     } else {
         None
@@ -339,7 +354,7 @@ fn serve(
         }
         for capability in host_io {
             if capability == crate::LOG_CAPABILITY {
-                let create = drivers.log.ok_or("log driver not linked")?;
+                let create = drivers.host.log.ok_or("log driver not linked")?;
                 handle.register_async_capability(create());
             }
             if capability.starts_with("native.") || capability.starts_with("port.") {
@@ -357,7 +372,7 @@ fn serve(
                     cli_args::Application::Directory(path) => Some(Path::new(path)),
                     cli_args::Application::Embedded(_) => None,
                 };
-                let create = drivers.port.ok_or("process port not linked")?;
+                let create = drivers.host.port.ok_or("process port not linked")?;
                 let config = create(capability, directory)?;
                 let name = config.name.clone();
                 handle.register_port(config)?;
@@ -516,4 +531,69 @@ fn run(
         adapter.write_reply_value(writer, reply.as_ref())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    fn network(endpoint: cli_args::ListenEndpoint) -> cli_args::Network {
+        cli_args::Network {
+            endpoint,
+            reactors: 1,
+            connections: cli_args::ConnectionLimits::default(),
+            keyed: false,
+            local: false,
+        }
+    }
+
+    #[test]
+    fn linked_listeners_and_host_capabilities_stay_independent() {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let http = network(cli_args::ListenEndpoint::Http(addr));
+        let tcp = network(cli_args::ListenEndpoint::Tcp(addr));
+
+        let empty = Drivers::default();
+        assert!(select_listener(None, &empty).unwrap().is_none());
+        assert!(
+            select_listener(Some(http), &empty)
+                .unwrap_err()
+                .contains("not linked")
+        );
+        assert!(
+            select_listener(Some(tcp), &empty)
+                .unwrap_err()
+                .contains("not linked")
+        );
+
+        let mut http_only = Drivers::default();
+        http_only.http_listener();
+        assert!(select_listener(Some(http), &http_only).unwrap().is_some());
+        assert!(
+            select_listener(Some(tcp), &http_only)
+                .unwrap_err()
+                .contains("not linked")
+        );
+        assert!(http_only.host.scheduler.network.is_none());
+        assert!(http_only.host.scheduler.inbound.is_none());
+        assert!(
+            check_linked_capabilities(&[crate::TCP_IO_CAPABILITY.to_string()], &http_only)
+                .unwrap_err()
+                .contains("not linked")
+        );
+
+        let mut outbound_only = Drivers::default();
+        outbound_only.outbound();
+        assert!(
+            check_linked_capabilities(&[crate::TCP_IO_CAPABILITY.to_string()], &outbound_only)
+                .is_ok()
+        );
+        assert!(
+            check_linked_capabilities(&[crate::TCP_LISTEN_CAPABILITY.to_string()], &outbound_only)
+                .unwrap_err()
+                .contains("not linked")
+        );
+        assert!(select_listener(Some(http), &outbound_only).is_err());
+    }
 }

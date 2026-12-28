@@ -1,37 +1,29 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::cli::serve::NetworkServeRequest;
 use crate::{AsyncHostCapability, HostCapabilityRegistry};
 
 pub(crate) type NetworkFactory = fn(usize) -> Box<dyn crate::host::async_driver::NetworkDriver>;
-type StoreFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
-type PortFactory = fn(&str, Option<&Path>) -> Result<crate::host::port::PortConfig, String>;
-type Listener = fn(NetworkServeRequest<'_>) -> Result<(), String>;
+pub(crate) type ClockFactory = fn() -> HostCapabilityRegistry;
+pub(crate) type StoreFactory = fn(&Path) -> std::io::Result<Arc<dyn AsyncHostCapability>>;
+pub(crate) type LogFactory = fn() -> Arc<dyn AsyncHostCapability>;
+pub(crate) type PortFactory =
+    fn(&str, Option<&Path>) -> Result<crate::host::port::PortConfig, String>;
 
+/// Execution-layer host factories consumed directly by [`crate::Scheduler`].
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Drivers {
+pub struct SchedulerDrivers {
     pub(crate) network: Option<NetworkFactory>,
     pub(crate) inbound: Option<NetworkFactory>,
-    pub(crate) store: Option<StoreFactory>,
-    pub(crate) clock: Option<fn() -> HostCapabilityRegistry>,
-    pub(crate) log: Option<fn() -> Arc<dyn AsyncHostCapability>>,
-    pub(crate) port: Option<PortFactory>,
-    pub(crate) http: Option<Listener>,
-    pub(crate) tcp: Option<Listener>,
+    pub(crate) clock: Option<ClockFactory>,
 }
 
-impl Drivers {
+impl SchedulerDrivers {
     pub fn full() -> Self {
         let mut drivers = Self::default();
         drivers.outbound();
         drivers.inbound();
-        drivers.storage();
         drivers.time();
-        drivers.logging();
-        drivers.ports();
-        drivers.http_listener();
-        drivers.tcp_listener();
         drivers
     }
 
@@ -43,12 +35,47 @@ impl Drivers {
         self.inbound = Some(crate::host::tcp_listen::inbound_network);
     }
 
+    pub fn time(&mut self) {
+        self.clock = Some(HostCapabilityRegistry::with_builtins);
+    }
+}
+
+/// Host capability factories registered by the startup layer without pulling in
+/// CLI protocol listeners.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HostDrivers {
+    pub(crate) scheduler: SchedulerDrivers,
+    pub(crate) store: Option<StoreFactory>,
+    pub(crate) log: Option<LogFactory>,
+    pub(crate) port: Option<PortFactory>,
+}
+
+impl HostDrivers {
+    pub fn full() -> Self {
+        let mut drivers = Self::default();
+        drivers.outbound();
+        drivers.inbound();
+        drivers.storage();
+        drivers.time();
+        drivers.logging();
+        drivers.ports();
+        drivers
+    }
+
+    pub fn outbound(&mut self) {
+        self.scheduler.outbound();
+    }
+
+    pub fn inbound(&mut self) {
+        self.scheduler.inbound();
+    }
+
     pub fn storage(&mut self) {
         self.store = Some(|path| Ok(Arc::new(crate::StoreCapability::open(path)?)));
     }
 
     pub fn time(&mut self) {
-        self.clock = Some(HostCapabilityRegistry::with_builtins);
+        self.scheduler.time();
     }
 
     pub fn logging(&mut self) {
@@ -57,13 +84,5 @@ impl Drivers {
 
     pub fn ports(&mut self) {
         self.port = Some(crate::host::port::PortConfig::new);
-    }
-
-    pub fn tcp_listener(&mut self) {
-        self.tcp = Some(crate::cli::serve::serve_network::<false>);
-    }
-
-    pub fn http_listener(&mut self) {
-        self.http = Some(crate::cli::serve::serve_network::<true>);
     }
 }

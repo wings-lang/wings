@@ -868,8 +868,11 @@ dependencies = [
  "tar",
  "tempfile",
  "wings-abi",
+ "wings-analysis",
+ "wings-artifact",
  "wings-codegen",
  "wings-ir",
+ "wings-project",
  "wings-sema",
  "wings-source",
  "wings-syntax",
@@ -889,6 +892,22 @@ name = "wings-lsp"
 version = "0.0.6"
 dependencies = [
  "serde_json",
+ "wings-project",
+ "wings-sema",
+ "wings-source",
+ "wings-syntax",
+]
+
+[[package]]
+name = "wings-project"
+version = "0.0.6"
+dependencies = [
+ "flate2",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
  "wings-sema",
  "wings-source",
  "wings-syntax",
@@ -916,12 +935,6 @@ dependencies = [
 name = "wings-sema"
 version = "0.0.6"
 dependencies = [
- "flate2",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
  "wings-analysis",
  "wings-source",
  "wings-stdlib",

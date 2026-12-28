@@ -859,3 +859,108 @@ fn deep_import_chain_is_bounded_and_attributed_to_the_import() {
     let span = errors[0].diagnostic.span;
     assert_eq!(&source[span.start..span.end], "\"./m65\"");
 }
+
+#[test]
+fn in_memory_project_view_analyzes_app_and_package_imports_without_disk() {
+    use std::collections::BTreeMap;
+    use wings_sema::analyze_project_with;
+    use wings_sema::project::{ProjectView, Target};
+
+    struct MemoryProject {
+        app_root: PathBuf,
+        lib_root: PathBuf,
+        entry: PathBuf,
+        lib_entry: PathBuf,
+        target: Target,
+        rpc: Vec<String>,
+    }
+
+    impl ProjectView for MemoryProject {
+        fn entry(&self) -> Option<&Path> {
+            Some(&self.entry)
+        }
+
+        fn target(&self) -> Option<&Target> {
+            Some(&self.target)
+        }
+
+        fn rpc(&self) -> Option<&[String]> {
+            Some(&self.rpc)
+        }
+
+        fn owner_root(&self, path: &Path) -> Option<&Path> {
+            if path.starts_with(&self.app_root) {
+                Some(&self.app_root)
+            } else if path.starts_with(&self.lib_root) {
+                Some(&self.lib_root)
+            } else {
+                None
+            }
+        }
+
+        fn library_entries(&self) -> Vec<&Path> {
+            vec![self.lib_entry.as_path()]
+        }
+
+        fn package_keys(&self) -> BTreeMap<&Path, Vec<&str>> {
+            BTreeMap::from([
+                (self.app_root.as_path(), Vec::new()),
+                (self.lib_root.as_path(), vec!["math"]),
+            ])
+        }
+
+        fn resolve(&self, from: &Path, spec: &str) -> Result<PathBuf, String> {
+            if spec == "@math" {
+                return Ok(self.lib_entry.clone());
+            }
+            Ok(wings_sema::project::resolve_import_path(from, spec))
+        }
+    }
+
+    let project = MemoryProject {
+        app_root: PathBuf::from("/mem/app"),
+        lib_root: PathBuf::from("/mem/lib"),
+        entry: PathBuf::from("/mem/app/main.wings"),
+        lib_entry: PathBuf::from("/mem/lib/lib.wings"),
+        target: Target::App("Main".into()),
+        rpc: vec!["add".into()],
+    };
+    let sources = HashMap::from([
+        (
+            project.entry.clone(),
+            r#"import "@math" { plus_one }
+actor Main {
+    state count: int = 0
+    pub on add(x: int) -> int {
+        count = plus_one(x)
+        return count
+    }
+}
+"#
+            .to_string(),
+        ),
+        (
+            project.lib_entry.clone(),
+            "pub fn plus_one(x: int) -> int { return x + 1 }\n".to_string(),
+        ),
+    ]);
+
+    let result = analyze_project_with(
+        &project.entry,
+        &project,
+        |path| {
+            sources
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("missing virtual source: {}", path.display()))
+        },
+        None,
+    );
+    assert!(result.is_ok(), "diagnostics: {:?}", result.diagnostics);
+    let analysis = result.analysis.expect("in-memory analysis");
+    assert_eq!(analysis.target, Some(Target::App("Main".into())));
+    assert_eq!(
+        analysis.rpc.as_deref(),
+        Some(["add".to_string()].as_slice())
+    );
+}

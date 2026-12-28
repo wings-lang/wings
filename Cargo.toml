@@ -5,6 +5,7 @@ members = [
     "crates/wings-stdlib",
     "crates/wings-syntax",
     "crates/wings-sema",
+    "crates/wings-project",
     "crates/wings-compiler",
     "crates/wings-lsp",
     "crates/wings-abi",
@@ -44,6 +45,7 @@ wings-analysis = { version = "0.0.6", path = "crates/wings-analysis" }
 wings-stdlib = { version = "0.0.6", path = "crates/wings-stdlib" }
 wings-syntax = { version = "0.0.6", path = "crates/wings-syntax" }
 wings-sema = { version = "0.0.6", path = "crates/wings-sema" }
+wings-project = { version = "0.0.6", path = "crates/wings-project" }
 wings-abi = { version = "0.0.6", path = "crates/wings-abi" }
 wings-ir = { version = "0.0.6", path = "crates/wings-ir" }
 wings-artifact = { version = "0.0.6", path = "crates/wings-artifact" }

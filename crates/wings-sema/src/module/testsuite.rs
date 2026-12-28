@@ -1,5 +1,5 @@
 use super::testsuite_rewrite::rewrite_test_intrinsics_block;
-use super::{ModuleAnalysis, Project, analyze_project, read_source_bounded};
+use super::{ModuleAnalysis, ProjectView, analyze_project};
 use crate::Type;
 use std::path::Path;
 use wings_source::Span;
@@ -24,18 +24,21 @@ pub(super) struct TestOptions<'test> {
     cases: &'test mut Vec<TestCaseInfo>,
 }
 
-pub fn analyze_tests(
-    path: &Path,
-    frozen: bool,
+pub fn analyze_tests_with<F>(
+    entry: &Path,
+    project: &dyn ProjectView,
+    loader: F,
     mock_host: Option<&str>,
     reject_host: Option<&str>,
-) -> Result<(ModuleAnalysis, Vec<TestCaseInfo>), String> {
-    let (entry, project) = Project::input(path, frozen)?;
+) -> (ModuleAnalysis, Vec<TestCaseInfo>)
+where
+    F: FnMut(&Path) -> Result<String, String>,
+{
     let mut cases = Vec::new();
     let mut result = analyze_project(
-        &entry,
-        &project,
-        read_source_bounded,
+        entry,
+        project,
+        loader,
         None,
         Some(TestOptions { cases: &mut cases }),
         None,
@@ -120,7 +123,7 @@ pub fn analyze_tests(
             }
         }
     }
-    Ok((result, cases))
+    (result, cases)
 }
 
 pub(super) fn install(program: &mut Program, options: TestOptions<'_>) {

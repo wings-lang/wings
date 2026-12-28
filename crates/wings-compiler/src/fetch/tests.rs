@@ -32,7 +32,7 @@ fn interrupted_fetch_and_changed_manifest_preserve_original() {
     let path = root.join(MANIFEST);
     let url =
         "https://github.com/owner/lib/archive/0123456789abcdef0123456789abcdef01234567.tar.gz";
-    let manifest = Manifest::new("app".into(), wings_sema::project::PackageKind::App);
+    let manifest = Manifest::new("app".into(), wings_project::PackageKind::App);
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/main.wings"), "actor Main { on run {} }").unwrap();
     let bytes = manifest.encode().unwrap();
@@ -45,7 +45,7 @@ fn interrupted_fetch_and_changed_manifest_preserve_original() {
         Vec::new(),
         flate2::Compression::fast(),
     ));
-    let lib = Manifest::new("lib".into(), wings_sema::project::PackageKind::Lib)
+    let lib = Manifest::new("lib".into(), wings_project::PackageKind::Lib)
         .encode()
         .unwrap();
     for (name, content) in [
@@ -251,10 +251,10 @@ fn remote_archive_scan_skips_nested_packages_and_vendor_and_flags_dynamic_capabi
         Vec::new(),
         flate2::Compression::fast(),
     ));
-    let lib_manifest = Manifest::new("remote_lib".into(), wings_sema::project::PackageKind::Lib)
+    let lib_manifest = Manifest::new("remote_lib".into(), wings_project::PackageKind::Lib)
         .encode()
         .unwrap();
-    let nested_manifest = Manifest::new("nested".into(), wings_sema::project::PackageKind::Lib)
+    let nested_manifest = Manifest::new("nested".into(), wings_project::PackageKind::Lib)
         .encode()
         .unwrap();
     let main_src = br#"

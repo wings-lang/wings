@@ -116,7 +116,7 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
         seed,
         affected,
     } = options;
-    let inputs = wings_sema::project::Project::local_inputs(path, frozen)?;
+    let inputs = wings_project::Project::local_inputs(path, frozen)?;
     let affected_plan = affected.then(|| {
         let plan = test_affected::select_affected(
             path,
@@ -158,7 +158,7 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
             }
         }
         let (mut result, cases) =
-            wings_sema::module::analyze_tests(&source_path, frozen, mock_host, reject_host)?;
+            wings_project::analyze_tests(&source_path, frozen, mock_host, reject_host)?;
         let Some(mut analysis) = result.analysis.take().filter(|_| !result.has_errors()) else {
             return Err(wings_compiler::render_module_diagnostics(&result));
         };
@@ -270,7 +270,7 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
 pub(super) fn replay(replay_path: &Path) -> Result<ExitCode, String> {
     let record = test_replay::load_replay(replay_path)?;
     test_replay::check_trace_complete("expected", &record.trace)?;
-    let (mut result, cases) = wings_sema::module::analyze_tests(
+    let (mut result, cases) = wings_project::analyze_tests(
         &record.input,
         record.frozen,
         record.mock_host.as_deref(),

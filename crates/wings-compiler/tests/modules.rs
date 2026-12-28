@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wings_sema::project::{Dependency, Manifest, PackageKind};
+use wings_project::{Dependency, Manifest, PackageKind};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -777,7 +777,7 @@ fn check_capabilities_excludes_nested_vendored_and_sibling_dependencies() {
         Vec::new(),
         flate2::Compression::fast(),
     ));
-    let vendored_manifest = Manifest::new("vendored".into(), wings_sema::project::PackageKind::Lib)
+    let vendored_manifest = Manifest::new("vendored".into(), wings_project::PackageKind::Lib)
         .encode()
         .unwrap();
     let vendored_src = b"pub fn vendored_val() -> int => 3\npub actor VendoredActor { state p: req? = null on run { p = hostcall_async(\"io.tcp\", b\"\", 1s, then: done) } on reply done(id: req, res: Reply<bytes>) {} }\n";
@@ -790,8 +790,8 @@ fn check_capabilities_excludes_nested_vendored_and_sibling_dependencies() {
         tar.append_data(&mut header, name, content).unwrap();
     }
     let archive_bytes = tar.into_inner().unwrap().finish().unwrap();
-    let hash = wings_sema::project::archive::hash(&archive_bytes);
-    let digest = wings_sema::project::archive::digest(&hash).unwrap();
+    let hash = wings_project::archive::hash(&archive_bytes);
+    let digest = wings_project::archive::digest(&hash).unwrap();
     let vendor_dir = dir.0.join("app/vendor/sha256");
     fs::create_dir_all(&vendor_dir).unwrap();
     fs::write(vendor_dir.join(format!("{digest}.tar.gz")), &archive_bytes).unwrap();
@@ -801,19 +801,19 @@ fn check_capabilities_excludes_nested_vendored_and_sibling_dependencies() {
     app_manifest.rpc = None;
     app_manifest.dependencies.insert(
         "sibling".into(),
-        wings_sema::project::Dependency::Local {
+        wings_project::Dependency::Local {
             path: "../sibling".into(),
         },
     );
     app_manifest.dependencies.insert(
         "nested".into(),
-        wings_sema::project::Dependency::Local {
+        wings_project::Dependency::Local {
             path: "nested".into(),
         },
     );
     app_manifest.dependencies.insert(
         "vendored".into(),
-        wings_sema::project::Dependency::Vendored { vendor: hash },
+        wings_project::Dependency::Vendored { vendor: hash },
     );
     fs::write(&app_manifest_path, app_manifest.encode().unwrap()).unwrap();
 
