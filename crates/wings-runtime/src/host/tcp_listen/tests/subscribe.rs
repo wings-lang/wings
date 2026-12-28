@@ -14,6 +14,11 @@ fn subscribe_future_excludes_read_buffer_and_stays_compact() {
         size <= 1024,
         "subscribe loop future regressed to {size} bytes (expected <= 1024 B without inline 4 KiB buffer)"
     );
+    let conn_size = std::mem::size_of::<ConnEntry>();
+    assert!(
+        conn_size <= 352,
+        "ConnEntry regressed to {conn_size} bytes (expected <= 352 B with on-demand ReadAux)"
+    );
 }
 
 #[tokio::test]
@@ -55,7 +60,8 @@ async fn subscribe_buffered_backpressure_preserves_order_and_refunds() {
     // Pre-buffer bytes into ReadState before OP_SUBSCRIBE so the buffered branch runs first.
     {
         let entry = sessions.get_conn(conn).unwrap();
-        let mut rs = entry.read_state.lock().unwrap();
+        let aux = entry.get_or_init_read_aux();
+        let mut rs = aux.read_state.lock().unwrap();
         rs.reserve_space(&actor, 12).unwrap();
         rs.buf.extend(b"buffered-01|");
     }

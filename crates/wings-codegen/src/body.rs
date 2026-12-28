@@ -104,6 +104,7 @@ pub(super) fn try_compile_inline_body(
     let mut payloads = std::collections::BTreeMap::new();
     let mut branches: Vec<(Block, Block, bool, bool)> = Vec::new();
     let mut loops: Vec<control::LoopState> = Vec::new();
+    let mut checked_slots = crate::emit::heap::CheckedSlotCache::default();
     let mut prepaid_until = 0;
     let mut block_terminated = false;
     // Straight-line ops fold their step charge into the next poll (capped).
@@ -153,10 +154,12 @@ pub(super) fn try_compile_inline_body(
             if sb.tail_polled {
                 tail_polled = true;
             }
+            checked_slots.clear();
             continue;
         }
         macro_rules! emit_poll {
             ($live:expr, $steps:expr) => {
+                checked_slots.clear();
                 poll_control(
                     &mut builder,
                     pointer_type,
@@ -206,6 +209,7 @@ pub(super) fn try_compile_inline_body(
                 )
             }
             Operation::EndIf(ref values) => {
+                checked_slots.pop_scope();
                 let outer_terminated = branches.last().is_some_and(|b| b.3);
                 if !outer_terminated && !block_terminated && deferred_steps > 0 {
                     let pre_merge_live =
@@ -295,6 +299,7 @@ pub(super) fn try_compile_inline_body(
             index += 1;
             continue;
         }
+        checked_slots.before_op(&instruction.operation, prepared.json.contains(index));
         let value = match instruction.operation {
             _ if prepared.json.contains(index) => prepared.json.emit(
                 &mut builder,
@@ -515,24 +520,21 @@ pub(super) fn try_compile_inline_body(
             )?,
             Operation::IntToString(operand)
             | Operation::FloatToString(operand)
-            | Operation::BoolToString(operand) => {
-                let op = match instruction.operation {
+            | Operation::BoolToString(operand) => literals::emit_to_string_op(
+                &mut builder,
+                pointer_type,
+                context_ptr,
+                budget,
+                heap_signature,
+                heap_output,
+                match instruction.operation {
                     Operation::IntToString(_) => wings_abi::HEAP_INT_TO_STRING,
                     Operation::FloatToString(_) => wings_abi::HEAP_FLOAT_TO_STRING,
                     _ => wings_abi::HEAP_BOOL_TO_STRING,
-                };
-                literals::emit_to_string_op(
-                    &mut builder,
-                    pointer_type,
-                    context_ptr,
-                    budget,
-                    heap_signature,
-                    heap_output,
-                    op,
-                    registers[operand],
-                    exit,
-                )?
-            }
+                },
+                registers[operand],
+                exit,
+            )?,
             Operation::Fail(None) => crate::emit::heap::emit_fail_none(&mut builder, exit),
             ref op if frame::is_heap_op(op) => emit_heap_op(
                 &mut builder,
@@ -550,6 +552,7 @@ pub(super) fn try_compile_inline_body(
                 &plan.at[index],
                 &plan.at[index + 1],
                 &registers,
+                &mut checked_slots,
                 exit,
             ),
             _ => unreachable!("non-heap operation handled above"),

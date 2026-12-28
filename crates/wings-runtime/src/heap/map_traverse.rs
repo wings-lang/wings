@@ -154,11 +154,12 @@ impl HamtNodeRef {
         shift: u32,
         account: &ResourceAccount,
         charge: &mut Option<Reservation>,
+        eq: &mut impl FnMut(u64, u64) -> bool,
     ) -> InplaceReplace {
         if !self.is_unique() {
             return InplaceReplace::Shared(0);
         }
-        self.replace_exclusive_at(replacement, shift, 0, account, charge)
+        self.replace_exclusive_at(replacement, shift, 0, account, charge, eq)
     }
 
     fn replace_exclusive_at(
@@ -168,10 +169,9 @@ impl HamtNodeRef {
         depth: u32,
         account: &ResourceAccount,
         charge: &mut Option<Reservation>,
+        eq: &mut impl FnMut(u64, u64) -> bool,
     ) -> InplaceReplace {
         debug_assert!(self.is_unique());
-        let matches_key =
-            |entry: &MapEntry| entry.hash == replacement.hash && entry.key == replacement.key;
         match self.kind() {
             NodeKind::Branch => {
                 let bit = 1u32 << bucket(replacement.hash, shift);
@@ -183,7 +183,7 @@ impl HamtNodeRef {
                 if entry_bitmap & bit != 0 {
                     let index = (entry_bitmap & (bit - 1)).count_ones() as usize;
                     let entry = self.branch_entry_mut(index);
-                    if !matches_key(entry) {
+                    if entry.hash != replacement.hash || !eq(entry.key, replacement.key) {
                         return InplaceReplace::MissingKey;
                     }
                     entry.value = replacement.value;
@@ -199,6 +199,7 @@ impl HamtNodeRef {
                         depth + 1,
                         account,
                         charge,
+                        eq,
                     ) {
                         InplaceReplace::Full => InplaceReplace::Full,
                         InplaceReplace::Partial {
@@ -217,7 +218,14 @@ impl HamtNodeRef {
                         },
                     };
                 }
-                match replace_shared_path(child, replacement, next_shift(shift), account, charge) {
+                match replace_shared_path(
+                    child,
+                    replacement,
+                    next_shift(shift),
+                    account,
+                    charge,
+                    eq,
+                ) {
                     Ok(None) => InplaceReplace::MissingKey,
                     Ok(Some((new_child, copied_nodes))) => {
                         debug_assert_eq!(
@@ -244,7 +252,9 @@ impl HamtNodeRef {
             NodeKind::Flat | NodeKind::Collision => {
                 let index = {
                     let entries = self.entries();
-                    let Some(index) = entries.iter().position(matches_key) else {
+                    let Some(index) = entries.iter().position(|entry| {
+                        entry.hash == replacement.hash && eq(entry.key, replacement.key)
+                    }) else {
                         return InplaceReplace::MissingKey;
                     };
                     index

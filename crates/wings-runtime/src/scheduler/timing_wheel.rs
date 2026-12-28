@@ -1,8 +1,37 @@
 mod wheel;
 
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct TargetKeyHasher(u64);
+
+impl Hasher for TargetKeyHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self
+                .0
+                .wrapping_mul(0x517c_c1b7_2722_0a95)
+                .wrapping_add(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub(super) type TargetHashMap<K, V> = HashMap<K, V, BuildHasherDefault<TargetKeyHasher>>;
 
 pub(in crate::scheduler) use wheel::TimerWheel;
 
@@ -126,7 +155,7 @@ impl TimerHub {
             .wheel
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        wheel.push(TimerEntry(Box::new(ScheduledTimer {
+        wheel.push(TimerEntry(ScheduledTimer {
             owner,
             target,
             deadline,
@@ -136,7 +165,7 @@ impl TimerHub {
             replies,
             _node_charge: node_charge,
             retries: 0,
-        })));
+        }));
         shard.len.store(wheel.len(), Ordering::Release);
         let shard_earliest = self.encode_earliest(wheel.next_deadline());
         shard.earliest_ns.store(shard_earliest, Ordering::Release);
@@ -314,7 +343,9 @@ impl Drop for ScheduledTimer {
 
 /// Min-heap wrapper for `ScheduledTimer` ordered by `(deadline, seq)` so
 /// earliest deadlines fire first and equal deadlines preserve FIFO order.
-pub(in crate::scheduler) struct TimerEntry(pub(in crate::scheduler) Box<ScheduledTimer>);
+/// Stored inline in the per-shard `TimerWheel` arena so steady-state schedule,
+/// cancel, and expiry reuse arena slots without per-timer heap boxing.
+pub(in crate::scheduler) struct TimerEntry(pub(in crate::scheduler) ScheduledTimer);
 
 impl PartialEq for TimerEntry {
     fn eq(&self, other: &Self) -> bool {

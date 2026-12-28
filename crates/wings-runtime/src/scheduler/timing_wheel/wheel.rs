@@ -1,36 +1,8 @@
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::time::Instant;
 
-#[derive(Default)]
-struct TargetKeyHasher(u64);
-
-impl Hasher for TargetKeyHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = self
-                .0
-                .wrapping_mul(0x517c_c1b7_2722_0a95)
-                .wrapping_add(u64::from(b));
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type TargetHashMap<K, V> = HashMap<K, V, BuildHasherDefault<TargetKeyHasher>>;
-
 use super::super::SchedulerPid;
-use super::TimerEntry;
+use super::{TargetHashMap, TimerEntry};
 
 const WHEEL_SLOTS: usize = 64;
 const WHEEL_MASK: u64 = (WHEEL_SLOTS - 1) as u64;
@@ -56,6 +28,10 @@ struct TimerNode {
     next_target: u32,
 }
 
+// Inline `TimerNode` intentionally so steady-state timer schedule/cancel/expiry
+// reuses arena slots with zero per-timer heap allocation; excess capacity (> 64)
+// is released in `refresh_earliest` once the wheel drains.
+#[allow(clippy::large_enum_variant)]
 enum ArenaSlot {
     Vacant { next_free: u32 },
     Occupied(TimerNode),
@@ -545,6 +521,12 @@ impl TimerWheel {
     fn refresh_earliest(&mut self) {
         if self.len == 0 {
             self.earliest = None;
+            if self.nodes.capacity() > 64 {
+                self.nodes = Vec::new();
+                self.free_head = NO_TIMER;
+                self.target_heads.shrink_to(0);
+                self.by_seq.shrink_to(0);
+            }
             return;
         }
         let mut min_deadline = self

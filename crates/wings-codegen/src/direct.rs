@@ -37,43 +37,102 @@ impl DirectSummary {
     }
 }
 
+const MAX_DIRECT_LITERAL_BYTES: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct DirectAcc {
+    base_steps: u64,
+    uses_heap: bool,
+    uses_inline_effects: bool,
+    state_byte_copies: u64,
+    record_allocs: u64,
+    max_callee_stack: u32,
+}
+
+impl DirectAcc {
+    fn merge_max(self, other: Self) -> Self {
+        Self {
+            base_steps: self.base_steps.max(other.base_steps),
+            uses_heap: self.uses_heap || other.uses_heap,
+            uses_inline_effects: self.uses_inline_effects || other.uses_inline_effects,
+            state_byte_copies: self.state_byte_copies.max(other.state_byte_copies),
+            record_allocs: self.record_allocs.max(other.record_allocs),
+            max_callee_stack: self.max_callee_stack.max(other.max_callee_stack),
+        }
+    }
+}
+
 pub(super) fn summarize_direct_function(
     function: &Function,
     own_frame_bytes: u32,
     callees: &[DirectSummary],
     analysis: &RecordAnalysis,
 ) -> DirectSummary {
-    let mut base_steps = 1u64;
-    let mut uses_heap = false;
-    let mut uses_inline_effects = false;
-    let mut state_byte_copies = 0u64;
-    let mut record_allocs = 0u64;
-    let mut max_callee_stack = 0u32;
+    let mut acc = DirectAcc {
+        base_steps: 1,
+        uses_heap: false,
+        uses_inline_effects: false,
+        state_byte_copies: 0,
+        record_allocs: 0,
+        max_callee_stack: 0,
+    };
+    let mut branches: Vec<(DirectAcc, Option<DirectAcc>)> = Vec::new();
     for (index, instruction) in function.instructions.iter().enumerate() {
         if analysis.is_no_op_heap(index) {
-            let Some(next) = base_steps.checked_add(1) else {
+            let Some(next) = acc.base_steps.checked_add(1) else {
                 return DirectSummary::default();
             };
-            base_steps = next;
+            acc.base_steps = next;
             continue;
         }
         match instruction.operation {
+            Operation::If(_) => {
+                let Some(next) = acc.base_steps.checked_add(1) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
+                branches.push((acc, None));
+            }
+            Operation::Else(_) => {
+                let Some(next) = acc.base_steps.checked_add(1) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
+                let Some((before, then_arm)) = branches.last_mut() else {
+                    return DirectSummary::default();
+                };
+                if then_arm.is_some() {
+                    return DirectSummary::default();
+                }
+                *then_arm = Some(acc);
+                acc = *before;
+            }
+            Operation::EndIf(_) => {
+                let Some((_, Some(then_arm))) = branches.pop() else {
+                    return DirectSummary::default();
+                };
+                acc = acc.merge_max(then_arm);
+                let Some(next) = acc.base_steps.checked_add(1) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
+            }
             Operation::Constant(_)
             | Operation::NullPid
             | Operation::NullRequestId
+            | Operation::IntToRequestId(_)
+            | Operation::IntToFloat(_)
+            | Operation::FloatToInt(_)
             | Operation::State
             | Operation::Argument(_)
             | Operation::Negate(_)
             | Operation::Compare(_, _, _)
             | Operation::Binary(_, _, _)
-            | Operation::If(_)
-            | Operation::Else(_)
-            | Operation::EndIf(_)
             | Operation::PhiValue(_) => {
-                let Some(next) = base_steps.checked_add(1) else {
+                let Some(next) = acc.base_steps.checked_add(1) else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
+                acc.base_steps = next;
             }
             Operation::Call {
                 function: callee_idx,
@@ -85,18 +144,21 @@ pub(super) fn summarize_direct_function(
                 if !callee.eligible {
                     return DirectSummary::default();
                 }
-                let Some(next) = base_steps
+                let Some(next) = acc
+                    .base_steps
                     .checked_add(1)
                     .and_then(|steps| steps.checked_add(callee.base_steps))
                 else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
-                uses_heap |= callee.uses_heap;
-                uses_inline_effects |= callee.uses_inline_effects;
-                state_byte_copies = state_byte_copies.saturating_add(callee.state_byte_copies);
-                record_allocs = record_allocs.saturating_add(callee.record_allocs);
-                max_callee_stack = max_callee_stack.max(callee.max_stack_bytes);
+                acc.base_steps = next;
+                acc.uses_heap |= callee.uses_heap;
+                acc.uses_inline_effects |= callee.uses_inline_effects;
+                acc.state_byte_copies = acc
+                    .state_byte_copies
+                    .saturating_add(callee.state_byte_copies);
+                acc.record_allocs = acc.record_allocs.saturating_add(callee.record_allocs);
+                acc.max_callee_stack = acc.max_callee_stack.max(callee.max_stack_bytes);
             }
             Operation::BytesLen(_)
             | Operation::StringLen(_)
@@ -108,23 +170,64 @@ pub(super) fn summarize_direct_function(
             | Operation::TailInts(_)
             | Operation::HeadRef(_)
             | Operation::TailRefs(_)
+            | Operation::MapLen(_)
             | Operation::RecordField { .. } => {
-                uses_heap = true;
-                let Some(next) = base_steps.checked_add(2) else {
+                acc.uses_heap = true;
+                let Some(next) = acc.base_steps.checked_add(2) else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
+                acc.base_steps = next;
+            }
+            Operation::MapContains(_, key) | Operation::MapGet(_, key) => {
+                if function
+                    .instructions
+                    .get(key)
+                    .is_none_or(|inst| inst.ty == wings_abi::ValueType::StringRef)
+                {
+                    return DirectSummary::default();
+                }
+                acc.uses_heap = true;
+                let Some(next) = acc.base_steps.checked_add(2) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
             }
             Operation::EmptyInts
             | Operation::PrependInt(_, _)
             | Operation::PrependRef(_, _)
+            | Operation::MapEmpty(_)
             | Operation::RecordNew { .. } => {
-                uses_heap = true;
-                let Some(next) = base_steps.checked_add(2) else {
+                acc.uses_heap = true;
+                let Some(next) = acc.base_steps.checked_add(2) else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
-                record_allocs = record_allocs.saturating_add(1);
+                acc.base_steps = next;
+                acc.record_allocs = acc.record_allocs.saturating_add(1);
+            }
+            Operation::StringLiteral(ref text) => {
+                if text.len() > MAX_DIRECT_LITERAL_BYTES {
+                    return DirectSummary::default();
+                }
+                acc.uses_heap = true;
+                let chunks = text.len().div_ceil(128) as u64;
+                let Some(next) = acc.base_steps.checked_add(2 + chunks) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
+                // Worst-case `acquire_managed_buffer` + `commit_string` each may trigger 1 GC.
+                acc.record_allocs = acc.record_allocs.saturating_add(2);
+            }
+            Operation::BytesLiteral(ref bytes) => {
+                if bytes.len() > MAX_DIRECT_LITERAL_BYTES {
+                    return DirectSummary::default();
+                }
+                acc.uses_heap = true;
+                let chunks = bytes.len().div_ceil(256) as u64;
+                let Some(next) = acc.base_steps.checked_add(2 + chunks) else {
+                    return DirectSummary::default();
+                };
+                acc.base_steps = next;
+                acc.record_allocs = acc.record_allocs.saturating_add(2);
             }
             Operation::ReplaceByte([source, _, _]) | Operation::ReplaceI64Be([source, _, _]) => {
                 if !function
@@ -134,19 +237,19 @@ pub(super) fn summarize_direct_function(
                 {
                     return DirectSummary::default();
                 }
-                uses_heap = true;
-                let Some(next) = base_steps.checked_add(2) else {
+                acc.uses_heap = true;
+                let Some(next) = acc.base_steps.checked_add(2) else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
-                state_byte_copies = state_byte_copies.saturating_add(1);
+                acc.base_steps = next;
+                acc.state_byte_copies = acc.state_byte_copies.saturating_add(1);
             }
             Operation::SelfPid => {
-                uses_inline_effects = true;
-                let Some(next) = base_steps.checked_add(2) else {
+                acc.uses_inline_effects = true;
+                let Some(next) = acc.base_steps.checked_add(2) else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
+                acc.base_steps = next;
             }
             Operation::SendSelf { ref arguments, .. } | Operation::Send { ref arguments, .. }
                 if instruction.ty == wings_abi::ValueType::Unit =>
@@ -157,25 +260,28 @@ pub(super) fn summarize_direct_function(
                 {
                     return DirectSummary::default();
                 }
-                uses_inline_effects = true;
-                let Some(next) = base_steps.checked_add(2) else {
+                acc.uses_inline_effects = true;
+                let Some(next) = acc.base_steps.checked_add(2) else {
                     return DirectSummary::default();
                 };
-                base_steps = next;
+                acc.base_steps = next;
             }
             _ => return DirectSummary::default(),
         }
     }
-    let Some(max_stack_bytes) = own_frame_bytes.checked_add(max_callee_stack) else {
+    if !branches.is_empty() {
+        return DirectSummary::default();
+    }
+    let Some(max_stack_bytes) = own_frame_bytes.checked_add(acc.max_callee_stack) else {
         return DirectSummary::default();
     };
     DirectSummary {
         eligible: true,
-        uses_heap,
-        uses_inline_effects,
-        base_steps,
-        state_byte_copies,
-        record_allocs,
+        uses_heap: acc.uses_heap,
+        uses_inline_effects: acc.uses_inline_effects,
+        base_steps: acc.base_steps,
+        state_byte_copies: acc.state_byte_copies,
+        record_allocs: acc.record_allocs,
         max_stack_bytes,
     }
 }
@@ -485,401 +591,4 @@ pub(super) fn try_compile_direct_scalar(
 }
 
 #[cfg(test)]
-mod tests {
-    use wings_abi::ValueType;
-    use wings_ir::{Comparison, Function, Instruction, Operation, Operator};
-
-    use super::{DirectSummary, summarize_direct_function};
-    use crate::sra::RecordAnalysis;
-
-    fn inst(ty: ValueType, operation: Operation) -> Instruction {
-        Instruction {
-            ty,
-            operation,
-            source: None,
-        }
-    }
-
-    fn int(operation: Operation) -> Instruction {
-        inst(ValueType::Int, operation)
-    }
-
-    fn summarize(
-        function: &Function,
-        own_frame_bytes: u32,
-        callees: &[DirectSummary],
-    ) -> DirectSummary {
-        let analysis = RecordAnalysis::analyze(function);
-        summarize_direct_function(function, own_frame_bytes, callees, &analysis)
-    }
-
-    fn scalar_function() -> Function {
-        Function {
-            instructions: vec![
-                int(Operation::State),
-                int(Operation::Constant(3)),
-                int(Operation::Binary(Operator::Add, 0, 1)),
-                inst(ValueType::Bool, Operation::Compare(Comparison::Less, 0, 1)),
-                int(Operation::Negate(2)),
-            ],
-            state: 2,
-            reply: 2,
-        }
-    }
-
-    #[test]
-    fn pure_scalar_instructions_are_eligible_and_charge_one_step_each() {
-        let summary = summarize(&scalar_function(), 128, &[]);
-        assert!(summary.eligible);
-        assert!(!summary.uses_heap);
-        assert!(!summary.uses_inline_effects);
-        // One implicit entry step plus one per instruction.
-        assert_eq!(summary.base_steps, 6);
-        assert_eq!(summary.state_byte_copies, 0);
-        assert_eq!(summary.record_allocs, 0);
-        assert_eq!(summary.max_stack_bytes, 128);
-    }
-
-    #[test]
-    fn empty_function_is_eligible_with_only_the_entry_step() {
-        let function = Function {
-            instructions: Vec::new(),
-            state: 0,
-            reply: 0,
-        };
-        let summary = summarize(&function, 64, &[]);
-        assert!(summary.eligible);
-        assert_eq!(summary.base_steps, 1);
-    }
-
-    #[test]
-    fn branch_instructions_count_as_scalar_steps() {
-        let function = Function {
-            instructions: vec![
-                inst(ValueType::Bool, Operation::Constant(1)),
-                inst(ValueType::Unit, Operation::If(0)),
-                int(Operation::Constant(1)),
-                inst(ValueType::Unit, Operation::Else(vec![2])),
-                int(Operation::Constant(2)),
-                int(Operation::EndIf(vec![4])),
-                int(Operation::PhiValue(0)),
-            ],
-            state: 5,
-            reply: 5,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(summary.eligible);
-        assert_eq!(summary.base_steps, 8);
-    }
-
-    #[test]
-    fn heap_reads_mark_heap_usage_and_charge_two_steps() {
-        let function = Function {
-            instructions: vec![
-                inst(ValueType::ListRef, Operation::Argument(0)),
-                inst(ValueType::Bool, Operation::IsEmptyInts(0)),
-                int(Operation::HeadInt(0)),
-                inst(ValueType::ListRef, Operation::TailInts(0)),
-            ],
-            state: 2,
-            reply: 2,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(summary.eligible);
-        assert!(summary.uses_heap);
-        // 1 entry + 1 for the argument + 2 each for the three heap reads.
-        assert_eq!(summary.base_steps, 8);
-        assert_eq!(summary.record_allocs, 0);
-    }
-
-    #[test]
-    fn heap_allocations_count_record_allocs() {
-        let function = Function {
-            instructions: vec![
-                int(Operation::Constant(1)),
-                inst(ValueType::ListRef, Operation::EmptyInts),
-                inst(ValueType::ListRef, Operation::PrependInt(0, 1)),
-                inst(
-                    ValueType::RecordRef(0),
-                    Operation::RecordNew {
-                        schema: 0,
-                        arguments: vec![0],
-                    },
-                ),
-            ],
-            state: 3,
-            reply: 3,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(summary.eligible);
-        assert!(summary.uses_heap);
-        assert_eq!(summary.record_allocs, 3);
-    }
-
-    #[test]
-    fn elided_record_allocation_skips_heap_accounting() {
-        // The record never escapes: SRA elides it, so the direct summary
-        // charges a single no-op step and counts no allocation.
-        let function = Function {
-            instructions: vec![
-                int(Operation::Constant(10)),
-                inst(
-                    ValueType::RecordRef(0),
-                    Operation::RecordNew {
-                        schema: 0,
-                        arguments: vec![0],
-                    },
-                ),
-                int(Operation::RecordField { value: 1, field: 0 }),
-            ],
-            state: 2,
-            reply: 2,
-        };
-        let analysis = RecordAnalysis::analyze(&function);
-        assert!(analysis.elided[1]);
-        let summary = summarize_direct_function(&function, 32, &[], &analysis);
-        assert!(summary.eligible);
-        assert!(!summary.uses_heap);
-        assert_eq!(summary.record_allocs, 0);
-        assert_eq!(summary.base_steps, 4);
-    }
-
-    #[test]
-    fn replace_byte_on_state_counts_a_state_copy() {
-        let function = Function {
-            instructions: vec![
-                inst(ValueType::BytesRef, Operation::State),
-                int(Operation::Constant(0)),
-                int(Operation::Constant(65)),
-                inst(ValueType::BytesRef, Operation::ReplaceByte([0, 1, 2])),
-            ],
-            state: 3,
-            reply: 3,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(summary.eligible);
-        assert!(summary.uses_heap);
-        assert_eq!(summary.state_byte_copies, 1);
-    }
-
-    #[test]
-    fn replace_byte_on_non_state_origin_is_ineligible() {
-        let function = Function {
-            instructions: vec![
-                inst(ValueType::BytesRef, Operation::BytesLiteral(vec![1, 2, 3])),
-                int(Operation::Constant(0)),
-                int(Operation::Constant(65)),
-                inst(ValueType::BytesRef, Operation::ReplaceByte([0, 1, 2])),
-            ],
-            state: 3,
-            reply: 3,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(!summary.eligible);
-    }
-
-    #[test]
-    fn self_pid_uses_inline_effects() {
-        let function = Function {
-            instructions: vec![inst(ValueType::Pid, Operation::SelfPid)],
-            state: 0,
-            reply: 0,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(summary.eligible);
-        assert!(summary.uses_inline_effects);
-        assert_eq!(summary.base_steps, 3);
-    }
-
-    #[test]
-    fn send_with_scalar_arguments_is_eligible_but_uses_inline_effects() {
-        let function = Function {
-            instructions: vec![
-                int(Operation::Constant(7)),
-                inst(
-                    ValueType::Unit,
-                    Operation::SendSelf {
-                        handler: 0,
-                        arguments: vec![0],
-                    },
-                ),
-            ],
-            state: 0,
-            reply: 0,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(summary.eligible);
-        assert!(summary.uses_inline_effects);
-    }
-
-    #[test]
-    fn send_carrying_a_reference_argument_is_ineligible() {
-        let function = Function {
-            instructions: vec![
-                inst(ValueType::ListRef, Operation::EmptyInts),
-                inst(
-                    ValueType::Unit,
-                    Operation::SendSelf {
-                        handler: 0,
-                        arguments: vec![0],
-                    },
-                ),
-            ],
-            state: 0,
-            reply: 0,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(!summary.eligible);
-    }
-
-    #[test]
-    fn unsupported_operations_are_ineligible() {
-        for operation in [
-            Operation::Loop(vec![0]),
-            Operation::SpawnSelf { arguments: vec![] },
-            Operation::Collect,
-            Operation::Hostcall {
-                timeout: 0,
-                arguments: vec![],
-            },
-            Operation::Monitor {
-                target: 0,
-                handler: 0,
-            },
-            Operation::ConcatStrings(0, 0),
-            Operation::Fail(None),
-        ] {
-            let label = format!("{operation:?}");
-            let function = Function {
-                instructions: vec![
-                    int(Operation::Constant(1)),
-                    inst(ValueType::Unit, operation),
-                ],
-                state: 0,
-                reply: 0,
-            };
-            let summary = summarize(&function, 32, &[]);
-            assert!(!summary.eligible, "{label} must be ineligible");
-        }
-    }
-
-    #[test]
-    fn call_to_unknown_callee_index_is_ineligible() {
-        let function = Function {
-            instructions: vec![int(Operation::Call {
-                function: 9,
-                arguments: vec![],
-            })],
-            state: 0,
-            reply: 0,
-        };
-        let summary = summarize(&function, 32, &[]);
-        assert!(!summary.eligible);
-    }
-
-    #[test]
-    fn call_to_ineligible_callee_is_ineligible() {
-        let function = Function {
-            instructions: vec![int(Operation::Call {
-                function: 0,
-                arguments: vec![],
-            })],
-            state: 0,
-            reply: 0,
-        };
-        let summary = summarize(&function, 32, &[DirectSummary::default()]);
-        assert!(!summary.eligible);
-    }
-
-    #[test]
-    fn call_to_eligible_callee_accumulates_steps_and_stack() {
-        let callee = DirectSummary {
-            eligible: true,
-            uses_heap: true,
-            uses_inline_effects: true,
-            base_steps: 10,
-            state_byte_copies: 2,
-            record_allocs: 3,
-            max_stack_bytes: 256,
-        };
-        let function = Function {
-            instructions: vec![
-                int(Operation::Constant(1)),
-                int(Operation::Call {
-                    function: 0,
-                    arguments: vec![],
-                }),
-            ],
-            state: 1,
-            reply: 1,
-        };
-        let summary = summarize(&function, 128, &[callee]);
-        assert!(summary.eligible);
-        // 1 entry + 1 constant + 1 call step + 10 callee steps.
-        assert_eq!(summary.base_steps, 13);
-        assert!(summary.uses_heap);
-        assert!(summary.uses_inline_effects);
-        assert_eq!(summary.state_byte_copies, 2);
-        assert_eq!(summary.record_allocs, 3);
-        assert_eq!(summary.max_stack_bytes, 128 + 256);
-    }
-
-    #[test]
-    fn encode_round_trips_flags_within_limits() {
-        let summary = DirectSummary {
-            eligible: true,
-            uses_heap: true,
-            uses_inline_effects: true,
-            base_steps: 42,
-            state_byte_copies: 5,
-            record_allocs: 7,
-            max_stack_bytes: 32 * 1024,
-        };
-        let (word0, word1) = summary.encode();
-        assert_eq!(word0, 42);
-        assert_eq!(word1 & 1, 1);
-        assert_eq!((word1 >> 1) & 0xFFFF, 5);
-        assert_eq!((word1 >> 17) & 0xFFFF, 7);
-        assert_eq!((word1 >> 33) & 1, 1);
-    }
-
-    #[test]
-    fn encode_zeroes_ineligible_or_overlimit_summaries() {
-        let base = DirectSummary {
-            eligible: true,
-            uses_heap: false,
-            uses_inline_effects: false,
-            base_steps: 10,
-            state_byte_copies: 0,
-            record_allocs: 0,
-            max_stack_bytes: 128,
-        };
-        assert_ne!(base.encode(), (0, 0));
-
-        let mut ineligible = base;
-        ineligible.eligible = false;
-        assert_eq!(ineligible.encode(), (0, 0));
-
-        let mut zero_steps = base;
-        zero_steps.base_steps = 0;
-        assert_eq!(zero_steps.encode(), (0, 0));
-
-        let mut too_deep = base;
-        too_deep.max_stack_bytes = 32 * 1024 + 1;
-        assert_eq!(too_deep.encode(), (0, 0));
-
-        let mut too_many_copies = base;
-        too_many_copies.state_byte_copies = u64::from(u16::MAX) + 1;
-        assert_eq!(too_many_copies.encode(), (0, 0));
-
-        let mut too_many_allocs = base;
-        too_many_allocs.record_allocs = u64::from(u16::MAX) + 1;
-        assert_eq!(too_many_allocs.encode(), (0, 0));
-
-        // Exact u16::MAX values still encode.
-        let mut at_limit = base;
-        at_limit.state_byte_copies = u64::from(u16::MAX);
-        at_limit.record_allocs = u64::from(u16::MAX);
-        assert_ne!(at_limit.encode(), (0, 0));
-    }
-}
+mod tests;

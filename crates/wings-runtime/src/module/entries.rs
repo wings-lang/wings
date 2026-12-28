@@ -112,7 +112,8 @@ impl DirectHandlerMeta {
         let heap = heap?;
         let stats = heap.stats();
         let chunk_scan = (stats.capacity.div_ceil(16) as u64).max(1);
-        let gc_steps = 3 * chunk_scan + (stats.capacity as u64) + 2;
+        let map_gc_chunks = heap.charge_breakdown().map_charged_bytes.div_ceil(256);
+        let gc_steps = 3 * chunk_scan + (stats.capacity as u64) + map_gc_chunks + 2;
         let state_byte_copies = (self.flags >> 1) & 0xFFFF;
         let record_allocs = (self.flags >> 17) & 0xFFFF;
         let copy_steps = if state_byte_copies != 0 {

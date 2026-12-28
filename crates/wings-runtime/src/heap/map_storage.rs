@@ -438,11 +438,13 @@ impl RecordHeap {
             .ok_or_else(|| "missing occupied map".to_string())
     }
 
-    pub(crate) fn replace_unique_scalar_outcome(
+    pub(crate) fn replace_unique_outcome(
         &mut self,
         reference: HeapRef,
         entry: MapEntry,
     ) -> InplaceOutcome {
+        let cap = self.slots.len();
+        let slot_idx = reference.slot as usize;
         let (index, slot_unique) = {
             let Ok(slot) = self.validate(reference) else {
                 return InplaceOutcome::Unsupported;
@@ -455,7 +457,10 @@ impl RecordHeap {
             };
             (index, slot.unique != 0)
         };
+        let is_old = self.nursery.is_old(cap, slot_idx);
         let account = &self.account;
+        let slots = &self.slots;
+        let buffers = &self.buffers;
         let mut charge: Option<Reservation> = None;
         let (outcome, charged) = {
             let map = match &mut self.maps {
@@ -469,16 +474,36 @@ impl RecordHeap {
             let Some(map) = map else {
                 return InplaceOutcome::Unsupported;
             };
-            if map.flags != 0 {
-                return InplaceOutcome::Unsupported;
-            }
             if !slot_unique {
                 return InplaceOutcome::SlotShared;
             }
+            // Preserve barrier-free generational minor GC: an old-generation map
+            // with reference keys/values must never acquire a young-generation
+            // child in place.
+            if map.flags != 0 && is_old {
+                return InplaceOutcome::SlotShared;
+            }
+            let key_is_str = map.key_is_str();
             let Some(root) = map.root.as_mut() else {
                 return InplaceOutcome::MissingKey;
             };
-            let outcome = match root.replace_unique_outcome(entry, 0, account, &mut charge) {
+            let replace_result = if key_is_str {
+                let mut eq = |left: u64, right: u64| {
+                    left == right
+                        || matches!(
+                            (
+                                RecordHeap::string_bytes_parts(slots, buffers, left),
+                                RecordHeap::string_bytes_parts(slots, buffers, right),
+                            ),
+                            (Some(a), Some(b)) if a == b
+                        )
+                };
+                root.replace_unique_outcome(entry, 0, account, &mut charge, &mut eq)
+            } else {
+                let mut eq = |left: u64, right: u64| left == right;
+                root.replace_unique_outcome(entry, 0, account, &mut charge, &mut eq)
+            };
+            let outcome = match replace_result {
                 InplaceReplace::Full => InplaceOutcome::FullSuccess,
                 InplaceReplace::Partial {
                     reused_ancestors,
@@ -507,6 +532,15 @@ impl RecordHeap {
             self.map_bytes += charged as u32;
         }
         outcome
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_unique_scalar_outcome(
+        &mut self,
+        reference: HeapRef,
+        entry: MapEntry,
+    ) -> InplaceOutcome {
+        self.replace_unique_outcome(reference, entry)
     }
 
     pub(crate) fn allocate_map_chunk(
@@ -552,7 +586,7 @@ impl RecordHeap {
             slot.extra = SlotExtraHandle::map(map_index);
             slot.layout = MAP_LAYOUT;
             slot.occupied = true;
-            slot.unique = u8::from(map_flags == 0);
+            slot.unique = 1;
             slot.generation
         };
         self.mark_slot_occupied(index);

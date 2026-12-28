@@ -190,11 +190,7 @@ async fn op_accept(
     let charge = reserve(account, CONN_BASE_CHARGE)?;
     let entry = Arc::new(ConnEntry {
         stream,
-        read_lock: AsyncMutex::new(()),
-        read_state: Mutex::new(ReadState::default()),
-        read_data_notify: Notify::new(),
-        read_space_notify: Notify::new(),
-        peer_eof_notify: Notify::new(),
+        read_aux: Mutex::new(None),
         write_queue: Mutex::new(WriteQueue::default()),
         writable_notify: Notify::new(),
         subscribed: AtomicBool::new(false),
@@ -232,7 +228,7 @@ enum BufferedSubscribeAction {
 }
 
 fn try_take_buffered_subscribe_frame(
-    conn: &ConnEntry,
+    aux: &ReadAux,
     handle: u64,
     read_cap: usize,
     sink: &EventSink,
@@ -242,7 +238,7 @@ fn try_take_buffered_subscribe_frame(
     let mut buf = [0u8; 4096 + 9];
     buf[0] = STATUS_OK;
     buf[1..9].copy_from_slice(&handle.to_be_bytes());
-    let (taken, eof) = conn.take_buffered(&mut buf[9..9 + chunk_cap]);
+    let (taken, eof) = aux.take_buffered(&mut buf[9..9 + chunk_cap]);
     if taken == 0 {
         return if eof {
             BufferedSubscribeAction::Eof
@@ -361,60 +357,77 @@ pub(super) async fn run_subscribe_loop(
     read_cap: usize,
     sink: EventSink,
 ) {
-    let _read_guard = conn.read_lock.lock().await;
     let mut close_frame = [0u8; 9];
     close_frame[0] = STATUS_DISCONNECTED;
     close_frame[1..9].copy_from_slice(&handle.to_be_bytes());
-    loop {
-        let closed = conn.closed_notify.notified();
-        tokio::pin!(closed);
-        closed.as_mut().enable();
-        if conn.is_closed() {
-            break;
-        }
-        match try_take_buffered_subscribe_frame(
-            &conn,
-            handle,
-            read_cap,
-            &sink,
-            conn._charge.account(),
-        ) {
-            BufferedSubscribeAction::Delivered => continue,
-            BufferedSubscribeAction::Retry(frame, _charge) => {
-                if !push_event_with_backpressure(&sink, &frame).await {
+    let mut closed_early = false;
+    if let Some(aux) = conn.read_aux_if_present() {
+        let _read_guard = aux.read_lock.lock().await;
+        loop {
+            if conn.is_closed() {
+                closed_early = true;
+                break;
+            }
+            match try_take_buffered_subscribe_frame(
+                &aux,
+                handle,
+                read_cap,
+                &sink,
+                conn._charge.account(),
+            ) {
+                BufferedSubscribeAction::Delivered => continue,
+                BufferedSubscribeAction::Retry(frame, _charge) => {
+                    if !push_event_with_backpressure(&sink, &frame).await {
+                        closed_early = true;
+                        break;
+                    }
+                    continue;
+                }
+                BufferedSubscribeAction::Eof | BufferedSubscribeAction::Closed => {
+                    closed_early = true;
                     break;
                 }
-                continue;
-            }
-            BufferedSubscribeAction::Eof | BufferedSubscribeAction::Closed => break,
-            BufferedSubscribeAction::Empty => {}
-        }
-        tokio::select! {
-            biased;
-            _ = closed => break,
-            ready = conn.stream.readable() => {
-                if ready.is_err() {
-                    break;
-                }
+                BufferedSubscribeAction::Empty => break,
             }
         }
-        match try_read_subscribe_frame(
-            &conn.stream,
-            handle,
-            read_cap,
-            &sink,
-            conn._charge.account(),
-        ) {
-            Ok(None) => {}
-            Ok(Some((frame, _charge))) => {
-                if !push_event_with_backpressure(&sink, &frame).await {
-                    break;
+        drop(_read_guard);
+        conn.clear_read_aux();
+        drop(aux);
+    }
+    if !closed_early {
+        loop {
+            let closed = conn.closed_notify.notified();
+            tokio::pin!(closed);
+            closed.as_mut().enable();
+            if conn.is_closed() {
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = closed => break,
+                ready = conn.stream.readable() => {
+                    if ready.is_err() {
+                        break;
+                    }
                 }
             }
-            Err(()) => break,
+            match try_read_subscribe_frame(
+                &conn.stream,
+                handle,
+                read_cap,
+                &sink,
+                conn._charge.account(),
+            ) {
+                Ok(None) => {}
+                Ok(Some((frame, _charge))) => {
+                    if !push_event_with_backpressure(&sink, &frame).await {
+                        break;
+                    }
+                }
+                Err(()) => break,
+            }
         }
     }
-    drop(_read_guard);
     if let Some(sessions) = sessions_bg.upgrade() {
         sessions.close_conn(handle);
         drop(sessions);

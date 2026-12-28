@@ -62,7 +62,7 @@ impl ReadState {
     }
 }
 
-impl ConnEntry {
+impl ReadAux {
     pub(super) fn mark_peer_eof(&self) {
         let mut state = self
             .read_state
@@ -126,10 +126,11 @@ pub(super) async fn op_read(
     buf.resize(buf_len, 0);
     buf[0] = STATUS_OK;
     buf[1..9].copy_from_slice(&handle.to_be_bytes());
+    let aux = conn.get_or_init_read_aux();
     loop {
         let closed = conn.closed_notify.notified();
-        let read_data = conn.read_data_notify.notified();
-        let peer_eof = conn.peer_eof_notify.notified();
+        let read_data = aux.read_data_notify.notified();
+        let peer_eof = aux.peer_eof_notify.notified();
         tokio::pin!(closed);
         tokio::pin!(read_data);
         tokio::pin!(peer_eof);
@@ -141,7 +142,7 @@ pub(super) async fn op_read(
             drop(buf_charge);
             return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
         }
-        let (taken, eof) = conn.take_buffered(&mut buf[9..]);
+        let (taken, eof) = aux.take_buffered(&mut buf[9..]);
         if taken > 0 {
             buf.truncate(9 + taken);
             return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
@@ -161,7 +162,7 @@ pub(super) async fn op_read(
             }
             _ = read_data.as_mut() => continue,
             _ = peer_eof.as_mut() => continue,
-            guard = conn.read_lock.lock() => guard,
+            guard = aux.read_lock.lock() => guard,
         };
         loop {
             if conn.is_closed() {
@@ -169,7 +170,7 @@ pub(super) async fn op_read(
                 drop(buf_charge);
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
-            let (taken, eof) = conn.take_buffered(&mut buf[9..]);
+            let (taken, eof) = aux.take_buffered(&mut buf[9..]);
             if taken > 0 {
                 buf.truncate(9 + taken);
                 return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
@@ -197,7 +198,7 @@ pub(super) async fn op_read(
                 }
                 ready = conn.stream.readable() => {
                     if ready.is_err() {
-                        conn.mark_peer_eof();
+                        aux.mark_peer_eof();
                         conn.mark_closed();
                         drop(buf);
                         drop(buf_charge);
@@ -207,7 +208,7 @@ pub(super) async fn op_read(
             }
             match conn.stream.try_read(&mut buf[9..]) {
                 Ok(0) => {
-                    conn.mark_peer_eof();
+                    aux.mark_peer_eof();
                     conn.mark_closed();
                     drop(buf);
                     drop(buf_charge);
@@ -219,7 +220,7 @@ pub(super) async fn op_read(
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(_) => {
-                    conn.mark_peer_eof();
+                    aux.mark_peer_eof();
                     conn.mark_closed();
                     drop(buf);
                     drop(buf_charge);
@@ -240,11 +241,12 @@ pub(super) async fn op_wait_close(
     let Some(conn) = sessions.get_conn(handle) else {
         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
     };
+    let aux = conn.get_or_init_read_aux();
     let mut scratch = [0u8; 4096];
     loop {
         let closed = conn.closed_notify.notified();
-        let peer_eof = conn.peer_eof_notify.notified();
-        let read_space = conn.read_space_notify.notified();
+        let peer_eof = aux.peer_eof_notify.notified();
+        let read_space = aux.read_space_notify.notified();
         tokio::pin!(closed);
         tokio::pin!(peer_eof);
         tokio::pin!(read_space);
@@ -255,10 +257,7 @@ pub(super) async fn op_wait_close(
             return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
         }
         let space = {
-            let state = conn
-                .read_state
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
+            let state = aux.read_state.lock().unwrap_or_else(|err| err.into_inner());
             if state.peer_eof {
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
@@ -280,7 +279,7 @@ pub(super) async fn op_wait_close(
             _ = peer_eof.as_mut() => {
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
-            guard = conn.read_lock.lock() => guard,
+            guard = aux.read_lock.lock() => guard,
         };
         loop {
             let closed = conn.closed_notify.notified();
@@ -290,10 +289,7 @@ pub(super) async fn op_wait_close(
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
             let space = {
-                let state = conn
-                    .read_state
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner());
+                let state = aux.read_state.lock().unwrap_or_else(|err| err.into_inner());
                 if state.peer_eof {
                     return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                 }
@@ -309,17 +305,14 @@ pub(super) async fn op_wait_close(
                 }
                 ready = conn.stream.readable() => {
                     if ready.is_err() {
-                        conn.mark_peer_eof();
+                        aux.mark_peer_eof();
                         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                     }
                 }
             }
             loop {
                 let chunk_cap = {
-                    let mut state = conn
-                        .read_state
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner());
+                    let mut state = aux.read_state.lock().unwrap_or_else(|err| err.into_inner());
                     if state.peer_eof {
                         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                     }
@@ -336,30 +329,26 @@ pub(super) async fn op_wait_close(
                 }
                 match conn.stream.try_read(&mut scratch[..chunk_cap]) {
                     Ok(0) => {
-                        conn.mark_peer_eof();
+                        aux.mark_peer_eof();
                         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                     }
                     Ok(n) => {
-                        let mut state = conn
-                            .read_state
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner());
+                        let mut state =
+                            aux.read_state.lock().unwrap_or_else(|err| err.into_inner());
                         state.buf.extend(&scratch[..n]);
                         drop(state);
-                        conn.read_data_notify.notify_waiters();
+                        aux.read_data_notify.notify_waiters();
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        let mut state = conn
-                            .read_state
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner());
+                        let mut state =
+                            aux.read_state.lock().unwrap_or_else(|err| err.into_inner());
                         if state.buf.is_empty() {
                             state.release_buffer();
                         }
                         break;
                     }
                     Err(_) => {
-                        conn.mark_peer_eof();
+                        aux.mark_peer_eof();
                         return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                     }
                 }

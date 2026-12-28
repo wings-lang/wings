@@ -272,27 +272,74 @@ pub(super) unsafe fn map_call(
             crate::heap::map_probe::record_inplace_not_requested();
         }
     }
+    let mut precomputed_hash: Option<u64> = None;
     if inplace && operation == HEAP_MAP_SET {
-        let heap = unsafe { heap_mut(pointer) };
-        let reference = match heap.heap.import_reference(map_encoded) {
-            Ok(reference) => reference,
-            Err(_) => {
-                #[cfg(feature = "transfer-probe")]
-                crate::heap::map_probe::record_inplace_outcome(InplaceOutcome::Unsupported);
-                return Err(STATUS_INVALID_ROOT);
-            }
-        };
         let key = arguments[1] as u64;
-        let entry = MapEntry {
-            hash: hash_scalar_key(key),
-            key,
-            value: arguments[2] as u64,
+        let value = arguments[2] as u64;
+        let (committed_hit, key_is_str, val_is_ref, str_key_ok) = {
+            let heap = unsafe { heap_mut(pointer) };
+            let reference = match heap.heap.import_reference(map_encoded) {
+                Ok(reference) => reference,
+                Err(_) => {
+                    #[cfg(feature = "transfer-probe")]
+                    crate::heap::map_probe::record_inplace_outcome(InplaceOutcome::Unsupported);
+                    return Err(STATUS_INVALID_ROOT);
+                }
+            };
+            let stored = match heap.heap.map(reference) {
+                Ok(stored) => stored,
+                Err(_) => {
+                    #[cfg(feature = "transfer-probe")]
+                    crate::heap::map_probe::record_inplace_outcome(InplaceOutcome::Unsupported);
+                    return Err(STATUS_INVALID_ROOT);
+                }
+            };
+            let key_is_str = stored.key_is_str();
+            let val_is_ref = stored.val_is_ref();
+            let committed_hit = heap.committed == map_encoded;
+            let mut str_key_ok = true;
+            if !committed_hit && key_is_str {
+                let key_ref = heap
+                    .heap
+                    .import_reference(key)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                let key_bytes = heap
+                    .heap
+                    .string_bytes(key_ref)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                str_key_ok = key_bytes.len() <= STR_CHUNK;
+                heap.heap.pin_shared(key_ref);
+            }
+            if !committed_hit && val_is_ref {
+                let val_ref = heap
+                    .heap
+                    .import_reference(value)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                heap.heap.pin_shared(val_ref);
+            }
+            (committed_hit, key_is_str, val_is_ref, str_key_ok)
         };
-        if heap.committed == map_encoded {
+        if committed_hit {
             #[cfg(feature = "transfer-probe")]
             crate::heap::map_probe::record_inplace_committed();
+        } else if !str_key_ok {
+            #[cfg(feature = "transfer-probe")]
+            crate::heap::map_probe::record_inplace_outcome(InplaceOutcome::Unsupported);
         } else {
-            let outcome = heap.heap.replace_unique_scalar_outcome(reference, entry);
+            let hash = if key_is_str {
+                let h = unsafe { hash_key(context, pointer, key, true) }?;
+                precomputed_hash = Some(h);
+                h
+            } else {
+                hash_scalar_key(key)
+            };
+            let heap = unsafe { heap_mut(pointer) };
+            let reference = heap
+                .heap
+                .import_reference(map_encoded)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let entry = MapEntry { hash, key, value };
+            let outcome = heap.heap.replace_unique_outcome(reference, entry);
             #[cfg(feature = "transfer-probe")]
             let replaced = crate::heap::map_probe::record_inplace_outcome(outcome);
             #[cfg(not(feature = "transfer-probe"))]
@@ -304,6 +351,7 @@ pub(super) unsafe fn map_call(
                 }
                 return Ok(map_encoded);
             }
+            let _ = val_is_ref;
         }
     }
     if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
@@ -382,7 +430,10 @@ pub(super) unsafe fn map_call(
                     .map_err(|_| STATUS_INVALID_ROOT)?;
                 heap.heap.pin_shared(val_ref);
             }
-            let hash = unsafe { hash_key(context, pointer, key, key_is_str) }?;
+            let hash = match precomputed_hash {
+                Some(h) => h,
+                None => unsafe { hash_key(context, pointer, key, key_is_str) }?,
+            };
             let entry = MapEntry { hash, key, value };
             let prepared = unsafe { prepare_insert_with_gc(context, pointer, &snapshot, entry) }?;
             unsafe { commit_prepared_map(context, pointer, prepared) }

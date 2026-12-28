@@ -4,7 +4,9 @@ use wings_abi::{
 };
 
 use crate::heap::RecordValue;
-use crate::message_values::{MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, TypedBuffer, TypedValue};
+use crate::message_values::{
+    MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedValue,
+};
 
 use super::{AotHeap, allocate_managed, transfer};
 
@@ -82,6 +84,22 @@ unsafe fn export_list_value(
         }
     };
     if head_layout == 1 {
+        if let Some((data, slice_start, slice_len)) = {
+            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            heap.list_int_slice_shared(encoded)?
+        } {
+            return unsafe {
+                super::shared_transfer::export_typed_shared_int_slice(
+                    context,
+                    data,
+                    slice_start,
+                    slice_len,
+                    nodes,
+                    total_bytes,
+                    overflow_status,
+                )
+            };
+        }
         let mut values = Vec::new();
         let mut current = encoded;
         loop {
@@ -97,7 +115,8 @@ unsafe fn export_list_value(
                 .map_err(|_| STATUS_INVALID_ROOT)?
             {
                 *nodes = nodes.saturating_add(len);
-                if *nodes > MAX_TYPED_LIST_NODES {
+                *total_bytes = total_bytes.saturating_add(len.saturating_mul(8));
+                if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
                     return Err(overflow_status);
                 }
                 values.try_reserve(len).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
@@ -110,7 +129,8 @@ unsafe fn export_list_value(
                 break;
             };
             *nodes = nodes.saturating_add(1);
-            if *nodes > MAX_TYPED_LIST_NODES {
+            *total_bytes = total_bytes.saturating_add(8);
+            if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
                 return Err(overflow_status);
             }
             values.try_reserve(1).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
@@ -120,6 +140,19 @@ unsafe fn export_list_value(
         #[cfg(feature = "transfer-probe")]
         if !values.is_empty() {
             crate::allocator::record_payload_copy(values.len() * std::mem::size_of::<i64>());
+        }
+        if values.len() >= crate::heap::SHARED_INT_LIST_THRESHOLD {
+            let data = crate::heap::encode_int_slice(&values);
+            let _ = unsafe { &mut *pointer }.heap.try_promote_cons_to_int_slice(
+                encoded as u64,
+                std::sync::Arc::clone(&data),
+                values.len(),
+            );
+            return Ok(TypedValue::SharedIntList(SharedIntSlice {
+                data,
+                start: 0,
+                len: values.len() as u32,
+            }));
         }
         return Ok(TypedValue::IntList(values));
     }
@@ -341,6 +374,9 @@ pub(super) unsafe fn import_typed_value(
         (ValueType::ListRef, TypedValue::IntList(vals)) => unsafe {
             import_scalar_list(context, vals)
         },
+        (ValueType::ListRef, TypedValue::SharedIntList(slice)) => unsafe {
+            super::shared_transfer::import_shared_scalar_list(context, slice)
+        },
         (ValueType::TypedListRef(idx), TypedValue::IntList(vals)) => {
             let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
                 .list_schemas()
@@ -359,6 +395,25 @@ pub(super) unsafe fn import_typed_value(
                 return Err(wings_abi::STATUS_INVALID_CONTROL);
             }
             unsafe { import_scalar_list(context, vals) }
+        }
+        (ValueType::TypedListRef(idx), TypedValue::SharedIntList(slice)) => {
+            let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
+                .list_schemas()
+                .get(usize::from(idx))
+                .copied()
+                .ok_or(STATUS_INVALID_ROOT)?;
+            if elem_ty.is_reference() {
+                if slice.is_empty() {
+                    let layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
+                        .heap
+                        .layout_for_index(0);
+                    let encoded =
+                        unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) }?;
+                    return Ok(encoded as i64);
+                }
+                return Err(wings_abi::STATUS_INVALID_CONTROL);
+            }
+            unsafe { super::shared_transfer::import_shared_scalar_list(context, slice) }
         }
         (ValueType::ListRef, TypedValue::List(items)) => unsafe {
             import_ref_or_scalar_list(context, items, ValueType::Int, depth)
