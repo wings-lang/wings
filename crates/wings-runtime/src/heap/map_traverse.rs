@@ -1,7 +1,42 @@
-use super::map::{MapEntry, NodeKind, bucket, next_shift};
+use super::map::{MAX_MAP_ENTRIES, MapEntry, NodeKind, build_hamt_bulk, bucket, next_shift};
 use super::map_insert::replace_shared_path;
 use super::map_node::{HamtNodeRef, InplaceReplace};
+use super::map_storage::{PreparedMap, StoredMap};
 use crate::{Reservation, ResourceAccount};
+
+impl PreparedMap {
+    pub(crate) fn from_bulk_entries(
+        flags: u8,
+        entries: &[MapEntry],
+        account: &ResourceAccount,
+    ) -> Result<Self, u32> {
+        if entries.is_empty() {
+            return Ok(Self::empty(flags));
+        }
+        if entries.len() > MAX_MAP_ENTRIES {
+            return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
+        }
+        let mut charge = None;
+        let root = build_hamt_bulk(entries, 0, account, &mut charge)?;
+        Ok(Self {
+            map: StoredMap {
+                root: Some(root),
+                flags,
+                len: entries.len() as u16,
+            },
+            charge,
+        })
+    }
+}
+
+impl StoredMap {
+    #[inline]
+    pub(crate) fn visit_all(&self, visit: &mut impl FnMut(&MapEntry)) {
+        if let Some(root) = &self.root {
+            root.visit_all(visit);
+        }
+    }
+}
 
 impl HamtNodeRef {
     pub(crate) fn lookup(
@@ -52,6 +87,34 @@ impl HamtNodeRef {
                     }
                 }
                 Ok(None)
+            }
+        }
+    }
+
+    /// Visits every entry in the subtree in canonical traversal order without
+    /// restarting from the root per window.
+    pub(crate) fn visit_all(&self, visit: &mut impl FnMut(&MapEntry)) {
+        match self.kind() {
+            NodeKind::Flat | NodeKind::Collision => {
+                self.entries().iter().for_each(visit);
+            }
+            NodeKind::Branch => {
+                let entry_bitmap = self.entry_bitmap();
+                let mut remaining = self.bitmap();
+                let (entries, children) = self.branch_parts();
+                let mut entry_idx = 0usize;
+                let mut child_idx = 0usize;
+                while remaining != 0 {
+                    let bit = 1u32 << remaining.trailing_zeros();
+                    remaining &= remaining - 1;
+                    if entry_bitmap & bit != 0 {
+                        visit(&entries[entry_idx]);
+                        entry_idx += 1;
+                    } else {
+                        children[child_idx].visit_all(visit);
+                        child_idx += 1;
+                    }
+                }
             }
         }
     }
