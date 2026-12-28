@@ -255,7 +255,8 @@ pub(super) fn run_fast_claim(
                     payload,
                     max_steps,
                     shared.config.slice_steps,
-                    &mailbox.inner.cancellation_token(),
+                    mailbox.inner.cancellation_word(),
+                    || mailbox.inner.cancellation_token(),
                     Some(inline_target.clone()),
                 )
                 .map(|(next_process, snapshot, result)| {
