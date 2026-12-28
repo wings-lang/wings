@@ -57,14 +57,14 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | Created | After burst | After clear and drain | Increase reclaimed | Wakeup p99 |
 |---:|---:|---:|---:|---:|
-| 235 B/actor | 2,675 B/actor | 532 B/actor | 87.8% | 15.9 µs |
+| 235 B/actor | 2,675 B/actor | 532 B/actor | 87.8% | 11.4 µs |
 
 Zero-argument heap-bearing actors share a per-module initial heap template until first activation. The created column therefore reflects actor and mailbox metadata plus one shared template; the first activation materializes each actor's private heap from prepaid quota.
 
 `scheduler_sparse --breakdown` activates 0%, 1%, 10%, 50%, and 100% of actors, drains, calls `trim_idle`, and samples both the `WingsAllocator` delta and retention breakdown (`ActiveMailbox`, queue chunks, prefetch stash, and private heaps) alongside clean re-wakeup latency on an Apple M3 Pro:
 
-- **100,000 scalar actors** (`counter.wings`): heap rises from `228.1` to `308.1 B/actor` across 0%–100% activation after `trim_idle`. The entire `+80.0 B/actor` net retention is `ActiveMailbox` (`8.00 MB`); queue chunks and prefetch stash drop to `0 B` (`1,262` live chunks, `6.8 B/actor`, remain before `trim_idle`). Clean re-wakeup p99 across 1%/10%/50%/100% was `11.5 / 33.3 / 14.8 / 17.4 µs`.
-- **10,000 heap-bearing actors** (`heap-actor-probe.wings`, burst + clear + `trim_idle`): heap rises from `225.2` to `1,380.5 B/actor` at 100% activation (`+1,155 B/actor` net: `80 B` `ActiveMailbox`, `0 B` chunks after `trim_idle` vs. `584` chunks / `31.3 B/actor` before `trim_idle`, and `~1,075 B/actor` materialized private heap including `581 B` charged storage). Clean re-wakeup p99 was `8.7 / 14.8 / 43.5 / 19.5 µs`.
+- **100,000 scalar actors** (`counter.wings`): heap rises from `228.1` to `308.1 B/actor` across 0%–100% activation after `trim_idle`. The entire `+80.0 B/actor` net retention is `ActiveMailbox` (`8.00 MB`); queue chunks and prefetch stash drop to `0 B` (`1,262` live chunks, `6.8 B/actor`, remain before `trim_idle`). Clean re-wakeup p99 at 100% activation was `16.8 µs` (`11.5 / 33.3 / 14.8 µs` at 1%/10%/50%).
+- **10,000 heap-bearing actors** (`heap-actor-probe.wings`, single burst + clear + `trim_idle`): at 100% activation and `trim_idle`, all 10,000 actors run `hibernate + park` back into `DormantHeap` (`0` materialized heaps), cutting uninstrumented heap from `1,380.5` down to `452.5 B/actor` (`+227.3 B/actor` net over `225.2 B`: `80 B` `ActiveMailbox`, `0 B` chunks, and `~147 B/actor` dormant private heap including `144 B` `DormantHeap`, down from `~1,075 B/actor` materialized), dropping RSS from `19.10` to `14.63 MB`, with clean 100% re-wakeup p99 `14.2 µs` (p99.9 `16.3 µs`).
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
@@ -118,20 +118,20 @@ cargo run --release --locked -p wings-runtime --features transfer-probe \
 Two targeted release probes on the same Apple M3 Pro isolate per-message Map writes and cross-actor nested list fan-out:
 
 - **Map first-write (`examples/map-first-write-probe.wings` + `scheduler_map_first_write`, 128 pre-populated keys, 1 / 8 / 1,000 updates per message)**:
-  - Scalar `map<int, int>` rebuilds the root once per message (`100% / 12.5% / 0.1%` rebuild ratio; `405.2 / 217.8 / 4.5 B/op` node allocation; clean CPU `35,231 / 3,073 / 51.1 ns/op`).
-  - String keys (`map<str, int>`) and reference values (`map<int, Pair>`, `map<int, str>`) hit `inplace_unsupported` on every update (`100%` root rebuild even at 8 and 1,000 updates/message; `392–405 B/op` node allocation; `403.5–423.6 B/op` total allocation, `224–320` managed GCs, and `365.8–880.6 ns/op` clean CPU at 1,000 updates/message).
+  - Scalar `map<int, int>` rebuilds the root once per message (`100% / 12.5% / 0.1%` rebuild ratio; `405.2 / 217.8 / 4.5 B/op` node allocation; `62.4 ns/op` clean CPU at 1,000 updates/message).
+  - String keys (`map<str, int>`) and reference values (`map<int, Pair>`, `map<int, str>`) now take the in-place update path under unique ownership and the young-generation guard: `inplace_unsupported` drops to `0%`, root rebuild drops to `12.5%` at 8 updates/message, in-place hit rate reaches `99.2% / 99.6% / 99.2%` at 1,000 updates/message, total allocation falls from `403.5–423.6` to `22.5–42.5 B/op` (`-89.5%` to `-94.7%`), and uninstrumented clean CPU drops to `108.3 ns/op` (`map<int, Pair>`), `529.1 ns/op` (`map<int, str>`), and `575.5 ns/op` (`map<str, int>`, down from `365.8 / 806.3 / 880.6 ns/op`).
 - **Fan-out copy (`examples/fanout-copy-probe.wings` + `scheduler_fanout_copy`, 1 / 100 / 1,000 targets, single worker to separate send vs. receive CPU)**:
-  - Top-level `[int]` (`32` / `64` items) and record-embedded `[int]` (`64` items) reuse `SharedIntList` with `0 B` payload copy across all fan-out widths; at 1,000-way fan-out (`64` items), allocation is `1,753 B/delivery` and clean send/receive CPU is `245 / 2,220 ns` (`240 / 2,116 ns` for record-embedded `[int]`).
-  - Nested `[[int]]` (`1×32`, `1×64`, `4×64`) copies `2×` logical integer bytes per delivery (`512 / 1,024 / 4,096 B`, exporting to `Vec<i64>` and rebuilding cons lists on import); at 1,000-way fan-out, `1×64` allocates `11,213 B/delivery` (`6.4×`) with `2,138 / 3,080 ns` send/receive CPU (`8.7×` send CPU), and `4×64` allocates `39,869 B/delivery` with `7,493 / 7,476 ns` send/receive CPU.
+  - Top-level `[int]` (`32` / `64` items), record-embedded `[int]` (`64` items), and nested `[[int]]` (`1×32`, `1×64`, `4×64`) all share `SharedIntList` with `0 B` payload copy across all fan-out widths (short lists `< 4` and small slices `< 50%` of a large backing still copy).
+  - At 1,000-way fan-out, nested `1×64` allocation drops from `11,213` to `2,249.8 B/delivery` (`-80.0%`) with `3,000 ns/delivery` uninstrumented total CPU (down from `5,218 ns`), and `4×64` allocation drops from `39,869` to `3,096.3 B/delivery` (`-92.2%`) with `6,537 ns/delivery` total CPU (down from `14,969 ns`, `-56.3%`), with runtime charges returning to zero on exit.
 
 ## Execution paths and coroutine stack pool
 
 `scheduler_exec_paths` separates direct execution hit rate, preemption suspends, raw coroutine switch CPU, stack-pool OS residency, and quota rejections on an Apple M3 Pro (release):
 
-- **Raw 256 KiB `corosensei` switch (2M roundtrips, clean)**: `1.94 ns` CPU/roundtrip.
-- **Short scalar handler (`counter.wings` `inc`, 10,000 ops)**: `100%` direct hit rate (`10,000/10,000`), `0` suspends, `0` fresh stack allocations, `0 B` OS footprint delta, `1,223 ns` clean CPU/op.
-- **Long loops + heartbeat (`beam-fairness.wings`, 8 actors × 4 `cpu` loops + 400 `pulse` heartbeats, 2 workers)**: `92.6%` direct hit rate (`400` heartbeats direct, `32` `cpu` runs on fibers), `3,424` preemption suspends/resumes, `8` fresh stacks (`24` cache hits; `2.13 MiB` virtual peak vs. `272 KiB` OS footprint delta), clean heartbeat p99 `3.54 µs`.
-- **High in-flight `.ask` fan-out (`ask-load.wings`, 2,000 concurrent asks)**: sampled peak `1,982` active requests used only `4` fresh stack slots (`4,006` cache hits, `99.9%`; `1.22 MiB` OS footprint delta), confirming pending requests do not pin coroutine stacks. Direct hit rate was `1.47%` because `on reply` handlers still run on fibers.
+- **Raw 256 KiB `corosensei` switch (2M roundtrips, clean)**: `~2–3 ns` CPU/roundtrip.
+- **Short scalar handler (`counter.wings` `inc`, 10,000 ops)**: `100%` direct hit rate (`10,000/10,000`), `0` suspends, `0` fresh stack allocations, `0 B` OS footprint delta, `1.16 µs` wall/op.
+- **Long loops + heartbeat (`beam-fairness.wings`, 8 actors × 4 `cpu` loops + 400 `pulse` heartbeats, 2 workers)**: `92.6%` direct hit rate (`400` heartbeats direct, `32` `cpu` runs on fibers), `3,424` preemption suspends/resumes, `8` fresh stacks (`24` cache hits; `2.13 MiB` virtual peak vs. `272–288 KiB` OS footprint delta), clean heartbeat p99 `3.5–7.6 µs`.
+- **High in-flight `.ask` fan-out (`ask-load.wings`, 2,000 concurrent asks)**: sampled peak `~1,900–1,980` active requests used only `4` fresh stack slots (`1.20–1.22 MiB` OS footprint delta), confirming pending requests do not pin coroutine stacks. After extending `DirectSummary` with bounded literals, scalar casts, scalar-key map queries, and exact `max(then, else)` branch bounds, all `2,000` `on reply completed` handlers run directly, raising the total direct hit rate from `1.47%` to `50.61%` (halving stack cache hits to `2,006`).
 - **Tight stack quota (`beam-fairness.wings`, 8 concurrent `cpu` loops with 600 KiB tenant headroom)**: capped at `2` fresh stack slots, recorded `2,568` `stack_quota_rejections`, completed `8/8` requests as slots were recycled (`6` cache hits), and refunded to `0 B` on exit.
 
 ## Metrics and pending requests

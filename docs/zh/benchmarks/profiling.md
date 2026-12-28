@@ -45,9 +45,9 @@ order: 5
 
 ### 多 worker 扩展性诊断
 
-现有数据未显示调度器互斥锁是瓶颈。调度器优先使用低编号 worker，队列较深时才唤醒其余 worker，超过 4 个 worker 时也会提高窃取阈值。256 个 Actor 下，4–7 号 worker 主要靠窃取获得工作。本机交替 A/B 测试中，把 home 分散到全部 8 个 worker、降低窃取阈值或让溢出 worker 自旋都会降低吞吐。现有结果尚不能区分争用 6 个性能核与生产者、消费者争用缓存行各自的影响。
+现有数据未显示调度器互斥锁或邮箱锁是瓶颈（`--observe-locks` 下全局 `claim` 仅 `1–8` 次、`FastSlot` 争用为 `0`、邮箱争用仅 `0.001%`）。进一步交叉对比显示：`round-robin` 下只要供给匹配消费（`producers == workers` 达 `35.6M/s`，或固定 `producers=8` 达 `38.8M/s`）以及邮箱保持非空的 `burst` 模式（`p=4` 下 `w=4 → w=8` 由 `25.2M` 升至 `29.3M/s`），吞吐均单调扩展至 8 worker；而在不超核的 `p=2` 下，`w=2 → w=4` 吞吐即由 `25.2M` 跌至 `8.0M/s`。回落主因是 `round-robin` 模式下 `workers > producers` 时消费快于供给，使 256 个邮箱频繁发生 `0 <-> 1` 空邮箱翻转，叠加 `index >= 4` 溢出 worker 零自旋立即 `park`，把生产线程拖入高频 `push_and_wake` 与 `unpark` 系统调用。本机交替 A/B 测试中，把 home 分散到全部 8 个 worker、降低窃取阈值或让溢出 worker 自旋仍会降低本机吞吐。
 
-**TODO：在独占核心上复测。** 固定 4 个生产线程和 512,000 条消息，分别测试 1、2、4、8 个 worker，核心足够时再测 16 个。记录线程与核心的对应关系、完成吞吐和心跳 p99，另开观测轮次采集 worker CPU 与邮箱争用。若回落重现，再分别对照按核心拓扑分配 worker 和分离生产者、消费者缓存行的效果，然后决定是否修改默认值。
+**TODO：在独占核心上复测。** 固定 `4` 与 `8` 个生产线程（`round-robin`、`burst`、`batched` 及 `scheduler_asks`），使用 `taskset` 隔离核心并扫测 `1 / 2 / 4 / 8 / 16` 个 worker，另开 `--observe-locks` 轮次核对 worker CPU 与唤醒开销，再决定是否调整默认调度策略。
 
 ```bash
 cargo run --release --locked -p wings-runtime --example scheduler_throughput -- --trusted target/counter 4 256 2000 15 4 mixed
@@ -128,4 +128,4 @@ python3 scripts/verify_http_sse.py --shards 20 --conns-per-shard 500 \
 
 每个分片持有一个回环监听器。客户端每条连接需一个描述符，服务端[入站额度](../applications/limits.md)需覆盖全部监听器和连接。SSE 初始注释与带序号的完整事件分别计时，并拆分报告 RPC 派发（`rpc_dispatch_*`）、首字节（`first_byte_*`）、客户端排空墙钟（`drain_wall_*`）和客户端读 CPU（`client_read_cpu_ms`）。脚本检查遗漏、重复、内容错误和乱序，单列延迟读取的客户端，分批检查断开（`--close-batch`），支持多轮重连校验（`--reconnect-rounds`）与跨分片源端口复用（`--source-port-base`，避免 5 万连接时临时端口耗尽）。RSS 包含服务端分配器和运行时，不能与每条连接 4 KiB 的基础预留等同。延迟读取未必填满内核缓冲区，运行时另有慢端测试强制触发背压并检查自动排空。
 
-`verify_ws.py` 除验证分段、多帧、关闭和重连外，也支持 `--shards` / `--conns-per-shard` 在 `examples/ws-echo-server.wings` 上测量分片稳态连接回显吞吐、回显 p99、慢端排空和重连成功率（仅测固定握手回显示例，不外推到完整 RFC 6455 服务）。将订阅任务处理已有缓冲的逻辑移入同步辅助函数、不再跨 `.await` 保留 4,105 B 栈数组后（`run_subscribe_loop` 的 `Future` 由 `4,592 B` 缩小至 `536 B`），本机 Apple M3 Pro release 下 1k、10k、50k SSE/WS 连接稳态 `io.tcp.listen` 每连接 `WingsAllocator` 堆可用增量降至 `~2.12–2.19 KiB/conn`、每连接 RSS 增量降至 `~2.19–2.44 KiB/conn`（改前分别为 `~6.60–6.70 KiB/conn` 堆与 `~6.78–7.03 KiB/conn` RSS），零错误且断开后连接与订阅数归零（`after_disconnect_subs == 0` / `after_disconnect_open == 0`）。
+`verify_ws.py` 除验证分段、多帧、关闭和重连外，也支持 `--shards` / `--conns-per-shard` 在 `examples/ws-echo-server.wings` 上测量分片稳态连接回显吞吐、回显 p99、慢端排空和重连成功率（仅测固定握手回显示例，不外推到完整 RFC 6455 服务）。将订阅任务处理已有缓冲的逻辑移入同步辅助函数（`run_subscribe_loop` 的 `Future` 由 `4,592 B` 缩至 `536 B`）并将 `ConnEntry` 仅用于 `OP_READ` / `OP_WAIT_CLOSE` 的缓冲读状态抽离为订阅后释放的 `ReadAux` 后，本机 Apple M3 Pro release 下 1k、10k、50k SSE/WS 稳态 `io.tcp.listen` 每连接 `WingsAllocator` 堆可用增量降至 `~1.74–1.84 KiB/conn`（50k SSE `1,801.5 B/conn`、50k WS `1,737.0 B/conn`）、每连接 RSS 增量降至 `~1.76–2.03 KiB/conn`（改前分别为 `~6.60–6.70 KiB/conn` 堆与 `~6.78–7.03 KiB/conn` RSS），零错误且断开后连接与订阅数归零（`after_disconnect_subs == 0` / `after_disconnect_open == 0`）。50k SSE 广播拆解显示，RPC 派发耗时约 `0.2 ms`，服务端 4 worker 完成全部 50,000 次写入约 `142 ms`（`~351k writes/s`，2 worker 约 `300 ms`），本机连续多消息的高尾延迟主要受 macOS `lo0` 回环内核 `Send-Q` 拥堵及客户端 `kevent` 碎片化排空影响。

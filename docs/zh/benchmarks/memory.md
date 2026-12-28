@@ -57,14 +57,14 @@ target/release/examples/scheduler_sparse --trusted target/counter --capacity
 
 | 创建时 | 突发后 | 清空并排空后 | 增量回收率 | 再唤醒 p99 |
 |---:|---:|---:|---:|---:|
-| 235 B/Actor | 2,675 B/Actor | 532 B/Actor | 87.8% | 15.9 µs |
+| 235 B/Actor | 2,675 B/Actor | 532 B/Actor | 87.8% | 11.4 µs |
 
 无参数的引用状态 Actor 在首次激活前共享模块级初始堆模板。因此“创建时”一列只包含 Actor 与邮箱元数据以及一份共享模板；首次激活时按预留额度为每个 Actor 物化独立堆。
 
 `scheduler_sparse --breakdown` 在本机 Apple M3 Pro 上按 0%、1%、10%、50%、100% 分档激活、排空并调用 `trim_idle`，分别拆分活动邮箱（`ActiveMailbox`）、队列块、预取 stash 与私有堆的常驻字节，并测量干净再次唤醒延迟：
 
-- **100,000 标量 Actor**（`counter.wings`）：0%–100% 激活并 `trim_idle` 后总堆由 `228.1` 增至 `308.1 B/Actor`，`+80.0 B/Actor` 净增量全部来自 `ActiveMailbox`（`8.00 MB`），队列块与预取 stash 均归 `0 B`（未 `trim_idle` 前滞留 `1,262` 个队列块、占 `6.8 B/Actor`）。1%/10%/50%/100% 干净再次唤醒 p99 为 `11.5 / 33.3 / 14.8 / 17.4 µs`。
-- **10,000 有堆 Actor**（`heap-actor-probe.wings`，突发 + 清空 + `trim_idle`）：100% 激活后总堆由 `225.2` 增至 `1,380.5 B/Actor`（净增 `+1,155 B/Actor`：活动邮箱 `80 B`，队列块在 `trim_idle` 后归 `0 B`（未 trim 前滞留 `584` 块、`31.3 B/Actor`），物化私有堆约 `1,075 B/Actor`，其中记账数据 `581 B`）。干净再次唤醒 p99 为 `8.7 / 14.8 / 43.5 / 19.5 µs`。
+- **100,000 标量 Actor**（`counter.wings`）：0%–100% 激活并 `trim_idle` 后总堆由 `228.1` 增至 `308.1 B/Actor`，`+80.0 B/Actor` 净增量全部来自 `ActiveMailbox`（`8.00 MB`），队列块与预取 stash 均归 `0 B`（未 `trim_idle` 前滞留 `1,262` 个队列块、占 `6.8 B/Actor`）。100% 激活后的干净再次唤醒 p99 为 `16.8 µs`（1%/10%/50% 为 `11.5 / 33.3 / 14.8 µs`）。
+- **10,000 有堆 Actor**（`heap-actor-probe.wings`，单轮突发 + 清空 + `trim_idle`）：100% 激活并 `trim_idle` 后 10,000 个 Actor 全部经 `hibernate + park` 压缩为 `DormantHeap`（`0` 个物化堆），无探针总堆由 `225.2` 增至 `452.5 B/Actor`（净增 `+227.3 B/Actor`：活动邮箱 `80 B`、队列块 `0 B`、休眠私有堆约 `147 B/Actor`，其中 `DormantHeap` 占 `144 B`；修复前未休眠时总堆为 `1,380.5 B/Actor`、物化私有堆约 `1,075 B/Actor`），RSS 由 `19.10` 降至 `14.63 MB`，100% 干净再次唤醒 p99 为 `14.2 µs`（p99.9 `16.3 µs`）。
 
 ```bash
 target/release/wings build examples/heap-actor-probe.wings -o target/heap-actor-probe
@@ -118,20 +118,20 @@ cargo run --release --locked -p wings-runtime --features transfer-probe \
 同一台 Apple M3 Pro 的 release 专项探针进一步拆分了单消息 Map 写入与跨 Actor 嵌套列表扇出成本：
 
 - **Map 首次写入（`examples/map-first-write-probe.wings` + `scheduler_map_first_write`，128 键预填，每消息更新 1 / 8 / 1,000 次）**：
-  - 标量 `map<int, int>` 每条消息仅重建一次根（根重建率 `100% / 12.5% / 0.1%`，节点分配 `405.2 / 217.8 / 4.5 B/次`，干净 CPU `35,231 / 3,073 / 51.1 ns/次`）。
-  - 字符串键（`map<str, int>`）与引用值（`map<int, Pair>`、`map<int, str>`）每次更新均命中 `inplace_unsupported`（8 次与 1,000 次更新仍 100% 重建根，节点分配恒为 `392–405 B/次`，1,000 次更新总分配 `403.5–423.6 B/次`，触发 `224–320` 次受管 GC，干净 CPU `365.8–880.6 ns/次`）。
+  - 标量 `map<int, int>` 每条消息仅重建一次根（根重建率 `100% / 12.5% / 0.1%`，节点分配 `405.2 / 217.8 / 4.5 B/次`，1,000 次更新干净 CPU `62.4 ns/次`）。
+  - 字符串键（`map<str, int>`）与引用值（`map<int, Pair>`、`map<int, str>`）在唯一所有权与年轻代守卫下同样走原地更新路径：`inplace_unsupported` 均归 `0%`，8 次更新根重建率降至 `12.5%`，1,000 次更新原地命中率达 `99.2% / 99.6% / 99.2%`，总分配由 `403.5–423.6` 降至 `22.5–42.5 B/次`（`-89.5% ~ -94.7%`）；无探针 1,000 次更新干净 CPU 为 `map<int, Pair> 108.3 ns/次`、`map<int, str> 529.1 ns/次`、`map<str, int> 575.5 ns/次`（改前分别为 `365.8 / 806.3 / 880.6 ns/次`）。
 - **扇出消息复制（`examples/fanout-copy-probe.wings` + `scheduler_fanout_copy`，1 / 100 / 1,000 路扇出，单 worker 拆分收发 CPU）**：
-  - 顶层 `[int]`（32 / 64 项）与记录内 `[int]`（64 项）在全部扇出宽度下均复用 `SharedIntList`，载荷复制字节为 `0 B`；1,000 路扇出（64 项）分配 `1,753 B/投递`，干净发/收 CPU 分别为 `245 / 2,220 ns`（记录内 `[int]` 为 `240 / 2,116 ns`）。
-  - 嵌套 `[[int]]`（`1×32`、`1×64`、`4×64`）每次投递复制 `2×` 逻辑整数字节（`512 / 1,024 / 4,096 B`，导出到 `Vec<i64>` 并在接收侧重建 cons 链表）；1,000 路扇出下 `1×64` 分配 `11,213 B/投递`（`6.4×`）、发/收 CPU `2,138 / 3,080 ns`（发送 `8.7×`），`4×64` 分配 `39,869 B/投递`、发/收 CPU `7,493 / 7,476 ns`。
+  - 顶层 `[int]`（32 / 64 项）、记录内 `[int]`（64 项）与嵌套 `[[int]]`（`1×32`、`1×64`、`4×64`）在全部扇出宽度下均通过 `SharedIntList` 零复制共享（载荷复制字节全部为 `0 B`；短列表 `< 4` 及大缓冲小尾切片 `< 50%` 仍走复制）。
+  - 1,000 路扇出下，嵌套 `1×64` 分配由 `11,213` 降至 `2,249.8 B/投递`（`-80.0%`），无探针总 CPU `3,000 ns/投递`（改前 `5,218 ns`）；`4×64` 分配由 `39,869` 降至 `3,096.3 B/投递`（`-92.2%`），无探针总 CPU `6,537 ns/投递`（改前 `14,969 ns`，`-56.3%`），退出时运行时记账均归零。
 
 ## 执行路径与协程栈池
 
 `scheduler_exec_paths` 在本机 Apple M3 Pro（release）上分别统计直跑命中率、抢占挂起、裸协程切换 CPU、栈池实际 OS 驻留与配额拒绝：
 
-- **256 KiB `corosensei` 裸往返切换（200 万轮，干净）**：`1.94 ns` CPU/往返。
-- **短标量 handler（`counter.wings` `inc`，10,000 次）**：直跑命中率 `100%`（`10,000/10,000`），0 挂起、0 新建栈槽、OS footprint 增量 `0 B`，干净 CPU `1,223 ns/次`。
-- **长循环与心跳混跑（`beam-fairness.wings`，8 Actor × 4 次 `cpu` + 400 次 `pulse` 心跳，2 worker）**：直跑命中率 `92.6%`（400 次心跳直跑、32 次 `cpu` 走协程），抢占挂起与恢复各 `3,424` 次，仅新建 `8` 个栈槽（缓存命中 `24` 次，虚拟预留峰值 `2.13 MiB`，实际 OS footprint 增量 `272 KiB`），干净心跳 p99 `3.54 µs`。
-- **高在途 `.ask` 扇出（`ask-load.wings`，2,000 并发 ask）**：采样峰值 `1,982` 个同时在途请求仅新建 `4` 个栈槽（缓存命中 `4,006` 次、`99.9%`，OS footprint 增量 `1.22 MiB`），证明等待回复的在途请求不占用协程栈；`on reply` 短 handler 当前未走直跑，直跑命中率为 `1.47%`。
+- **256 KiB `corosensei` 裸往返切换（200 万轮，干净）**：`~2–3 ns` CPU/往返。
+- **短标量 handler（`counter.wings` `inc`，10,000 次）**：直跑命中率 `100%`（`10,000/10,000`），0 挂起、0 新建栈槽、OS footprint 增量 `0 B`，墙钟 `1.16 µs/次`。
+- **长循环与心跳混跑（`beam-fairness.wings`，8 Actor × 4 次 `cpu` + 400 次 `pulse` 心跳，2 worker）**：直跑命中率 `92.6%`（400 次心跳直跑、32 次 `cpu` 走协程），抢占挂起与恢复各 `3,424` 次，仅新建 `8` 个栈槽（缓存命中 `24` 次，虚拟预留峰值 `2.13 MiB`，实际 OS footprint 增量 `272–288 KiB`），干净心跳 p99 `3.5–7.6 µs`。
+- **高在途 `.ask` 扇出（`ask-load.wings`，2,000 并发 ask）**：采样峰值约 `1,900–1,980` 个同时在途请求仅新建 `4` 个栈槽（OS footprint 增量 `1.20–1.22 MiB`），证明等待回复的在途请求不占用协程栈；扩展 `DirectSummary` 支持有界字面量、标量转换、标量键 Map 查询与精确 `max(then, else)` 分支上界后，全部 `2,000` 次 `on reply completed` 命中直跑，总直跑率由 `1.47%` 升至 `50.61%`（栈缓存命中减半至 `2,006` 次）。
 - **紧配额栈拒绝（`beam-fairness.wings`，8 并发 `cpu`，租户余量 600 KiB）**：上限为 `2` 个栈槽，记录 `2,568` 次 `stack_quota_rejections`，随着槽位复用（缓存命中 `6` 次）全部 `8/8` 正常完成，退出退账归 `0 B`。
 
 ## 指标与在途请求
