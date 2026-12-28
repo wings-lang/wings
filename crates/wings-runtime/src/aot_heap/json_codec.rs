@@ -472,6 +472,19 @@ fn utf8_width(first: u8) -> Option<usize> {
     }
 }
 
+/// Returns the exact canonical byte length produced by `escape_into`.
+pub(super) fn escaped_len(raw: &[u8]) -> usize {
+    let mut len = raw.len() + 2;
+    for &byte in raw {
+        match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => len += 1,
+            0x00..=0x1F => len += 5,
+            _ => {}
+        }
+    }
+    len
+}
+
 /// Escapes raw bytes into a minimal JSON string literal appended to `out`.
 pub(super) fn escape_into(
     out: &mut Vec<u8>,

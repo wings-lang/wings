@@ -114,27 +114,13 @@ impl RunQueues {
         self.queues.len()
     }
 
-    pub(in crate::scheduler) fn remember_idle(
+    #[inline]
+    pub(in crate::scheduler) fn warm_mailbox_state(
         &self,
         worker: usize,
-        pid: SchedulerPid,
-    ) -> Option<SchedulerPid> {
-        let recent = &self.queues[worker].warm_mailboxes;
-        let entry = &recent[pid.slot as usize % recent.len()];
-        let key = (u64::from(pid.generation) << 32) | u64::from(pid.slot);
-        if entry.load(Ordering::Relaxed) == key {
-            return None;
-        }
-        let previous = entry.swap(key, Ordering::Relaxed);
-        (previous != 0).then_some(SchedulerPid {
-            scheduler: pid.scheduler,
-            slot: previous as u32,
-            generation: (previous >> 32) as u32,
-        })
-    }
-
-    pub(in crate::scheduler) fn warm_mailboxes(&self, worker: usize) -> &[AtomicU64] {
-        &self.queues[worker].warm_mailboxes
+    ) -> (&[AtomicU64], &std::sync::atomic::AtomicU16) {
+        let q = &self.queues[worker];
+        (&q.warm_mailboxes, &q.warm_dirty_chunks)
     }
 
     #[inline]
@@ -218,6 +204,22 @@ impl RunQueues {
     pub(in crate::scheduler) fn timer_due(&self) -> bool {
         let next = self.next_timer_ns.load(Ordering::Acquire);
         next != u64::MAX && self.elapsed_ns() >= next
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn timer_due_now(&self) -> Option<Instant> {
+        let next = self.next_timer_ns.load(Ordering::Acquire);
+        if next == u64::MAX {
+            return None;
+        }
+        let now = self.clock.now();
+        (self.clock.elapsed_ns_at(now) >= next).then_some(now)
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn timer_due_at(&self, now: Instant) -> bool {
+        let next = self.next_timer_ns.load(Ordering::Acquire);
+        next != u64::MAX && self.clock.elapsed_ns_at(now) >= next
     }
 
     #[inline]

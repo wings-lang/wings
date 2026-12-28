@@ -222,18 +222,24 @@ impl FunctionBuilder<'_> {
         Value::new(result, ty)
     }
 
-    pub fn umin(&mut self, left: Value, right: Value) -> Value {
-        let less = self.icmp(IntCC::UnsignedLessThan, left, right);
+    pub fn select(&mut self, condition: Value, when_true: Value, when_false: Value) -> Value {
+        assert_eq!(when_true.ty, when_false.ty, "select operand type mismatch");
+        let condition = self.as_i1(condition);
         let result = unsafe {
             LLVMBuildSelect(
                 self.builder,
-                less.value,
-                left.value,
-                right.value,
+                condition.value,
+                when_true.value,
+                when_false.value,
                 c"".as_ptr(),
             )
         };
-        Value::new(result, left.ty)
+        Value::new(result, when_true.ty)
+    }
+
+    pub fn umin(&mut self, left: Value, right: Value) -> Value {
+        let less = self.icmp(IntCC::UnsignedLessThan, left, right);
+        self.select(less, left, right)
     }
 
     pub fn sadd_overflow(&mut self, left: Value, right: Value) -> (Value, Value) {

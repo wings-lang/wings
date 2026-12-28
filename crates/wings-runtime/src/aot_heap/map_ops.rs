@@ -12,7 +12,7 @@ use crate::heap::map::{
 use crate::heap::{PreparedMap, StoredMap};
 
 use super::AotHeap;
-use super::collect::collect_managed;
+use super::collect::{GcEscalation, collect_for_retry};
 use super::ops::{heap_mut, heap_ref};
 
 const MAP_FLAGS_MASK: u8 = MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF;
@@ -217,7 +217,8 @@ unsafe fn commit_prepared_map(
     prepared: PreparedMap,
 ) -> Result<u64, u32> {
     let mut prepared = Some(prepared);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -230,11 +231,10 @@ unsafe fn commit_prepared_map(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn map_empty(context: &mut ScalarContext, flags: u64) -> Result<u64, u32> {
@@ -458,30 +458,35 @@ unsafe fn prepare_insert_with_gc(
 ) -> Result<PreparedMap, u32> {
     let key_is_str = base.key_is_str();
     let account = unsafe { heap_ref(pointer) }.account().clone();
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut eq = |left: u64, right: u64| unsafe {
             keys_equal(context, pointer, left, right, key_is_str)
         };
         match PreparedMap::from_insert(base, entry, &account, &mut eq) {
             Ok(prepared) => return Ok(prepared),
-            Err(STATUS_HEAP_EXHAUSTED) if attempt == 0 => {
-                let heap = unsafe { heap_mut(pointer) };
-                if heap.heap.has_spare_buffers() {
-                    heap.heap.drop_spare_buffer();
-                    let mut eq2 = |left: u64, right: u64| unsafe {
-                        keys_equal(context, pointer, left, right, key_is_str)
-                    };
-                    if let Ok(prepared) = PreparedMap::from_insert(base, entry, &account, &mut eq2)
-                    {
-                        return Ok(prepared);
+            Err(STATUS_HEAP_EXHAUSTED) => {
+                if gc == GcEscalation::None {
+                    let heap = unsafe { heap_mut(pointer) };
+                    if heap.heap.has_spare_buffers() {
+                        heap.heap.drop_spare_buffer();
+                        let mut eq2 = |left: u64, right: u64| unsafe {
+                            keys_equal(context, pointer, left, right, key_is_str)
+                        };
+                        if let Ok(prepared) =
+                            PreparedMap::from_insert(base, entry, &account, &mut eq2)
+                        {
+                            return Ok(prepared);
+                        }
                     }
                 }
-                unsafe { collect_managed(context) }?;
+                if !unsafe { collect_for_retry(context, &mut gc) }? {
+                    return Err(STATUS_HEAP_EXHAUSTED);
+                }
             }
             Err(status) => return Err(status),
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 unsafe fn prepare_remove_with_gc(
@@ -493,29 +498,33 @@ unsafe fn prepare_remove_with_gc(
 ) -> Result<PreparedMap, u32> {
     let key_is_str = base.key_is_str();
     let account = unsafe { heap_ref(pointer) }.account().clone();
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut eq = |left: u64, right: u64| unsafe {
             keys_equal(context, pointer, left, right, key_is_str)
         };
         match PreparedMap::from_remove(base, hash, key, &account, &mut eq) {
             Ok(prepared) => return Ok(prepared),
-            Err(STATUS_HEAP_EXHAUSTED) if attempt == 0 => {
-                let heap = unsafe { heap_mut(pointer) };
-                if heap.heap.has_spare_buffers() {
-                    heap.heap.drop_spare_buffer();
-                    let mut eq2 = |left: u64, right: u64| unsafe {
-                        keys_equal(context, pointer, left, right, key_is_str)
-                    };
-                    if let Ok(prepared) =
-                        PreparedMap::from_remove(base, hash, key, &account, &mut eq2)
-                    {
-                        return Ok(prepared);
+            Err(STATUS_HEAP_EXHAUSTED) => {
+                if gc == GcEscalation::None {
+                    let heap = unsafe { heap_mut(pointer) };
+                    if heap.heap.has_spare_buffers() {
+                        heap.heap.drop_spare_buffer();
+                        let mut eq2 = |left: u64, right: u64| unsafe {
+                            keys_equal(context, pointer, left, right, key_is_str)
+                        };
+                        if let Ok(prepared) =
+                            PreparedMap::from_remove(base, hash, key, &account, &mut eq2)
+                        {
+                            return Ok(prepared);
+                        }
                     }
                 }
-                unsafe { collect_managed(context) }?;
+                if !unsafe { collect_for_retry(context, &mut gc) }? {
+                    return Err(STATUS_HEAP_EXHAUSTED);
+                }
             }
             Err(status) => return Err(status),
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }

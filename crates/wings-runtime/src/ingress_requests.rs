@@ -81,7 +81,7 @@ pub(crate) struct ReplyTable {
 
 #[repr(align(64))]
 struct ReplySlot {
-    locked: AtomicBool,
+    lock: crate::scheduler::locks::WordLock,
     /// Packed `(generation << 32) | phase` word: publishers validate and
     /// transition both atomically, so a stale-generation completion can never
     /// pass a phase check against a reused slot. `phase` must never be written
@@ -129,7 +129,7 @@ impl DerefMut for SlotGuard<'_> {
 
 impl Drop for SlotGuard<'_> {
     fn drop(&mut self) {
-        self.slot.locked.store(false, Ordering::Release);
+        self.slot.lock.unlock();
     }
 }
 
@@ -140,27 +140,10 @@ impl ReplySlot {
         phase == PHASE_SCALAR_READY || phase == PHASE_SLOW_READY
     }
 
+    #[inline]
     fn lock(&self) -> SlotGuard<'_> {
-        if self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            return SlotGuard { slot: self };
-        }
-        let mut backoff = crate::scheduler::locks::Backoff::new();
-        loop {
-            while self.locked.load(Ordering::Relaxed) {
-                backoff.snooze();
-            }
-            if self
-                .locked
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return SlotGuard { slot: self };
-            }
-        }
+        self.lock.lock();
+        SlotGuard { slot: self }
     }
 }
 
@@ -210,7 +193,7 @@ impl ReplyTable {
             ..Resources::default()
         })?;
         let slots = RequestTable::new(account, capacity, || ReplySlot {
-            locked: AtomicBool::new(false),
+            lock: crate::scheduler::locks::WordLock::new(),
             gen_phase: AtomicU64::new(pack_generation_phase(1, PHASE_PENDING)),
             has_waiter: AtomicBool::new(false),
             #[cfg(unix)]

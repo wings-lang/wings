@@ -30,9 +30,9 @@ pub(super) const OVERFLOW_FIELD_BYTES: u64 =
 pub(super) const LARGE_OVERFLOW_BYTES: u64 =
     std::mem::size_of::<[u64; LARGE_OVERFLOW_COUNT]>() as u64;
 
-const EXTRA_KIND_NONE: u32 = 0;
+const EXTRA_KIND_NONE: u32 = wings_abi::HEAP_SLOT_EXTRA_NONE;
 const EXTRA_KIND_OVERFLOW: u32 = 1;
-const EXTRA_KIND_BUFFER: u32 = 2;
+const EXTRA_KIND_BUFFER: u32 = wings_abi::HEAP_SLOT_EXTRA_BUFFER;
 const EXTRA_KIND_MAP: u32 = 3;
 
 #[repr(C)]

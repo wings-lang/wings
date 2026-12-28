@@ -9,6 +9,8 @@ fn sessions() -> Arc<Sessions> {
 fn sessions_with_policy(policy: OutboundTcpPolicy) -> Arc<Sessions> {
     let net = Arc::new(Network {
         tls: OnceLock::new(),
+        handle: OnceLock::new(),
+        closed: AtomicBool::new(false),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(16)),
         policy: OnceLock::new(),

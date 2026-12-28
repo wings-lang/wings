@@ -48,7 +48,8 @@ pub(super) struct WorkerRunQueue {
     completed_messages: CachePadded<AtomicU64>,
     failed_messages: AtomicU64,
     pub(super) steal_threshold: usize,
-    warm_mailboxes: Box<[AtomicU64]>,
+    pub(super) warm_dirty_chunks: std::sync::atomic::AtomicU16,
+    pub(super) warm_mailboxes: Box<[AtomicU64]>,
 }
 
 // Safety: `request_slot`, `lifo_slot` and `fast_slot` own `Arc::into_raw` pointers exchanged
@@ -86,6 +87,7 @@ impl WorkerRunQueue {
             completed_messages: CachePadded(AtomicU64::new(0)),
             failed_messages: AtomicU64::new(0),
             steal_threshold,
+            warm_dirty_chunks: std::sync::atomic::AtomicU16::new(0),
             warm_mailboxes: (0..WARM_MAILBOX_CAPACITY)
                 .map(|_| AtomicU64::new(0))
                 .collect(),

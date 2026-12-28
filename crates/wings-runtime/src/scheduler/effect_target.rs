@@ -261,6 +261,18 @@ impl EffectSendTarget {
         }
     }
 
+    #[inline]
+    pub(crate) fn inline_self_pid(&self) -> i64 {
+        if self.mailbox.is_retired()
+            || self.mailbox.is_stopping()
+            || self.shared.run_queues.closed.load(Ordering::Acquire)
+        {
+            0
+        } else {
+            self.capability
+        }
+    }
+
     /// Returns `Some(status)` when the effect completed inline, or `None` to
     /// fall back to the suspended scheduler path.
     pub(crate) unsafe fn try_effect(

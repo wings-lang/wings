@@ -70,6 +70,20 @@ impl Effects {
                 Operation::Negate(_) | Operation::Binary(..) if inst.ty == ValueType::Int => {
                     Self::FAIL
                 }
+                Operation::Stdlib { function, .. }
+                    if crate::emit::is_pure_scalar_stdlib(*function) =>
+                {
+                    if matches!(
+                        function,
+                        wings_stdlib::Runtime::IntMin
+                            | wings_stdlib::Runtime::IntMax
+                            | wings_stdlib::Runtime::FloatIsFinite
+                    ) {
+                        0
+                    } else {
+                        Self::FAIL
+                    }
+                }
                 Operation::Loop(_) | Operation::EndLoop(_) | Operation::Continue { .. } => {
                     Self::SUSPEND
                 }

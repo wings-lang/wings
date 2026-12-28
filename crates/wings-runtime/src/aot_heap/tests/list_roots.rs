@@ -224,6 +224,7 @@ fn incoming_parameters_survive_gc_before_entry_and_later_parameter_allocation() 
         heap_inline_allocs: 0,
         heap_inline_reuses: 0,
         heap_empty_list: 0,
+        self_pid: 0,
         effect_call: None,
         output: wings_abi::ScalarOutput::default(),
         fault_stack: wings_abi::FaultStack::default(),

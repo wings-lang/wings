@@ -53,6 +53,76 @@ fn pure_scalar_instructions_are_eligible_and_charge_one_step_each() {
 }
 
 #[test]
+fn dynamic_numeric_stdlib_operations_are_pure_scalar_direct_eligible() {
+    let function = Function {
+        instructions: vec![
+            int(Operation::Argument(0)),
+            int(Operation::Argument(1)),
+            int(Operation::Argument(2)),
+            int(Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntMin,
+                arguments: vec![0, 1],
+            }),
+            int(Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntMax,
+                arguments: vec![3, 2],
+            }),
+            int(Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntAbs,
+                arguments: vec![4],
+            }),
+            int(Operation::Stdlib {
+                function: wings_stdlib::Runtime::IntClamp,
+                arguments: vec![5, 1, 2],
+            }),
+            inst(ValueType::Float, Operation::IntToFloat(6)),
+            inst(
+                ValueType::Float,
+                Operation::Stdlib {
+                    function: wings_stdlib::Runtime::FloatAbs,
+                    arguments: vec![7],
+                },
+            ),
+            inst(
+                ValueType::Float,
+                Operation::Stdlib {
+                    function: wings_stdlib::Runtime::FloatMin,
+                    arguments: vec![7, 8],
+                },
+            ),
+            inst(
+                ValueType::Float,
+                Operation::Stdlib {
+                    function: wings_stdlib::Runtime::FloatMax,
+                    arguments: vec![8, 9],
+                },
+            ),
+            inst(
+                ValueType::Float,
+                Operation::Stdlib {
+                    function: wings_stdlib::Runtime::FloatClamp,
+                    arguments: vec![10, 7, 8],
+                },
+            ),
+            inst(
+                ValueType::Bool,
+                Operation::Stdlib {
+                    function: wings_stdlib::Runtime::FloatIsFinite,
+                    arguments: vec![11],
+                },
+            ),
+        ],
+        state: 6,
+        reply: 12,
+    };
+    let summary = summarize(&function, 64, &[]);
+    assert!(summary.eligible);
+    assert!(!summary.uses_heap);
+    assert!(!summary.uses_inline_effects);
+    assert_eq!(summary.base_steps, 14);
+}
+
+#[test]
 fn empty_function_is_eligible_with_only_the_entry_step() {
     let function = Function {
         instructions: Vec::new(),

@@ -14,17 +14,34 @@ impl RecordHeap {
         if roots.heap != self.identity {
             return Err("shadow roots belong to a different heap".into());
         }
-        for &encoded in roots.active_slice() {
+        self.begin_collection_slice(roots.active_slice(), false)
+    }
+
+    pub(crate) fn begin_minor_collection_slice(
+        &self,
+        active_roots: &[u64],
+    ) -> Result<Collection, String> {
+        self.begin_collection_slice(active_roots, true)
+    }
+
+    fn begin_collection_slice(
+        &self,
+        active_roots: &[u64],
+        minor: bool,
+    ) -> Result<Collection, String> {
+        for &encoded in active_roots {
             if encoded != 0 {
                 self.import_reference(encoded)?;
             }
         }
         Ok(Collection {
+            minor,
             phase: CollectionPhase::Roots,
             cursor: 0,
             pending: 0,
             before: usize::from(self.allocated),
             retained: 0,
+            reclaimed: 0,
             mark_bits: [0; MARK_BITMAP_WORDS],
             inline_worklist: [0; INLINE_WORKLIST_CAP],
             emergency_worklist: None,
@@ -47,9 +64,19 @@ impl RecordHeap {
         recycle_len: usize,
         recycled: &mut Option<ByteBuffer>,
     ) -> Option<CollectionStats> {
+        self.collect_chunk_recycling_slice(roots.active_slice(), collection, recycle_len, recycled)
+    }
+
+    pub(crate) fn collect_chunk_recycling_slice(
+        &mut self,
+        active_roots: &[u64],
+        collection: &mut Collection,
+        recycle_len: usize,
+        recycled: &mut Option<ByteBuffer>,
+    ) -> Option<CollectionStats> {
         match collection.phase {
             CollectionPhase::Roots => {
-                let root_count = usize::from(roots.count);
+                let root_count = active_roots.len();
                 if collection.cursor == 0 {
                     if recycled.is_none()
                         && recycle_len != 0
@@ -68,6 +95,14 @@ impl RecordHeap {
                     // refunds, so draining first cannot help it succeed, and
                     // an abort would otherwise throw away the recycled buffers
                     // for a collection that never ran.
+                    if collection.minor && !self.has_young() {
+                        self.minor_collections = self.minor_collections.saturating_add(1);
+                        return Some(CollectionStats {
+                            before: collection.before,
+                            retained: collection.before,
+                            reclaimed: 0,
+                        });
+                    }
                     let cap = self.slots.len();
                     if root_count > 0 && cap > INLINE_WORKLIST_CAP && self.worklist.is_none() {
                         match allocate_array(cap, 0u16) {
@@ -108,15 +143,19 @@ impl RecordHeap {
                     self.worklist
                         .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
                 };
+                let cap = self.slots.len();
                 let end = (collection.cursor + WORK_CHUNK).min(root_count);
-                for &encoded in &roots.active_slice()[collection.cursor..end] {
+                for &encoded in &active_roots[collection.cursor..end] {
                     if encoded != 0 {
-                        self.mark(
-                            encoded as u32 as usize,
-                            &mut collection.mark_bits,
-                            &mut collection.pending,
-                            wl_ptr,
-                        );
+                        let index = encoded as u32 as usize;
+                        if !collection.minor || !self.nursery.is_old(cap, index) {
+                            self.mark(
+                                index,
+                                &mut collection.mark_bits,
+                                &mut collection.pending,
+                                wl_ptr,
+                            );
+                        }
                     }
                 }
                 collection.cursor = end;
@@ -134,6 +173,7 @@ impl RecordHeap {
                     self.worklist
                         .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
                 };
+                let cap = self.slots.len();
                 let mut steps = 0usize;
                 while steps < WORK_CHUNK {
                     if let Some((map_idx, entry_idx)) = collection.map_trace {
@@ -141,7 +181,7 @@ impl RecordHeap {
                             map_idx,
                             entry_idx,
                             WORK_CHUNK - steps,
-                            false,
+                            collection.minor,
                             &mut collection.mark_bits,
                             &mut collection.pending,
                             wl_ptr,
@@ -163,12 +203,14 @@ impl RecordHeap {
                     if slot.layout == INT_SLICE_LAYOUT {
                         if slot.extra.is_none() {
                             let target = self.decode_reference(slot.inline_fields[0]).slot as usize;
-                            self.mark(
-                                target,
-                                &mut collection.mark_bits,
-                                &mut collection.pending,
-                                wl_ptr,
-                            );
+                            if !collection.minor || !self.nursery.is_old(cap, target) {
+                                self.mark(
+                                    target,
+                                    &mut collection.mark_bits,
+                                    &mut collection.pending,
+                                    wl_ptr,
+                                );
+                            }
                         }
                         continue;
                     }
@@ -184,7 +226,7 @@ impl RecordHeap {
                     }
                     self.trace_record_refs(
                         slot_index,
-                        false,
+                        collection.minor,
                         &mut collection.mark_bits,
                         &mut collection.pending,
                         wl_ptr,
@@ -212,16 +254,23 @@ impl RecordHeap {
                         (1u64 << count) - 1
                     };
                     let occupied_approx = (!self.free_bits.as_slice(cap)[word_index]) & valid_mask;
-                    if occupied_approx == 0 {
+                    let candidates = if collection.minor {
+                        occupied_approx & !self.nursery.word(cap, word_index)
+                    } else {
+                        occupied_approx
+                    };
+                    if candidates == 0 {
                         word_index += 1;
                         skipped_empty += 1;
                         continue;
                     }
                     let marked = collection.mark_bits[word_index];
-                    let survived = occupied_approx & marked;
-                    collection.retained += survived.count_ones() as usize;
+                    let survived = candidates & marked;
+                    if !collection.minor {
+                        collection.retained += survived.count_ones() as usize;
+                    }
                     self.nursery.promote_word(cap, word_index, survived);
-                    let mut dead = occupied_approx & !marked;
+                    let mut dead = candidates & !marked;
                     while dead != 0 {
                         let bit = dead.trailing_zeros() as usize;
                         dead &= dead - 1;
@@ -259,10 +308,13 @@ impl RecordHeap {
                         }
                         slot.occupied = false;
                         slot.unique = 0;
-                        self.nursery.clear_old(cap, word_index, bit);
+                        if !collection.minor {
+                            self.nursery.clear_old(cap, word_index, bit);
+                        }
                         slot.generation =
                             advance_generation(slot.generation, self.wrap_generations);
                         self.allocated -= 1;
+                        collection.reclaimed += 1;
                         if slot.generation == 0 {
                             self.retired += 1;
                         } else {
@@ -276,6 +328,31 @@ impl RecordHeap {
                 collection.cursor = word_index;
                 self.account.refund_bytes(reclaimed_bytes);
                 if collection.cursor >= total_words {
+                    if self.buffers.is_empty() && self.buffers.has_spare() {
+                        self.buffers = BufferStorage::Empty;
+                    }
+                    if self.maps.is_empty() && self.maps.has_spare() {
+                        self.maps = MapStorage::Empty;
+                    }
+                    if collection.minor {
+                        self.minor_collections = self.minor_collections.saturating_add(1);
+                        if collection.reclaimed > 0 {
+                            self.collections = self.collections.saturating_add(1);
+                        }
+                        let retained = collection.before - collection.reclaimed;
+                        #[cfg(feature = "transfer-probe")]
+                        super::slot_probe::record_collection(
+                            true,
+                            collection.before,
+                            retained,
+                            collection.reclaimed,
+                        );
+                        return Some(CollectionStats {
+                            before: collection.before,
+                            retained,
+                            reclaimed: collection.reclaimed,
+                        });
+                    }
                     let max_spare = usize::from(self.overflow.pool_live_count() > 0);
                     self.overflow.compact(
                         &self.account,
@@ -283,12 +360,6 @@ impl RecordHeap {
                         self.schemas.as_slice(),
                         max_spare,
                     );
-                    if self.buffers.is_empty() && self.buffers.has_spare() {
-                        self.buffers = BufferStorage::Empty;
-                    }
-                    if self.maps.is_empty() && self.maps.has_spare() {
-                        self.maps = MapStorage::Empty;
-                    }
                     let reclaimed = collection.before - collection.retained;
                     if reclaimed > 0
                         && self.is_expanded()

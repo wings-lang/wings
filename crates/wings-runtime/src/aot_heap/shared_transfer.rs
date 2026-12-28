@@ -1,4 +1,4 @@
-use super::collect::collect_managed_minor_first;
+use super::collect::{GcEscalation, collect_for_retry};
 use super::hibernate::root_incoming;
 use super::transfer::import_bytes;
 use super::*;
@@ -29,8 +29,9 @@ pub(super) unsafe fn allocate_int_slice_tail(
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
     let mut source = source;
-    for attempt in 0..2 {
-        let allow_grow = attempt == 1 || !unsafe { &*pointer }.heap.has_young();
+    let mut gc = GcEscalation::None;
+    loop {
+        let allow_grow = gc != GcEscalation::None || !unsafe { &*pointer }.heap.has_young();
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -47,25 +48,24 @@ pub(super) unsafe fn allocate_int_slice_tail(
                 Ok(crate::heap::SlotAlloc::NeedGc) | Err(_) => break,
             }
         }
-        if attempt == 0 {
-            let source_encoded = source.encoded();
-            let frame = wings_abi::ShadowFrame {
-                previous: context.roots,
-                slots: &source_encoded,
-                count: 1,
-            };
-            let prev_roots = context.roots;
-            context.roots = &frame;
-            let gc_res = unsafe { collect_managed_minor_first(context) };
-            context.roots = prev_roots;
-            gc_res?;
-            source = unsafe { &*pointer }
-                .heap
-                .import_reference(source_encoded)
-                .map_err(|_| STATUS_INVALID_ROOT)?;
+        let source_encoded = source.encoded();
+        let frame = wings_abi::ShadowFrame {
+            previous: context.roots,
+            slots: &source_encoded,
+            count: 1,
+        };
+        let prev_roots = context.roots;
+        context.roots = &frame;
+        let gc_res = unsafe { collect_for_retry(context, &mut gc) };
+        context.roots = prev_roots;
+        if !gc_res? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
+        source = unsafe { &*pointer }
+            .heap
+            .import_reference(source_encoded)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn import_shared_int_slice(
@@ -75,22 +75,26 @@ pub(super) unsafe fn import_shared_int_slice(
     len: usize,
 ) -> Result<u64, u32> {
     let pointer = context.heap_data.cast::<AotHeap>();
-    let buffer = match unsafe { &*pointer }
-        .heap
-        .prepare_shared_bytes(std::sync::Arc::clone(&shared))
-    {
-        Ok(buffer) => buffer,
-        Err(_) => {
-            unsafe { collect_managed_minor_first(context) }?;
-            unsafe { &*pointer }
+    let buffer = {
+        let mut gc = GcEscalation::None;
+        loop {
+            match unsafe { &*pointer }
                 .heap
-                .prepare_shared_bytes(shared)
-                .map_err(|_| STATUS_HEAP_EXHAUSTED)?
+                .prepare_shared_bytes(std::sync::Arc::clone(&shared))
+            {
+                Ok(buffer) => break buffer,
+                Err(_) => {
+                    if !unsafe { collect_for_retry(context, &mut gc) }? {
+                        return Err(STATUS_HEAP_EXHAUSTED);
+                    }
+                }
+            }
         }
     };
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
-        let allow_grow = attempt == 1 || !unsafe { &*pointer }.heap.has_young();
+    let mut gc = GcEscalation::None;
+    loop {
+        let allow_grow = gc != GcEscalation::None || !unsafe { &*pointer }.heap.has_young();
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -107,11 +111,10 @@ pub(super) unsafe fn import_shared_int_slice(
                 Ok(crate::heap::SlotAlloc::NeedGc) | Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed_minor_first(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(crate) unsafe fn import_single_shared_int_list(
@@ -283,7 +286,8 @@ pub(super) unsafe fn import_validated_string(
         }
     };
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -297,11 +301,10 @@ pub(super) unsafe fn import_validated_string(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn import_shared_bytes(
@@ -321,22 +324,26 @@ pub(super) unsafe fn import_shared_bytes(
         0
     };
     let pointer = context.heap_data.cast::<AotHeap>();
-    let buffer = match unsafe { &*pointer }
-        .heap
-        .prepare_shared_bytes(std::sync::Arc::clone(&shared))
-    {
-        Ok(buffer) => buffer,
-        Err(_) => {
-            unsafe { collect_managed(context) }?;
-            unsafe { &*pointer }
+    let buffer = {
+        let mut gc = GcEscalation::None;
+        loop {
+            match unsafe { &*pointer }
                 .heap
-                .prepare_shared_bytes(shared)
-                .map_err(|_| STATUS_HEAP_EXHAUSTED)?
+                .prepare_shared_bytes(std::sync::Arc::clone(&shared))
+            {
+                Ok(buffer) => break buffer,
+                Err(_) => {
+                    if !unsafe { collect_for_retry(context, &mut gc) }? {
+                        return Err(STATUS_HEAP_EXHAUSTED);
+                    }
+                }
+            }
         }
     };
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
-        let allow_grow = attempt == 1 || !unsafe { &*pointer }.heap.has_young();
+    let mut gc = GcEscalation::None;
+    loop {
+        let allow_grow = gc != GcEscalation::None || !unsafe { &*pointer }.heap.has_young();
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -359,11 +366,10 @@ pub(super) unsafe fn import_shared_bytes(
                 Ok(crate::heap::SlotAlloc::NeedGc) | Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed_minor_first(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn handle_list_query(

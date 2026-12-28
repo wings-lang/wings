@@ -50,6 +50,7 @@ fn verify(directory: &Path, name: &str, argument: i64, expected: i64) {
                         heap_inline_allocs: 0,
                         heap_inline_reuses: 0,
                         heap_empty_list: 0,
+                        self_pid: 0,
                         effect_call: None,
                         control: &control,
                         remaining_steps: 100_000,

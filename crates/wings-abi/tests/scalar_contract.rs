@@ -253,14 +253,15 @@ fn control_context_layout_matches_the_native_codegen_contract() {
     assert_eq!(offset_of!(ScalarContext, heap_inline_allocs), 96);
     assert_eq!(offset_of!(ScalarContext, heap_inline_reuses), 100);
     assert_eq!(offset_of!(ScalarContext, heap_empty_list), 104);
-    assert_eq!(offset_of!(ScalarContext, effect_call), 112);
-    assert_eq!(offset_of!(ScalarContext, output), 120);
-    assert_eq!(offset_of!(ScalarContext, fault_stack), 136);
+    assert_eq!(offset_of!(ScalarContext, self_pid), 112);
+    assert_eq!(offset_of!(ScalarContext, effect_call), 120);
+    assert_eq!(offset_of!(ScalarContext, output), 128);
+    assert_eq!(offset_of!(ScalarContext, fault_stack), 144);
     assert_eq!(offset_of!(wings_abi::FaultStack, depth), 0);
     assert_eq!(offset_of!(wings_abi::FaultStack, frames), 4);
     assert_eq!(size_of::<wings_abi::FaultStack>(), 132);
     assert_eq!(align_of::<wings_abi::FaultStack>(), 4);
-    assert_eq!(size_of::<ScalarContext>(), 272);
+    assert_eq!(size_of::<ScalarContext>(), 280);
     assert_eq!(align_of::<ScalarContext>(), 8);
     assert_eq!(size_of::<AtomicU32>(), 4);
     assert_eq!(wings_abi::CONTROL_CANCELLED, 1);
@@ -319,7 +320,12 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 51);
+    assert_eq!(SCALAR_ABI_VERSION, 52);
+    assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_LEN_OFFSET, 8);
+    assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_START_OFFSET, 12);
+    assert_eq!(wings_abi::HEAP_SLOT_EXTRA_KIND_OFFSET, 16);
+    assert_eq!(wings_abi::HEAP_SLOT_EXTRA_NONE, 0);
+    assert_eq!(wings_abi::HEAP_SLOT_EXTRA_BUFFER, 2);
     assert_eq!(wings_abi::HEAP_STDLIB_BASE, 0x100);
     assert_eq!(wings_abi::HEAP_INT_SLICE_AT, 63);
     assert_eq!(wings_abi::HEAP_SLOT_UNIQUE_OFFSET, 31);

@@ -4,9 +4,11 @@
 //! [`super::json_codec::canonicalize`], so scans only track string literals
 //! and bracket nesting without full validation.
 
+#[cfg(test)]
 use super::format::format_f64;
 use super::json_codec::{JsonKind, MAX_JSON_BYTES, MAX_JSON_DEPTH, Parser, escape_into, kind};
 use super::json_index::JsonWork;
+#[cfg(test)]
 use super::strings::format_i64_decimal;
 
 /// A subslice range of a canonical document.
@@ -373,37 +375,106 @@ pub(super) fn keys(text: &[u8], work: &mut JsonWork<'_>) -> Vec<Vec<u8>> {
     out
 }
 
+pub(super) enum ObjectSetPlan {
+    Replace {
+        start: usize,
+        end: usize,
+        total_len: usize,
+    },
+    Append {
+        escaped_key_len: usize,
+        total_len: usize,
+    },
+}
+
+impl ObjectSetPlan {
+    pub(super) fn total_len(&self) -> usize {
+        match *self {
+            Self::Replace { total_len, .. } | Self::Append { total_len, .. } => total_len,
+        }
+    }
+}
+
+pub(super) fn plan_object_set(
+    text: &[u8],
+    key: &[u8],
+    value: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<ObjectSetPlan, ()> {
+    if kind(text) != JsonKind::Obj {
+        return Err(());
+    }
+    check_child(value, work)?;
+    let mut entries = entries(text);
+    while let Some((key_span, (start, end))) = entries.next_entry(work) {
+        if key_matches(slice(text, key_span), key, work) {
+            let total_len = start
+                .checked_add(value.len())
+                .and_then(|n| n.checked_add(text.len() - end))
+                .filter(|&n| n <= MAX_JSON_BYTES)
+                .ok_or(())?;
+            return Ok(ObjectSetPlan::Replace {
+                start,
+                end,
+                total_len,
+            });
+        }
+    }
+    let escaped_key_len = super::json_codec::escaped_len(key);
+    let sep = usize::from(text.len() > 2);
+    let total_len = text
+        .len()
+        .checked_add(sep)
+        .and_then(|n| n.checked_add(escaped_key_len))
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(value.len()))
+        .filter(|&n| n <= MAX_JSON_BYTES)
+        .ok_or(())?;
+    Ok(ObjectSetPlan::Append {
+        escaped_key_len,
+        total_len,
+    })
+}
+
+pub(super) fn write_object_set_into(
+    out: &mut Vec<u8>,
+    text: &[u8],
+    key: &[u8],
+    value: &[u8],
+    plan: &ObjectSetPlan,
+    work: &mut JsonWork<'_>,
+) -> Result<(), ()> {
+    match *plan {
+        ObjectSetPlan::Replace { start, end, .. } => {
+            append(out, &text[..start], work)?;
+            append(out, value, work)?;
+            append(out, &text[end..], work)
+        }
+        ObjectSetPlan::Append { .. } => {
+            append(out, &text[..text.len() - 1], work)?;
+            if text.len() > 2 {
+                out.push(b',');
+            }
+            escape_into(out, key, work)?;
+            out.push(b':');
+            append(out, value, work)?;
+            append(out, b"}", work)
+        }
+    }
+}
+
 /// Rebuilds a canonical object with `key` inserted or replaced by the canonical
 /// `value`. Returns `Err(())` for non-objects or output over the size ceiling.
+#[cfg(test)]
 pub(super) fn object_set(
     text: &[u8],
     key: &[u8],
     value: &[u8],
     work: &mut JsonWork<'_>,
 ) -> Result<Vec<u8>, ()> {
-    if kind(text) != JsonKind::Obj {
-        return Err(());
-    }
-    check_child(value, work)?;
-    let mut entries = entries(text);
-    let mut out =
-        Vec::with_capacity((text.len() + key.len() + value.len() + 8).min(MAX_JSON_BYTES));
-    while let Some((key_span, (start, end))) = entries.next_entry(work) {
-        if key_matches(slice(text, key_span), key, work) {
-            append(&mut out, &text[..start], work)?;
-            append(&mut out, value, work)?;
-            append(&mut out, &text[end..], work)?;
-            return Ok(out);
-        }
-    }
-    append(&mut out, &text[..text.len() - 1], work)?;
-    if text.len() > 2 {
-        out.push(b',');
-    }
-    escape_into(&mut out, key, work)?;
-    out.push(b':');
-    append(&mut out, value, work)?;
-    append(&mut out, b"}", work)?;
+    let plan = plan_object_set(text, key, value, work)?;
+    let mut out = Vec::with_capacity(plan.total_len());
+    write_object_set_into(&mut out, text, key, value, &plan, work)?;
     Ok(out)
 }
 
@@ -428,33 +499,59 @@ pub(super) fn append(out: &mut Vec<u8>, bytes: &[u8], work: &mut JsonWork<'_>) -
     Ok(())
 }
 
+pub(super) fn plan_array_push(
+    text: &[u8],
+    value: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<usize, ()> {
+    if kind(text) != JsonKind::Arr {
+        return Err(());
+    }
+    check_child(value, work)?;
+    let sep = usize::from(text.len() > 2);
+    text.len()
+        .checked_add(sep)
+        .and_then(|n| n.checked_add(value.len()))
+        .filter(|&n| n <= MAX_JSON_BYTES)
+        .ok_or(())
+}
+
+pub(super) fn write_array_push_into(
+    out: &mut Vec<u8>,
+    text: &[u8],
+    value: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<(), ()> {
+    append(out, &text[..text.len() - 1], work)?;
+    if text.len() > 2 {
+        out.push(b',');
+    }
+    append(out, value, work)?;
+    append(out, b"]", work)
+}
+
 /// Rebuilds a canonical array with `value` appended.
+#[cfg(test)]
 pub(super) fn array_push(
     text: &[u8],
     value: &[u8],
     work: &mut JsonWork<'_>,
 ) -> Result<Vec<u8>, ()> {
-    if kind(text) != JsonKind::Arr {
-        return Err(());
-    }
-    check_child(value, work)?;
-    let mut out = Vec::with_capacity((text.len() + value.len() + 2).min(MAX_JSON_BYTES));
-    append(&mut out, &text[..text.len() - 1], work)?;
-    if text.len() > 2 {
-        out.push(b',');
-    }
-    append(&mut out, value, work)?;
-    append(&mut out, b"]", work)?;
+    let total_len = plan_array_push(text, value, work)?;
+    let mut out = Vec::with_capacity(total_len);
+    write_array_push_into(&mut out, text, value, work)?;
     Ok(out)
 }
 
 /// Renders an integer lexeme canonically (used by the `json::int` constructor).
+#[cfg(test)]
 pub(crate) fn render_int(value: i64) -> Vec<u8> {
     let mut buf = [0u8; 24];
     format_i64_decimal(value, &mut buf).to_vec()
 }
 
 /// Renders a finite float canonically; non-finite inputs have no JSON form.
+#[cfg(test)]
 pub(crate) fn render_float(value: f64) -> Result<Vec<u8>, ()> {
     if !value.is_finite() {
         return Err(());

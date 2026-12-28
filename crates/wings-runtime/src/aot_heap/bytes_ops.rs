@@ -6,7 +6,7 @@ use wings_abi::{
 use crate::heap::{ByteBuffer, HeapRef};
 
 use super::AotHeap;
-use super::collect::collect_managed;
+use super::collect::{GcEscalation, collect_for_retry};
 use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
 
 pub(super) unsafe fn pack_call(
@@ -74,7 +74,8 @@ pub(super) unsafe fn commit_buffer(
     buffer: ByteBuffer,
 ) -> Result<u64, u32> {
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -87,11 +88,10 @@ pub(super) unsafe fn commit_buffer(
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) unsafe fn pack_bytes(

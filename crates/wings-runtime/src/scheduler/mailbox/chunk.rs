@@ -134,8 +134,26 @@ impl Shared {
         {
             return;
         }
-        let Some(old) = self.run_queues.remember_idle(worker, mailbox.inner.pid()) else {
+        let pid = mailbox.inner.pid();
+        let (recent, dirty) = self.run_queues.warm_mailbox_state(worker);
+        let idx = pid.slot as usize % recent.len();
+        let entry = &recent[idx];
+        let key = (u64::from(pid.generation) << 32) | u64::from(pid.slot);
+        if entry.load(Ordering::Relaxed) == key {
             return;
+        }
+        let previous = entry.swap(key, Ordering::Relaxed);
+        let chunk_bit = 1u16 << (idx >> 6);
+        if (dirty.load(Ordering::Relaxed) & chunk_bit) == 0 {
+            dirty.fetch_or(chunk_bit, Ordering::Release);
+        }
+        if previous == 0 {
+            return;
+        }
+        let old = SchedulerPid {
+            scheduler: pid.scheduler,
+            slot: previous as u32,
+            generation: (previous >> 32) as u32,
         };
         if let Some(slot) = self.fast_slots.get(old.slot as usize) {
             slot.with_mailbox(old.generation, self.fast_slot_contention(), |previous| {
@@ -148,23 +166,34 @@ impl Shared {
     }
 
     pub(in crate::scheduler) fn drain_warm_mailboxes(&self, worker: usize) {
-        for entry in self.run_queues.warm_mailboxes(worker) {
-            if entry.load(Ordering::Relaxed) == 0 {
-                continue;
-            }
-            let previous = entry.swap(0, Ordering::Relaxed);
-            if previous == 0 {
-                continue;
-            }
-            let slot_idx = previous as u32 as usize;
-            let generation = (previous >> 32) as u32;
-            if let Some(slot) = self.fast_slots.get(slot_idx) {
-                slot.with_mailbox(generation, self.fast_slot_contention(), |mailbox| {
-                    let inner = &mailbox.inner;
-                    if inner.exec_locked.try_lock() {
-                        mailbox.trim_unowned(&mut ActorExecGuard { inner }, false);
-                    }
-                });
+        let (entries, dirty_bits) = self.run_queues.warm_mailbox_state(worker);
+        if dirty_bits.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut dirty = dirty_bits.swap(0, Ordering::Acquire);
+        while dirty != 0 {
+            let chunk = dirty.trailing_zeros() as usize;
+            dirty &= dirty - 1;
+            let start = chunk * 64;
+            let end = (start + 64).min(entries.len());
+            for entry in &entries[start..end] {
+                if entry.load(Ordering::Relaxed) == 0 {
+                    continue;
+                }
+                let previous = entry.swap(0, Ordering::Relaxed);
+                if previous == 0 {
+                    continue;
+                }
+                let slot_idx = previous as u32 as usize;
+                let generation = (previous >> 32) as u32;
+                if let Some(slot) = self.fast_slots.get(slot_idx) {
+                    slot.with_mailbox(generation, self.fast_slot_contention(), |mailbox| {
+                        let inner = &mailbox.inner;
+                        if inner.exec_locked.try_lock() {
+                            mailbox.trim_unowned(&mut ActorExecGuard { inner }, false);
+                        }
+                    });
+                }
             }
         }
     }

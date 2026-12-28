@@ -79,10 +79,12 @@ impl Worker {
         let timer = &self.timer;
         let watch = (1u32 << index) | WAKE_GLOBAL_BIT;
         let yield_observed = !shared.observations.is_empty();
-        let timer_due = shared.run_queues.timer_due();
-        if timer_due {
-            shared.drain_due_timers(shared.clock.now());
-        }
+        let timer_due = if let Some(now) = shared.run_queues.timer_due_now() {
+            shared.drain_due_timers(now);
+            true
+        } else {
+            false
+        };
         let had_local = !local.is_empty();
         if !had_local {
             self.prefer_local = false;

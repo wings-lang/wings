@@ -38,6 +38,34 @@ pub struct StackPoolStats {
     pub charged_bytes: u64,
 }
 
+#[cfg(unix)]
+pub(super) fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
+    let start = mapping.limit().get().saturating_add(page_bytes);
+    let end = mapping.base().get();
+    if end <= start {
+        return;
+    }
+    if crate::native::memory::reclaim_pages(start as *mut u8, end - start) {
+        #[cfg(feature = "transfer-probe")]
+        probe::record_page_reclaim(end - start);
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) fn reclaim_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
+
+#[cfg(target_os = "macos")]
+pub(super) fn reuse_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
+    let start = mapping.limit().get().saturating_add(page_bytes);
+    let end = mapping.base().get();
+    if end > start {
+        let _ = crate::native::memory::reuse_pages(start as *mut u8, end - start);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn reuse_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
+
 struct PoolInner {
     mapping: Option<NonNull<u8>>,
     mapping_bytes: usize,
@@ -47,6 +75,7 @@ struct PoolInner {
     max_cached: usize,
     state: Mutex<PoolState>,
     demand: Option<Mutex<DemandState>>,
+    has_unreclaimed_cached: std::sync::atomic::AtomicBool,
     accounting: Option<PoolAccounting>,
 }
 
@@ -232,6 +261,7 @@ impl StackPool {
                 }),
                 accounting,
                 demand: None,
+                has_unreclaimed_cached: std::sync::atomic::AtomicBool::new(false),
             }),
             process: None,
         })

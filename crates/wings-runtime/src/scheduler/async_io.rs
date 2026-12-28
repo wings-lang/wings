@@ -122,7 +122,7 @@ impl Shared {
         max_steps: u64,
         completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
     ) -> Result<i64, crate::HostcallError> {
-        let (account, grant, cancellation, handler_id, event_handler) = {
+        let (module, account, grant, cancellation) = {
             let state = self.lock();
             if state.closed {
                 return Err(crate::HostcallError::Cancelled);
@@ -135,72 +135,69 @@ impl Shared {
             if actor.mailbox.is_stopping() {
                 return Err(crate::HostcallError::Cancelled);
             }
-            let handler_id = actor
-                .module()
-                .handler_by_index(callback_handler)
-                .map_err(|_| {
-                    crate::HostcallError::ExecutionFailed("invalid callback handler".into())
-                })?;
-            let valid_ctx = match (&handler_id.schema().context[..], completion_ctx.as_deref()) {
-                ([], None) => true,
-                (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload(
-                    ctx_types,
-                    ctx.arguments.as_slice(),
-                    &ctx.bytes,
-                )
-                .is_ok(),
-                _ => false,
-            };
-            if !handler_id.fast_meta().is_completion()
-                || handler_id.schema().completion_reply() != Some(wings_abi::ValueType::BytesRef)
-                || !valid_ctx
-            {
-                return Err(crate::HostcallError::ExecutionFailed(
-                    "async I/O callback must be a bytes completion handler with matching context"
-                        .into(),
-                ));
-            }
-            let event_handler = if capability == crate::TCP_LISTEN_CAPABILITY
-                && payload.first() == Some(&crate::host::tcp_listen::OP_SUBSCRIBE)
-            {
-                let raw_name = payload.get(9..).filter(|s| !s.is_empty()).ok_or_else(|| {
-                    crate::HostcallError::ExecutionFailed(
-                        "missing inbound TCP subscribe handler name".into(),
-                    )
-                })?;
-                let name = std::str::from_utf8(raw_name).map_err(|_| {
-                    crate::HostcallError::ExecutionFailed(
-                        "invalid UTF-8 in inbound TCP subscribe handler name".into(),
-                    )
-                })?;
-                let target = actor.module().handler(name).map_err(|_| {
-                    crate::HostcallError::ExecutionFailed(format!(
-                        "unknown inbound TCP subscribe handler '{name}'"
-                    ))
-                })?;
-                let schema = target.schema();
-                if schema.is_system()
-                    || schema.reply.is_some()
-                    || !matches!(
-                        schema.parameters.as_slice(),
-                        [(_, wings_abi::ValueType::BytesRef)]
-                    )
-                {
-                    return Err(crate::HostcallError::ExecutionFailed(
-                        "inbound TCP subscribe handler must be a one-way handler accepting a single bytes parameter".into(),
-                    ));
-                }
-                Some(target)
-            } else {
-                None
-            };
             (
+                actor.module().clone(),
                 actor.account().clone(),
                 state.capability_grant(pid.slot).cloned(),
                 actor.mailbox.inner.cancellation_token(),
-                handler_id,
-                event_handler,
             )
+        };
+
+        let handler_id = module.handler_by_index(callback_handler).map_err(|_| {
+            crate::HostcallError::ExecutionFailed("invalid callback handler".into())
+        })?;
+        let valid_ctx = match (&handler_id.schema().context[..], completion_ctx.as_deref()) {
+            ([], None) => true,
+            (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload(
+                ctx_types,
+                ctx.arguments.as_slice(),
+                &ctx.bytes,
+            )
+            .is_ok(),
+            _ => false,
+        };
+        if !handler_id.fast_meta().is_completion()
+            || handler_id.schema().completion_reply() != Some(wings_abi::ValueType::BytesRef)
+            || !valid_ctx
+        {
+            return Err(crate::HostcallError::ExecutionFailed(
+                "async I/O callback must be a bytes completion handler with matching context"
+                    .into(),
+            ));
+        }
+        let event_handler = if capability == crate::TCP_LISTEN_CAPABILITY
+            && payload.first() == Some(&crate::host::tcp_listen::OP_SUBSCRIBE)
+        {
+            let raw_name = payload.get(9..).filter(|s| !s.is_empty()).ok_or_else(|| {
+                crate::HostcallError::ExecutionFailed(
+                    "missing inbound TCP subscribe handler name".into(),
+                )
+            })?;
+            let name = std::str::from_utf8(raw_name).map_err(|_| {
+                crate::HostcallError::ExecutionFailed(
+                    "invalid UTF-8 in inbound TCP subscribe handler name".into(),
+                )
+            })?;
+            let target = module.handler(name).map_err(|_| {
+                crate::HostcallError::ExecutionFailed(format!(
+                    "unknown inbound TCP subscribe handler '{name}'"
+                ))
+            })?;
+            let schema = target.schema();
+            if schema.is_system()
+                || schema.reply.is_some()
+                || !matches!(
+                    schema.parameters.as_slice(),
+                    [(_, wings_abi::ValueType::BytesRef)]
+                )
+            {
+                return Err(crate::HostcallError::ExecutionFailed(
+                    "inbound TCP subscribe handler must be a one-way handler accepting a single bytes parameter".into(),
+                ));
+            }
+            Some(target)
+        } else {
+            None
         };
 
         let io_denied = |error: crate::HostcallError| error;

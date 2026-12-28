@@ -5,17 +5,20 @@
 //! that document. Nullable accessors materialize the `$Opt$` record schema the
 //! compiler packs ahead of the operation arguments.
 
-use super::json_codec::{JsonKind, canonicalize, escape_into};
+use super::json_codec::{JsonKind, canonicalize};
 use super::json_index::JsonWork;
 use super::json_query::{
-    array_from, array_item, array_push, as_bool, as_float, as_int, decode_string, entry_count,
-    keys, object_get, object_set, render_float, render_int,
+    array_from, array_item, as_bool, as_float, as_int, decode_string, entry_count, keys, object_get,
 };
 use super::ops::{heap_mut, heap_ref};
 use super::strings::allocate_short_string;
 use super::*;
 
 mod scalar;
+mod write;
+use write::{
+    snapshot, write_json_float, write_json_int, write_json_push, write_json_set, write_json_str,
+};
 
 const MAX_WALK_ITEMS: usize = 4096;
 
@@ -46,27 +49,6 @@ unsafe fn json_document<'a>(
         .string_view(reference)
         .map_err(|_| STATUS_INVALID_ROOT)?;
     Ok((reference, bytes))
-}
-
-/// Retain immutable bytes across checkpoints, including collection on resume.
-unsafe fn snapshot(context: &ScalarContext, encoded: i64) -> Result<Arc<[u8]>, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let heap = unsafe { heap_mut(pointer) };
-    let reference = heap
-        .heap
-        .import_reference(encoded as u64)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    if let Some(shared) = heap
-        .heap
-        .share_bytes(reference, true)
-        .map_err(|_| STATUS_INVALID_ROOT)?
-    {
-        return Ok(shared);
-    }
-    heap.heap
-        .string_bytes(reference)
-        .map(Arc::from)
-        .map_err(|_| STATUS_INVALID_ROOT)
 }
 
 unsafe fn write_json(context: &mut ScalarContext, bytes: &[u8]) -> Result<u64, u32> {
@@ -357,19 +339,9 @@ pub(super) unsafe fn json_call(
             let text: &[u8] = if arguments[0] != 0 { b"true" } else { b"false" };
             unsafe { write_json(context, text) }
         }
-        HEAP_JSON_INT => unsafe { write_json(context, &render_int(arguments[0])) },
-        HEAP_JSON_FLOAT => {
-            let bits = arguments[0] as u64;
-            let rendered = render_float(f64::from_bits(bits)).map_err(|_| STATUS_INVALID_ROOT)?;
-            unsafe { write_json(context, &rendered) }
-        }
-        HEAP_JSON_STR => {
-            let raw = unsafe { snapshot(context, arguments[0]) }?;
-            let mut document = Vec::with_capacity(raw.len() + 2);
-            unsafe { with_work(context, |work| escape_into(&mut document, &raw, work)) }?
-                .map_err(|_| STATUS_INVALID_STRING)?;
-            unsafe { write_json(context, &document) }
-        }
+        HEAP_JSON_INT => unsafe { write_json_int(context, arguments[0]) },
+        HEAP_JSON_FLOAT => unsafe { write_json_float(context, arguments[0] as u64) },
+        HEAP_JSON_STR => unsafe { write_json_str(context, arguments[0]) },
         HEAP_JSON_OBJECT => unsafe { write_json(context, b"{}") },
         HEAP_JSON_ARRAY => {
             let document = unsafe { collect_json_elements(context, arguments[0]) }?;
@@ -466,23 +438,10 @@ pub(super) unsafe fn json_call(
             let found = as_bool(document).map(|value| OptPayload::Scalar(i64::from(value)));
             unsafe { write_opt(context, arguments[0], found) }
         }
-        HEAP_JSON_SET => {
-            let document = unsafe { snapshot(context, arguments[0]) }?;
-            let key = unsafe { snapshot(context, arguments[1]) }?;
-            let value = unsafe { snapshot(context, arguments[2]) }?;
-            let rebuilt =
-                unsafe { with_work(context, |work| object_set(&document, &key, &value, work)) }?
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-            unsafe { write_json(context, &rebuilt) }
-        }
-        HEAP_JSON_PUSH => {
-            let document = unsafe { snapshot(context, arguments[0]) }?;
-            let value = unsafe { snapshot(context, arguments[1]) }?;
-            let rebuilt =
-                unsafe { with_work(context, |work| array_push(&document, &value, work)) }?
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-            unsafe { write_json(context, &rebuilt) }
-        }
+        HEAP_JSON_SET => unsafe {
+            write_json_set(context, arguments[0], arguments[1], arguments[2])
+        },
+        HEAP_JSON_PUSH => unsafe { write_json_push(context, arguments[0], arguments[1]) },
         HEAP_JSON_KEYS => {
             let document = unsafe { snapshot(context, arguments[0]) }?;
             let decoded = unsafe { with_work(context, |work| keys(&document, work)) }?;

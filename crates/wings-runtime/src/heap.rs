@@ -205,6 +205,7 @@ const _: () = {
         std::mem::offset_of!(Slot, inline_fields) == wings_abi::HEAP_SLOT_INLINE_OFFSET as usize
     );
     assert!(INLINE_RECORD_FIELDS == wings_abi::HEAP_SLOT_INLINE_FIELDS);
+    assert!(std::mem::offset_of!(Slot, extra) == wings_abi::HEAP_SLOT_EXTRA_KIND_OFFSET as usize);
     assert!(
         std::mem::offset_of!(Slot, generation) == wings_abi::HEAP_SLOT_GENERATION_OFFSET as usize
     );
@@ -373,11 +374,13 @@ const MARK_BITMAP_WORDS: usize = MAX_RECORDS.div_ceil(64);
 const INLINE_WORKLIST_CAP: usize = 64;
 
 pub(crate) struct Collection {
+    minor: bool,
     phase: CollectionPhase,
     cursor: usize,
     pending: usize,
     before: usize,
     retained: usize,
+    reclaimed: usize,
     mark_bits: [u64; MARK_BITMAP_WORDS],
     inline_worklist: [u16; INLINE_WORKLIST_CAP],
     emergency_worklist: Option<oom_reserve::EmergencyWorklistGuard>,

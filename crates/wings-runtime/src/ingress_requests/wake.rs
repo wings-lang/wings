@@ -10,8 +10,8 @@ const REACTOR_NOTIFIED: u8 = 2;
 #[cfg_attr(not(target_arch = "aarch64"), repr(align(64)))]
 pub(super) struct ReactorWake {
     pub(super) fd: AtomicI32,
+    pub(super) ready_lock: crate::scheduler::locks::WordLock,
     pub(super) state: AtomicU8,
-    pub(super) ready_lock: AtomicBool,
     pub(super) writes: AtomicU64,
     pub(super) writers: AtomicUsize,
     pub(super) ready_overflow: UnsafeCell<bool>,
@@ -28,8 +28,8 @@ impl ReactorWake {
     pub(super) fn new() -> Self {
         Self {
             fd: AtomicI32::new(-1),
+            ready_lock: crate::scheduler::locks::WordLock::new(),
             state: AtomicU8::new(REACTOR_WAITING),
-            ready_lock: AtomicBool::new(false),
             writes: AtomicU64::new(0),
             writers: AtomicUsize::new(0),
             ready_overflow: UnsafeCell::new(false),
@@ -39,32 +39,8 @@ impl ReactorWake {
     }
 
     #[inline]
-    fn lock_ready(&self) {
-        if self
-            .ready_lock
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            return;
-        }
-        let mut backoff = crate::scheduler::locks::Backoff::new();
-        loop {
-            while self.ready_lock.load(Ordering::Relaxed) {
-                backoff.snooze();
-            }
-            if self
-                .ready_lock
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return;
-            }
-        }
-    }
-
-    #[inline]
     fn push_ready(&self, slot: u16) {
-        self.lock_ready();
+        self.ready_lock.lock();
         unsafe {
             let len = *self.ready_len.get() as usize;
             if len < REACTOR_READY_QUEUE_CAP {
@@ -74,12 +50,12 @@ impl ReactorWake {
                 *self.ready_overflow.get() = true;
             }
         }
-        self.ready_lock.store(false, Ordering::Release);
+        self.ready_lock.unlock();
     }
 
     #[inline]
     fn drain_ready(&self, out: &mut [u16]) -> (usize, bool) {
-        self.lock_ready();
+        self.ready_lock.lock();
         let (count, overflow) = unsafe {
             let len = *self.ready_len.get() as usize;
             let mut overflow = *self.ready_overflow.get();
@@ -95,17 +71,17 @@ impl ReactorWake {
             *self.ready_overflow.get() = false;
             (take, overflow)
         };
-        self.ready_lock.store(false, Ordering::Release);
+        self.ready_lock.unlock();
         (count, overflow)
     }
 
     fn reset_ready(&self) {
-        self.lock_ready();
+        self.ready_lock.lock();
         unsafe {
             *self.ready_len.get() = 0;
             *self.ready_overflow.get() = false;
         }
-        self.ready_lock.store(false, Ordering::Release);
+        self.ready_lock.unlock();
     }
 }
 

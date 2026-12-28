@@ -11,6 +11,7 @@
 use std::alloc::Layout;
 
 pub(in crate::scheduler) const LOCAL_CAP: usize = 64;
+pub(in crate::scheduler) const BATCH_TRANSFER: usize = 16;
 
 pub(in crate::scheduler) struct Local<T> {
     pub(in crate::scheduler) entries: Vec<*mut T>,
@@ -38,13 +39,18 @@ macro_rules! payload_pool {
     ($name:ident, $ty:ty, $global_cap:expr) => {
         pub(super) mod $name {
             use super::*;
-            use crate::scheduler::envelope::payload::pool::{LOCAL_CAP, Local};
+            use crate::scheduler::envelope::payload::pool::{BATCH_TRANSFER, LOCAL_CAP, Local};
             use std::cell::RefCell;
             use std::sync::Mutex;
             #[cfg(feature = "transfer-probe")]
             use std::sync::atomic::{AtomicU64, Ordering};
 
             const _: () = assert!(std::mem::size_of::<$ty>() > 0);
+            const TRANSFER_BATCH: usize = if $global_cap < BATCH_TRANSFER {
+                if $global_cap == 0 { 1 } else { $global_cap }
+            } else {
+                BATCH_TRANSFER
+            };
 
             #[cfg(feature = "transfer-probe")]
             static LOCAL_RETAINED: AtomicU64 = AtomicU64::new(0);
@@ -144,14 +150,7 @@ macro_rules! payload_pool {
                     LOCAL_PUSHES.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
-                if push_global(ptr) {
-                    #[cfg(feature = "transfer-probe")]
-                    GLOBAL_PUSHES.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                #[cfg(feature = "transfer-probe")]
-                OVERFLOW_DEALLOCS.fetch_add(1, Ordering::Relaxed);
-                unsafe { std::alloc::dealloc(ptr.cast(), std::alloc::Layout::new::<$ty>()) };
+                flush_to_global(ptr);
             }
 
             fn pop_local() -> Option<*mut $ty> {
@@ -184,17 +183,93 @@ macro_rules! payload_pool {
             }
 
             fn pop_global() -> Option<*mut $ty> {
-                let mut global = GLOBAL.lock().unwrap_or_else(|err| err.into_inner());
-                global.pop().map(|raw| raw as *mut $ty)
+                let mut extra = [0usize; TRANSFER_BATCH];
+                let mut extra_len = 0usize;
+                let first = {
+                    let mut global = GLOBAL.lock().unwrap_or_else(|err| err.into_inner());
+                    let first = global.pop()?;
+                    let target = TRANSFER_BATCH.saturating_sub(1);
+                    while extra_len < target {
+                        let Some(raw) = global.pop() else {
+                            break;
+                        };
+                        extra[extra_len] = raw;
+                        extra_len += 1;
+                    }
+                    first as *mut $ty
+                };
+                if extra_len > 0 {
+                    let stored = LOCAL
+                        .try_with(|cell| {
+                            let mut local = cell.borrow_mut();
+                            let room = LOCAL_CAP.saturating_sub(local.entries.len());
+                            let take = extra_len.min(room);
+                            for &raw in &extra[..take] {
+                                local.entries.push(raw as *mut $ty);
+                            }
+                            #[cfg(feature = "transfer-probe")]
+                            if take > 0 {
+                                LOCAL_RETAINED.fetch_add(take as u64, Ordering::Relaxed);
+                            }
+                            take
+                        })
+                        .unwrap_or(0);
+                    for &raw in &extra[stored..extra_len] {
+                        unsafe {
+                            std::alloc::dealloc(
+                                (raw as *mut $ty).cast(),
+                                std::alloc::Layout::new::<$ty>(),
+                            );
+                        }
+                    }
+                }
+                Some(first)
             }
 
-            fn push_global(ptr: *mut $ty) -> bool {
-                let mut global = GLOBAL.lock().unwrap_or_else(|err| err.into_inner());
-                if global.len() >= $global_cap {
-                    return false;
+            fn flush_to_global(ptr: *mut $ty) {
+                let mut batch = [0usize; TRANSFER_BATCH];
+                batch[0] = ptr as usize;
+                let mut count = 1usize;
+                let drain_target = TRANSFER_BATCH.saturating_sub(1);
+                if drain_target > 0 {
+                    let _ = LOCAL.try_with(|cell| {
+                        let mut local = cell.borrow_mut();
+                        let take = drain_target.min(local.entries.len());
+                        let split = local.entries.len() - take;
+                        for entry in local.entries.drain(split..) {
+                            batch[count] = entry as usize;
+                            count += 1;
+                        }
+                        #[cfg(feature = "transfer-probe")]
+                        if take > 0 {
+                            LOCAL_RETAINED.fetch_sub(take as u64, Ordering::Relaxed);
+                        }
+                    });
                 }
-                global.push(ptr as usize);
-                true
+                let pushed = {
+                    let mut global = GLOBAL.lock().unwrap_or_else(|err| err.into_inner());
+                    let room = ($global_cap as usize).saturating_sub(global.len());
+                    let take = count.min(room);
+                    global.extend_from_slice(&batch[..take]);
+                    take
+                };
+                #[cfg(feature = "transfer-probe")]
+                if pushed > 0 {
+                    GLOBAL_PUSHES.fetch_add(pushed as u64, Ordering::Relaxed);
+                }
+                let overflow = count - pushed;
+                if overflow > 0 {
+                    #[cfg(feature = "transfer-probe")]
+                    OVERFLOW_DEALLOCS.fetch_add(overflow as u64, Ordering::Relaxed);
+                    for &raw in &batch[pushed..count] {
+                        unsafe {
+                            std::alloc::dealloc(
+                                (raw as *mut $ty).cast(),
+                                std::alloc::Layout::new::<$ty>(),
+                            );
+                        }
+                    }
+                }
             }
 
             #[cfg(feature = "transfer-probe")]
@@ -325,5 +400,57 @@ mod tests {
         release_tx.send(()).unwrap();
         worker.join().unwrap();
         assert_eq!(DROPS_CROSS.load(Ordering::Relaxed), LOCAL_CAP + 5);
+    }
+
+    static DROPS_BATCH: AtomicUsize = AtomicUsize::new(0);
+    #[allow(dead_code)]
+    struct TrackedBatch(u64);
+    impl Drop for TrackedBatch {
+        fn drop(&mut self) {
+            DROPS_BATCH.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    payload_pool!(batch_pool, TrackedBatch, 32);
+
+    #[test]
+    fn cross_thread_pipeline_transfers_batches_and_bounds_global_overflow() {
+        // Recycle exactly LOCAL_CAP + 32 so local holds 64 and global holds 32
+        // (two full 16-entry batch flushes, zero OS deallocations yet).
+        let total = LOCAL_CAP + 32;
+        let ptrs: Vec<usize> = (0..total)
+            .map(|i| batch_pool::alloc(TrackedBatch(i as u64)) as usize)
+            .collect();
+        let expected: std::collections::HashSet<usize> = ptrs.iter().copied().collect();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+        let recycler = std::thread::spawn(move || {
+            for ptr in ptrs {
+                unsafe { batch_pool::recycle_drop(ptr as *mut TrackedBatch) };
+            }
+            done_tx.send(()).unwrap();
+            exit_rx.recv().unwrap();
+        });
+        done_rx.recv().unwrap();
+        assert_eq!(DROPS_BATCH.load(Ordering::Relaxed), total);
+
+        // Allocator thread pulls all 32 global entries in two 16-entry batches,
+        // reusing blocks from the recycler thread without double-dropping.
+        let mut reused = Vec::new();
+        for i in 0..32 {
+            let p = batch_pool::alloc(TrackedBatch(i as u64));
+            assert!(expected.contains(&(p as usize)));
+            reused.push(p);
+        }
+        // Global pool is now drained and none of the 96 blocks have been freed
+        // to the system allocator, so the next allocation must be fresh.
+        let fresh = batch_pool::alloc(TrackedBatch(999));
+        assert!(!expected.contains(&(fresh as usize)));
+        for p in reused {
+            unsafe { batch_pool::recycle_drop(p) };
+        }
+        unsafe { batch_pool::recycle_drop(fresh) };
+        exit_tx.send(()).unwrap();
+        recycler.join().unwrap();
+        assert_eq!(DROPS_BATCH.load(Ordering::Relaxed), total + 33);
     }
 }

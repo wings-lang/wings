@@ -440,7 +440,8 @@ pub(super) unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> R
         offset = end;
     }
     let mut buffer = Some(buffer);
-    for attempt in 0..2 {
+    let mut gc = GcEscalation::None;
+    loop {
         let mut cursor = 0;
         loop {
             crate::execution::runtime_checkpoint(context, true)?;
@@ -453,11 +454,10 @@ pub(super) unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> R
                 Err(_) => break,
             }
         }
-        if attempt == 0 {
-            unsafe { collect_managed(context) }?;
+        if !unsafe { collect_for_retry(context, &mut gc) }? {
+            return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
-    Err(STATUS_HEAP_EXHAUSTED)
 }
 
 pub(super) use super::shared_transfer::{
