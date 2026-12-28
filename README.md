@@ -74,15 +74,16 @@ Prerequisites: Rust `1.100+`, LLVM `23.1` development files, and a C++17 compile
 Install the [toolchain](docs/getting-started/install.md) from crates.io. The `wings-compiler` package provides `wings`. Keep it next to the matching `wings-runtime` binary.
 
 ```sh
-cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+cargo install --locked --version 0.0.7 wings-compiler wings-runtime wings-lsp
 wings init demo
 wings check demo
+wings test demo
 echo '{"message":"inc","args":[3]}' | wings run demo
 ```
 
 Expect `{"reply":3}`. The app and library (`--lib`) templates work offline. See [Create a project](docs/getting-started/project.md) for local dependencies, testing, formatting and the optional HTTP starter from [wings-web](https://github.com/wings-lang/wings-web).
 
-The `0.0.6` template has no tests. For a release example and the matching standalone archive, follow [Installation](docs/getting-started/install.md). In a development checkout, `sh scripts/install_toolchain.sh <new-directory>` installs the tools and archive together. Use that toolchain to create a fresh `demo`, run `wings test demo` and inspect `wings api examples/standard`.
+For the matching standalone runtime archive, follow [Installation](docs/getting-started/install.md). In a development checkout, `sh scripts/install_toolchain.sh <new-directory>` installs the tools and archive together. Use that toolchain to create a fresh `demo`, run `wings test demo` and inspect `wings api examples/standard`.
 
 For the examples below, run the commands from the [source tree](docs/getting-started/install.md).
 

@@ -21,7 +21,7 @@ llvm-config --version
 ## 从 crates.io 安装
 
 ```sh
-cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+cargo install --locked --version 0.0.7 wings-compiler wings-runtime wings-lsp
 wings --version
 wings-runtime --help
 ```
@@ -30,13 +30,13 @@ wings-runtime --help
 
 ## 测试与打包发布版
 
-`0.0.6` 的应用模板没有自带测试，请用已安装的工具运行同一标签下的测试示例，并从该标签构建运行时静态库。两次运行都返回 `{"reply":7}`。
+使用已安装的 `0.0.7` 工具与同一标签构建的运行时静态库，两次运行都返回 `{"reply":7}`。
 
 ```sh
 wings init demo
+wings test demo
 printf '%s\n' '{"message":"inc","args":[7]}' | wings run demo
-git clone --branch v0.0.6 https://github.com/wings-lang/wings.git
-wings test wings/examples/stdlib-tests.wings
+git clone --branch v0.0.7 https://github.com/wings-lang/wings.git
 cargo build --manifest-path wings/Cargo.toml --locked -p wings-runtime --example wings_runtime
 WINGS_RUNTIME_LIB="$PWD/wings/target/debug/examples/libwings_runtime.a" wings build-exe demo -o demo-service
 printf '%s\n' '{"message":"inc","args":[7]}' | ./demo-service
@@ -67,8 +67,8 @@ wings test demo
 wings build-exe demo -o demo-service
 ```
 
-请新建工程目录并使用同一份源码的示例。发布标签 `v0.0.6` 和已发布的工具不包含新增测试选项和安装脚本。版本不匹配时，将整套工具重新安装到同一目录，并用 `command -v wings` 核对路径。找不到静态库时，核对诊断列出的路径，取消已失效的 `WINGS_RUNTIME_LIB` 设置。
+请新建工程目录并使用同一份源码的示例。版本不匹配时，将整套工具重新安装到同一目录，并用 `command -v wings` 核对路径。找不到静态库时，核对诊断列出的路径，取消已失效的 `WINGS_RUNTIME_LIB` 设置。
 
 ## 早期发布版
 
-发布版 `0.0.4` 使用不同的包名，尚无统一 CLI。原安装命令见[版本记录](../contributing/releases.md)。请勿将旧版工具与 `0.0.6` 混用。
+发布版 `0.0.4` 使用不同的包名，尚无统一 CLI。原安装命令见[版本记录](../contributing/releases.md)。请勿跨版本混用工具二进制。

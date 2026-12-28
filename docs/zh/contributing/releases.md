@@ -4,6 +4,14 @@ order: 4
 
 # 版本记录
 
+## `0.0.7`（2026-12-29）
+
+[Wings 0.0.7](https://github.com/wings-lang/wings/releases/tag/v0.0.7) 共发布 13 个包，新增 `wings-project` 供 `wings-compiler` 与 `wings-lsp` 共用离线清单和有界归档加载，使 `wings-sema` 脱离归档与 JSON 依赖；同时解耦运行时调度器驱动与 CLI 监听器、将独立程序与原生端口打包收拢至 `wings-compiler`，扩展 `wings-stdlib` 溢出检查/文本/集合接口与 `wings-live` SSR 支持，新增 `wings-runtime inspect`、管理面诊断、出站 TCP 白名单与分片 `io.store`，并合入 P0–P2 运行时与代码生成优化。受管 ABI 已升至 53（清单格式 13），请重新编译源码。
+
+```sh
+cargo install --locked --version 0.0.7 wings-compiler wings-runtime wings-lsp
+```
+
 ## `0.0.6`（2026-12-21）
 
 [Wings 0.0.6](https://github.com/wings-lang/wings/releases/tag/v0.0.6) 共发布 12 个包。`wings-compiler` 取代 `wings-compile`，提供统一的 `wings` 命令。`wings-runtime` 取代 `wings-vm`。新增的 `wings-stdlib` 提供内建函数签名和有界算法。受管 ABI 已升至 48，请重新编译源码。

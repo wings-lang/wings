@@ -21,7 +21,7 @@ llvm-config --version
 ## Install from crates.io
 
 ```sh
-cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+cargo install --locked --version 0.0.7 wings-compiler wings-runtime wings-lsp
 wings --version
 wings-runtime --help
 ```
@@ -30,13 +30,13 @@ wings-runtime --help
 
 ## Test and package the release
 
-The `0.0.6` app template has no tests. Use the installed tools with the tests and runtime archive from the matching tag. Both runs return `{"reply":7}`.
+Use the installed `0.0.7` tools with the runtime archive built from the matching tag. Both runs return `{"reply":7}`.
 
 ```sh
 wings init demo
+wings test demo
 printf '%s\n' '{"message":"inc","args":[7]}' | wings run demo
-git clone --branch v0.0.6 https://github.com/wings-lang/wings.git
-wings test wings/examples/stdlib-tests.wings
+git clone --branch v0.0.7 https://github.com/wings-lang/wings.git
 cargo build --manifest-path wings/Cargo.toml --locked -p wings-runtime --example wings_runtime
 WINGS_RUNTIME_LIB="$PWD/wings/target/debug/examples/libwings_runtime.a" wings build-exe demo -o demo-service
 printf '%s\n' '{"message":"inc","args":[7]}' | ./demo-service
@@ -67,8 +67,8 @@ wings test demo
 wings build-exe demo -o demo-service
 ```
 
-Use a fresh project directory and examples from the same checkout. The published `v0.0.6` tools and tag do not include the new test flags or installer. On a version mismatch, reinstall all tools in one directory and check `command -v wings`. If the archive is missing, check the paths in the diagnostic and unset any stale `WINGS_RUNTIME_LIB` override.
+Use a fresh project directory and examples from the same checkout. On a version mismatch, reinstall all tools in one directory and check `command -v wings`. If the archive is missing, check the paths in the diagnostic and unset any stale `WINGS_RUNTIME_LIB` override.
 
 ## Earlier releases
 
-Release `0.0.4` uses different package names and predates the unified CLI. See [release history](../contributing/releases.md) for the original install commands. Do not mix those binaries with `0.0.6`.
+Release `0.0.4` uses different package names and predates the unified CLI. See [release history](../contributing/releases.md) for the original install commands. Do not mix binaries across versions.
