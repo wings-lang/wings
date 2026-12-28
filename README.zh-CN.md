@@ -74,15 +74,16 @@
 从 crates.io [安装工具链](docs/zh/getting-started/install.md)。`wings-compiler` 包提供 `wings` 命令，请将它和同版本的 `wings-runtime` 放在同一目录。
 
 ```sh
-cargo install --locked --version 0.0.6 wings-compiler wings-runtime wings-lsp
+cargo install --locked --version 0.0.7 wings-compiler wings-runtime wings-lsp
 wings init demo
 wings check demo
+wings test demo
 echo '{"message":"inc","args":[3]}' | wings run demo
 ```
 
 预期回复为 `{"reply":3}`。应用和库（`--lib`）模板都能离线使用。如何接入本地依赖、运行测试、格式化代码或使用 [wings-web](https://github.com/wings-lang/wings-web) 的可选 HTTP 模板，见[创建工程](docs/zh/getting-started/project.md)。
 
-`0.0.6` 模板没有测试，发布版测试示例和配套静态库见[安装指南](docs/zh/getting-started/install.md)。当前开发分支可用 `sh scripts/install_toolchain.sh <新目录>` 安装配套工具和静态库。用这套工具新建 `demo` 后，运行 `wings test demo` 测试本包，运行 `wings api examples/standard` 查看公开接口。
+配套的单文件运行时静态库构建方法见[安装指南](docs/zh/getting-started/install.md)。当前开发分支可用 `sh scripts/install_toolchain.sh <新目录>` 安装配套工具和静态库。用这套工具新建 `demo` 后，运行 `wings test demo` 测试本包，运行 `wings api examples/standard` 查看公开接口。
 
 以下示例请在[源码仓库](docs/zh/getting-started/install.md)根目录执行。
 

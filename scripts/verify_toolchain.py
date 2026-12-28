@@ -58,16 +58,16 @@ def development(directory):
 
 def published(directory):
     release = directory / "wings"
-    subprocess.run(["git", "clone", "--quiet", "--branch", "v0.0.6", "--single-branch",
+    subprocess.run(["git", "clone", "--quiet", "--branch", "v0.0.7", "--single-branch",
                     "--local", ROOT, release], check=True, timeout=60)
     env = dict(os.environ, CARGO_TARGET_DIR=str(directory / "target"))
-    subprocess.run(["cargo", "install", "--locked", "--version", "0.0.6", "--root", directory,
+    subprocess.run(["cargo", "install", "--locked", "--version", "0.0.7", "--root", directory,
                     "wings-compiler", "wings-runtime", "wings-lsp"],
                    cwd=directory, env=env, check=True, timeout=600)
     subprocess.run(["cargo", "build", "--locked", "--target-dir", "target", "-p", "wings-runtime",
                     "--example", "wings_runtime"], cwd=release, check=True, timeout=300)
     exercise(directory, directory / "bin", release)
-    print("Published 0.0.6 tools, tag examples and standalone archive passed")
+    print("Published 0.0.7 tools, tag examples and standalone archive passed")
 
 
 if __name__ == "__main__":

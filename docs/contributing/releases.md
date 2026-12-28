@@ -4,6 +4,14 @@ order: 4
 
 # Release history
 
+## `0.0.7` (2026-12-29)
+
+[Wings 0.0.7](https://github.com/wings-lang/wings/releases/tag/v0.0.7) ships 13 crates, adding `wings-project` for offline manifest and archive loading shared by `wings-compiler` and `wings-lsp` while keeping `wings-sema` free of archive/JSON dependencies. It also decouples runtime scheduler drivers from CLI listeners, moves executable and native-port packaging to `wings-compiler`, expands `wings-stdlib` checked arithmetic/text/collections and `wings-live` SSR support, adds `wings-runtime inspect`, admin diagnostics, outbound TCP allowlists, sharded `io.store`, and lands P0–P2 runtime/codegen optimizations. Recompile your sources for managed ABI 53 (manifest format 13).
+
+```sh
+cargo install --locked --version 0.0.7 wings-compiler wings-runtime wings-lsp
+```
+
 ## `0.0.6` (2026-12-21)
 
 [Wings 0.0.6](https://github.com/wings-lang/wings/releases/tag/v0.0.6) ships 12 crates. `wings-compiler` replaces `wings-compile` and installs the unified `wings` command. `wings-runtime` replaces `wings-vm`. The new `wings-stdlib` crate provides built-in signatures and bounded algorithms. Recompile your sources for managed ABI 48.
