@@ -41,7 +41,7 @@ def generate_module_graph(root: Path, count: int) -> tuple[Path, Path, Path]:
     manifest = {
         "name": f"bench_{count}",
         "kind": "app",
-        "wings": "0.0.6",
+        "wings": "0.0.7",
         "entry": "src/main.wings",
         "start": "Main",
     }
