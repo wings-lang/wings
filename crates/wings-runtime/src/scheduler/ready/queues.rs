@@ -133,6 +133,10 @@ impl RunQueues {
         })
     }
 
+    pub(in crate::scheduler) fn warm_mailboxes(&self, worker: usize) -> &[AtomicU64] {
+        &self.queues[worker].warm_mailboxes
+    }
+
     #[inline]
     pub(in crate::scheduler) fn elapsed_ms(&self) -> u64 {
         self.clock.elapsed_ms()

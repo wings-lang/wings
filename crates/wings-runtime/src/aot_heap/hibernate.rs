@@ -187,7 +187,6 @@ impl AotHeap {
         if self.incoming_mask != 0 || !self.roots.is_empty() {
             return Ok(false);
         }
-        self.heap.clear_hibernate_needed();
         let mut reclaimed = false;
         let mut committed = self.committed_ref();
         let live_floor = usize::from(committed.is_some());
@@ -211,6 +210,7 @@ impl AotHeap {
         if self.release_idle_caches_full() {
             reclaimed = true;
         }
+        self.heap.clear_hibernate_needed();
         Ok(reclaimed)
     }
 
@@ -228,6 +228,16 @@ impl AotHeap {
     }
 
     #[inline]
+    pub(crate) fn needs_idle_hibernate(&self) -> bool {
+        self.heap.needs_hibernation()
+            || self.cold.is_some()
+            || self.heap.has_spare_buffers()
+            || self.heap.has_spare_overflow()
+            || self.heap.has_worklist()
+            || self.roots.is_expanded()
+    }
+
+    #[inline]
     pub(crate) fn hibernate_if_expanded(&mut self) -> bool {
         if self.incoming_mask != 0 || !self.roots.is_empty() {
             return false;
@@ -239,10 +249,10 @@ impl AotHeap {
         if self.heap.needs_hibernation() {
             // Avoid grow(8->16) / hibernate(16->8) thrashing on active actors
             // whose live state already fills >= 75% of the minimum slot floor
-            // (e.g. a 7-field `$State` in an 8-slot floor): growing by 1 step
-            // to 16 is the steady working size, not a transient burst.
+            // (e.g. a 7-field `$State` in an 8-slot floor): keep `hibernate_needed`
+            // armed so idle cooling / explicit `trim_idle` can still run a full
+            // GC + compact + shrink + park once the actor cools down.
             if self.heap.should_defer_small_hibernation() {
-                self.heap.clear_hibernate_needed();
                 self.release_idle_caches()
             } else {
                 self.hibernate().unwrap_or(false)
@@ -472,6 +482,129 @@ mod tests {
         assert!(heap.stats().capacity.is_power_of_two());
 
         drop(heap);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn small_expanded_heap_keeps_hibernate_armed_for_idle_reclaim_and_park() {
+        let limits = Resources {
+            bytes: 4 << 20,
+            processes: 4,
+            messages: 32,
+            requests: 8,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let shared = SharedAotLayouts::build(
+            &[wings_abi::RecordSchema {
+                name: "$State".into(),
+                fields: vec![
+                    ("title".into(), wings_abi::ValueType::StringRef),
+                    ("recent".into(), wings_abi::ValueType::ListRef),
+                ],
+            }],
+            &[],
+        )
+        .unwrap();
+        let alloc_str = |h: &mut RecordHeap, text: &[u8]| -> HeapRef {
+            let mut buf = h.prepare_bytes(text.len()).unwrap();
+            buf.as_mut_vec().extend_from_slice(text);
+            let mut pending = Some(buf);
+            let mut cursor = 0;
+            loop {
+                if let Some(r) = h
+                    .allocate_string_chunk(&mut pending, text.len(), &mut cursor)
+                    .unwrap()
+                {
+                    return r;
+                }
+            }
+        };
+        let mut heap = AotHeap::new_with_shared_layouts(&process, 256, &shared).unwrap();
+        let layout = heap.named_layout(0).unwrap();
+        let empty = heap
+            .heap
+            .allocate(heap.heap.layout_for_index(0), &[RecordValue::Unit])
+            .unwrap();
+        let label = alloc_str(&mut heap.heap, b"room-item-payload");
+        let mut list = empty;
+        for i in 0..7i64 {
+            list = heap
+                .heap
+                .allocate(
+                    heap.heap.layout_for_index(1),
+                    &[RecordValue::Int(i), RecordValue::Ref(list)],
+                )
+                .unwrap();
+        }
+        let burst = heap
+            .heap
+            .allocate(layout, &[RecordValue::Ref(label), RecordValue::Ref(list)])
+            .unwrap();
+        heap.commit_typed(wings_abi::ValueType::RecordRef(0), burst.encoded() as i64)
+            .unwrap();
+        assert_eq!(heap.stats().capacity, 16);
+
+        // Simulate an in-handler clear + explicit gc() before commit: old and new
+        // states are both live during the collection and get promoted to old gen.
+        let cleared_title = alloc_str(&mut heap.heap, b"");
+        let cleared = heap
+            .heap
+            .allocate(
+                layout,
+                &[RecordValue::Ref(cleared_title), RecordValue::Ref(empty)],
+            )
+            .unwrap();
+        heap.roots
+            .try_replace(&[Some(burst), Some(cleared)])
+            .unwrap();
+        heap.heap.collect(&heap.roots).unwrap();
+        heap.roots.replace(&[]);
+
+        // Commit the cleared state (living at high slots) while old burst objects
+        // are still uncollected in the 16-slot table.
+        heap.commit_typed(wings_abi::ValueType::RecordRef(0), cleared.encoded() as i64)
+            .unwrap();
+        assert_eq!(heap.stats().capacity, 16);
+        assert!(heap.heap.should_defer_small_hibernation());
+
+        // Hot-path hibernation defers 16->shrink to avoid thrashing, but keeps
+        // `needs_idle_hibernate()` armed for idle/trim reclamation.
+        let _ = heap.hibernate_if_expanded();
+        assert_eq!(heap.stats().capacity, 16);
+        assert!(heap.needs_idle_hibernate());
+        assert!(heap.park().is_none());
+
+        // Idle/explicit hibernation collects dead old state, compacts high slots,
+        // shrinks the table, and enables parking into a compact `DormantHeap`.
+        assert!(heap.hibernate().unwrap());
+        assert!(
+            !heap.needs_idle_hibernate(),
+            "needs_hib={}, cold={}, spare_buf={}, spare_ov={}, wl={}, roots_exp={}",
+            heap.heap.needs_hibernation(),
+            heap.cold.is_some(),
+            heap.heap.has_spare_buffers(),
+            heap.heap.has_spare_overflow(),
+            heap.heap.has_worklist(),
+            heap.roots.is_expanded()
+        );
+        assert!(heap.stats().capacity <= 8);
+        assert_eq!(heap.stats().allocated, 3);
+        let parked_committed = heap.committed_encoded().unwrap();
+        let mut dormant = heap.park().expect("cleared heap should park");
+        drop(heap);
+
+        // Verify resumed heap preserves committed reference and empty state.
+        let resumed = AotHeap::resume(&mut dormant, &process, &shared).unwrap();
+        assert_eq!(resumed.committed_encoded(), Some(parked_committed));
+        let root_ref = resumed.committed_ref().unwrap();
+        let RecordValue::Ref(title_ref) = resumed.heap.get(root_ref, 0).unwrap() else {
+            panic!("expected string ref");
+        };
+        assert_eq!(resumed.heap.string_bytes(title_ref).unwrap(), b"");
+
+        drop(resumed);
         assert_eq!(runtime.used(), Resources::default());
     }
 }

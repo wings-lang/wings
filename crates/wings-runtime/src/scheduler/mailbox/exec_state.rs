@@ -118,10 +118,35 @@ impl ActorExecState {
         result
     }
 
-    pub(in crate::scheduler) fn park_heap(&mut self) {
+    pub(in crate::scheduler) fn park_heap(&mut self) -> bool {
         if let Some(parked) = self.live_heap_mut().and_then(AotHeap::park) {
             self.set_dormant_heap(parked);
+            true
+        } else {
+            false
         }
+    }
+
+    pub(in crate::scheduler) fn hibernate_and_park_heap(
+        &mut self,
+        is_reference_state: bool,
+        explicit: bool,
+    ) -> bool {
+        let mut reclaimed = false;
+        if let Some(heap) = self.live_heap_mut()
+            && (explicit || heap.needs_idle_hibernate())
+        {
+            if heap.hibernate().unwrap_or(false) {
+                reclaimed = true;
+            }
+            if is_reference_state && let Some(encoded) = heap.committed_encoded() {
+                self.state = encoded;
+            }
+        }
+        if self.park_heap() {
+            reclaimed = true;
+        }
+        reclaimed
     }
 
     pub(super) fn try_cache_init_template(&mut self, layouts: &crate::aot_heap::SharedAotLayouts) {

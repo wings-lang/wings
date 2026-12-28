@@ -287,6 +287,7 @@ impl Worker {
     }
 
     pub(super) fn reclaim_idle_memory(&self) {
+        self.shared.drain_warm_mailboxes(self.index);
         self.pool.reclaim_idle_pages();
     }
 }
