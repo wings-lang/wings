@@ -1,21 +1,17 @@
-use super::{BudgetVars, call_heap};
+use super::call_heap;
+use super::heap::HeapEmitCtx;
 use crate::*;
 
 /// Emits JSON heap operations: zero-argument constructors and the
 /// schema-packing nullable accessors whose `$Opt$` record schema rides ahead
 /// of the value arguments in the shared output buffer.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_json_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
-    output: Value,
+    ctx: &HeapEmitCtx<'_>,
     operation: &Operation,
-    registers: &[Value],
-    exit: Block,
 ) -> Value {
+    let env = &ctx.env;
+    let output = ctx.output;
     match *operation {
         Operation::JsonNull | Operation::JsonObject => {
             let opcode = if matches!(operation, Operation::JsonNull) {
@@ -24,17 +20,7 @@ pub(super) fn emit_json_op(
                 wings_abi::HEAP_JSON_OBJECT
             };
             let argument = builder.ins().iconst(types::I64, 0);
-            call_heap(
-                builder,
-                pointer_type,
-                context,
-                budget,
-                heap_signature,
-                opcode,
-                argument,
-                output,
-                exit,
-            )
+            call_heap(builder, env, opcode, argument, output)
         }
         Operation::JsonParse { schema, text }
         | Operation::JsonGet {
@@ -77,27 +63,17 @@ pub(super) fn emit_json_op(
             builder.ins().store(MemFlags::new(), schema_val, output, 0);
             builder
                 .ins()
-                .store(MemFlags::new(), registers[text], output, 8);
+                .store(MemFlags::new(), ctx.registers[text], output, 8);
             let third = key
-                .map(|register| registers[register])
+                .map(|register| ctx.registers[register])
                 .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
             builder.ins().store(MemFlags::new(), third, output, 16);
-            let argument = if pointer_type == types::I64 {
+            let argument = if env.pointer_type == types::I64 {
                 output
             } else {
                 builder.ins().uextend(types::I64, output)
             };
-            call_heap(
-                builder,
-                pointer_type,
-                context,
-                budget,
-                heap_signature,
-                opcode,
-                argument,
-                output,
-                exit,
-            )
+            call_heap(builder, env, opcode, argument, output)
         }
         _ => unreachable!("expected json operation"),
     }

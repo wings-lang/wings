@@ -1,19 +1,14 @@
-use super::heap::emit_inline_slot_checked;
-use super::{BudgetVars, ShadowRoots, call_heap, publish_roots};
+use super::heap::{HeapEmitCtx, emit_inline_slot_checked};
+use super::{FrameEnv, call_heap, publish_roots};
 use crate::*;
 
-#[allow(clippy::too_many_arguments)]
 fn call_string_slow(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
+    env: &FrameEnv,
     output: Value,
     op_code: u32,
     a0: Value,
     a1: Option<Value>,
-    exit: Block,
 ) -> Value {
     let zero = builder.ins().iconst(types::I64, 0);
     builder.ins().store(MemFlags::new(), a0, output, 0);
@@ -21,100 +16,66 @@ fn call_string_slow(
         .ins()
         .store(MemFlags::new(), a1.unwrap_or(zero), output, 8);
     builder.ins().store(MemFlags::new(), zero, output, 16);
-    let argument = if pointer_type == types::I64 {
+    let argument = if env.pointer_type == types::I64 {
         output
     } else {
         builder.ins().uextend(types::I64, output)
     };
-    call_heap(
-        builder,
-        pointer_type,
-        context,
-        budget,
-        heap_signature,
-        op_code,
-        argument,
-        output,
-        exit,
-    )
+    call_heap(builder, env, op_code, argument, output)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_string_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
-    output: Value,
+    ctx: &HeapEmitCtx<'_>,
     operation: &Operation,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
-    exit: Block,
 ) -> Value {
+    let env = &ctx.env;
     match *operation {
-        Operation::StringLen(value) => {
-            emit_inline_string_len(builder, pointer_type, context, registers[value], |b| {
-                call_string_slow(
-                    b,
-                    pointer_type,
-                    context,
-                    budget,
-                    heap_signature,
-                    output,
-                    wings_abi::HEAP_STRING_LEN,
-                    registers[value],
-                    None,
-                    exit,
-                )
-            })
-        }
-        Operation::StringAt(value, index) => emit_inline_string_at(
+        Operation::StringLen(value) => emit_inline_string_len(
             builder,
-            pointer_type,
-            context,
-            registers[value],
-            registers[index],
-            roots,
-            live,
-            registers,
+            env.pointer_type,
+            env.context_ptr,
+            ctx.registers[value],
             |b| {
                 call_string_slow(
                     b,
-                    pointer_type,
-                    context,
-                    budget,
-                    heap_signature,
-                    output,
+                    env,
+                    ctx.output,
+                    wings_abi::HEAP_STRING_LEN,
+                    ctx.registers[value],
+                    None,
+                )
+            },
+        ),
+        Operation::StringAt(value, index) => emit_inline_string_at(
+            builder,
+            ctx,
+            ctx.registers[value],
+            ctx.registers[index],
+            |b| {
+                call_string_slow(
+                    b,
+                    env,
+                    ctx.output,
                     wings_abi::HEAP_STRING_AT,
-                    registers[value],
-                    Some(registers[index]),
-                    exit,
+                    ctx.registers[value],
+                    Some(ctx.registers[index]),
                 )
             },
         ),
         Operation::EqualStrings(left, right) => emit_inline_equal_strings(
             builder,
-            pointer_type,
-            context,
-            registers[left],
-            registers[right],
-            roots,
-            live,
-            registers,
+            ctx,
+            ctx.registers[left],
+            ctx.registers[right],
             |b| {
                 call_string_slow(
                     b,
-                    pointer_type,
-                    context,
-                    budget,
-                    heap_signature,
-                    output,
+                    env,
+                    ctx.output,
                     wings_abi::HEAP_EQUAL_STRINGS,
-                    registers[left],
-                    Some(registers[right]),
-                    exit,
+                    ctx.registers[left],
+                    Some(ctx.registers[right]),
                 )
             },
         ),
@@ -204,18 +165,18 @@ fn emit_inline_string_meta(
 /// Emits a zero-call O(1) inline fast path for `StringAt` on ASCII strings
 /// (`byte_len == char_len` and `index <u char_len`), falling back to `slow_fallback`
 /// (with lazy root publication) for multi-byte UTF-8 or out-of-bounds indices.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_string_at(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
+    ctx: &HeapEmitCtx<'_>,
     reference: Value,
     index: Value,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = ctx.env.pointer_type;
+    let context = ctx.env.context_ptr;
+    let roots = ctx.env.roots;
+    let live = ctx.live;
+    let registers = ctx.registers;
     let slow_block = builder.create_block();
     builder.set_cold_block(slow_block);
     let done_block = builder.create_block();
@@ -283,18 +244,18 @@ pub(super) fn emit_inline_string_at(
 /// (`1..=16` bytes via strictly-in-bounds overlapping unaligned loads), and
 /// first-8-byte mismatches on longer strings without a runtime call or eager
 /// root publication.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_equal_strings(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
+    ctx: &HeapEmitCtx<'_>,
     left: Value,
     right: Value,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = ctx.env.pointer_type;
+    let context = ctx.env.context_ptr;
+    let roots = ctx.env.roots;
+    let live = ctx.live;
+    let registers = ctx.registers;
     let slow_block = builder.create_block();
     builder.set_cold_block(slow_block);
     let done_block = builder.create_block();

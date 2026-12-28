@@ -264,13 +264,17 @@ fn compile_actor_into_module(
             module,
             &proc_symbol(index),
             &procedure.body,
-            index,
-            procedure.arity,
-            actor.handlers.len() as u32 + 1 + index as u32,
-            max_frame_bytes,
-            procedures[index],
-            &procedures,
-            literal_pool,
+            ProcedureSpec {
+                index,
+                arity: procedure.arity,
+                declared_id: procedures[index],
+                max_frame_bytes,
+            },
+            &mut body::BodyContext {
+                procedures: &procedures,
+                literal_pool,
+                fault_frame: actor.handlers.len() as u32 + 1 + index as u32,
+            },
         )?;
         procedure_frames.push(entry_frame);
     }
@@ -288,13 +292,17 @@ fn compile_actor_into_module(
         module,
         &init_symbol,
         &actor.initializer,
-        actor.handlers.len() as u32,
-        max_frame_bytes,
-        inline_frame_bytes,
-        Linkage::Export,
-        None,
-        &procedures,
-        literal_pool,
+        HandlerSpec {
+            max_frame_bytes,
+            inline_frame_bytes,
+            linkage: Linkage::Export,
+            declared_id: None,
+        },
+        &mut body::BodyContext {
+            procedures: &procedures,
+            literal_pool,
+            fault_frame: actor.handlers.len() as u32,
+        },
     )?;
     let mut direct_meta_bytes = Vec::with_capacity(actor.handlers.len() * 16);
     for (index, handler) in actor.handlers.iter().enumerate() {
@@ -306,13 +314,17 @@ fn compile_actor_into_module(
             module,
             &h_sym,
             handler,
-            index as u32,
-            max_frame_bytes,
-            inline_frame_bytes,
-            Linkage::Export,
-            None,
-            &procedures,
-            literal_pool,
+            HandlerSpec {
+                max_frame_bytes,
+                inline_frame_bytes,
+                linkage: Linkage::Export,
+                declared_id: None,
+            },
+            &mut body::BodyContext {
+                procedures: &procedures,
+                literal_pool,
+                fault_frame: index as u32,
+            },
         )?;
         let d_sym = match actor_index {
             Some(a) => bundle_direct_handler_symbol(a, index),
@@ -362,19 +374,33 @@ fn compile_actor_into_module(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ProcedureSpec {
+    index: usize,
+    arity: usize,
+    declared_id: FuncId,
+    max_frame_bytes: u32,
+}
+
+struct HandlerSpec {
+    max_frame_bytes: u32,
+    inline_frame_bytes: u32,
+    linkage: Linkage,
+    declared_id: Option<FuncId>,
+}
+
 fn compile_procedure(
     module: &mut ObjectModule,
     name: &str,
     function: &PreparedBody,
-    proc_index: usize,
-    arity: usize,
-    fault_frame: u32,
-    max_frame_bytes: u32,
-    declared_id: FuncId,
-    procedures: &[FuncId],
-    literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
+    spec: ProcedureSpec,
+    body_ctx: &mut body::BodyContext<'_>,
 ) -> Result<(FuncId, u32), String> {
+    let ProcedureSpec {
+        index: proc_index,
+        arity,
+        declared_id,
+        max_frame_bytes,
+    } = spec;
     let (body, frame_bytes) = compile_body(
         module,
         name,
@@ -384,11 +410,7 @@ fn compile_procedure(
             arity,
         },
         max_frame_bytes,
-        &mut body::BodyContext {
-            procedures,
-            literal_pool,
-            fault_frame,
-        },
+        body_ctx,
     )?;
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
@@ -405,41 +427,16 @@ fn compile_procedure(
     let mut parameters = builder.block_params(entry).to_vec();
     let context_ptr = builder.context_parameter(pointer_type);
     parameters.truncate(arity);
-    let limit = builder.ins().load(
-        pointer_type,
-        MemFlags::new(),
-        context_ptr,
-        std::mem::offset_of!(ScalarContext, stack_limit) as i32,
-    );
     let fail_stack = builder.create_block();
     builder.set_cold_block(fail_stack);
-    let check_below = builder.create_block();
-    let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
-    builder
-        .ins()
-        .brif(missing, fail_stack, &[], check_below, &[]);
-
-    builder.switch_to_block(check_below);
-    let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
-    let below_limit = builder
-        .ins()
-        .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
-    let check_margin = builder.create_block();
-    builder
-        .ins()
-        .brif(below_limit, fail_stack, &[], check_margin, &[]);
-
-    builder.switch_to_block(check_margin);
-    let available = builder.ins().isub(stack_pointer, limit);
-    let insufficient = builder.ins().icmp_imm(
-        IntCC::UnsignedLessThan,
-        available,
-        i64::from(frame_bytes + ENTRY_STACK_MARGIN),
+    body::frame::emit_entry_stack_check(
+        &mut builder,
+        pointer_type,
+        context_ptr,
+        frame_bytes + ENTRY_STACK_MARGIN,
+        fail_stack,
     );
-    let run_body = builder.create_block();
-    builder
-        .ins()
-        .brif(insufficient, fail_stack, &[], run_body, &[]);
+    builder.ins().return_call(body, &parameters);
 
     builder.switch_to_block(fail_stack);
     let exhausted = builder
@@ -447,9 +444,6 @@ fn compile_procedure(
         .iconst(types::I32, i64::from(STATUS_STACK_EXHAUSTED));
     let zero = builder.ins().iconst(types::I64, 0);
     builder.ins().return_(&[exhausted, zero]);
-
-    builder.switch_to_block(run_body);
-    builder.ins().return_call(body, &parameters);
     builder.seal_all_blocks();
     builder.finalize();
     module
@@ -465,25 +459,20 @@ fn compile_procedure(
     Ok((declared_id, frame_bytes + ENTRY_STACK_MARGIN))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compile_function(
     module: &mut ObjectModule,
     name: &str,
     prepared: &PreparedBody,
-    fault_frame: u32,
-    max_frame_bytes: u32,
-    inline_frame_bytes: u32,
-    linkage: Linkage,
-    declared_id: Option<FuncId>,
-    procedures: &[FuncId],
-    literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
+    spec: HandlerSpec,
+    body_ctx: &mut body::BodyContext<'_>,
 ) -> Result<(FuncId, u32), String> {
+    let HandlerSpec {
+        max_frame_bytes,
+        inline_frame_bytes,
+        linkage,
+        declared_id,
+    } = spec;
     let is_leaf_handler = prepared.leaf;
-    let mut body_ctx = body::BodyContext {
-        procedures,
-        literal_pool,
-        fault_frame,
-    };
     if is_leaf_handler
         && max_frame_bytes >= inline_frame_bytes
         && prepared.function.instructions.len() <= 256
@@ -496,7 +485,7 @@ fn compile_function(
                 declared_id,
             },
             inline_frame_bytes,
-            &mut body_ctx,
+            body_ctx,
         )?
     {
         return Ok((identifier, frame_bytes + ENTRY_STACK_MARGIN));
@@ -511,7 +500,7 @@ fn compile_function(
             BodyKind::Handler
         },
         max_frame_bytes,
-        &mut body_ctx,
+        body_ctx,
     )?;
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
@@ -538,26 +527,15 @@ fn compile_function(
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     let parameters = builder.block_params(entry).to_vec();
-    let limit = builder.ins().load(
+    let fail_stack = builder.create_block();
+    builder.set_cold_block(fail_stack);
+    body::frame::emit_entry_stack_check(
+        &mut builder,
         pointer_type,
-        MemFlags::new(),
         parameters[5],
-        std::mem::offset_of!(ScalarContext, stack_limit) as i32,
+        frame_bytes + ENTRY_STACK_MARGIN,
+        fail_stack,
     );
-    let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
-    fail_if(&mut builder, missing, STATUS_STACK_EXHAUSTED);
-    let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
-    let below_limit = builder
-        .ins()
-        .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
-    fail_if(&mut builder, below_limit, STATUS_STACK_EXHAUSTED);
-    let available = builder.ins().isub(stack_pointer, limit);
-    let insufficient = builder.ins().icmp_imm(
-        IntCC::UnsignedLessThan,
-        available,
-        i64::from(frame_bytes + ENTRY_STACK_MARGIN),
-    );
-    fail_if(&mut builder, insufficient, STATUS_STACK_EXHAUSTED);
     builder.ins().return_call(
         body,
         &[
@@ -568,6 +546,12 @@ fn compile_function(
             parameters[4],
         ],
     );
+
+    builder.switch_to_block(fail_stack);
+    let exhausted = builder
+        .ins()
+        .iconst(types::I32, i64::from(STATUS_STACK_EXHAUSTED));
+    builder.ins().return_(&[exhausted]);
     builder.seal_all_blocks();
     builder.finalize();
     module

@@ -4,18 +4,35 @@ mod heap_alloc;
 pub(crate) mod heap_reuse;
 mod json;
 mod list;
+mod scalar;
 mod string;
 
 use super::*;
 use crate::llvm::Variable;
 
 pub(crate) use float::{is_pure_scalar, is_pure_scalar_stdlib};
+pub(super) use scalar::{ScalarParams, emit_pure_scalar};
+
+/// Per-frame immutable LLVM values and runtime callback signatures shared
+/// across all emission helpers in a compiled actor handler or procedure body.
+#[derive(Clone, Copy)]
+pub(crate) struct FrameEnv {
+    pub(crate) pointer_type: types::Type,
+    pub(crate) context_ptr: Value,
+    pub(crate) control_ptr: Value,
+    pub(crate) budget: BudgetVars,
+    pub(crate) slow_signature: SigRef,
+    pub(crate) heap_signature: SigRef,
+    pub(crate) effect_signature: SigRef,
+    pub(crate) roots: Option<ShadowRoots>,
+    pub(crate) exit: Block,
+}
 
 /// Register-resident effective step budget (`min(remaining_steps, slice_remaining)`).
 /// Flushes `synced - current` back to `ScalarContext` only at callbacks, calls,
 /// slow-path checks, and function exits.
 #[derive(Clone, Copy)]
-pub(super) struct BudgetVars {
+pub(crate) struct BudgetVars {
     pub(super) current: Variable,
     pub(super) synced: Variable,
     remaining: Variable,
@@ -25,7 +42,7 @@ pub(super) struct BudgetVars {
 /// Shrink-wrapped `ShadowFrame` descriptor whose linkage into `ScalarContext::roots`
 /// is deferred until the first non-empty `publish_roots` site on a path.
 #[derive(Clone, Copy)]
-pub(super) struct ShadowRoots {
+pub(crate) struct ShadowRoots {
     pub(super) context_ptr: Value,
     pub(super) frame: Value,
     pub(super) slots: Value,
@@ -157,154 +174,30 @@ pub(super) fn needs_inline_roots(operation: &Operation) -> bool {
         )
 }
 
-pub(super) enum ScalarParams<'a> {
-    Handler {
-        state: Value,
-        inline_args: [Value; 3],
-        args_ptr: Value,
-    },
-    Procedure(&'a [Value]),
-}
-
-pub(super) fn emit_pure_scalar(
-    builder: &mut FunctionBuilder<'_>,
-    operation: &Operation,
-    parameters: ScalarParams<'_>,
-    registers: &[Value],
-    register_types: &[wings_abi::ValueType],
-    exit: Block,
-) -> Value {
-    match *operation {
-        Operation::Constant(value) => builder.ins().iconst(types::I64, value),
-        Operation::NullPid | Operation::NullRequestId => builder.ins().iconst(types::I64, 0),
-        Operation::IntToRequestId(value) => registers[value],
-        Operation::State => match parameters {
-            ScalarParams::Handler { state, .. } => state,
-            ScalarParams::Procedure(_) => unreachable!("procedures cannot read actor state"),
-        },
-        Operation::Argument(index) => match parameters {
-            ScalarParams::Handler {
-                inline_args,
-                args_ptr,
-                ..
-            } => {
-                if index < inline_args.len() {
-                    inline_args[index]
-                } else {
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlags::new(), args_ptr, (index * 8) as i32)
-                }
-            }
-            ScalarParams::Procedure(args) => args[index],
-        },
-        Operation::Negate(value) => {
-            if register_types[value] == wings_abi::ValueType::Float {
-                float::negate(builder, registers[value])
-            } else {
-                let zero = builder.ins().iconst(types::I64, 0);
-                let (result, overflow) = builder.ins().ssub_overflow(zero, registers[value]);
-                fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
-                result
-            }
-        }
-        Operation::IntToFloat(value) => float::from_int(builder, registers[value]),
-        Operation::FloatToInt(value) => float::to_int(builder, registers[value], exit),
-        Operation::Stdlib {
-            function,
-            ref arguments,
-        } => float::stdlib_scalar(builder, function, arguments, registers, exit),
-
-        Operation::Compare(comparison, left, right) => {
-            if register_types[left] == wings_abi::ValueType::Float {
-                float::compare(builder, comparison, registers[left], registers[right])
-            } else {
-                let condition = match comparison {
-                    Comparison::Equal => IntCC::Equal,
-                    Comparison::NotEqual => IntCC::NotEqual,
-                    Comparison::Less => IntCC::SignedLessThan,
-                    Comparison::LessEqual => IntCC::SignedLessThanOrEqual,
-                    Comparison::Greater => IntCC::SignedGreaterThan,
-                    Comparison::GreaterEqual => IntCC::SignedGreaterThanOrEqual,
-                };
-                let result = builder
-                    .ins()
-                    .icmp(condition, registers[left], registers[right]);
-                builder.ins().uextend(types::I64, result)
-            }
-        }
-        Operation::Binary(operator, left, right) => {
-            if register_types[left] == wings_abi::ValueType::Float {
-                return float::binary(builder, operator, registers[left], registers[right]);
-            }
-            let left = registers[left];
-            let right = registers[right];
-            match operator {
-                Operator::Divide | Operator::Remainder => {
-                    let zero = builder.ins().icmp_imm(IntCC::Equal, right, 0);
-                    fail_if_to(builder, zero, STATUS_DIVISION_BY_ZERO, exit);
-                    let minimum = builder.ins().icmp_imm(IntCC::Equal, left, i64::MIN);
-                    let negative_one = builder.ins().icmp_imm(IntCC::Equal, right, -1);
-                    let overflow = builder.ins().band(minimum, negative_one);
-                    fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
-                    if matches!(operator, Operator::Divide) {
-                        builder.ins().sdiv(left, right)
-                    } else {
-                        builder.ins().srem(left, right)
-                    }
-                }
-                Operator::BitAnd => builder.ins().band(left, right),
-                Operator::BitOr => builder.ins().bor(left, right),
-                Operator::BitXor => builder.ins().bxor(left, right),
-                Operator::Shl | Operator::Shr => {
-                    let invalid =
-                        builder
-                            .ins()
-                            .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, right, 64);
-                    fail_if_to(builder, invalid, STATUS_OVERFLOW, exit);
-                    if matches!(operator, Operator::Shl) {
-                        builder.ins().ishl(left, right)
-                    } else {
-                        builder.ins().sshr(left, right)
-                    }
-                }
-                _ => {
-                    let (result, overflow) = match operator {
-                        Operator::Add => builder.ins().sadd_overflow(left, right),
-                        Operator::Subtract => builder.ins().ssub_overflow(left, right),
-                        Operator::Multiply => builder.ins().smul_overflow(left, right),
-                        _ => unreachable!(),
-                    };
-                    fail_if_to(builder, overflow, STATUS_OVERFLOW, exit);
-                    result
-                }
-            }
-        }
-        _ => unreachable!("expected pure scalar operation"),
-    }
-}
-
 /// Emits one safepoint covering `steps` straight-line operations. The caller
 /// folds their cost into this single charge after observing a clean control
 /// word. A slow-path poll flushes earlier charges and grants only the part of
 /// the current batch affordable by both budgets; an already-pending yield
 /// grants none of the current batch, matching the runtime's check-before-
 /// consume order. The deferred window is bounded by `DEFER_POLL_MAX`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn poll_control(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    control_ptr: Value,
-    budget: BudgetVars,
-    slow_signature: SigRef,
-    exit: Block,
-    roots: Option<ShadowRoots>,
+    env: &FrameEnv,
     live: &[usize],
     previously_published: Option<&[usize]>,
     registers: &[Value],
     steps: i64,
 ) {
+    let FrameEnv {
+        pointer_type,
+        context_ptr: context,
+        control_ptr,
+        budget,
+        slow_signature,
+        roots,
+        exit,
+        ..
+    } = *env;
     debug_assert!(steps > 0);
     let poll = builder.create_block();
     builder.append_block_param(poll, types::I64);
@@ -507,18 +400,21 @@ pub(super) fn publish_roots_incremental(
     builder.switch_to_block(after_link);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn call_heap(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    budget: BudgetVars,
-    signature: SigRef,
+    env: &FrameEnv,
     operation: u32,
     argument: Value,
     output: Value,
-    exit: Block,
 ) -> Value {
+    let FrameEnv {
+        pointer_type,
+        context_ptr: context,
+        budget,
+        heap_signature: signature,
+        exit,
+        ..
+    } = *env;
     let callback = builder.ins().load(
         pointer_type,
         MemFlags::new(),

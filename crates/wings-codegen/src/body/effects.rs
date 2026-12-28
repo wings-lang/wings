@@ -1,29 +1,22 @@
 use super::*;
-use crate::emit::{BudgetVars, fail_if_to, flush_budget, reload_budget};
+use crate::emit::{fail_if_to, flush_budget, reload_budget};
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_effect_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    control_ptr: Value,
-    budget: BudgetVars,
-    effect_signature: SigRef,
-    effect_arguments: Option<Value>,
-    function: &Function,
+    emitter: &BodyEmitter<'_>,
     operation_ir: &Operation,
     result_ty: wings_abi::ValueType,
-    registers: &[Value],
-    exit: Block,
 ) -> Result<Value, String> {
     if matches!(operation_ir, Operation::SelfPid) {
         let fast_pid = builder.ins().load(
             types::I64,
             MemFlags::new(),
-            context_ptr,
+            emitter.env.context_ptr,
             std::mem::offset_of!(ScalarContext, self_pid) as i32,
         );
-        let control_word = builder.ins().load_atomic(types::I32, control_ptr, 0);
+        let control_word = builder
+            .ins()
+            .load_atomic(types::I32, emitter.env.control_ptr, 0);
         let cancelled = builder
             .ins()
             .band_imm(control_word, i64::from(wings_abi::CONTROL_CANCELLED));
@@ -38,52 +31,28 @@ pub(super) fn emit_effect_op(
             .ins()
             .brif(fast_ok, done_block, &[fast_pid], slow_block, &[]);
         builder.switch_to_block(slow_block);
-        let slow_val = emit_effect_call(
-            builder,
-            pointer_type,
-            context_ptr,
-            budget,
-            effect_signature,
-            effect_arguments,
-            function,
-            operation_ir,
-            result_ty,
-            registers,
-            exit,
-        )?;
+        let slow_val = emit_effect_call(builder, emitter, operation_ir, result_ty)?;
         builder.ins().jump(done_block, &[slow_val]);
         builder.switch_to_block(done_block);
         return Ok(builder.block_params(done_block)[0]);
     }
-    emit_effect_call(
-        builder,
-        pointer_type,
-        context_ptr,
-        budget,
-        effect_signature,
-        effect_arguments,
-        function,
-        operation_ir,
-        result_ty,
-        registers,
-        exit,
-    )
+    emit_effect_call(builder, emitter, operation_ir, result_ty)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_effect_call(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    budget: BudgetVars,
-    effect_signature: SigRef,
-    effect_arguments: Option<Value>,
-    function: &Function,
+    emitter: &BodyEmitter<'_>,
     operation_ir: &Operation,
     result_ty: wings_abi::ValueType,
-    registers: &[Value],
-    exit: Block,
 ) -> Result<Value, String> {
+    let pointer_type = emitter.env.pointer_type;
+    let context_ptr = emitter.env.context_ptr;
+    let budget = emitter.env.budget;
+    let effect_signature = emitter.env.effect_signature;
+    let exit = emitter.env.exit;
+    let effect_arguments = emitter.effect_arguments;
+    let function = &emitter.prepared.function;
+    let registers = &emitter.registers;
     let (mut operation, handler, arguments, context_args): (_, _, &[usize], &[usize]) =
         match operation_ir {
             Operation::SendSelf { handler, arguments } => {

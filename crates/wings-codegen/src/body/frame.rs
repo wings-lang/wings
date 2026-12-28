@@ -1,5 +1,5 @@
 use super::*;
-use crate::emit::{BudgetVars, ShadowRoots, flush_budget};
+use crate::emit::{ShadowRoots, flush_budget};
 use crate::llvm::{Context, FramePolicy};
 
 pub(super) fn scalar_params(kind: BodyKind, parameters: &[Value]) -> ScalarParams<'_> {
@@ -88,6 +88,52 @@ pub(super) fn emit_fault_pop(builder: &mut FunctionBuilder<'_>, context_ptr: Val
     builder
         .ins()
         .store(MemFlags::new(), previous, context_ptr, depth_offset);
+}
+
+/// Emits the entry-wrapper stack probe checking that `stack_pointer - limit >= required`.
+/// Branches to `fail_stack` on null limit, underflow, or insufficient margin; leaves the
+/// builder positioned in the continuation block on success.
+pub(crate) fn emit_entry_stack_check(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context_ptr: Value,
+    required_bytes: u32,
+    fail_stack: Block,
+) {
+    let limit = builder.ins().load(
+        pointer_type,
+        MemFlags::new(),
+        context_ptr,
+        std::mem::offset_of!(ScalarContext, stack_limit) as i32,
+    );
+    let check_below = builder.create_block();
+    let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
+    builder
+        .ins()
+        .brif(missing, fail_stack, &[], check_below, &[]);
+
+    builder.switch_to_block(check_below);
+    let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
+    let below_limit = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
+    let check_margin = builder.create_block();
+    builder
+        .ins()
+        .brif(below_limit, fail_stack, &[], check_margin, &[]);
+
+    builder.switch_to_block(check_margin);
+    let available = builder.ins().isub(stack_pointer, limit);
+    let insufficient = builder.ins().icmp_imm(
+        IntCC::UnsignedLessThan,
+        available,
+        i64::from(required_bytes),
+    );
+    let run_body = builder.create_block();
+    builder
+        .ins()
+        .brif(insufficient, fail_stack, &[], run_body, &[]);
+    builder.switch_to_block(run_body);
 }
 
 pub(super) fn emit_inline_stack_probe(
@@ -362,21 +408,17 @@ pub(super) fn setup_call_scratches(
     (heap_output, effect_arguments)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_epilogue(
-    mut builder: FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    kind: BodyKind,
-    function: &Function,
-    registers: &[Value],
-    exit: Block,
-    roots: Option<ShadowRoots>,
-    context_ptr: Value,
-    budget: BudgetVars,
-    block_terminated: bool,
-    deferred_fault_frame: Option<u32>,
-) {
-    match kind {
+pub(super) fn emit_epilogue(mut builder: FunctionBuilder<'_>, emitter: &BodyEmitter<'_>) {
+    let pointer_type = emitter.env.pointer_type;
+    let context_ptr = emitter.env.context_ptr;
+    let budget = emitter.env.budget;
+    let roots = emitter.env.roots;
+    let exit = emitter.env.exit;
+    let function = &emitter.prepared.function;
+    let registers = &emitter.registers;
+    let block_terminated = emitter.block_terminated;
+    let deferred_fault_frame = emitter.deferred_fault_frame;
+    match emitter.kind {
         BodyKind::Handler | BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => {
             if !block_terminated {
                 let output_offset = std::mem::offset_of!(ScalarContext, output) as i32;

@@ -1,3 +1,4 @@
+use super::FrameEnv;
 use crate::*;
 use wings_abi::{
     HEAP_LAYOUT_CONS_LIST, HEAP_LAYOUT_EMPTY_LIST, HEAP_LAYOUT_INT_SLICE, HEAP_SLOT_EXTRA_BUFFER,
@@ -48,17 +49,17 @@ pub(super) fn emit_inline_is_empty_ints(
     builder.block_params(done_block)[0]
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_cursor(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
+    env: &FrameEnv,
     part: ScalarListCursor,
     list: Value,
     index: Value,
-    exit: Block,
     slice_item: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = env.pointer_type;
+    let context = env.context_ptr;
+    let exit = env.exit;
     let invalid = builder.create_block();
     builder.set_cold_block(invalid);
     let (slot, layout) = super::heap::emit_inline_slot_checked(

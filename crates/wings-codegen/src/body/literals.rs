@@ -1,5 +1,5 @@
 use super::*;
-use crate::emit::{BudgetVars, call_heap};
+use crate::emit::call_heap;
 use crate::llvm::{DataId, GlobalValue};
 use std::collections::HashMap;
 
@@ -49,86 +49,53 @@ pub(super) fn declare_literals(
     Ok(literals)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_literal_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
-    heap_output: Option<Value>,
-    literal: Option<GlobalValue>,
+    emitter: &BodyEmitter<'_>,
+    index: usize,
     op_code: u32,
     length: usize,
-    exit: Block,
 ) -> Result<Value, String> {
-    let output = heap_output.ok_or("missing literal heap scratch")?;
+    let output = emitter.heap_output.ok_or("missing literal heap scratch")?;
+    let literal = emitter.literals[index].ok_or("missing literal data")?;
     let address = builder
         .ins()
-        .global_value(pointer_type, literal.ok_or("missing literal data")?);
+        .global_value(emitter.env.pointer_type, literal);
     builder.ins().store(MemFlags::new(), address, output, 0);
     let length = builder.ins().iconst(types::I64, length as i64);
     builder.ins().store(MemFlags::new(), length, output, 8);
     let unused = builder.ins().iconst(types::I64, 0);
     builder.ins().store(MemFlags::new(), unused, output, 16);
-    Ok(call_heap(
-        builder,
-        pointer_type,
-        context_ptr,
-        budget,
-        heap_signature,
-        op_code,
-        output,
-        output,
-        exit,
-    ))
+    Ok(call_heap(builder, &emitter.env, op_code, output, output))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_to_string_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
-    heap_output: Option<Value>,
+    emitter: &BodyEmitter<'_>,
     op_code: u32,
     operand: Value,
-    exit: Block,
 ) -> Result<Value, String> {
-    Ok(call_heap(
-        builder,
-        pointer_type,
-        context_ptr,
-        budget,
-        heap_signature,
-        op_code,
-        operand,
-        heap_output.ok_or("missing heap operation scratch")?,
-        exit,
-    ))
+    let output = emitter
+        .heap_output
+        .ok_or("missing heap operation scratch")?;
+    Ok(call_heap(builder, &emitter.env, op_code, operand, output))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_format_string_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
-    heap_output: Option<Value>,
-    literal: Option<GlobalValue>,
-    function: &Function,
+    emitter: &BodyEmitter<'_>,
+    index: usize,
     blob_len: usize,
     pieces: &[wings_ir::FormatPiece],
     arguments: &[usize],
-    index: usize,
-    analysis: &crate::sra::RecordAnalysis,
-    live_after: &[usize],
-    registers: &[Value],
-    exit: Block,
 ) -> Result<Value, String> {
-    let output = heap_output.ok_or("missing format string scratch")?;
+    let pointer_type = emitter.env.pointer_type;
+    let output = emitter.heap_output.ok_or("missing format string scratch")?;
+    let literal = emitter.literals[index];
+    let function = &emitter.prepared.function;
+    let analysis = &emitter.prepared.analysis;
+    let live_after = &emitter.prepared.plan.at[index + 1];
+    let registers = &emitter.registers;
     let blob_addr = if blob_len == 0 {
         builder.ins().iconst(pointer_type, 0)
     } else {
@@ -203,15 +170,5 @@ pub(super) fn emit_format_string_op(
     } else {
         builder.ins().uextend(types::I64, output)
     };
-    Ok(call_heap(
-        builder,
-        pointer_type,
-        context_ptr,
-        budget,
-        heap_signature,
-        op_code,
-        arg_i64,
-        output,
-        exit,
-    ))
+    Ok(call_heap(builder, &emitter.env, op_code, arg_i64, output))
 }

@@ -1,5 +1,23 @@
 use super::emit_inline_slot_checked;
+use crate::emit::FrameEnv;
 use crate::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct SlotReadSpec {
+    pub(super) reg: usize,
+    pub(super) reference: Value,
+    pub(super) expected_layout: u16,
+    pub(super) field_index: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BytesReadSpec {
+    pub(super) reg: usize,
+    pub(super) reference: Value,
+    pub(super) index: Option<Value>,
+    pub(super) width: usize,
+    pub(super) guarded: bool,
+}
 
 /// Block-local / lexically-dominated cache of validated `RecordHeap::Slot`
 /// pointers (`(ir_reg, expected_layout) -> slot_ptr_or_null`).
@@ -102,18 +120,21 @@ impl CheckedSlotCache {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_slot_read(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    reg: usize,
-    reference: Value,
-    expected_layout: u16,
-    field_index: usize,
+    env: &FrameEnv,
+    spec: SlotReadSpec,
     checked_slots: &mut CheckedSlotCache,
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = env.pointer_type;
+    let context = env.context_ptr;
+    let SlotReadSpec {
+        reg,
+        reference,
+        expected_layout,
+        field_index,
+    } = spec;
     debug_assert!(field_index < wings_abi::HEAP_SLOT_INLINE_FIELDS);
     let slow_block = builder.create_block();
     builder.set_cold_block(slow_block);
@@ -179,19 +200,22 @@ pub(super) fn emit_inline_slot_read(
 /// Emits zero-call inline fast paths for `BytesLen`, `ByteAt`, and `ReadI64Be`
 /// using `(data_ptr, data_len)` cached in `Slot::inline_fields[0..2]` for
 /// `HEAP_LAYOUT_BYTES` slots, reusing any dominated checked slot pointer.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_inline_bytes_read(
+pub(super) fn emit_inline_bytes_read(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    reg: usize,
-    reference: Value,
-    index: Option<Value>,
-    width: usize,
-    guarded: bool,
+    env: &FrameEnv,
+    spec: BytesReadSpec,
     checked_slots: &mut CheckedSlotCache,
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = env.pointer_type;
+    let context = env.context_ptr;
+    let BytesReadSpec {
+        reg,
+        reference,
+        index,
+        width,
+        guarded,
+    } = spec;
     let slow_block = builder.create_block();
     builder.set_cold_block(slow_block);
     let done_block = builder.create_block();

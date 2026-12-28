@@ -1,5 +1,5 @@
 use super::*;
-use crate::emit::{BudgetVars, ShadowRoots, flush_budget, reload_budget};
+use crate::emit::{FrameEnv, flush_budget, reload_budget};
 use crate::llvm::FuncRef;
 
 /// Returns `true` when `Operation::Call` at `index` inside a managed procedure
@@ -73,19 +73,16 @@ fn find_matching_endif(function: &Function, else_index: usize) -> Option<usize> 
 /// Emits a true zero-frame tail call (`return_call`) for a tail-position
 /// managed procedure invocation, unlinking any local `ShadowFrame` and flushing
 /// the step budget before transferring control.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_tail_call(
+fn emit_tail_call(
     builder: &mut FunctionBuilder<'_>,
-    context_ptr: Value,
-    budget: BudgetVars,
-    roots: Option<ShadowRoots>,
+    env: &FrameEnv,
     callee: FuncRef,
     arguments: &[usize],
     registers: &[Value],
 ) {
-    flush_budget(builder, context_ptr, budget);
-    super::frame::unlink_shadow_roots(builder, roots);
-    super::frame::emit_fault_pop(builder, context_ptr);
+    flush_budget(builder, env.context_ptr, env.budget);
+    super::frame::unlink_shadow_roots(builder, env.roots);
+    super::frame::emit_fault_pop(builder, env.context_ptr);
     let args: Vec<Value> = arguments
         .iter()
         .map(|&register| registers[register])
@@ -97,16 +94,14 @@ pub(super) fn emit_tail_call(
 /// two-register `(status: I32, result: I64)` return convention, avoiding stack
 /// argument marshaling and output slot spills. `ScalarContext*` is passed as
 /// the final explicit argument to every managed procedure.
-pub(super) fn emit_managed_call(
+fn emit_managed_call(
     builder: &mut FunctionBuilder<'_>,
-    context_ptr: Value,
-    budget: BudgetVars,
+    env: &FrameEnv,
     callee: FuncRef,
     arguments: &[usize],
     registers: &[Value],
-    exit: Block,
 ) -> Value {
-    flush_budget(builder, context_ptr, budget);
+    flush_budget(builder, env.context_ptr, env.budget);
     let args: Vec<Value> = arguments
         .iter()
         .map(|&register| registers[register])
@@ -117,14 +112,14 @@ pub(super) fn emit_managed_call(
     let value = results[1];
     // Both success and terminal failure must preserve budget updates made by
     // the callee before the common exit epilogue flushes this frame's cache.
-    reload_budget(builder, context_ptr, budget);
+    reload_budget(builder, env.context_ptr, env.budget);
     let success = builder.ins().icmp_imm(IntCC::Equal, status, 0);
     let continuation = builder.create_block();
     let failure = builder.create_block();
     builder.set_cold_block(failure);
     builder.ins().brif(success, continuation, &[], failure, &[]);
     builder.switch_to_block(failure);
-    builder.ins().jump(exit, &[status]);
+    builder.ins().jump(env.exit, &[status]);
     builder.switch_to_block(continuation);
     value
 }
@@ -132,17 +127,13 @@ pub(super) fn emit_managed_call(
 /// Sets up procedure-entry prefix bindings (`Constant`, `NullPid`, `Argument`)
 /// and, when `function` contains a tail self-call, creates an intra-frame loop
 /// header block so self-recursion compiles to a register-resident jump.
-#[allow(clippy::too_many_arguments)]
+/// Returns the starting instruction index after any emitted prefix.
 pub(super) fn setup_procedure_entry(
     builder: &mut FunctionBuilder<'_>,
-    function: &Function,
-    kind: BodyKind,
-    parameters: &mut Vec<Value>,
-    registers: &mut Vec<Value>,
-    published_roots: &mut Option<&[usize]>,
-    deferred_steps: &mut usize,
-    index: &mut usize,
-) -> Option<(usize, Block)> {
+    emitter: &mut BodyEmitter<'_>,
+) -> usize {
+    let function = &emitter.prepared.function;
+    let kind = emitter.kind;
     let prefix_end = function
         .instructions
         .iter()
@@ -160,7 +151,7 @@ pub(super) fn setup_procedure_entry(
         function.instructions.iter().skip(prefix_end).all(|inst| {
             !(matches!(inst.operation, Operation::Argument(_)) && inst.ty.is_reference())
         });
-    let self_loop = match kind {
+    emitter.self_loop_header = match kind {
         BodyKind::Procedure {
             index: self_idx,
             arity,
@@ -174,10 +165,10 @@ pub(super) fn setup_procedure_entry(
             for _ in 0..arity {
                 builder.append_block_param(header, types::I64);
             }
-            builder.ins().jump(header, parameters);
+            builder.ins().jump(header, &emitter.parameters);
             builder.switch_to_block(header);
-            *parameters = builder.block_params(header).to_vec();
-            *published_roots = None;
+            emitter.parameters = builder.block_params(header).to_vec();
+            emitter.published_roots = None;
             Some((self_idx, header))
         }
         _ => None,
@@ -189,35 +180,28 @@ pub(super) fn setup_procedure_entry(
                 Operation::NullPid | Operation::NullRequestId => {
                     builder.ins().iconst(types::I64, 0)
                 }
-                Operation::Argument(arg_idx) => parameters[arg_idx],
+                Operation::Argument(arg_idx) => emitter.parameters[arg_idx],
                 _ => unreachable!(),
             };
-            registers.push(val);
+            emitter.registers.push(val);
         }
-        *deferred_steps = prefix_end;
-        *index = prefix_end;
+        emitter.deferred_steps = prefix_end;
+        prefix_end
+    } else {
+        0
     }
-    self_loop
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_call_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    budget: BudgetVars,
-    roots: Option<ShadowRoots>,
-    function: &Function,
-    callees: &[FuncRef],
+    emitter: &mut BodyEmitter<'_>,
     callee_idx: usize,
-    borrowed: u64,
     arguments: &[usize],
-    registers: &[Value],
-    exit: Block,
     tail_call: bool,
-    self_loop_header: Option<(usize, Block)>,
-    block_terminated: &mut bool,
 ) -> Value {
+    let function = &emitter.prepared.function;
+    let borrowed = emitter.prepared.borrowed_parameters[callee_idx];
+    let env = &emitter.env;
     if tail_call {
         let ref_arg_count = arguments
             .iter()
@@ -228,51 +212,50 @@ pub(super) fn emit_call_op(
                 if function.instructions[arg_reg].ty.is_reference() {
                     crate::emit::heap_reuse::emit_pin_shared_ref(
                         builder,
-                        pointer_type,
-                        context_ptr,
-                        registers[arg_reg],
+                        env.pointer_type,
+                        env.context_ptr,
+                        emitter.registers[arg_reg],
                     );
                 }
             }
         }
-        if let Some((self_idx, header)) = self_loop_header
+        if let Some((self_idx, header)) = emitter.self_loop_header
             && callee_idx == self_idx
         {
-            let args: Vec<Value> = arguments.iter().map(|&reg| registers[reg]).collect();
+            let args: Vec<Value> = arguments
+                .iter()
+                .map(|&reg| emitter.registers[reg])
+                .collect();
             builder.ins().jump(header, &args);
-            *block_terminated = true;
-            return context_ptr;
+            emitter.block_terminated = true;
+            return env.context_ptr;
         }
         emit_tail_call(
             builder,
-            context_ptr,
-            budget,
-            roots,
-            callees[callee_idx],
+            env,
+            emitter.callees[callee_idx],
             arguments,
-            registers,
+            &emitter.registers,
         );
-        *block_terminated = true;
-        context_ptr
+        emitter.block_terminated = true;
+        env.context_ptr
     } else {
         for (position, &arg_reg) in arguments.iter().enumerate() {
             if function.instructions[arg_reg].ty.is_reference() && borrowed & (1 << position) == 0 {
                 crate::emit::heap_reuse::emit_pin_shared_ref(
                     builder,
-                    pointer_type,
-                    context_ptr,
-                    registers[arg_reg],
+                    env.pointer_type,
+                    env.context_ptr,
+                    emitter.registers[arg_reg],
                 );
             }
         }
         emit_managed_call(
             builder,
-            context_ptr,
-            budget,
-            callees[callee_idx],
+            env,
+            emitter.callees[callee_idx],
             arguments,
-            registers,
-            exit,
+            &emitter.registers,
         )
     }
 }
