@@ -268,8 +268,8 @@ fn helper_layout_and_symbol_utilities_cover_edges() {
 #[cfg(target_arch = "aarch64")]
 mod aarch64_relocation_tests {
     use super::super::reloc::{
-        apply_aarch64_elf, apply_aarch64_macho, is_got_relocation, patch_aarch64_adrp,
-        patch_aarch64_branch26, patch_aarch64_pageoff12, patch_width,
+        MachoReloc, PatchSite, apply_aarch64_elf, apply_aarch64_macho, is_got_relocation,
+        patch_aarch64_adrp, patch_aarch64_branch26, patch_aarch64_pageoff12, patch_width,
     };
     use object::RelocationFlags;
 
@@ -437,19 +437,26 @@ mod aarch64_relocation_tests {
             u32::from_ne_bytes(buf[0..4].try_into().unwrap())
         }
 
+        let macho = |r_type, r_length, addend, has_implicit| MachoReloc {
+            r_type,
+            r_length,
+            addend,
+            has_implicit,
+        };
+        let site = |buf: &mut [u8; 16], addr, target_addr, got_slot_addr, veneer_addr| PatchSite {
+            ptr: buf.as_mut_ptr(),
+            addr,
+            target_addr,
+            got_slot_addr,
+            veneer_addr,
+        };
+
         let mut buf = [0u8; 16];
         // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9400_0000) };
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0x1000,
-            0x9999,
-            None,
-            Some(0x1004),
-            ARM64_RELOC_BRANCH26,
-            2,
-            0,
-            false,
+            site(&mut buf, 0x1000, 0x9999, None, Some(0x1004)),
+            macho(ARM64_RELOC_BRANCH26, 2, 0, false),
         )
         .unwrap();
         assert_eq!(u32_at(&buf), 0x9400_0001);
@@ -458,15 +465,8 @@ mod aarch64_relocation_tests {
         // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9000_0000) };
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0x1_0000,
-            0x1_1000,
-            None,
-            None,
-            ARM64_RELOC_PAGE21,
-            2,
-            0,
-            false,
+            site(&mut buf, 0x1_0000, 0x1_1000, None, None),
+            macho(ARM64_RELOC_PAGE21, 2, 0, false),
         )
         .unwrap();
         assert_eq!(u32_at(&buf), 0xB000_0000);
@@ -475,15 +475,8 @@ mod aarch64_relocation_tests {
         // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x1100_0000) };
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0x1000,
-            0x1234,
-            None,
-            None,
-            ARM64_RELOC_PAGEOFF12,
-            2,
-            0,
-            false,
+            site(&mut buf, 0x1000, 0x1234, None, None),
+            macho(ARM64_RELOC_PAGEOFF12, 2, 0, false),
         )
         .unwrap();
         assert_eq!(u32_at(&buf), 0x1108_D000);
@@ -493,28 +486,14 @@ mod aarch64_relocation_tests {
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9000_0000) };
         assert!(
             apply_aarch64_macho(
-                buf.as_mut_ptr(),
-                0x1_0000,
-                0,
-                None,
-                None,
-                ARM64_RELOC_GOT_LOAD_PAGE21,
-                2,
-                0,
-                false
+                site(&mut buf, 0x1_0000, 0, None, None),
+                macho(ARM64_RELOC_GOT_LOAD_PAGE21, 2, 0, false),
             )
             .is_err()
         );
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0x1_0000,
-            0,
-            Some(0x1_1000),
-            None,
-            ARM64_RELOC_GOT_LOAD_PAGE21,
-            2,
-            0,
-            false,
+            site(&mut buf, 0x1_0000, 0, Some(0x1_1000), None),
+            macho(ARM64_RELOC_GOT_LOAD_PAGE21, 2, 0, false),
         )
         .unwrap();
         assert_eq!(u32_at(&buf), 0xB000_0000);
@@ -524,28 +503,14 @@ mod aarch64_relocation_tests {
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x1100_0000) };
         assert!(
             apply_aarch64_macho(
-                buf.as_mut_ptr(),
-                0x1000,
-                0,
-                None,
-                None,
-                ARM64_RELOC_GOT_LOAD_PAGEOFF12,
-                2,
-                0,
-                false
+                site(&mut buf, 0x1000, 0, None, None),
+                macho(ARM64_RELOC_GOT_LOAD_PAGEOFF12, 2, 0, false),
             )
             .is_err()
         );
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0x1000,
-            0,
-            Some(0x1234),
-            None,
-            ARM64_RELOC_GOT_LOAD_PAGEOFF12,
-            2,
-            0,
-            false,
+            site(&mut buf, 0x1000, 0, Some(0x1234), None),
+            macho(ARM64_RELOC_GOT_LOAD_PAGEOFF12, 2, 0, false),
         )
         .unwrap();
         assert_eq!(u32_at(&buf), 0x1108_D000);
@@ -553,42 +518,21 @@ mod aarch64_relocation_tests {
         let mut buf = [0u8; 16];
         assert!(
             apply_aarch64_macho(
-                buf.as_mut_ptr(),
-                0x1000,
-                0,
-                None,
-                None,
-                ARM64_RELOC_POINTER_TO_GOT,
-                2,
-                0,
-                false
+                site(&mut buf, 0x1000, 0, None, None),
+                macho(ARM64_RELOC_POINTER_TO_GOT, 2, 0, false),
             )
             .is_err()
         );
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0x1000,
-            0,
-            Some(0x1010),
-            None,
-            ARM64_RELOC_POINTER_TO_GOT,
-            2,
-            0,
-            false,
+            site(&mut buf, 0x1000, 0, Some(0x1010), None),
+            macho(ARM64_RELOC_POINTER_TO_GOT, 2, 0, false),
         )
         .unwrap();
         assert_eq!(i32::from_ne_bytes(buf[0..4].try_into().unwrap()), 0x10);
         assert!(
             apply_aarch64_macho(
-                buf.as_mut_ptr(),
-                0x1000,
-                0,
-                Some(0x1_0000_0000),
-                None,
-                ARM64_RELOC_POINTER_TO_GOT,
-                2,
-                0,
-                false
+                site(&mut buf, 0x1000, 0, Some(0x1_0000_0000), None),
+                macho(ARM64_RELOC_POINTER_TO_GOT, 2, 0, false),
             )
             .is_err()
         );
@@ -597,47 +541,28 @@ mod aarch64_relocation_tests {
         // SAFETY: `buf` holds 16 writable bytes; unaligned 8-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<i64>().write_unaligned(5) };
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0,
-            100,
-            None,
-            None,
-            ARM64_RELOC_UNSIGNED,
-            3,
-            3,
-            true,
+            site(&mut buf, 0, 100, None, None),
+            macho(ARM64_RELOC_UNSIGNED, 3, 3, true),
         )
         .unwrap();
         assert_eq!(u64::from_ne_bytes(buf[0..8].try_into().unwrap()), 108);
         apply_aarch64_macho(
-            buf.as_mut_ptr(),
-            0,
-            100,
-            None,
-            None,
-            ARM64_RELOC_UNSIGNED,
-            3,
-            3,
-            false,
+            site(&mut buf, 0, 100, None, None),
+            macho(ARM64_RELOC_UNSIGNED, 3, 3, false),
         )
         .unwrap();
         assert_eq!(u64::from_ne_bytes(buf[0..8].try_into().unwrap()), 103);
         assert!(
             apply_aarch64_macho(
-                buf.as_mut_ptr(),
-                0,
-                100,
-                None,
-                None,
-                ARM64_RELOC_UNSIGNED,
-                2,
-                0,
-                false
+                site(&mut buf, 0, 100, None, None),
+                macho(ARM64_RELOC_UNSIGNED, 2, 0, false),
             )
             .is_err()
         );
 
-        assert!(apply_aarch64_macho(buf.as_mut_ptr(), 0, 0, None, None, 99, 2, 0, false).is_err());
+        assert!(
+            apply_aarch64_macho(site(&mut buf, 0, 0, None, None), macho(99, 2, 0, false)).is_err()
+        );
     }
 
     #[test]

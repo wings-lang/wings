@@ -166,6 +166,25 @@ pub(super) fn emit_veneer(slot: *mut u8, target_addr: usize) -> Result<(), Strin
     }
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+pub(super) struct PatchSite {
+    pub ptr: *mut u8,
+    pub addr: usize,
+    pub target_addr: usize,
+    pub got_slot_addr: Option<usize>,
+    pub veneer_addr: Option<usize>,
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+pub(super) struct MachoReloc {
+    pub r_type: u8,
+    pub r_length: u8,
+    pub addend: i64,
+    pub has_implicit: bool,
+}
+
 #[allow(unused_variables)]
 pub(super) fn apply_relocation(
     patch_ptr: *mut u8,
@@ -182,33 +201,28 @@ pub(super) fn apply_relocation(
             r_pcrel: _,
             r_length,
         } => {
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            let site = PatchSite {
+                ptr: patch_ptr,
+                addr: patch_addr,
+                target_addr,
+                got_slot_addr,
+                veneer_addr,
+            };
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            let macho = MachoReloc {
+                r_type,
+                r_length,
+                addend,
+                has_implicit: reloc.has_implicit_addend(),
+            };
             #[cfg(target_arch = "aarch64")]
             {
-                apply_aarch64_macho(
-                    patch_ptr,
-                    patch_addr,
-                    target_addr,
-                    got_slot_addr,
-                    veneer_addr,
-                    r_type,
-                    r_length,
-                    addend,
-                    reloc.has_implicit_addend(),
-                )
+                apply_aarch64_macho(site, macho)
             }
             #[cfg(target_arch = "x86_64")]
             {
-                apply_x86_64_macho(
-                    patch_ptr,
-                    patch_addr,
-                    target_addr,
-                    got_slot_addr,
-                    veneer_addr,
-                    r_type,
-                    r_length,
-                    addend,
-                    reloc.has_implicit_addend(),
-                )
+                apply_x86_64_macho(site, macho)
             }
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
             Err("unsupported Mach-O architecture".into())
@@ -246,59 +260,53 @@ pub(super) fn apply_relocation(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply_aarch64_macho(
-    patch_ptr: *mut u8,
-    patch_addr: usize,
-    target_addr: usize,
-    got_slot_addr: Option<usize>,
-    veneer_addr: Option<usize>,
-    r_type: u8,
-    r_length: u8,
-    addend: i64,
-    has_implicit: bool,
-) -> Result<(), String> {
+pub(super) fn apply_aarch64_macho(site: PatchSite, reloc: MachoReloc) -> Result<(), String> {
     use object::macho::*;
-    match r_type {
+    match reloc.r_type {
         ARM64_RELOC_BRANCH26 => {
-            let dest = veneer_addr.unwrap_or(target_addr);
-            patch_aarch64_branch26(patch_ptr, patch_addr, dest, addend)
+            let dest = site.veneer_addr.unwrap_or(site.target_addr);
+            patch_aarch64_branch26(site.ptr, site.addr, dest, reloc.addend)
         }
-        ARM64_RELOC_PAGE21 => patch_aarch64_adrp(patch_ptr, patch_addr, target_addr, addend),
-        ARM64_RELOC_PAGEOFF12 => patch_aarch64_pageoff12(patch_ptr, target_addr, addend),
+        ARM64_RELOC_PAGE21 => {
+            patch_aarch64_adrp(site.ptr, site.addr, site.target_addr, reloc.addend)
+        }
+        ARM64_RELOC_PAGEOFF12 => patch_aarch64_pageoff12(site.ptr, site.target_addr, reloc.addend),
         ARM64_RELOC_GOT_LOAD_PAGE21 => {
-            let slot = got_slot_addr.ok_or("missing GOT slot for PAGE21")?;
-            patch_aarch64_adrp(patch_ptr, patch_addr, slot, 0)
+            let slot = site.got_slot_addr.ok_or("missing GOT slot for PAGE21")?;
+            patch_aarch64_adrp(site.ptr, site.addr, slot, 0)
         }
         ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
-            let slot = got_slot_addr.ok_or("missing GOT slot for PAGEOFF12")?;
-            patch_aarch64_pageoff12(patch_ptr, slot, 0)
+            let slot = site.got_slot_addr.ok_or("missing GOT slot for PAGEOFF12")?;
+            patch_aarch64_pageoff12(site.ptr, slot, 0)
         }
         ARM64_RELOC_POINTER_TO_GOT => {
-            let slot = got_slot_addr.ok_or("missing GOT slot for POINTER_TO_GOT")?;
-            let delta = (slot as i64) - (patch_addr as i64);
+            let slot = site
+                .got_slot_addr
+                .ok_or("missing GOT slot for POINTER_TO_GOT")?;
+            let delta = (slot as i64) - (site.addr as i64);
             let value = i32::try_from(delta).map_err(|_| "POINTER_TO_GOT out of range")?;
-            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
-            unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
+            // SAFETY: Caller verified `site.ptr` has 4 writable bytes in the mapped image.
+            unsafe { site.ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
         ARM64_RELOC_UNSIGNED => {
-            if r_length != 3 {
+            if reloc.r_length != 3 {
                 return Err(format!(
-                    "unsupported ARM64_RELOC_UNSIGNED length {r_length}"
+                    "unsupported ARM64_RELOC_UNSIGNED length {}",
+                    reloc.r_length
                 ));
             }
-            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
+            // SAFETY: Caller verified `site.ptr` has 8 writable bytes in the mapped image.
             unsafe {
-                let implicit = if has_implicit {
-                    patch_ptr.cast::<i64>().read_unaligned()
+                let implicit = if reloc.has_implicit {
+                    site.ptr.cast::<i64>().read_unaligned()
                 } else {
                     0
                 };
-                let value = (target_addr as i64)
+                let value = (site.target_addr as i64)
                     .wrapping_add(implicit)
-                    .wrapping_add(addend) as u64;
-                patch_ptr.cast::<u64>().write_unaligned(value);
+                    .wrapping_add(reloc.addend) as u64;
+                site.ptr.cast::<u64>().write_unaligned(value);
             }
             Ok(())
         }
@@ -492,37 +500,27 @@ fn apply_x86_64_elf(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-fn apply_x86_64_macho(
-    patch_ptr: *mut u8,
-    patch_addr: usize,
-    target_addr: usize,
-    got_slot_addr: Option<usize>,
-    veneer_addr: Option<usize>,
-    r_type: u8,
-    r_length: u8,
-    addend: i64,
-    has_implicit: bool,
-) -> Result<(), String> {
+fn apply_x86_64_macho(site: PatchSite, reloc: MachoReloc) -> Result<(), String> {
     use object::macho::*;
-    match r_type {
+    match reloc.r_type {
         X86_64_RELOC_UNSIGNED => {
-            if r_length != 3 {
+            if reloc.r_length != 3 {
                 return Err(format!(
-                    "unsupported X86_64_RELOC_UNSIGNED length {r_length}"
+                    "unsupported X86_64_RELOC_UNSIGNED length {}",
+                    reloc.r_length
                 ));
             }
-            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
+            // SAFETY: Caller verified `site.ptr` has 8 writable bytes in the mapped image.
             unsafe {
-                let implicit = if has_implicit {
-                    patch_ptr.cast::<i64>().read_unaligned()
+                let implicit = if reloc.has_implicit {
+                    site.ptr.cast::<i64>().read_unaligned()
                 } else {
                     0
                 };
-                let value = (target_addr as i64)
+                let value = (site.target_addr as i64)
                     .wrapping_add(implicit)
-                    .wrapping_add(addend) as u64;
-                patch_ptr.cast::<u64>().write_unaligned(value);
+                    .wrapping_add(reloc.addend) as u64;
+                site.ptr.cast::<u64>().write_unaligned(value);
             }
             Ok(())
         }
@@ -531,18 +529,18 @@ fn apply_x86_64_macho(
         | X86_64_RELOC_SIGNED_1
         | X86_64_RELOC_SIGNED_2
         | X86_64_RELOC_SIGNED_4 => {
-            let dest = if r_type == X86_64_RELOC_BRANCH {
-                veneer_addr.unwrap_or(target_addr)
+            let dest = if reloc.r_type == X86_64_RELOC_BRANCH {
+                site.veneer_addr.unwrap_or(site.target_addr)
             } else {
-                target_addr
+                site.target_addr
             };
-            let implicit = if has_implicit {
-                // SAFETY: Caller verified `patch_ptr` has 4 readable bytes in the mapped image.
-                i64::from(unsafe { patch_ptr.cast::<i32>().read_unaligned() })
+            let implicit = if reloc.has_implicit {
+                // SAFETY: Caller verified `site.ptr` has 4 readable bytes in the mapped image.
+                i64::from(unsafe { site.ptr.cast::<i32>().read_unaligned() })
             } else {
                 0
             };
-            let extra_rip = match r_type {
+            let extra_rip = match reloc.r_type {
                 X86_64_RELOC_SIGNED_1 => 1i64,
                 X86_64_RELOC_SIGNED_2 => 2i64,
                 X86_64_RELOC_SIGNED_4 => 4i64,
@@ -550,28 +548,30 @@ fn apply_x86_64_macho(
             };
             let delta = (dest as i64)
                 .wrapping_add(implicit)
-                .wrapping_add(addend)
-                .wrapping_sub((patch_addr as i64) + 4 + extra_rip);
+                .wrapping_add(reloc.addend)
+                .wrapping_sub((site.addr as i64) + 4 + extra_rip);
             let value = i32::try_from(delta).map_err(|_| "Mach-O x86_64 PC32 out of range")?;
-            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
-            unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
+            // SAFETY: Caller verified `site.ptr` has 4 writable bytes in the mapped image.
+            unsafe { site.ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
         X86_64_RELOC_GOT_LOAD | X86_64_RELOC_GOT => {
-            let slot = got_slot_addr.ok_or("missing GOT slot for Mach-O x86_64 GOT")?;
-            let implicit = if has_implicit {
-                // SAFETY: Caller verified `patch_ptr` has 4 readable bytes in the mapped image.
-                i64::from(unsafe { patch_ptr.cast::<i32>().read_unaligned() })
+            let slot = site
+                .got_slot_addr
+                .ok_or("missing GOT slot for Mach-O x86_64 GOT")?;
+            let implicit = if reloc.has_implicit {
+                // SAFETY: Caller verified `site.ptr` has 4 readable bytes in the mapped image.
+                i64::from(unsafe { site.ptr.cast::<i32>().read_unaligned() })
             } else {
                 0
             };
             let delta = (slot as i64)
                 .wrapping_add(implicit)
-                .wrapping_add(addend)
-                .wrapping_sub((patch_addr as i64) + 4);
+                .wrapping_add(reloc.addend)
+                .wrapping_sub((site.addr as i64) + 4);
             let value = i32::try_from(delta).map_err(|_| "Mach-O x86_64 GOT out of range")?;
-            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
-            unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
+            // SAFETY: Caller verified `site.ptr` has 4 writable bytes in the mapped image.
+            unsafe { site.ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
         other => Err(format!("unsupported Mach-O x86_64 relocation type {other}")),
